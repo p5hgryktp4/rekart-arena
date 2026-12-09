@@ -3,6 +3,7 @@ node_modules/
 WebClient/node_modules/
 .wrangler/
 .rekart-arena-runs/
+.rekart-arena-replays/
 .rekart-arena-cache/
 .rekart-arena.env
 __pycache__/

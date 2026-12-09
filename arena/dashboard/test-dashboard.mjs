@@ -1,22 +1,32 @@
 #!/usr/bin/env node
 /*
- * ReKart Arena — Local Training Control Panel End-to-End Test Suite
+ * ReKart Arena — Local Training Control Panel & 3D Replay Studio Test Suite
  *
  * Verifies:
- *   1. Dashboard HTTP server & self-explanatory HTML control panel UI
- *   2. Real starter training launched via POST /api/runs/start against live rekart_phys.wasm
- *   3. Accurate real-time progress reporting (intermediate progressPct > 0 & < 100 -> 100%)
- *   4. Exported ONNX model + sampler passes real POST /api/runs/:id/verify (determinism + MACs)
- *   5. External Python/PyTorch metrics.jsonl auto-discovery & progress computation
- *   6. Path-traversal rejection & clean stop control via POST /api/runs/:id/stop
+ *   1. Dashboard HTTP server, trilingual UI (zh/en/ko), tab switcher, zero Malgun Gothic,
+ *      and whitelisted browser ESM serving (/vendor/three*, /engine/rekart-phys-obstacles.js,
+ *      /dashboard/{dds-decoder,replay-viewer,replay-panel}.js)
+ *   2. Real starter training via POST /api/runs/start across sampler presets (minimal_state & lidar_1d),
+ *      live intermediate progress reporting, auto-saved best/latest replays, and POST /api/runs/:id/verify
+ *   3. Replay API: POST /api/replays/record (tt, battle 2-car, ghost 2-car), GET /api/replays,
+ *      GET /api/replays/:id, GET /api/replays/:id/ksv, and POST /api/replays/import-ksv (binary & JSON)
+ *   4. Local Art Bridge config & security: GET/POST /api/config, refusal of encrypted archive dirs,
+ *      path-traversal rejection on /api/runs/*, /api/replays/*, and /api/art/*, and synthetic local PNG serving
+ *   5. External Python/PyTorch metrics.jsonl auto-discovery & clean stop control
+ *   6. `rekart-arena replay --no-serve --json` CLI verification
  */
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { runReplayCli } from "./replay-cli.mjs";
 import { createDashboardServer } from "./serve-dashboard.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -31,13 +41,20 @@ async function fetchJson(baseUrl, reqPath, init = {}) {
   } catch {
     json = null;
   }
-  return { status: res.status, text, json };
+  return { status: res.status, headers: res.headers, text, json };
+}
+
+async function fetchBytes(baseUrl, reqPath, init = {}) {
+  const res = await fetch(`${baseUrl}${reqPath}`, init);
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { status: res.status, headers: res.headers, buf };
 }
 
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-arena-dashboard-"));
   const runsDir = path.join(tmpDir, "runs");
-  const handle = createDashboardServer({ runsDir });
+  const replaysDir = path.join(tmpDir, "replays");
+  const handle = createDashboardServer({ runsDir, replaysDir });
 
   try {
     await new Promise((resolve, reject) => {
@@ -47,10 +64,11 @@ async function main() {
     const addr = handle.server.address();
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    // 1. Health + HTML Control Panel UI
+    // 1. Health + HTML Control Panel & Replay Workbench UI
     const health = await fetchJson(baseUrl, "/api/health");
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
+    assert.equal(health.json.replaysDir, replaysDir);
 
     const htmlRes = await fetchJson(baseUrl, "/");
     assert.equal(htmlRes.status, 200);
@@ -61,22 +79,52 @@ async function main() {
     assert.ok(htmlRes.text.includes("/api/runs/start"), "HTML must wire /api/runs/start");
     assert.ok(htmlRes.text.includes("metrics.jsonl"), "HTML must document external metrics.jsonl");
     assert.ok(htmlRes.text.includes("dashboardLangSwitch"), "HTML must include trilingual locale switcher");
+    assert.ok(htmlRes.text.includes("dashboardTabSwitch"), "HTML must include Training / 3D Replay tab switcher");
+    assert.ok(htmlRes.text.includes("samplerSelect"), "HTML must include sampler preset selector");
+    assert.ok(htmlRes.text.includes("replayViewport"), "HTML must include 3D replay viewport");
+    assert.ok(htmlRes.text.includes("/dashboard/replay-panel.js"), "HTML must import replay-panel.js");
     assert.ok(
-      htmlRes.text.includes("로컬 학습 제어판") && htmlRes.text.includes("本地训练控制面板") && htmlRes.text.includes("Local Training Control Panel"),
+      htmlRes.text.includes("로컬 학습 제어판") &&
+        htmlRes.text.includes("本地训练控制面板") &&
+        htmlRes.text.includes("Local Training Control Panel"),
       "HTML must include zh/en/ko dashboard translations"
     );
     assert.equal(htmlRes.text.includes("Malgun Gothic"), false, "Dashboard CSS must not include Malgun Gothic");
 
-    // 2. Path traversal guard
-    const badPath = await fetchJson(baseUrl, "/api/runs/..%2Fetc");
-    assert.equal(badPath.status, 400);
+    // 1b. Whitelisted static browser ESM modules
+    for (const modPath of [
+      "/vendor/three.module.js",
+      "/vendor/three.core.js",
+      "/vendor/fflate.js",
+      "/engine/rekart-phys-obstacles.js",
+      "/dashboard/dds-decoder.js",
+      "/dashboard/replay-viewer.js",
+      "/dashboard/replay-panel.js",
+    ]) {
+      const modRes = await fetchBytes(baseUrl, modPath);
+      assert.equal(modRes.status, 200, `Expected 200 for ${modPath}, got ${modRes.status}`);
+      assert.ok(
+        (modRes.headers.get("content-type") || "").includes("javascript"),
+        `Expected javascript content-type for ${modPath}`
+      );
+      assert.ok(modRes.buf.byteLength > 100, `Expected non-empty ESM module at ${modPath}`);
+    }
 
-    // 3. Start real training run with 5 iterations & live progress polling
+    // 2. Path traversal guards across runs, replays, and art endpoints
+    assert.equal((await fetchJson(baseUrl, "/api/runs/..%2Fetc")).status, 400);
+    assert.equal((await fetchJson(baseUrl, "/api/replays/..%2Fetc")).status, 400);
+    assert.equal((await fetchJson(baseUrl, "/api/art/track-bundle?track=..%2Fetc")).status, 400);
+    assert.equal((await fetchJson(baseUrl, "/api/art/texture?track=village_R01&name=..%2Fsecret.png")).status, 400);
+    assert.equal((await fetchJson(baseUrl, "/api/art/kart-model?kart=..%2Fetc")).status, 400);
+    assert.equal((await fetchJson(baseUrl, "/api/art/kart-texture?kart=demo_kart&slot=bad")).status, 400);
+
+    // 3. Start real training run (lidar_1d preset) with 5 iterations & live progress polling
     const startRes = await fetchJson(baseUrl, "/api/runs/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         team: "dash-sim-bot",
+        sampler: "lidar_1d",
         steps: 640, // 4 envs * 32 evalSteps * 5 iters = 640 steps
         envs: 4,
         evalSteps: 32,
@@ -110,12 +158,13 @@ async function main() {
     assert.equal(finalDetail.run.progressPct, 100);
     assert.equal(finalDetail.run.currentStep, 640);
     assert.equal(finalDetail.run.targetSteps, 640);
+    assert.equal(finalDetail.run.samplerPreset, "lidar_1d");
+    assert.equal(finalDetail.run.obsDim, 36);
     assert.ok(finalDetail.metrics.length === 5, `Expected 5 metric rows, got ${finalDetail.metrics.length}`);
     assert.ok(
       sawIntermediate || finalDetail.metrics.some((m) => m.progressPct > 0 && m.progressPct < 100),
       "Control panel must observe strictly intermediate progress (0 < pct < 100) before completion"
     );
-    // Verify monotonic step & progressPct across recorded telemetry
     for (let i = 1; i < finalDetail.metrics.length; i += 1) {
       assert.ok(finalDetail.metrics[i].step > finalDetail.metrics[i - 1].step);
       assert.ok(finalDetail.metrics[i].progressPct > finalDetail.metrics[i - 1].progressPct);
@@ -123,6 +172,24 @@ async function main() {
     assert.ok(finalDetail.run.stepsPerSec > 0, "Expected positive steps/s throughput");
     assert.ok(finalDetail.run.maxSpeedKmh > 25, `Expected kart acceleration >25 km/h, got ${finalDetail.run.maxSpeedKmh}`);
     assert.equal(finalDetail.run.submissionReady, true);
+    assert.ok(finalDetail.run.bestReplayPublicId, "Training run must expose auto-saved bestReplayPublicId");
+
+    // Verify auto-saved training replay loads cleanly via /api/replays/:id & /ksv
+    const autoReplayRes = await fetchJson(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}`
+    );
+    assert.equal(autoReplayRes.status, 200);
+    assert.equal(autoReplayRes.json.schema, "rekart-arena-replay/v1");
+    assert.ok(Array.isArray(autoReplayRes.json.cars) && autoReplayRes.json.cars.length === 1);
+    assert.ok(autoReplayRes.json.cars[0].frames.length > 10);
+
+    const autoKsvRes = await fetchBytes(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}/ksv`
+    );
+    assert.equal(autoKsvRes.status, 200);
+    assert.ok(autoKsvRes.buf.byteLength > 64, "Auto-saved KSV must be non-empty");
 
     // Verify GET /api/runs lists the completed run accurately
     const listRes = await fetchJson(baseUrl, "/api/runs");
@@ -137,18 +204,161 @@ async function main() {
       method: "POST",
     });
     assert.equal(verifyRes.status, 200, `Verify API error: ${verifyRes.text}`);
-    assert.equal(verifyRes.json.verifyResult.ok, true, `Submission failed verify: ${JSON.stringify(verifyRes.json.verifyResult.errors)}`);
+    assert.equal(
+      verifyRes.json.verifyResult.ok,
+      true,
+      `Submission failed verify: ${JSON.stringify(verifyRes.json.verifyResult.errors)}`
+    );
     assert.equal(verifyRes.json.verifyResult.determinism.ok, true);
-    assert.ok(verifyRes.json.verifyResult.onnx.macs > 0 && verifyRes.json.verifyResult.onnx.macs <= 36_000_000);
+    // lidar_1d = 36D -> 16 -> 7 => 36*16 + 16*7 = 688 MACs
+    assert.equal(verifyRes.json.verifyResult.onnx.macs, 688);
 
-    // 5. External Python/PyTorch metrics.jsonl auto-discovery
+    // 5. Replay API: record TT, 2-car Battle, 2-car Ghost, and KSV import round-trip
+    const recBattle = await fetchJson(baseUrl, "/api/replays/record", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "battle",
+        maxSteps: 80,
+        entries: [
+          { submissionDir: RULE_BOT_DIR, label: "RuleBot A" },
+          { submissionDir: finalDetail.run.submissionDir, label: "Trained LidarBot" },
+        ],
+      }),
+    });
+    assert.equal(recBattle.status, 201, `Battle record failed: ${recBattle.text}`);
+    assert.equal(recBattle.json.mode, "battle");
+    assert.equal(recBattle.json.carCount, 2);
+    assert.ok(recBattle.json.ksvBytes > 64);
+
+    const recGhost = await fetchJson(baseUrl, "/api/replays/record", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "ghost",
+        maxSteps: 64,
+        entries: [
+          { submissionDir: RULE_BOT_DIR, label: "Ghost A" },
+          { botSpec: { kind: "builtin", policy: "straight" }, label: "Ghost B" },
+        ],
+      }),
+    });
+    assert.equal(recGhost.status, 201, `Ghost record failed: ${recGhost.text}`);
+    assert.equal(recGhost.json.mode, "ghost");
+    assert.equal(recGhost.json.carCount, 2);
+
+    const battleKsv = await fetchBytes(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(recBattle.json.replayId)}/ksv`
+    );
+    assert.equal(battleKsv.status, 200);
+
+    // Import raw binary .ksv back via POST /api/replays/import-ksv
+    const importedBin = await fetchJson(baseUrl, "/api/replays/import-ksv?fileName=roundtrip_battle.ksv", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: battleKsv.buf,
+    });
+    assert.equal(importedBin.status, 201, `Binary KSV import failed: ${importedBin.text}`);
+    assert.equal(importedBin.json.carCount, 2);
+
+    // Import base64 JSON .ksv
+    const importedJson = await fetchJson(baseUrl, "/api/replays/import-ksv", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fileName: "roundtrip_json.ksv",
+        ksvBase64: battleKsv.buf.toString("base64"),
+      }),
+    });
+    assert.equal(importedJson.status, 201, `JSON KSV import failed: ${importedJson.text}`);
+    assert.equal(importedJson.json.carCount, 2);
+
+    const listReplaysRes = await fetchJson(baseUrl, "/api/replays");
+    assert.equal(listReplaysRes.status, 200);
+    assert.ok(listReplaysRes.json.replays.length >= 5, "Expected auto-saved + recorded + imported replays");
+
+    // 6. Local Art Bridge config & security (encrypted archive refusal + synthetic PNG serving)
+    const cfg0 = await fetchJson(baseUrl, "/api/config");
+    assert.equal(cfg0.status, 200);
+    assert.equal(cfg0.json.ok, true);
+    assert.ok(Array.isArray(cfg0.json.submissions) && cfg0.json.submissions.length >= 2);
+
+    const badEncryptedDir = path.join(tmpDir, "encrypted-fake");
+    fs.mkdirSync(badEncryptedDir, { recursive: true });
+    fs.writeFileSync(path.join(badEncryptedDir, "dummy.rho"), Buffer.from("FAKE_ARCHIVE"));
+    const cfgReject = await fetchJson(baseUrl, "/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artDir: badEncryptedDir }),
+    });
+    assert.equal(cfgReject.status, 400, "Server must refuse directory containing encrypted archive files");
+
+    const synthArtDir = path.join(tmpDir, "unpacked-art");
+    const trackTexDir = path.join(synthArtDir, "track", "demo_track");
+    fs.mkdirSync(trackTexDir, { recursive: true });
+    const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    fs.writeFileSync(path.join(trackTexDir, "road_test.png"), fakePng);
+
+    const cfgAccept = await fetchJson(baseUrl, "/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artDir: synthArtDir }),
+    });
+    assert.equal(cfgAccept.status, 200, `Expected valid artDir acceptance: ${cfgAccept.text}`);
+    assert.equal(cfgAccept.json.artAvailable, true);
+    assert.equal(cfgAccept.json.artSource, "explicit");
+
+    const texRes = await fetchBytes(baseUrl, "/api/art/texture?track=demo_track&name=road_test");
+    assert.equal(texRes.status, 200);
+    assert.equal(texRes.headers.get("content-type"), "image/png");
+    assert.deepEqual(texRes.buf, fakePng);
+
+    const missingTex = await fetchJson(baseUrl, "/api/art/texture?track=demo_track&name=does_not_exist");
+    assert.equal(missingTex.status, 404);
+
+    // 7. `rekart-arena replay --no-serve` CLI integration
+    const cliReplayRes = await runReplayCli([
+      "--submission", RULE_BOT_DIR,
+      "--steps", "60",
+      "--replays-dir", replaysDir,
+      "--out-id", "cli-smoke-tt",
+      "--no-serve",
+      "--json",
+    ]);
+    assert.equal(cliReplayRes.ok, true);
+    assert.equal(cliReplayRes.summary.replayId, "cli-smoke-tt");
+    assert.ok(fs.existsSync(cliReplayRes.summary.jsonPath));
+    assert.ok(fs.existsSync(cliReplayRes.summary.ksvPath));
+
+    // 8. External Python/PyTorch metrics.jsonl auto-discovery
     const extDir = path.join(runsDir, "external-py-ppo-demo");
     fs.mkdirSync(extDir, { recursive: true });
     fs.writeFileSync(
       path.join(extDir, "metrics.jsonl"),
       [
-        JSON.stringify({ ts: "2026-12-09T08:00:00Z", iteration: 1, step: 250, targetSteps: 1000, reward: 3.5, bestReward: 3.5, avgSpeedKmh: 92.1, maxSpeedKmh: 120.4, stepsPerSec: 1800 }),
-        JSON.stringify({ ts: "2026-12-09T08:00:02Z", iteration: 2, step: 500, targetSteps: 1000, reward: 7.2, bestReward: 7.2, avgSpeedKmh: 118.6, maxSpeedKmh: 155.0, stepsPerSec: 2100 }),
+        JSON.stringify({
+          ts: "2026-12-09T08:00:00Z",
+          iteration: 1,
+          step: 250,
+          targetSteps: 1000,
+          reward: 3.5,
+          bestReward: 3.5,
+          avgSpeedKmh: 92.1,
+          maxSpeedKmh: 120.4,
+          stepsPerSec: 1800,
+        }),
+        JSON.stringify({
+          ts: "2026-12-09T08:00:02Z",
+          iteration: 2,
+          step: 500,
+          targetSteps: 1000,
+          reward: 7.2,
+          bestReward: 7.2,
+          avgSpeedKmh: 118.6,
+          maxSpeedKmh: 155.0,
+          stepsPerSec: 2100,
+        }),
       ].join("\n") + "\n",
       "utf8"
     );
@@ -159,7 +369,7 @@ async function main() {
     assert.equal(extDetail.json.run.bestReward, 7.2);
     assert.equal(extDetail.json.run.maxSpeedKmh, 155);
 
-    // 6. Stop running job cleanly
+    // 9. Stop running job cleanly
     const longStart = await fetchJson(baseUrl, "/api/runs/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -193,7 +403,7 @@ async function main() {
     assert.equal(stoppedStatus, "stopped", "Stopped training run did not transition to status=stopped");
 
     console.log(
-      `PASS arena/dashboard (live progress=${sawIntermediate ? "mid-run+100%" : "100%"}, verify=OK, macs=${verifyRes.json.verifyResult.onnx.macs}, external_jsonl=OK, stop=OK)`
+      `PASS arena/dashboard (live progress=${sawIntermediate ? "mid-run+100%" : "100%"}, sampler=lidar_1d, verify=OK [688 MACs], replays=tt+battle+ghost+ksv-import, art-bridge=OK, external_jsonl=OK, stop=OK)`
     );
   } finally {
     await handle.closeAll();

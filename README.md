@@ -23,10 +23,12 @@ Designed for both human developers and AI coding assistants cloning this reposit
 # 1. Initialize the built-in zero-copyright CC0 Demo Pack (./.rekart-arena-cache)
 node arena/cli/rekart-arena.mjs init --demo
 
-# 2. Launch the browser Local Training Control Panel (http://127.0.0.1:4180/)
+# 2. Launch the browser Local Training Control Panel & 3D Replay Studio (http://127.0.0.1:4180/)
 node arena/cli/rekart-arena.mjs dashboard --port 4180
-# Or run the zero-dependency starter RL trainer directly from CLI:
-# node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4
+# Or run the zero-dependency starter RL trainer (pluggable --sampler: minimal_state | lidar_1d | waypoints_ego | grid_2d):
+# node arena/cli/rekart-arena.mjs train --team my-team --sampler minimal_state --steps 4096 --envs 4
+# Or record a 3D AI replay / multi-car battle / import .ksv and open the 3D Replay Studio:
+# node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 400
 
 # 3. Pre-flight verify and package the ready-to-run starter bot
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
@@ -93,8 +95,8 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 | Guide / Module | Path | Description |
 |---|---|---|
 | **Submission & Upload Guide** | [`arena/SUBMISSION-GUIDE.md`](./arena/SUBMISSION-GUIDE.md) | Complete `sampler.mjs` / `model.onnx` contract, `prepare` / `upload` CLI, board keys & error codes |
-| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | `01_rule_bot` (zero-training), `02_bc_colab` (PyTorch BC, local or optional Colab), `03_rl_vecenv` (parallel `vec_env.mjs` + 1D/2D samplers) |
-| **Training Control Panel** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser dashboard (`http://127.0.0.1:4180/`), built-in starter trainer & external PyTorch `metrics.jsonl` support |
+| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | 4 minimal distinct baseline paradigms (`01_rule_bot`, `02_bc_colab` ego-waypoints, `03_rl_vecenv` with `minimal_state` / `lidar_1d` / `grid_2d` + `--sampler`) |
+| **Training Panel & 3D Replay** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser Training Control Panel & Local 3D Replay Studio (`http://127.0.0.1:4180/`, on-demand local official art bridge, TT/battle/ghost, `.ksv` import/export) |
 | **BYOA Physics Pack Spec** | [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md) | Zero-key `convert-unpacked.mjs`, canonical SHA-256 verification ([`official-hashes.json`](./arena/byoa/official-hashes.json)), [`track-pools.json`](./arena/byoa/track-pools.json) & [`banned-karts.json`](./arena/byoa/banned-karts.json) |
 | **Model Security Proof** | [`arena/judge/SECURITY-PROOF.md`](./arena/judge/SECURITY-PROOF.md) | How competitors independently verify even organizers cannot read plaintext model weights |
 | **Public Physics Verification** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | Zero-source black-box vectors for Original Client vs ReKart vs KartSim cross-verification & `diff-report.json` |

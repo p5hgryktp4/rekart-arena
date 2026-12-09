@@ -3,14 +3,14 @@
 ReKart Arena Starter Template 03 — Clean PPO Baseline Training Loop
 
 Drives N concurrent `rekart_phys.wasm` (or external BYOE `kartsim`) environments
-via `node vec_env.mjs --stdio` (32 ms step, 7-bit V1 Exceed mask, 36D reference
-ray/heightfield/course sampler), trains a compact clipped-PPO actor-critic
-baseline (<= 36M MACs, h_state <= 16 KB), and saves a checkpoint compatible with
-`export_onnx.py`.
+via `node vec_env.mjs --stdio` (32 ms step, 7-bit V1 Exceed mask, pluggable
+`--sampler <preset|path>` defaulting to 36D pure 1D lidar), trains a compact
+clipped-PPO actor-critic baseline (<= 36M MACs, h_state <= 16 KB), and saves a
+checkpoint compatible with `export_onnx.py`.
 
 Usage:
-  python3 train_ppo.py --envs 4 --updates 10 --rollout-steps 64 --save-ckpt ./ppo_ckpt.pt
-  python3 train_ppo.py --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart
+  python3 train_ppo.py --envs 4 --updates 10 --rollout-steps 64 --sampler lidar_1d --save-ckpt ./ppo_ckpt.pt
+  python3 train_ppo.py --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart --sampler minimal_state
   python3 train_ppo.py --engine kartsim --kartsim-path ./my-kartsim.mjs --envs 2 --updates 5
   python3 train_ppo.py --mock-env --updates 5 --save-ckpt ./ppo_ckpt.pt
 """
@@ -96,6 +96,7 @@ class NodeVecEnvClient:
         pack_dir: str | None = None,
         track_id: str | None = None,
         kartsim_path: str | None = None,
+        sampler: str | None = None,
     ):
         script = Path(__file__).resolve().parent / "vec_env.mjs"
         cmd = [
@@ -117,6 +118,8 @@ class NodeVecEnvClient:
             cmd.extend(["--track", str(track_id)])
         if kartsim_path:
             cmd.extend(["--kartsim-path", str(kartsim_path)])
+        if sampler:
+            cmd.extend(["--sampler", str(sampler)])
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -230,6 +233,12 @@ def main() -> None:
     parser.add_argument("--pack", type=str, default=None, help="Optional verified BYOA cache dir (for real kart/track physics)")
     parser.add_argument("--track", type=str, default=None, help="Optional trackId inside --pack")
     parser.add_argument("--kart-id", type=str, default="demo_kart")
+    parser.add_argument(
+        "--sampler",
+        type=str,
+        default=None,
+        help="Sampler preset (lidar_1d, minimal_state, grid_2d, waypoints_ego) or custom .mjs path",
+    )
     parser.add_argument("--max-steps", type=int, default=512)
     parser.add_argument("--mock-env", action="store_true")
     parser.add_argument("--save-ckpt", type=Path, default=Path("./rl_policy_ckpt.pt"))
@@ -239,13 +248,6 @@ def main() -> None:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    policy = ActorCriticPolicy(
-        obs_dim=OBS_DIM,
-        hidden_dim=args.hidden_dim,
-        state_dim=args.state_dim,
-    ).to(device)
-    optimizer = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
     env: NodeVecEnvClient | MockVecEnv = (
         MockVecEnv(args.envs, seed=args.seed)
@@ -258,10 +260,19 @@ def main() -> None:
             pack_dir=args.pack,
             track_id=args.track,
             kartsim_path=args.kartsim_path,
+            sampler=args.sampler,
         )
     )
 
     try:
+        obs_dim = int(env.obs_dim)
+        policy = ActorCriticPolicy(
+            obs_dim=obs_dim,
+            hidden_dim=args.hidden_dim,
+            state_dim=args.state_dim,
+        ).to(device)
+        optimizer = torch.optim.Adam(policy.parameters(), lr=args.lr)
+
         obs_np = env.reset()
         h_state = (
             torch.zeros((args.envs, args.state_dim), dtype=torch.float32, device=device)
@@ -270,12 +281,12 @@ def main() -> None:
         )
 
         print(
-            f"[PPO] device={device} engine={args.engine} envs={args.envs} "
+            f"[PPO] device={device} engine={args.engine} envs={args.envs} obs_dim={obs_dim} "
             f"actor_macs={policy.actor_static_macs():,} state_bytes={args.state_dim * 4}"
         )
 
         for upd in range(1, args.updates + 1):
-            buf_obs = torch.zeros((args.rollout_steps, args.envs, OBS_DIM), device=device)
+            buf_obs = torch.zeros((args.rollout_steps, args.envs, obs_dim), device=device)
             buf_h = (
                 torch.zeros((args.rollout_steps, args.envs, args.state_dim), device=device)
                 if args.state_dim > 0
@@ -318,7 +329,7 @@ def main() -> None:
                 last_value = last_vals.mean(dim=-1)
 
             adv, ret = compute_gae(buf_rew, buf_done, buf_val, last_value)
-            b_obs = buf_obs.reshape(-1, OBS_DIM)
+            b_obs = buf_obs.reshape(-1, obs_dim)
             b_h = buf_h.reshape(-1, args.state_dim) if buf_h is not None else None
             b_act = buf_act.reshape(-1, ACTION_BITS)
             b_logp = buf_logp.reshape(-1)
@@ -352,7 +363,7 @@ def main() -> None:
         args.save_ckpt.parent.mkdir(parents=True, exist_ok=True)
         torch.save(
             {
-                "obs_dim": OBS_DIM,
+                "obs_dim": obs_dim,
                 "hidden_dim": args.hidden_dim,
                 "state_dim": args.state_dim,
                 "state_dict": policy.state_dict(),

@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /*
- * ReKart Arena — Local Training Control Panel Server (`rekart-arena dashboard`)
+ * ReKart Arena — Local Training Control Panel & 3D Replay Studio Server (`rekart-arena dashboard`)
  *
- * Intuitive browser UI + JSON API for beginners and AI coding assistants to:
- *   1. Launch starter RL training directly on local `rekart_phys.wasm`
- *   2. Monitor real-time progress bar, steps/s throughput, reward & speed curves
- *   3. Visualize custom Python/PyTorch training runs writing `metrics.jsonl`
- *   4. Stop running jobs and trigger one-click `rekart-arena verify` pre-flight checks
+ * Zero-dependency browser UI + JSON/Binary API for competitors and AI coding assistants:
+ *   1. Launch & monitor starter RL training directly on local `rekart_phys.wasm`
+ *      (with pluggable samplers: minimal_state, lidar_1d, waypoints_ego, grid_2d)
+ *   2. Visualize external Python/PyTorch training runs writing `metrics.jsonl`
+ *   3. Trigger one-click `rekart-arena verify` pre-flight checks
+ *   4. Watch 3D single-car TT, 2–8 AI battle, ghost comparisons, and imported `.ksv` replays
+ *      using the competitor's own local unpacked official art on demand (zero keys or commercial
+ *      assets shipped in this repository)
  *
- * Zero external npm dependencies; Node.js built-ins only.
+ * Zero external npm dependencies; Node.js built-ins + local ESM modules only.
  */
 
 import { spawn } from "node:child_process";
@@ -18,17 +21,71 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
+import {
+  clearArtBridgeCaches,
+  getTrackArtBundle,
+  listAvailablePackAssets,
+  readKartArtModel,
+  readKartTextureAsset,
+  readTrackKtrkBytes,
+  readTrackSidecarsForReplay,
+  readTrackSkydomeKtrk,
+  readTrackTextureAsset,
+  resolveArtSource,
+} from "./art-bridge.mjs";
+import {
+  importKsvToReplay,
+  isValidReplayId,
+  listReplays,
+  loadReplayById,
+  loadReplayKsvById,
+  recordReplay,
+} from "./replay-runner.mjs";
 import { TRAINING_STATUS_SCHEMA, createDefaultRunId } from "./train-starter.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const TRAIN_SCRIPT_PATH = path.resolve(__dirname, "train-starter.mjs");
 const BANNED_KARTS_PATH = path.resolve(__dirname, "..", "byoa", "banned-karts.json");
+const STARTER_RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
+
+const STATIC_ESM_WHITELIST = Object.freeze({
+  "/vendor/three.module.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.module.js"),
+  "/vendor/three.core.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.core.js"),
+  "/vendor/fflate.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "fflate.js"),
+  "/engine/rekart-phys-obstacles.js": path.resolve(
+    REPO_ROOT,
+    "WebClient",
+    "public",
+    "engine",
+    "rekart-phys-obstacles.js"
+  ),
+  "/dashboard/dds-decoder.js": path.resolve(__dirname, "dds-decoder.js"),
+  "/dashboard/replay-viewer.js": path.resolve(__dirname, "replay-viewer.js"),
+  "/dashboard/replay-panel.js": path.resolve(__dirname, "replay-panel.js"),
+});
 
 const VALID_RUN_ID_RX = /^[a-zA-Z0-9_-]{1,80}$/;
+const VALID_ASSET_ID_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const VALID_KART_SLOTS = new Set(["0", "1", "2", "shadow"]);
 
 function isValidRunId(runId) {
   return typeof runId === "string" && VALID_RUN_ID_RX.test(runId);
+}
+
+function isSafeAssetId(id) {
+  if (typeof id !== "string" || !id) return false;
+  if (id === "." || id === ".." || id.includes("..") || id.includes("/") || id.includes("\\") || id.includes("\0")) {
+    return false;
+  }
+  return VALID_ASSET_ID_RX.test(id);
+}
+
+function isSafeTexNameParam(name) {
+  if (typeof name !== "string" || !name.trim() || name.length > 256) return false;
+  if (name.includes("..") || name.includes("/") || name.includes("\\") || name.includes("\0")) return false;
+  return true;
 }
 
 function readJsonSafe(filePath) {
@@ -159,6 +216,15 @@ function readRunDetail(runsDir, runId, activeRuns) {
     status.submissionDir = subDir;
   }
 
+  // Surface auto-saved run replays using unambiguous `<runId>--<stem>` public IDs
+  const runReplaysDir = path.join(runDir, "replays");
+  const bestStem = status.bestReplayId || "best";
+  const latestStem = status.latestReplayId || "latest";
+  const hasBestReplay = fs.existsSync(path.join(runReplaysDir, `${bestStem}.replay.json`));
+  const hasLatestReplay = fs.existsSync(path.join(runReplaysDir, `${latestStem}.replay.json`));
+  status.bestReplayPublicId = hasBestReplay ? `${runId}--${bestStem}` : null;
+  status.latestReplayPublicId = hasLatestReplay ? `${runId}--${latestStem}` : null;
+
   const verifyResult = readJsonSafe(verifyPath);
   return {
     run: status,
@@ -191,6 +257,33 @@ function listAllRuns(runsDir, activeRuns) {
   return runs;
 }
 
+function listDiscoverableSubmissions(runsDir, activeRuns) {
+  const out = [];
+  if (fs.existsSync(path.join(STARTER_RULE_BOT_DIR, "manifest.json"))) {
+    const manifest = readJsonSafe(path.join(STARTER_RULE_BOT_DIR, "manifest.json"));
+    out.push({
+      kind: "starter",
+      label: "Starter · 01_rule_bot",
+      path: STARTER_RULE_BOT_DIR,
+      kartId: (manifest && manifest.kartId) || "demo_kart",
+      team: (manifest && manifest.team) || "starter-rule-bot",
+    });
+  }
+  const runs = listAllRuns(runsDir, activeRuns);
+  for (const r of runs) {
+    if (!r.submissionReady || !r.submissionDir) continue;
+    out.push({
+      kind: "run",
+      runId: r.runId,
+      label: `Run · ${r.team || r.runId} (${r.runId})`,
+      path: r.submissionDir,
+      kartId: r.kartId || "demo_kart",
+      team: r.team || r.runId,
+    });
+  }
+  return out;
+}
+
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
@@ -201,33 +294,44 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
-function readJsonBody(req, maxBytes = 64 * 1024) {
+function sendBytes(res, statusCode, data, contentType, extraHeaders = {}) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  res.writeHead(statusCode, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-cache",
+    "Content-Length": buf.byteLength,
+    ...extraHeaders,
+  });
+  res.end(buf);
+}
+
+function readRawBody(req, maxBytes = 6 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on("data", (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error("Request body exceeds 64 KB limit"));
+        reject(new Error(`Request body exceeds ${Math.round(maxBytes / 1024)} KB limit`));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw));
-      } catch (err) {
-        reject(new Error(`Invalid JSON body: ${err.message}`));
-      }
-    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
+}
+
+async function readJsonBody(req, maxBytes = 64 * 1024) {
+  const buf = await readRawBody(req, maxBytes);
+  const raw = buf.toString("utf8").trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`Invalid JSON body: ${err.message}`);
+  }
 }
 
 function renderDashboardHtml(runsDir) {
@@ -266,17 +370,24 @@ function renderDashboardHtml(runsDir) {
     header {
       background: var(--card);
       border-bottom: 1px solid var(--border);
-      padding: 14px 24px;
+      padding: 12px 24px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .header-left { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; }
     .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--blue); display: inline-block; }
+    .tab-switch { display: inline-flex; gap: 4px; background: #f1f5f9; padding: 3px; border-radius: 9px; }
+    .tab-btn {
+      border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 700;
+      padding: 6px 14px; border-radius: 7px; cursor: pointer; font-family: inherit;
+    }
+    .tab-btn.active { background: #fff; color: var(--blue); box-shadow: 0 1px 3px rgba(15,23,42,0.1); }
     .header-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .header-meta { font-size: 13px; color: var(--muted); font-family: var(--mono); }
+    .header-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); }
     .lang-switch { display: inline-flex; gap: 4px; background: #f1f5f9; padding: 3px; border-radius: 8px; }
     .lang-btn {
       border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
@@ -284,16 +395,19 @@ function renderDashboardHtml(runsDir) {
     }
     .lang-btn.active { background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
     main {
-      max-width: 1200px;
-      margin: 20px auto 40px;
+      max-width: 1380px;
+      margin: 18px auto 40px;
       padding: 0 20px;
+    }
+    .tab-pane { display: none; }
+    .tab-pane.active {
       display: grid;
-      grid-template-columns: 320px 1fr;
+      grid-template-columns: 330px 1fr;
       gap: 20px;
       align-items: start;
     }
-    @media (max-width: 900px) {
-      main { grid-template-columns: 1fr; }
+    @media (max-width: 960px) {
+      .tab-pane.active { grid-template-columns: 1fr; }
     }
     .card {
       background: var(--card);
@@ -310,16 +424,19 @@ function renderDashboardHtml(runsDir) {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: wrap;
     }
     .field { margin-bottom: 10px; }
     .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
-    .field input {
+    .field input, .field select {
       width: 100%;
       padding: 8px 10px;
       border: 1px solid var(--border);
       border-radius: 8px;
       font-size: 13px;
       font-family: inherit;
+      background: #fff;
+      color: var(--text);
     }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .btn {
@@ -335,8 +452,12 @@ function renderDashboardHtml(runsDir) {
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
+      text-decoration: none;
+      font-family: inherit;
     }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
     .btn-primary { background: var(--blue); border-color: var(--blue); color: #fff; width: 100%; }
+    .btn-accent { background: var(--blue-soft); border-color: #bfdbfe; color: var(--blue); }
     .btn-danger { background: var(--red-soft); border-color: #fecaca; color: var(--red); }
     .btn-success { background: var(--emerald); border-color: var(--emerald); color: #fff; }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -352,13 +473,17 @@ function renderDashboardHtml(runsDir) {
     }
     .run-item.active { border-color: var(--blue); background: var(--blue-soft); }
     .run-item-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
-    .run-item-sub { font-size: 12px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; }
+    .replay-id-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+    .run-item-sub { font-size: 12px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .ksv-link { color: var(--blue); font-weight: 700; text-decoration: none; font-family: var(--mono); }
+    .ksv-link:hover { text-decoration: underline; }
     .pill {
       display: inline-block;
       padding: 2px 8px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 700;
+      white-space: nowrap;
     }
     .pill-running { background: var(--orange-soft); color: var(--orange); }
     .pill-completed { background: var(--emerald-soft); color: var(--emerald); }
@@ -411,11 +536,12 @@ function renderDashboardHtml(runsDir) {
     .actions-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
     .verify-box {
       border-radius: 10px;
-      padding: 12px 14px;
-      font-size: 13px;
-      margin-top: 10px;
+      padding: 10px 12px;
+      font-size: 12px;
+      margin-top: 8px;
       border: 1px solid var(--border);
       background: #f8fafc;
+      word-break: break-word;
     }
     .verify-box.ok { border-color: #a7f3d0; background: var(--emerald-soft); color: #065f46; }
     .verify-box.fail { border-color: #fecaca; background: var(--red-soft); color: #991b1b; }
@@ -433,12 +559,216 @@ function renderDashboardHtml(runsDir) {
     th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; }
     th:first-child, td:first-child { text-align: left; }
     th { color: var(--muted); font-weight: 600; }
-    .empty { color: var(--muted); font-size: 13px; padding: 14px 0; }
+    .empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
+
+    /* Replay Studio Specific Layout */
+    .racer-row { margin-bottom: 8px; }
+    .racer-row-top { display: flex; gap: 6px; align-items: center; }
+    .racer-slot { font-size: 11px; font-weight: 700; font-family: var(--mono); color: var(--muted); min-width: 24px; }
+    .racer-select { flex: 1; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; font-size: 12px; background: #fff; }
+    .racer-custom-input { width: 100%; margin-top: 5px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; font-size: 12px; font-family: var(--mono); }
+    .dropzone {
+      border: 1.5px dashed #94a3b8;
+      border-radius: 10px;
+      padding: 14px 12px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      background: #f8fafc;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone:hover, .dropzone.drag-over { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); }
+    .art-path-detail { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-bottom: 10px; word-break: break-all; }
+
+    .stage-card { padding: 14px 16px; }
+    .stage-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .stage-title-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .stage-title { font-size: 15px; font-weight: 700; }
+
+    .viewport-shell {
+      position: relative;
+      width: 100%;
+      height: 540px;
+      background: #0f172a;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid #1e293b;
+    }
+    @media (max-width: 960px) { .viewport-shell { height: 420px; } }
+    #replayViewportCanvas { width: 100%; height: 100%; }
+    .viewport-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #cbd5e1;
+      font-size: 14px;
+      background: rgba(15, 23, 42, 0.75);
+      padding: 24px;
+      text-align: center;
+      z-index: 6;
+    }
+
+    /* Live 3D HUD Overlays */
+    .hud-standings {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 4;
+      max-width: 240px;
+    }
+    .hud-split {
+      background: rgba(15, 23, 42, 0.82);
+      color: #f8fafc;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      align-self: flex-start;
+    }
+    .hud-split.ahead { color: #34d399; border-color: rgba(52, 211, 153, 0.5); }
+    .hud-split.behind { color: #f87171; border-color: rgba(248, 113, 113, 0.5); }
+    .hud-car-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(15, 23, 42, 0.72);
+      color: #e2e8f0;
+      font-size: 12px;
+      cursor: pointer;
+      font-family: inherit;
+      text-align: left;
+    }
+    .hud-car-row.focused { border-color: #60a5fa; background: rgba(37, 99, 235, 0.65); color: #fff; }
+    .hud-rank { font-family: var(--mono); font-weight: 800; color: #93c5fd; min-width: 22px; }
+    .hud-car-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hud-car-spd { font-family: var(--mono); font-size: 11px; color: #cbd5e1; }
+
+    .hud-telemetry {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(4px);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #f8fafc;
+      z-index: 4;
+      min-width: 220px;
+    }
+    .hud-speed-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .hud-speed-num { font-size: 32px; font-weight: 800; font-family: var(--mono); line-height: 1; }
+    .hud-speed-unit { font-size: 11px; color: #94a3b8; font-weight: 700; margin-left: 4px; }
+    .hud-lap { font-size: 12px; font-family: var(--mono); color: #93c5fd; font-weight: 700; }
+    .hud-gauge-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 10px; font-family: var(--mono); color: #cbd5e1; }
+    .hud-gauge-label { min-width: 44px; }
+    .hud-gauge-track { flex: 1; height: 6px; background: rgba(148, 163, 184, 0.25); border-radius: 999px; overflow: hidden; }
+    .hud-gauge-fill { height: 100%; width: 0%; border-radius: 999px; transition: width 0.05s linear; }
+    .hud-gauge-fill.drift { background: #ef4444; }
+    .hud-gauge-fill.exceed { background: #f59e0b; }
+    .hud-lamps { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+    .nitro-pip {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 20px; height: 20px; border-radius: 5px;
+      font-size: 11px; font-weight: 800; font-family: var(--mono);
+      background: rgba(148, 163, 184, 0.2); color: #64748b; border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .nitro-pip.filled { background: #0284c7; color: #fff; border-color: #38bdf8; }
+    .hud-lamp {
+      font-size: 10px; font-weight: 800; font-family: var(--mono);
+      padding: 2px 6px; border-radius: 5px;
+      background: rgba(148, 163, 184, 0.16); color: #64748b;
+    }
+    .hud-lamp.on { background: #facc15; color: #0f172a; }
+    .hud-lamp.boost.on { background: #06b6d4; color: #0f172a; }
+    .hud-lamp.air.on { background: #a855f7; color: #fff; }
+
+    .hud-keys {
+      position: absolute;
+      bottom: 12px;
+      right: 12px;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(4px);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 10px;
+      padding: 8px 10px;
+      z-index: 4;
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+    }
+    .keys-mod { display: flex; flex-direction: column; gap: 4px; }
+    .keys-dpad { display: grid; grid-template-columns: repeat(3, 28px); gap: 4px; }
+    .key-cap {
+      height: 26px; min-width: 28px; padding: 0 6px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 5px; font-size: 11px; font-weight: 800; font-family: var(--mono);
+      background: rgba(30, 41, 59, 0.9); color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+    }
+    .key-cap.pressed { background: #3b82f6; color: #fff; border-color: #93c5fd; box-shadow: 0 0 8px rgba(59, 130, 246, 0.7); }
+
+    /* Playback Controls & Layer Bar */
+    .transport-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .scrubber-wrap { flex: 1; min-width: 180px; display: flex; align-items: center; gap: 10px; }
+    .scrubber-wrap input[type="range"] { flex: 1; accent-color: var(--blue); }
+    .clock-text { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .seg-group { display: inline-flex; background: #f1f5f9; padding: 2px; border-radius: 7px; gap: 2px; }
+    .seg-btn {
+      border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700;
+      padding: 4px 8px; border-radius: 5px; cursor: pointer; font-family: inherit;
+    }
+    .seg-btn.active { background: #fff; color: var(--blue); box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+    .inspect-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .toggles-wrap { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .toggle-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-chip input { accent-color: var(--blue); margin: 0; }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand"><span class="brand-dot"></span><span id="brandTitle">ReKart Arena · Local Training Control Panel</span></div>
+    <div class="header-left">
+      <div class="brand"><span class="brand-dot"></span><span id="brandTitle">ReKart Arena · Local Training Control Panel</span></div>
+      <div class="tab-switch" id="dashboardTabSwitch" role="tablist">
+        <button type="button" class="tab-btn active" data-tab="train" role="tab" aria-selected="true" data-i18n="tabTrain">Training</button>
+        <button type="button" class="tab-btn" data-tab="replay" role="tab" aria-selected="false" data-i18n="tabReplay">3D Replay</button>
+      </div>
+    </div>
     <div class="header-right">
       <div class="header-meta">Runs Dir: ${safeRunsDir}</div>
       <div class="lang-switch" id="dashboardLangSwitch" role="group" aria-label="Language">
@@ -450,144 +780,156 @@ function renderDashboardHtml(runsDir) {
   </header>
 
   <main>
-    <aside>
-      <section class="card">
-        <h2 data-i18n="newRunTitle">Start Local Training</h2>
-        <form id="startForm">
-          <div class="field">
-            <label for="teamInput" data-i18n="labelTeam">Team ID (team)</label>
-            <input id="teamInput" name="team" value="starter-team" required />
-          </div>
-          <div class="row-2">
+    <!-- TAB 1: TRAINING CONTROL PANEL -->
+    <div id="trainTabView" class="tab-pane active">
+      <aside>
+        <section class="card">
+          <h2 data-i18n="newRunTitle">Start Local Training</h2>
+          <form id="startForm">
             <div class="field">
-              <label for="stepsInput" data-i18n="labelSteps">Target Steps</label>
-              <input id="stepsInput" name="steps" type="number" min="128" max="2000000" step="256" value="4096" />
+              <label for="teamInput" data-i18n="labelTeam">Team ID (team)</label>
+              <input id="teamInput" name="team" value="starter-team" required />
             </div>
             <div class="field">
-              <label for="envsInput" data-i18n="labelEnvs">Parallel Envs</label>
-              <input id="envsInput" name="envs" type="number" min="2" max="32" value="4" />
+              <label for="samplerSelect" data-i18n="labelSampler">Sampler Preset</label>
+              <select id="samplerSelect" name="sampler">
+                <option value="minimal_state">minimal_state (16D · Kinematics)</option>
+                <option value="lidar_1d">lidar_1d (36D · 15-Ray Lidar)</option>
+                <option value="waypoints_ego">waypoints_ego (32D · Ego Waypoints)</option>
+                <option value="grid_2d">grid_2d (242D · 2D Occupancy Grid)</option>
+              </select>
             </div>
-          </div>
-          <div class="row-2">
+            <div class="row-2">
+              <div class="field">
+                <label for="stepsInput" data-i18n="labelSteps">Target Steps</label>
+                <input id="stepsInput" name="steps" type="number" min="128" max="2000000" step="256" value="4096" />
+              </div>
+              <div class="field">
+                <label for="envsInput" data-i18n="labelEnvs">Parallel Envs</label>
+                <input id="envsInput" name="envs" type="number" min="2" max="32" value="4" />
+              </div>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="evalStepsInput" data-i18n="labelEvalSteps">Eval Steps</label>
+                <input id="evalStepsInput" name="evalSteps" type="number" min="16" max="512" value="64" />
+              </div>
+              <div class="field">
+                <label for="kartInput" data-i18n="labelKart">Kart ID</label>
+                <input id="kartInput" name="kartId" value="demo_kart" />
+              </div>
+            </div>
             <div class="field">
-              <label for="evalStepsInput" data-i18n="labelEvalSteps">Eval Steps</label>
-              <input id="evalStepsInput" name="evalSteps" type="number" min="16" max="512" value="64" />
+              <label for="packInput" data-i18n="labelPack">BYOA Pack Dir (leave blank for built-in demo)</label>
+              <input id="packInput" name="packDir" placeholder="./.rekart-arena-cache" />
             </div>
             <div class="field">
-              <label for="kartInput" data-i18n="labelKart">Kart ID</label>
-              <input id="kartInput" name="kartId" value="demo_kart" />
+              <label for="trackInput" data-i18n="labelTrack">Track ID (optional)</label>
+              <input id="trackInput" name="trackId" placeholder="village_R01" />
+            </div>
+            <button id="startBtn" type="submit" class="btn btn-primary" data-i18n="startBtn">Start Training</button>
+          </form>
+        </section>
+
+        <section class="card">
+          <h2><span data-i18n="runsTitle">Training Runs</span> <span id="runsCount" class="header-meta">0</span></h2>
+          <div id="runsList" class="run-list"><div class="empty" data-i18n="noRuns">No training runs yet. Click above to start your first run.</div></div>
+        </section>
+      </aside>
+
+      <section>
+        <div class="card" id="activeRunCard">
+          <h2>
+            <span id="activeRunTitle">No run selected</span>
+            <span id="activeRunPill" class="pill pill-stopped">Idle</span>
+          </h2>
+
+          <div class="progress-wrap" id="progress-bar">
+            <div class="progress-header">
+              <div class="progress-pct" id="progressPctText">0.0%</div>
+              <div class="progress-meta" id="stepCountText">0 / 0 steps · Iter 0 / 0</div>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressBarFill"></div>
             </div>
           </div>
-          <div class="field">
-            <label for="packInput" data-i18n="labelPack">BYOA Pack Dir (leave blank for built-in demo)</label>
-            <input id="packInput" name="packDir" placeholder="./.rekart-arena-cache" />
-          </div>
-          <div class="field">
-            <label for="trackInput" data-i18n="labelTrack">Track ID (optional)</label>
-            <input id="trackInput" name="trackId" placeholder="village_R01" />
-          </div>
-          <button id="startBtn" type="submit" class="btn btn-primary" data-i18n="startBtn">Start Training</button>
-        </form>
-      </section>
 
-      <section class="card">
-        <h2><span data-i18n="runsTitle">Training Runs</span> <span id="runsCount" class="header-meta">0</span></h2>
-        <div id="runsList" class="run-list"><div class="empty" data-i18n="noRuns">No training runs yet. Click above to start your first run.</div></div>
-      </section>
-    </aside>
+          <div class="stats-grid">
+            <div class="stat">
+              <div class="stat-label" data-i18n="statRewardLabel">Reward / Best</div>
+              <div class="stat-val" id="statReward">—</div>
+              <div class="stat-sub" id="statBestReward">Best: —</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label" data-i18n="statSpeedLabel">Speed (Avg / Max km/h)</div>
+              <div class="stat-val" id="statSpeed">—</div>
+              <div class="stat-sub" id="statMaxSpeed">Max: —</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label" data-i18n="statThroughputLabel">Throughput</div>
+              <div class="stat-val" id="statSps">—</div>
+              <div class="stat-sub" id="statElapsed">Elapsed: —</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label" data-i18n="statSubmissionLabel">Submission &amp; Verify</div>
+              <div class="stat-val" id="statVerify">—</div>
+              <div class="stat-sub" id="statTrack">Track: —</div>
+            </div>
+          </div>
 
-    <section>
-      <div class="card" id="activeRunCard">
-        <h2>
-          <span id="activeRunTitle">No run selected</span>
-          <span id="activeRunPill" class="pill pill-stopped">Idle</span>
-        </h2>
+          <div class="actions-bar">
+            <button id="stopBtn" class="btn btn-danger" disabled data-i18n="stopBtn">Stop</button>
+            <button id="verifyBtn" class="btn btn-success" disabled data-i18n="verifyBtn">Run Local Verify</button>
+            <button id="watchReplayBtn" class="btn btn-accent" disabled data-i18n="watchReplayBtn">Watch 3D Replay</button>
+          </div>
 
-        <div class="progress-wrap" id="progress-bar">
-          <div class="progress-header">
-            <div class="progress-pct" id="progressPctText">0.0%</div>
-            <div class="progress-meta" id="stepCountText">0 / 0 steps · Iter 0 / 0</div>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" id="progressBarFill"></div>
-          </div>
-        </div>
+          <div id="runErrorBox" class="verify-box fail" style="display:none;"></div>
+          <div id="verifyResultBox" class="verify-box" style="display:none;"></div>
 
-        <div class="stats-grid">
-          <div class="stat">
-            <div class="stat-label" data-i18n="statRewardLabel">Reward / Best</div>
-            <div class="stat-val" id="statReward">—</div>
-            <div class="stat-sub" id="statBestReward">Best: —</div>
+          <div class="charts-grid" style="margin-top:14px;">
+            <div class="chart-box">
+              <div class="chart-title"><span data-i18n="rewardChartTitle">Reward &amp; Best</span><span id="rewardRange"></span></div>
+              <svg id="reward-chart" class="chart-svg" viewBox="0 0 420 150" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="chart-box">
+              <div class="chart-title"><span data-i18n="speedChartTitle">Speed (Avg &amp; Max km/h)</span><span id="speedRange"></span></div>
+              <svg id="speed-chart" class="chart-svg" viewBox="0 0 420 150" preserveAspectRatio="none"></svg>
+            </div>
           </div>
-          <div class="stat">
-            <div class="stat-label" data-i18n="statSpeedLabel">Speed (Avg / Max km/h)</div>
-            <div class="stat-val" id="statSpeed">—</div>
-            <div class="stat-sub" id="statMaxSpeed">Max: —</div>
-          </div>
-          <div class="stat">
-            <div class="stat-label" data-i18n="statThroughputLabel">Throughput</div>
-            <div class="stat-val" id="statSps">—</div>
-            <div class="stat-sub" id="statElapsed">Elapsed: —</div>
-          </div>
-          <div class="stat">
-            <div class="stat-label" data-i18n="statSubmissionLabel">Submission &amp; Verify</div>
-            <div class="stat-val" id="statVerify">—</div>
-            <div class="stat-sub" id="statTrack">Track: —</div>
-          </div>
-        </div>
 
-        <div class="actions-bar">
-          <button id="stopBtn" class="btn btn-danger" disabled data-i18n="stopBtn">Stop</button>
-          <button id="verifyBtn" class="btn btn-success" disabled data-i18n="verifyBtn">Run Local Verify</button>
-        </div>
-
-        <div id="runErrorBox" class="verify-box fail" style="display:none;"></div>
-        <div id="verifyResultBox" class="verify-box" style="display:none;"></div>
-
-        <div class="charts-grid" style="margin-top:14px;">
-          <div class="chart-box">
-            <div class="chart-title"><span data-i18n="rewardChartTitle">Reward &amp; Best</span><span id="rewardRange"></span></div>
-            <svg id="reward-chart" class="chart-svg" viewBox="0 0 420 150" preserveAspectRatio="none"></svg>
+          <div id="cliNextSteps" style="display:none;margin-bottom:14px;">
+            <div class="stat-label" data-i18n="cliCommandsLabel">Verify &amp; pack commands:</div>
+            <pre class="code" id="cliCommandsText"></pre>
           </div>
-          <div class="chart-box">
-            <div class="chart-title"><span data-i18n="speedChartTitle">Speed (Avg &amp; Max km/h)</span><span id="speedRange"></span></div>
-            <svg id="speed-chart" class="chart-svg" viewBox="0 0 420 150" preserveAspectRatio="none"></svg>
+
+          <h2 style="margin-top:6px;" data-i18n="telemetryTitle">Recent Iterations (Telemetry)</h2>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Iter</th>
+                  <th>Steps</th>
+                  <th data-i18n="colProgress">Progress</th>
+                  <th>Reward</th>
+                  <th>Best</th>
+                  <th>Avg km/h</th>
+                  <th>Max km/h</th>
+                  <th>Steps/s</th>
+                </tr>
+              </thead>
+              <tbody id="metricsBody">
+                <tr><td colspan="8" style="text-align:center;color:var(--muted);" data-i18n="waitingData">Waiting for telemetry…</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
-        <div id="cliNextSteps" style="display:none;margin-bottom:14px;">
-          <div class="stat-label" data-i18n="cliCommandsLabel">Verify &amp; pack commands:</div>
-          <pre class="code" id="cliCommandsText"></pre>
-        </div>
-
-        <h2 style="margin-top:6px;" data-i18n="telemetryTitle">Recent Iterations (Telemetry)</h2>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>Iter</th>
-                <th>Steps</th>
-                <th data-i18n="colProgress">Progress</th>
-                <th>Reward</th>
-                <th>Best</th>
-                <th>Avg km/h</th>
-                <th>Max km/h</th>
-                <th>Steps/s</th>
-              </tr>
-            </thead>
-            <tbody id="metricsBody">
-              <tr><td colspan="8" style="text-align:center;color:var(--muted);" data-i18n="waitingData">Waiting for telemetry…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <details class="card">
-        <summary style="cursor:pointer;font-weight:700;font-size:14px;" data-i18n="externalTitle">Connect Custom Python / PyTorch Training (metrics.jsonl)</summary>
-        <p style="font-size:13px;color:var(--muted);margin:10px 0 6px;" id="externalDesc">
-          Any external training script (PyTorch PPO / BC, etc.) only needs to append JSON lines to <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> for automatic discovery and live charts:
-        </p>
-        <pre class="code">import json, pathlib, time
+        <details class="card">
+          <summary style="cursor:pointer;font-weight:700;font-size:14px;" data-i18n="externalTitle">Connect Custom Python / PyTorch Training (metrics.jsonl)</summary>
+          <p style="font-size:13px;color:var(--muted);margin:10px 0 6px;" id="externalDesc">
+            Any external training script (PyTorch PPO / BC, etc.) only needs to append JSON lines to <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> for automatic discovery and live charts:
+          </p>
+          <pre class="code">import json, pathlib, time
 run_dir = pathlib.Path(".rekart-arena-runs/my-ppo-run")
 run_dir.mkdir(parents=True, exist_ok=True)
 with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
@@ -599,18 +941,189 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         "avgSpeedKmh": float(avg_spd), "maxSpeedKmh": float(max_spd),
         "stepsPerSec": int(sps)
     }) + "\\n")</pre>
-      </details>
-    </section>
+        </details>
+      </section>
+    </div>
+
+    <!-- TAB 2: LOCAL 3D REPLAY WORKBENCH -->
+    <div id="replayTabView" class="tab-pane">
+      <aside>
+        <section class="card">
+          <h2>
+            <span data-ri18n="artTitle">Local Official Art &amp; Pack</span>
+            <span id="artStatusPill" class="pill pill-stopped">Procedural White-Box</span>
+          </h2>
+          <div id="artStatusDetail" class="art-path-detail"></div>
+          <form id="artConfigForm">
+            <div class="field">
+              <label for="replayPackInput" data-ri18n="packLabel">BYOA Pack Directory</label>
+              <input id="replayPackInput" placeholder="./.rekart-arena-cache" />
+            </div>
+            <div class="field">
+              <label for="replayArtInput" data-ri18n="artDirLabel">Local Unpacked Art Dir</label>
+              <input id="replayArtInput" placeholder="./my-unpacked-dir" />
+            </div>
+            <button id="applyConfigBtn" type="submit" class="btn btn-primary" data-ri18n="applyConfigBtn">Apply Paths</button>
+            <div id="artConfigMessage" class="verify-box" style="display:none;"></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <h2 data-ri18n="launcherTitle">Record AI Replay / Battle</h2>
+          <form id="recordReplayForm">
+            <div class="field">
+              <label for="replayModeSelect" data-ri18n="modeLabel">Mode</label>
+              <select id="replayModeSelect">
+                <option value="tt" data-ri18n="modeTt">Time Trial (1 AI)</option>
+                <option value="battle" data-ri18n="modeBattle">Multi-Car Battle (2–8 AI)</option>
+                <option value="ghost" data-ri18n="modeGhost">Ghost Compare (2–8 AI)</option>
+              </select>
+            </div>
+            <div class="row-2">
+              <div class="field">
+                <label for="replayTrackSelect" data-ri18n="trackLabel">Track</label>
+                <select id="replayTrackSelect"></select>
+              </div>
+              <div class="field">
+                <label for="replayKartSelect" data-ri18n="kartLabel">Default Kart</label>
+                <select id="replayKartSelect"></select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="replayStepsInput" data-ri18n="stepsLabel">Max Steps (32ms/step)</label>
+              <input id="replayStepsInput" type="number" min="32" max="4000" step="32" value="400" />
+            </div>
+            <div class="field">
+              <label data-ri18n="racersLabel">AI Submissions (dir or .zip)</label>
+              <div id="replayEntriesList"></div>
+              <button id="addRacerBtn" type="button" class="btn btn-sm" style="display:none;margin-top:4px;" data-ri18n="addRacerBtn">+ Add AI Racer</button>
+            </div>
+            <button id="recordReplayBtn" type="submit" class="btn btn-primary" data-ri18n="recordBtn">Record &amp; Watch</button>
+            <div id="recordReplayMessage" class="verify-box" style="display:none;"></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <h2 data-ri18n="importTitle">Import .ksv Replay</h2>
+          <div id="ksvDropZone" class="dropzone" data-ri18n="importDropText">Drop a .ksv file here or click to browse</div>
+          <input id="ksvFileInput" type="file" accept=".ksv" style="display:none;" />
+          <div id="ksvImportMessage" class="verify-box" style="display:none;"></div>
+        </section>
+
+        <section class="card">
+          <h2><span data-ri18n="libraryTitle">Replay Library</span> <span id="replaysCount" class="header-meta">0</span></h2>
+          <div id="replaysList" class="run-list"><div class="empty" data-ri18n="noReplays">No replays yet.</div></div>
+        </section>
+      </aside>
+
+      <section>
+        <div class="card stage-card">
+          <div class="stage-header">
+            <div class="stage-title-group">
+              <span id="replayStageTitle" class="stage-title">3D Replay</span>
+              <span id="replayArtStageBadge" class="pill pill-stopped">Idle</span>
+            </div>
+            <a id="replayDownloadKsvBtn" class="btn btn-sm btn-accent" style="display:none;" href="#" data-ri18n="downloadKsv">Download .ksv</a>
+          </div>
+
+          <div id="replayStageError" class="verify-box fail" style="display:none;margin-bottom:10px;"></div>
+
+          <div class="viewport-shell" id="replayViewport">
+            <div id="replayViewportCanvas"></div>
+            <div id="replayEmptyOverlay" class="viewport-empty" data-ri18n="stageEmpty">Select a replay from the library or record a new one to launch the 3D viewer.</div>
+
+            <div id="hudStandings" class="hud-standings"></div>
+
+            <div class="hud-telemetry">
+              <div class="hud-speed-row">
+                <div><span id="hudSpeedVal" class="hud-speed-num">0</span><span class="hud-speed-unit" data-ri18n="hudSpeed">km/h</span></div>
+                <div id="hudLapVal" class="hud-lap">LAP 1 · 0%</div>
+              </div>
+              <div class="hud-gauge-row">
+                <span class="hud-gauge-label" data-ri18n="hudDrift">DRIFT</span>
+                <div class="hud-gauge-track"><div id="hudDriftFill" class="hud-gauge-fill drift"></div></div>
+              </div>
+              <div class="hud-gauge-row">
+                <span class="hud-gauge-label" data-ri18n="hudExceed">EXCEED</span>
+                <div class="hud-gauge-track"><div id="hudExceedFill" class="hud-gauge-fill exceed"></div></div>
+              </div>
+              <div class="hud-lamps">
+                <span id="hudNitroSlots" style="display:inline-flex;gap:4px;"><span class="nitro-pip">N</span><span class="nitro-pip">N</span></span>
+                <span id="hudMiniLamp" class="hud-lamp" data-ri18n="hudMini">MINI</span>
+                <span id="hudDualLamp" class="hud-lamp" data-ri18n="hudDual">DUAL</span>
+                <span id="hudBoostLamp" class="hud-lamp boost" data-ri18n="hudBoost">NITRO</span>
+                <span id="hudAirLamp" class="hud-lamp air" data-ri18n="hudAir">AIR</span>
+              </div>
+            </div>
+
+            <div class="hud-keys" aria-label="7-Key Inputs">
+              <div class="keys-mod">
+                <span id="keyShift" class="key-cap">SHIFT</span>
+                <div style="display:flex;gap:4px;">
+                  <span id="keyCtrl" class="key-cap">CTRL</span>
+                  <span id="keyExceed" class="key-cap">X</span>
+                </div>
+              </div>
+              <div class="keys-dpad">
+                <span></span><span id="keyUp" class="key-cap">↑</span><span></span>
+                <span id="keyLeft" class="key-cap">←</span><span id="keyDown" class="key-cap">↓</span><span id="keyRight" class="key-cap">→</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <button id="replayPlayBtn" type="button" class="btn btn-sm btn-accent" data-ri18n="play">Play</button>
+            <button id="replayStepBackBtn" type="button" class="btn btn-sm" title="-32ms">-32ms</button>
+            <button id="replayStepFwdBtn" type="button" class="btn btn-sm" title="+32ms">+32ms</button>
+            <button id="replayRestartBtn" type="button" class="btn btn-sm" data-ri18n="restart">Restart</button>
+            <div class="scrubber-wrap">
+              <input id="replayScrubber" type="range" min="0" max="1000" value="0" step="1" />
+              <span id="replayClockText" class="clock-text">00:00.000 / 00:00.000</span>
+            </div>
+            <div id="replaySpeedGroup" class="seg-group">
+              <button type="button" class="seg-btn" data-speed="0.25">0.25×</button>
+              <button type="button" class="seg-btn" data-speed="0.5">0.5×</button>
+              <button type="button" class="seg-btn active" data-speed="1">1×</button>
+              <button type="button" class="seg-btn" data-speed="2">2×</button>
+              <button type="button" class="seg-btn" data-speed="4">4×</button>
+            </div>
+          </div>
+
+          <div class="inspect-bar">
+            <div id="replayCamGroup" class="seg-group">
+              <button type="button" class="seg-btn active" data-cam="chase" data-ri18n="camChase">Chase</button>
+              <button type="button" class="seg-btn" data-cam="topdown" data-ri18n="camTopdown">Top-Down</button>
+              <button type="button" class="seg-btn" data-cam="orbit" data-ri18n="camOrbit">Free Orbit</button>
+              <button type="button" class="seg-btn" data-cam="reset" data-ri18n="camReset">Reset</button>
+            </div>
+            <div class="toggles-wrap">
+              <label class="toggle-chip"><input id="togOfficialArt" type="checkbox" checked /><span data-ri18n="togArt">Official Art</span></label>
+              <label class="toggle-chip"><input id="togSkydome" type="checkbox" checked /><span data-ri18n="togSky">Skydome</span></label>
+              <label class="toggle-chip"><input id="togObstacles" type="checkbox" checked /><span data-ri18n="togObs">Obstacles</span></label>
+              <label class="toggle-chip"><input id="togTrajectory" type="checkbox" checked /><span data-ri18n="togTraj">Trajectory</span></label>
+              <label class="toggle-chip"><input id="togCenterline" type="checkbox" /><span data-ri18n="togCenter">Centerline</span></label>
+              <label class="toggle-chip"><input id="togWireframe" type="checkbox" /><span data-ri18n="togWire">Wireframe</span></label>
+              <label class="toggle-chip"><input id="togDebugPrimitives" type="checkbox" checked /><span data-ri18n="togDebug">Sampler Debug</span></label>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <script>
+  <script type="module">
+    import { createReplayWorkbench } from "/dashboard/replay-panel.js";
+
     const I18N = {
       zh: {
         htmlLang: "zh-CN",
         docTitle: "ReKart Arena · 本地训练控制面板",
         brandTitle: "ReKart Arena · 本地训练控制面板",
+        tabTrain: "训练监控",
+        tabReplay: "3D 回放",
         newRunTitle: "启动本地训练",
         labelTeam: "队伍标识 (team)",
+        labelSampler: "采样策略预设",
         labelSteps: "目标步数",
         labelEnvs: "并行环境数",
         labelEvalSteps: "单轮步数",
@@ -628,6 +1141,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         stopBtn: "停止训练",
         verifyBtn: "一键本地校验",
         verifyingBtn: "正在校验…",
+        watchReplayBtn: "观看 3D 回放",
         rewardChartTitle: "奖励曲线 (Reward & Best)",
         speedChartTitle: "速度曲线 (Avg & Max km/h)",
         cliCommandsLabel: "本地校验与打包命令：",
@@ -649,8 +1163,11 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         htmlLang: "en",
         docTitle: "ReKart Arena · Local Training Control Panel",
         brandTitle: "ReKart Arena · Local Training Control Panel",
+        tabTrain: "Training",
+        tabReplay: "3D Replay",
         newRunTitle: "Start Local Training",
         labelTeam: "Team ID (team)",
+        labelSampler: "Sampler Preset",
         labelSteps: "Target Steps",
         labelEnvs: "Parallel Envs",
         labelEvalSteps: "Eval Steps",
@@ -668,6 +1185,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         stopBtn: "Stop",
         verifyBtn: "Run Local Verify",
         verifyingBtn: "Verifying…",
+        watchReplayBtn: "Watch 3D Replay",
         rewardChartTitle: "Reward & Best",
         speedChartTitle: "Speed (Avg & Max km/h)",
         cliCommandsLabel: "Verify & pack commands:",
@@ -689,8 +1207,11 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         htmlLang: "ko",
         docTitle: "ReKart Arena · 로컬 학습 제어판",
         brandTitle: "ReKart Arena · 로컬 학습 제어판",
+        tabTrain: "학습 모니터",
+        tabReplay: "3D 리플레이",
         newRunTitle: "로컬 학습 시작",
         labelTeam: "팀 식별자 (team)",
+        labelSampler: "샘플러 프리셋",
         labelSteps: "목표 스텝",
         labelEnvs: "병렬 환경 수",
         labelEvalSteps: "평가 스텝",
@@ -708,6 +1229,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         stopBtn: "학습 중지",
         verifyBtn: "로컬 검증 실행",
         verifyingBtn: "검증 중…",
+        watchReplayBtn: "3D 리플레이 보기",
         rewardChartTitle: "보상 추이 (Reward & Best)",
         speedChartTitle: "속도 추이 (Avg & Max km/h)",
         cliCommandsLabel: "검증 및 패키징 명령:",
@@ -738,8 +1260,50 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       return "en";
     }
 
-    const state = { locale: detectLocale(), runs: [], selectedRunId: null, detail: null, verifying: false };
+    const state = {
+      locale: detectLocale(),
+      activeTab: "train",
+      runs: [],
+      selectedRunId: null,
+      detail: null,
+      verifying: false,
+    };
     function t() { return I18N[state.locale] || I18N.en; }
+
+    const replayWorkbench = createReplayWorkbench({ getLocale: () => state.locale });
+    window.__rekartReplayWorkbench = replayWorkbench;
+
+    function switchTab(tab, opts = {}) {
+      const next = tab === "replay" ? "replay" : "train";
+      state.activeTab = next;
+      document.getElementById("trainTabView").classList.toggle("active", next === "train");
+      document.getElementById("replayTabView").classList.toggle("active", next === "replay");
+      document.querySelectorAll("#dashboardTabSwitch .tab-btn").forEach((btn) => {
+        const active = btn.getAttribute("data-tab") === next;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (next === "replay") {
+        replayWorkbench.activate({ replayId: opts.replayId || null });
+      } else {
+        replayWorkbench.deactivate();
+      }
+      try {
+        const url = new URL(window.location.href);
+        if (next === "replay") {
+          url.searchParams.set("tab", "replay");
+          if (opts.replayId) url.searchParams.set("replay", opts.replayId);
+        } else {
+          url.searchParams.delete("tab");
+          url.searchParams.delete("replay");
+        }
+        window.history.replaceState(null, "", url.pathname + url.search);
+      } catch {}
+    }
+
+    document.querySelectorAll("#dashboardTabSwitch .tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+    });
 
     function applyStaticLocale() {
       const d = t();
@@ -760,6 +1324,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       document.querySelectorAll("#dashboardLangSwitch .lang-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.getAttribute("data-lang") === state.locale);
       });
+      replayWorkbench.applyLocale();
     }
 
     document.querySelectorAll("#dashboardLangSwitch .lang-btn").forEach((btn) => {
@@ -878,7 +1443,8 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       document.getElementById("statMaxSpeed").textContent = "Max: " + fmtNum(r.maxSpeedKmh, 1) + " km/h";
       document.getElementById("statSps").textContent = (r.stepsPerSec || 0) + " /s";
       document.getElementById("statElapsed").textContent = "Elapsed: " + fmtNum((r.elapsedMs || 0) / 1000, 1) + " s";
-      document.getElementById("statTrack").textContent = "Track: " + (r.trackId || "—");
+      const samplerTag = r.samplerPreset ? " · " + r.samplerPreset + (r.obsDim ? " (" + r.obsDim + "D)" : "") : "";
+      document.getElementById("statTrack").textContent = "Track: " + (r.trackId || "—") + samplerTag;
 
       const runErrorBox = document.getElementById("runErrorBox");
       if (r.error) {
@@ -908,6 +1474,11 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
 
       document.getElementById("stopBtn").disabled = !(r.managedActive && (r.status === "running" || r.status === "starting"));
       document.getElementById("verifyBtn").disabled = !r.submissionReady || state.verifying;
+
+      const replayTargetId = r.bestReplayPublicId || r.latestReplayPublicId || null;
+      const watchBtn = document.getElementById("watchReplayBtn");
+      watchBtn.disabled = !replayTargetId;
+      watchBtn.dataset.replayId = replayTargetId || "";
 
       const cliBox = document.getElementById("cliNextSteps");
       if (r.submissionReady && r.submissionDir) {
@@ -983,6 +1554,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         const fd = new FormData(e.target);
         const payload = {
           team: fd.get("team"),
+          sampler: String(fd.get("sampler") || "minimal_state").trim() || "minimal_state",
           steps: Number(fd.get("steps")),
           envs: Number(fd.get("envs")),
           evalSteps: Number(fd.get("evalSteps")),
@@ -1031,7 +1603,21 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       }
     });
 
+    document.getElementById("watchReplayBtn").addEventListener("click", () => {
+      const replayId = document.getElementById("watchReplayBtn").dataset.replayId;
+      if (replayId) switchTab("replay", { replayId });
+    });
+
     applyStaticLocale();
+
+    // Honor initial ?tab=replay&replay=<id> deep-link (e.g., from 'rekart-arena replay')
+    const initQs = new URLSearchParams(window.location.search);
+    const initTab = initQs.get("tab");
+    const initReplay = initQs.get("replay");
+    if (initTab === "replay" || initReplay) {
+      switchTab("replay", { replayId: initReplay || null });
+    }
+
     async function pollLoop() {
       try {
         await refreshRuns();
@@ -1048,9 +1634,19 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
 
 export function createDashboardServer({
   runsDir = path.join(process.cwd(), ".rekart-arena-runs"),
+  replaysDir = path.join(process.cwd(), ".rekart-arena-replays"),
+  packDir = null,
+  artDir = null,
 } = {}) {
   const resolvedRunsDir = path.resolve(runsDir);
+  const resolvedReplaysDir = path.resolve(replaysDir);
   fs.mkdirSync(resolvedRunsDir, { recursive: true });
+  fs.mkdirSync(resolvedReplaysDir, { recursive: true });
+
+  const config = {
+    packDir: packDir ? path.resolve(packDir) : null,
+    artDir: artDir ? path.resolve(artDir) : null,
+  };
 
   const activeRuns = new Map();
   let bannedKartsCache = null;
@@ -1062,15 +1658,50 @@ export function createDashboardServer({
     return bannedKartsCache;
   }
 
+  function buildConfigResponse() {
+    const artInfo = resolveArtSource({
+      explicitArtDir: config.artDir,
+      packDir: config.packDir,
+    });
+    return {
+      ok: true,
+      runsDir: resolvedRunsDir,
+      replaysDir: resolvedReplaysDir,
+      packDir: config.packDir,
+      artDir: artInfo.available ? artInfo.artDir : null,
+      configuredArtDir: config.artDir,
+      artAvailable: artInfo.available,
+      artSource: artInfo.source,
+      artReason: artInfo.reason || null,
+      assets: listAvailablePackAssets(config.packDir),
+      submissions: listDiscoverableSubmissions(resolvedRunsDir, activeRuns),
+    };
+  }
+
+  function resolveRequestPackAndArt(urlObj) {
+    const reqPack = urlObj.searchParams.get("pack");
+    const effectivePackDir = reqPack && reqPack.trim() ? path.resolve(reqPack.trim()) : config.packDir;
+    const artInfo = resolveArtSource({
+      explicitArtDir: config.artDir,
+      packDir: effectivePackDir,
+    });
+    return {
+      packDir: effectivePackDir,
+      artDir: artInfo.available ? artInfo.artDir : null,
+      artInfo,
+    };
+  }
+
   function spawnTrainingRun(body) {
     const team = String(body.team || "starter-team").trim() || "starter-team";
+    const sampler = String(body.sampler || "minimal_state").trim() || "minimal_state";
     const steps = Math.max(64, Math.min(2_000_000, Math.trunc(Number(body.steps) || 4096)));
     const envs = Math.max(2, Math.min(32, Math.trunc(Number(body.envs) || 4)));
     const evalSteps = Math.max(16, Math.min(512, Math.trunc(Number(body.evalSteps) || 64)));
     const seed = Number.isFinite(Number(body.seed)) ? Math.trunc(Number(body.seed)) : 42;
     const stepDelayMs = Math.max(0, Math.min(5000, Math.trunc(Number(body.stepDelayMs) || 0)));
     const kartId = String(body.kartId || "demo_kart").trim() || "demo_kart";
-    const packDir = body.packDir ? path.resolve(String(body.packDir)) : null;
+    const reqPackDir = body.packDir ? path.resolve(String(body.packDir)) : null;
     const trackId = body.trackId ? String(body.trackId).trim() : null;
     const runId = body.runId && isValidRunId(String(body.runId))
       ? String(body.runId)
@@ -1086,7 +1717,8 @@ export function createDashboardServer({
       engineId: "rekart_phys",
       trackId: trackId || "arena_verify_track",
       kartId,
-      packDir,
+      packDir: reqPackDir,
+      samplerPreset: sampler,
       status: "starting",
       startedAt: nowIso,
       updatedAt: nowIso,
@@ -1112,6 +1744,7 @@ export function createDashboardServer({
     const cliArgs = [
       TRAIN_SCRIPT_PATH,
       "--team", team,
+      "--sampler", sampler,
       "--steps", String(steps),
       "--envs", String(envs),
       "--eval-steps", String(evalSteps),
@@ -1120,7 +1753,7 @@ export function createDashboardServer({
       "--runs-dir", resolvedRunsDir,
       "--run-id", runId,
     ];
-    if (packDir) cliArgs.push("--pack", packDir);
+    if (reqPackDir) cliArgs.push("--pack", reqPackDir);
     if (trackId) cliArgs.push("--track", trackId);
     if (stepDelayMs > 0) cliArgs.push("--step-delay-ms", String(stepDelayMs));
 
@@ -1160,6 +1793,7 @@ export function createDashboardServer({
       const urlObj = new URL(req.url || "/", "http://127.0.0.1");
       const pathname = urlObj.pathname;
 
+      // 1. HTML Control Panel & Whitelisted Browser ESM Modules
       if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
         const html = renderDashboardHtml(resolvedRunsDir);
         res.writeHead(200, {
@@ -1171,15 +1805,321 @@ export function createDashboardServer({
         return;
       }
 
+      if (req.method === "GET" && Object.prototype.hasOwnProperty.call(STATIC_ESM_WHITELIST, pathname)) {
+        const filePath = STATIC_ESM_WHITELIST[pathname];
+        if (!fs.existsSync(filePath)) {
+          sendJson(res, 404, { ok: false, error: `Asset unavailable: ${pathname}` });
+          return;
+        }
+        const bytes = fs.readFileSync(filePath);
+        sendBytes(res, 200, bytes, "text/javascript; charset=utf-8");
+        return;
+      }
+
+      // 2. Health & Runtime Config
       if (req.method === "GET" && pathname === "/api/health") {
+        const artInfo = resolveArtSource({ explicitArtDir: config.artDir, packDir: config.packDir });
         sendJson(res, 200, {
           ok: true,
           runsDir: resolvedRunsDir,
+          replaysDir: resolvedReplaysDir,
+          packDir: config.packDir,
+          artAvailable: artInfo.available,
           activeProcesses: activeRuns.size,
         });
         return;
       }
 
+      if (req.method === "GET" && pathname === "/api/config") {
+        sendJson(res, 200, buildConfigResponse());
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/config") {
+        const body = await readJsonBody(req);
+        let nextPackDir = config.packDir;
+        let nextArtDir = config.artDir;
+
+        if (body.packDir !== undefined) {
+          const rawPack = String(body.packDir || "").trim();
+          if (!rawPack) {
+            nextPackDir = null;
+          } else {
+            const resolved = path.resolve(rawPack);
+            if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+              sendJson(res, 400, { ok: false, error: `BYOA pack directory does not exist: ${resolved}` });
+              return;
+            }
+            nextPackDir = resolved;
+          }
+        }
+
+        if (body.artDir !== undefined) {
+          const rawArt = String(body.artDir || "").trim();
+          if (!rawArt) {
+            nextArtDir = null;
+          } else {
+            const check = resolveArtSource({ explicitArtDir: rawArt, packDir: nextPackDir });
+            if (!check.available) {
+              sendJson(res, 400, { ok: false, error: check.reason || `Invalid unpacked art directory: ${rawArt}` });
+              return;
+            }
+            nextArtDir = check.artDir;
+          }
+        }
+
+        config.packDir = nextPackDir;
+        config.artDir = nextArtDir;
+        clearArtBridgeCaches();
+        sendJson(res, 200, buildConfigResponse());
+        return;
+      }
+
+      // 3. Local Official Art Bridge Endpoints (zero keys, zero commercial assets in repo)
+      if (req.method === "GET" && pathname.startsWith("/api/art/")) {
+        const { packDir: effPack, artDir: effArt } = resolveRequestPackAndArt(urlObj);
+
+        if (pathname === "/api/art/track-bundle") {
+          const trackId = String(urlObj.searchParams.get("track") || "").trim();
+          if (!isSafeAssetId(trackId)) {
+            sendJson(res, 400, { ok: false, error: "Invalid track parameter" });
+            return;
+          }
+          const bundle = getTrackArtBundle({ trackId, packDir: effPack, artDir: effArt });
+          sendJson(res, 200, bundle);
+          return;
+        }
+
+        if (pathname === "/api/art/track-ktrk") {
+          const trackId = String(urlObj.searchParams.get("track") || "").trim();
+          if (!isSafeAssetId(trackId)) {
+            sendJson(res, 400, { ok: false, error: "Invalid track parameter" });
+            return;
+          }
+          const rawKtrk = readTrackKtrkBytes({ trackId, packDir: effPack });
+          if (!rawKtrk) {
+            sendJson(res, 404, { ok: false, error: `Track KTRK geometry not found: ${trackId}` });
+            return;
+          }
+          sendBytes(res, 200, rawKtrk, "application/octet-stream");
+          return;
+        }
+
+        if (pathname === "/api/art/skydome") {
+          const trackId = String(urlObj.searchParams.get("track") || "").trim();
+          if (!isSafeAssetId(trackId)) {
+            sendJson(res, 400, { ok: false, error: "Invalid track parameter" });
+            return;
+          }
+          const skyBytes = readTrackSkydomeKtrk({ trackId, artDir: effArt });
+          if (!skyBytes) {
+            sendJson(res, 404, { ok: false, error: `Track skydome not available: ${trackId}` });
+            return;
+          }
+          sendBytes(res, 200, skyBytes, "application/octet-stream");
+          return;
+        }
+
+        if (pathname === "/api/art/texture") {
+          const trackId = String(urlObj.searchParams.get("track") || "").trim();
+          const texName = String(urlObj.searchParams.get("name") || "");
+          if (!isSafeAssetId(trackId) || !isSafeTexNameParam(texName)) {
+            sendJson(res, 400, { ok: false, error: "Invalid track or texture name parameter" });
+            return;
+          }
+          const asset = readTrackTextureAsset({ trackId, texName, artDir: effArt });
+          if (!asset) {
+            sendJson(res, 404, { ok: false, error: `Track texture not found: ${texName}` });
+            return;
+          }
+          sendBytes(res, 200, asset.bytes, asset.contentType, {
+            "X-ReKart-Texture-Format": asset.format,
+          });
+          return;
+        }
+
+        if (pathname === "/api/art/track-sidecars") {
+          const trackId = String(urlObj.searchParams.get("track") || "").trim();
+          if (!isSafeAssetId(trackId)) {
+            sendJson(res, 400, { ok: false, error: "Invalid track parameter" });
+            return;
+          }
+          const sidecars = readTrackSidecarsForReplay({ trackId, packDir: effPack });
+          sendJson(res, 200, sidecars);
+          return;
+        }
+
+        if (pathname === "/api/art/kart-model") {
+          const kartId = String(urlObj.searchParams.get("kart") || "").trim();
+          if (!isSafeAssetId(kartId)) {
+            sendJson(res, 400, { ok: false, error: "Invalid kart parameter" });
+            return;
+          }
+          const model = readKartArtModel({ kartId, artDir: effArt });
+          if (!model) {
+            sendJson(res, 404, { ok: false, error: `Kart model not available: ${kartId}` });
+            return;
+          }
+          sendJson(res, 200, model);
+          return;
+        }
+
+        if (pathname === "/api/art/kart-texture") {
+          const kartId = String(urlObj.searchParams.get("kart") || "").trim();
+          const slot = String(urlObj.searchParams.get("slot") || "").trim().toLowerCase();
+          if (!isSafeAssetId(kartId) || !VALID_KART_SLOTS.has(slot)) {
+            sendJson(res, 400, { ok: false, error: "Invalid kart or texture slot parameter" });
+            return;
+          }
+          const tex = readKartTextureAsset({ kartId, slot, artDir: effArt });
+          if (!tex) {
+            sendJson(res, 404, { ok: false, error: `Kart texture not available: ${kartId}/${slot}` });
+            return;
+          }
+          sendBytes(res, 200, tex.bytes, tex.contentType);
+          return;
+        }
+      }
+
+      // 4. Replay Catalog, Recording & `.ksv` Import/Export API
+      if (req.method === "GET" && pathname === "/api/replays") {
+        sendJson(res, 200, {
+          ok: true,
+          replaysDir: resolvedReplaysDir,
+          replays: listReplays({ replaysDir: resolvedReplaysDir, runsDir: resolvedRunsDir }),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/replays/record") {
+        const body = await readJsonBody(req, 256 * 1024);
+        const rawEntries = Array.isArray(body.entries)
+          ? body.entries
+          : Array.isArray(body.submissions)
+            ? body.submissions
+            : [];
+        if (rawEntries.length === 0) {
+          sendJson(res, 400, { ok: false, error: "entries[] must contain at least 1 submission" });
+          return;
+        }
+        const mode = String(body.mode || (rawEntries.length >= 2 ? "battle" : "tt")).trim().toLowerCase();
+        const effPack = body.packDir ? path.resolve(String(body.packDir)) : config.packDir;
+        const maxSteps = Math.max(16, Math.min(4000, Math.trunc(Number(body.maxSteps || body.steps) || 400)));
+        const recorded = await recordReplay({
+          mode,
+          entries: rawEntries,
+          trackId: body.trackId ? String(body.trackId).trim() : null,
+          kartId: body.kartId ? String(body.kartId).trim() : null,
+          packDir: effPack,
+          maxSteps,
+          outDir: resolvedReplaysDir,
+          replayId: body.replayId ? String(body.replayId).trim() : null,
+        });
+        sendJson(res, 201, {
+          ok: true,
+          replayId: recorded.replayId,
+          mode: recorded.replay.mode,
+          trackId: recorded.replay.trackId,
+          durationMs: recorded.replay.durationMs,
+          carCount: recorded.replay.cars.length,
+          ksvBytes: recorded.ksvBytes ? recorded.ksvBytes.byteLength : 0,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/replays/import-ksv") {
+        const ct = String(req.headers["content-type"] || "").toLowerCase();
+        let ksvBytes;
+        let fileName = String(urlObj.searchParams.get("fileName") || "imported.ksv").trim() || "imported.ksv";
+        let effPack = urlObj.searchParams.get("pack")
+          ? path.resolve(String(urlObj.searchParams.get("pack")))
+          : config.packDir;
+        let replayId = urlObj.searchParams.get("replayId")
+          ? String(urlObj.searchParams.get("replayId")).trim()
+          : null;
+
+        if (ct.includes("application/json")) {
+          const body = await readJsonBody(req, 8 * 1024 * 1024);
+          if (typeof body.ksvBase64 !== "string" || !body.ksvBase64.trim()) {
+            sendJson(res, 400, { ok: false, error: "Expected ksvBase64 in JSON payload" });
+            return;
+          }
+          ksvBytes = Buffer.from(body.ksvBase64, "base64");
+          if (body.fileName) fileName = String(body.fileName);
+          if (body.packDir) effPack = path.resolve(String(body.packDir));
+          if (body.replayId) replayId = String(body.replayId).trim();
+        } else {
+          ksvBytes = await readRawBody(req, 6 * 1024 * 1024);
+        }
+
+        if (!ksvBytes || ksvBytes.byteLength < 16) {
+          sendJson(res, 400, { ok: false, error: "Empty or truncated .ksv payload" });
+          return;
+        }
+        const imported = importKsvToReplay({
+          ksvBytes,
+          fileName: path.basename(fileName),
+          packDir: effPack,
+          outDir: resolvedReplaysDir,
+          replayId,
+        });
+        sendJson(res, 201, {
+          ok: true,
+          replayId: imported.replayId,
+          mode: imported.replay.mode,
+          trackId: imported.replay.trackId,
+          durationMs: imported.replay.durationMs,
+          carCount: imported.replay.cars.length,
+        });
+        return;
+      }
+
+      const replayMatch = pathname.match(/^\/api\/replays\/([^/]+?)(?:\/(ksv))?$/);
+      if (req.method === "GET" && replayMatch) {
+        let replayId;
+        try {
+          replayId = decodeURIComponent(replayMatch[1]);
+        } catch {
+          sendJson(res, 400, { ok: false, error: "Invalid replayId encoding" });
+          return;
+        }
+        if (!isValidReplayId(replayId)) {
+          sendJson(res, 400, { ok: false, error: "Invalid replayId format" });
+          return;
+        }
+        const subAction = replayMatch[2] || "";
+        if (subAction === "ksv") {
+          const ksv = loadReplayKsvById({
+            replayId,
+            replaysDir: resolvedReplaysDir,
+            runsDir: resolvedRunsDir,
+          });
+          if (!ksv) {
+            sendJson(res, 404, { ok: false, error: `KSV file not found for replay: ${replayId}` });
+            return;
+          }
+          const safeName = `${replayId.replace(/[^A-Za-z0-9._-]/g, "_")}.ksv`;
+          sendBytes(res, 200, ksv.bytes, "application/octet-stream", {
+            "Content-Disposition": `attachment; filename="${safeName}"`,
+          });
+          return;
+        }
+
+        const doc = loadReplayById({
+          replayId,
+          replaysDir: resolvedReplaysDir,
+          runsDir: resolvedRunsDir,
+          packDir: config.packDir,
+        });
+        if (!doc) {
+          sendJson(res, 404, { ok: false, error: `Replay not found: ${replayId}` });
+          return;
+        }
+        sendJson(res, 200, doc);
+        return;
+      }
+
+      // 5. Training Runs API
       if (req.method === "GET" && pathname === "/api/runs") {
         sendJson(res, 200, {
           ok: true,
@@ -1303,6 +2243,8 @@ export function createDashboardServer({
   return {
     server,
     runsDir: resolvedRunsDir,
+    replaysDir: resolvedReplaysDir,
+    config,
     activeRuns,
     closeAll,
   };
@@ -1313,6 +2255,9 @@ function parseCliArgs(argv) {
     host: "127.0.0.1",
     port: 4180,
     runsDir: path.join(process.cwd(), ".rekart-arena-runs"),
+    replaysDir: path.join(process.cwd(), ".rekart-arena-replays"),
+    packDir: null,
+    artDir: null,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -1321,6 +2266,9 @@ function parseCliArgs(argv) {
     else if (a === "--host" && argv[i + 1]) opts.host = argv[++i];
     else if (a === "--port" && argv[i + 1]) opts.port = Number(argv[++i]);
     else if (a === "--runs-dir" && argv[i + 1]) opts.runsDir = argv[++i];
+    else if (a === "--replays-dir" && argv[i + 1]) opts.replaysDir = argv[++i];
+    else if (a === "--pack" && argv[i + 1]) opts.packDir = argv[++i];
+    else if (a === "--art-dir" && argv[i + 1]) opts.artDir = argv[++i];
     else throw new Error(`Unknown argument for dashboard: ${a}`);
   }
   return opts;
@@ -1329,27 +2277,48 @@ function parseCliArgs(argv) {
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log(`ReKart Arena — Local Training Control Panel
+    console.log(`ReKart Arena — Local Training Control Panel & 3D Replay Studio
 
 Usage:
   node arena/cli/rekart-arena.mjs dashboard [options]
 
 Options:
-  --host <addr>      Bind host (default: 127.0.0.1)
-  --port <port>      Bind port (default: 4180)
-  --runs-dir <dir>   Runs telemetry folder (default: ./.rekart-arena-runs)`);
+  --host <addr>        Bind host (default: 127.0.0.1)
+  --port <port>        Bind port (default: 4180)
+  --runs-dir <dir>     Runs telemetry folder (default: ./.rekart-arena-runs)
+  --replays-dir <dir>  Replays storage folder (default: ./.rekart-arena-replays)
+  --pack <dir>         Local BYOA physics pack dir (auto-detects ./.rekart-arena-cache if present)
+  --art-dir <dir>      Local already-unpacked official art directory`);
     return;
   }
 
-  const handle = createDashboardServer({ runsDir: opts.runsDir });
+  let effectivePackDir = opts.packDir;
+  if (!effectivePackDir) {
+    const autoCache = path.join(process.cwd(), ".rekart-arena-cache");
+    if (fs.existsSync(path.join(autoCache, "tracks.json"))) {
+      effectivePackDir = autoCache;
+    }
+  }
+
+  const handle = createDashboardServer({
+    runsDir: opts.runsDir,
+    replaysDir: opts.replaysDir,
+    packDir: effectivePackDir,
+    artDir: opts.artDir,
+  });
   await new Promise((resolve, reject) => {
     handle.server.once("error", reject);
     handle.server.listen(opts.port, opts.host, resolve);
   });
   const addr = handle.server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : opts.port;
+  const artInfo = resolveArtSource({
+    explicitArtDir: handle.config.artDir,
+    packDir: handle.config.packDir,
+  });
   console.log(
-    `ReKart Arena Training Control Panel listening at http://${opts.host}:${actualPort}/ (runsDir=${handle.runsDir})`
+    `ReKart Arena Control Panel & 3D Replay Studio listening at http://${opts.host}:${actualPort}/ ` +
+      `(runsDir=${handle.runsDir}, replaysDir=${handle.replaysDir}, art=${artInfo.available ? artInfo.source : "procedural"})`
   );
 
   const shutdown = () => {

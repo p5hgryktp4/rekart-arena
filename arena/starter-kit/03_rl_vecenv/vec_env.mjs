@@ -3,27 +3,35 @@
  * ReKart Arena Starter Template 03 — Parallel Node.js Vectorized Environment
  *
  * Drives N concurrent `createArenaEngine("rekart_phys")` (or BYOE `"kartsim"`)
- * instances at 32 ms with the official 7-bit Exceed control mask (0x7F) and the
- * shared reference ray/heightfield/course sampler (`./sampler.mjs`).
+ * instances at 32 ms with the official 7-bit Exceed control mask (0x7F) and any
+ * pluggable sampler (`--sampler <preset-or-path>`).
+ *
+ * Built-in sampler presets:
+ *   - lidar_1d      (default): `./sampler.mjs` (15-ray 1D lidar fan + kinematics, 36D)
+ *   - minimal_state          : `./sampler_minimal_state.mjs` (kinematics + tangent, 16D)
+ *   - grid_2d                : `./sampler_2d_grid.mjs` (3x16x16 local BEV grid, 768D)
+ *   - waypoints_ego          : `../02_bc_colab/sampler.mjs` (6 ego waypoints + kinematics, 32D)
+ *   - <custom.mjs>           : any user ESM sampler exporting `precompute` + `sample`
  *
  * Usage:
  *   # Benchmark 4 concurrent live rekart_phys.wasm environments for 64 steps:
- *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64
+ *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler lidar_1d
  *
- *   # Drive a verified local BYOA pack with a specific track & kart:
- *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart
+ *   # Drive a verified local BYOA pack with a specific track, kart, and sampler:
+ *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart --sampler minimal_state
  *
  *   # Drive external BYOE KartSim secondary engine (separate kartsim:* leaderboard):
  *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --engine kartsim --kartsim-path ./my-kartsim.mjs --envs 2 --steps 32
  *
  *   # JSONL stdio server for Python PPO trainers (`train_ppo.py`):
- *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --stdio --envs 8
+ *   node arena/starter-kit/03_rl_vecenv/vec_env.mjs --stdio --envs 8 --sampler lidar_1d
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   ARENA_CONTROL_BITS,
@@ -31,9 +39,75 @@ import {
   ARENA_STEP_DT_MS,
 } from "../../../WebClient/public/engine/arena-engine-adapter.js";
 import { createLiveArenaTestEngine } from "../../cli/rekart-arena-verify.mjs";
-import { RL_OBS_DIM, precompute, sample } from "./sampler.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export const SAMPLER_PRESETS = Object.freeze({
+  lidar_1d: path.resolve(__dirname, "sampler.mjs"),
+  minimal_state: path.resolve(__dirname, "sampler_minimal_state.mjs"),
+  grid_2d: path.resolve(__dirname, "sampler_2d_grid.mjs"),
+  waypoints_ego: path.resolve(__dirname, "..", "02_bc_colab", "sampler.mjs"),
+});
+
+export function resolveSamplerSpec(samplerInput = null, defaultPreset = "lidar_1d") {
+  const raw = typeof samplerInput === "string" ? samplerInput.trim() : "";
+  const key = raw || defaultPreset;
+  if (Object.prototype.hasOwnProperty.call(SAMPLER_PRESETS, key)) {
+    return {
+      preset: key,
+      samplerPath: SAMPLER_PRESETS[key],
+    };
+  }
+  const resolved = path.resolve(key);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    throw new Error(
+      `Sampler not found: "${key}" (resolved: ${resolved}; presets: ${Object.keys(SAMPLER_PRESETS).join(", ")})`
+    );
+  }
+  return {
+    preset: "custom",
+    samplerPath: resolved,
+  };
+}
+
+export async function loadSamplerModule(samplerPath) {
+  const mod = await import(pathToFileURL(path.resolve(samplerPath)).href);
+  if (typeof mod.createSampler === "function") {
+    const inst = mod.createSampler();
+    if (!inst || typeof inst.sample !== "function") {
+      throw new Error(`Sampler factory in "${samplerPath}" did not return a sample() method`);
+    }
+    return {
+      precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
+      sample: (frame, queries) => inst.sample(frame, queries),
+    };
+  }
+  if (typeof mod.sample !== "function") {
+    throw new Error(`Sampler "${samplerPath}" must export function sample(frameState, queries)`);
+  }
+  return {
+    precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
+    sample: (frame, queries) => mod.sample(frame, queries),
+  };
+}
+
+function extractObsTypedArray(sampleResult) {
+  const raw =
+    sampleResult &&
+    typeof sampleResult === "object" &&
+    !(sampleResult instanceof Float32Array) &&
+    !(sampleResult instanceof Uint8Array)
+      ? sampleResult.obs
+      : sampleResult;
+  if (raw instanceof Float32Array || raw instanceof Uint8Array) {
+    if (raw.length <= 0) {
+      throw new Error("sampler.sample() returned an empty observation array");
+    }
+    return raw;
+  }
+  throw new Error("sampler.sample() must return Float32Array or Uint8Array");
+}
 
 function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -49,14 +123,18 @@ function makeQueries(engine, staticGeometry) {
   };
 }
 
-function computeStepReward(frame, near) {
+/**
+ * Minimal textbook baseline reward: pure forward progress along the course tangent,
+ * with a tiny stall penalty and off-track termination penalty only.
+ * Competitors are encouraged to design their own reward shaping.
+ */
+function computeStepReward(frame, near, outOfBounds = false) {
   const dtSec = ARENA_STEP_DT_MS / 1000.0;
   const alongCourse = near && near.tangent ? dot3(frame.velocity, near.tangent) : frame.forwardSpeed;
-  const progressReward = alongCourse * dtSec * 0.25;
-  const centerPenalty = near ? Math.min(2.0, (near.distance || 0) * 0.04) : 0;
-  const boostBonus = (frame.boostActive ? 0.08 : 0) + (frame.exceedActive ? 0.1 : 0);
-  const driftBonus = frame.drifting && frame.forwardSpeed > 15 ? 0.02 : 0;
-  return progressReward + boostBonus + driftBonus - centerPenalty;
+  const progressReward = alongCourse * dtSec * 0.1;
+  const stallPenalty = (Number(frame.speedKmh) || 0) < 1.0 ? -0.02 : 0.0;
+  const offTrackPenalty = outOfBounds ? -1.0 : 0.0;
+  return progressReward + stallPenalty + offTrackPenalty;
 }
 
 export async function createArenaVecEnv({
@@ -66,9 +144,13 @@ export async function createArenaVecEnv({
   packDir = null,
   trackId = null,
   kartsimPath = null,
+  samplerPath = null,
   maxSteps = 512,
 } = {}) {
   const count = Math.max(1, Math.trunc(Number(numEnvs) || 4));
+  const samplerSpec = resolveSamplerSpec(samplerPath, "lidar_1d");
+  const samplerMod = await loadSamplerModule(samplerSpec.samplerPath);
+
   const envs = [];
   let staticGeometry = null;
   let resolvedTrackId = trackId || "arena_verify_track";
@@ -97,19 +179,29 @@ export async function createArenaVecEnv({
     });
   }
 
-  precompute(staticGeometry);
+  samplerMod.precompute(staticGeometry);
+
+  function sampleObs(frame, queries) {
+    return extractObsTypedArray(samplerMod.sample(frame, queries));
+  }
 
   function resetOne(env) {
     env.stepCount = 0;
     env.episodeReturn = 0;
     const frame = env.engine.reset({ immediateRelease: true });
     env.lastFrame = frame;
-    return { obs: sample(frame, env.queries), frame };
+    return { obs: sampleObs(frame, env.queries), frame };
   }
+
+  // Auto-detect observation dimensions directly from the first live sample() output.
+  const probe = resetOne(envs[0]);
+  const obsDim = probe.obs.length;
+  const obsBytes = probe.obs.byteLength;
 
   return {
     numEnvs: count,
-    obsDim: RL_OBS_DIM,
+    obsDim,
+    obsBytes,
     actionBits: 7,
     stepDtMs: ARENA_STEP_DT_MS,
     engineId,
@@ -117,6 +209,8 @@ export async function createArenaVecEnv({
     trackId: resolvedTrackId,
     kartFromPack,
     trackFromPack,
+    samplerPreset: samplerSpec.preset,
+    samplerPath: samplerSpec.samplerPath,
     reset(indices = null) {
       const targetIndices = Array.isArray(indices)
         ? indices
@@ -131,7 +225,7 @@ export async function createArenaVecEnv({
       for (let i = 0; i < count; i += 1) {
         if (!obsList[i]) {
           const f = envs[i].lastFrame || envs[i].engine.snapshot();
-          obsList[i] = sample(f, envs[i].queries);
+          obsList[i] = sampleObs(f, envs[i].queries);
           frames[i] = f;
         }
       }
@@ -160,11 +254,12 @@ export async function createArenaVecEnv({
         } catch {
           near = null;
         }
-        const reward = computeStepReward(frame, near);
-        env.episodeReturn += reward;
 
         const outOfBounds =
           frame.position[2] < -5.0 || (near && Number.isFinite(near.distance) && near.distance > 35.0);
+        const reward = computeStepReward(frame, near, outOfBounds);
+        env.episodeReturn += reward;
+
         const done = Boolean(frame.finished || outOfBounds || env.stepCount >= maxSteps);
 
         rewards[i] = reward;
@@ -183,7 +278,7 @@ export async function createArenaVecEnv({
           obsList[i] = resetRes.obs;
           frames[i] = resetRes.frame;
         } else {
-          obsList[i] = sample(frame, env.queries);
+          obsList[i] = sampleObs(frame, env.queries);
           frames[i] = frame;
         }
       }
@@ -209,6 +304,7 @@ function parseCliArgs(argv) {
     packDir: null,
     trackId: null,
     kartsimPath: null,
+    samplerPath: null,
     stdio: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -222,6 +318,7 @@ function parseCliArgs(argv) {
     else if (a === "--pack" && argv[i + 1]) args.packDir = argv[++i];
     else if (a === "--track" && argv[i + 1]) args.trackId = argv[++i];
     else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
+    else if (a === "--sampler" && argv[i + 1]) args.samplerPath = argv[++i];
   }
   return args;
 }
@@ -234,6 +331,7 @@ async function runStdioServer(args) {
     packDir: args.packDir,
     trackId: args.trackId,
     kartsimPath: args.kartsimPath,
+    samplerPath: args.samplerPath,
     maxSteps: args.maxSteps,
   });
 
@@ -242,6 +340,7 @@ async function runStdioServer(args) {
       ready: true,
       numEnvs: vec.numEnvs,
       obsDim: vec.obsDim,
+      obsBytes: vec.obsBytes,
       actionBits: vec.actionBits,
       stepDtMs: vec.stepDtMs,
       engineId: vec.engineId,
@@ -249,6 +348,8 @@ async function runStdioServer(args) {
       trackId: vec.trackId,
       kartFromPack: vec.kartFromPack,
       trackFromPack: vec.trackFromPack,
+      samplerPreset: vec.samplerPreset,
+      samplerPath: vec.samplerPath,
     }) + "\n"
   );
 
@@ -266,6 +367,7 @@ async function runStdioServer(args) {
     if (req.cmd === "close") {
       vec.dispose();
       process.stdout.write(JSON.stringify({ ok: true, closed: true }) + "\n");
+      rl.close();
       break;
     }
     if (req.cmd === "reset") {
@@ -304,6 +406,7 @@ async function runBenchmark(args) {
     packDir: args.packDir,
     trackId: args.trackId,
     kartsimPath: args.kartsimPath,
+    samplerPath: args.samplerPath,
     maxSteps: args.maxSteps,
   });
 
@@ -328,7 +431,7 @@ async function runBenchmark(args) {
     lastRes.infos.reduce((acc, info) => acc + info.speedKmh, 0) / Math.max(1, lastRes.infos.length);
 
   console.log(
-    `PASS ArenaVecEnv engine=${vec.engineId} track=${vec.trackId} kart=${vec.kartId} envs=${vec.numEnvs} steps=${args.steps} totalEnvSteps=${totalEnvSteps} ` +
+    `PASS ArenaVecEnv engine=${vec.engineId} track=${vec.trackId} kart=${vec.kartId} sampler=${vec.samplerPreset} envs=${vec.numEnvs} steps=${args.steps} totalEnvSteps=${totalEnvSteps} ` +
       `obsDim=${vec.obsDim} elapsedMs=${elapsedMs.toFixed(2)} throughput=${stepsPerSec.toFixed(0)} steps/s ` +
       `meanSpeedKmh=${meanSpeedKmh.toFixed(2)}`
   );

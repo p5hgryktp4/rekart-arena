@@ -2,6 +2,8 @@
 
 Build, verify, package, and encrypt a compliant ReKart Arena v2 AI submission in under 10 minutes.
 
+> **Minimal Textbook Baselines Only:** Every starter template below is intentionally simple so you can verify your end-to-end training, replay, and submission loop quickly without locking you into a single representation. Competitors are completely free to design custom samplers, observation tensors, reward shaping, network architectures, and training algorithms within the competition budgets.
+
 ## Competition Runtime & Hard Limits
 
 | Parameter | Official Requirement |
@@ -13,11 +15,24 @@ Build, verify, package, and encrypt a compliant ReKart Arena v2 AI submission in
 | Sampler budget | Precompute `<= 2000 ms`, static cache `<= 64 MB`, step P99 `<= 0.5 ms` (hard kill `3.0 ms`), obs output `<= 64 KB` |
 | Model budget | `<= 36_000_000 MACs/step`, total auxiliary/recurrent state `<= 16 KB` (`16_384` bytes), single-core P99 `<= 2.0 ms`, end-to-end P99 `<= 2.5 ms` (hard kill `8.0 ms`) |
 
+## Distinct Minimal Baseline Sampling Paradigms
+
+All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo.py`, and `rekart-arena train`) are **sampler-pluggable via `--sampler <preset-or-path>`** and auto-detect `obsDim` directly from your sampler's first output:
+
+| Paradigm | Preset (`--sampler`) | File | Obs Shape / Bytes | Queries Used |
+|---|---|---|---|---|
+| Minimal rule smoke test | — | `01_rule_bot/sampler.mjs` | `16` floats (`64 B`) | Nearest course + 3-ray fan |
+| **1. Ego-Frame Future Waypoints** | `waypoints_ego` | `02_bc_colab/sampler.mjs` | `32` floats (`128 B`) | Cached `routeSections` only (zero rays, zero heightfield) |
+| **2. Pure 1D Horizontal Lidar** | `lidar_1d` | `03_rl_vecenv/sampler.mjs` | `36` floats (`144 B`) | Single batched 15-ray `queryRaysBatch` (zero heightfield, zero course query) |
+| **3. 2D Local BEV Grid (CNN)** | `grid_2d` | `03_rl_vecenv/sampler_2d_grid.mjs` | `3x16x16 = 768` floats (`3,072 B`) | Heightfield + rays + cached route ribbon (zero RGB textures) |
+| **4. Minimal Kinematics + Tangent** | `minimal_state` | `03_rl_vecenv/sampler_minimal_state.mjs` | `16` floats (`64 B`) | Single `queryCourseNearest` only (zero rays, zero heightfield, zero grid) |
+| **Custom Competitor Sampler** | `./my_sampler.mjs` | Any standalone `.mjs` | Any `<= 64 KB` | Any subset of the 4 official read-only primitives |
+
 ## Starter Templates & Reference Guides
 
-1. **`01_rule_bot/`** — Zero-training deterministic rule-following bot (`sampler.mjs` + valid 112-MAC `model.onnx`). Passes `rekart-arena verify` out of the box.
-2. **`02_bc_colab/`** — Behavioral cloning pipeline (`sampler.mjs` + `bc_train_and_export.py` + `colab_quickstart.ipynb` + `requirements.txt`) ready for free Colab T4, exporting ONNX Opset 17 + optional INT8 quantization.
-3. **`03_rl_vecenv/`** — Parallel Node.js `vec_env.mjs` driving `N` concurrent live `rekart_phys.wasm` (or BYOE `kartsim`) instances at `32 ms`, clean PPO baseline `train_ppo.py`, `export_onnx.py`, `requirements.txt`, vector `sampler.mjs` (36D), and **2D CNN local heightfield + ray obstacle grid rasterizer** `sampler_2d_grid.mjs` (`3x16x16 = 768` floats, `3,072 B`, zero RGB textures!).
+1. **`01_rule_bot/`** — Minimal deterministic rule-following smoke test (`sampler.mjs` + valid 112-MAC `model.onnx`). Passes `rekart-arena verify` out of the box.
+2. **`02_bc_colab/`** — Behavioral cloning pipeline (`sampler.mjs` ego-frame future waypoints + `bc_train_and_export.py` + `colab_quickstart.ipynb` + `requirements.txt`) exporting ONNX Opset 17 + optional INT8 quantization.
+3. **`03_rl_vecenv/`** — Sampler-pluggable parallel Node.js `vec_env.mjs` driving `N` concurrent live `rekart_phys.wasm` (or BYOE `kartsim`) instances at `32 ms` with a minimal progress-only baseline reward, clean PPO baseline `train_ppo.py`, `export_onnx.py`, plus `sampler.mjs` (`lidar_1d`), `sampler_2d_grid.mjs` (`grid_2d`), and `sampler_minimal_state.mjs` (`minimal_state`).
 4. **[KARTSIM-BYOE.md](./KARTSIM-BYOE.md)** — Copyable external KartSim secondary engine wrapper contract & `kartsim:*` separate leaderboard guide.
 5. **[../byoa/BYOA-SCHEMA.md](../byoa/BYOA-SCHEMA.md)** — Complete intermediate BYOA AssetPack schema, canonical SHA-256 verification algorithm, and `--extractor` hook contract.
 6. **[../SUBMISSION-GUIDE.md](../SUBMISSION-GUIDE.md)** — Complete sampler + ONNX model submission contract, one-command `prepare` / `upload` CLI workflow, board keys & error codes.
@@ -28,7 +43,7 @@ Build, verify, package, and encrypt a compliant ReKart Arena v2 AI submission in
 # 1. Initialize offline CC0 Demo Pack cache (defaults to ./.rekart-arena-cache)
 node arena/cli/rekart-arena.mjs init --demo
 
-# 2. Verify the ready-to-run starter bot against live rekart_phys.wasm
+# 2. Verify the ready-to-run starter smoke test against live rekart_phys.wasm
 #    (auto-enforces BYOA banned-karts.json + official-hashes.json + child-process sampler isolation)
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
 
@@ -43,12 +58,18 @@ node arena/cli/rekart-arena.mjs submit /tmp/submission.zip \
   --out /tmp/encrypted-bundle.json
 ```
 
-For RL training throughput & BYOA pack checks:
+For pluggable RL training, benchmarks, and BYOA packs:
 
 ```sh
-# Benchmark 4 parallel live rekart_phys.wasm environments (zero Python deps)
-node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64
+# Benchmark 4 parallel live rekart_phys.wasm environments with any sampler preset or custom path
+node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler lidar_1d
+node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler minimal_state
+node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler waypoints_ego
+node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler ./path/to/my_sampler.mjs
+
+# Run zero-dependency starter trainer (auto-records best/latest .replay.json + .ksv)
+node arena/cli/rekart-arena.mjs train --sampler minimal_state --steps 1024 --envs 4
 
 # Drive a verified local BYOA pack with a specific track and kart
-node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart
+node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart --sampler lidar_1d
 ```

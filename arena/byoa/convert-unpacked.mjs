@@ -75,7 +75,7 @@ const REC_CULL = 0x0645;
 
 const f32 = Math.fround;
 
-const IDENT_MAT4 = new Float32Array([
+export const IDENT_MAT4 = new Float32Array([
   1, 0, 0, 0,
   0, 1, 0, 0,
   0, 0, 1, 0,
@@ -86,7 +86,7 @@ const IDENT_MAT4 = new Float32Array([
 // Scalar float32 matrix & winding helpers (matches 0-ULP scene transform math)
 // ---------------------------------------------------------------------------
 
-function rtsToMat4(tr) {
+export function rtsToMat4(tr) {
   const { r, t, s } = tr;
   const sx = f32(s[0]);
   const sy = f32(s[1]);
@@ -99,7 +99,7 @@ function rtsToMat4(tr) {
   ]);
 }
 
-function mulMat4(a, b) {
+export function mulMat4(a, b) {
   const out = new Float32Array(16);
   for (let row = 0; row < 3; row += 1) {
     const rb = row * 4;
@@ -122,7 +122,7 @@ function mulMat4(a, b) {
   return out;
 }
 
-function det3Mat4(m) {
+export function det3Mat4(m) {
   return (
     m[0] * (m[5] * m[10] - m[6] * m[9]) -
     m[1] * (m[4] * m[10] - m[6] * m[8]) +
@@ -144,7 +144,7 @@ function hasRoadProp(rawProps) {
   return false;
 }
 
-function expandIndices(geo, recVer, flipWinding) {
+export function expandIndices(geo, recVer, flipWinding) {
   const raw = geo.indices;
   const gmode = geo.gmode;
   if (!raw || raw.length < 3) return [];
@@ -209,7 +209,7 @@ function expandIndices(geo, recVer, flipWinding) {
 // Zero-Key Binary `.1s` Scene Graph Reader (Geometry + Properties Only)
 // ---------------------------------------------------------------------------
 
-class SceneGraphReader {
+export class SceneGraphReader {
   constructor(buf) {
     this.buf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
     this.view = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
@@ -947,7 +947,17 @@ export function wrapKobs(obsObj, level = 6) {
  */
 export function convertOneSToKtrk(rawBytes) {
   const reader = new SceneGraphReader(rawBytes);
-  const { val: root } = reader.readSceneNode(12);
+  const headVer = reader.len >= 4 && reader.u16(0) === TAG_DEF ? reader.u16(2) : -1;
+  const rootOffset =
+    headVer === REC_NODE ||
+    headVer === REC_BILLBOARD ||
+    headVer === REC_CAMERA ||
+    headVer === REC_TRILIST ||
+    headVer === REC_TRISTRIP ||
+    headVer === REC_MESH_INDEXED
+      ? 0
+      : 12;
+  const { val: root } = reader.readSceneNode(rootOffset);
   const meshes = [];
 
   function walk(node, pmat, inhTex) {
@@ -1577,6 +1587,13 @@ export function convertUnpackedDirectory({
     kartsConverted = Math.max(0, totalFromRes - kartsCopied);
     skippedKarts = kartRes.skipped || [];
   }
+
+  // Write non-hashed local art source hint (ignored by official-hashes.mjs)
+  fs.writeFileSync(
+    path.join(resolvedOut, ".local-art-source.json"),
+    JSON.stringify({ unpackedDir: resolvedIn, updatedAt: new Date().toISOString() }, null, 2) + "\n",
+    "utf8"
+  );
 
   return {
     ok: true,

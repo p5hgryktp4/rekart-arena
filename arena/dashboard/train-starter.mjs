@@ -2,11 +2,14 @@
 /*
  * ReKart Arena — Zero-Dependency Starter Policy Trainer (`rekart-arena train`)
  *
- * Runs an evolutionary policy search over a lightweight 2-layer MLP (36 -> 16 -> 7)
- * directly on parallel live `rekart_phys.wasm` (`ArenaVecEnv`) instances, streaming
- * structured progress (`status.json` + `metrics.jsonl`) so the Local Training Control
- * Panel (`serve-dashboard.mjs`) can display real-time progress, reward/speed curves,
- * throughput, and one-click pre-flight verification.
+ * Runs a deliberately simple evolutionary baseline over a lightweight 2-layer MLP
+ * (`obsDim -> 16 -> 7`, zero hand-tuned driving priors) directly on parallel live
+ * `rekart_phys.wasm` (`ArenaVecEnv`) instances, streaming structured progress
+ * (`status.json` + `metrics.jsonl`) and auto-recording replay telemetry
+ * (`replays/best.{replay.json,ksv}` & `replays/latest.{replay.json,ksv}`).
+ *
+ * Supports pluggable samplers (`--sampler minimal_state | lidar_1d | waypoints_ego | grid_2d | <path.mjs>`)
+ * and local BYOA track/kart packs (`--pack`, `--track`, `--kart-id`).
  *
  * Exports a fully spec-compliant submission (`manifest.json`, `sampler.mjs`, `model.onnx`)
  * to `<runDir>/submission/` that passes `rekart-arena verify` out of the box.
@@ -19,19 +22,33 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
-import { ARENA_CONTROL_BITS, ARENA_ENGINE_IDS } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
+  ARENA_CONTROL_BITS,
+  ARENA_ENGINE_IDS,
+  ARENA_STEP_DT_MS,
+} from "../../WebClient/public/engine/arena-engine-adapter.js";
+import { encodeGhostTapesToKsv } from "../../WebClient/public/play/ksv-codec.js";
 import { buildMinimalValidOnnxLinearModel } from "../cli/onnx-static-audit.mjs";
+import { createLiveArenaTestEngine } from "../cli/rekart-arena-verify.mjs";
 import { ARENA_SUBMISSION_SCHEMA } from "../cli/submission-spec.mjs";
-import { RL_OBS_BYTES, RL_OBS_DIM } from "../starter-kit/03_rl_vecenv/sampler.mjs";
-import { createArenaVecEnv } from "../starter-kit/03_rl_vecenv/vec_env.mjs";
+import { buildGhostRecordFromFrames } from "../judge/race-runner.mjs";
+import {
+  createArenaVecEnv,
+  loadSamplerModule,
+  resolveSamplerSpec,
+} from "../starter-kit/03_rl_vecenv/vec_env.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const SAMPLER_SRC_PATH = path.resolve(__dirname, "..", "starter-kit", "03_rl_vecenv", "sampler.mjs");
 
 export const TRAINING_STATUS_SCHEMA = "rekart-arena-training-status/v1";
+export const ARENA_REPLAY_SCHEMA = "rekart-arena-replay/v1";
 export const POLICY_HIDDEN_DIM = 16;
 export const POLICY_OUT_DIM = 7;
+
+const REPLAY_THROTTLE_MS = 2500;
+const REPLAY_MAX_STEPS_CAP = 320;
+
+let atomicWriteSeq = 0;
 
 function createRng(seed) {
   let s = (Number(seed) >>> 0) || 0x13579bdf;
@@ -77,16 +94,29 @@ export function createDefaultRunId(team = "starter-team") {
   return `${slug}-${stamp}-${rand}`;
 }
 
-function atomicWriteJson(filePath, obj) {
+function atomicWriteFile(filePath, data, encoding = null) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  atomicWriteSeq += 1;
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${atomicWriteSeq}.tmp`;
+  if (encoding) {
+    fs.writeFileSync(tmpPath, data, encoding);
+  } else {
+    fs.writeFileSync(tmpPath, data);
+  }
   fs.renameSync(tmpPath, filePath);
 }
 
-function createInitialPolicy(rand) {
-  const inDim = RL_OBS_DIM;
+function atomicWriteJson(filePath, obj) {
+  atomicWriteFile(filePath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+}
+
+function roundScaled(v, scale = 1e4) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * scale) / scale : 0;
+}
+
+function createInitialPolicy(inDim, rand) {
   const hDim = POLICY_HIDDEN_DIM;
   const outDim = POLICY_OUT_DIM;
 
@@ -95,48 +125,22 @@ function createInitialPolicy(rand) {
   const w2 = new Float32Array(outDim * hDim);
   const b2 = new Float32Array(outDim);
 
-  // Small deterministic random base
-  for (let i = 0; i < w1.length; i += 1) w1[i] = gaussianRng(rand) * 0.04;
-  for (let i = 0; i < w2.length; i += 1) w2[i] = gaussianRng(rand) * 0.04;
+  // Clean small Gaussian init (sigma=0.05); no hand-engineered steering/drift/boost priors.
+  for (let i = 0; i < w1.length; i += 1) w1[i] = gaussianRng(rand) * 0.05;
+  for (let i = 0; i < w2.length; i += 1) w2[i] = gaussianRng(rand) * 0.05;
 
-  // Mild driving warm-start priors on obs[15]=lateralOffset, obs[16]=headingSin,
-  // obs[29]=nitroSlots, obs[31]=miniBoostReady, obs[32]=exceedGauge
-  // Hidden unit 0: positive steering need (turn right)
-  w1[0 * inDim + 16] = 1.6;
-  w1[0 * inDim + 15] = -0.7;
-  // Hidden unit 1: negative steering need (turn left)
-  w1[1 * inDim + 16] = -1.6;
-  w1[1 * inDim + 15] = 0.7;
-  // Hidden unit 2: sharp turn magnitude for drift
-  w1[2 * inDim + 16] = 1.2;
-  w1[2 * inDim + 19] = 0.4;
-  b1[2] = -0.45;
-  // Hidden unit 3: boost / mini-boost readiness
-  w1[3 * inDim + 29] = 1.0;
-  w1[3 * inDim + 31] = 1.4;
-  // Hidden unit 4: exceed readiness
-  w1[4 * inDim + 32] = 1.4;
-  b1[4] = -0.5;
+  // Mild forward throttle / anti-reverse bias only
+  b2[0] = 0.5;
+  b2[1] = -0.5;
 
-  // Action head priors (0:UP, 1:DOWN, 2:LEFT, 3:RIGHT, 4:DRIFT, 5:BOOST, 6:EXCEED)
-  b2[0] = 1.2; // Always throttle unless learned otherwise
-  b2[1] = -1.2; // Avoid reverse by default
-  b2[2] = -0.18;
-  w2[2 * hDim + 1] = 1.5; // LEFT
-  b2[3] = -0.18;
-  w2[3 * hDim + 0] = 1.5; // RIGHT
-  b2[4] = -0.55;
-  w2[4 * hDim + 2] = 1.0; // DRIFT
-  b2[5] = -0.25;
-  w2[5 * hDim + 3] = 1.2; // BOOST
-  b2[6] = -0.35;
-  w2[6 * hDim + 4] = 1.2; // EXCEED
-
-  return { w1, b1, w2, b2 };
+  return { inDim, hDim, outDim, w1, b1, w2, b2 };
 }
 
 function clonePolicy(p) {
   return {
+    inDim: p.inDim,
+    hDim: p.hDim,
+    outDim: p.outDim,
     w1: new Float32Array(p.w1),
     b1: new Float32Array(p.b1),
     w2: new Float32Array(p.w2),
@@ -164,10 +168,7 @@ function blendPolicy(base, winner, alpha = 0.65) {
 }
 
 function forwardPolicyMask(policy, obs, hBuf) {
-  const inDim = RL_OBS_DIM;
-  const hDim = POLICY_HIDDEN_DIM;
-  const outDim = POLICY_OUT_DIM;
-  const { w1, b1, w2, b2 } = policy;
+  const { inDim, hDim, outDim, w1, b1, w2, b2 } = policy;
 
   for (let j = 0; j < hDim; j += 1) {
     let acc = b1[j];
@@ -192,10 +193,180 @@ function forwardPolicyMask(policy, obs, hBuf) {
   return mask & ARENA_CONTROL_BITS.MASK;
 }
 
-function exportSubmission({ submissionDir, team, kartId, policy }) {
+function extractObsArray(raw) {
+  const arr =
+    raw && typeof raw === "object" && !(raw instanceof Float32Array) && !(raw instanceof Uint8Array)
+      ? raw.obs
+      : raw;
+  return arr;
+}
+
+function makeReplayQueries(engine, staticGeometry) {
+  return {
+    queryRaysBatch: (origins, dirs, maxDist, flags = 0) =>
+      engine.queryRaysBatch(origins, dirs, maxDist, flags),
+    queryHeightfieldBatch: (points, opts) => engine.queryHeightfieldBatch(points, opts),
+    queryCourseNearest: (pt) => engine.queryCourseNearest(pt),
+    getStaticGeometry: () => staticGeometry,
+  };
+}
+
+function packCompactReplayFrame(frame, mask) {
+  const pos = Array.isArray(frame.position) ? frame.position : [0, 0, 0];
+  const q = Array.isArray(frame.orientation) ? frame.orientation : [1, 0, 0, 0];
+  const vel = Array.isArray(frame.velocity) ? frame.velocity : [0, 0, 0];
+  return [
+    Math.round(Number(frame.timeMs) || 0),
+    roundScaled(pos[0], 1e4),
+    roundScaled(pos[1], 1e4),
+    roundScaled(pos[2], 1e4),
+    roundScaled(q[0], 1e5),
+    roundScaled(q[1], 1e5),
+    roundScaled(q[2], 1e5),
+    roundScaled(q[3], 1e5),
+    roundScaled(vel[0], 1e4),
+    roundScaled(vel[1], 1e4),
+    roundScaled(vel[2], 1e4),
+    roundScaled(frame.speedKmh, 1e2),
+    (Number(mask) | 0) & ARENA_CONTROL_BITS.MASK,
+    roundScaled(frame.driftGauge, 1e4),
+    Number(frame.nitroSlots) || 0,
+    frame.boostActive ? 1 : 0,
+    frame.miniBoostReady ? 1 : 0,
+    frame.dualBoostReady ? 1 : 0,
+    roundScaled(frame.exceedGauge, 1e4),
+    frame.exceedActive ? 1 : 0,
+    frame.drifting ? 1 : 0,
+    frame.grounded ? 1 : 0,
+    Number(frame.lap) || 0,
+    roundScaled(frame.lapProgress, 1e3),
+  ];
+}
+
+function recordDeterministicReplay({
+  replayHandle,
+  replaySampler,
+  policy,
+  hBuf,
+  maxSteps,
+  runId,
+  team,
+  trackId,
+  kartId,
+  samplerPreset,
+  replaysDir,
+}) {
+  const { engine, staticGeometry } = replayHandle;
+  const queries = makeReplayQueries(engine, staticGeometry);
+  const stepLimit = Math.max(2, Math.min(Number(maxSteps) || 256, REPLAY_MAX_STEPS_CAP));
+
+  const initFrame = engine.reset({ immediateRelease: true });
+  let curFrame = { ...initFrame, timeMs: 0 };
+
+  const rawFrames = [curFrame];
+  const rawMasks = [0];
+  const compactFrames = [packCompactReplayFrame(curFrame, 0)];
+  let maxSpeedKmh = Number(curFrame.speedKmh) || 0;
+  let finished = Boolean(curFrame.finished);
+  let finishTimeMs = finished ? 0 : null;
+
+  for (let s = 0; s < stepLimit; s += 1) {
+    const obs = extractObsArray(replaySampler.sample(curFrame, queries));
+    const mask = forwardPolicyMask(policy, obs, hBuf);
+    const nextFrame = engine.step(ARENA_STEP_DT_MS, mask);
+    const simTimeMs = (s + 1) * ARENA_STEP_DT_MS;
+    const stamped = { ...nextFrame, timeMs: simTimeMs };
+
+    rawFrames.push(stamped);
+    rawMasks.push(mask);
+    compactFrames.push(packCompactReplayFrame(stamped, mask));
+
+    const spd = Number(stamped.speedKmh) || 0;
+    if (spd > maxSpeedKmh) maxSpeedKmh = spd;
+
+    if (stamped.finished) {
+      finished = true;
+      finishTimeMs = simTimeMs;
+      break;
+    }
+
+    let near = null;
+    try {
+      near = queries.queryCourseNearest(stamped.position);
+    } catch {
+      near = null;
+    }
+    const outOfBounds =
+      stamped.position[2] < -5.0 || (near && Number.isFinite(near.distance) && near.distance > 35.0);
+    if (outOfBounds && s >= 1) {
+      break;
+    }
+    curFrame = stamped;
+  }
+
+  const ghostRecord = buildGhostRecordFromFrames({
+    trackId,
+    kartId,
+    driverId: "demo_driver",
+    physicsBackend: ARENA_ENGINE_IDS.PRIMARY,
+    frames: rawFrames,
+    masks: rawMasks,
+    stepDtMs: ARENA_STEP_DT_MS,
+    riderName: team,
+  });
+  const ksvEncoded = encodeGhostTapesToKsv([ghostRecord], {
+    trackId,
+    title: `ReKart Arena ${runId}`,
+    description: `team=${team} sampler=${samplerPreset}`,
+    playerNames: [team],
+  });
+
+  const createdAt = new Date().toISOString();
+  const baseReplay = {
+    schema: ARENA_REPLAY_SCHEMA,
+    runId,
+    mode: "tt",
+    trackId,
+    kartId,
+    stepDtMs: ARENA_STEP_DT_MS,
+    createdAt,
+    cars: [
+      {
+        slot: 0,
+        label: team,
+        team,
+        kartId,
+        finishTimeMs,
+        finished,
+        maxSpeedKmh: roundScaled(maxSpeedKmh, 1e2),
+        frames: compactFrames,
+      },
+    ],
+  };
+
+  fs.mkdirSync(replaysDir, { recursive: true });
+  for (const replayId of ["best", "latest"]) {
+    atomicWriteJson(path.join(replaysDir, `${replayId}.replay.json`), {
+      ...baseReplay,
+      replayId,
+    });
+    atomicWriteFile(path.join(replaysDir, `${replayId}.ksv`), ksvEncoded.bytes);
+  }
+
+  return {
+    replaysDir,
+    bestReplayId: "best",
+    latestReplayId: "latest",
+    frameCount: compactFrames.length,
+    ksvBytes: ksvEncoded.bytes.byteLength,
+  };
+}
+
+function exportSubmission({ submissionDir, team, kartId, policy, samplerPath, obsDim }) {
   fs.mkdirSync(submissionDir, { recursive: true });
+  const obsBytes = obsDim * 4;
   const onnxBytes = buildMinimalValidOnnxLinearModel({
-    inDim: RL_OBS_DIM,
+    inDim: obsDim,
     hiddenDim: POLICY_HIDDEN_DIM,
     outDim: POLICY_OUT_DIM,
     opset: 17,
@@ -206,18 +377,18 @@ function exportSubmission({ submissionDir, team, kartId, policy }) {
     producerName: "rekart-arena-starter-trainer",
   });
   const modelPath = path.join(submissionDir, "model.onnx");
-  const samplerPath = path.join(submissionDir, "sampler.mjs");
+  const outSamplerPath = path.join(submissionDir, "sampler.mjs");
   const manifestPath = path.join(submissionDir, "manifest.json");
 
   fs.writeFileSync(modelPath, onnxBytes);
-  fs.copyFileSync(SAMPLER_SRC_PATH, samplerPath);
+  fs.copyFileSync(samplerPath, outSamplerPath);
 
   const manifest = {
     schema: ARENA_SUBMISSION_SCHEMA,
     team,
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     kartId,
-    stepDtMs: 32,
+    stepDtMs: ARENA_STEP_DT_MS,
     speedTier: "official_default",
     sampler: {
       path: "sampler.mjs",
@@ -227,16 +398,18 @@ function exportSubmission({ submissionDir, team, kartId, policy }) {
       path: "model.onnx",
       opset: 17,
     },
-    obsBytes: RL_OBS_BYTES,
+    obsBytes,
     hiddenStateBytes: 0,
   };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
   return {
     submissionDir,
     modelPath,
-    samplerPath,
+    samplerPath: outSamplerPath,
     manifestPath,
     modelBytes: onnxBytes.byteLength,
+    obsDim,
+    obsBytes,
   };
 }
 
@@ -253,15 +426,19 @@ export async function runStarterTraining(options = {}) {
   const rawTargetSteps = Math.max(stepsPerIter, Math.trunc(Number(options.steps) || 4096));
   const totalIterations = Math.max(1, Math.ceil(rawTargetSteps / stepsPerIter));
   const targetSteps = totalIterations * stepsPerIter;
+  const maxSteps = Math.max(evalSteps + 16, 256);
   const seed = Number.isFinite(Number(options.seed)) ? Math.trunc(Number(options.seed)) : 42;
   const stepDelayMs = Math.max(0, Math.min(5000, Math.trunc(Number(options.stepDelayMs) || 0)));
   const kartId = String(options.kartId || "demo_kart").trim() || "demo_kart";
   const packDir = options.packDir ? path.resolve(options.packDir) : null;
   const trackId = options.trackId ? String(options.trackId).trim() : null;
+  const requestedSampler =
+    String(options.sampler || options.samplerPath || "minimal_state").trim() || "minimal_state";
   const runsDir = path.resolve(options.runsDir || path.join(process.cwd(), ".rekart-arena-runs"));
   const runId = sanitizeSlug(options.runId || createDefaultRunId(team));
   const runDir = path.join(runsDir, runId);
   const submissionDir = path.join(runDir, "submission");
+  const replaysDir = path.join(runDir, "replays");
   const statusPath = path.join(runDir, "status.json");
   const metricsPath = path.join(runDir, "metrics.jsonl");
 
@@ -285,6 +462,12 @@ export async function runStarterTraining(options = {}) {
     trackId: trackId || "arena_verify_track",
     kartId,
     packDir,
+    samplerPreset: requestedSampler,
+    samplerPath: null,
+    obsDim: null,
+    obsBytes: 0,
+    latestReplayId: null,
+    bestReplayId: null,
     status: "running",
     pid: process.pid,
     startedAt: startedAtIso,
@@ -310,22 +493,50 @@ export async function runStarterTraining(options = {}) {
   atomicWriteJson(statusPath, statusObj);
 
   let vec = null;
+  let replayHandle = null;
+  let replaySampler = null;
   const rand = createRng(seed);
-  let bestPolicy = createInitialPolicy(rand);
-  let bestReward = -Infinity;
   const hBuf = new Float32Array(POLICY_HIDDEN_DIM);
 
+  async function ensureReplayRunner(samplerSpec) {
+    if (!replayHandle) {
+      replayHandle = await createLiveArenaTestEngine({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        kartId,
+        packDir,
+        trackId,
+      });
+      replaySampler = await loadSamplerModule(samplerSpec.samplerPath);
+      replaySampler.precompute(replayHandle.staticGeometry);
+    }
+  }
+
   try {
+    const samplerSpec = resolveSamplerSpec(requestedSampler, "minimal_state");
     vec = await createArenaVecEnv({
       numEnvs,
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       kartId,
       packDir,
       trackId,
-      maxSteps: Math.max(evalSteps + 16, 256),
+      samplerPath: samplerSpec.samplerPath,
+      maxSteps,
     });
 
+    const obsDim = vec.obsDim;
+    const obsBytes = obsDim * 4;
+    let bestPolicy = createInitialPolicy(obsDim, rand);
+    let bestReward = -Infinity;
+    let bestPolicyVersion = 0;
+    let recordedBestVersion = -1;
+    let lastReplayWriteMs = -Infinity;
+    let lastReplayInfo = null;
+
     statusObj.trackId = vec.trackId;
+    statusObj.samplerPreset = samplerSpec.preset;
+    statusObj.samplerPath = samplerSpec.samplerPath;
+    statusObj.obsDim = obsDim;
+    statusObj.obsBytes = obsBytes;
     statusObj.updatedAt = new Date().toISOString();
     atomicWriteJson(statusPath, statusObj);
 
@@ -378,6 +589,29 @@ export async function runStarterTraining(options = {}) {
       if (iterBestReward > bestReward) {
         bestReward = iterBestReward;
         bestPolicy = bestIdx === 0 ? bestPolicy : blendPolicy(bestPolicy, candidates[bestIdx], 0.75);
+        bestPolicyVersion += 1;
+
+        const nowPerf = performance.now();
+        if (nowPerf - lastReplayWriteMs >= REPLAY_THROTTLE_MS) {
+          await ensureReplayRunner(samplerSpec);
+          lastReplayInfo = recordDeterministicReplay({
+            replayHandle,
+            replaySampler,
+            policy: bestPolicy,
+            hBuf,
+            maxSteps,
+            runId,
+            team,
+            trackId: vec.trackId,
+            kartId,
+            samplerPreset: samplerSpec.preset,
+            replaysDir,
+          });
+          lastReplayWriteMs = performance.now();
+          recordedBestVersion = bestPolicyVersion;
+          statusObj.bestReplayId = lastReplayInfo.bestReplayId;
+          statusObj.latestReplayId = lastReplayInfo.latestReplayId;
+        }
       }
 
       const currentStep = iter * stepsPerIter;
@@ -426,11 +660,33 @@ export async function runStarterTraining(options = {}) {
       }
     }
 
+    // Guarantee final best & latest replays are recorded for the exported policy.
+    if (recordedBestVersion !== bestPolicyVersion || !statusObj.bestReplayId) {
+      await ensureReplayRunner(samplerSpec);
+      lastReplayInfo = recordDeterministicReplay({
+        replayHandle,
+        replaySampler,
+        policy: bestPolicy,
+        hBuf,
+        maxSteps,
+        runId,
+        team,
+        trackId: vec.trackId,
+        kartId,
+        samplerPreset: samplerSpec.preset,
+        replaysDir,
+      });
+      statusObj.bestReplayId = lastReplayInfo.bestReplayId;
+      statusObj.latestReplayId = lastReplayInfo.latestReplayId;
+    }
+
     const exported = exportSubmission({
       submissionDir,
       team,
       kartId,
       policy: bestPolicy,
+      samplerPath: samplerSpec.samplerPath,
+      obsDim,
     });
 
     const finishedIso = new Date().toISOString();
@@ -451,6 +707,7 @@ export async function runStarterTraining(options = {}) {
       runDir,
       statusPath,
       metricsPath,
+      replays: lastReplayInfo,
       status: statusObj,
       exported,
     };
@@ -466,6 +723,9 @@ export async function runStarterTraining(options = {}) {
   } finally {
     process.off("SIGTERM", onStopSignal);
     process.off("SIGINT", onStopSignal);
+    if (replayHandle && replayHandle.engine) {
+      replayHandle.engine.dispose();
+    }
     if (vec) {
       vec.dispose();
     }
@@ -482,6 +742,7 @@ function parseCliArgs(argv) {
     packDir: null,
     trackId: null,
     kartId: "demo_kart",
+    sampler: "minimal_state",
     runsDir: path.join(process.cwd(), ".rekart-arena-runs"),
     runId: "",
     stepDelayMs: 0,
@@ -501,6 +762,7 @@ function parseCliArgs(argv) {
     else if (a === "--pack" && argv[i + 1]) opts.packDir = argv[++i];
     else if (a === "--track" && argv[i + 1]) opts.trackId = argv[++i];
     else if (a === "--kart-id" && argv[i + 1]) opts.kartId = argv[++i];
+    else if (a === "--sampler" && argv[i + 1]) opts.sampler = argv[++i];
     else if (a === "--runs-dir" && argv[i + 1]) opts.runsDir = argv[++i];
     else if (a === "--run-id" && argv[i + 1]) opts.runId = argv[++i];
     else if (a === "--step-delay-ms" && argv[i + 1]) opts.stepDelayMs = Number(argv[++i]);
@@ -516,18 +778,20 @@ Usage:
   node arena/cli/rekart-arena.mjs train [options]
 
 Options:
-  --team <slug>         Team slug for exported manifest.json (default: starter-team)
-  --steps <N>           Target total environment steps (default: 4096)
-  --envs <N>            Parallel rekart_phys.wasm environments (default: 4)
-  --eval-steps <N>      Steps per evaluation rollout per iteration (default: 64)
-  --pack <dir>          Optional verified BYOA AssetPack cache directory
-  --track <id>          Optional track ID inside BYOA pack
-  --kart-id <id>        Kart ID (default: demo_kart)
-  --runs-dir <dir>      Output runs directory read by dashboard (default: ./.rekart-arena-runs)
-  --run-id <id>         Explicit run ID folder name
-  --seed <N>            Deterministic PRNG seed (default: 42)
-  --step-delay-ms <ms>  Optional delay between iterations (default: 0)
-  --json                Print final structured JSON summary`);
+  --team <slug>           Team slug for exported manifest.json (default: starter-team)
+  --sampler <preset|path> Sampler preset (minimal_state, lidar_1d, waypoints_ego, grid_2d)
+                          or custom .mjs sampler path (default: minimal_state)
+  --steps <N>             Target total environment steps (default: 4096)
+  --envs <N>              Parallel rekart_phys.wasm environments (default: 4)
+  --eval-steps <N>        Steps per evaluation rollout per iteration (default: 64)
+  --pack <dir>            Optional verified BYOA AssetPack cache directory
+  --track <id>            Optional track ID inside BYOA pack
+  --kart-id <id>          Kart ID (default: demo_kart)
+  --runs-dir <dir>        Output runs directory read by dashboard (default: ./.rekart-arena-runs)
+  --run-id <id>           Explicit run ID folder name
+  --seed <N>              Deterministic PRNG seed (default: 42)
+  --step-delay-ms <ms>    Optional delay between iterations (default: 0)
+  --json                  Print final structured JSON summary`);
 }
 
 async function main() {
@@ -557,6 +821,7 @@ async function main() {
   } else {
     console.log(
       `PASS train run=${res.status.runId} status=${res.status.status} ` +
+        `sampler=${res.status.samplerPreset} obsDim=${res.status.obsDim} ` +
         `bestReward=${res.status.bestReward} maxSpeedKmh=${res.status.maxSpeedKmh} ` +
         `submission=${res.exported.submissionDir}`
     );

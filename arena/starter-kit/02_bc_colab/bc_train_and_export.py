@@ -36,7 +36,7 @@ SUPPORTED_ENGINES = ("rekart_phys", "kartsim")
 
 
 class BCPolicyMLP(nn.Module):
-    """Feedforward MLP mapping 32D sampled geometry+kinematics to 7 action logits."""
+    """Feedforward MLP mapping 32D ego-frame waypoints + kinematics to 7 action logits."""
 
     def __init__(self, obs_dim: int = OBS_DIM, hidden_dim: int = 128, out_dim: int = ACTION_BITS):
         super().__init__()
@@ -106,31 +106,61 @@ def masks_to_multilabel(masks: np.ndarray) -> np.ndarray:
 
 
 def make_synthetic_demo_dataset(num_samples: int = 4096, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
-    """Generate a deterministic synthetic demonstration set aligned with sampler.mjs."""
+    """Generate a deterministic synthetic demonstration set aligned with 02_bc_colab/sampler.mjs.
+
+    Observation layout (32 floats = 128 bytes):
+      [0..17]  : 6 upcoming ego-frame waypoints at [5, 12, 20, 30, 45, 65] m as (fwd/65, lat/25, dz/10)
+      [18..25] : kinematics (speedKmh/300, forwardSpeed/85, lateralSpeed/35, vz/25, wx/5, wy/5, wz/5, grounded)
+      [26..31] : racing state (drifting, driftGauge, nitroSlots/2, boostActive, miniBoostReady, exceedGauge)
+    """
     rng = np.random.default_rng(seed)
     obs = np.zeros((num_samples, OBS_DIM), dtype=np.float32)
-    obs[:, 0:9] = rng.uniform(0.15, 1.0, size=(num_samples, 9)).astype(np.float32)
-    obs[:, 9:12] = rng.normal(0.0, 0.05, size=(num_samples, 3)).astype(np.float32)
-    obs[:, 12] = rng.uniform(-1.0, 1.0, size=num_samples).astype(np.float32)  # latOffset
-    obs[:, 13] = rng.uniform(-0.8, 0.8, size=num_samples).astype(np.float32)  # headingSin
-    obs[:, 14] = np.sqrt(np.clip(1.0 - obs[:, 13] ** 2, 0.0, 1.0)).astype(np.float32)
-    obs[:, 16] = rng.uniform(0.1, 0.85, size=num_samples).astype(np.float32)  # speedKmh/300
-    obs[:, 23] = 1.0  # grounded
-    obs[:, 26] = rng.choice([0.0, 0.5, 1.0], size=num_samples).astype(np.float32)  # nitro
-    obs[:, 28] = (rng.random(num_samples) < 0.15).astype(np.float32)  # miniBoostReady
-    obs[:, 29] = rng.uniform(0.0, 1.0, size=num_samples).astype(np.float32)  # exceedGauge
 
-    steer_cmd = obs[:, 13] * 1.8 - obs[:, 12] * 0.6 + (obs[:, 6] - obs[:, 2]) * 0.35
+    lookaheads = np.array([5.0, 12.0, 20.0, 30.0, 45.0, 65.0], dtype=np.float32)
+    lat0 = rng.uniform(-12.0, 12.0, size=(num_samples, 1)).astype(np.float32)
+    yaw0 = rng.uniform(-0.6, 0.6, size=(num_samples, 1)).astype(np.float32)
+    curv = rng.uniform(-0.018, 0.018, size=(num_samples, 1)).astype(np.float32)
+    slope = rng.uniform(-0.08, 0.08, size=(num_samples, 1)).astype(np.float32)
+
+    for w, dist in enumerate(lookaheads):
+        # Simple ego-frame arc approximation for synthetic training data
+        heading = yaw0[:, 0] + curv[:, 0] * dist * 0.5
+        ego_fwd = dist * np.cos(heading)
+        ego_lat = -lat0[:, 0] + dist * np.sin(heading)
+        ego_dz = slope[:, 0] * dist
+        obs[:, w * 3 + 0] = np.clip(ego_fwd / 65.0, -2.0, 2.0)
+        obs[:, w * 3 + 1] = np.clip(ego_lat / 25.0, -2.0, 2.0)
+        obs[:, w * 3 + 2] = np.clip(ego_dz / 10.0, -2.0, 2.0)
+
+    # [18..25] Basic kinematics
+    speed_norm = rng.uniform(0.1, 0.85, size=num_samples).astype(np.float32)
+    obs[:, 18] = speed_norm  # speedKmh / 300
+    obs[:, 19] = speed_norm * (300.0 / 3.6 / 85.0)  # forwardSpeed / 85
+    obs[:, 20] = rng.normal(0.0, 0.15, size=num_samples).astype(np.float32)  # lateralSpeed / 35
+    obs[:, 21] = rng.normal(0.0, 0.05, size=num_samples).astype(np.float32)  # vz / 25
+    obs[:, 22:25] = rng.normal(0.0, 0.1, size=(num_samples, 3)).astype(np.float32)  # wx, wy, wz / 5
+    obs[:, 25] = 1.0  # grounded
+
+    # [26..31] Basic racing state
+    obs[:, 26] = (rng.random(num_samples) < 0.15).astype(np.float32)  # drifting
+    obs[:, 27] = rng.uniform(0.0, 1.0, size=num_samples).astype(np.float32)  # driftGauge
+    obs[:, 28] = rng.choice([0.0, 0.5, 1.0], size=num_samples).astype(np.float32)  # nitroSlots / 2
+    obs[:, 29] = (rng.random(num_samples) < 0.2).astype(np.float32)  # boostActive
+    obs[:, 30] = (rng.random(num_samples) < 0.15).astype(np.float32)  # miniBoostReady
+    obs[:, 31] = rng.uniform(0.0, 1.0, size=num_samples).astype(np.float32)  # exceedGauge
+
+    # Simple textbook waypoint-following targets (12 m & 20 m lateral offsets)
+    steer_cmd = obs[:, 4] * 1.4 + obs[:, 7] * 0.8
     targets = np.zeros((num_samples, ACTION_BITS), dtype=np.float32)
     targets[:, 0] = 1.0  # UP
-    targets[:, 1] = (obs[:, 4] < 0.05).astype(np.float32)  # DOWN emergency brake
+    targets[:, 1] = (obs[:, 0] < -0.05).astype(np.float32)  # DOWN if waypoint behind
     targets[:, 2] = (steer_cmd < -0.08).astype(np.float32)  # LEFT
     targets[:, 3] = (steer_cmd > 0.08).astype(np.float32)  # RIGHT
-    targets[:, 4] = ((np.abs(steer_cmd) > 0.45) & (obs[:, 16] > 0.22)).astype(np.float32)  # SHIFT
+    targets[:, 4] = ((np.abs(steer_cmd) > 0.45) & (obs[:, 18] > 0.25)).astype(np.float32)  # SHIFT
     targets[:, 5] = (
-        (obs[:, 28] > 0.5) | ((obs[:, 26] >= 0.5) & (np.abs(steer_cmd) < 0.25))
+        (obs[:, 30] > 0.5) | ((obs[:, 28] >= 0.5) & (np.abs(steer_cmd) < 0.25))
     ).astype(np.float32)  # CTRL
-    targets[:, 6] = ((obs[:, 29] >= 0.45) & (np.abs(steer_cmd) < 0.3)).astype(np.float32)  # EXCEED_X
+    targets[:, 6] = ((obs[:, 31] >= 0.5) & (np.abs(steer_cmd) < 0.3)).astype(np.float32)  # EXCEED_X
     return obs, targets
 
 

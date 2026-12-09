@@ -808,6 +808,24 @@ export function initFromExtractedPack({
     const arenaPackPath = path.join(resolvedOut, "arena-pack.json");
     writeJson(arenaPackPath, arenaPack);
 
+    // Propagate non-hashed local art source hint (ignored by official-hashes.mjs)
+    const outArtHintPath = path.join(resolvedOut, ".local-art-source.json");
+    if (autoConverted) {
+      writeJson(outArtHintPath, {
+        unpackedDir: resolvedPackInput,
+        updatedAt: new Date().toISOString(),
+      });
+    } else {
+      const srcArtHintPath = path.join(resolvedPack, ".local-art-source.json");
+      if (
+        fs.existsSync(srcArtHintPath) &&
+        fs.statSync(srcArtHintPath).isFile() &&
+        path.resolve(srcArtHintPath) !== path.resolve(outArtHintPath)
+      ) {
+        fs.copyFileSync(srcArtHintPath, outArtHintPath);
+      }
+    }
+
     // 4. Re-verify stripped output directory end-to-end (idempotence + zero-banned guarantee)
     const postVerify = verifyByoaPack(resolvedOut, {
       hashManifest: manifest,
