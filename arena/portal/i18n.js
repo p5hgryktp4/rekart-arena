@@ -434,10 +434,10 @@ const ZH_BUNDLE = Object.freeze({
       [
         "请帮我快速搭建 ReKart Arena 本地参赛环境并跑通评测闭环：",
         `1. 克隆仓库 ${cfg.githubUrl} 到本地目录，阅读根目录 README.md、arena/README.md 与 arena/SUBMISSION-GUIDE.md（内含目标客户端兼容说明与完整的 init / prepare / verify / pack / upload 命令行流程）；`,
-        "2. 检查本机 Node.js 等基础环境，执行 `node arena/cli/rekart-arena.mjs init --demo` 初始化演示数据（若我本地有兼容的原版经典 PC 客户端，请按仓库文档与 `arena/byoa/BYOA-SCHEMA.md` 引导我准备正式赛道数据）；",
+        "2. 检查本机 Node.js 环境，先执行 `node arena/cli/rekart-arena.mjs init --demo` 跑通内置演示包；然后主动询问我本机是否已安装兼容的原版经典 PC 客户端——若尚未安装，请严格按根目录 README.md 顶部的兼容与免责声明，明确告知我对应的免费经典 PC 端游戏名称并引导我自行前往官方正版网站下载安装（注意区分经典 PC 端与其他衍生/手游版本），同时说明安装后如何按 `arena/byoa/BYOA-SCHEMA.md` 准备本地纯物理赛道数据（以及可在 Discord / GitHub Discussions 求助）；",
         "3. 执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 验证本地评测闭环完全跑通；",
         "4. 如需直观查看本地训练进度，可启动控制面板 `node arena/cli/rekart-arena.mjs dashboard`（浏览器打开 http://127.0.0.1:4180/ ，支持一键启动入门训练、实时查看进度条/曲线，也兼容自定义 PyTorch 脚本写入 metrics.jsonl）；",
-        "5. 跑通后，向我简明说明采样函数的输入与模型的输出边界，并协助我在自己电脑上完成模型训练（或迁移已有 KartSim 模型）、`prepare` 组装与本地加密上传准备。",
+        `5. 跑通后，向我简明说明采样函数的输入与模型的输出边界，并引导我在官网 ${cfg.siteUrl}/#/leaderboard 登录报名并下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取），协助我完成模型训练（或迁移已有 KartSim 模型）、\`prepare\` 组装与本地加密上传准备。`,
       ].join("\n"),
     engineSpeedCallout: {
       title: "不光快约 50 倍，而且更准：本地优先使用 ReKart 引擎迭代",
@@ -1003,10 +1003,10 @@ const EN_BUNDLE = Object.freeze({
       [
         "Please help me set up my local ReKart Arena environment and verify the end-to-end submission loop:",
         `1. Clone ${cfg.githubUrl} locally and read root README.md, arena/README.md, and arena/SUBMISSION-GUIDE.md (covers client compatibility and the full init / prepare / verify / pack / upload CLI flow);`,
-        "2. Check local Node.js, then run `node arena/cli/rekart-arena.mjs init --demo` to initialize demo data (if I have a compatible classic PC client installed locally, guide me through `arena/byoa/BYOA-SCHEMA.md` for official track data);",
+        "2. Check local Node.js and run `node arena/cli/rekart-arena.mjs init --demo` first. Then proactively ask whether I already have the compatible classic PC client installed—if I do not, follow the Compatibility Notice at the top of root README.md to clearly tell me the exact free classic PC game edition and guide me to download and install it from its official publisher website (distinguishing the classic PC edition from newer spin-offs/mobile), explain the local official-track physics conversion flow (`arena/byoa/BYOA-SCHEMA.md`), and note that community setup help is available on Discord and GitHub Discussions;",
         "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to verify the local evaluation loop passes cleanly;",
         "4. Optionally launch the Local Training Control Panel via `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/) to start starter training or monitor live progress/curves (also auto-discovers custom PyTorch `metrics.jsonl` runs);",
-        "5. Briefly explain the sampler inputs and model outputs, then help me train a model (or migrate an existing KartSim model), run `prepare`, and get ready for encrypted upload.",
+        `5. Briefly explain the sampler inputs and model outputs, guide me to register on ${cfg.siteUrl}/#/leaderboard and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux), and help me train a model (or migrate an existing KartSim model), run \`prepare\`, and prepare for encrypted upload.`,
       ].join("\n"),
     engineSpeedCallout: {
       title: "~50× Faster AND More Accurate: Iterate Locally on ReKart First",
@@ -1572,10 +1572,10 @@ const KO_BUNDLE = Object.freeze({
       [
         "ReKart Arena 로컬 훈련 환경을 빠르게 구축하고 평가 루프를 끝까지 검증해 주세요:",
         `1. 저장소 ${cfg.githubUrl} 를 로컬에 클론하고 루트 README.md, arena/README.md, arena/SUBMISSION-GUIDE.md(클라이언트 호환 안내 및 전체 init / prepare / verify / pack / upload 명령 흐름 포함)를 확인해 주세요.`,
-        "2. 로컬 Node.js 환경을 점검하고 `node arena/cli/rekart-arena.mjs init --demo` 로 데모 데이터를 초기화해 주세요(호환되는 클래식 PC 클라이언트가 로컬에 있다면 `arena/byoa/BYOA-SCHEMA.md` 에 따라 정식 트랙 데이터 준비를 안내해 주세요).",
+        "2. 로컬 Node.js 환경을 점검하고 먼저 `node arena/cli/rekart-arena.mjs init --demo` 로 데모 데이터를 초기화한 뒤, 호환되는 클래식 PC 클라이언트가 설치되어 있는지 물어봐 주세요. 아직 없다면 루트 README.md 상단의 호환 안내에 따라 정확한 무료 클래식 PC 버전 게임명을 알려주고 공식 배급사 웹사이트에서 직접 다운로드·설치하도록 안내해 주세요(신작/모바일 버전과 구분). 설치 후 `arena/byoa/BYOA-SCHEMA.md` 절차 및 Discord/GitHub Discussions 도움 채널도 함께 안내해 주세요.",
         "3. `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 를 실행해 로컬 검증 루프가 통과하는지 확인해 주세요.",
         "4. 훈련 진행률을 직관적으로 보려면 `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/) 로컬 훈련 제어판을 실행할 수 있습니다(원클릭 입문 훈련, 실시간 진행률·곡선 및 커스텀 PyTorch `metrics.jsonl` 지원).",
-        "5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고, 내 PC에서 모델 훈련(또는 기존 KartSim 모델 이식), `prepare` 패키징 및 암호화 업로드 준비를 도와주세요.",
+        `5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고, 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내한 뒤(Windows/macOS/Linux 자동 인식), 내 PC에서 모델 훈련(또는 기존 KartSim 모델 이식), \`prepare\` 패키징 및 암호화 업로드 준비를 도와주세요.`,
       ].join("\n"),
     engineSpeedCallout: {
       title: "약 50배 빠르고 더 정확합니다: 로컬에서는 ReKart 엔진 우선 반복 권장",

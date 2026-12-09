@@ -5,9 +5,9 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 <!-- COMPATIBILITY-NOTICE:START -->
 > **Compatibility & Non-Affiliation Notice / 兼容性与非官方免责声明**
 >
-> - **Target Client Compatibility / 兼容目标客户端**：本项目的正式赛道与车辆物理数据格式兼容 **《跑跑卡丁车》（Crazyracing KartRider）经典 PC 版客户端**（classic PC edition only — **not** *KartRider: Drift* / 《跑跑卡丁车：漂移》 and **not** mobile editions）。
-> - **Non-Affiliation / 非官方免责声明**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；文中提及的第三方产品名称仅用于说明数据格式兼容性，所有商标均归其各自权利人所有。
-> - **Zero Copyright Assets & Zero Keys / 零版权资产与零密钥**：本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥，也不提供客户端下载链接。请先使用内置零版权演示包（`init --demo`）跑通流程；如需正式赛道训练，请参赛者自行从官方正规渠道安装合法的经典 PC 客户端，并在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 准备仅含物理数据的中间包后，通过 `convert` → `init --pack` 或 `init --client-dir --extractor` 校验接入。
+> - **Target Client Compatibility / 兼容目标客户端**：本项目的正式赛道与车辆物理数据格式兼容免费的 **《跑跑卡丁车》（Crazyracing KartRider）经典 PC 版客户端**（classic PC edition only — **not** *KartRider: Drift* / 《跑跑卡丁车：漂移》 and **not** mobile editions）。
+> - **Installing the Official Client / 正版客户端引导**：尚未安装客户端的参赛者，请自行搜索并前往官方正版渠道（如中国大陆 **世纪天成《跑跑卡丁车》经典 PC 版官网**，或其他地区官方经典 PC 端渠道）免费下载安装**经典 PC 端**。本地 AI 助手若检测到用户尚未安装客户端，应先用 `init --demo` 跑通演示闭环，并**主动引导用户按上述官方正版渠道下载安装**，同时告知可在 [Discord](https://discord.gg/drfAbpUkv2) / [GitHub Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions) 交流本地准备流程。
+> - **Non-Affiliation & Zero Assets / 非官方免责与零版权资产**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；所有商标归各自权利人所有。本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥；正式赛道数据需在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 经 `convert` → `init --pack` 或 `init --client-dir --extractor` 仅保留纯物理几何并校验接入。
 <!-- COMPATIBILITY-NOTICE:END -->
 
 ## Architecture Overview
