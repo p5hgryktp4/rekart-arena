@@ -46,8 +46,8 @@ Usage:
 
 Commands:
   register   Register a team anonymously via GitHub Device Flow & mint REKART_ARENA_TOKEN
-  init       Initialize local BYOA physics cache (--demo | --pack <dir> | --client-dir <dir>)
-  convert    Convert locally unpacked geometry (.1s / .ktrk / open JSON) into BYOA pack (zero keys)
+  init       Initialize local BYOA physics cache (--demo | --pack <dir> | --client-dir <dir>; tolerant across client versions, --strict for exact-only)
+  convert    Convert locally unpacked tracks & karts (.1s / param*.xml/.kml/.bml / .ktrk / JSON) into BYOA pack (zero keys)
   train      Run zero-dependency starter RL training on local rekart_phys.wasm and export submission
   dashboard  Launch local browser Training Control Panel (progress bar, curves, start/stop & verify)
   prepare    Assemble a submission directory from --sampler + --model and auto-generate manifest.json (alias: scaffold)

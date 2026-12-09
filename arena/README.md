@@ -14,7 +14,7 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 
 | Module | Directory | Responsibility |
 |---|---|---|
-| **M0 · BYOA & Track Pools** | `arena/byoa/` | Local BYOA asset verification (`rekart-arena-init.mjs`), zero-key unpacked geometry converter (`convert-unpacked.mjs` / `rekart-arena convert`), intermediate pack contract ([`BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md)), decompressed canonical geometry SHA-256 manifest (`official-hashes.json`: 412 tracks + 1,308 hashed karts with zero plaintext legal kart names), discussion-draft classic speed random 12-track pool (`classic_speed`) + 126 normal speed tracks (`track-pools.json`), and blacklist-only banned karts (`banned-karts.json`). |
+| **M0 · BYOA & Track Pools** | `arena/byoa/` | Local BYOA asset verification (`rekart-arena-init.mjs`, multi-version classic client tolerant by default with `--strict` exact-only mode), zero-key unpacked track + vehicle converter (`convert-unpacked.mjs` + `converters/{track-sidecars,kart-converter}.mjs` / `rekart-arena convert`), intermediate pack contract ([`BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md)), multi-version decompressed canonical geometry SHA-256 manifest (`official-hashes.json`: 415 tracks + 1,454 hashed karts with zero plaintext legal kart names), discussion-draft classic speed random 12-track pool (`classic_speed`) + 126 normal speed tracks (`track-pools.json`), and blacklist-only banned karts (`banned-karts.json`). |
 | **M1 · Starter Kit, CLI & Upload Guide** | `arena/cli/`, `arena/starter-kit/`, [`arena/SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md) | Unified CLI (`rekart-arena.mjs`: `register` / `init` / `convert` / `train` / `dashboard` / `prepare` / `verify` / `pack` / `submit` / `upload` + `arena/package.json` `bin`), complete submission & upload guide ([`SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md)), dual-component submission spec (`32 ms`, V1 Exceed 7-bit `0x7F`, optional `declaredTas`, `sampler <= 0.5 ms`, `model.onnx <= 36M MACs / 32 MB / 2.0 ms`), fail-closed pure-JS ONNX protobuf static auditor, process-isolated live `rekart_phys.wasm` pre-flight verifier, zero-knowledge TEE packer & HTTPS ciphertext uploader (`SHA-256` & AMD SEV-SNP `SHA-384`), 3 starter templates (`01_rule_bot`, `02_bc_colab` local or optional Colab, `03_rl_vecenv` with 1D + 2D grid rasterizer `sampler_2d_grid.mjs`), and [`KARTSIM-BYOE.md`](./starter-kit/KARTSIM-BYOE.md). |
 | **M2 · Open Judge, TEE & TAS Tagging** | `arena/judge/` | Reproducible open-source judge (`Dockerfile.judge`, Docker/gVisor/Firecracker `--network=none` specs), AMD SEV-SNP enclave in-RAM decryption (`SHA-384`/`SHA-256`) + hardcoded whitelist egress ([`SECURITY-PROOF.md`](./judge/SECURITY-PROOF.md)), true OS-process **1-Car-1-Sandbox** isolator supporting real `submission-dir` / in-RAM `submission-zip` execution, automatic **TAS auto-tagging** (`tas-detector.mjs`), daily 100 compute-point quota (`single_tt: 1 / classic_tt: 5 / all_tt: 20 / battle_single: 5 / battle_classic: 5`), Hardest-First Fail-Fast TT, real `rekart_phys` multi-car collision & draft lockstep runner, and daily `.ksv` replay export. |
 | **M2.5 · Public Physics Verification** | `arena/verify-physics/` | Zero-source black-box physics verification pack (`vectors.json` + `run-verify-vectors.mjs` + [`README.md`](./verify-physics/README.md)): public track/kart metadata, fixed key sequences, and expected outputs enabling competitors with the original client to independently cross-verify Original Client vs ReKart vs KartSim and submit structured `diff-report.json` findings. |
@@ -35,9 +35,11 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 # 演示包模式（零门槛快速跑通）
 node arena/cli/rekart-arena.mjs init --demo
 
-# 正式赛道模式（先用零密钥开源转换脚本将你自行解包的目录转为标准几何包，再做 0-ULP 解压几何校验）
+# 正式赛道模式（零密钥开源转换脚本自动处理 track/ 与 track_/ 赛道几何、全量物理 sidecar 及 kart_/ 车辆参数与碰撞尺寸，默认兼容多版本经典客户端，--strict 开启严格逐字节匹配）
 node arena/cli/rekart-arena.mjs convert --in <unpacked-dir> --out ./my-byoa-pack
 node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena-cache
+# 也可直接一步传入已解包目录，自动转换并初始化：
+# node arena/cli/rekart-arena.mjs init --pack <unpacked-dir> --out ./.rekart-arena-cache
 # 或通过自定义提取命令：
 node arena/cli/rekart-arena.mjs init --client-dir <dir> --extractor "<cmd>" --out ./.rekart-arena-cache
 ```

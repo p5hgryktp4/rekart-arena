@@ -16,17 +16,20 @@
  *   - Zero external npm dependencies; Node.js built-ins only.
  *
  * Supported unpacked input layouts inside `--in <dir>`:
- *   1. Binary `.1s` 3D scene files:
- *        - `<in>/track_<id>/track.1s`
+ *   1. Binary `.1s` 3D scene files (full physics + sidecar extraction):
+ *        - `<in>/track/<id>/track.1s`
  *        - `<in>/track_/<id>/track.1s`
+ *        - `<in>/track_<id>/track.1s`
  *        - `<in>/tracks/<id>/track.1s` or `<in>/<id>/track.1s`
  *   2. Raw uncompressed `KTRK` geometry files: `<in>/tracks/<id>.ktrk`
  *   3. Open JSON triangle-mesh files: `<in>/tracks/<id>.json`
  *        `{ meshes: [{ name, collidable, vertices: [[x,y,z,u?,v?]], indices: [...] }] }`
- *   4. Optional unpacked metadata / obstacle / kart JSONs:
- *        `tracks/graph_<id>.json`, `tracks/obs_<id>.json` (or `.obsz`),
- *        `track-start.json`, `track-properties.json`, `track-surfaces.json`,
- *        `rail-polyline.json`, `rail-surfaces.json`, `karts/<id>.json`
+ *   4. Unpacked kart physics & collision geometry:
+ *        - `<in>/kart_/<id>/param*.{xml,kml,bml,eml}` (+ optional `model.1s`)
+ *        - `<in>/kart/<id>/param*.{xml,kml,bml,eml}` (+ optional `model.1s`)
+ *        - `<in>/karts/<id>.json` (pre-converted JSON)
+ *   5. Optional common track metadata (`<in>/track/common/track@zz.{xml,bml}` +
+ *      `trackLocale@cn.{xml,bml}`) and optional pre-existing sidecar JSONs.
  */
 
 import fs from "node:fs";
@@ -35,6 +38,12 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { canonicalStringify, extractCanonicalTrackBinary, sha256Hex } from "./canonical-hash.mjs";
+import { isExcludedCrossoverTrack } from "./official-hashes.mjs";
+import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
+import {
+  extractTrackSidecarsFrom1s,
+  loadCommonTrackMetadata,
+} from "./converters/track-sidecars.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -997,7 +1006,11 @@ export function convertOneSToKtrk(rawBytes) {
   }
 
   walk(root, IDENT_MAT4, "");
-  return buildKtrkBinary(meshes);
+  return {
+    ...buildKtrkBinary(meshes),
+    root,
+    meshes,
+  };
 }
 
 /**
@@ -1130,12 +1143,13 @@ function discoverUnpackedTracks(inDir) {
     }
   }
 
-  // Case 2: `<in>/track_/<id>/track.1s` or `<in>/tracks/<id>/track.1s`
-  for (const containerName of ["track_", "tracks"]) {
+  // Case 2: `<in>/track/<id>/track.1s`, `<in>/track_/<id>/track.1s`, or `<in>/tracks/<id>/track.1s`
+  for (const containerName of ["track", "track_", "tracks"]) {
     const container = path.join(inDir, containerName);
     if (!fs.existsSync(container) || !fs.statSync(container).isDirectory()) continue;
     for (const ent of fs.readdirSync(container, { withFileTypes: true })) {
       if (ent.isDirectory()) {
+        if (ent.name.toLowerCase() === "common") continue;
         const candidate = path.join(container, ent.name, "track.1s");
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
           register(ent.name, { kind: "1s", filePath: candidate });
@@ -1160,6 +1174,15 @@ function discoverUnpackedTracks(inDir) {
   return found;
 }
 
+function readJsonIfExists(filePath) {
+  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 function copyIfExists(src, dest) {
   if (fs.existsSync(src) && fs.statSync(src).isFile()) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -1173,8 +1196,11 @@ export function convertUnpackedDirectory({
   inDir,
   outDir,
   tracksFilter = null,
+  kartsFilter = null,
   mirrorX = true,
   compressionLevel = 6,
+  includeCrossover = false,
+  skipKarts = false,
 } = {}) {
   if (!inDir) throw new Error("convertUnpackedDirectory requires inDir");
   if (!outDir) throw new Error("convertUnpackedDirectory requires outDir");
@@ -1197,105 +1223,265 @@ export function convertUnpackedDirectory({
       ? new Set(tracksFilter.map((s) => String(s).trim()).filter(Boolean))
       : null;
 
+  const commonMeta = loadCommonTrackMetadata(resolvedIn);
   const discovered = discoverUnpackedTracks(resolvedIn);
+
+  // Apply metadata `folder=` remappings (e.g. an alternate folder name mapped to an official track ID).
+  // If the folder ID itself is not an independent track in commonMeta, remap it cleanly to the target ID;
+  // if explicitly requested in `tracksFilter`, also allow aliasing a shared folder.
+  if (commonMeta.size > 0) {
+    const foldersToDrop = new Set();
+    for (const [metaId, meta] of commonMeta.entries()) {
+      if (!meta || !meta.folder || meta.folder === metaId) continue;
+      if (discovered.has(metaId)) continue;
+      const src = discovered.get(meta.folder);
+      if (!src) continue;
+      const folderIsStandalone = commonMeta.has(meta.folder);
+      if (!folderIsStandalone || (filterSet && filterSet.has(metaId))) {
+        discovered.set(metaId, src);
+        if (!folderIsStandalone) {
+          foldersToDrop.add(meta.folder);
+        }
+      }
+    }
+    for (const dropId of foldersToDrop) {
+      discovered.delete(dropId);
+    }
+  }
+
   const outTracksDir = path.join(resolvedOut, "tracks");
   fs.mkdirSync(outTracksDir, { recursive: true });
 
   // Load any existing manifest/sidecar tables in input dir to preserve compatible metadata
-  const existingTracksDoc = fs.existsSync(path.join(resolvedIn, "tracks.json"))
-    ? JSON.parse(fs.readFileSync(path.join(resolvedIn, "tracks.json"), "utf8"))
-    : null;
+  const existingTracksDoc = readJsonIfExists(path.join(resolvedIn, "tracks.json"));
+  const existingStartDoc = readJsonIfExists(path.join(resolvedIn, "track-start.json"));
+  const existingPropsDoc = readJsonIfExists(path.join(resolvedIn, "track-properties.json"));
+  const existingSurfacesDoc = readJsonIfExists(path.join(resolvedIn, "track-surfaces.json"));
+  const existingRailPolyDoc = readJsonIfExists(path.join(resolvedIn, "rail-polyline.json"));
+  const existingRailSurfDoc = readJsonIfExists(path.join(resolvedIn, "rail-surfaces.json"));
 
   const tracksOut = {};
+  const trackStartOut = { version: 1, tracks: {} };
+  const trackPropsOut = {
+    version: 1,
+    defaultLapCount:
+      existingPropsDoc && Number.isInteger(existingPropsDoc.defaultLapCount)
+        ? existingPropsDoc.defaultLapCount
+        : 3,
+    tracks: {},
+  };
+  const trackSurfacesOut = { version: 4, tracks: {} };
+  const railPolylineOut = { version: 8, tracks: {}, elementGraphs: {} };
+  const railSurfacesOut = { version: 1, tracks: {} };
+
   const converted = [];
+  const skippedTracks = [];
+  const crossoverTracksSkipped = [];
 
   for (const trackId of Array.from(discovered.keys()).sort()) {
     if (filterSet && !filterSet.has(trackId)) continue;
+    if (!includeCrossover && isExcludedCrossoverTrack(trackId)) {
+      crossoverTracksSkipped.push(trackId);
+      continue;
+    }
+
     const src = discovered.get(trackId);
-    let rawKtrk;
-    let stats;
+    try {
+      let rawKtrk;
+      let stats;
+      let sidecars = null;
 
-    if (src.kind === "1s") {
-      const built = convertOneSToKtrk(fs.readFileSync(src.filePath));
-      rawKtrk = built.rawKtrk;
-      stats = built.stats;
-    } else if (src.kind === "ktrk") {
-      rawKtrk = fs.readFileSync(src.filePath);
-      if (rawKtrk.byteLength < 44 || rawKtrk.subarray(0, 4).toString("ascii") !== "KTRK") {
-        throw new Error(`Invalid KTRK header in ${src.filePath}`);
+      if (src.kind === "1s") {
+        const raw1s = fs.readFileSync(src.filePath);
+        const built = convertOneSToKtrk(raw1s);
+        rawKtrk = built.rawKtrk;
+        stats = built.stats;
+        sidecars = extractTrackSidecarsFrom1s({
+          raw1s,
+          trackId,
+          parsedRoot: built.root,
+          ktkzMeshes: built.meshes,
+          ktkzStats: stats,
+          mirrorX: Boolean(mirrorX),
+          commonMeta,
+        });
+      } else if (src.kind === "ktrk") {
+        rawKtrk = fs.readFileSync(src.filePath);
+        if (rawKtrk.byteLength < 44 || rawKtrk.subarray(0, 4).toString("ascii") !== "KTRK") {
+          throw new Error(`Invalid KTRK header in ${src.filePath}`);
+        }
+        stats = {
+          meshCount: rawKtrk.readUInt32LE(8),
+          vertexCount: rawKtrk.readUInt32LE(12),
+          triangleCount: rawKtrk.readUInt32LE(16),
+          collidableMeshCount: rawKtrk.readUInt32LE(8),
+          bounds: {
+            min: [rawKtrk.readFloatLE(20), rawKtrk.readFloatLE(24), rawKtrk.readFloatLE(28)],
+            max: [rawKtrk.readFloatLE(32), rawKtrk.readFloatLE(36), rawKtrk.readFloatLE(40)],
+          },
+        };
+      } else if (src.kind === "ktkz") {
+        rawKtrk = extractCanonicalTrackBinary("ktkz", fs.readFileSync(src.filePath));
+        stats = {
+          meshCount: rawKtrk.readUInt32LE(8),
+          vertexCount: rawKtrk.readUInt32LE(12),
+          triangleCount: rawKtrk.readUInt32LE(16),
+          collidableMeshCount: rawKtrk.readUInt32LE(8),
+          bounds: {
+            min: [rawKtrk.readFloatLE(20), rawKtrk.readFloatLE(24), rawKtrk.readFloatLE(28)],
+            max: [rawKtrk.readFloatLE(32), rawKtrk.readFloatLE(36), rawKtrk.readFloatLE(40)],
+          },
+        };
+      } else if (src.kind === "open-json") {
+        const doc = JSON.parse(fs.readFileSync(src.filePath, "utf8"));
+        const built = convertOpenJsonToKtrk(doc);
+        rawKtrk = built.rawKtrk;
+        stats = built.stats;
       }
-      stats = {
-        meshCount: rawKtrk.readUInt32LE(8),
-        vertexCount: rawKtrk.readUInt32LE(12),
-        triangleCount: rawKtrk.readUInt32LE(16),
-        collidableMeshCount: rawKtrk.readUInt32LE(8),
-        bounds: {
-          min: [rawKtrk.readFloatLE(20), rawKtrk.readFloatLE(24), rawKtrk.readFloatLE(28)],
-          max: [rawKtrk.readFloatLE(32), rawKtrk.readFloatLE(36), rawKtrk.readFloatLE(40)],
-        },
+
+      const ktkzBytes = wrapKtkz(rawKtrk, compressionLevel);
+      const outKtkzRel = `tracks/${trackId}.ktkz`;
+      fs.writeFileSync(path.join(resolvedOut, outKtkzRel), ktkzBytes);
+
+      const prevEntry =
+        existingTracksDoc && existingTracksDoc.tracks && existingTracksDoc.tracks[trackId]
+          ? existingTracksDoc.tracks[trackId]
+          : {};
+      const metaEntry = commonMeta.get(trackId) || null;
+      const inferredMode =
+        prevEntry.mode ||
+        (metaEntry && metaEntry.mode) ||
+        (/_R\d/i.test(trackId)
+          ? "speed"
+          : /_I\d/i.test(trackId)
+            ? "item"
+            : /_(P|A|F|B|C|D|E|S)\d/i.test(trackId)
+              ? "special"
+              : "other");
+
+      const manifestEntry = {
+        ...prevEntry,
+        mode: inferredMode,
+        ktkz: outKtkzRel,
+        meshCount: stats.meshCount,
+        vertexCount: stats.vertexCount,
+        triangleCount: stats.triangleCount,
+        collidableMeshCount: prevEntry.collidableMeshCount ?? stats.collidableMeshCount,
+        bounds: prevEntry.bounds || stats.bounds,
+        mirrorX: prevEntry.mirrorX !== undefined ? Boolean(prevEntry.mirrorX) : Boolean(mirrorX),
       };
-    } else if (src.kind === "ktkz") {
-      rawKtrk = extractCanonicalTrackBinary("ktkz", fs.readFileSync(src.filePath));
-      stats = {
-        meshCount: rawKtrk.readUInt32LE(8),
-        vertexCount: rawKtrk.readUInt32LE(12),
-        triangleCount: rawKtrk.readUInt32LE(16),
-        collidableMeshCount: rawKtrk.readUInt32LE(8),
-        bounds: {
-          min: [rawKtrk.readFloatLE(20), rawKtrk.readFloatLE(24), rawKtrk.readFloatLE(28)],
-          max: [rawKtrk.readFloatLE(32), rawKtrk.readFloatLE(36), rawKtrk.readFloatLE(40)],
-        },
-      };
-    } else if (src.kind === "open-json") {
-      const doc = JSON.parse(fs.readFileSync(src.filePath, "utf8"));
-      const built = convertOpenJsonToKtrk(doc);
-      rawKtrk = built.rawKtrk;
-      stats = built.stats;
+
+      if (sidecars && sidecars.manifestPatch) {
+        manifestEntry.cMin = prevEntry.cMin || sidecars.manifestPatch.cMin;
+        manifestEntry.cMax = prevEntry.cMax || sidecars.manifestPatch.cMax;
+        manifestEntry.cGroundZ =
+          prevEntry.cGroundZ !== undefined ? prevEntry.cGroundZ : sidecars.manifestPatch.cGroundZ;
+        manifestEntry.legacyCourse =
+          prevEntry.legacyCourse !== undefined
+            ? Boolean(prevEntry.legacyCourse)
+            : Boolean(sidecars.manifestPatch.legacyCourse);
+      }
+
+      let hasGraph = false;
+      let hasObs = false;
+
+      if (sidecars) {
+        if (sidecars.startPose) {
+          trackStartOut.tracks[trackId] = sidecars.startPose;
+        }
+        if (sidecars.properties) {
+          trackPropsOut.tracks[trackId] = sidecars.properties;
+        }
+        if (sidecars.surfaces) {
+          trackSurfacesOut.tracks[trackId] = sidecars.surfaces;
+        }
+        if (sidecars.railPolyline) {
+          railPolylineOut.tracks[trackId] = sidecars.railPolyline;
+        }
+        if (sidecars.railSurfaces) {
+          railSurfacesOut.tracks[trackId] = sidecars.railSurfaces;
+        }
+        if (sidecars.graph) {
+          fs.writeFileSync(
+            path.join(outTracksDir, `graph_${trackId}.json`),
+            JSON.stringify(sidecars.graph) + "\n",
+            "utf8"
+          );
+          hasGraph = true;
+        }
+        if (sidecars.obs) {
+          fs.writeFileSync(
+            path.join(outTracksDir, `obs_${trackId}.obsz`),
+            wrapKobs(sidecars.obs, compressionLevel)
+          );
+          hasObs = true;
+        }
+      } else {
+        // Non-.1s input (open-json / ktrk / ktkz): preserve optional pre-existing sidecars
+        if (existingStartDoc && existingStartDoc.tracks && existingStartDoc.tracks[trackId]) {
+          trackStartOut.tracks[trackId] = existingStartDoc.tracks[trackId];
+        }
+        if (existingPropsDoc && existingPropsDoc.tracks && existingPropsDoc.tracks[trackId]) {
+          trackPropsOut.tracks[trackId] = existingPropsDoc.tracks[trackId];
+        }
+        if (existingSurfacesDoc && existingSurfacesDoc.tracks && existingSurfacesDoc.tracks[trackId]) {
+          trackSurfacesOut.tracks[trackId] = existingSurfacesDoc.tracks[trackId];
+        }
+        if (existingRailPolyDoc && existingRailPolyDoc.tracks && existingRailPolyDoc.tracks[trackId]) {
+          railPolylineOut.tracks[trackId] = existingRailPolyDoc.tracks[trackId];
+        }
+        if (
+          existingRailPolyDoc &&
+          existingRailPolyDoc.elementGraphs &&
+          existingRailPolyDoc.elementGraphs[trackId]
+        ) {
+          railPolylineOut.elementGraphs[trackId] = existingRailPolyDoc.elementGraphs[trackId];
+        }
+        if (existingRailSurfDoc && existingRailSurfDoc.tracks && existingRailSurfDoc.tracks[trackId]) {
+          railSurfacesOut.tracks[trackId] = existingRailSurfDoc.tracks[trackId];
+        }
+        hasGraph = copyIfExists(
+          path.join(resolvedIn, "tracks", `graph_${trackId}.json`),
+          path.join(outTracksDir, `graph_${trackId}.json`)
+        );
+        const obsJsonSrc = path.join(resolvedIn, "tracks", `obs_${trackId}.json`);
+        const obsBinSrc = path.join(resolvedIn, "tracks", `obs_${trackId}.obsz`);
+        if (fs.existsSync(obsJsonSrc)) {
+          const obsObj = JSON.parse(fs.readFileSync(obsJsonSrc, "utf8"));
+          fs.writeFileSync(
+            path.join(outTracksDir, `obs_${trackId}.obsz`),
+            wrapKobs(obsObj, compressionLevel)
+          );
+          hasObs = true;
+        } else {
+          hasObs = copyIfExists(obsBinSrc, path.join(outTracksDir, `obs_${trackId}.obsz`));
+        }
+      }
+
+      if (hasGraph) {
+        manifestEntry.courseGraph = true;
+      }
+      tracksOut[trackId] = manifestEntry;
+
+      converted.push({
+        trackId,
+        sourceKind: src.kind,
+        meshCount: stats.meshCount,
+        vertexCount: stats.vertexCount,
+        triangleCount: stats.triangleCount,
+        ktrkBytes: rawKtrk.byteLength,
+        ktkzBytes: ktkzBytes.byteLength,
+        hasGraph,
+        hasObs,
+        canonicalKtrkSha256: sha256Hex(rawKtrk),
+      });
+    } catch (err) {
+      skippedTracks.push({
+        trackId,
+        sourcePath: src.filePath,
+        reason: err && err.message ? err.message : String(err),
+      });
     }
-
-    const ktkzBytes = wrapKtkz(rawKtrk, compressionLevel);
-    const outKtkzRel = `tracks/${trackId}.ktkz`;
-    fs.writeFileSync(path.join(resolvedOut, outKtkzRel), ktkzBytes);
-
-    const prevEntry =
-      existingTracksDoc && existingTracksDoc.tracks && existingTracksDoc.tracks[trackId]
-        ? existingTracksDoc.tracks[trackId]
-        : {};
-    tracksOut[trackId] = {
-      ...prevEntry,
-      ktkz: outKtkzRel,
-      meshCount: stats.meshCount,
-      vertexCount: stats.vertexCount,
-      triangleCount: stats.triangleCount,
-      collidableMeshCount: prevEntry.collidableMeshCount ?? stats.collidableMeshCount,
-      bounds: prevEntry.bounds || stats.bounds,
-      mirrorX: prevEntry.mirrorX !== undefined ? Boolean(prevEntry.mirrorX) : Boolean(mirrorX),
-    };
-
-    // Copy optional per-track course graph / obstacle files
-    copyIfExists(
-      path.join(resolvedIn, "tracks", `graph_${trackId}.json`),
-      path.join(outTracksDir, `graph_${trackId}.json`)
-    );
-    const obsJsonSrc = path.join(resolvedIn, "tracks", `obs_${trackId}.json`);
-    const obsBinSrc = path.join(resolvedIn, "tracks", `obs_${trackId}.obsz`);
-    if (fs.existsSync(obsJsonSrc)) {
-      const obsObj = JSON.parse(fs.readFileSync(obsJsonSrc, "utf8"));
-      fs.writeFileSync(path.join(outTracksDir, `obs_${trackId}.obsz`), wrapKobs(obsObj, compressionLevel));
-    } else {
-      copyIfExists(obsBinSrc, path.join(outTracksDir, `obs_${trackId}.obsz`));
-    }
-
-    converted.push({
-      trackId,
-      sourceKind: src.kind,
-      meshCount: stats.meshCount,
-      vertexCount: stats.vertexCount,
-      triangleCount: stats.triangleCount,
-      ktrkBytes: rawKtrk.byteLength,
-      ktkzBytes: ktkzBytes.byteLength,
-      canonicalKtrkSha256: sha256Hex(rawKtrk),
-    });
   }
 
   const defaultTrackId =
@@ -1306,32 +1492,90 @@ export function convertUnpackedDirectory({
 
   fs.writeFileSync(
     path.join(resolvedOut, "tracks.json"),
-    JSON.stringify({ default: defaultTrackId, tracks: tracksOut }, null, 2) + "\n",
+    JSON.stringify({ default: defaultTrackId, mirrorX: Boolean(mirrorX), tracks: tracksOut }, null, 2) + "\n",
     "utf8"
   );
 
-  // Copy optional shared sidecars (start poses, properties, surfaces, rails)
-  for (const sidecar of [
-    "track-start.json",
-    "track-properties.json",
-    "track-surfaces.json",
-    "rail-polyline.json",
-    "rail-surfaces.json",
-  ]) {
-    copyIfExists(path.join(resolvedIn, sidecar), path.join(resolvedOut, sidecar));
+  // Write generated/merged shared sidecars when populated
+  if (Object.keys(trackStartOut.tracks).length > 0) {
+    fs.writeFileSync(
+      path.join(resolvedOut, "track-start.json"),
+      JSON.stringify(trackStartOut, null, 2) + "\n",
+      "utf8"
+    );
+  } else {
+    copyIfExists(path.join(resolvedIn, "track-start.json"), path.join(resolvedOut, "track-start.json"));
   }
 
-  // Copy optional unpacked kart physics JSONs
+  if (Object.keys(trackPropsOut.tracks).length > 0) {
+    fs.writeFileSync(
+      path.join(resolvedOut, "track-properties.json"),
+      JSON.stringify(trackPropsOut, null, 2) + "\n",
+      "utf8"
+    );
+  } else {
+    copyIfExists(
+      path.join(resolvedIn, "track-properties.json"),
+      path.join(resolvedOut, "track-properties.json")
+    );
+  }
+
+  if (Object.keys(trackSurfacesOut.tracks).length > 0) {
+    fs.writeFileSync(
+      path.join(resolvedOut, "track-surfaces.json"),
+      JSON.stringify(trackSurfacesOut, null, 2) + "\n",
+      "utf8"
+    );
+  } else {
+    copyIfExists(
+      path.join(resolvedIn, "track-surfaces.json"),
+      path.join(resolvedOut, "track-surfaces.json")
+    );
+  }
+
+  if (
+    Object.keys(railPolylineOut.tracks).length > 0 ||
+    Object.keys(railPolylineOut.elementGraphs).length > 0
+  ) {
+    fs.writeFileSync(
+      path.join(resolvedOut, "rail-polyline.json"),
+      JSON.stringify(railPolylineOut, null, 2) + "\n",
+      "utf8"
+    );
+  } else {
+    copyIfExists(
+      path.join(resolvedIn, "rail-polyline.json"),
+      path.join(resolvedOut, "rail-polyline.json")
+    );
+  }
+
+  if (Object.keys(railSurfacesOut.tracks).length > 0) {
+    fs.writeFileSync(
+      path.join(resolvedOut, "rail-surfaces.json"),
+      JSON.stringify(railSurfacesOut, null, 2) + "\n",
+      "utf8"
+    );
+  } else {
+    copyIfExists(
+      path.join(resolvedIn, "rail-surfaces.json"),
+      path.join(resolvedOut, "rail-surfaces.json")
+    );
+  }
+
+  // Convert unpacked kart directories (`kart_/`, `kart/`) and copy pre-converted `karts/*.json`
+  let kartsConverted = 0;
   let kartsCopied = 0;
-  const inKartsDir = path.join(resolvedIn, "karts");
-  if (fs.existsSync(inKartsDir) && fs.statSync(inKartsDir).isDirectory()) {
+  let skippedKarts = [];
+  if (!skipKarts) {
     const outKartsDir = path.join(resolvedOut, "karts");
-    fs.mkdirSync(outKartsDir, { recursive: true });
-    for (const ent of fs.readdirSync(inKartsDir, { withFileTypes: true })) {
-      if (!ent.isFile() || !ent.name.endsWith(".json")) continue;
-      fs.copyFileSync(path.join(inKartsDir, ent.name), path.join(outKartsDir, ent.name));
-      kartsCopied += 1;
-    }
+    const kartRes = convertAllUnpackedKarts(resolvedIn, outKartsDir, {
+      kartsFilter,
+      write: true,
+    });
+    kartsCopied = kartRes.kartsCopiedFromJson || 0;
+    const totalFromRes = Number.isInteger(kartRes.kartsConverted) ? kartRes.kartsConverted : 0;
+    kartsConverted = Math.max(0, totalFromRes - kartsCopied);
+    skippedKarts = kartRes.skipped || [];
   }
 
   return {
@@ -1339,7 +1583,12 @@ export function convertUnpackedDirectory({
     inDir: resolvedIn,
     outDir: resolvedOut,
     tracksConverted: converted.length,
+    kartsConverted,
     kartsCopied,
+    kartsTotal: kartsConverted + kartsCopied,
+    crossoverTracksSkipped,
+    skippedTracks,
+    skippedKarts,
     tracks: converted,
   };
 }
@@ -1349,8 +1598,11 @@ function parseCliArgs(argv) {
     inDir: "",
     outDir: "",
     tracks: null,
+    karts: null,
     mirrorX: true,
     compressionLevel: 6,
+    includeCrossover: false,
+    skipKarts: false,
     json: false,
     help: false,
   };
@@ -1359,10 +1611,14 @@ function parseCliArgs(argv) {
     if (a === "--help" || a === "-h") opts.help = true;
     else if (a === "--json") opts.json = true;
     else if (a === "--no-mirror-x") opts.mirrorX = false;
+    else if (a === "--include-crossover") opts.includeCrossover = true;
+    else if (a === "--skip-karts") opts.skipKarts = true;
     else if (a === "--in" && argv[i + 1]) opts.inDir = argv[++i];
     else if (a === "--out" && argv[i + 1]) opts.outDir = argv[++i];
     else if (a === "--tracks" && argv[i + 1]) {
       opts.tracks = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    } else if (a === "--karts" && argv[i + 1]) {
+      opts.karts = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
     } else if (a === "--level" && argv[i + 1]) {
       opts.compressionLevel = Math.max(1, Math.min(9, Math.trunc(Number(argv[++i]) || 6)));
     } else {
@@ -1373,22 +1629,27 @@ function parseCliArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`ReKart Arena — Zero-Key Unpacked Geometry Converter
+  console.log(`ReKart Arena — Zero-Key Unpacked Geometry & Kart Converter
 
-Converts locally unpacked (already-decrypted) track geometry (.1s / .ktrk / open JSON)
-and optional sidecars/karts into a canonical BYOA AssetPack ready for \`rekart-arena init --pack\`.
+Converts locally unpacked (already-decrypted) track geometry (.1s / .ktrk / open JSON),
+physics sidecars (start poses, lap counts, surfaces, course graphs, obstacles, rails),
+and vehicle parameters (param*.xml/.kml/.bml + model.1s collision bounds) into a
+canonical BYOA AssetPack ready for \`rekart-arena init --pack\`.
 Ships ZERO decryption keys and ZERO commercial assets.
 
 Usage:
   node arena/cli/rekart-arena.mjs convert --in <unpacked-dir> --out <pack-dir> [options]
 
 Options:
-  --in <dir>         User-unpacked geometry directory (refuses encrypted archives)
-  --out <dir>        Destination intermediate BYOA AssetPack directory
-  --tracks <a,b>     Optional comma-separated track ID filter
-  --level <1..9>     Deflate compression level (default: 6; hashes are compression-invariant)
-  --no-mirror-x      Set default mirrorX=false for tracks lacking tracks.json
-  --json             Print structured JSON summary`);
+  --in <dir>           User-unpacked client directory (refuses encrypted archives)
+  --out <dir>          Destination intermediate BYOA AssetPack directory
+  --tracks <a,b>       Optional comma-separated track ID filter
+  --karts <a,b>        Optional comma-separated kart ID filter
+  --level <1..9>       Deflate compression level (default: 6; hashes are compression-invariant)
+  --no-mirror-x        Set default mirrorX=false for tracks lacking tracks.json
+  --include-crossover  Include excluded third-party crossover themes during conversion
+  --skip-karts         Skip vehicle parameter conversion
+  --json               Print structured JSON summary`);
 }
 
 function main() {
@@ -1401,15 +1662,29 @@ function main() {
     inDir: opts.inDir,
     outDir: opts.outDir,
     tracksFilter: opts.tracks,
+    kartsFilter: opts.karts,
     mirrorX: opts.mirrorX,
     compressionLevel: opts.compressionLevel,
+    includeCrossover: opts.includeCrossover,
+    skipKarts: opts.skipKarts,
   });
   if (opts.json) {
     console.log(JSON.stringify(res, null, 2));
   } else {
-    console.log(
-      `PASS convert tracks=${res.tracksConverted} karts=${res.kartsCopied} out=${res.outDir}`
-    );
+    const parts = [
+      `tracks=${res.tracksConverted}`,
+      `karts=${res.kartsTotal} (converted=${res.kartsConverted}, copied=${res.kartsCopied})`,
+    ];
+    if (res.crossoverTracksSkipped.length > 0) {
+      parts.push(`crossoverSkipped=${res.crossoverTracksSkipped.length}`);
+    }
+    if (res.skippedTracks.length > 0) {
+      parts.push(`skippedTracks=${res.skippedTracks.length}`);
+    }
+    if (res.skippedKarts.length > 0) {
+      parts.push(`skippedKarts=${res.skippedKarts.length}`);
+    }
+    console.log(`PASS convert ${parts.join(" ")} out=${res.outDir}`);
   }
 }
 

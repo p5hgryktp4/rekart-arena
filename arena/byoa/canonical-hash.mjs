@@ -111,6 +111,7 @@ export const KART_RUNTIME_PHYSICS_FIELDS = Object.freeze([
   "useExtendedAfterBooster",
   "useExtendedAfterBoosterMore",
   "useTransformBooster",
+  "v2PartsApplied",
   "wallCollGaugeCooldownTime",
   "wallCollGaugeMaxVelLoss",
   "wallCollGaugeMinVelBound",
@@ -386,6 +387,94 @@ export function extractPhysicsTrackSurfaces(record) {
   return canonicalizeValue({ meshes: record.meshes });
 }
 
+/**
+ * Strip file/archive provenance metadata from a course element graph
+ * (`graph_<id>.json` / `rail-polyline.json.elementGraphs[id]`) so hashes depend
+ * strictly on physics topology, paths, gates, and surface bindings.
+ */
+export function extractPhysicsTrackGraph(record) {
+  if (!isPlainObject(record)) {
+    throw new TypeError("extractPhysicsTrackGraph requires a plain object");
+  }
+  const out = {};
+  for (const [key, val] of Object.entries(record)) {
+    if (key === "source" || key === "surfaceSource" || key === "runtimeCorrection") {
+      continue;
+    }
+    if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return canonicalizeValue(out);
+}
+
+function stripObsVisualNode(node) {
+  if (!isPlainObject(node)) return node;
+  const out = {};
+  for (const [key, val] of Object.entries(node)) {
+    if (
+      key === "texture" ||
+      key === "uv" ||
+      key === "uvAnim" ||
+      key === "mat" ||
+      key === "alphaAnim" ||
+      key === "billboardMode"
+    ) {
+      continue;
+    }
+    if (key === "children" && Array.isArray(val)) {
+      out.children = val.map((child) => stripObsVisualNode(child));
+    } else if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Strip render-only visual metadata (UV animations, material/blend tables,
+ * backface flags, alpha animations, textures, billboards, geometry UVs) from
+ * an obstacle/event payload (`obs_<id>.obsz`) so physics-only conversions match
+ * full asset-pack obstacle archives bit-for-bit.
+ */
+export function extractPhysicsTrackObs(obsObj) {
+  if (!isPlainObject(obsObj)) return obsObj;
+  const out = {};
+  for (const [key, val] of Object.entries(obsObj)) {
+    if (
+      key === "hasBackFace" ||
+      key === "uvAnims" ||
+      key === "matProps" ||
+      key === "alphaAnims"
+    ) {
+      continue;
+    }
+    if (key === "geometries" && Array.isArray(val)) {
+      out.geometries = val.map((geo) => {
+        if (!isPlainObject(geo)) return geo;
+        const g = {};
+        for (const [gk, gv] of Object.entries(geo)) {
+          if (gk === "uvs") continue;
+          if (gv !== undefined) g[gk] = gv;
+        }
+        return g;
+      });
+    } else if ((key === "obstacles" || key === "events") && Array.isArray(val)) {
+      out[key] = val.map((item) => {
+        if (!isPlainObject(item)) return item;
+        const copy = { ...item };
+        if (isPlainObject(item.root)) {
+          copy.root = stripObsVisualNode(item.root);
+        }
+        return copy;
+      });
+    } else if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return canonicalizeValue(out);
+}
+
 function toBuffer(data) {
   if (Buffer.isBuffer(data)) return data;
   if (ArrayBuffer.isView(data)) {
@@ -438,7 +527,7 @@ export function extractCanonicalTrackBinary(name, rawData) {
     try {
       const inflated = zlib.inflateSync(buf.subarray(4));
       const parsed = JSON.parse(inflated.toString("utf8"));
-      return Buffer.from(canonicalStringify(parsed), "utf8");
+      return Buffer.from(canonicalStringify(extractPhysicsTrackObs(parsed)), "utf8");
     } catch {
       // Corrupted or non-JSON payload: domain-separate so it can never match valid canonical KOBS
     }
@@ -474,6 +563,9 @@ function hashTrackComponent(name, value) {
   }
   if (name === "surfaces") {
     return sha256Hex(canonicalStringify(extractPhysicsTrackSurfaces(value)));
+  }
+  if (name === "graph" || name === "railGraph") {
+    return sha256Hex(canonicalStringify(extractPhysicsTrackGraph(value)));
   }
   if (typeof value === "object" && value !== null) {
     return sha256Hex(canonicalStringify(value));

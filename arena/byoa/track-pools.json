@@ -13,7 +13,7 @@
     "theme": "village",
     "difficulty": 2,
     "laps": 2,
-    "sha256": "2f30a08e4550738d01f0c740adfd9b52f7c5283b56f20e9d269508988a2f63d8"
+    "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
   },
   "classicRandomPool": {
     "id": "classic_speed",
@@ -45,7 +45,7 @@
         "mode": "item",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "3454547d7413e899e1784809ce7c025476c79aab77efc784e66747490c11dd06"
+        "sha256": "b84fa0a82e26e2db67a6419da94f5d8c9ab39c11e8f98315d1851581a2a26474"
       },
       {
         "id": "desert_R01",
@@ -56,7 +56,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "1f042d91b9e5da0c3a9a6cd43bcb13354f02e0d1a114cdb7e5fea4ea56e31e3d"
+        "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
       },
       {
         "id": "desert_R02",
@@ -67,7 +67,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "6849c5d540af8c953a6fe98bec3f188b590c8505ddcab485478505bed8623f2b"
+        "sha256": "a0812fb77c6031222f333e5082468ace1f4f50e2163a6c88eb9adf0e5c9ebe09"
       },
       {
         "id": "forest_R02",
@@ -78,7 +78,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "799c620b5984744d6ca70a15e49cdb8c7a2193edf35e0dd708470070df2095f7"
+        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
       },
       {
         "id": "ice_I01",
@@ -89,7 +89,7 @@
         "mode": "item",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "e6c00c3d7386199801246d7a52de5b36c048caf8ad23b5d5ffa5f7337d3626de"
+        "sha256": "eee8fb4b05cb648a6bea40277ffa4fac450f3f3a96ade9bec7c7a924445e11dc"
       },
       {
         "id": "ice_R01",
@@ -100,7 +100,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "c14bc3433e738b8c41edb0bf673e5e35c76e9a7e28c41d4e970785ed35bcbe94"
+        "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
       },
       {
         "id": "mine_R01",
@@ -111,7 +111,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "f3ef30bd2c0fbe269dc15b65721b05071372571ef6427ecfa244b4c597a15e7e"
+        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
       },
       {
         "id": "tomb_R01",
@@ -122,7 +122,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "5c06ee131eb41f8e69fb0ca86cf0db3993eae9bceb2890e9b933ae2b3a5e7a44"
+        "sha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825"
       },
       {
         "id": "village_I02",
@@ -133,7 +133,7 @@
         "mode": "item",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "0a55d281f6897c91d8d0f488e98270bd5e4b800d96cefc30451b66e098c635ed"
+        "sha256": "90ac995f2c9fb136b7e9872c0a66291c248ee4034f804b20cba6cdc10d5b8790"
       },
       {
         "id": "village_R01",
@@ -144,7 +144,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "2f30a08e4550738d01f0c740adfd9b52f7c5283b56f20e9d269508988a2f63d8"
+        "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
       },
       {
         "id": "village_R03",
@@ -155,7 +155,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "57129f58884eec9b59bb0d423d74ebeeedc3991224eced4b80c44ba66d587b04"
+        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
       },
       {
         "id": "northeu_R01",
@@ -166,7 +166,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "ce79fce9241c33f2bcf1677be6ee661dd8fed638c0f0ba89daa777b151dbdd49"
+        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
       }
     ]
   },
@@ -176,7 +176,7 @@
       "totalTracksBeforeCrossoverExclusion": 443,
       "excludedCrossoverTracksTotal": 31,
       "excludedCrossoverSpeedTracks": 17,
-      "totalTracksInManifest": 412,
+      "totalTracksInManifest": 415,
       "speedModeTracks": 136,
       "includedNormalRaceTracks": 126,
       "excludedNonSpeedModeTracks": 276,

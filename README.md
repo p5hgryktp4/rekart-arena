@@ -40,9 +40,11 @@ node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submi
 #    (or sign in with GitHub directly on https://arena.rekart.racing/#/leaderboard)
 node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot" --save-env ./.rekart-arena.env
 
-# 1. Convert your own locally unpacked geometry (zero keys shipped) & verify 0-ULP hashes
+# 1. Convert locally unpacked tracks (geometry + all physics sidecars) & vehicles (zero keys shipped) and initialize cache
+#    (Version-tolerant across older/latest/future classic PC clients by default; pass --strict for exact-only hash check)
 node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-dir --out ./my-byoa-pack
 node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack
+#    Or pass your already-unpacked directory directly to `init --pack ./my-unpacked-dir` to auto-convert in one step.
 
 # 2. Assemble & verify a submission directory from your own sampler.mjs + model.onnx
 node arena/cli/rekart-arena.mjs prepare \

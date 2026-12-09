@@ -26,6 +26,8 @@ import {
   canonicalStringify,
   extractCanonicalTrackBinary,
   extractPhysicsOnlyKart,
+  extractPhysicsTrackGraph,
+  extractPhysicsTrackObs,
   hashKartId,
   hashKartPhysics,
   hashTrackPhysics,
@@ -359,6 +361,41 @@ function testCanonicalHashing() {
   const kartPerturbedGeom = makeSampleKart({ geometry: { halfWidth: 0.86, halfLength: 1.2 } });
   assert.notStrictEqual(hashKartPhysics(kartPerturbedGeom), hashA, "geometry.halfWidth change must alter hash");
 
+  // 1d-2. runtime.v2PartsApplied must be preserved (physics-affecting Gen-12 flag)
+  const kartV2 = makeSampleKart({ runtime: { v2PartsApplied: true } });
+  const physV2 = extractPhysicsOnlyKart(kartV2);
+  assert.strictEqual(physV2.runtime.v2PartsApplied, true, "v2PartsApplied must be preserved in physics-only kart");
+  assert.notStrictEqual(hashKartPhysics(kartV2), hashA, "v2PartsApplied flag must alter kart physics hash");
+
+  // 1d-3. Graph provenance & obs visual metadata must be stripped canonically
+  const graphA = { graphVersion: 8, elementCount: 1, source: { path: "archive-a" }, surfaceSource: "a", elements: [{ id: 0 }] };
+  const graphB = { graphVersion: 8, elementCount: 1, source: { path: "archive-b" }, surfaceSource: "b", elements: [{ id: 0 }] };
+  assert.deepStrictEqual(extractPhysicsTrackGraph(graphA), extractPhysicsTrackGraph(graphB));
+  assert.strictEqual(hashTrackPhysics({ graph: graphA }), hashTrackPhysics({ graph: graphB }));
+
+  const obsFull = {
+    version: 3,
+    hasBackFace: true,
+    trackId: "t0",
+    uvAnims: [{ s: [1, 2] }],
+    matProps: [{ be: 1 }],
+    alphaAnims: [{ k: 1 }],
+    geometries: [{ geoType: "trilist", positions: [0, 0, 0], uvs: [0, 0], indices: [0, 0, 0] }],
+    obstacles: [{ name: "ob0", ob: true, root: { kind: "mesh", texture: "wall.png", uv: true, mat: 0, billboardMode: 1, collidable: true, geoId: 0 } }],
+  };
+  const obsPhys = {
+    version: 3,
+    trackId: "t0",
+    geometries: [{ geoType: "trilist", positions: [0, 0, 0], indices: [0, 0, 0] }],
+    obstacles: [{ name: "ob0", ob: true, root: { kind: "mesh", collidable: true, geoId: 0 } }],
+  };
+  assert.deepStrictEqual(extractPhysicsTrackObs(obsFull), extractPhysicsTrackObs(obsPhys));
+  assert.strictEqual(
+    hashTrackPhysics({ obs: wrapKobs(obsFull, 1) }),
+    hashTrackPhysics({ obs: wrapKobs(obsPhys, 9) }),
+    "visual-only obs metadata must not alter canonical obstacle physics hash"
+  );
+
   // 1e. Track physics hash invariance vs 1-byte tamper sensitivity
   const rawBytes = Buffer.from("KTKZ_TEST_PAYLOAD_0001");
   const trackA = {
@@ -458,7 +495,7 @@ function testOfficialHashesZeroPlaintextLeak() {
       `Crossover track "${trackId}" must not exist in official-hashes.json`
     );
   }
-  assert.strictEqual(hashes.counts.tracks, 412, `expected 412 clean tracks, got ${hashes.counts.tracks}`);
+  assert.strictEqual(hashes.counts.tracks, 415, `expected 415 clean tracks, got ${hashes.counts.tracks}`);
   assert.strictEqual(
     hashes.counts.excludedCrossoverTracks,
     31,
@@ -474,7 +511,10 @@ function testOfficialHashesZeroPlaintextLeak() {
   if (fs.existsSync(mountedKartsDir)) {
     const rawManifestText = fs.readFileSync(HASHES_PATH, "utf8");
     const files = fs.readdirSync(mountedKartsDir).filter((f) => f.endsWith(".json"));
-    assert.strictEqual(files.length, hashes.counts.karts);
+    assert.ok(
+      hashes.counts.karts >= files.length,
+      `expected official-hashes karts (${hashes.counts.karts}) >= mounted karts (${files.length})`
+    );
     for (const file of files) {
       const kartId = file.slice(0, -".json".length);
       assert.strictEqual(
@@ -597,7 +637,7 @@ async function testTrackPoolsIntegrity() {
     allTracks.length + excludedIds.size,
     pools.allNormalRaceTracks.auditSummary.speedModeTracks
   );
-  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.totalTracksInManifest, 412);
+  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.totalTracksInManifest, 415);
   assert.strictEqual(pools.allNormalRaceTracks.auditSummary.excludedCrossoverTracksTotal, 31);
   assert.strictEqual(pools.allNormalRaceTracks.auditSummary.excludedCrossoverSpeedTracks, 17);
   assert.ok(pools.allNormalRaceTracks.excludedCrossoverThemesAudit);
@@ -816,6 +856,104 @@ function testPackInitTamperAndClientDir() {
     assert.strictEqual(vTamperKart.ok, false, "1-digit tamper in kart JSON must fail verifyByoaPack");
     assert.strictEqual(vTamperKart.kartMismatches.length, 1);
 
+    const cliTamperKartStrict = runNodeCli(INIT_CLI, [
+      "--pack",
+      tamperedKartPack,
+      "--out",
+      path.join(tmpRoot, "tampered-kart-strict"),
+      "--hashes",
+      synHashesPath,
+      "--strict",
+      "--json",
+    ]);
+    assert.notStrictEqual(cliTamperKartStrict.status, 0, "1-digit tamper in kart JSON must fail --pack --strict");
+
+    // 5e. Version-tolerant mode: accepts valid drifted/extra future-client tracks & karts with warnings,
+    //     while still excluding banned karts & crossover tracks and failing closed under --strict!
+    const futurePack = path.join(tmpRoot, "future-client-pack");
+    fs.cpSync(outClean, futurePack, { recursive: true });
+    // Replace syn_R01 with a structurally valid KTRK v2 track that has a newer-client vertex shift
+    const validDriftedKtrk = buildKtrkBinary([
+      {
+        name: "road_0",
+        texture: "road",
+        flags: 1,
+        vertCount: 3,
+        verts: new Float32Array([0, 0, 0, 0, 0, 20, 0, 0, 1, 0, 0, 20, 0, 0, 1]),
+        indices: [0, 1, 2],
+      },
+    ]);
+    fs.writeFileSync(path.join(futurePack, "tracks", "syn_R01.ktkz"), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
+    fs.writeFileSync(path.join(futurePack, "tracks", "future_R99.ktkz"), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
+    fs.writeFileSync(path.join(futurePack, "tracks", "wkc_R01.ktkz"), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
+    const futureTracksDoc = JSON.parse(fs.readFileSync(path.join(futurePack, "tracks.json"), "utf8"));
+    futureTracksDoc.tracks.future_R99 = {
+      ...futureTracksDoc.tracks.syn_R01,
+      ktkz: "tracks/future_R99.ktkz",
+    };
+    futureTracksDoc.tracks.wkc_R01 = {
+      ...futureTracksDoc.tracks.syn_R01,
+      ktkz: "tracks/wkc_R01.ktkz",
+    };
+    fs.writeFileSync(path.join(futurePack, "tracks.json"), JSON.stringify(futureTracksDoc, null, 2));
+    fs.writeFileSync(
+      path.join(futurePack, "karts", "future_racer_v2.json"),
+      JSON.stringify(makeSampleKart({ core: { forward: 2310 } }))
+    );
+    fs.writeFileSync(
+      path.join(futurePack, "karts", "dummy_future.json"),
+      JSON.stringify(makeSampleKart())
+    );
+
+    const outFutureTolerant = path.join(tmpRoot, "future-tolerant-out");
+    const tolRes = initFromExtractedPack({
+      packDir: futurePack,
+      outDir: outFutureTolerant,
+      hashesPath: synHashesPath,
+    });
+    assert.strictEqual(tolRes.ok, true, "tolerant init must accept valid drifted & newer-client assets");
+    assert.strictEqual(tolRes.verifiedExact, false);
+    assert.strictEqual(tolRes.tracksMounted, 2, "syn_R01 (drifted) + future_R99 (unlisted) mounted, wkc_R01 excluded");
+    assert.strictEqual(tolRes.excludedCrossoverTracks.length, 1);
+    assert.strictEqual(tolRes.trackMismatches.length, 1);
+    assert.strictEqual(tolRes.unknownTracks.length, 1);
+    assert.strictEqual(tolRes.kartsMounted, 2, "syn_legal_kart + future_racer_v2 mounted, dummy_future excluded");
+    assert.strictEqual(tolRes.bannedKartsExcluded.length, 1);
+    assert.strictEqual(tolRes.bannedKartsExcluded[0].kartId, "dummy_future");
+    assert.ok(tolRes.warnings.length >= 2, "tolerant init must emit clear non-blocking warnings");
+    assert.strictEqual(fs.existsSync(path.join(outFutureTolerant, "karts", "dummy_future.json")), false);
+    assert.strictEqual(fs.existsSync(path.join(outFutureTolerant, "tracks", "wkc_R01.ktkz")), false);
+
+    const strictRes = initFromExtractedPack({
+      packDir: futurePack,
+      outDir: path.join(tmpRoot, "future-strict-out"),
+      hashesPath: synHashesPath,
+      strict: true,
+    });
+    assert.strictEqual(strictRes.ok, false, "--strict init must reject drifted and unlisted assets");
+
+    // 5f. Multi-version acceptedSha256 + kartsAltByIdHash must pass even under --strict
+    const multiHashes = JSON.parse(JSON.stringify(synHashes));
+    const altTrackDetail = hashTrackPhysicsDetailed({
+      ktkz: wrapKtkz(validDriftedKtrk.rawKtrk, 6),
+      manifest: futureTracksDoc.tracks.syn_R01,
+      graph: JSON.parse(fs.readFileSync(path.join(futurePack, "tracks", "graph_syn_R01.json"), "utf8")),
+      startPose: JSON.parse(fs.readFileSync(path.join(futurePack, "track-start.json"), "utf8")).tracks.syn_R01,
+      properties: JSON.parse(fs.readFileSync(path.join(futurePack, "track-properties.json"), "utf8")).tracks.syn_R01,
+      surfaces: JSON.parse(fs.readFileSync(path.join(futurePack, "track-surfaces.json"), "utf8")).tracks.syn_R01,
+    });
+    multiHashes.tracks.syn_R01.acceptedSha256 = [altTrackDetail.sha256];
+    const altKartCheck = verifyTrackEntry("syn_R01", {
+      ktkz: wrapKtkz(validDriftedKtrk.rawKtrk, 6),
+      manifest: futureTracksDoc.tracks.syn_R01,
+      graph: JSON.parse(fs.readFileSync(path.join(futurePack, "tracks", "graph_syn_R01.json"), "utf8")),
+      startPose: JSON.parse(fs.readFileSync(path.join(futurePack, "track-start.json"), "utf8")).tracks.syn_R01,
+      properties: JSON.parse(fs.readFileSync(path.join(futurePack, "track-properties.json"), "utf8")).tracks.syn_R01,
+      surfaces: JSON.parse(fs.readFileSync(path.join(futurePack, "track-surfaces.json"), "utf8")).tracks.syn_R01,
+    }, { hashManifest: multiHashes });
+    assert.strictEqual(altKartCheck.ok, true, "acceptedSha256 alternate digest must verify cleanly");
+    assert.strictEqual(altKartCheck.matchedVariant, "accepted-legacy");
+
     // 6. --client-dir fail-closed & user-supplied --extractor end-to-end
     const emptyClientDir = path.join(tmpRoot, "empty-client");
     fs.mkdirSync(emptyClientDir, { recursive: true });
@@ -865,8 +1003,9 @@ function testRealMountedSubsetInit() {
       packDir: MOUNTED_ASSETS,
       outDir: outReal,
       tracks: ["village_R01", "beach_R03"],
+      strict: true,
     });
-    assert.strictEqual(report.ok, true, "real mounted subset init must pass");
+    assert.strictEqual(report.ok, true, "real mounted subset init (--strict) must pass");
     assert.strictEqual(report.tracksVerified, 2);
     assert.strictEqual(report.kartsVerified, 1291);
     assert.strictEqual(report.bannedKartsExcluded.length, 17);

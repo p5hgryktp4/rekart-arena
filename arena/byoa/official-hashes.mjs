@@ -213,9 +213,12 @@ export function computeDemoPackHashes(demoPackDir) {
 }
 
 /**
- * Generate an `official-hashes.json` object from a mounted local AssetPack directory.
+ * Generate an `official-hashes.json` object from a mounted local AssetPack directory,
+ * optionally merging legacy client alternates (`legacyAssetsDir`) into
+ * `tracks[id].acceptedSha256` and `kartsAltByIdHash` so BOTH latest and legacy
+ * classic clients verify cleanly.
  */
-export function generateOfficialHashes({ assetsDir, demoPackDir = null } = {}) {
+export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demoPackDir = null } = {}) {
   if (!assetsDir || !fs.existsSync(assetsDir)) {
     throw new Error(`Assets directory does not exist: ${assetsDir}`);
   }
@@ -259,28 +262,107 @@ export function generateOfficialHashes({ assetsDir, demoPackDir = null } = {}) {
 
   // Hash kart IDs and sort strictly by hashed key so zero plaintext kart names
   // or alphabetical ordering leaks into the manifest.
-  const kartHashPairs = [];
-  const seenIdHashes = new Set();
+  const kartMap = new Map();
   for (const file of kartFiles) {
     const kartId = file.slice(0, -".json".length);
     const idHash = hashKartId(kartId);
-    if (seenIdHashes.has(idHash)) {
+    if (kartMap.has(idHash)) {
       throw new Error(`Duplicate kart ID hash detected for "${kartId}"`);
     }
-    seenIdHashes.add(idHash);
     const kartJson = JSON.parse(fs.readFileSync(path.join(kartsDir, file), "utf8"));
     const physSha = hashKartPhysics(kartJson);
-    kartHashPairs.push([idHash, physSha]);
+    kartMap.set(idHash, physSha);
   }
-  kartHashPairs.sort(([a], [b]) => compareAscii(a, b));
+
+  const kartAltMap = new Map();
+  let legacyTrackAlternates = 0;
+  let legacyKartAlternates = 0;
+
+  if (legacyAssetsDir && fs.existsSync(legacyAssetsDir)) {
+    const legacyTables = loadPackPhysicsTables(legacyAssetsDir);
+    if (legacyTables.tracksManifest && legacyTables.tracksManifest.tracks) {
+      let legacyExcluded = 0;
+      for (const trackId of Object.keys(legacyTables.tracksManifest.tracks).sort(compareAscii)) {
+        if (!/^[A-Za-z0-9_.-]+$/.test(trackId)) continue;
+        if (isExcludedCrossoverTrack(trackId)) {
+          legacyExcluded += 1;
+          continue;
+        }
+        const entry = legacyTables.tracksManifest.tracks[trackId];
+        const components = collectTrackPhysicsComponents(legacyAssetsDir, trackId, entry, legacyTables);
+        const { sha256, hashScope } = hashTrackPhysicsDetailed(components);
+        const legacyMode = normalizeTrackMode(entry.mode);
+        if (Object.prototype.hasOwnProperty.call(tracks, trackId)) {
+          // Prefer curated mode label from legacy catalog if primary had generic/unknown mode
+          if (legacyMode && legacyMode !== "unknown" && legacyMode !== "other") {
+            tracks[trackId].mode = legacyMode;
+          }
+          if (sha256 !== tracks[trackId].sha256) {
+            const alts = Array.isArray(tracks[trackId].acceptedSha256)
+              ? tracks[trackId].acceptedSha256
+              : [];
+            if (!alts.includes(sha256)) {
+              alts.push(sha256);
+              alts.sort(compareAscii);
+              tracks[trackId].acceptedSha256 = alts;
+              legacyTrackAlternates += 1;
+            }
+          }
+        } else {
+          tracks[trackId] = {
+            sha256,
+            mode: legacyMode,
+            hashScope,
+          };
+          includedTrackCount += 1;
+        }
+      }
+      if (legacyExcluded > excludedCrossoverTracks) {
+        excludedCrossoverTracks = legacyExcluded;
+      }
+    }
+
+    const legacyKartsDir = path.join(legacyAssetsDir, "karts");
+    if (fs.existsSync(legacyKartsDir) && fs.statSync(legacyKartsDir).isDirectory()) {
+      for (const file of fs.readdirSync(legacyKartsDir).filter((f) => f.endsWith(".json")).sort(compareAscii)) {
+        const kartId = file.slice(0, -".json".length);
+        const idHash = hashKartId(kartId);
+        const kartJson = JSON.parse(fs.readFileSync(path.join(legacyKartsDir, file), "utf8"));
+        const physSha = hashKartPhysics(kartJson);
+        if (kartMap.has(idHash)) {
+          if (kartMap.get(idHash) !== physSha) {
+            const alts = kartAltMap.get(idHash) || [];
+            if (!alts.includes(physSha)) {
+              alts.push(physSha);
+              alts.sort(compareAscii);
+              kartAltMap.set(idHash, alts);
+              legacyKartAlternates += 1;
+            }
+          }
+        } else {
+          kartMap.set(idHash, physSha);
+        }
+      }
+    }
+  }
+
+  // Sort tracks & karts deterministically by ASCII key
+  const sortedTracks = Object.fromEntries(
+    Object.keys(tracks)
+      .sort(compareAscii)
+      .map((id) => [id, tracks[id]])
+  );
+  const kartHashPairs = Array.from(kartMap.entries()).sort(([a], [b]) => compareAscii(a, b));
   const kartsByIdHash = Object.fromEntries(kartHashPairs);
+  const kartAltPairs = Array.from(kartAltMap.entries()).sort(([a], [b]) => compareAscii(a, b));
+  const kartsAltByIdHash = kartAltPairs.length > 0 ? Object.fromEntries(kartAltPairs) : undefined;
 
   const resolvedDemoDir = demoPackDir || path.join(assetsDir, "demo-pack");
   const demoPack = fs.existsSync(resolvedDemoDir)
     ? computeDemoPackHashes(resolvedDemoDir)
     : null;
 
-  return {
+  const manifestOut = {
     schema: OFFICIAL_HASHES_SCHEMA,
     hashAlgorithm: "sha256",
     canonicalSchema: CANONICAL_HASH_SCHEMA,
@@ -291,11 +373,17 @@ export function generateOfficialHashes({ assetsDir, demoPackDir = null } = {}) {
       tracks: includedTrackCount,
       karts: kartHashPairs.length,
       excludedCrossoverTracks,
+      ...(legacyTrackAlternates > 0 ? { legacyTrackAlternates } : {}),
+      ...(legacyKartAlternates > 0 ? { legacyKartAlternates } : {}),
     },
     demoPack,
-    tracks,
+    tracks: sortedTracks,
     kartsByIdHash,
   };
+  if (kartsAltByIdHash) {
+    manifestOut.kartsAltByIdHash = kartsAltByIdHash;
+  }
+  return manifestOut;
 }
 
 function readNestedField(obj, dottedPath) {
@@ -402,6 +490,7 @@ export function verifyKartEntry(
   const actualSha = hashKartPhysics(kartJson);
 
   let expectedSha = null;
+  let acceptedAlts = [];
   if (mode === "demo") {
     if (manifest.demoPack && manifest.demoPack.kartIdSha256 === idHash) {
       expectedSha = manifest.demoPack.kartPhysicsSha256;
@@ -411,11 +500,25 @@ export function verifyKartEntry(
       manifest.kartsByIdHash && Object.prototype.hasOwnProperty.call(manifest.kartsByIdHash, idHash)
         ? manifest.kartsByIdHash[idHash]
         : null;
+    if (
+      manifest.kartsAltByIdHash &&
+      Object.prototype.hasOwnProperty.call(manifest.kartsAltByIdHash, idHash) &&
+      Array.isArray(manifest.kartsAltByIdHash[idHash])
+    ) {
+      acceptedAlts = manifest.kartsAltByIdHash[idHash];
+    }
   }
 
   const blResult = mode === "demo" ? { banned: false, matchedRules: [], reasons: [] } : evaluateKartBlacklist(kartId, kartJson, bl);
   const known = expectedSha !== null;
-  const hashMatch = known && actualSha === expectedSha;
+  const matchedVariant = !known
+    ? null
+    : actualSha === expectedSha
+      ? "primary"
+      : acceptedAlts.includes(actualSha)
+        ? "accepted-legacy"
+        : null;
+  const hashMatch = matchedVariant !== null;
   const ok = known && hashMatch && (!rejectBanned || !blResult.banned);
 
   return {
@@ -423,9 +526,11 @@ export function verifyKartEntry(
     kartId,
     kartIdSha256: idHash,
     expectedSha256: expectedSha,
+    acceptedSha256: acceptedAlts.length > 0 ? acceptedAlts : undefined,
     actualSha256: actualSha,
     known,
     hashMatch,
+    matchedVariant,
     banned: blResult.banned,
     matchedRules: blResult.matchedRules,
     banReasons: blResult.reasons,
@@ -450,6 +555,7 @@ export function verifyTrackEntry(
       known: false,
       excludedCrossover: true,
       hashMatch: false,
+      matchedVariant: null,
       expectedSha256: null,
       actualSha256: detail.sha256,
       expectedScope: null,
@@ -458,6 +564,7 @@ export function verifyTrackEntry(
   }
 
   let expectedSha = null;
+  let acceptedAlts = [];
   let expectedScope = null;
   if (mode === "demo") {
     if (manifest.demoPack && manifest.demoPack.trackId === trackId) {
@@ -471,11 +578,21 @@ export function verifyTrackEntry(
     if (rec) {
       expectedSha = rec.sha256;
       expectedScope = rec.hashScope || null;
+      if (Array.isArray(rec.acceptedSha256)) {
+        acceptedAlts = rec.acceptedSha256;
+      }
     }
   }
 
   const known = expectedSha !== null;
-  const hashMatch = known && detail.sha256 === expectedSha;
+  const matchedVariant = !known
+    ? null
+    : detail.sha256 === expectedSha
+      ? "primary"
+      : acceptedAlts.includes(detail.sha256)
+        ? "accepted-legacy"
+        : null;
+  const hashMatch = matchedVariant !== null;
 
   return {
     ok: known && hashMatch,
@@ -483,7 +600,9 @@ export function verifyTrackEntry(
     known,
     excludedCrossover: false,
     hashMatch,
+    matchedVariant,
     expectedSha256: expectedSha,
+    acceptedSha256: acceptedAlts.length > 0 ? acceptedAlts : undefined,
     actualSha256: detail.sha256,
     expectedScope,
     actualScope: detail.hashScope,
@@ -533,6 +652,7 @@ export function verifyByoaPack(
     rejectBanned = true,
     requireAllTracks = false,
     requireAllKarts = false,
+    tolerant = false,
   } = {}
 ) {
   const manifest = hashManifest || loadDefaultOfficialHashes();
@@ -541,9 +661,12 @@ export function verifyByoaPack(
   const report = {
     ok: false,
     mode: mode,
+    tolerant: Boolean(tolerant),
     packDir: path.resolve(packDir),
     tracksVerified: 0,
+    tracksLegacyVerified: 0,
     kartsVerified: 0,
+    kartsLegacyVerified: 0,
     trackMismatches: [],
     unknownTracks: [],
     excludedCrossoverTracks: [],
@@ -593,6 +716,9 @@ export function verifyByoaPack(
           });
         } else {
           report.tracksVerified += 1;
+          if (res.matchedVariant === "accepted-legacy") {
+            report.tracksLegacyVerified += 1;
+          }
         }
       } catch (err) {
         report.errors.push(`Track "${trackId}": ${err.message}`);
@@ -628,14 +754,32 @@ export function verifyByoaPack(
         }
 
         if (!res.known) {
-          report.unknownKarts.push(kartId);
+          if (res.banned) {
+            report.bannedKarts.push({
+              kartId,
+              kartIdSha256: res.kartIdSha256,
+              matchedRules: res.matchedRules,
+              reasons: res.banReasons,
+            });
+          } else {
+            report.unknownKarts.push(kartId);
+          }
         } else if (!res.hashMatch) {
-          report.kartMismatches.push({
-            kartId,
-            kartIdSha256: res.kartIdSha256,
-            expectedSha256: res.expectedSha256,
-            actualSha256: res.actualSha256,
-          });
+          if (res.banned) {
+            report.bannedKarts.push({
+              kartId,
+              kartIdSha256: res.kartIdSha256,
+              matchedRules: res.matchedRules,
+              reasons: res.banReasons,
+            });
+          } else {
+            report.kartMismatches.push({
+              kartId,
+              kartIdSha256: res.kartIdSha256,
+              expectedSha256: res.expectedSha256,
+              actualSha256: res.actualSha256,
+            });
+          }
         } else if (res.banned) {
           report.bannedKarts.push({
             kartId,
@@ -648,6 +792,9 @@ export function verifyByoaPack(
           }
         } else {
           report.kartsVerified += 1;
+          if (res.matchedVariant === "accepted-legacy") {
+            report.kartsLegacyVerified += 1;
+          }
         }
       } catch (err) {
         report.errors.push(`Kart "${kartId}": ${err.message}`);
@@ -677,20 +824,25 @@ export function verifyByoaPack(
     }
   }
 
-  if (report.tracksVerified === 0 && report.kartsVerified === 0 && report.errors.length === 0) {
+  const totalUsableTracks =
+    report.tracksVerified + (tolerant ? report.trackMismatches.length + report.unknownTracks.length : 0);
+  const totalUsableKarts =
+    report.kartsVerified + (tolerant ? report.kartMismatches.length + report.unknownKarts.length : 0);
+  if (totalUsableTracks === 0 && totalUsableKarts === 0 && report.errors.length === 0) {
     report.errors.push("No verifiable tracks or karts found in pack directory");
   }
 
   report.ok =
     report.errors.length === 0 &&
-    report.trackMismatches.length === 0 &&
-    report.unknownTracks.length === 0 &&
     report.excludedCrossoverTracks.length === 0 &&
-    report.kartMismatches.length === 0 &&
-    report.unknownKarts.length === 0 &&
     report.missingTracks.length === 0 &&
     report.missingKartsCount === 0 &&
-    (!rejectBanned || report.bannedKarts.length === 0);
+    (!rejectBanned || report.bannedKarts.length === 0) &&
+    (tolerant ||
+      (report.trackMismatches.length === 0 &&
+        report.unknownTracks.length === 0 &&
+        report.kartMismatches.length === 0 &&
+        report.unknownKarts.length === 0));
 
   return report;
 }
@@ -700,6 +852,7 @@ function parseCliArgs(argv) {
   const opts = {
     cmd,
     assetsDir: "",
+    legacyAssetsDir: "",
     demoDir: "",
     out: "",
     pack: "",
@@ -707,11 +860,13 @@ function parseCliArgs(argv) {
     blacklist: "",
     mode: "auto",
     allowBanned: false,
+    tolerant: false,
     json: false,
   };
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--assets-dir" && argv[i + 1]) opts.assetsDir = path.resolve(argv[++i]);
+    else if (arg === "--legacy-assets-dir" && argv[i + 1]) opts.legacyAssetsDir = path.resolve(argv[++i]);
     else if (arg === "--demo-dir" && argv[i + 1]) opts.demoDir = path.resolve(argv[++i]);
     else if (arg === "--out" && argv[i + 1]) opts.out = path.resolve(argv[++i]);
     else if (arg === "--pack" && argv[i + 1]) opts.pack = path.resolve(argv[++i]);
@@ -719,6 +874,7 @@ function parseCliArgs(argv) {
     else if (arg === "--blacklist" && argv[i + 1]) opts.blacklist = path.resolve(argv[++i]);
     else if (arg === "--mode" && argv[i + 1]) opts.mode = argv[++i];
     else if (arg === "--allow-banned") opts.allowBanned = true;
+    else if (arg === "--tolerant") opts.tolerant = true;
     else if (arg === "--json") opts.json = true;
     else if (arg === "--help" || arg === "-h") opts.cmd = "help";
     else throw new Error(`Unknown argument: ${arg}`);
@@ -732,8 +888,8 @@ function runCli() {
     console.log(
       [
         "Usage:",
-        "  node arena/byoa/official-hashes.mjs generate --assets-dir <dir> --out <file> [--demo-dir <dir>]",
-        "  node arena/byoa/official-hashes.mjs verify --pack <dir> [--hashes <file>] [--blacklist <file>] [--mode auto|official|demo] [--allow-banned] [--json]",
+        "  node arena/byoa/official-hashes.mjs generate --assets-dir <dir> [--legacy-assets-dir <dir>] --out <file> [--demo-dir <dir>]",
+        "  node arena/byoa/official-hashes.mjs verify --pack <dir> [--hashes <file>] [--blacklist <file>] [--mode auto|official|demo] [--tolerant] [--allow-banned] [--json]",
       ].join("\n")
     );
     process.exit(0);
@@ -745,12 +901,13 @@ function runCli() {
     }
     const manifest = generateOfficialHashes({
       assetsDir: opts.assetsDir,
+      legacyAssetsDir: opts.legacyAssetsDir || null,
       demoPackDir: opts.demoDir || null,
     });
     fs.mkdirSync(path.dirname(opts.out), { recursive: true });
     fs.writeFileSync(opts.out, JSON.stringify(manifest, null, 2) + "\n", "utf8");
     console.log(
-      `Wrote ${opts.out} (schema=${manifest.schema}, tracks=${manifest.counts.tracks}, kartsByIdHash=${manifest.counts.karts}, demoPack=${manifest.demoPack ? "yes" : "no"})`
+      `Wrote ${opts.out} (schema=${manifest.schema}, tracks=${manifest.counts.tracks}, kartsByIdHash=${manifest.counts.karts}, legacyTrackAlts=${manifest.counts.legacyTrackAlternates || 0}, legacyKartAlts=${manifest.counts.legacyKartAlternates || 0}, demoPack=${manifest.demoPack ? "yes" : "no"})`
     );
     return;
   }
@@ -770,6 +927,7 @@ function runCli() {
       blacklist,
       mode: opts.mode,
       rejectBanned: !opts.allowBanned,
+      tolerant: opts.tolerant,
     });
     if (opts.json) {
       console.log(JSON.stringify(report, null, 2));

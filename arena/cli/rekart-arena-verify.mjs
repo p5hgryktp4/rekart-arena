@@ -314,16 +314,42 @@ function extractRouteSectionsFromGraph(graphJson, transform) {
       : 0;
   const visited = new Set();
   const points = [];
+  const pushPoint = (pt) => {
+    if (!pt) return;
+    if (points.length > 0) {
+      const prev = points[points.length - 1];
+      if (Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) < 1e-3) return;
+    }
+    points.push(pt);
+  };
   let cur = startIdx;
   while (Number.isInteger(cur) && cur >= 0 && cur < elements.length && !visited.has(cur)) {
     visited.add(cur);
     const el = elements[cur];
-    const center = gateCenterWorld(el);
-    if (center) points.push(center);
-    cur = Number.isInteger(el && el.childIndex) ? el.childIndex : -1;
+    if (el && Array.isArray(el.path) && el.path.length > 0) {
+      for (const rawPt of el.path) {
+        if (Array.isArray(rawPt) && rawPt.length >= 3) {
+          pushPoint(rawPointToWorld(rawPt, transform));
+        }
+      }
+    } else {
+      pushPoint(gateCenterWorld(el));
+    }
+    if (el && Array.isArray(el.next) && el.next.length > 0 && Number.isInteger(el.next[0])) {
+      cur = el.next[0];
+    } else if (el && Number.isInteger(el.childIndex) && !Array.isArray(el.next)) {
+      cur = el.childIndex;
+    } else {
+      cur = -1;
+    }
   }
-  if (points.length >= 2 && cur === startIdx) {
-    points.push([...points[0]]);
+  if (points.length >= 2) {
+    const first = points[0];
+    const last = points[points.length - 1];
+    const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]);
+    if (cur === startIdx || (closeDist > 0.5 && closeDist <= 25.0)) {
+      points.push([...first]);
+    }
   }
   if (points.length < 2) return [];
   return [

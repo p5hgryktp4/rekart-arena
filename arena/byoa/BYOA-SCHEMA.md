@@ -299,7 +299,7 @@ kartPhysicsHash = sha256_hex(utf8(canonicalStringify(extractPhysicsOnlyKart(kart
 
 Verification succeeds if and only if:
 
-1. `official-hashes.json.kartsByIdHash[kartIdHash]` exists and equals `kartPhysicsHash` (0-ULP exact match).
+1. `official-hashes.json.kartsByIdHash[kartIdHash]` (or an accepted legacy alternate in `kartsAltByIdHash[kartIdHash]`) exists and equals `kartPhysicsHash` (0-ULP exact match).
 2. `evaluateKartBlacklist(kartId, kartJson, banned-karts.json).banned === false` (not listed in `bannedIds` and does not violate any broken-physics or placeholder predicate rule).
 
 ### 4.3 Track Verification (`tracks[trackId]`)
@@ -310,9 +310,9 @@ For each non-excluded track, `collectTrackPhysicsComponents` gathers all present
 
 Each component is hashed individually:
 
-- Binary geometry & obstacle containers (`ktkz`, `obs`): **decompressed canonical geometry hashing** (`extractCanonicalTrackBinary` in `canonical-hash.mjs`) — `KTKZ` is raw-deflate decompressed to raw `KTRK v2` geometry bytes before SHA-256, and `KOBS` is zlib-decompressed and canonicalized via `canonicalStringify` before SHA-256. Hashes are therefore **100% invariant to zlib compression level and JSON key ordering**, while remaining 0-ULP bit-exact on every vertex and obstacle field.
-- Allowlisted JSON objects (`manifest`, `startPose`, `properties` incl. `lapSource`, `surfaces`): `sha256Hex(canonicalStringify(extractPhysics...(obj)))`.
-- Remaining structured JSON components (`graph`, `railPolyline`, `railGraph`, `railSurfaces`): `sha256Hex(canonicalStringify(obj))`.
+- Binary geometry & obstacle containers (`ktkz`, `obs`): **decompressed canonical geometry hashing** (`extractCanonicalTrackBinary` in `canonical-hash.mjs`) — `KTKZ` is raw-deflate decompressed to raw `KTRK v2` geometry bytes before SHA-256, and `KOBS` is zlib-decompressed, stripped of render-only visual metadata (UV animations, materials, alpha animations, textures, billboards), and canonicalized via `canonicalStringify` before SHA-256. Hashes are therefore **100% invariant to zlib compression level, render metadata, and JSON key ordering**, while remaining 0-ULP bit-exact on every physics vertex and obstacle field.
+- Allowlisted / provenance-stripped JSON objects (`manifest`, `startPose`, `properties` incl. `lapSource`, `surfaces`, `graph`, `railGraph`): `sha256Hex(canonicalStringify(extractPhysics...(obj)))`.
+- Remaining structured JSON components (`railPolyline`, `railSurfaces`): `sha256Hex(canonicalStringify(obj))`.
 
 The final track digest is computed over the canonical component envelope:
 
@@ -331,6 +331,11 @@ The final track digest is computed over the canonical component envelope:
 trackPhysicsHash = sha256_hex(utf8(canonicalStringify(envelope)))
 ```
 
+Multi-version classic clients are supported seamlessly:
+
+- **Latest & legacy exact match**: `tracks[trackId].sha256` tracks the latest classic client baseline, and optional `tracks[trackId].acceptedSha256` (plus `kartsAltByIdHash`) accepts earlier classic client digests. Both pass even under `--strict`.
+- **Version-tolerant local training (default `init --pack`)**: Because competitors may install older, current, or future classic client patches, default `rekart-arena init --pack` automatically excludes crossover IP tracks and blacklisted karts, verifies all matching tracks/karts cleanly, and mounts structurally valid version-drifted or newer-client extra tracks/karts with explicit non-blocking warnings (while still failing closed on corrupt binaries, invalid kart JSON, encrypted archives, or empty packs). Official server judging always runs on the canonical season baseline. Pass `--strict` to require 100% exact hash match with zero drift or unlisted items.
+
 ### 4.4 Excluded Licensed / Crossover Themes
 
 Licensed and third-party crossover theme prefixes (`mabi`, `maple`, `transFormer`, `wkc`) are excluded completely from `official-hashes.json` and `track-pools.json`. During `rekart-arena init --pack`, crossover tracks present in a full local extraction are automatically skipped unless explicitly requested via `--tracks` (which fails closed). Any crossover track found during `verifyByoaPack` is rejected.
@@ -348,16 +353,19 @@ node arena/cli/rekart-arena.mjs init \
   --out ./.rekart-arena-cache
 ```
 
-### Zero-Key Open-Source Unpacked Geometry Converter (`rekart-arena convert`)
+### Zero-Key Open-Source Unpacked Geometry & Kart Converter (`rekart-arena convert`)
 
-Once you have unpacked your own locally installed files using any local tool (ReKart Arena ships **zero archive decryption keys or commercial assets**), you can run the built-in zero-key converter on your **already-unpacked** directory (`.1s` scenes, `.ktrk` raw geometry, or open JSON triangle meshes):
+Once you have unpacked your own locally installed files using any local tool (ReKart Arena ships **zero archive decryption keys or commercial assets**), you can run the built-in zero-key converter on your **already-unpacked** directory (`.1s` track scenes in `track/` and `track_/`, common track metadata, vehicle `param*.{xml,kml,bml,eml}` + `model.1s` collision bounds in `kart_/` or `kart/`, `.ktrk` raw geometry, or open JSON triangle meshes):
 
 ```sh
-# 1. Convert locally unpacked geometry into canonical BYOA AssetPack (refuses encrypted archives)
+# 1. Convert locally unpacked tracks (geometry + all physics sidecars) and vehicles into a BYOA AssetPack
 node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-dir --out ./my-byoa-pack
 
-# 2. Verify 0-ULP canonical geometry hashes & initialize training cache
+# 2. Verify hashes & initialize the physics-only training cache (version-tolerant by default; add --strict for exact-only)
 node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena-cache
+
+# Tip: You can also pass your already-unpacked directory directly to `init --pack` to auto-convert in one step:
+# node arena/cli/rekart-arena.mjs init --pack ./my-unpacked-dir --out ./.rekart-arena-cache
 ```
 
 ### Contract Guarantees
