@@ -1,0 +1,1516 @@
+/*
+ * ReKart Arena — Live Headless Referee Race Runner (`D-REKART-ARENA-V2` + `D-REKART-ARENA-KARTSIM-ENGINE`).
+ *
+ * Orchestrates:
+ *   1. Single-track & multi-track Offline Time Trial with Hardest-First Fail-Fast
+ *      (`scheduler.mjs`), unified `32 ms` physics step & V1 Exceed 7-bit control mask.
+ *   2. Multi-AI Battle (up to 8 isolated 1-Car-1-Sandbox OS processes stepping in
+ *      lockstep via `createArenaEngine`), symmetric grid-slot rotation, and
+ *      Plackett-Luce / Elo rating updates (`matchmaker.mjs`).
+ *   3. Lossless `.ksv` replay export via `encodeGhostTapesToKsv` (`ksv-codec.js`) +
+ *      strict `whitelistEgress` filtering (`whitelist-egress.mjs`).
+ *
+ * Zero external dependencies; uses only Node.js built-ins and read-only imports
+ * from `WebClient/public/{engine,play,assets}`.
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+
+import {
+  ARENA_CONTROL_BITS,
+  ARENA_ENGINE_IDS,
+  ARENA_STEP_DT_MS,
+  assertSameEngineLeaderboard,
+  assertSupportedArenaEngineId,
+  createArenaEngine,
+  resolveArenaLeaderboardId,
+} from "../../WebClient/public/engine/arena-engine-adapter.js";
+import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
+import {
+  computeStartGridPose,
+  resetDraftState,
+  rotMatrixFromSnapshot,
+  sortRaceRankings,
+  stepDraftState,
+  stepKartPairCollision,
+} from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
+import { buildTrackSidecar } from "../../WebClient/public/engine/rekart-phys-track.js";
+import {
+  createGhostRecord,
+  flagsFromSnapshot,
+} from "../../WebClient/public/play/ghost-schema.js";
+import {
+  encodeGhostTapesToKsv,
+  parseKsvFile,
+} from "../../WebClient/public/play/ksv-codec.js";
+import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
+
+import {
+  DEFAULT_STEP_TIMEOUT_MS,
+  SandboxViolationError,
+  createCarSandbox,
+} from "./sandbox-host.mjs";
+import {
+  runFailFastTimeTrial,
+  sortTracksHardestFirst,
+} from "./scheduler.mjs";
+import {
+  DAILY_BATTLE_ROUNDS,
+  DEFAULT_INITIAL_RATING,
+  MAX_BATTLE_SLOTS,
+  buildSymmetricGridRotations,
+  generateBattleStartGrid,
+  planDailyBattleSchedule,
+  updatePlackettLuceRatings,
+} from "./matchmaker.mjs";
+import {
+  DEFAULT_TAS_PROBE_CONFIG,
+  TAS_CLASSIFICATION_SCHEMA,
+  analyzeActionTraceForTas,
+  buildPerturbedStartPose,
+  classifySubmissionTas,
+  sanitizeTasClassification,
+} from "./tas-detector.mjs";
+import {
+  EGRESS_ALLOWED_KEYS,
+  whitelistEgress,
+} from "./whitelist-egress.mjs";
+
+export {
+  DAILY_BATTLE_ROUNDS,
+  DEFAULT_TAS_PROBE_CONFIG,
+  EGRESS_ALLOWED_KEYS,
+  TAS_CLASSIFICATION_SCHEMA,
+  analyzeActionTraceForTas,
+  buildPerturbedStartPose,
+  buildSymmetricGridRotations,
+  classifySubmissionTas,
+  generateBattleStartGrid,
+  parseKsvFile,
+  planDailyBattleSchedule,
+  runFailFastTimeTrial,
+  sanitizeTasClassification,
+  sortTracksHardestFirst,
+  updatePlackettLuceRatings,
+  whitelistEgress,
+};
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const DEFAULT_WASM_PATH = path.join(REPO_ROOT, "WebClient", "public", "assets", "rekart_phys.wasm");
+const DEFAULT_DEMO_KART_PATH = path.join(
+  REPO_ROOT,
+  "WebClient",
+  "public",
+  "assets",
+  "demo-pack",
+  "karts",
+  "demo_kart.json"
+);
+
+let cachedRekartAssets = null;
+
+/**
+ * Load and cache the prebuilt `rekart_phys.wasm` (with precompiled WebAssembly.Module
+ * and SHA-256 digest) plus the CC0 `demo_kart.json` specification.
+ */
+export function loadDefaultRekartPhysAssets() {
+  if (cachedRekartAssets) return cachedRekartAssets;
+  const wasmBytes = fs.readFileSync(DEFAULT_WASM_PATH);
+  const wasmSha256 = crypto.createHash("sha256").update(wasmBytes).digest("hex");
+  const wasmModule = new WebAssembly.Module(wasmBytes);
+  const demoKart = JSON.parse(fs.readFileSync(DEFAULT_DEMO_KART_PATH, "utf8"));
+  cachedRekartAssets = Object.freeze({
+    wasmPath: DEFAULT_WASM_PATH,
+    demoKartPath: DEFAULT_DEMO_KART_PATH,
+    wasmBytes,
+    wasmModule,
+    wasmSha256,
+    demoKart,
+  });
+  return cachedRekartAssets;
+}
+
+function wrapKtkz(raw) {
+  const compressed = zlib.deflateRawSync(raw);
+  const container = Buffer.alloc(8 + compressed.length);
+  container.write("KTKZ", 0, "ascii");
+  container.writeUInt32LE(raw.length, 4);
+  compressed.copy(container, 8);
+  return new Uint8Array(container);
+}
+
+/**
+ * Build a deterministic, valid KTRK/KTKZ + sidecar + BYOA synthetic arena track
+ * usable by both `rekart_phys.wasm` and `kartsim` BYOE engines.
+ */
+export function buildSyntheticArenaTrack({
+  trackId = "arena_floor",
+  minX = 0,
+  maxX = 200,
+  minY = 0,
+  maxY = 400,
+  laps = 1,
+  targetDistanceMeters = 25,
+  historicalDnfRate = 0.25,
+} = {}) {
+  const vertices = [
+    [minX, minY, 0, 0, 0],
+    [maxX, minY, 0, 0, 0],
+    [maxX, maxY, 0, 0, 0],
+    [minX, maxY, 0, 0, 0],
+  ];
+  const indices = [0, 1, 2, 0, 2, 3];
+  const bytes = 44 + 204 + vertices.length * 20 + indices.length * 4;
+  const raw = Buffer.alloc(bytes);
+  raw.write("KTRK", 0, "ascii");
+  raw.writeUInt32LE(2, 4);
+  raw.writeUInt32LE(1, 8);
+  raw.writeUInt32LE(4, 12);
+  raw.writeUInt32LE(2, 16);
+  const bMin = [minX, minY, 0];
+  const bMax = [maxX, maxY, 0];
+  for (let axis = 0; axis < 3; axis += 1) {
+    raw.writeFloatLE(bMin[axis], 20 + axis * 4);
+    raw.writeFloatLE(bMax[axis], 32 + axis * 4);
+  }
+  let offset = 44;
+  raw.write("ARENA_FLOOR_0", offset, 48, "ascii");
+  raw.write(String(trackId).slice(0, 95), offset + 96, 96, "ascii");
+  raw.writeUInt32LE(1, offset + 192);
+  raw.writeUInt32LE(4, offset + 196);
+  raw.writeUInt32LE(6, offset + 200);
+  offset += 204;
+  for (const v of vertices) {
+    for (let c = 0; c < 5; c += 1) {
+      raw.writeFloatLE(v[c], offset);
+      offset += 4;
+    }
+  }
+  for (const idx of indices) {
+    raw.writeUInt32LE(idx, offset);
+    offset += 4;
+  }
+
+  const entry = {
+    id: String(trackId),
+    ktkz: `tracks/${trackId}.ktkz`,
+    textures: null,
+    archive: null,
+    meshCount: 1,
+    vertexCount: 4,
+    triangleCount: 2,
+    collidableMeshCount: 1,
+    bounds: { min: bMin, max: bMax },
+    cMin: bMin,
+    cMax: bMax,
+    cGroundZ: 0,
+    mirrorX: false,
+  };
+
+  const sidecarBytes = buildTrackSidecar({
+    trackId: entry.id,
+    entry,
+    properties: null,
+    meshProperties: [],
+    railBlob: null,
+    playable: true,
+    isDefault: true,
+  }).bytes;
+
+  // Raw vertices [0..200, 0..400] map to centered world coordinates [-100..+100, -200..+200].
+  const startPose = {
+    position: [0, 120, 0.25],
+    orientation: [1, 0, 0, 0],
+    velocity: [0, 0, 0],
+    right: [1, 0, 0],
+    up: [0, 0, 1],
+    forward: [0, -1, 0],
+    bodyToWorld: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+  };
+
+  const routeSections = [
+    {
+      id: 0,
+      points: [
+        [0, 160, 0],
+        [0, -160, 0],
+      ],
+      next: [],
+      prev: [],
+      surfaceTag: "normal",
+    },
+  ];
+
+  // Also include flat BYOA geometry for KartSim secondary adapter interoperability.
+  const flatVertices = [
+    -100, -200, 0,
+    100, -200, 0,
+    100, 200, 0,
+    -100, 200, 0,
+  ];
+
+  return {
+    id: String(trackId),
+    trackId: String(trackId),
+    laps,
+    historicalDnfRate,
+    ktkzBytes: wrapKtkz(raw),
+    sidecarBytes,
+    startPose,
+    routeSections,
+    vertices: flatVertices,
+    indices,
+    surfaceTags: ["normal", "normal"],
+    finishCondition: {
+      type: "distance",
+      targetMeters: Number(targetDistanceMeters) || 25,
+    },
+  };
+}
+
+function normalizeUnitQuat(q) {
+  if (!Array.isArray(q) || q.length < 4) return [1, 0, 0, 0];
+  const w = Number(q[0]) || 0;
+  const x = Number(q[1]) || 0;
+  const y = Number(q[2]) || 0;
+  const z = Number(q[3]) || 0;
+  const len = Math.hypot(w, x, y, z);
+  if (!Number.isFinite(len) || len <= 1e-6) return [1, 0, 0, 0];
+  return [w / len, x / len, y / len, z / len];
+}
+
+/**
+ * Convert recorded `PublicFrameState v2` samples into a validated `rekart-ghost-lap` v1 record.
+ */
+export function buildGhostRecordFromFrames({
+  trackId,
+  kartId = "demo_kart",
+  driverId = "demo_driver",
+  physicsBackend = ARENA_ENGINE_IDS.PRIMARY,
+  frames = [],
+  masks = [],
+  stepDtMs = ARENA_STEP_DT_MS,
+  riderName = "ReKart_AI",
+} = {}) {
+  if (!Array.isArray(frames) || frames.length < 2) {
+    throw new Error("race-runner: at least 2 recorded frames are required to build a ghost record");
+  }
+  const samples = [];
+  let prevT = -1;
+  for (let i = 0; i < frames.length; i += 1) {
+    const f = frames[i];
+    const m = Number(masks[i] || 0) & ARENA_CONTROL_BITS.MASK;
+    let tMs =
+      f.timeMs !== null && f.timeMs !== undefined && Number.isFinite(Number(f.timeMs))
+        ? Math.round(Number(f.timeMs))
+        : i * stepDtMs;
+    if (i === 0 && tMs < 0) tMs = 0;
+    if (tMs <= prevT && i > 0) tMs = prevT + Math.max(1, stepDtMs);
+    prevT = tMs;
+
+    const vel = Array.isArray(f.velocity) ? f.velocity.slice(0, 3).map((v) => Number(v) || 0) : [0, 0, 0];
+    const speed = Number.isFinite(Number(f.speedKmh))
+      ? Number(f.speedKmh) / 3.6
+      : Math.hypot(vel[0], vel[1], vel[2]);
+    const leftDown = Boolean(m & ARENA_CONTROL_BITS.LEFT);
+    const rightDown = Boolean(m & ARENA_CONTROL_BITS.RIGHT);
+    const steerAngle = rightDown ? 0.25 : (leftDown ? -0.25 : 0);
+
+    const flags = flagsFromSnapshot({
+      grounded: Boolean(f.grounded),
+      driftInput: Boolean(m & ARENA_CONTROL_BITS.SHIFT),
+      driftSlip: Boolean(f.drifting),
+      boostActive: Boolean(f.boostActive),
+      instantBoostActive: Boolean(f.miniBoostReady),
+      dualBurst: Boolean(f.exceedActive),
+      inputThrottle: Boolean(m & ARENA_CONTROL_BITS.UP),
+      inputReverse: Boolean(m & ARENA_CONTROL_BITS.DOWN),
+      inputLeft: leftDown,
+      inputRight: rightDown,
+      inputBoost: Boolean(m & ARENA_CONTROL_BITS.CTRL),
+    });
+
+    samples.push({
+      tMs,
+      position: Array.isArray(f.position) ? f.position.slice(0, 3).map((v) => Number(v) || 0) : [0, 0, 0],
+      orientation: normalizeUnitQuat(f.orientation),
+      velocity: vel,
+      speed: Number.isFinite(speed) ? speed : 0,
+      steerAngle,
+      flags,
+      reserved: 0,
+    });
+  }
+
+  const lapTimeMs = Math.max(1, samples[samples.length - 1].tMs);
+  if (samples[samples.length - 1].tMs !== lapTimeMs) {
+    samples[samples.length - 1].tMs = lapTimeMs;
+  }
+
+  return createGhostRecord(
+    {
+      trackId: String(trackId || "arena_floor"),
+      kartId: String(kartId || "demo_kart"),
+      driverId: String(driverId || "demo_driver"),
+      officialColorId: 0,
+      physicsBackend: String(physicsBackend),
+      lapTimeMs,
+      sampleIntervalMs: stepDtMs,
+      standingStart: true,
+    },
+    samples,
+    {
+      source: "ai",
+      label: String(riderName),
+      ksvMeta: {
+        format: "rekart-phys-ksv",
+        riderName: String(riderName),
+        club: "ReKartArena",
+        coordinateSpace: "raw-ksv",
+      },
+    }
+  );
+}
+
+/**
+ * Encode 1..8 validated `rekart-ghost-lap` records into authentic `.ksv` binary bytes.
+ */
+export function exportRaceToKsv(records, options = {}) {
+  return encodeGhostTapesToKsv(records, options);
+}
+
+const BOOST_FLAG_DRAFT_BIT = 1 << 7;
+
+function dot3(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function buildCollideEntity(car) {
+  const s = car.rawSnapshot;
+  const m = car.kartMeta || {
+    mass: 100.0,
+    invMass: 0.01,
+    halfWidth: 0.754264,
+    halfLength: 1.095991,
+    antiCollideBalance: 1.0,
+    chargeAntiCollideBalance: 1.0,
+  };
+  return {
+    pos: s.position,
+    rot: rotMatrixFromSnapshot(s),
+    vel: s.velocity || [0, 0, 0],
+    angvel: s.angularVelocity || [0, 0, 0],
+    mass: m.mass,
+    invMass: m.invMass,
+    scaleX: m.halfWidth,
+    scaleY: m.halfLength,
+    halfX: m.halfWidth,
+    halfY: m.halfLength,
+    f218: 1.0,
+    f21c: 1.0,
+    antiCollideBalance: m.antiCollideBalance,
+    chargeAntiCollideBalance: m.chargeAntiCollideBalance,
+    collidable: 1,
+    active: s.released !== false ? 1 : 0,
+    team: 0,
+    chargerActive: Boolean(
+      car.engine.backend &&
+      typeof car.engine.backend.chargerActive === "function" &&
+      car.engine.backend.chargerActive()
+    ),
+  };
+}
+
+async function createConfiguredCarEngine({
+  engineId,
+  track,
+  slotIndex = 0,
+  customStartPose = null,
+  fallbackGridPose = null,
+  draftState = null,
+  kart,
+  kartsimPath = null,
+  kartsimModule = null,
+}) {
+  assertSupportedArenaEngineId(engineId);
+
+  if (engineId === ARENA_ENGINE_IDS.SECONDARY) {
+    const resolvedStartPose = customStartPose || fallbackGridPose || track.startPose;
+    const engine = await createArenaEngine({
+      engineId: ARENA_ENGINE_IDS.SECONDARY,
+      kartsimPath,
+      kartsimModule,
+    });
+    await engine.init();
+    await engine.loadTrack(track);
+    await engine.loadKart(kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart });
+    const initialFrame = engine.reset(resolvedStartPose);
+    return {
+      engine,
+      initialFrame,
+      rawSnapshot: null,
+      engineSha256: engine.engineSha256,
+      mp: null,
+      kartMeta: null,
+      resolvedStartPose,
+    };
+  }
+
+  const assets = loadDefaultRekartPhysAssets();
+  const kartSpec = kart || assets.demoKart;
+  const activeDraftState = draftState || { active: false, draftActive: false, chargingVisual: false };
+  let activeStartPose = customStartPose || fallbackGridPose || track.startPose;
+
+  const engine = await createArenaEngine({
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: assets.wasmSha256,
+    staticGeometry: {
+      id: track.id || track.trackId,
+      routeSections: track.routeSections || [],
+    },
+    backendContext: {
+      purpose: "product",
+      wasmBytes: assets.wasmBytes,
+      wasmModule: assets.wasmModule,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: assets.wasmSha256 },
+      callerDataProvider: (frame) => {
+        const sp = activeStartPose || {};
+        const fallbackSnap = {
+          right: Array.isArray(sp.right) ? sp.right : [1, 0, 0],
+          up: Array.isArray(sp.up) ? sp.up : [0, 0, 1],
+          forward: Array.isArray(sp.forward) ? sp.forward : [0, -1, 0],
+          velocity: Array.isArray(sp.velocity) ? sp.velocity : [0, 0, 0],
+          speed: 0,
+          grounded: true,
+        };
+        const snap = frame && frame.previousSnapshot ? frame.previousSnapshot : fallbackSnap;
+        const mapped = legacySnapshotToCallerData(snap);
+        if (!mapped || mapped.ok === false) {
+          return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
+        }
+        return {
+          ok: true,
+          data: {
+            ...mapped,
+            DRAFT: activeDraftState.active ? 1 : 0,
+            RESERVED_FLAG_1: BOOST_FLAG_DRAFT_BIT,
+          },
+        };
+      },
+      kart: {
+        id: String(kartSpec.id || "demo_kart"),
+        core: kartSpec.core,
+        runtime: kartSpec.runtime,
+        geometry: kartSpec.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: String(track.id || track.trackId || "arena_floor"),
+        ktkzBytes: track.ktkzBytes,
+        sidecarBytes: track.sidecarBytes,
+        startPose: activeStartPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      ground: { enabled: true },
+      race: { laps: Number(track.laps) || 1 },
+    },
+  });
+
+  const initInfo = await engine.init();
+  const backend = engine.backend;
+  const mp = backend && typeof backend.mpExports === "function" ? backend.mpExports() : null;
+  const kartMeta =
+    backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
+
+  if (!customStartPose && mp) {
+    const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
+      raycastDown:
+        typeof backend.queryTrackRay === "function"
+          ? (orig, dir, len) => backend.queryTrackRay(orig, dir, len)
+          : null,
+    });
+    if (officialPose) {
+      activeStartPose = officialPose;
+    }
+  }
+
+  const initialFrame = engine.reset({
+    startPose: activeStartPose,
+    immediateRelease: true,
+  });
+  if (mp) {
+    resetDraftState(mp);
+  }
+  const rawSnapshot = backend && typeof backend.snapshot === "function" ? backend.snapshot() : null;
+  return {
+    engine,
+    initialFrame,
+    rawSnapshot,
+    engineSha256: initInfo.engineSha256 || assets.wasmSha256,
+    mp,
+    kartMeta,
+    resolvedStartPose: activeStartPose,
+  };
+}
+
+function checkCarFinished(frame, distanceMeters, track) {
+  if (frame && frame.finished === true) return true;
+  const cond = track && track.finishCondition;
+  if (!cond) return false;
+  if (cond.type === "distance" && distanceMeters >= Number(cond.targetMeters)) {
+    return true;
+  }
+  if (cond.type === "laps" && Number(frame && frame.lap) >= Number(cond.laps)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveRacerDeclaredTas(racer) {
+  if (!racer || typeof racer !== "object") return false;
+  if (typeof racer.declaredTas === "boolean") {
+    return racer.declaredTas;
+  }
+  const spec = racer.botSpec;
+  if (!spec || typeof spec !== "object") return false;
+
+  try {
+    if (spec.kind === "submission-dir") {
+      const rawDir = String(spec.dirPath || spec.path || "").trim();
+      if (!rawDir) return false;
+      const manifestPath = path.join(path.resolve(rawDir), "manifest.json");
+      if (!fs.existsSync(manifestPath)) return false;
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      return Boolean(manifest && manifest.declaredTas === true);
+    }
+
+    if (spec.kind === "submission-zip") {
+      let localZipCopy = null;
+      if (spec.zipBytes !== undefined && spec.zipBytes !== null) {
+        if (Buffer.isBuffer(spec.zipBytes)) {
+          localZipCopy = new Uint8Array(spec.zipBytes);
+        } else if (spec.zipBytes instanceof Uint8Array) {
+          localZipCopy = new Uint8Array(spec.zipBytes);
+        } else if (spec.zipBytes instanceof ArrayBuffer) {
+          localZipCopy = new Uint8Array(spec.zipBytes.slice(0));
+        }
+      } else if (typeof spec.zipBase64 === "string" && spec.zipBase64.length > 0) {
+        const buf = Buffer.from(spec.zipBase64, "base64");
+        localZipCopy = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      } else {
+        const rawZipPath = String(spec.zipPath || spec.path || "").trim();
+        if (rawZipPath && fs.existsSync(rawZipPath)) {
+          const buf = fs.readFileSync(path.resolve(rawZipPath));
+          localZipCopy = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        }
+      }
+      if (!localZipCopy || localZipCopy.byteLength === 0) return false;
+      try {
+        const rawEntries = unzipSync(localZipCopy);
+        let manifestBytes = rawEntries["manifest.json"] || null;
+        if (!manifestBytes) {
+          const nestedKeys = Object.keys(rawEntries).filter((k) => {
+            const norm = k.replace(/\\/g, "/").replace(/^\.\//, "");
+            return norm.endsWith("/manifest.json") && norm.split("/").length === 2;
+          });
+          if (nestedKeys.length === 1) {
+            manifestBytes = rawEntries[nestedKeys[0]];
+          }
+        }
+        if (!manifestBytes) return false;
+        const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
+        return Boolean(manifest && manifest.declaredTas === true);
+      } finally {
+        localZipCopy.fill(0);
+      }
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Execute a multi-car (1..8) lockstep race with 1-Car-1-Sandbox process isolation,
+ * real `createArenaEngine` physics (`32 ms`), optional Plackett-Luce rating update,
+ * real `.ksv` export, and hardcoded `whitelistEgress` filtering.
+ */
+export async function runBattleMatch({
+  runId = `run_${Date.now()}`,
+  engineId = ARENA_ENGINE_IDS.PRIMARY,
+  boardKey = "battle_pool",
+  track = null,
+  racers = [],
+  maxSteps = 90,
+  stepDtMs = ARENA_STEP_DT_MS,
+  stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
+  firstStepTimeoutMs = 40,
+  initTimeoutMs = 8000,
+  kartsimPath = null,
+  kartsimModule = null,
+  kart = null,
+  exportKsv = true,
+  ratingsByTeam = {},
+  extraLeakedFieldsForTest = null,
+  includeTraceDiagnostics = false,
+} = {}) {
+  assertSupportedArenaEngineId(engineId);
+  if (!Array.isArray(racers) || racers.length < 1 || racers.length > MAX_BATTLE_SLOTS) {
+    throw new Error(`race-runner: expected 1..${MAX_BATTLE_SLOTS} racers`);
+  }
+
+  for (const r of racers) {
+    if (r && r.engineId !== undefined) {
+      assertSameEngineLeaderboard({ engineId }, { engineId: r.engineId });
+    }
+  }
+
+  const activeTrack = track || buildSyntheticArenaTrack();
+  const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
+  const gridPoses = generateBattleStartGrid(activeTrack.startPose, racers.length);
+
+  const carStates = [];
+  let resolvedEngineSha256 = "";
+  let collisionEvents = 0;
+  let draftSteps = 0;
+  let draftChargingSteps = 0;
+
+  try {
+    // Initialize one independent engine instance + one isolated OS sandbox process per car.
+    for (let i = 0; i < racers.length; i += 1) {
+      const r = racers[i];
+      const slotIndex = Number.isInteger(r.slotIndex) ? r.slotIndex : i;
+      const draftState = { active: false, draftActive: false, chargingVisual: false };
+      const {
+        engine,
+        initialFrame,
+        rawSnapshot,
+        engineSha256,
+        mp,
+        kartMeta,
+        resolvedStartPose,
+      } = await createConfiguredCarEngine({
+        engineId,
+        track: activeTrack,
+        slotIndex,
+        customStartPose: r.startPose || null,
+        fallbackGridPose: gridPoses[i],
+        draftState,
+        kart: r.kart || kart,
+        kartsimPath,
+        kartsimModule,
+      });
+      if (!resolvedEngineSha256 && engineSha256) {
+        resolvedEngineSha256 = engineSha256;
+      }
+
+      const queryProvider = {
+        queryRaysBatch: (origins, dirs, maxDist, flags) =>
+          engine.queryRaysBatch(origins, dirs, maxDist, flags),
+        queryHeightfieldBatch: (points, opts) =>
+          engine.queryHeightfieldBatch(points, opts),
+        queryCourseNearest: (pt) =>
+          engine.queryCourseNearest(pt),
+        getStaticGeometry: () =>
+          engine.getStaticGeometry(),
+      };
+
+      const sandbox = await createCarSandbox({
+        carId: String(r.racerId || r.teamId || `car_${i}`),
+        slotIndex,
+        botSpec: r.botSpec || { kind: "builtin", policy: "straight" },
+        kartMeta: { id: String(r.kartId || "demo_kart") },
+        trackSummary: { trackId: activeTrack.id || activeTrack.trackId, laps: activeTrack.laps || 1 },
+        queryProvider,
+        stepTimeoutMs: r.stepTimeoutMs !== undefined ? r.stepTimeoutMs : stepTimeoutMs,
+        firstStepTimeoutMs:
+          r.firstStepTimeoutMs !== undefined ? r.firstStepTimeoutMs : firstStepTimeoutMs,
+        initTimeoutMs,
+      });
+
+      const initialNormalized = {
+        ...initialFrame,
+        timeMs: 0,
+      };
+
+      carStates.push({
+        index: i,
+        slotIndex,
+        racerId: String(r.racerId || r.teamId || `car_${i}`),
+        teamId: String(r.teamId || r.racerId || `team_${i}`),
+        kartId: String(r.kartId || "demo_kart"),
+        driverId: String(r.driverId || "demo_driver"),
+        engine,
+        mp,
+        kartMeta,
+        draftState,
+        overlapLatches: new Uint32Array(racers.length),
+        frameHitIntensity: 0,
+        collisionCount: 0,
+        draftActiveSteps: 0,
+        draftChargingSteps: 0,
+        rawSnapshot,
+        resolvedStartPose,
+        sandbox,
+        currentFrame: initialNormalized,
+        frames: [initialNormalized],
+        masks: [0],
+        distanceMeters: 0,
+        finished: false,
+        finishTimeMs: null,
+        disqualified: false,
+        violation: null,
+        lastPos: initialNormalized.position.slice(),
+      });
+    }
+
+    const primaryMp =
+      engineId === ARENA_ENGINE_IDS.PRIMARY
+        ? (carStates.find((c) => c.mp)?.mp || null)
+        : null;
+    const enableMultiplayerPhysics = Boolean(
+      engineId === ARENA_ENGINE_IDS.PRIMARY && primaryMp && carStates.length > 1
+    );
+
+    // Lockstep simulation loop at unified 32 ms step.
+    for (let stepIdx = 0; stepIdx < maxSteps; stepIdx += 1) {
+      const activeCars = carStates.filter((c) => !c.finished && !c.disqualified);
+      if (activeCars.length === 0) break;
+
+      const publicFramesByCar = carStates.map((c) => ({
+        slotIndex: c.slotIndex,
+        position: c.currentFrame.position,
+        orientation: c.currentFrame.orientation,
+        velocity: c.currentFrame.velocity,
+        speedKmh: c.currentFrame.speedKmh,
+        lap: c.currentFrame.lap,
+        lapProgress: c.currentFrame.lapProgress,
+        finished: c.finished,
+      }));
+
+      // Step all active car OS sandboxes concurrently (1-Car-1-Sandbox).
+      const results = await Promise.allSettled(
+        activeCars.map((c) => {
+          const opponents = publicFramesByCar.filter((p) => p.slotIndex !== c.slotIndex);
+          return c.sandbox.step(c.currentFrame, opponents);
+        })
+      );
+
+      // Update per-racer slipstream / draft state before physics integration so
+      // `DRAFT` flows directly into `rekart_phys.wasm` via `callerDataProvider`.
+      if (enableMultiplayerPhysics) {
+        const nowBeforeStepMs = stepIdx * stepDtMs;
+        for (let i = 0; i < carStates.length; i += 1) {
+          const self = carStates[i];
+          if (self.finished || self.disqualified || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
+            self.draftState.active = false;
+            self.draftState.draftActive = false;
+            self.draftState.chargingVisual = false;
+            continue;
+          }
+          const peers = [];
+          for (let j = 0; j < carStates.length; j += 1) {
+            if (i === j) continue;
+            const other = carStates[j];
+            if (!other.rawSnapshot || !Array.isArray(other.rawSnapshot.position)) continue;
+            peers.push({
+              pos: other.rawSnapshot.position,
+              forward: other.rawSnapshot.forward || [0, -1, 0],
+              interactable:
+                other.rawSnapshot.released !== false &&
+                !other.finished &&
+                !other.disqualified,
+            });
+          }
+          const draftRes = stepDraftState(
+            self.mp,
+            {
+              pos: self.rawSnapshot.position,
+              speedKmh: (Number(self.rawSnapshot.speed) || 0) * 3.6,
+              isReset: false,
+              draftTickMs: self.kartMeta ? self.kartMeta.draftTickMs : 0,
+            },
+            peers,
+            nowBeforeStepMs
+          );
+          self.draftState.active = draftRes.active;
+          self.draftState.draftActive = draftRes.draftActive;
+          self.draftState.chargingVisual = draftRes.chargingVisual;
+          if (draftRes.active) {
+            draftSteps += 1;
+            self.draftActiveSteps += 1;
+          }
+          if (draftRes.chargingVisual) {
+            draftChargingSteps += 1;
+            self.draftChargingSteps += 1;
+          }
+        }
+      }
+
+      const steppedThisTick = [];
+      for (let k = 0; k < activeCars.length; k += 1) {
+        const c = activeCars[k];
+        const outcome = results[k];
+        let mask = 0;
+        if (outcome.status === "fulfilled") {
+          mask = outcome.value.mask;
+        } else {
+          const err = outcome.reason;
+          c.disqualified = true;
+          c.violation =
+            err instanceof SandboxViolationError
+              ? { code: err.code, message: err.message }
+              : { code: "SANDBOX_ERROR", message: String((err && err.message) || "unknown error") };
+          continue;
+        }
+
+        const nextFrame = c.engine.step(stepDtMs, mask);
+        const simTimeMs = (stepIdx + 1) * stepDtMs;
+        const stampedFrame = {
+          ...nextFrame,
+          timeMs: simTimeMs,
+        };
+        const dx = stampedFrame.position[0] - c.lastPos[0];
+        const dy = stampedFrame.position[1] - c.lastPos[1];
+        const dz = stampedFrame.position[2] - c.lastPos[2];
+        c.distanceMeters += Math.hypot(dx, dy, dz);
+        c.lastPos = stampedFrame.position.slice();
+        c.currentFrame = stampedFrame;
+        c.frames.push(stampedFrame);
+        c.masks.push(mask);
+        if (c.engine.backend && typeof c.engine.backend.snapshot === "function") {
+          c.rawSnapshot = c.engine.backend.snapshot();
+        }
+        steppedThisTick.push(c);
+
+        if (checkCarFinished(stampedFrame, c.distanceMeters, activeTrack)) {
+          c.finished = true;
+          c.finishTimeMs = simTimeMs;
+        }
+      }
+
+      // Resolve pairwise native `rekart_phys.wasm` kart-to-kart collisions and inject
+      // impulses directly into each colliding car's active WASM step state.
+      if (enableMultiplayerPhysics && steppedThisTick.length > 0) {
+        const n = carStates.length;
+        const dvSums = Array.from({ length: n }, () => [0, 0, 0]);
+        const dwSums = Array.from({ length: n }, () => [0, 0, 0]);
+        const collidedAny = new Uint8Array(n);
+
+        const entities = carStates.map((c) => {
+          c.frameHitIntensity = 0;
+          const activeForCollide =
+            !c.finished &&
+            !c.disqualified &&
+            c.rawSnapshot &&
+            c.rawSnapshot.released !== false;
+          return activeForCollide ? buildCollideEntity(c) : null;
+        });
+
+        for (let i = 0; i < n; i += 1) {
+          for (let j = i + 1; j < n; j += 1) {
+            const a = carStates[i];
+            const b = carStates[j];
+            if (!entities[i] || !entities[j]) {
+              a.overlapLatches[j] = 0;
+              b.overlapLatches[i] = 0;
+              continue;
+            }
+            const resA = stepKartPairCollision(primaryMp, entities[i], entities[j], {
+              peerIsAi: 0,
+              overlapLatchPrev: a.overlapLatches[j],
+              prevHitIntensity: a.frameHitIntensity,
+              disablePingScale: 1,
+            });
+            const resB = stepKartPairCollision(primaryMp, entities[j], entities[i], {
+              peerIsAi: 0,
+              overlapLatchPrev: b.overlapLatches[i],
+              prevHitIntensity: b.frameHitIntensity,
+              disablePingScale: 1,
+            });
+            a.overlapLatches[j] = resA.overlapLatchNext;
+            b.overlapLatches[i] = resB.overlapLatchNext;
+            if (resA.collided || resB.collided) {
+              collisionEvents += 1;
+            }
+            if (resA.collided) {
+              collidedAny[i] = 1;
+              a.collisionCount += 1;
+              dvSums[i][0] += resA.dv[0];
+              dvSums[i][1] += resA.dv[1];
+              dvSums[i][2] += resA.dv[2];
+              dwSums[i][0] += resA.dw[0];
+              dwSums[i][1] += resA.dw[1];
+              dwSums[i][2] += resA.dw[2];
+              a.frameHitIntensity = Math.max(a.frameHitIntensity, resA.hitIntensity || 0);
+            }
+            if (resB.collided) {
+              collidedAny[j] = 1;
+              b.collisionCount += 1;
+              dvSums[j][0] += resB.dv[0];
+              dvSums[j][1] += resB.dv[1];
+              dvSums[j][2] += resB.dv[2];
+              dwSums[j][0] += resB.dw[0];
+              dwSums[j][1] += resB.dw[1];
+              dwSums[j][2] += resB.dw[2];
+              b.frameHitIntensity = Math.max(b.frameHitIntensity, resB.hitIntensity || 0);
+            }
+          }
+        }
+
+        for (let i = 0; i < n; i += 1) {
+          if (!collidedAny[i]) continue;
+          const c = carStates[i];
+          if (c.engine.backend && typeof c.engine.backend.applyKartImpulse === "function") {
+            c.engine.backend.applyKartImpulse(dvSums[i], dwSums[i]);
+          }
+          const newVel = [
+            c.currentFrame.velocity[0] + dvSums[i][0],
+            c.currentFrame.velocity[1] + dvSums[i][1],
+            c.currentFrame.velocity[2] + dvSums[i][2],
+          ];
+          const newAngVel = [
+            c.currentFrame.angularVelocity[0] + dwSums[i][0],
+            c.currentFrame.angularVelocity[1] + dwSums[i][1],
+            c.currentFrame.angularVelocity[2] + dwSums[i][2],
+          ];
+          const newSpeed = Math.hypot(newVel[0], newVel[1], newVel[2]);
+          const updatedFrame = {
+            ...c.currentFrame,
+            velocity: newVel,
+            angularVelocity: newAngVel,
+            forwardSpeed: dot3(newVel, c.currentFrame.forward),
+            lateralSpeed: dot3(newVel, c.currentFrame.right),
+            speedKmh: newSpeed * 3.6,
+          };
+          c.currentFrame = updatedFrame;
+          c.frames[c.frames.length - 1] = updatedFrame;
+          if (c.rawSnapshot) {
+            c.rawSnapshot = {
+              ...c.rawSnapshot,
+              velocity: newVel,
+              angularVelocity: newAngVel,
+              speed: newSpeed,
+            };
+          }
+        }
+      }
+    }
+
+    // Build deterministic standings using native `rekart_phys` `sortRaceRankings`
+    // when available (finishers by ascending finishTimeMs, then progress; non-finishers
+    // and disqualified cars below).
+    let sorted;
+    if (primaryMp && carStates.length <= MAX_BATTLE_SLOTS) {
+      const rankEntries = carStates.map((c) => {
+        const distWhole = Math.max(0, Math.floor(c.distanceMeters));
+        const distFrac = Math.max(0, c.distanceMeters - distWhole);
+        return {
+          slotId: c.slotIndex,
+          finishTimeMs: c.finished && c.finishTimeMs > 0 ? c.finishTimeMs : 0,
+          passCount: c.disqualified
+            ? -1
+            : c.finished
+              ? Math.max(1, Number(activeTrack.laps) || 1) + 1
+              : Math.max(0, Number(c.currentFrame.lap) || 0),
+          sectionIndex: c.disqualified ? 0 : distWhole,
+          segProgress: c.disqualified ? 0 : distFrac,
+        };
+      });
+      const nativeRanks = sortRaceRankings(primaryMp, rankEntries);
+      const indexed = carStates.map((c, idx) => ({
+        car: c,
+        nativeRank: nativeRanks[idx] || idx + 1,
+      }));
+      indexed.sort((a, b) => {
+        if (a.car.finished !== b.car.finished) return a.car.finished ? -1 : 1;
+        if (a.car.finished && b.car.finished && a.car.finishTimeMs !== b.car.finishTimeMs) {
+          return a.car.finishTimeMs - b.car.finishTimeMs;
+        }
+        if (a.car.disqualified !== b.car.disqualified) return a.car.disqualified ? 1 : -1;
+        if (a.nativeRank !== b.nativeRank) return a.nativeRank - b.nativeRank;
+        return b.car.distanceMeters - a.car.distanceMeters;
+      });
+      sorted = indexed.map((entry) => entry.car);
+    } else {
+      sorted = carStates.slice().sort((a, b) => {
+        if (a.finished && !b.finished) return -1;
+        if (!a.finished && b.finished) return 1;
+        if (a.finished && b.finished) {
+          if (a.finishTimeMs !== b.finishTimeMs) return a.finishTimeMs - b.finishTimeMs;
+          return b.distanceMeters - a.distanceMeters;
+        }
+        if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
+        return b.distanceMeters - a.distanceMeters;
+      });
+    }
+
+    const finishersCount = sorted.filter((c) => c.finished).length;
+    const standings = sorted.map((c, idx) => ({
+      rank: c.finished ? idx + 1 : finishersCount + 1,
+      racerId: c.racerId,
+      teamId: c.teamId,
+      slotIndex: c.slotIndex,
+      finishTimeMs: c.finished ? c.finishTimeMs : null,
+      dnf: !c.finished,
+      lapsCompleted: c.finished ? (activeTrack.laps || 1) : Math.max(0, Number(c.currentFrame.lap) || 0),
+      distanceMeters: Number(c.distanceMeters.toFixed(3)),
+    }));
+
+    const finishTimesMs = {};
+    for (const s of standings) {
+      finishTimesMs[s.racerId] = s.finishTimeMs;
+    }
+
+    let ratingDeltas = [];
+    if (standings.length >= 2) {
+      ratingDeltas = updatePlackettLuceRatings(
+        standings.map((s) => ({
+          teamId: s.teamId,
+          rank: s.rank,
+          dnf: s.dnf,
+          engineId,
+          rating:
+            ratingsByTeam[s.teamId] !== null &&
+            ratingsByTeam[s.teamId] !== undefined &&
+            Number.isFinite(Number(ratingsByTeam[s.teamId]))
+              ? Number(ratingsByTeam[s.teamId])
+              : DEFAULT_INITIAL_RATING,
+        })),
+        { engineId }
+      );
+    }
+
+    // Export real `.ksv` replay via `encodeGhostTapesToKsv`.
+    let ksvBytes = null;
+    let ksvInfo = null;
+    if (exportKsv) {
+      const playableCars = carStates.filter((c) => c.frames.length >= 2);
+      if (playableCars.length > 0) {
+        const ghostRecords = playableCars.map((c) =>
+          buildGhostRecordFromFrames({
+            trackId: activeTrack.id || activeTrack.trackId,
+            kartId: c.kartId,
+            driverId: c.driverId,
+            physicsBackend: engineId,
+            frames: c.frames,
+            masks: c.masks,
+            stepDtMs,
+            riderName: c.racerId,
+          })
+        );
+        const encoded = exportRaceToKsv(ghostRecords, {
+          trackId: activeTrack.id || activeTrack.trackId,
+          title: `ReKart Arena ${runId}`,
+          description: `engine=${engineId} sha=${resolvedEngineSha256.slice(0, 12)}`,
+          playerNames: playableCars.map((c) => c.racerId),
+        });
+        ksvBytes = encoded.bytes;
+        ksvInfo = {
+          rawLen: encoded.rawLen,
+          byteLen: encoded.bytes.length,
+          version: encoded.version,
+          racerCount: encoded.racerCount,
+          headerPlayerHash: encoded.headerPlayerHash,
+          dataIntegrityHash: encoded.dataIntegrityHash,
+          bestTimeMs: encoded.bestTimeMs,
+        };
+      }
+    }
+
+    const rawEgressCandidate = {
+      runId,
+      engineId,
+      engineSha256: resolvedEngineSha256,
+      leaderboardId,
+      finishTimesMs,
+      standings,
+      ratingDeltas,
+      ksvBytes,
+      ...(extraLeakedFieldsForTest && typeof extraLeakedFieldsForTest === "object"
+        ? extraLeakedFieldsForTest
+        : {}),
+    };
+
+    const egress = whitelistEgress(rawEgressCandidate);
+
+    const diagnostics = {
+      trackId: activeTrack.id || activeTrack.trackId,
+      collisionEvents,
+      draftSteps,
+      draftChargingSteps,
+      multiplayerPhysicsActive: enableMultiplayerPhysics,
+      ksvInfo,
+      sandboxes: carStates.map((c) => ({
+        racerId: c.racerId,
+        teamId: c.teamId,
+        slotIndex: c.slotIndex,
+        finished: c.finished,
+        disqualified: c.disqualified,
+        violation: c.violation,
+        framesRecorded: c.frames.length,
+        distanceMeters: Number(c.distanceMeters.toFixed(3)),
+        collisionCount: c.collisionCount,
+        draftActiveSteps: c.draftActiveSteps,
+        draftChargingSteps: c.draftChargingSteps,
+        finalPosition: c.currentFrame.position.slice(),
+        finalVelocity: c.currentFrame.velocity.slice(),
+        stats: c.sandbox.stats,
+        ...(includeTraceDiagnostics
+          ? {
+              resolvedStartPose: c.resolvedStartPose,
+              actionMasks: c.masks.slice(1),
+              positions: c.frames.slice(1).map((f) => f.position.slice()),
+            }
+          : {}),
+      })),
+    };
+
+    return { egress, diagnostics };
+  } finally {
+    await Promise.allSettled(carStates.map((c) => c.sandbox.close()));
+    for (const c of carStates) {
+      try {
+        c.engine.dispose();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  }
+}
+
+/**
+ * Execute a Single-Track or Multi-Track Offline Time Trial using Hardest-First Fail-Fast.
+ * Any single track DNF / sandbox violation immediately aborts remaining tracks.
+ *
+ * Also executes a lightweight perturbation probe on the first evaluated track
+ * (`+0.45 m` lateral offset, `+2.5 deg` yaw, capped to `min(maxSteps, 60)` steps)
+ * to emit an objective `tasClassification` tag without ever rejecting or altering
+ * the official Time Trial score.
+ */
+export const OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK = 10;
+
+export async function runTimeTrialEvent({
+  runId = `tt_${Date.now()}`,
+  engineId = ARENA_ENGINE_IDS.PRIMARY,
+  boardKey = "classic_tt",
+  tracks = [],
+  racer = { racerId: "solo_bot", teamId: "solo_team", botSpec: { kind: "builtin", policy: "straight" } },
+  attemptsPerTrack = 1,
+  maxSteps = 90,
+  stepDtMs = ARENA_STEP_DT_MS,
+  stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
+  firstStepTimeoutMs = 40,
+  initTimeoutMs = 8000,
+  kartsimPath = null,
+  kartsimModule = null,
+  kart = null,
+  exportKsv = true,
+  tasProbeConfig = DEFAULT_TAS_PROBE_CONFIG,
+  tasThresholds = {},
+} = {}) {
+  assertSupportedArenaEngineId(engineId);
+  if (!Array.isArray(tracks) || tracks.length === 0) {
+    throw new Error("race-runner: runTimeTrialEvent requires at least one track");
+  }
+  const cleanAttempts = Math.max(1, Math.trunc(Number(attemptsPerTrack) || 1));
+
+  const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
+  const declaredTas = resolveRacerDeclaredTas(racer);
+  let lastEngineSha256 = "";
+  let lastKsvBytes = null;
+  const finishTimesMs = {};
+  const attemptSummaries = {};
+  let firstTrack = null;
+  let firstTrackMaxSteps = maxSteps;
+  let firstNominalDiag = null;
+
+  const scheduleResult = await runFailFastTimeTrial({
+    tracks,
+    async evaluateTrack(track, orderIdx) {
+      const effectiveMaxSteps = track.maxSteps || maxSteps;
+      const trackId = String(track.trackId || track.id || `track_${orderIdx}`);
+      let bestFinishMs = null;
+      let bestRow = null;
+      let bestDiag = null;
+      let bestKsv = null;
+      const attemptResultsMs = [];
+
+      for (let attemptIdx = 0; attemptIdx < cleanAttempts; attemptIdx += 1) {
+        const subRunId = cleanAttempts > 1 ? `${runId}_t${orderIdx}_a${attemptIdx}` : `${runId}_t${orderIdx}`;
+        const match = await runBattleMatch({
+          runId: subRunId,
+          engineId,
+          boardKey,
+          track,
+          racers: [racer],
+          maxSteps: effectiveMaxSteps,
+          stepDtMs,
+          stepTimeoutMs,
+          firstStepTimeoutMs,
+          initTimeoutMs,
+          kartsimPath,
+          kartsimModule,
+          kart,
+          exportKsv,
+          includeTraceDiagnostics: orderIdx === 0 && attemptIdx === 0,
+        });
+        if (match.egress.engineSha256) {
+          lastEngineSha256 = match.egress.engineSha256;
+        }
+        const row = match.egress.standings[0];
+        const diag = match.diagnostics.sandboxes[0];
+        if (orderIdx === 0 && attemptIdx === 0) {
+          firstTrack = track;
+          firstTrackMaxSteps = effectiveMaxSteps;
+          firstNominalDiag = diag || null;
+        }
+        const finished = Boolean(row && !row.dnf && Number.isFinite(row.finishTimeMs));
+        attemptResultsMs.push(finished ? row.finishTimeMs : null);
+        if (finished && (bestFinishMs === null || row.finishTimeMs < bestFinishMs)) {
+          bestFinishMs = row.finishTimeMs;
+          bestRow = row;
+          bestDiag = diag;
+          bestKsv = match.egress.ksvBytes || null;
+        } else if (bestRow === null) {
+          bestRow = row;
+          bestDiag = diag;
+          if (!bestKsv && match.egress.ksvBytes) bestKsv = match.egress.ksvBytes;
+        }
+      }
+
+      if (bestKsv) {
+        lastKsvBytes = bestKsv;
+      }
+      finishTimesMs[trackId] = bestFinishMs;
+      attemptSummaries[trackId] = {
+        attempts: cleanAttempts,
+        completedAttempts: attemptResultsMs.filter((v) => v !== null).length,
+        bestFinishTimeMs: bestFinishMs,
+      };
+
+      return {
+        finished: bestFinishMs !== null,
+        dnf: bestFinishMs === null,
+        finishTimeMs: bestFinishMs,
+        attempts: cleanAttempts,
+        reason: bestDiag && bestDiag.violation ? bestDiag.violation.code : (bestFinishMs === null ? "DNF" : null),
+        distanceMeters: bestRow ? bestRow.distanceMeters : 0,
+      };
+    },
+  });
+
+  if (!lastEngineSha256 && engineId === ARENA_ENGINE_IDS.PRIMARY) {
+    lastEngineSha256 = loadDefaultRekartPhysAssets().wasmSha256;
+  }
+
+  // Automatic TAS classification (tag-only; never alters or rejects Time Trial results).
+  let tasAnalysis;
+  const nominalMasks =
+    firstNominalDiag && Array.isArray(firstNominalDiag.actionMasks)
+      ? firstNominalDiag.actionMasks
+      : [];
+  const nominalPositions =
+    firstNominalDiag && Array.isArray(firstNominalDiag.positions)
+      ? firstNominalDiag.positions
+      : [];
+  const nominalFinished = Boolean(firstNominalDiag && firstNominalDiag.finished);
+
+  if (declaredTas) {
+    tasAnalysis = classifySubmissionTas({
+      declaredTas: true,
+      nominalRun: {
+        masks: nominalMasks,
+        positions: nominalPositions,
+        finished: nominalFinished,
+        stepDtMs,
+      },
+      thresholds: tasThresholds,
+    });
+  } else if (
+    firstTrack &&
+    firstNominalDiag &&
+    !firstNominalDiag.disqualified &&
+    nominalMasks.length > 0
+  ) {
+    const baseStartPose = firstNominalDiag.resolvedStartPose || racer.startPose || firstTrack.startPose;
+    const probeCfg = tasProbeConfig && typeof tasProbeConfig === "object"
+      ? tasProbeConfig
+      : DEFAULT_TAS_PROBE_CONFIG;
+    const perturbedStartPose = buildPerturbedStartPose(baseStartPose, {
+      lateralOffsetM: probeCfg.lateralOffsetM,
+      yawOffsetDeg: probeCfg.yawOffsetDeg,
+    });
+    const probeCap = Math.max(
+      1,
+      Math.floor(Number(probeCfg.maxProbeSteps) || DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps)
+    );
+    const probeMaxSteps = Math.min(firstTrackMaxSteps, probeCap);
+
+    const probeMatch = await runBattleMatch({
+      runId: `${runId}_tas_probe`,
+      engineId,
+      boardKey,
+      track: firstTrack,
+      racers: [{ ...racer, startPose: perturbedStartPose }],
+      maxSteps: probeMaxSteps,
+      stepDtMs,
+      stepTimeoutMs,
+      firstStepTimeoutMs,
+      initTimeoutMs,
+      kartsimPath,
+      kartsimModule,
+      kart,
+      exportKsv: false,
+      includeTraceDiagnostics: true,
+    });
+
+    const probeDiag = probeMatch.diagnostics.sandboxes[0] || null;
+    const probeMasks = probeDiag && Array.isArray(probeDiag.actionMasks) ? probeDiag.actionMasks : [];
+    const probePositions = probeDiag && Array.isArray(probeDiag.positions) ? probeDiag.positions : [];
+    const probeFinished = Boolean(probeDiag && probeDiag.finished);
+    const probeDisqualified = Boolean(probeDiag && probeDiag.disqualified);
+    const probeTruncated = Boolean(
+      !probeFinished &&
+      !probeDisqualified &&
+      probeMaxSteps < firstTrackMaxSteps &&
+      nominalMasks.length > probeMaxSteps - 4
+    );
+
+    tasAnalysis = classifySubmissionTas({
+      declaredTas: false,
+      nominalRun: {
+        masks: nominalMasks,
+        positions: nominalPositions,
+        finished: nominalFinished,
+        stepDtMs,
+      },
+      perturbedRun: {
+        masks: probeMasks,
+        positions: probePositions,
+        finished: probeFinished,
+        probeTruncated,
+        stepDtMs,
+      },
+      thresholds: tasThresholds,
+    });
+  } else {
+    tasAnalysis = classifySubmissionTas({
+      declaredTas: false,
+      nominalRun: {
+        masks: nominalMasks,
+        positions: nominalPositions,
+        finished: nominalFinished,
+        stepDtMs,
+      },
+      perturbedRun: null,
+      thresholds: tasThresholds,
+    });
+  }
+
+  const egress = whitelistEgress({
+    runId,
+    engineId,
+    engineSha256: lastEngineSha256,
+    leaderboardId,
+    finishTimesMs,
+    standings: [
+      {
+        rank: 1,
+        racerId: String(racer.racerId || racer.teamId || "solo_bot"),
+        teamId: String(racer.teamId || racer.racerId || "solo_team"),
+        slotIndex: 0,
+        finishTimeMs: scheduleResult.passed ? scheduleResult.totalTimeMs : null,
+        dnf: !scheduleResult.passed,
+        lapsCompleted: scheduleResult.evaluatedTrackIds.length,
+        distanceMeters: scheduleResult.trackResults.reduce(
+          (acc, tr) => acc + (Number(tr.rawResult && tr.rawResult.distanceMeters) || 0),
+          0
+        ),
+      },
+    ],
+    ratingDeltas: [],
+    ksvBytes: lastKsvBytes,
+    tasClassification: sanitizeTasClassification(tasAnalysis),
+  });
+
+  return {
+    egress,
+    schedule: scheduleResult,
+    attemptSummaries,
+    tasAnalysis,
+  };
+}
+
+/**
+ * Execute a balanced symmetric grid-slot rotation series across multiple rounds
+ * and accumulate Plackett-Luce ratings across rounds.
+ */
+export async function runBattleRotationSeries({
+  runIdPrefix = `series_${Date.now()}`,
+  engineId = ARENA_ENGINE_IDS.PRIMARY,
+  boardKey = "battle_classic_pool",
+  track = null,
+  racers = [],
+  roundCount = null,
+  maxSteps = 80,
+  stepDtMs = ARENA_STEP_DT_MS,
+  stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
+  firstStepTimeoutMs = 40,
+  kartsimPath = null,
+  kartsimModule = null,
+  exportKsv = false,
+} = {}) {
+  const rotations = buildSymmetricGridRotations(racers, { roundCount });
+  const ratingsByTeam = {};
+  for (const r of racers) {
+    const teamId = String(r.teamId || r.racerId);
+    ratingsByTeam[teamId] = Number.isFinite(Number(r.rating))
+      ? Number(r.rating)
+      : DEFAULT_INITIAL_RATING;
+  }
+
+  const rounds = [];
+  for (const rot of rotations) {
+    const roundRacers = rot.slots.map((s) => ({
+      ...s.racer,
+      slotIndex: s.slotIndex,
+    }));
+    const res = await runBattleMatch({
+      runId: `${runIdPrefix}_r${rot.roundIndex}`,
+      engineId,
+      boardKey,
+      track,
+      racers: roundRacers,
+      maxSteps,
+      stepDtMs,
+      stepTimeoutMs,
+      firstStepTimeoutMs,
+      kartsimPath,
+      kartsimModule,
+      exportKsv,
+      ratingsByTeam,
+    });
+    for (const d of res.egress.ratingDeltas) {
+      ratingsByTeam[d.teamId] = d.ratingAfter;
+    }
+    rounds.push({
+      roundIndex: rot.roundIndex,
+      egress: res.egress,
+    });
+  }
+
+  return {
+    engineId,
+    leaderboardId: resolveArenaLeaderboardId(engineId, boardKey),
+    rotationsCount: rotations.length,
+    finalRatings: { ...ratingsByTeam },
+    rounds,
+  };
+}

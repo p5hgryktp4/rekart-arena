@@ -1,0 +1,166 @@
+/**
+ * ReKart Arena Portal — Single Source of Truth Data.
+ *
+ * Pure ES module (no DOM dependencies, runs in Browser and Node tests).
+ * Delegates localized strings to `./i18n.js` (`zh` / `en` / `ko`) so every view
+ * and test reads from one canonical source with zero copy drift.
+ */
+
+import { getLocaleBundle } from "./i18n.js";
+import { SITE_CONFIG } from "./site-config.js";
+
+const ZH = getLocaleBundle("zh");
+
+export const PORTAL_ROUTES = Object.freeze(ZH.routes);
+
+export const LEGACY_ROUTE_REDIRECTS = Object.freeze({
+  "#/replays": "leaderboard",
+  "#/register": "leaderboard",
+  "#/teams": "leaderboard",
+  "#/train": "quickstart",
+  "#/submission": "quickstart",
+});
+
+export const SEASON_STATUS = Object.freeze({
+  currentPhaseId: "phase0",
+  // Keep leaderboard on standalone `#/leaderboard` page until Stage 1 (离线计时赛) starts.
+  showLeaderboardOnHome: false,
+});
+
+/**
+ * Single source of truth for season stage start/end timestamps (ISO-8601).
+ * Client browsers compute exact remaining days & hours from local `Date.now()`.
+ * Update `phase0.endAt` (and downstream starts) if a rule edit triggers the 3-day extension.
+ */
+export const SEASON_SCHEDULE_TIMELINE = Object.freeze({
+  phase0: Object.freeze({
+    startAt: "2026-12-09T00:00:00+08:00",
+    endAt: "2026-12-19T00:00:00+08:00",
+  }),
+  phase1: Object.freeze({
+    startAt: "2026-12-19T00:00:00+08:00",
+    endAt: "2027-01-02T00:00:00+08:00",
+  }),
+  phase2: Object.freeze({
+    startAt: "2027-01-02T00:00:00+08:00",
+    endAt: "2027-01-30T00:00:00+08:00",
+  }),
+});
+
+const MS_PER_HOUR = 60 * 60 * 1000;
+export const UTC_PLUS_8_OFFSET_MS = 8 * MS_PER_HOUR;
+
+/**
+ * Format an epoch timestamp as `MM/DD` strictly in UTC+8 (immune to browser local timezone).
+ */
+export function formatUtc8MonthDay(epochMs) {
+  if (!Number.isFinite(Number(epochMs))) return "";
+  const shifted = new Date(Number(epochMs) + UTC_PLUS_8_OFFSET_MS);
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${m}/${d}`;
+}
+
+/**
+ * Format a `[startMs, endMs]` window as `MM/DD – MM/DD` strictly in UTC+8.
+ */
+export function formatUtc8DateRange(startMs, endMs) {
+  const a = formatUtc8MonthDay(startMs);
+  const b = formatUtc8MonthDay(endMs);
+  return a && b ? `${a} – ${b}` : "";
+}
+
+/**
+ * Format an ISO timestamp or epoch ms as `YYYY-MM-DD` strictly in UTC+8.
+ */
+export function formatUtc8IsoDate(raw) {
+  const ms = typeof raw === "number" ? raw : Date.parse(String(raw || ""));
+  if (!Number.isFinite(ms)) return "";
+  const shifted = new Date(ms + UTC_PLUS_8_OFFSET_MS);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(shifted.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function splitRemainingDaysHours(deltaMs) {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
+    return { totalHours: 0, days: 0, hours: 0 };
+  }
+  const totalHours = Math.floor(deltaMs / MS_PER_HOUR);
+  return {
+    totalHours,
+    days: Math.floor(totalHours / 24),
+    hours: totalHours % 24,
+  };
+}
+
+export function computeScheduleSnapshot(phases, nowMs = Date.now(), timeline = SEASON_SCHEDULE_TIMELINE) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const computedPhases = (Array.isArray(phases) ? phases : SEASON_PHASES).map((p) => {
+    const win = timeline && timeline[p.id] ? timeline[p.id] : null;
+    const startMs = win ? Date.parse(win.startAt) : NaN;
+    const endMs = win ? Date.parse(win.endAt) : NaN;
+    let state = p.active ? "active" : "upcoming";
+    let remaining = { totalHours: 0, days: 0, hours: 0 };
+    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      if (now < startMs) {
+        state = "upcoming";
+        remaining = splitRemainingDaysHours(startMs - now);
+      } else if (now < endMs) {
+        state = "active";
+        remaining = splitRemainingDaysHours(endMs - now);
+      } else {
+        state = "ended";
+      }
+    }
+    return {
+      ...p,
+      startMs,
+      endMs,
+      state,
+      remaining,
+    };
+  });
+
+  const activePhase = computedPhases.find((p) => p.state === "active") || null;
+  const firstPhase = computedPhases[0] || null;
+  const allEnded = computedPhases.length > 0 && computedPhases.every((p) => p.state === "ended");
+  const beforeAll = !activePhase && !allEnded && firstPhase && firstPhase.state === "upcoming";
+
+  return {
+    nowMs: now,
+    phases: computedPhases,
+    activePhase,
+    beforeAll: Boolean(beforeAll),
+    allEnded,
+  };
+}
+
+export const REGISTRATION_RULES_SUMMARY = Object.freeze(ZH.leaderboard.registrationRules);
+export const SEASON_PHASES = Object.freeze(ZH.seasonPhases);
+export const ENGINES = Object.freeze(ZH.engines);
+export const TAS_FILTERS = Object.freeze(ZH.tasFilters);
+export const TIME_TRIAL_BOARDS = Object.freeze(ZH.timeTrialBoards);
+export const BATTLE_BOARDS = Object.freeze(ZH.battleBoards);
+export const HOME_HIGHLIGHTS = Object.freeze(ZH.home.highlights);
+export const CORE_RULES_GROUPS = Object.freeze(ZH.rules.coreRules);
+export const RULES_EVENTS = Object.freeze(ZH.rules.events);
+export const CLASSIC_SPEED_TRACKS = Object.freeze(ZH.rules.classicTracks);
+
+export function buildQuickstartAiPrompt(siteConfig = SITE_CONFIG, locale = "zh") {
+  const cfg = siteConfig || SITE_CONFIG;
+  const bundle = getLocaleBundle(locale);
+  return bundle.quickstart.buildAiPrompt(cfg);
+}
+
+export const QUICKSTART_ENGINE_SPEED_CALLOUT = Object.freeze(ZH.quickstart.engineSpeedCallout);
+export const KARTSIM_MIGRATION_NOTE = Object.freeze(ZH.quickstart.migration);
+export const MODEL_LIMIT_ROWS = Object.freeze(ZH.quickstart.modelLimitRows);
+export const STARTER_TEMPLATES = Object.freeze(ZH.quickstart.starterTemplates);
+export const SECURITY_GUARANTEES = Object.freeze(ZH.security.guarantees);
+export const SECURITY_VERIFY_STEPS = Object.freeze(ZH.security.verifySteps);
+export const SECURITY_ASYNC_BATTLE_NOTE = Object.freeze(ZH.security.asyncNote);
+export const ENGINE_CARDS = Object.freeze(ZH.engine.cards);
+export const ENGINE_DIFF_SCOPE_NOTE = Object.freeze(ZH.engine.diffScopeNote);
+export const ENGINE_DIFF_ROWS = Object.freeze(ZH.engine.diffRows);

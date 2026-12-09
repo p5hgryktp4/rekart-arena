@@ -1,0 +1,24 @@
+{
+  "schema": "rekart-karts-index/v1",
+  "karts": {
+    "demo_kart": {
+      "name": "Demo Prototype S1",
+      "nameCn": "演示原型车 S1",
+      "procedural": true,
+      "model": null,
+      "paramStatus": "demo",
+      "speedSlotCapacity": 2,
+      "perf": {
+        "forward": 2300,
+        "drag": 0.67,
+        "driftEscape": 4400,
+        "cornerDraw": 0.25,
+        "useTransformBooster": true,
+        "transAccelFactor": 1.85,
+        "boostAccelFactor": 1.49,
+        "normalBoosterTimeMs": 2950,
+        "driftMaxGauge": 3750
+      }
+    }
+  }
+}

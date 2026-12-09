@@ -1,0 +1,121 @@
+# ReKart Arena — AI Racing Competition Platform
+
+Zero-dependency, zero-commercial-asset competition toolkit covering the full lifecycle of **ReKart Arena AI Racing Open** (aligned with `rekart_phys` primary engine — ~50× faster training than open-source `KartSim` — and `KartSim` secondary BYOE separate-leaderboard engine).
+
+<!-- COMPATIBILITY-NOTICE:START -->
+> **Compatibility & Non-Affiliation Notice / 兼容性与非官方免责声明**
+>
+> - **Target Client Compatibility / 兼容目标客户端**：本项目的正式赛道与车辆物理数据格式兼容 **《跑跑卡丁车》（Crazyracing KartRider）经典 PC 版客户端**（classic PC edition only — **not** *KartRider: Drift* / 《跑跑卡丁车：漂移》 and **not** mobile editions）。
+> - **Non-Affiliation / 非官方免责声明**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；文中提及的第三方产品名称仅用于说明数据格式兼容性，所有商标均归其各自权利人所有。
+> - **Zero Copyright Assets & Zero Keys / 零版权资产与零密钥**：本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥，也不提供客户端下载链接。请先使用内置零版权演示包（`init --demo`）跑通流程；如需正式赛道训练，请参赛者自行从官方正规渠道安装合法的经典 PC 客户端，并在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 准备仅含物理数据的中间包后，通过 `convert` → `init --pack` 或 `init --client-dir --extractor` 校验接入。
+<!-- COMPATIBILITY-NOTICE:END -->
+
+## Architecture Overview
+
+| Module | Directory | Responsibility |
+|---|---|---|
+| **M0 · BYOA & Track Pools** | `arena/byoa/` | Local BYOA asset verification (`rekart-arena-init.mjs`), zero-key unpacked geometry converter (`convert-unpacked.mjs` / `rekart-arena convert`), intermediate pack contract ([`BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md)), decompressed canonical geometry SHA-256 manifest (`official-hashes.json`: 412 tracks + 1,308 hashed karts with zero plaintext legal kart names), discussion-draft classic speed random 12-track pool (`classic_speed`) + 126 normal speed tracks (`track-pools.json`), and blacklist-only banned karts (`banned-karts.json`). |
+| **M1 · Starter Kit, CLI & Upload Guide** | `arena/cli/`, `arena/starter-kit/`, [`arena/SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md) | Unified CLI (`rekart-arena.mjs`: `register` / `init` / `convert` / `train` / `dashboard` / `prepare` / `verify` / `pack` / `submit` / `upload` + `arena/package.json` `bin`), complete submission & upload guide ([`SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md)), dual-component submission spec (`32 ms`, V1 Exceed 7-bit `0x7F`, optional `declaredTas`, `sampler <= 0.5 ms`, `model.onnx <= 36M MACs / 32 MB / 2.0 ms`), fail-closed pure-JS ONNX protobuf static auditor, process-isolated live `rekart_phys.wasm` pre-flight verifier, zero-knowledge TEE packer & HTTPS ciphertext uploader (`SHA-256` & AMD SEV-SNP `SHA-384`), 3 starter templates (`01_rule_bot`, `02_bc_colab` local or optional Colab, `03_rl_vecenv` with 1D + 2D grid rasterizer `sampler_2d_grid.mjs`), and [`KARTSIM-BYOE.md`](./starter-kit/KARTSIM-BYOE.md). |
+| **M2 · Open Judge, TEE & TAS Tagging** | `arena/judge/` | Reproducible open-source judge (`Dockerfile.judge`, Docker/gVisor/Firecracker `--network=none` specs), AMD SEV-SNP enclave in-RAM decryption (`SHA-384`/`SHA-256`) + hardcoded whitelist egress ([`SECURITY-PROOF.md`](./judge/SECURITY-PROOF.md)), true OS-process **1-Car-1-Sandbox** isolator supporting real `submission-dir` / in-RAM `submission-zip` execution, automatic **TAS auto-tagging** (`tas-detector.mjs`), daily 100 compute-point quota (`single_tt: 1 / classic_tt: 5 / all_tt: 20 / battle_single: 5 / battle_classic: 5`), Hardest-First Fail-Fast TT, real `rekart_phys` multi-car collision & draft lockstep runner, and daily `.ksv` replay export. |
+| **M2.5 · Public Physics Verification** | `arena/verify-physics/` | Zero-source black-box physics verification pack (`vectors.json` + `run-verify-vectors.mjs` + [`README.md`](./verify-physics/README.md)): public track/kart metadata, fixed key sequences, and expected outputs enabling competitors with the original client to independently cross-verify Original Client vs ReKart vs KartSim and submit structured `diff-report.json` findings. |
+| **M3 · Static Portal** | `arena/portal/` | Trilingual (`中文 / English / 한국어`) 6-view static portal (`#/` overview, `#/leaderboard` teams & separate engine boards, `#/rules`, `#/quickstart`, `#/security`, `#/engine`) with browser locale auto-detection, UTC+8 countdown schedule bar, ReKart (~50× faster) vs open-source KartSim comparison, classic 12-track pool, TAS filter & daily `.ksv` official-client replay download guidance (zero external CDN or vendor runtime dependencies). |
+| **M4 · Team Registry** | `arena/registry/`, `arena/api/`, `arena/cli/rekart-arena-register.mjs` | Anonymous team registration & ownership enforcement via Website GitHub OAuth (`https://arena.rekart.racing/#/leaderboard`) and CLI GitHub Device Flow (`rekart-arena register`) backed by Cloudflare KV (no GitHub account-age restriction; no engine lock at registration; GitHub username never stored or published; auto-mints 90-day `REKART_ARENA_TOKEN`). |
+| **M5 · Training Control Panel** | `arena/dashboard/` | Zero-dependency trilingual (`zh` / `en` / `ko`) local browser Training Control Panel (`rekart-arena dashboard`, `http://127.0.0.1:4180/`, [`README.md`](./dashboard/README.md)) + built-in starter RL trainer (`rekart-arena train`) displaying real-time progress %, reward/speed curves, throughput, one-click `verify`, and automatic discovery of external Python/PyTorch `metrics.jsonl` runs. |
+| **M6 · Submission & OAuth Gateway API** | `arena/api/` | Zero-knowledge Cloudflare Worker gateway (`https://api.arena.rekart.racing`): serves anonymous GitHub OAuth + Device Flow team registration (`/v1/teams`, `/v1/teams/register`, `/v1/teams/:team/token`), signed `/v1/attestation` + `/v1/attestation/root-key`, holds ZERO decryption private keys, enforces ciphertext-only uploads + UTC+8 daily 100 compute-point quota, and supports one-click team ciphertext purge. |
+
+## CLI Onboarding Workflow (`init → prepare / verify → pack → submit / upload`)
+
+> Node.js 22+, zero npm dependencies. Designed for both human developers and AI coding assistants cloning this repository.
+
+### Step 1 · 准备本地赛道数据 (`init` / `convert`)
+
+先用零版权内置演示包快速跑通流程；正式训练时改为从本地官方客户端提取赛道与车辆数据（中间包规范见 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md)）：
+
+```sh
+# 演示包模式（零门槛快速跑通）
+node arena/cli/rekart-arena.mjs init --demo
+
+# 正式赛道模式（先用零密钥开源转换脚本将你自行解包的目录转为标准几何包，再做 0-ULP 解压几何校验）
+node arena/cli/rekart-arena.mjs convert --in <unpacked-dir> --out ./my-byoa-pack
+node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena-cache
+# 或通过自定义提取命令：
+node arena/cli/rekart-arena.mjs init --client-dir <dir> --extractor "<cmd>" --out ./.rekart-arena-cache
+```
+
+### Step 1.5 · 一键从裸采样函数与 ONNX 模型组装提交目录 (`prepare`)
+
+如果你已经写好自己的采样函数与 `model.onnx`，无需手写 `manifest.json`，直接用 `prepare` 自动审计 ONNX 维度并生成合规提交目录（完整提交与上传规范见 [`arena/SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md)）：
+
+```sh
+node arena/cli/rekart-arena.mjs prepare \
+  --sampler ./my_sampler.mjs \
+  --model ./my_model.onnx \
+  --team my-team \
+  --kart-id demo_kart \
+  --out ./my_submission \
+  --verify
+```
+
+### Step 2 · 本地一键检查模板 (`verify`)
+
+验证起步模板或自定义参赛目录，自动核对整包体积（≤ 32 MB）、采样单步耗时（≤ 0.5 ms）、ONNX 算力规格（≤ 36M MACs / 2 ms）与断网运行限制：
+
+```sh
+node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
+```
+
+### Step 3 · 打包参赛文件 (`pack`)
+
+将检查通过的 `manifest.json`、采样程序与 ONNX 模型打包成标准提交压缩包：
+
+```sh
+node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
+```
+
+### Step 4 · 本地加密提交 / 在线密文上传 (`submit` / `upload`)
+
+先核验云端硬件证明（详见 [`arena/judge/SECURITY-PROOF.md`](./judge/SECURITY-PROOF.md)），再在选手本机完成加密封装后上传，明文模型不离开本地（支持传入目录或 `.zip`；云端提交通道将在开赛后开放，完整上传参数见 [`arena/SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md)）：
+
+```sh
+# 离线加密封装（输出可核验的纯密文信封；必须传入独立核验的 --expected-measurement）
+node arena/cli/rekart-arena.mjs submit ./submission.zip \
+  --attestation ./attestation.json \
+  --expected-measurement <reproducible-judge-measurement-hex> \
+  --out ./encrypted-bundle.json
+
+# 开赛后一键在线密文上传（自动拉取远端证明 -> 核对镜像指纹 -> 本地加密 -> 仅上传密文；可加 --dry-run 预演）
+export REKART_ARENA_TOKEN="<your-team-api-token>"
+node arena/cli/rekart-arena.mjs upload ./my_submission \
+  --endpoint https://api.arena.rekart.racing \
+  --board classic_tt \
+  --expected-measurement <reproducible-judge-measurement-hex>
+```
+
+## Migrating an Existing KartSim Model to ReKart (Low Cost)
+
+> 对比范围说明：速度与物理差异说明仅针对截至 2026-12-09 的 GitHub 开源版本 KartSim，并非与 KartSim 项目原作者版本的对比。
+
+手头已有 KartSim 训练模型的参赛者迁移到 ReKart 主榜的代价非常小：
+
+1. **统一接口与按键空间**：两套引擎共用同一套 7-bit 按键掩码（`0x7F`）与标准化 `PublicFrameState` / 4 几何查询接口，坐标系仅差一次固定正交轴映射（`Z-up ↔ Y-up`，见 `WebClient/public/engine/arena-engine-adapter.js` 与 [`arena/starter-kit/KARTSIM-BYOE.md`](./starter-kit/KARTSIM-BYOE.md)），无需重写网络结构。
+2. **核心物理规律高度相近**：起步、转向、漂移集气、小喷、氮气与超载逻辑相通，已有 KartSim 权重可直接作为热启动起点。
+3. **快约 50 倍、短时微调即可适应**：借助 ReKart 约 50 倍的后台训练速度，将 `"engineId"` 切为 `"rekart_phys"` 后用原权重做极短时间微调，即可快速抹平局部细节差异。
+
+## Additional Verification & Local Portal Commands
+
+```sh
+# Run public black-box physics verification vectors (0-delta check & optional --compare-kartsim)
+node arena/verify-physics/run-verify-vectors.mjs
+
+# Run full unified Arena suite (all 8 module suites + 3 cross-module E2E pipelines)
+node arena/test-all.mjs
+
+# Preview the trilingual static portal locally
+node arena/portal/serve-portal.mjs --port 4173
+
+# Launch the trilingual Local Training Control Panel (progress bar, reward/speed charts & one-click verify)
+node arena/cli/rekart-arena.mjs dashboard --port 4180
+
+# Or run the zero-dependency starter policy trainer directly from CLI
+node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4
+```

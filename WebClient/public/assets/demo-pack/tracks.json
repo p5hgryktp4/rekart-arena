@@ -1,0 +1,17 @@
+{
+  "tracks": {
+    "demo_R01": {
+      "display": "演示测试环道 01",
+      "displayOriginal": "Demo Oval Circuit 01",
+      "mode": "竞速",
+      "difficulty": 1,
+      "procedural": true,
+      "ktkz": null,
+      "laps": 3,
+      "bounds": {
+        "min": [-90, -65, -2],
+        "max": [90, 65, 12]
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "rekart-arena",
+  "version": "0.9.0",
+  "license": "ISC",
+  "type": "module",
+  "bin": {
+    "rekart-arena": "./cli/rekart-arena.mjs"
+  },
+  "scripts": {
+    "test": "node ./test-all.mjs"
+  }
+}

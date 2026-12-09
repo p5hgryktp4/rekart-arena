@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+/*
+ * ReKart Arena — Unified CLI Entrypoint (`rekart-arena`)
+ *
+ * Subcommands:
+ *   rekart-arena register  [args...] -> Anonymous GitHub Device Flow team registration & upload token
+ *   rekart-arena init      [args...] -> BYOA local asset init & SHA-256 verification
+ *   rekart-arena convert   [args...] -> Zero-key converter for locally unpacked geometry (.1s/.ktrk/JSON -> BYOA pack)
+ *   rekart-arena train     [args...] -> Zero-dependency starter policy trainer (exports verified submission)
+ *   rekart-arena dashboard [args...] -> Local Training Control Panel (http://127.0.0.1:4180/)
+ *   rekart-arena prepare   [args...] -> Assemble submission dir from sampler + model.onnx (alias: scaffold)
+ *   rekart-arena verify    [args...] -> Pre-flight static + isolated live verification
+ *   rekart-arena pack <dir> --out <submission.zip> [--json]
+ *                                    -> Pack deterministic submission.zip archive
+ *   rekart-arena submit    [args...] -> Verify TEE attestation, encrypt locally & upload (alias: upload)
+ *
+ * Zero external npm dependencies; Node.js built-ins only.
+ */
+
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const SUBCOMMAND_SCRIPTS = Object.freeze({
+  register: path.resolve(__dirname, "rekart-arena-register.mjs"),
+  init: path.resolve(__dirname, "..", "byoa", "rekart-arena-init.mjs"),
+  convert: path.resolve(__dirname, "..", "byoa", "convert-unpacked.mjs"),
+  train: path.resolve(__dirname, "..", "dashboard", "train-starter.mjs"),
+  dashboard: path.resolve(__dirname, "..", "dashboard", "serve-dashboard.mjs"),
+  prepare: path.resolve(__dirname, "rekart-arena-prepare.mjs"),
+  scaffold: path.resolve(__dirname, "rekart-arena-prepare.mjs"),
+  verify: path.resolve(__dirname, "rekart-arena-verify.mjs"),
+  submit: path.resolve(__dirname, "rekart-arena-submit.mjs"),
+  upload: path.resolve(__dirname, "rekart-arena-submit.mjs"),
+});
+
+function printHelp() {
+  console.log(`ReKart Arena CLI (v0.9.0)
+
+Usage:
+  node arena/cli/rekart-arena.mjs <command> [options]
+  rekart-arena <command> [options]
+
+Commands:
+  register   Register a team anonymously via GitHub Device Flow & mint REKART_ARENA_TOKEN
+  init       Initialize local BYOA physics cache (--demo | --pack <dir> | --client-dir <dir>)
+  convert    Convert locally unpacked geometry (.1s / .ktrk / open JSON) into BYOA pack (zero keys)
+  train      Run zero-dependency starter RL training on local rekart_phys.wasm and export submission
+  dashboard  Launch local browser Training Control Panel (progress bar, curves, start/stop & verify)
+  prepare    Assemble a submission directory from --sampler + --model and auto-generate manifest.json (alias: scaffold)
+  verify     Run static hygiene, ONNX audit, isolated live rollout & determinism replay
+  pack       Pack a submission directory into a clean submission.zip archive
+  submit     Verify remote TEE attestation (SHA-256/SHA-384), encrypt locally, and optionally upload (alias: upload)
+
+Examples:
+  node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot"
+  node arena/cli/rekart-arena.mjs init --demo
+  node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-tracks --out ./my-byoa-pack
+  node arena/cli/rekart-arena.mjs dashboard --port 4180
+  node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4
+  node arena/cli/rekart-arena.mjs prepare --sampler ./sampler.mjs --model ./model.onnx --team my-team --out ./my_bot --verify
+  node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
+  node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
+  node arena/cli/rekart-arena.mjs upload ./my_bot --endpoint https://api.arena.rekart.racing --board classic_tt --expected-measurement <hex>
+
+Run \`rekart-arena <command> --help\` for command-specific options.`);
+}
+
+async function runPackSubcommand(argv) {
+  let dirPath = "";
+  let outPath = "";
+  let json = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--help" || a === "-h") help = true;
+    else if (a === "--json") json = true;
+    else if (a === "--out" && argv[i + 1]) outPath = argv[++i];
+    else if (!a.startsWith("-") && !dirPath) dirPath = a;
+    else throw new Error(`Unknown argument for pack: ${a}`);
+  }
+
+  if (help || !dirPath) {
+    console.log(`Usage:
+  node arena/cli/rekart-arena.mjs pack <submission-dir> [--out <submission.zip>] [--json]
+
+Options:
+  --out <file>   Output .zip path (default: <submission-dir>.zip)
+  --json         Print structured JSON summary`);
+    process.exit(help ? 0 : 1);
+  }
+
+  const { packSubmissionZip } = await import("./rekart-arena-verify.mjs");
+  const resolvedOut = outPath || `${path.resolve(dirPath)}.zip`;
+  const packed = packSubmissionZip(dirPath, resolvedOut);
+  if (json) {
+    console.log(JSON.stringify({ ok: true, ...packed }, null, 2));
+  } else {
+    console.log(
+      `PACKED ${packed.outPath} (${packed.fileCount} files, ${packed.zipBytes} bytes zip, sha256=${packed.sha256.slice(0, 16)}...)`
+    );
+  }
+}
+
+function forwardSubcommand(scriptPath, restArgs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath, ...restArgs], {
+      stdio: "inherit",
+    });
+    const forwardSig = (sig) => {
+      try {
+        child.kill(sig);
+      } catch {
+        // ignore if already exited
+      }
+    };
+    const onSigInt = () => forwardSig("SIGINT");
+    const onSigTerm = () => forwardSig("SIGTERM");
+    process.on("SIGINT", onSigInt);
+    process.on("SIGTERM", onSigTerm);
+    const cleanup = () => {
+      process.off("SIGINT", onSigInt);
+      process.off("SIGTERM", onSigTerm);
+    };
+    child.once("error", (err) => {
+      cleanup();
+      reject(err);
+    });
+    child.once("close", (code, signal) => {
+      cleanup();
+      if (signal) {
+        process.exit(128);
+      } else {
+        process.exit(code === null ? 1 : code);
+      }
+      resolve();
+    });
+  });
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0] || "";
+  const rest = argv.slice(1);
+
+  if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
+    printHelp();
+    process.exit(0);
+  }
+
+  if (cmd === "pack") {
+    await runPackSubcommand(rest);
+    return;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(SUBCOMMAND_SCRIPTS, cmd)) {
+    await forwardSubcommand(SUBCOMMAND_SCRIPTS[cmd], rest);
+    return;
+  }
+
+  console.error(`ERROR: Unknown rekart-arena subcommand "${cmd}". Run --help for usage.`);
+  process.exit(1);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  main().catch((err) => {
+    console.error(`FAIL rekart-arena: ${err.message || err}`);
+    process.exit(1);
+  });
+}

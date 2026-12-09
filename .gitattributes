@@ -1,0 +1,91 @@
+# Line-ending policy for this repository.
+#
+# Text files are stored with LF in Git and checked out with LF.
+# Binary assets are never converted. This keeps agent-written files
+# deterministic across PowerShell, Node, and editor tooling.
+* text=auto eol=lf
+
+# Windows-native scripts: cmd.exe expects CRLF in the working tree.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary runtime formats
+*.1s binary
+*.bml binary
+*.jfp binary
+*.kap binary
+*.ksv binary
+*.rfl binary
+*.uset binary
+
+# Images / textures
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.bmp binary
+*.ico binary
+*.tga binary
+*.dds binary
+*.webp binary
+*.ktx binary
+*.ktx2 binary
+*.psd binary
+
+# Models, audio, video, archives, executables, fonts
+*.glb binary
+*.bin binary
+*.wasm binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.flac binary
+*.mp4 binary
+*.webm binary
+*.mov binary
+*.avi binary
+*.zip binary
+*.7z binary
+*.rar binary
+*.gz binary
+*.tar binary
+*.pdf binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.eot binary
+
+# Explicit text formats (LF in the repository and working tree)
+*.c text eol=lf
+*.h text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.svg text eol=lf
+*.gltf text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.conf text eol=lf
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+*.editorconfig text eol=lf
+*.ps1 text eol=lf
+
+# Formats that may legitimately be UTF-16 (auto keeps them binary).
+*.json text=auto eol=lf
+*.xml text=auto eol=lf
+*.txt text=auto eol=lf
+*.kml text=auto eol=lf
+
+# Windows project files
+*.sln text eol=crlf
+*.csproj text eol=crlf
+*.vcxproj text eol=crlf

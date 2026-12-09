@@ -1,0 +1,17 @@
+{
+  "schema": "rekart-asset-pack-manifest/v1",
+  "id": "rekart-demo-pack",
+  "name": "ReKart Built-in Procedural Demo Pack",
+  "version": "1.0.0",
+  "license": "CC0-1.0",
+  "procedural": true,
+  "defaultKartId": "demo_kart",
+  "defaultCharacterId": "demo_driver",
+  "defaultTrackId": "demo_R01",
+  "files": {
+    "kartsIndex": "karts-index.json",
+    "characters": "characters.json",
+    "tracks": "tracks.json",
+    "catalogMetadata": "catalog-metadata.json"
+  }
+}

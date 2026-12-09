@@ -1,0 +1,918 @@
+#!/usr/bin/env node
+/**
+ * ReKart Arena BYOA Local Initialization & 0-ULP Verification CLI.
+ *
+ * Modes:
+ *   --demo --out <dir>
+ *       Build a ready-to-train offline cache from the CC0 Demo Pack and verify
+ *       its SHA-256 digests against `official-hashes.json`.
+ *
+ *   --pack <extracted-dir> --out <dir> [--pool single|classic_speed|classic|all] [--tracks id1,id2] [--fail-on-banned]
+ *       Strip all non-physics assets (models, textures, audio, UI/provenance
+ *       metadata) from a user's locally extracted AssetPack directory, verify
+ *       every track and kart SHA-256 against `official-hashes.json`
+ *       (`tracks` + `kartsByIdHash`), filter/enforce `banned-karts.json`, and
+ *       write a clean `arena-pack.json` manifest ready for `rekart_phys` and
+ *       `kartsim`.
+ *
+ *   --client-dir <dir> --out <dir> [--extractor <cmd>]
+ *       Validate the local directory exists, optionally invoke a user-supplied
+ *       local extractor command via `--extractor` (ships ZERO built-in
+ *       commercial decryption keys or proprietary archive bypass code), and
+ *       run the exact same strip + 0-ULP SHA-256 verification pipeline.
+ *
+ * Zero external dependencies (pure Node.js built-ins).
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  extractPhysicsOnlyKart,
+  extractPhysicsTrackManifest,
+  extractPhysicsTrackProperties,
+  extractPhysicsTrackStart,
+  extractPhysicsTrackSurfaces,
+  sha256File,
+} from "./canonical-hash.mjs";
+import {
+  DEFAULT_BLACKLIST_PATH,
+  DEFAULT_HASHES_PATH,
+  collectTrackPhysicsComponents,
+  evaluateKartBlacklist,
+  isExcludedCrossoverTrack,
+  loadDefaultBlacklist,
+  loadDefaultOfficialHashes,
+  loadPackPhysicsTables,
+  normalizeTrackMode,
+  verifyByoaPack,
+  verifyKartEntry,
+  verifyTrackEntry,
+} from "./official-hashes.mjs";
+
+export const ARENA_PACK_SCHEMA = "rekart-arena-pack/v1";
+export const DEFAULT_OUT_DIR = "./.rekart-arena-cache";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_TRACK_POOLS_PATH = path.join(__dirname, "track-pools.json");
+export const DEFAULT_DEMO_PACK_DIR = path.resolve(
+  __dirname,
+  "..",
+  "..",
+  "WebClient",
+  "public",
+  "assets",
+  "demo-pack"
+);
+
+function compareAscii(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function readJson(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+function writeJson(filePath, obj) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+}
+
+function resolveFileInDir(baseDir, relPath) {
+  const clean = String(relPath || "").replace(/^\/+/, "");
+  const full = path.resolve(baseDir, clean);
+  const root = path.resolve(baseDir);
+  if (full !== root && !full.startsWith(root + path.sep)) {
+    throw new Error(`Path traversal rejected: ${relPath}`);
+  }
+  return full;
+}
+
+function shellQuote(value) {
+  if (process.platform === "win32") {
+    return `"${String(value).replace(/"/g, '\\"')}"`;
+  }
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+export function resolveTrackFilter({ pool = null, tracks = null, trackPoolsPath = DEFAULT_TRACK_POOLS_PATH }) {
+  if (Array.isArray(tracks) && tracks.length > 0) {
+    return new Set(tracks.map((s) => String(s).trim()).filter(Boolean));
+  }
+  if (!pool) return null;
+  const poolsDoc = readJson(trackPoolsPath);
+  if (pool === "single") {
+    return new Set([poolsDoc.singleTrack.id]);
+  }
+  if (pool === "classic_speed" || pool === "classic") {
+    return new Set(poolsDoc.classicRandomPool.tracks);
+  }
+  if (pool === "all" || pool === "all-normal") {
+    return new Set(poolsDoc.allNormalRaceTracks.tracks);
+  }
+  throw new Error(`Unsupported --pool "${pool}" (expected single, classic_speed, classic, or all)`);
+}
+
+/**
+ * Initialize a ready-to-train local offline cache from the CC0 Demo Pack
+ * and verify its SHA-256 digests against `official-hashes.json`.
+ */
+export function initDemoPack({
+  outDir,
+  demoSrcDir = DEFAULT_DEMO_PACK_DIR,
+  hashesPath = DEFAULT_HASHES_PATH,
+  hashManifest = null,
+} = {}) {
+  if (!outDir) throw new Error("initDemoPack requires outDir");
+  const resolvedOut = path.resolve(outDir);
+  const resolvedDemoSrc = path.resolve(demoSrcDir);
+  if (!fs.existsSync(resolvedDemoSrc) || !fs.statSync(resolvedDemoSrc).isDirectory()) {
+    throw new Error(`CC0 demo-pack source directory not found: ${resolvedDemoSrc}`);
+  }
+
+  const manifest = hashManifest || (hashesPath ? readJson(hashesPath) : loadDefaultOfficialHashes());
+  if (!manifest.demoPack) {
+    throw new Error("official-hashes.json is missing demoPack verification metadata");
+  }
+
+  const demoKartSrc = path.join(resolvedDemoSrc, "karts", "demo_kart.json");
+  const demoTracksSrc = path.join(resolvedDemoSrc, "tracks.json");
+  const demoManifestSrc = path.join(resolvedDemoSrc, "pack.manifest.json");
+  if (!fs.existsSync(demoKartSrc) || !fs.existsSync(demoTracksSrc)) {
+    throw new Error(`Incomplete CC0 demo-pack at ${resolvedDemoSrc}`);
+  }
+
+  // 1. Verify raw file SHA-256 AND canonical physics SHA-256 of demo_kart.json
+  const actualKartFileSha = sha256File(demoKartSrc);
+  if (manifest.demoPack.kartFileSha256 && actualKartFileSha !== manifest.demoPack.kartFileSha256) {
+    throw new Error(
+      `Demo kart file SHA-256 mismatch: expected ${manifest.demoPack.kartFileSha256}, got ${actualKartFileSha}`
+    );
+  }
+
+  const demoKartJson = readJson(demoKartSrc);
+  const kartCheck = verifyKartEntry("demo_kart", demoKartJson, {
+    hashManifest: manifest,
+    blacklist: null,
+    mode: "demo",
+  });
+  if (!kartCheck.ok) {
+    throw new Error(
+      `Demo kart physics SHA-256 mismatch: expected ${kartCheck.expectedSha256}, got ${kartCheck.actualSha256}`
+    );
+  }
+
+  const demoTracksDoc = readJson(demoTracksSrc);
+  const demoTrackEntry = demoTracksDoc.tracks && demoTracksDoc.tracks.demo_R01;
+  if (!demoTrackEntry) {
+    throw new Error(`Demo pack tracks.json missing demo_R01 at ${demoTracksSrc}`);
+  }
+  const trackCheck = verifyTrackEntry("demo_R01", { manifest: demoTrackEntry }, {
+    hashManifest: manifest,
+    mode: "demo",
+  });
+  if (!trackCheck.ok) {
+    throw new Error(
+      `Demo track physics SHA-256 mismatch: expected ${trackCheck.expectedSha256}, got ${trackCheck.actualSha256}`
+    );
+  }
+
+  // 2. Write clean physics-only demo cache to outDir
+  fs.mkdirSync(path.join(resolvedOut, "karts"), { recursive: true });
+  fs.copyFileSync(demoKartSrc, path.join(resolvedOut, "karts", "demo_kart.json"));
+  if (fs.existsSync(demoManifestSrc)) {
+    fs.copyFileSync(demoManifestSrc, path.join(resolvedOut, "pack.manifest.json"));
+  }
+  const cleanTracksJson = {
+    default: "demo_R01",
+    mirrorX: false,
+    tracks: {
+      demo_R01: {
+        ...extractPhysicsTrackManifest(demoTrackEntry),
+        mode: "speed",
+        ktkz: null,
+      },
+    },
+  };
+  writeJson(path.join(resolvedOut, "tracks.json"), cleanTracksJson);
+
+  const hashesManifestSha = hashesPath && fs.existsSync(hashesPath) ? sha256File(hashesPath) : null;
+  const arenaPack = {
+    schema: ARENA_PACK_SCHEMA,
+    mode: "demo",
+    license: "CC0-1.0",
+    engineTargets: ["rekart_phys", "kartsim"],
+    coordSystem: "z-up",
+    stepDtMs: 32,
+    hashesManifestSchema: manifest.schema,
+    hashesManifestSha256: hashesManifestSha,
+    verified: true,
+    counts: {
+      tracks: 1,
+      karts: 1,
+      bannedKartsExcluded: 0,
+    },
+    files: {
+      tracksManifest: "tracks.json",
+      kartsDir: "karts",
+      packManifest: fs.existsSync(demoManifestSrc) ? "pack.manifest.json" : null,
+    },
+    tracks: {
+      demo_R01: {
+        sha256: trackCheck.actualSha256,
+        mode: "speed",
+        hashScope: trackCheck.actualScope,
+        procedural: true,
+        laps: demoTrackEntry.laps || 3,
+      },
+    },
+    kartsByIdHash: {
+      [kartCheck.kartIdSha256]: kartCheck.actualSha256,
+    },
+    demoPack: {
+      kartId: "demo_kart",
+      kartFileSha256: actualKartFileSha,
+      kartPhysicsSha256: kartCheck.actualSha256,
+      trackId: "demo_R01",
+      trackPhysicsSha256: trackCheck.actualSha256,
+    },
+  };
+  writeJson(path.join(resolvedOut, "arena-pack.json"), arenaPack);
+
+  // 3. Re-verify written output directory
+  const postVerify = verifyByoaPack(resolvedOut, {
+    hashManifest: manifest,
+    blacklist: null,
+    mode: "demo",
+  });
+  if (!postVerify.ok) {
+    throw new Error(`Post-write verification failed for demo cache: ${postVerify.errors.join("; ")}`);
+  }
+
+  return {
+    ok: true,
+    mode: "demo",
+    sourceDir: resolvedDemoSrc,
+    outDir: resolvedOut,
+    arenaPackPath: path.join(resolvedOut, "arena-pack.json"),
+    tracksVerified: postVerify.tracksVerified,
+    kartsVerified: postVerify.kartsVerified,
+    bannedKartsExcluded: [],
+    demoKartFileSha256: actualKartFileSha,
+    demoKartPhysicsSha256: kartCheck.actualSha256,
+    demoTrackPhysicsSha256: trackCheck.actualSha256,
+    postVerify,
+  };
+}
+
+/**
+ * Strip non-physics assets from a locally extracted AssetPack directory,
+ * verify every track & kart SHA-256 against `official-hashes.json`, check
+ * `banned-karts.json`, and emit a physics-only cache + `arena-pack.json`.
+ */
+export function initFromExtractedPack({
+  packDir,
+  outDir,
+  hashesPath = DEFAULT_HASHES_PATH,
+  blacklistPath = DEFAULT_BLACKLIST_PATH,
+  trackPoolsPath = DEFAULT_TRACK_POOLS_PATH,
+  hashManifest = null,
+  blacklist = undefined,
+  pool = null,
+  tracks = null,
+  failOnBanned = false,
+} = {}) {
+  if (!packDir) throw new Error("initFromExtractedPack requires packDir");
+  if (!outDir) throw new Error("initFromExtractedPack requires outDir");
+  const resolvedPack = path.resolve(packDir);
+  const resolvedOut = path.resolve(outDir);
+
+  if (!fs.existsSync(resolvedPack) || !fs.statSync(resolvedPack).isDirectory()) {
+    throw new Error(`Extracted pack directory does not exist: ${resolvedPack}`);
+  }
+
+  const manifest = hashManifest || (hashesPath ? readJson(hashesPath) : loadDefaultOfficialHashes());
+  const bl =
+    blacklist !== undefined
+      ? blacklist
+      : blacklistPath && fs.existsSync(blacklistPath)
+        ? readJson(blacklistPath)
+        : loadDefaultBlacklist();
+
+  const tables = loadPackPhysicsTables(resolvedPack);
+  const trackFilter = resolveTrackFilter({ pool, tracks, trackPoolsPath });
+
+  // 1. Validate & verify tracks BEFORE writing output
+  const verifiedTracks = [];
+  const trackMismatches = [];
+  const unknownTracks = [];
+  const excludedCrossoverTracks = [];
+  const errors = [];
+
+  if (tables.tracksManifest && tables.tracksManifest.tracks) {
+    const allIds = Object.keys(tables.tracksManifest.tracks).sort(compareAscii);
+    const selectedIds = trackFilter ? allIds.filter((id) => trackFilter.has(id)) : allIds;
+
+    if (trackFilter) {
+      for (const reqId of trackFilter) {
+        if (isExcludedCrossoverTrack(reqId)) {
+          errors.push(`Requested track "${reqId}" belongs to an excluded crossover IP theme`);
+          continue;
+        }
+        if (!Object.prototype.hasOwnProperty.call(tables.tracksManifest.tracks, reqId)) {
+          errors.push(`Requested track "${reqId}" not found in ${path.join(resolvedPack, "tracks.json")}`);
+        }
+      }
+    }
+
+    for (const trackId of selectedIds) {
+      if (isExcludedCrossoverTrack(trackId)) {
+        excludedCrossoverTracks.push(trackId);
+        continue;
+      }
+      const entry = tables.tracksManifest.tracks[trackId];
+      try {
+        const components = collectTrackPhysicsComponents(resolvedPack, trackId, entry, tables);
+        const check = verifyTrackEntry(trackId, components, { hashManifest: manifest, mode: "official" });
+        if (!check.known) {
+          unknownTracks.push(trackId);
+        } else if (!check.hashMatch) {
+          trackMismatches.push({
+            trackId,
+            expectedSha256: check.expectedSha256,
+            actualSha256: check.actualSha256,
+          });
+        } else {
+          verifiedTracks.push({
+            trackId,
+            entry,
+            components,
+            sha256: check.actualSha256,
+            hashScope: check.actualScope,
+            mode: normalizeTrackMode(entry.mode),
+          });
+        }
+      } catch (err) {
+        errors.push(`Track "${trackId}": ${err.message}`);
+      }
+    }
+  }
+
+  // 2. Validate & verify karts BEFORE writing output
+  const kartsSrcDir = path.join(resolvedPack, "karts");
+  const eligibleKarts = [];
+  const bannedKartsExcluded = [];
+  const kartMismatches = [];
+  const unknownKarts = [];
+
+  if (fs.existsSync(kartsSrcDir) && fs.statSync(kartsSrcDir).isDirectory()) {
+    const kartFiles = fs
+      .readdirSync(kartsSrcDir)
+      .filter((f) => f.endsWith(".json"))
+      .sort(compareAscii);
+
+    for (const file of kartFiles) {
+      const kartId = file.slice(0, -".json".length);
+      const kartPath = path.join(kartsSrcDir, file);
+      try {
+        const kartJson = readJson(kartPath);
+        const check = verifyKartEntry(kartId, kartJson, {
+          hashManifest: manifest,
+          blacklist: bl,
+          mode: "official",
+          rejectBanned: false,
+        });
+        if (!check.known) {
+          unknownKarts.push(kartId);
+          continue;
+        }
+        if (!check.hashMatch) {
+          kartMismatches.push({
+            kartId,
+            kartIdSha256: check.kartIdSha256,
+            expectedSha256: check.expectedSha256,
+            actualSha256: check.actualSha256,
+          });
+          continue;
+        }
+        const blEval = evaluateKartBlacklist(kartId, kartJson, bl);
+        if (blEval.banned) {
+          bannedKartsExcluded.push({
+            kartId,
+            kartIdSha256: check.kartIdSha256,
+            matchedRules: blEval.matchedRules,
+            reasons: blEval.reasons,
+          });
+          continue;
+        }
+        eligibleKarts.push({
+          kartId,
+          kartIdSha256: check.kartIdSha256,
+          sha256: check.actualSha256,
+          physicsOnly: extractPhysicsOnlyKart(kartJson),
+        });
+      } catch (err) {
+        errors.push(`Kart "${kartId}": ${err.message}`);
+      }
+    }
+  }
+
+  if (verifiedTracks.length === 0 && eligibleKarts.length === 0 && errors.length === 0) {
+    errors.push("No verifiable tracks or eligible karts found in extracted pack");
+  }
+
+  const failed =
+    errors.length > 0 ||
+    trackMismatches.length > 0 ||
+    unknownTracks.length > 0 ||
+    kartMismatches.length > 0 ||
+    unknownKarts.length > 0 ||
+    (failOnBanned && bannedKartsExcluded.length > 0);
+
+  if (failed) {
+    return {
+      ok: false,
+      mode: "official",
+      sourceDir: resolvedPack,
+      outDir: resolvedOut,
+      arenaPackPath: null,
+      tracksVerified: verifiedTracks.length,
+      kartsVerified: eligibleKarts.length,
+      trackMismatches,
+      unknownTracks,
+      excludedCrossoverTracks,
+      kartMismatches,
+      unknownKarts,
+      bannedKartsExcluded,
+      errors,
+    };
+  }
+
+  // 3. Emit stripped physics-only output directory
+  fs.mkdirSync(resolvedOut, { recursive: true });
+  const outTracksDir = path.join(resolvedOut, "tracks");
+  const outKartsDir = path.join(resolvedOut, "karts");
+  if (verifiedTracks.length > 0) fs.mkdirSync(outTracksDir, { recursive: true });
+  if (eligibleKarts.length > 0) fs.mkdirSync(outKartsDir, { recursive: true });
+
+  const outTracksManifest = {
+    default: verifiedTracks.some((t) => t.trackId === "village_R01")
+      ? "village_R01"
+      : verifiedTracks[0]
+        ? verifiedTracks[0].trackId
+        : "",
+    mirrorX: tables.tracksManifest ? Boolean(tables.tracksManifest.mirrorX) : true,
+    tracks: {},
+  };
+  const outTrackStart = { version: 1, tracks: {} };
+  const outTrackProps = {
+    version: 1,
+    defaultLapCount:
+      tables.trackProperties && Number.isInteger(tables.trackProperties.defaultLapCount)
+        ? tables.trackProperties.defaultLapCount
+        : 3,
+    tracks: {},
+  };
+  const outTrackSurfaces = { version: 4, tracks: {} };
+  const outRailPolyline = { version: 8, tracks: {}, elementGraphs: {} };
+  const outRailSurfaces = { version: 1, tracks: {} };
+  const arenaTracksIndex = {};
+
+  for (const item of verifiedTracks) {
+    const { trackId, entry, components, sha256, hashScope, mode } = item;
+    let relKtkz = null;
+    if (components.ktkz && components.ktkz.filePath) {
+      relKtkz = `tracks/${trackId}.ktkz`;
+      fs.copyFileSync(components.ktkz.filePath, resolveFileInDir(resolvedOut, relKtkz));
+    }
+
+    let relGraph = null;
+    if (components.graph) {
+      relGraph = `tracks/graph_${trackId}.json`;
+      writeJson(resolveFileInDir(resolvedOut, relGraph), components.graph);
+    }
+
+    let relObs = null;
+    if (components.obs && components.obs.filePath) {
+      relObs = `tracks/obs_${trackId}.obsz`;
+      fs.copyFileSync(components.obs.filePath, resolveFileInDir(resolvedOut, relObs));
+    }
+
+    outTracksManifest.tracks[trackId] = {
+      ...extractPhysicsTrackManifest(entry),
+      mode,
+      ktkz: relKtkz,
+    };
+
+    if (components.startPose) {
+      outTrackStart.tracks[trackId] = extractPhysicsTrackStart(components.startPose);
+    }
+    if (components.properties) {
+      outTrackProps.tracks[trackId] = extractPhysicsTrackProperties(components.properties);
+    }
+    if (components.surfaces) {
+      outTrackSurfaces.tracks[trackId] = extractPhysicsTrackSurfaces(components.surfaces);
+    }
+    if (components.railPolyline) {
+      outRailPolyline.tracks[trackId] = components.railPolyline;
+    }
+    if (components.railGraph) {
+      outRailPolyline.elementGraphs[trackId] = components.railGraph;
+    }
+    if (components.railSurfaces) {
+      outRailSurfaces.tracks[trackId] = components.railSurfaces;
+    }
+
+    arenaTracksIndex[trackId] = {
+      sha256,
+      mode,
+      hashScope,
+      ktkz: relKtkz,
+      graph: relGraph,
+      obs: relObs,
+      laps:
+        components.properties && Number.isInteger(components.properties.lapCount)
+          ? components.properties.lapCount
+          : outTrackProps.defaultLapCount,
+    };
+  }
+
+  const emittedFiles = {
+    tracksManifest: null,
+    trackStart: null,
+    trackProperties: null,
+    trackSurfaces: null,
+    railPolyline: null,
+    railSurfaces: null,
+    tracksDir: verifiedTracks.length > 0 ? "tracks" : null,
+    kartsDir: eligibleKarts.length > 0 ? "karts" : null,
+  };
+
+  if (verifiedTracks.length > 0) {
+    writeJson(path.join(resolvedOut, "tracks.json"), outTracksManifest);
+    emittedFiles.tracksManifest = "tracks.json";
+  }
+  if (Object.keys(outTrackStart.tracks).length > 0) {
+    writeJson(path.join(resolvedOut, "track-start.json"), outTrackStart);
+    emittedFiles.trackStart = "track-start.json";
+  }
+  if (Object.keys(outTrackProps.tracks).length > 0) {
+    writeJson(path.join(resolvedOut, "track-properties.json"), outTrackProps);
+    emittedFiles.trackProperties = "track-properties.json";
+  }
+  if (Object.keys(outTrackSurfaces.tracks).length > 0) {
+    writeJson(path.join(resolvedOut, "track-surfaces.json"), outTrackSurfaces);
+    emittedFiles.trackSurfaces = "track-surfaces.json";
+  }
+  if (
+    Object.keys(outRailPolyline.tracks).length > 0 ||
+    Object.keys(outRailPolyline.elementGraphs).length > 0
+  ) {
+    writeJson(path.join(resolvedOut, "rail-polyline.json"), outRailPolyline);
+    emittedFiles.railPolyline = "rail-polyline.json";
+  }
+  if (Object.keys(outRailSurfaces.tracks).length > 0) {
+    writeJson(path.join(resolvedOut, "rail-surfaces.json"), outRailSurfaces);
+    emittedFiles.railSurfaces = "rail-surfaces.json";
+  }
+
+  // Write physics-only stripped kart JSON files and index karts strictly by id hash
+  const kartsByIdHashPairs = [];
+  for (const kart of eligibleKarts) {
+    writeJson(path.join(outKartsDir, `${kart.kartId}.json`), kart.physicsOnly);
+    kartsByIdHashPairs.push([kart.kartIdSha256, kart.sha256]);
+  }
+  kartsByIdHashPairs.sort(([a], [b]) => compareAscii(a, b));
+
+  const arenaPack = {
+    schema: ARENA_PACK_SCHEMA,
+    mode: "official",
+    engineTargets: ["rekart_phys", "kartsim"],
+    coordSystem: "z-up",
+    stepDtMs: 32,
+    hashesManifestSchema: manifest.schema,
+    hashesManifestSha256: hashesPath && fs.existsSync(hashesPath) ? sha256File(hashesPath) : null,
+    blacklistSha256: blacklistPath && fs.existsSync(blacklistPath) ? sha256File(blacklistPath) : null,
+    verified: true,
+    counts: {
+      tracks: verifiedTracks.length,
+      karts: eligibleKarts.length,
+      bannedKartsExcluded: bannedKartsExcluded.length,
+      crossoverTracksExcluded: excludedCrossoverTracks.length,
+    },
+    files: emittedFiles,
+    tracks: arenaTracksIndex,
+    kartsByIdHash: Object.fromEntries(kartsByIdHashPairs),
+  };
+  const arenaPackPath = path.join(resolvedOut, "arena-pack.json");
+  writeJson(arenaPackPath, arenaPack);
+
+  // 4. Re-verify stripped output directory end-to-end (idempotence + 0-ULP proof)
+  const postVerify = verifyByoaPack(resolvedOut, {
+    hashManifest: manifest,
+    blacklist: bl,
+    mode: "official",
+    rejectBanned: true,
+  });
+  if (!postVerify.ok) {
+    throw new Error(
+      `Post-write verification failed on stripped pack: ${JSON.stringify({
+        errors: postVerify.errors,
+        trackMismatches: postVerify.trackMismatches.length,
+        kartMismatches: postVerify.kartMismatches.length,
+        bannedKarts: postVerify.bannedKarts.length,
+      })}`
+    );
+  }
+
+  return {
+    ok: true,
+    mode: "official",
+    sourceDir: resolvedPack,
+    outDir: resolvedOut,
+    arenaPackPath,
+    tracksVerified: postVerify.tracksVerified,
+    kartsVerified: postVerify.kartsVerified,
+    trackMismatches: [],
+    unknownTracks: [],
+    excludedCrossoverTracks,
+    kartMismatches: [],
+    unknownKarts: [],
+    bannedKartsExcluded,
+    errors: [],
+    postVerify,
+  };
+}
+
+/**
+ * Initialize from a local installed client directory using an optional
+ * user-supplied local extractor command (`--extractor <cmd>`).
+ *
+ * Strictly contains ZERO built-in commercial decryption keys or proprietary
+ * archive bypass code.
+ */
+export function initFromClientDir({
+  clientDir,
+  outDir,
+  extractorCmd = "",
+  hashesPath = DEFAULT_HASHES_PATH,
+  blacklistPath = DEFAULT_BLACKLIST_PATH,
+  trackPoolsPath = DEFAULT_TRACK_POOLS_PATH,
+  hashManifest = null,
+  blacklist = undefined,
+  pool = null,
+  tracks = null,
+  failOnBanned = false,
+} = {}) {
+  if (!clientDir) throw new Error("initFromClientDir requires clientDir");
+  if (!outDir) throw new Error("initFromClientDir requires outDir");
+  const resolvedClientDir = path.resolve(clientDir);
+  if (!fs.existsSync(resolvedClientDir) || !fs.statSync(resolvedClientDir).isDirectory()) {
+    throw new Error(`Client directory does not exist or is not a directory: ${resolvedClientDir}`);
+  }
+
+  const trimmedExtractor = String(extractorCmd || "").trim();
+  if (!trimmedExtractor) {
+    const looksExtracted =
+      fs.existsSync(path.join(resolvedClientDir, "tracks.json")) ||
+      fs.existsSync(path.join(resolvedClientDir, "karts"));
+    if (looksExtracted) {
+      return initFromExtractedPack({
+        packDir: resolvedClientDir,
+        outDir,
+        hashesPath,
+        blacklistPath,
+        trackPoolsPath,
+        hashManifest,
+        blacklist,
+        pool,
+        tracks,
+        failOnBanned,
+      });
+    }
+    throw new Error(
+      [
+        `No extracted AssetPack layout (tracks.json / karts/) found in "${resolvedClientDir}".`,
+        "ReKart Arena ships zero proprietary archive extractors or decryption keys.",
+        'Provide a local user-supplied extractor command via `--extractor "<cmd> {clientDir} {outDir}"`',
+        "(or extract locally first and pass `--pack <extracted-dir>`, or use `--demo` for offline testing).",
+      ].join(" ")
+    );
+  }
+
+  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-arena-extract-"));
+  try {
+    const expandedCmd = trimmedExtractor
+      .replaceAll("{clientDir}", shellQuote(resolvedClientDir))
+      .replaceAll("{outDir}", shellQuote(stagingDir));
+
+    const res = spawnSync(expandedCmd, {
+      shell: true,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        REKART_CLIENT_DIR: resolvedClientDir,
+        REKART_EXTRACT_OUT: stagingDir,
+      },
+    });
+    if (res.error) {
+      throw new Error(`User extractor failed to spawn: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = (res.stderr || res.stdout || "").trim().slice(0, 400);
+      throw new Error(`User extractor exited with code ${res.status}${detail ? `: ${detail}` : ""}`);
+    }
+
+    const report = initFromExtractedPack({
+      packDir: stagingDir,
+      outDir,
+      hashesPath,
+      blacklistPath,
+      trackPoolsPath,
+      hashManifest,
+      blacklist,
+      pool,
+      tracks,
+      failOnBanned,
+    });
+    return {
+      ...report,
+      clientDir: resolvedClientDir,
+      extractorUsed: true,
+    };
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
+export function formatInitReport(report) {
+  const lines = [];
+  const badge = report.ok ? "PASS" : "FAIL";
+  lines.push(`${badge} rekart-arena-init mode=${report.mode} out=${report.outDir}`);
+  lines.push(`  tracks verified : ${report.tracksVerified}`);
+  lines.push(`  karts verified  : ${report.kartsVerified}`);
+  if (report.bannedKartsExcluded && report.bannedKartsExcluded.length > 0) {
+    lines.push(
+      `  banned excluded : ${report.bannedKartsExcluded.length} (${report.bannedKartsExcluded.map((b) => b.kartId).join(", ")})`
+    );
+  }
+  if (report.excludedCrossoverTracks && report.excludedCrossoverTracks.length > 0) {
+    lines.push(`  crossover skip  : ${report.excludedCrossoverTracks.length} excluded IP theme tracks`);
+  }
+  if (report.arenaPackPath) {
+    lines.push(`  manifest        : ${report.arenaPackPath}`);
+  }
+  if (report.trackMismatches && report.trackMismatches.length > 0) {
+    lines.push(`  track mismatches: ${report.trackMismatches.length}`);
+    for (const m of report.trackMismatches.slice(0, 5)) {
+      lines.push(`    - ${m.trackId}: expected ${m.expectedSha256}, got ${m.actualSha256}`);
+    }
+  }
+  if (report.unknownTracks && report.unknownTracks.length > 0) {
+    lines.push(`  unknown tracks  : ${report.unknownTracks.length} (${report.unknownTracks.slice(0, 5).join(", ")})`);
+  }
+  if (report.kartMismatches && report.kartMismatches.length > 0) {
+    lines.push(`  kart mismatches : ${report.kartMismatches.length}`);
+    for (const m of report.kartMismatches.slice(0, 5)) {
+      lines.push(`    - ${m.kartId}: expected ${m.expectedSha256}, got ${m.actualSha256}`);
+    }
+  }
+  if (report.unknownKarts && report.unknownKarts.length > 0) {
+    lines.push(`  unknown karts   : ${report.unknownKarts.length}`);
+  }
+  if (report.errors && report.errors.length > 0) {
+    for (const err of report.errors) {
+      lines.push(`  error           : ${err}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    demo: false,
+    demoSrc: "",
+    pack: "",
+    clientDir: "",
+    extractor: "",
+    out: "",
+    hashes: "",
+    blacklist: "",
+    pool: "",
+    tracks: [],
+    failOnBanned: false,
+    verifyHashes: true,
+    json: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--demo") opts.demo = true;
+    else if (a === "--demo-src" && argv[i + 1]) opts.demoSrc = argv[++i];
+    else if (a === "--pack" && argv[i + 1]) opts.pack = argv[++i];
+    else if (a === "--client-dir" && argv[i + 1]) opts.clientDir = argv[++i];
+    else if (a === "--extractor" && argv[i + 1]) opts.extractor = argv[++i];
+    else if (a === "--out" && argv[i + 1]) opts.out = argv[++i];
+    else if (a === "--hashes" && argv[i + 1]) opts.hashes = argv[++i];
+    else if (a === "--blacklist" && argv[i + 1]) opts.blacklist = argv[++i];
+    else if (a === "--pool" && argv[i + 1]) opts.pool = argv[++i];
+    else if (a === "--tracks" && argv[i + 1]) {
+      opts.tracks = argv[++i]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } else if (a === "--fail-on-banned") opts.failOnBanned = true;
+    else if (a === "--verify-hashes") opts.verifyHashes = true;
+    else if (a === "--json") opts.json = true;
+    else if (a === "--help" || a === "-h") opts.help = true;
+    else throw new Error(`Unknown argument: ${a}`);
+  }
+  return opts;
+}
+
+function runCli() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help || (!opts.demo && !opts.pack && !opts.clientDir)) {
+    console.log(
+      [
+        "Usage: node arena/byoa/rekart-arena-init.mjs <mode> [--out <dir>] [options]",
+        "",
+        "Modes (choose exactly one):",
+        "  --demo                         Build offline cache from CC0 Demo Pack",
+        "  --pack <extracted-dir>         Strip & verify a locally extracted AssetPack",
+        "  --client-dir <dir>             Validate local client dir (with optional --extractor <cmd>)",
+        "",
+        "Options:",
+        `  --out <dir>                    Destination physics-only cache (default: ${DEFAULT_OUT_DIR})`,
+        "  --verify-hashes                Explicitly enforce SHA-256 verification (enabled by default)",
+        "  --extractor <cmd>              User-supplied local extractor command ({clientDir}, {outDir})",
+        "  --demo-src <dir>               Override CC0 demo-pack source directory",
+        "  --hashes <file>                Override official-hashes.json path",
+        "  --blacklist <file>             Override banned-karts.json path",
+        "  --pool <single|classic_speed|classic|all>  Optional track pool subset filter",
+        "  --tracks <id1,id2,...>         Optional comma-separated track ID filter",
+        "  --fail-on-banned               Exit non-zero if any blacklisted kart is present in source pack",
+        "  --json                         Print structured JSON report",
+      ].join("\n")
+    );
+    process.exit(opts.help ? 0 : 1);
+  }
+
+  const modeCount = (opts.demo ? 1 : 0) + (opts.pack ? 1 : 0) + (opts.clientDir ? 1 : 0);
+  if (modeCount !== 1) {
+    throw new Error("Specify exactly one of --demo, --pack <dir>, or --client-dir <dir>");
+  }
+  const resolvedOut = opts.out || DEFAULT_OUT_DIR;
+
+  let report;
+  if (opts.demo) {
+    report = initDemoPack({
+      outDir: resolvedOut,
+      demoSrcDir: opts.demoSrc || DEFAULT_DEMO_PACK_DIR,
+      hashesPath: opts.hashes || DEFAULT_HASHES_PATH,
+    });
+  } else if (opts.pack) {
+    report = initFromExtractedPack({
+      packDir: opts.pack,
+      outDir: resolvedOut,
+      hashesPath: opts.hashes || DEFAULT_HASHES_PATH,
+      blacklistPath: opts.blacklist || DEFAULT_BLACKLIST_PATH,
+      pool: opts.pool || null,
+      tracks: opts.tracks.length ? opts.tracks : null,
+      failOnBanned: opts.failOnBanned,
+    });
+  } else {
+    report = initFromClientDir({
+      clientDir: opts.clientDir,
+      outDir: resolvedOut,
+      extractorCmd: opts.extractor,
+      hashesPath: opts.hashes || DEFAULT_HASHES_PATH,
+      blacklistPath: opts.blacklist || DEFAULT_BLACKLIST_PATH,
+      pool: opts.pool || null,
+      tracks: opts.tracks.length ? opts.tracks : null,
+      failOnBanned: opts.failOnBanned,
+    });
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(formatInitReport(report));
+  }
+  if (!report.ok) process.exit(1);
+}
+
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  try {
+    runCli();
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(1);
+  }
+}

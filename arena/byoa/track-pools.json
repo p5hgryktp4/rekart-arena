@@ -1,0 +1,444 @@
+{
+  "schema": "rekart-arena-track-pools/v1",
+  "status": "discussion-draft",
+  "discussionPolicy": {
+    "baseDurationDays": 10,
+    "minCooldownAfterChangeDays": 3,
+    "note": "Draft track pools for the 10-day public discussion period. Any accepted rule or pool modification extends the remaining discussion window to at least 3 days."
+  },
+  "singleTrack": {
+    "id": "village_R01",
+    "display": "城镇 高速公路",
+    "labelCn": "城镇高速公路",
+    "theme": "village",
+    "difficulty": 2,
+    "laps": 2,
+    "sha256": "2f30a08e4550738d01f0c740adfd9b52f7c5283b56f20e9d269508988a2f63d8"
+  },
+  "classicRandomPool": {
+    "id": "classic_speed",
+    "label": "经典竞速随机",
+    "mode": "竞速",
+    "count": 12,
+    "selectionCriteria": "Official classic_speed (经典竞速随机) 12-track random group in official authored order. Includes the 3 classic item-catalog tracks (desert_I02, ice_I01, village_I02) raced in Speed mode per the official classic random table.",
+    "tracks": [
+      "desert_I02",
+      "desert_R01",
+      "desert_R02",
+      "forest_R02",
+      "ice_I01",
+      "ice_R01",
+      "mine_R01",
+      "tomb_R01",
+      "village_I02",
+      "village_R01",
+      "village_R03",
+      "northeu_R01"
+    ],
+    "details": [
+      {
+        "id": "desert_I02",
+        "display": "沙漠 金字塔",
+        "theme": "desert",
+        "difficulty": 2,
+        "laps": 3,
+        "mode": "item",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "3454547d7413e899e1784809ce7c025476c79aab77efc784e66747490c11dd06"
+      },
+      {
+        "id": "desert_R01",
+        "display": "沙漠 旋转工地",
+        "theme": "desert",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "1f042d91b9e5da0c3a9a6cd43bcb13354f02e0d1a114cdb7e5fea4ea56e31e3d"
+      },
+      {
+        "id": "desert_R02",
+        "display": "沙漠 古老水渠",
+        "theme": "desert",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "6849c5d540af8c953a6fe98bec3f188b590c8505ddcab485478505bed8623f2b"
+      },
+      {
+        "id": "forest_R02",
+        "display": "森林 发夹",
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "799c620b5984744d6ca70a15e49cdb8c7a2193edf35e0dd708470070df2095f7"
+      },
+      {
+        "id": "ice_I01",
+        "display": "冰河 冰峰裂谷",
+        "theme": "ice",
+        "difficulty": 4,
+        "laps": 3,
+        "mode": "item",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "e6c00c3d7386199801246d7a52de5b36c048caf8ad23b5d5ffa5f7337d3626de"
+      },
+      {
+        "id": "ice_R01",
+        "display": "冰河 滑雪场",
+        "theme": "ice",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "c14bc3433e738b8c41edb0bf673e5e35c76e9a7e28c41d4e970785ed35bcbe94"
+      },
+      {
+        "id": "mine_R01",
+        "display": "矿山 曲折滑坡",
+        "theme": "mine",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "f3ef30bd2c0fbe269dc15b65721b05071372571ef6427ecfa244b4c597a15e7e"
+      },
+      {
+        "id": "tomb_R01",
+        "display": "墓地 骷髅手指",
+        "theme": "tomb",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "5c06ee131eb41f8e69fb0ca86cf0db3993eae9bceb2890e9b933ae2b3a5e7a44"
+      },
+      {
+        "id": "village_I02",
+        "display": "城镇 手指",
+        "theme": "village",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "item",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "0a55d281f6897c91d8d0f488e98270bd5e4b800d96cefc30451b66e098c635ed"
+      },
+      {
+        "id": "village_R01",
+        "display": "城镇 高速公路",
+        "theme": "village",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "2f30a08e4550738d01f0c740adfd9b52f7c5283b56f20e9d269508988a2f63d8"
+      },
+      {
+        "id": "village_R03",
+        "display": "城镇 公路",
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "57129f58884eec9b59bb0d423d74ebeeedc3991224eced4b80c44ba66d587b04"
+      },
+      {
+        "id": "northeu_R01",
+        "display": "太空 蜿蜒跑道",
+        "theme": "northeu",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "ce79fce9241c33f2bcf1677be6ee661dd8fed638c0f0ba89daa777b151dbdd49"
+      }
+    ]
+  },
+  "allNormalRaceTracks": {
+    "count": 126,
+    "auditSummary": {
+      "totalTracksBeforeCrossoverExclusion": 443,
+      "excludedCrossoverTracksTotal": 31,
+      "excludedCrossoverSpeedTracks": 17,
+      "totalTracksInManifest": 412,
+      "speedModeTracks": 136,
+      "includedNormalRaceTracks": 126,
+      "excludedNonSpeedModeTracks": 276,
+      "excludedSpeedModeTracks": 10,
+      "excludedNonSpeedBreakdown": {
+        "boss": 6,
+        "challenge": 16,
+        "course": 28,
+        "item": 175,
+        "special": 51
+      }
+    },
+    "excludedCrossoverThemesAudit": {
+      "policy": "Licensed and crossover third-party theme tracks are excluded completely from official-hashes.json and all competition track pools.",
+      "excludedThemePrefixes": [
+        "mabi",
+        "maple",
+        "transFormer",
+        "wkc"
+      ],
+      "excludedTotalTracks": 31,
+      "excludedSpeedModeTracks": 17,
+      "excludedNonSpeedModeTracks": 14,
+      "byThemePrefix": {
+        "mabi": {
+          "total": 6,
+          "speed": 2,
+          "nonSpeed": 4
+        },
+        "maple": {
+          "total": 10,
+          "speed": 3,
+          "nonSpeed": 7
+        },
+        "transFormer": {
+          "total": 3,
+          "speed": 2,
+          "nonSpeed": 1
+        },
+        "wkc": {
+          "total": 12,
+          "speed": 10,
+          "nonSpeed": 2
+        }
+      }
+    },
+    "inclusionRules": [
+      "Track theme prefix must NOT belong to excluded licensed/crossover themes (mabi, maple, transFormer, wkc; 31 tracks excluded globally from official-hashes.json and all pools).",
+      "Track must exist in tracks.json with normalized mode == \"speed\" (excludes item _I*, special _S*/_F*, challenge _C*/_jp, deathmatch/license/pursuit/special course _D*/_L*/_P*/_K*, and boss _B* tracks).",
+      "Track ID must not match scenario/story variant suffix /_sn\\d+$/i (excludes 7 scenario duplicates).",
+      "Track must have authored speed-racing metadata: finite numeric difficulty (1..6) in tracks.json AND lapSource == \"authored\" in track-properties.json (excludes 3 uncataloged default-lap speed maps in addition to the 7 scenario duplicates).",
+      "Track must have official start pose (status == \"official\" in track-start.json) and verified physics hash in official-hashes.json."
+    ],
+    "excludedSpeedModeTracks": [
+      {
+        "id": "beach_R05",
+        "reasons": [
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "china_R01_sn09",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "china_R01_sn10",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "china_R02_sn11",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "desert_R01_sn17",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "desert_R02_sn15",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "jurassic_R02",
+        "reasons": [
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "moonhill_R01_sn16",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "moonhill_R06",
+        "reasons": [
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      },
+      {
+        "id": "pirate_R02_sn05",
+        "reasons": [
+          "scenario-variant-suffix",
+          "missing-difficulty",
+          "unauthored-default-laps"
+        ]
+      }
+    ],
+    "discussionNotes": [
+      "abyss_R05 (difficulty 1, 6-lap short arena oval) and pirate_R06_kd (difficulty 5, 2 laps) are currently included because they carry authored speed-racing laps and official start poses; community feedback during the 10-day window may opt to keep or exclude them."
+    ],
+    "tracks": [
+      "abyss_R01",
+      "abyss_R02",
+      "abyss_R03",
+      "abyss_R04",
+      "abyss_R05",
+      "beach_R01",
+      "beach_R02",
+      "beach_R03",
+      "beach_R04",
+      "brodi_R01",
+      "brodi_R02",
+      "camelot_R01",
+      "camelot_R02",
+      "camelot_R03",
+      "castle_R01",
+      "castle_R02",
+      "china_R01",
+      "china_R02",
+      "china_R03",
+      "china_R04",
+      "china_R05",
+      "china_R06",
+      "china_R07",
+      "china_R08",
+      "china_R09",
+      "china_R10",
+      "china_R11",
+      "china_R12",
+      "china_R13",
+      "desert_R01",
+      "desert_R02",
+      "desert_R03",
+      "desert_R04",
+      "desert_R06",
+      "factory_R01",
+      "factory_R02",
+      "factory_R03",
+      "fairy_R01",
+      "fairy_R02",
+      "fairy_R03",
+      "fengshen_R01",
+      "fengshen_R02",
+      "forest_R02",
+      "forest_R03",
+      "forest_R04",
+      "forest_R05",
+      "forest_R06",
+      "forest_R07",
+      "god_R01",
+      "god_R02",
+      "god_R03",
+      "gold_R01",
+      "gold_R02",
+      "gold_R03",
+      "ice_R01",
+      "ice_R02",
+      "ice_R03",
+      "ice_R04",
+      "ice_R05",
+      "ice_R07",
+      "ice_R08",
+      "jurassic_R01",
+      "jurassic_R03",
+      "jurassic_R04",
+      "mechanic_R01",
+      "mine_R01",
+      "mine_R02",
+      "mine_R03",
+      "mine_R04",
+      "mine_R05",
+      "mine_R06",
+      "mine_R07",
+      "mine_R08",
+      "moonhill_R01",
+      "moonhill_R02",
+      "moonhill_R04",
+      "nemo_R01",
+      "nemo_R02",
+      "nemo_R03",
+      "northeu_R01",
+      "northeu_R02",
+      "northeu_R03",
+      "nymph_R01",
+      "nymph_R02",
+      "olympos_R01",
+      "olympos_R02",
+      "park_R01",
+      "pirate_R01",
+      "pirate_R02",
+      "pirate_R03",
+      "pirate_R04",
+      "pirate_R05",
+      "pirate_R06_kd",
+      "steam_R01",
+      "steam_R02",
+      "sword_R01",
+      "sword_R02",
+      "sword_R03",
+      "tomb_R01",
+      "tomb_R02",
+      "tomb_R03",
+      "tomb_R04",
+      "tomb_R05",
+      "tomb_R06",
+      "tomb_R07",
+      "tomb_R08",
+      "village_R01",
+      "village_R02",
+      "village_R03",
+      "village_R04",
+      "village_R05",
+      "village_R06",
+      "village_R07",
+      "village_R08",
+      "village_R09",
+      "village_R10",
+      "village_R12",
+      "village_R13",
+      "village_R14",
+      "world_R01",
+      "world_R02",
+      "world_R03",
+      "world_R04",
+      "world_R05",
+      "world_R06",
+      "world_R10"
+    ]
+  }
+}

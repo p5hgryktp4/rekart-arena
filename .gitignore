@@ -1,0 +1,18 @@
+# Local caches & OS files
+node_modules/
+WebClient/node_modules/
+.wrangler/
+.rekart-arena-runs/
+.rekart-arena-cache/
+.rekart-arena.env
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Local BYOA parsed assets (keep built-in demo-pack & prebuilt WASM tracked)
+WebClient/public/assets/*
+!WebClient/public/assets/.gitkeep
+!WebClient/public/assets/demo-pack/
+!WebClient/public/assets/demo-pack/**
+!WebClient/public/assets/rekart_phys.wasm

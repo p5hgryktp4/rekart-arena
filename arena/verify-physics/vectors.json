@@ -1,0 +1,1356 @@
+{
+  "schema": "rekart-physics-verification-vectors/v1",
+  "purpose": "Public black-box physics verification vectors enabling zero-source, zero-IP 3-way validation across ReKart (rekart_phys.wasm), external BYOE KartSim, and competitors' own local original clients.",
+  "coordSystem": "z-up",
+  "quaternionOrder": "wxyz",
+  "stepDtMs": 32,
+  "speedTier": "official_default",
+  "controlMaskBits": {
+    "UP": 1,
+    "DOWN": 2,
+    "LEFT": 4,
+    "RIGHT": 8,
+    "SHIFT": 16,
+    "CTRL": 32,
+    "EXCEED_X": 64,
+    "MASK": 127
+  },
+  "engineProvenance": {
+    "engineId": "rekart_phys",
+    "engineSha256": "b672540a147e8dd656fdc48bc61b93443eacb898a193d27c28912167191ee727",
+    "demoKartId": "demo_kart",
+    "demoKartFileSha256": "5b16f046d81e9683f12385f8ba966997dc1b4c63f3e0228f703d4a81e429831b",
+    "demoKartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371"
+  },
+  "offlineDemoVectors": [
+    {
+      "caseId": "demo_straight_launch_32ms",
+      "title": "直线全油门起步加速 (32 ms, demo_kart)",
+      "description": "Standing launch with sustained full throttle (UP) over 0..2560 ms (80 steps at 32 ms) on a flat Z-up arena floor, verifying baseline acceleration curve, air drag, and forward integration.",
+      "trackId": "verify_flat_arena",
+      "kartId": "demo_kart",
+      "kartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371",
+      "engineId": "rekart_phys",
+      "engineSha256": "b672540a147e8dd656fdc48bc61b93443eacb898a193d27c28912167191ee727",
+      "stepDtMs": 32,
+      "speedTier": "official_default",
+      "durationMs": 2560,
+      "totalSteps": 80,
+      "syntheticTrackSpec": {
+        "trackId": "verify_flat_arena",
+        "widthM": 1200,
+        "lengthM": 1200,
+        "groundZ": 0,
+        "coordSystem": "z-up",
+        "surfaceTag": "normal"
+      },
+      "startPose": {
+        "position": [
+          0,
+          400,
+          0.25
+        ],
+        "orientation": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "velocity": [
+          0,
+          0,
+          0
+        ],
+        "right": [
+          1,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          0,
+          1
+        ],
+        "forward": [
+          0,
+          -1,
+          0
+        ],
+        "bodyToWorld": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "inputScript": [
+        {
+          "startMs": 0,
+          "endMs": 2560,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        }
+      ],
+      "checkpointTimesMs": [
+        0,
+        320,
+        640,
+        1280,
+        1920,
+        2560
+      ],
+      "expectedCheckpoints": [
+        {
+          "timeMs": 0,
+          "position": [
+            0,
+            400,
+            0.25
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 0,
+          "forwardSpeed": 0,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 320,
+          "position": [
+            0,
+            398.8230285644531,
+            -0.1308947503566742
+          ],
+          "velocity": [
+            0,
+            -7.284366130828857,
+            0.6858917474746704
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 26.339711380004882,
+          "forwardSpeed": 7.284366130828857,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 640,
+          "position": [
+            0,
+            395.35498046875,
+            -0.01621948927640915
+          ],
+          "velocity": [
+            0,
+            -14.28201675415039,
+            0.11337519437074661
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 51.416877365112306,
+          "forwardSpeed": 14.28201675415039,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 1280,
+          "position": [
+            0,
+            382.09332275390625,
+            -0.0001883952209027484
+          ],
+          "velocity": [
+            0,
+            -26.715234756469727,
+            0.0013185564894229174
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 96.17484512329102,
+          "forwardSpeed": 26.715234756469727,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 1920,
+          "position": [
+            0,
+            361.7184753417969,
+            -0.000002470592335157562
+          ],
+          "velocity": [
+            0,
+            -36.452980041503906,
+            0.000013077401490591
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 131.23072814941406,
+          "forwardSpeed": 36.452980041503906,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2560,
+          "position": [
+            0,
+            336.0009460449219,
+            -3.96641468114467e-7
+          ],
+          "velocity": [
+            0,
+            -43.467979431152344,
+            6.906659564265283e-7
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 156.48472595214844,
+          "forwardSpeed": 43.467979431152344,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        }
+      ]
+    },
+    {
+      "caseId": "demo_drift_steer_miniboost_32ms",
+      "title": "直线起步 + 右漂移 + 反打拉正 + 小喷 (32 ms, demo_kart)",
+      "description": "Accelerates straight, enters a right drift (UP+RIGHT+SHIFT), counter-steers left (UP+LEFT) to arm mini-boost, releases throttle briefly inside the opportunity window, and re-applies throttle to trigger mini-boost and Exceed gauge charging over 0..3200 ms.",
+      "trackId": "verify_flat_arena",
+      "kartId": "demo_kart",
+      "kartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371",
+      "engineId": "rekart_phys",
+      "engineSha256": "b672540a147e8dd656fdc48bc61b93443eacb898a193d27c28912167191ee727",
+      "stepDtMs": 32,
+      "speedTier": "official_default",
+      "durationMs": 3200,
+      "totalSteps": 100,
+      "syntheticTrackSpec": {
+        "trackId": "verify_flat_arena",
+        "widthM": 1200,
+        "lengthM": 1200,
+        "groundZ": 0,
+        "coordSystem": "z-up",
+        "surfaceTag": "normal"
+      },
+      "startPose": {
+        "position": [
+          0,
+          400,
+          0.25
+        ],
+        "orientation": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "velocity": [
+          0,
+          0,
+          0
+        ],
+        "right": [
+          1,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          0,
+          1
+        ],
+        "forward": [
+          0,
+          -1,
+          0
+        ],
+        "bodyToWorld": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "inputScript": [
+        {
+          "startMs": 0,
+          "endMs": 1024,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 1024,
+          "endMs": 1600,
+          "mask7Bit": 25,
+          "keys": [
+            "UP",
+            "RIGHT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 1600,
+          "endMs": 2112,
+          "mask7Bit": 5,
+          "keys": [
+            "UP",
+            "LEFT"
+          ]
+        },
+        {
+          "startMs": 2112,
+          "endMs": 2240,
+          "mask7Bit": 0,
+          "keys": []
+        },
+        {
+          "startMs": 2240,
+          "endMs": 3200,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        }
+      ],
+      "checkpointTimesMs": [
+        0,
+        1024,
+        1600,
+        2048,
+        2240,
+        2560,
+        3200
+      ],
+      "expectedCheckpoints": [
+        {
+          "timeMs": 0,
+          "position": [
+            0,
+            400,
+            0.25
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 0,
+          "forwardSpeed": 0,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 1024,
+          "position": [
+            0,
+            388.3475646972656,
+            -0.0011169116478413343
+          ],
+          "velocity": [
+            0,
+            -22.038379669189453,
+            0.007829730398952961
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 79.3381736755371,
+          "forwardSpeed": 22.038379669189453,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 1600,
+          "position": [
+            1.1385157108306885,
+            373.17071533203125,
+            -0.03302649036049843
+          ],
+          "velocity": [
+            6.8417792320251465,
+            -28.100004196166992,
+            0.032913997769355774
+          ],
+          "orientation": [
+            0.8111330287168157,
+            0.045501597317669354,
+            -0.07953713105309923,
+            0.577638865685186
+          ],
+          "speedKmh": 104.11541290283203,
+          "forwardSpeed": 15.693016994057821,
+          "lateralSpeed": -23.933224804742725,
+          "driftGauge": 171.5983123779297,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2048,
+          "position": [
+            8.143608093261719,
+            361.6078186035156,
+            0.002333734417334199
+          ],
+          "velocity": [
+            24.015161514282227,
+            -22.060461044311523,
+            -0.007119298446923494
+          ],
+          "orientation": [
+            0.6307346939773114,
+            0.07753423747600374,
+            -0.05775566880540159,
+            0.7699522521255477
+          ],
+          "speedKmh": 117.39487609863282,
+          "forwardSpeed": 19.179555988464223,
+          "lateralSpeed": -25.849181757674728,
+          "driftGauge": 475.8162536621094,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": true,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2240,
+          "position": [
+            13.105052947998047,
+            358.24053955078125,
+            0.03668797016143799
+          ],
+          "velocity": [
+            26.351806640625,
+            -12.406044006347656,
+            0.17322562634944916
+          ],
+          "orientation": [
+            0.6684622534008047,
+            0.05713935371832244,
+            -0.04989848486322674,
+            0.7398671848672065
+          ],
+          "speedKmh": 104.85568542480469,
+          "forwardSpeed": 24.958435842817853,
+          "lateralSpeed": -14.804012654741044,
+          "driftGauge": 490.5163879394531,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": true,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2560,
+          "position": [
+            23.885608673095703,
+            356.06146240234375,
+            -0.02207801304757595
+          ],
+          "velocity": [
+            40.327972412109375,
+            -2.840259313583374,
+            -0.2544587254524231
+          ],
+          "orientation": [
+            0.6789228278803296,
+            -0.000928271823961916,
+            0.0002975554100758635,
+            0.7342089917422524
+          ],
+          "speedKmh": 145.54319458007814,
+          "forwardSpeed": 39.98258737397807,
+          "lateralSpeed": -5.9817859060831085,
+          "driftGauge": 490.5163879394531,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": true
+        },
+        {
+          "timeMs": 3200,
+          "position": [
+            53.940826416015625,
+            356.6420593261719,
+            -0.002062725368887186
+          ],
+          "velocity": [
+            49.657569885253906,
+            2.707674026489258,
+            0.014490187168121338
+          ],
+          "orientation": [
+            0.6795658998738835,
+            0.002533458846972473,
+            -0.00234945954318225,
+            0.733606331321319
+          ],
+          "speedKmh": 179.03281860351564,
+          "forwardSpeed": 49.71933396528169,
+          "lateralSpeed": -1.0924281201058315,
+          "driftGauge": 652.2191772460938,
+          "nitroSlots": 0,
+          "exceedGauge": 71.79996490478516,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        }
+      ]
+    },
+    {
+      "caseId": "demo_nitro_exceed_32ms",
+      "title": "直线 + 漂移集气 + 氮气 (CTRL) + V1 迅捷 (X) 按键序列 (32 ms, demo_kart)",
+      "description": "Drives straight acceleration, drift gauge charging, counter-steer recovery, mini-boost trigger combined with CTRL nitro gating, V1 Exceed X-key gating while Exceed gauge charges above auto-charge speed, and a follow-up left drift entry over 0..3200 ms.",
+      "trackId": "verify_flat_arena",
+      "kartId": "demo_kart",
+      "kartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371",
+      "engineId": "rekart_phys",
+      "engineSha256": "b672540a147e8dd656fdc48bc61b93443eacb898a193d27c28912167191ee727",
+      "stepDtMs": 32,
+      "speedTier": "official_default",
+      "durationMs": 3200,
+      "totalSteps": 100,
+      "syntheticTrackSpec": {
+        "trackId": "verify_flat_arena",
+        "widthM": 1200,
+        "lengthM": 1200,
+        "groundZ": 0,
+        "coordSystem": "z-up",
+        "surfaceTag": "normal"
+      },
+      "startPose": {
+        "position": [
+          0,
+          400,
+          0.25
+        ],
+        "orientation": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "velocity": [
+          0,
+          0,
+          0
+        ],
+        "right": [
+          1,
+          0,
+          0
+        ],
+        "up": [
+          0,
+          0,
+          1
+        ],
+        "forward": [
+          0,
+          -1,
+          0
+        ],
+        "bodyToWorld": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "inputScript": [
+        {
+          "startMs": 0,
+          "endMs": 1024,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 1024,
+          "endMs": 1600,
+          "mask7Bit": 25,
+          "keys": [
+            "UP",
+            "RIGHT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 1600,
+          "endMs": 2112,
+          "mask7Bit": 5,
+          "keys": [
+            "UP",
+            "LEFT"
+          ]
+        },
+        {
+          "startMs": 2112,
+          "endMs": 2240,
+          "mask7Bit": 0,
+          "keys": []
+        },
+        {
+          "startMs": 2240,
+          "endMs": 2560,
+          "mask7Bit": 33,
+          "keys": [
+            "UP",
+            "CTRL"
+          ]
+        },
+        {
+          "startMs": 2560,
+          "endMs": 2944,
+          "mask7Bit": 65,
+          "keys": [
+            "UP",
+            "EXCEED_X"
+          ]
+        },
+        {
+          "startMs": 2944,
+          "endMs": 3200,
+          "mask7Bit": 21,
+          "keys": [
+            "UP",
+            "LEFT",
+            "SHIFT"
+          ]
+        }
+      ],
+      "checkpointTimesMs": [
+        0,
+        1024,
+        1600,
+        2048,
+        2240,
+        2560,
+        2944,
+        3200
+      ],
+      "expectedCheckpoints": [
+        {
+          "timeMs": 0,
+          "position": [
+            0,
+            400,
+            0.25
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 0,
+          "forwardSpeed": 0,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 1024,
+          "position": [
+            0,
+            388.3475646972656,
+            -0.0011169116478413343
+          ],
+          "velocity": [
+            0,
+            -22.038379669189453,
+            0.007829730398952961
+          ],
+          "orientation": [
+            1,
+            0,
+            0,
+            0
+          ],
+          "speedKmh": 79.3381736755371,
+          "forwardSpeed": 22.038379669189453,
+          "lateralSpeed": 0,
+          "driftGauge": 0,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 1600,
+          "position": [
+            1.1385157108306885,
+            373.17071533203125,
+            -0.03302649036049843
+          ],
+          "velocity": [
+            6.8417792320251465,
+            -28.100004196166992,
+            0.032913997769355774
+          ],
+          "orientation": [
+            0.8111330287168157,
+            0.045501597317669354,
+            -0.07953713105309923,
+            0.577638865685186
+          ],
+          "speedKmh": 104.11541290283203,
+          "forwardSpeed": 15.693016994057821,
+          "lateralSpeed": -23.933224804742725,
+          "driftGauge": 171.5983123779297,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2048,
+          "position": [
+            8.143608093261719,
+            361.6078186035156,
+            0.002333734417334199
+          ],
+          "velocity": [
+            24.015161514282227,
+            -22.060461044311523,
+            -0.007119298446923494
+          ],
+          "orientation": [
+            0.6307346939773114,
+            0.07753423747600374,
+            -0.05775566880540159,
+            0.7699522521255477
+          ],
+          "speedKmh": 117.39487609863282,
+          "forwardSpeed": 19.179555988464223,
+          "lateralSpeed": -25.849181757674728,
+          "driftGauge": 475.8162536621094,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": true,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2240,
+          "position": [
+            13.105052947998047,
+            358.24053955078125,
+            0.03668797016143799
+          ],
+          "velocity": [
+            26.351806640625,
+            -12.406044006347656,
+            0.17322562634944916
+          ],
+          "orientation": [
+            0.6684622534008047,
+            0.05713935371832244,
+            -0.04989848486322674,
+            0.7398671848672065
+          ],
+          "speedKmh": 104.85568542480469,
+          "forwardSpeed": 24.958435842817853,
+          "lateralSpeed": -14.804012654741044,
+          "driftGauge": 490.5163879394531,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": true,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 2560,
+          "position": [
+            23.885608673095703,
+            356.06146240234375,
+            -0.02207801304757595
+          ],
+          "velocity": [
+            40.327972412109375,
+            -2.840259313583374,
+            -0.2544587254524231
+          ],
+          "orientation": [
+            0.6789228278803296,
+            -0.000928271823961916,
+            0.0002975554100758635,
+            0.7342089917422524
+          ],
+          "speedKmh": 145.54319458007814,
+          "forwardSpeed": 39.98258737397807,
+          "lateralSpeed": -5.9817859060831085,
+          "driftGauge": 490.5163879394531,
+          "nitroSlots": 0,
+          "exceedGauge": 0,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": true
+        },
+        {
+          "timeMs": 2944,
+          "position": [
+            41.414180755615234,
+            356.05352783203125,
+            -0.009797943755984306
+          ],
+          "velocity": [
+            48.13922119140625,
+            1.765017032623291,
+            0.05438123643398285
+          ],
+          "orientation": [
+            0.6795312537879084,
+            -0.0017152022935334069,
+            0.0016082553826080113,
+            0.7336427923186797
+          ],
+          "speedKmh": 173.4177474975586,
+          "forwardSpeed": 48.13323979747233,
+          "lateralSpeed": -1.9215701142355068,
+          "driftGauge": 562.6176147460938,
+          "nitroSlots": 0,
+          "exceedGauge": 33.39996337890625,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        },
+        {
+          "timeMs": 3200,
+          "position": [
+            53.920814514160156,
+            356.543212890625,
+            -0.002363103674724698
+          ],
+          "velocity": [
+            49.46156311035156,
+            1.4072953462600708,
+            -0.010309089906513691
+          ],
+          "orientation": [
+            0.7893412783128804,
+            -0.0007889457702917869,
+            0.0009992286889291123,
+            0.613953357721893
+          ],
+          "speedKmh": 178.13368377685546,
+          "forwardSpeed": 47.59371026130288,
+          "lateralSpeed": 13.537532677596289,
+          "driftGauge": 652.2802696228027,
+          "nitroSlots": 0,
+          "exceedGauge": 71.79996490478516,
+          "exceedActive": false,
+          "miniBoostReady": false,
+          "grounded": true,
+          "drifting": false,
+          "boostActive": false
+        }
+      ]
+    }
+  ],
+  "crossClientProtocolCases": [
+    {
+      "caseId": "village_R01_launch_and_drift",
+      "title": "城镇 高速公路 — 起步直线与首弯右漂验证 (0..6400 ms)",
+      "trackId": "village_R01",
+      "trackDisplay": "城镇 高速公路",
+      "trackPhysicsSha256": "2f30a08e4550738d01f0c740adfd9b52f7c5283b56f20e9d269508988a2f63d8",
+      "trackMode": "speed",
+      "kartIdHint": "any_byoa_verified_kart",
+      "stepDtMs": 32,
+      "speedTier": "official_default",
+      "durationMs": 6400,
+      "totalSteps": 200,
+      "inputScript": [
+        {
+          "startMs": 0,
+          "endMs": 2048,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 2048,
+          "endMs": 2816,
+          "mask7Bit": 25,
+          "keys": [
+            "UP",
+            "RIGHT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 2816,
+          "endMs": 3328,
+          "mask7Bit": 5,
+          "keys": [
+            "UP",
+            "LEFT"
+          ]
+        },
+        {
+          "startMs": 3328,
+          "endMs": 3424,
+          "mask7Bit": 0,
+          "keys": []
+        },
+        {
+          "startMs": 3424,
+          "endMs": 4800,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 4800,
+          "endMs": 5120,
+          "mask7Bit": 33,
+          "keys": [
+            "UP",
+            "CTRL"
+          ]
+        },
+        {
+          "startMs": 5120,
+          "endMs": 5760,
+          "mask7Bit": 65,
+          "keys": [
+            "UP",
+            "EXCEED_X"
+          ]
+        },
+        {
+          "startMs": 5760,
+          "endMs": 6400,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        }
+      ],
+      "checkpointTimesMs": [
+        0,
+        1024,
+        2048,
+        3200,
+        4160,
+        5120,
+        6400
+      ],
+      "focusMetrics": [
+        "standing start acceleration curve on official village_R01 asphalt",
+        "drift entry threshold, slip angle, and driftGauge accumulation",
+        "counter-steer mini-boost opportunity window and post-boost speed",
+        "nitro / V1 Exceed gating and gauge progression"
+      ],
+      "verificationProtocol": {
+        "prerequisites": [
+          "Locally installed original client + locally extracted physics-only BYOA cache verified via `node arena/byoa/rekart-arena-init.mjs --pack <extracted-dir> --out ./.rekart-arena-cache`.",
+          "Zero commercial assets, textures, audio, or source files are included in this repository or in emitted diff reports."
+        ],
+        "runRekartPhysCmd": "node arena/verify-physics/run-verify-vectors.mjs --case village_R01_launch_and_drift --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --emit-diff-report ./diff-village_R01_launch_and_drift.json",
+        "compareKartSimCmd": "node arena/verify-physics/run-verify-vectors.mjs --case village_R01_launch_and_drift --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-village_R01_launch_and_drift-vs-kartsim.json",
+        "originalClientSteps": [
+          "1. Select track \"village_R01\" (城镇 高速公路) and the exact same verified kart ID in your local original client under Speed mode (official_default).",
+          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
+          "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets)."
+        ]
+      }
+    },
+    {
+      "caseId": "forest_R02_hairpin_drift_chain",
+      "title": "森林 发夹 — 连续发夹漂移、反打与加速衔接验证 (0..6400 ms)",
+      "trackId": "forest_R02",
+      "trackDisplay": "森林 发夹",
+      "trackPhysicsSha256": "799c620b5984744d6ca70a15e49cdb8c7a2193edf35e0dd708470070df2095f7",
+      "trackMode": "speed",
+      "kartIdHint": "any_byoa_verified_kart",
+      "stepDtMs": 32,
+      "speedTier": "official_default",
+      "durationMs": 6400,
+      "totalSteps": 200,
+      "inputScript": [
+        {
+          "startMs": 0,
+          "endMs": 1600,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 1600,
+          "endMs": 2368,
+          "mask7Bit": 21,
+          "keys": [
+            "UP",
+            "LEFT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 2368,
+          "endMs": 2880,
+          "mask7Bit": 9,
+          "keys": [
+            "UP",
+            "RIGHT"
+          ]
+        },
+        {
+          "startMs": 2880,
+          "endMs": 2976,
+          "mask7Bit": 0,
+          "keys": []
+        },
+        {
+          "startMs": 2976,
+          "endMs": 3840,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 3840,
+          "endMs": 4608,
+          "mask7Bit": 25,
+          "keys": [
+            "UP",
+            "RIGHT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 4608,
+          "endMs": 5120,
+          "mask7Bit": 5,
+          "keys": [
+            "UP",
+            "LEFT"
+          ]
+        },
+        {
+          "startMs": 5120,
+          "endMs": 5216,
+          "mask7Bit": 0,
+          "keys": []
+        },
+        {
+          "startMs": 5216,
+          "endMs": 5760,
+          "mask7Bit": 33,
+          "keys": [
+            "UP",
+            "CTRL"
+          ]
+        },
+        {
+          "startMs": 5760,
+          "endMs": 6400,
+          "mask7Bit": 65,
+          "keys": [
+            "UP",
+            "EXCEED_X"
+          ]
+        }
+      ],
+      "checkpointTimesMs": [
+        0,
+        1280,
+        2240,
+        3200,
+        4480,
+        5440,
+        6400
+      ],
+      "focusMetrics": [
+        "chained left/right hairpin drift angular response and lateral scrub",
+        "multi-drift gauge preservation and nitro slot grant timing",
+        "double mini-boost timing and exit speed delta vs original client"
+      ],
+      "verificationProtocol": {
+        "prerequisites": [
+          "Locally installed original client + locally extracted physics-only BYOA cache verified via `node arena/byoa/rekart-arena-init.mjs --pack <extracted-dir> --out ./.rekart-arena-cache`.",
+          "Zero commercial assets, textures, audio, or source files are included in this repository or in emitted diff reports."
+        ],
+        "runRekartPhysCmd": "node arena/verify-physics/run-verify-vectors.mjs --case forest_R02_hairpin_drift_chain --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --emit-diff-report ./diff-forest_R02_hairpin_drift_chain.json",
+        "compareKartSimCmd": "node arena/verify-physics/run-verify-vectors.mjs --case forest_R02_hairpin_drift_chain --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-forest_R02_hairpin_drift_chain-vs-kartsim.json",
+        "originalClientSteps": [
+          "1. Select track \"forest_R02\" (森林 发夹) and the exact same verified kart ID in your local original client under Speed mode (official_default).",
+          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
+          "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets)."
+        ]
+      }
+    },
+    {
+      "caseId": "ice_R01_low_friction_slide",
+      "title": "冰河 滑雪场 — 低摩擦冰面侧滑与反打救车验证 (0..6400 ms)",
+      "trackId": "ice_R01",
+      "trackDisplay": "冰河 滑雪场",
+      "trackPhysicsSha256": "c14bc3433e738b8c41edb0bf673e5e35c76e9a7e28c41d4e970785ed35bcbe94",
+      "trackMode": "speed",
+      "kartIdHint": "any_byoa_verified_kart",
+      "stepDtMs": 32,
+      "speedTier": "official_default",
+      "durationMs": 6400,
+      "totalSteps": 200,
+      "inputScript": [
+        {
+          "startMs": 0,
+          "endMs": 1920,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 1920,
+          "endMs": 2688,
+          "mask7Bit": 25,
+          "keys": [
+            "UP",
+            "RIGHT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 2688,
+          "endMs": 3456,
+          "mask7Bit": 5,
+          "keys": [
+            "UP",
+            "LEFT"
+          ]
+        },
+        {
+          "startMs": 3456,
+          "endMs": 3552,
+          "mask7Bit": 0,
+          "keys": []
+        },
+        {
+          "startMs": 3552,
+          "endMs": 4800,
+          "mask7Bit": 1,
+          "keys": [
+            "UP"
+          ]
+        },
+        {
+          "startMs": 4800,
+          "endMs": 5376,
+          "mask7Bit": 21,
+          "keys": [
+            "UP",
+            "LEFT",
+            "SHIFT"
+          ]
+        },
+        {
+          "startMs": 5376,
+          "endMs": 5888,
+          "mask7Bit": 9,
+          "keys": [
+            "UP",
+            "RIGHT"
+          ]
+        },
+        {
+          "startMs": 5888,
+          "endMs": 6400,
+          "mask7Bit": 65,
+          "keys": [
+            "UP",
+            "EXCEED_X"
+          ]
+        }
+      ],
+      "checkpointTimesMs": [
+        0,
+        1280,
+        2560,
+        3520,
+        4480,
+        5440,
+        6400
+      ],
+      "focusMetrics": [
+        "ice surface grip/slip multiplier on lateral velocity decay",
+        "counter-steer yaw recovery duration on low-friction ice",
+        "driftGauge & mini-boost window sensitivity under extended slip"
+      ],
+      "verificationProtocol": {
+        "prerequisites": [
+          "Locally installed original client + locally extracted physics-only BYOA cache verified via `node arena/byoa/rekart-arena-init.mjs --pack <extracted-dir> --out ./.rekart-arena-cache`.",
+          "Zero commercial assets, textures, audio, or source files are included in this repository or in emitted diff reports."
+        ],
+        "runRekartPhysCmd": "node arena/verify-physics/run-verify-vectors.mjs --case ice_R01_low_friction_slide --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --emit-diff-report ./diff-ice_R01_low_friction_slide.json",
+        "compareKartSimCmd": "node arena/verify-physics/run-verify-vectors.mjs --case ice_R01_low_friction_slide --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-ice_R01_low_friction_slide-vs-kartsim.json",
+        "originalClientSteps": [
+          "1. Select track \"ice_R01\" (冰河 滑雪场) and the exact same verified kart ID in your local original client under Speed mode (official_default).",
+          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
+          "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets)."
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+# ReKart Arena — Open Reproducible Confidential Judge Image (`D-REKART-ARENA-V2`)
+#
+# Reproducible build (verify both 64-hex SHA-256 OCI image digest AND
+# 96-hex SHA-384 AMD SEV-SNP 48-byte CVM launch measurement against attestation):
+#   SOURCE_DATE_EPOCH=1735689600 docker build --no-cache -f arena/judge/Dockerfile.judge -t rekart-judge:pinned .
+#
+# Production Inference & Sampler Runtime Layers (mounted read-only or baked in production builds):
+#   1. ONNX Model Runtime (`/opt/rekart-runtimes/onnxruntime`):
+#      - Default zero-dependency base image runs pure-JS ONNX inference via
+#        `/app/arena/cli/onnx-static-audit.mjs` (`parseOnnxModelProto` + `createSimpleOnnxRunner`).
+#      - Production AMD SEV-SNP Genoa images add a pinned native `onnxruntime-node`
+#        CPU Execution Provider layer at `/opt/rekart-runtimes/onnxruntime` (AVX-512 + VNNI,
+#        `intraOpNumThreads=1`, `interOpNumThreads=1`, no GPU, no custom ops) exposed via
+#        `NODE_PATH=/opt/rekart-runtimes/onnxruntime/node_modules` and `REKART_ONNX_RUNTIME=onnxruntime-node`.
+#   2. WASI Sampler Runtime (`/opt/rekart-runtimes/wasi`):
+#      - JS `sampler.mjs` submissions execute in-RAM inside `sandbox-worker.mjs` with zero
+#        plaintext disk writes.
+#      - Compiled `sampler.wasm` submissions execute inside the production WASI layer at
+#        `/opt/rekart-runtimes/wasi` (pinned `wasmtime` / Node built-in `node:wasi` preview1
+#        sandbox with zero filesystem preopens, deterministic fuel/epoch interruption, and
+#        strict 3 ms per-step hard-kill enforcement).
+#
+# Hardened 1-Car-1-Sandbox execution (zero network, read-only rootfs, no core dumps):
+#   docker run --rm --interactive \
+#     --network=none \
+#     --read-only \
+#     --tmpfs /run/submission:ro,noexec,size=64m \
+#     --cap-drop=ALL \
+#     --security-opt=no-new-privileges:true \
+#     --ulimit core=0 \
+#     --cpus=1 \
+#     --memory=512m --memory-swap=512m \
+#     --pids-limit=64 \
+#     --user=65532:65532 \
+#     rekart-judge:pinned
+
+FROM node:22.14.0-bookworm-slim
+
+ARG SOURCE_DATE_EPOCH=1735689600
+ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
+    NODE_ENV=production \
+    NODE_NO_WARNINGS=1 \
+    NODE_PATH=/opt/rekart-runtimes/onnxruntime/node_modules \
+    TZ=UTC \
+    LANG=C.UTF-8
+
+# Create dedicated unprivileged judge user (UID/GID 65532) with no login shell
+# and immutable mount points for judge code, read-only runtimes, and RAM submission tmpfs.
+RUN groupadd --gid 65532 rekart \
+ && useradd --uid 65532 --gid 65532 --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home rekart \
+ && mkdir -p /app/arena/judge /app/arena/cli /app/WebClient/public/engine /app/WebClient/public/play /app/WebClient/public/vendor /app/WebClient/public/assets /opt/rekart-runtimes/onnxruntime /opt/rekart-runtimes/wasi /run/submission \
+ && chown -R root:rekart /app /opt/rekart-runtimes \
+ && chmod -R 0555 /app /opt/rekart-runtimes
+
+WORKDIR /app
+
+# Copy strictly the zero-dependency judge modules, ONNX parser/runner, and headless engine/KSV contracts.
+COPY --chown=root:rekart --chmod=0444 arena/judge/ /app/arena/judge/
+COPY --chown=root:rekart --chmod=0444 arena/cli/onnx-static-audit.mjs /app/arena/cli/onnx-static-audit.mjs
+COPY --chown=root:rekart --chmod=0444 arena/cli/submission-spec.mjs /app/arena/cli/submission-spec.mjs
+COPY --chown=root:rekart --chmod=0444 WebClient/public/engine/ /app/WebClient/public/engine/
+COPY --chown=root:rekart --chmod=0444 WebClient/public/play/ /app/WebClient/public/play/
+COPY --chown=root:rekart --chmod=0444 WebClient/public/vendor/ /app/WebClient/public/vendor/
+COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/rekart_phys.wasm /app/WebClient/public/assets/rekart_phys.wasm
+COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/demo-pack/ /app/WebClient/public/assets/demo-pack/
+
+USER 65532:65532
+
+# Always enforce `ulimit -c 0` (disable core dumps) before starting Node.
+ENTRYPOINT ["/bin/sh", "-c", "ulimit -c 0 && exec node \"$@\"", "--"]
+CMD ["/app/arena/judge/sandbox-worker.mjs"]

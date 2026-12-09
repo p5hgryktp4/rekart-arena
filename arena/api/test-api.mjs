@@ -1,0 +1,594 @@
+#!/usr/bin/env node
+/*
+ * ReKart Arena — Production Submission Gateway API Test Suite
+ *
+ * Tests `arena/api/worker.mjs` end-to-end with real Node WebCrypto + in-memory KV
+ * AND full interoperability with `rekart-arena-submit.mjs` (`submitSubmission` /
+ * 64-hex SHA-256 + 96-hex SHA-384 + `--root-key` Ed25519 signature verification).
+ */
+
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  BOARD_COSTS,
+  DAILY_COMPUTE_POINTS_LIMIT,
+  UPLOAD_REQUEST_SCHEMA,
+  getUtc8DateKey,
+  handleArenaApiRequest,
+  isValidTeamSlug,
+  mintTeamApiToken,
+} from "./worker.mjs";
+import { submitSubmission } from "../cli/rekart-arena-submit.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
+
+function createMemoryKv() {
+  const map = new Map();
+  return {
+    _map: map,
+    async get(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    async put(k, v) {
+      map.set(k, String(v));
+    },
+    async delete(k) {
+      map.delete(k);
+    },
+  };
+}
+
+function makeMockEnv(kv) {
+  const rsa = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  const ed = crypto.generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "der" },
+  });
+  return {
+    ARENA_STORE: kv,
+    SEASON_PHASE: "phase0_prep",
+    ENCLAVE_MODE: "gateway_prep",
+    TEE_PUBLIC_KEY_PEM: rsa.publicKey,
+    TEE_MEASUREMENT_SHA256: "a".repeat(64),
+    TEE_LAUNCH_MEASUREMENT_SHA384: "b".repeat(96),
+    ATTESTATION_SIGNER_PKCS8_B64: Buffer.from(ed.privateKey).toString("base64"),
+    ATTESTATION_ROOT_PUBKEY_PEM: ed.publicKey,
+    ATTESTATION_KEY_ID: "rekart-arena-gateway-test-v1",
+    API_TOKEN_SIGNING_SECRET: "test-signing-secret-0123456789abcdef",
+    API_ADMIN_TOKEN: "test-admin-secret-token-9876543210",
+  };
+}
+
+function makeFetchAdapter(env) {
+  return async (url, init = {}) => {
+    const req = new Request(url, init);
+    return handleArenaApiRequest(req, env);
+  };
+}
+
+async function main() {
+  const kv = createMemoryKv();
+  const env = makeMockEnv(kv);
+  const fetchImpl = makeFetchAdapter(env);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-api-test-"));
+
+  try {
+    // 1. Health endpoint
+    const healthRes = await fetchImpl("https://api.arena.rekart.racing/v1/health");
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+    assert.equal(health.decryptionPrivateKeyInGateway, false);
+    assert.equal(health.boards.all_tt, 20);
+    assert.equal(health.limits.dailyComputePoints, DAILY_COMPUTE_POINTS_LIMIT);
+
+    // 2. Root public key + Attestation with client nonce
+    const rootRes = await fetchImpl("https://api.arena.rekart.racing/v1/attestation/root-key");
+    assert.equal(rootRes.status, 200);
+    const rootPem = await rootRes.text();
+    const rootPemPath = path.join(tmpDir, "root.pem");
+    fs.writeFileSync(rootPemPath, rootPem, "utf8");
+
+    const attRes = await fetchImpl("https://api.arena.rekart.racing/v1/attestation?nonce=custom_nonce_12345");
+    assert.equal(attRes.status, 200);
+    const att = await attRes.json();
+    assert.equal(att.nonce, "custom_nonce_12345");
+    assert.equal(att.measurementSha256, "a".repeat(64));
+    assert.equal(att.launchMeasurementSha384, "b".repeat(96));
+
+    // Mint team-scoped HMAC Bearer tokens
+    const expFuture = Math.floor(Date.now() / 1000) + 3600;
+    const teamToken = await mintTeamApiToken({
+      team: "api-team",
+      secret: env.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: expFuture,
+    });
+    const rivalToken = await mintTeamApiToken({
+      team: "rival-team",
+      secret: env.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: expFuture,
+    });
+
+    // 2b. Unauthenticated submission & purge MUST fail closed with HTTP 401
+    const unauthUp = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "api-team",
+      expectedMeasurement: "a".repeat(64),
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(unauthUp.ok, false);
+    assert.ok(unauthUp.errors[0].message.includes("HTTP 401"));
+
+    const unauthPurge = await fetchImpl("https://api.arena.rekart.racing/v1/teams/api-team/purge", {
+      method: "POST",
+    });
+    assert.equal(unauthPurge.status, 401);
+
+    // 2c. Rival team token attempting to submit as api-team MUST fail with HTTP 403
+    const crossTeamUp = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "api-team",
+      token: rivalToken,
+      expectedMeasurement: "a".repeat(64),
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(crossTeamUp.ok, false);
+    assert.ok(crossTeamUp.errors[0].message.includes("HTTP 403"));
+
+    // 3. Real CLI submitSubmission using 64-hex SHA-256 + Ed25519 root key + team Bearer token
+    const up256 = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "api-team",
+      token: teamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_sha256_001",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(up256.ok, true, `SHA-256 upload failed: ${JSON.stringify(up256.errors)}`);
+    assert.equal(up256.uploaded, true);
+    assert.equal(up256.upload.status, 201);
+    assert.equal(up256.upload.receipt.costPoints, BOARD_COSTS.single_tt);
+    assert.equal(up256.upload.receipt.remainingPointsToday, 99);
+
+    // 4. Real CLI submitSubmission using 96-hex SHA-384 + Ed25519 root key on all_tt (20 pts)
+    const up384 = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "all_tt",
+      team: "api-team",
+      token: teamToken,
+      expectedMeasurement: "b".repeat(96),
+      expectedNonce: "cli_nonce_sha384_002",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(up384.ok, true, `SHA-384 upload failed: ${JSON.stringify(up384.errors)}`);
+    assert.equal(up384.upload.receipt.costPoints, 20);
+    assert.equal(up384.upload.receipt.remainingPointsToday, 79);
+
+    // 5. Verify plaintext ZIP is fail-closed rejected (HTTP 400)
+    const badPlain = await fetchImpl("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${teamToken}`,
+      },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        board: "single_tt",
+        team: "api-team",
+        envelope: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12).toString("base64"),
+          authTagBase64: Buffer.alloc(16).toString("base64"),
+          ciphertextBase64: Buffer.from("PK\x03\x04plaintext-zip", "latin1").toString("base64"),
+          ciphertextSha256: crypto
+            .createHash("sha256")
+            .update(Buffer.from("PK\x03\x04plaintext-zip", "latin1"))
+            .digest("hex"),
+        },
+      }),
+    });
+    assert.equal(badPlain.status, 400);
+
+    // 6. Verify daily 100-point quota enforces HTTP 429
+    for (let i = 0; i < 3; i += 1) {
+      const r = await submitSubmission({
+        inputPath: RULE_BOT_DIR,
+        endpoint: "https://api.arena.rekart.racing",
+        board: "all_tt",
+        team: "api-team",
+        token: teamToken,
+        expectedMeasurement: "a".repeat(64),
+        rootKeyPath: rootPemPath,
+        skipVerify: true,
+        fetchImpl,
+      });
+      assert.equal(r.ok, true);
+    }
+    // Used so far: 1 + 20 + 60 = 81; next all_tt (20 pts) -> 101 > 100 -> 429!
+    const overQuota = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "all_tt",
+      team: "api-team",
+      token: teamToken,
+      expectedMeasurement: "a".repeat(64),
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(overQuota.ok, false);
+    assert.ok(overQuota.errors[0].message.includes("HTTP 429"));
+
+    // 7. Verify receipt GET + rival 403 block + one-click team purge
+    const subId = up256.upload.receipt.submissionId;
+    const rivalGet = await fetchImpl(`https://api.arena.rekart.racing/v1/submissions/${subId}`, {
+      headers: { Authorization: `Bearer ${rivalToken}` },
+    });
+    assert.equal(rivalGet.status, 403);
+
+    const getRec = await fetchImpl(`https://api.arena.rekart.racing/v1/submissions/${subId}`, {
+      headers: { Authorization: `Bearer ${teamToken}` },
+    });
+    assert.equal(getRec.status, 200);
+
+    const rivalPurge = await fetchImpl("https://api.arena.rekart.racing/v1/teams/api-team/purge", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${rivalToken}` },
+    });
+    assert.equal(rivalPurge.status, 403);
+
+    const purgeRes = await fetchImpl("https://api.arena.rekart.racing/v1/teams/api-team/purge", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${teamToken}` },
+    });
+    assert.equal(purgeRes.status, 200);
+    const purgeBody = await purgeRes.json();
+    assert.equal(purgeBody.purgedCount, 5);
+
+    const afterPurge = await fetchImpl(`https://api.arena.rekart.racing/v1/submissions/${subId}`, {
+      headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}` },
+    });
+    assert.equal(afterPurge.status, 404);
+
+    // 8. Verify UTC+8 date helper
+    assert.equal(getUtc8DateKey(Date.parse("2026-12-09T17:00:00Z")), "2026-12-10");
+    assert.equal(getUtc8DateKey(Date.parse("2026-12-09T15:59:59Z")), "2026-12-09");
+
+    // 9. Unified team slug validation across HMAC tokens, upload, quota, and purge:
+    //    dots/hyphens/underscores/uppercase up to 64 chars pass end-to-end; "..", leading "."/"-"/"_", > 64 chars rejected
+    const slug64 = "T" + "a.b_c-d".repeat(9);
+    assert.equal(slug64.length, 64);
+    for (const dottedTeam of ["Team.Alpha_01-RC", slug64]) {
+      assert.equal(isValidTeamSlug(dottedTeam), true);
+      const dottedToken = await mintTeamApiToken({
+        team: dottedTeam,
+        secret: env.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: expFuture,
+      });
+      const dottedUp = await submitSubmission({
+        inputPath: RULE_BOT_DIR,
+        endpoint: "https://api.arena.rekart.racing",
+        board: "single_tt",
+        team: dottedTeam,
+        token: dottedToken,
+        expectedMeasurement: "a".repeat(64),
+        rootKeyPath: rootPemPath,
+        skipVerify: true,
+        fetchImpl,
+      });
+      assert.equal(dottedUp.ok, true, `Dotted/64-char team "${dottedTeam}" upload failed: ${JSON.stringify(dottedUp.errors)}`);
+      assert.equal(dottedUp.upload.receipt.team, dottedTeam.toLowerCase());
+
+      const quotaRes = await fetchImpl(`https://api.arena.rekart.racing/v1/quota/${encodeURIComponent(dottedTeam)}`);
+      assert.equal(quotaRes.status, 200);
+      const quotaJson = await quotaRes.json();
+      assert.equal(quotaJson.team, dottedTeam.toLowerCase());
+      assert.equal(quotaJson.used, BOARD_COSTS.single_tt);
+
+      const purgeDotted = await fetchImpl(
+        `https://api.arena.rekart.racing/v1/teams/${encodeURIComponent(dottedTeam)}/purge`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${dottedToken}` },
+        }
+      );
+      assert.equal(purgeDotted.status, 200);
+      const purgeDottedJson = await purgeDotted.json();
+      assert.equal(purgeDottedJson.purgedCount, 1);
+    }
+
+    for (const badSlug of ["team..bad", ".leading-dot", "-leading-dash", "_leading-under", `${slug64}x`]) {
+      assert.equal(isValidTeamSlug(badSlug), false);
+      await assert.rejects(
+        () =>
+          mintTeamApiToken({
+            team: badSlug,
+            secret: env.API_TOKEN_SIGNING_SECRET,
+            expUnixSec: expFuture,
+          }),
+        /Invalid team slug/i
+      );
+      const badQuota = await fetchImpl(`https://api.arena.rekart.racing/v1/quota/${encodeURIComponent(badSlug)}`);
+      assert.equal(badQuota.status, 400, `Expected 400 for quota/${badSlug}`);
+
+      const badPurge = await fetchImpl(
+        `https://api.arena.rekart.racing/v1/teams/${encodeURIComponent(badSlug)}/purge`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}` },
+        }
+      );
+      assert.equal(badPurge.status, 400, `Expected 400 for purge/${badSlug}`);
+
+      const badSubmit = await submitSubmission({
+        inputPath: RULE_BOT_DIR,
+        endpoint: "https://api.arena.rekart.racing",
+        board: "single_tt",
+        team: badSlug,
+        token: env.API_ADMIN_TOKEN,
+        expectedMeasurement: "a".repeat(64),
+        rootKeyPath: rootPemPath,
+        skipVerify: true,
+        fetchImpl,
+      });
+      assert.equal(badSubmit.ok, false, `Expected rejection for submit with team="${badSlug}"`);
+      assert.ok(badSubmit.errors[0].message.includes("HTTP 400"));
+    }
+
+    // 10. GitHub OAuth Web Flow + Anonymous Registration + Self-Service Upload Token
+    const oauthEnv = {
+      ...env,
+      GITHUB_OAUTH_CLIENT_ID: "Ov23liTestClientId123",
+      GITHUB_OAUTH_CLIENT_SECRET: "test-gh-client-secret-abcdef123456",
+      PORTAL_BASE_URL: "https://arena.rekart.racing",
+    };
+    const mockGitHubFetch = async (urlStr, init = {}) => {
+      const u = String(urlStr);
+      if (u === "https://github.com/login/oauth/access_token") {
+        const body = JSON.parse(init.body || "{}");
+        if (body.code === "web_code_alice") {
+          return new Response(JSON.stringify({ access_token: "gho_alice_tok" }), { status: 200 });
+        }
+        if (body.device_code === "dev_code_pending") {
+          return new Response(JSON.stringify({ error: "authorization_pending" }), { status: 200 });
+        }
+        if (body.device_code === "dev_code_bob") {
+          return new Response(JSON.stringify({ access_token: "gho_bob_tok" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: "bad_verification_code" }), { status: 200 });
+      }
+      if (u === "https://github.com/login/device/code") {
+        return new Response(
+          JSON.stringify({
+            device_code: "dev_code_bob",
+            user_code: "WDJB-MJHT",
+            verification_uri: "https://github.com/login/device",
+            expires_in: 900,
+            interval: 5,
+          }),
+          { status: 200 }
+        );
+      }
+      if (u === "https://api.github.com/user") {
+        const auth = String((init.headers && init.headers.Authorization) || "");
+        if (auth === "Bearer gho_alice_tok") {
+          return new Response(
+            JSON.stringify({ id: 551001, login: "secret-alice-gh-login", email: "alice@example.com" }),
+            { status: 200 }
+          );
+        }
+        if (auth === "Bearer gho_bob_tok") {
+          return new Response(
+            JSON.stringify({ id: 552002, login: "secret-bob-gh-login", email: "bob@example.com" }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+      }
+      throw new Error(`Unexpected external fetch URL: ${u}`);
+    };
+    const oauthApi = (urlStr, init = {}) =>
+      handleArenaApiRequest(new Request(urlStr, init), oauthEnv, null, mockGitHubFetch);
+
+    // Health reports oauthConfigured & deviceFlowConfigured
+    const hOauth = await (await oauthApi("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(hOauth.oauthConfigured, true);
+    assert.equal(hOauth.deviceFlowConfigured, true);
+
+    // Open redirect rejected: evil return_to falls back to arena.rekart.racing
+    const startEvil = await oauthApi(
+      "https://api.arena.rekart.racing/v1/auth/github/start?return_to=https://evil.example/steal"
+    );
+    assert.equal(startEvil.status, 302);
+    const evilLoc = new URL(startEvil.headers.get("Location"));
+    assert.equal(evilLoc.origin, "https://github.com");
+    assert.equal(evilLoc.searchParams.get("client_id"), oauthEnv.GITHUB_OAUTH_CLIENT_ID);
+    const state1 = evilLoc.searchParams.get("state");
+    assert.ok(state1 && state1.length >= 32);
+
+    // Callback exchanges code -> single-use auth_code -> redirects to safe portal origin
+    const cbRes = await oauthApi(
+      `https://api.arena.rekart.racing/v1/auth/github/callback?code=web_code_alice&state=${encodeURIComponent(state1)}`
+    );
+    assert.equal(cbRes.status, 302);
+    const cbLoc = new URL(cbRes.headers.get("Location"));
+    assert.equal(cbLoc.origin, "https://arena.rekart.racing");
+    assert.equal(cbLoc.hash, "#/leaderboard");
+    const authCode = cbLoc.searchParams.get("auth_code");
+    assert.ok(authCode && authCode.length >= 32);
+
+    // Exchange single-use auth_code -> stateless sessionToken (reusing auth_code fails 401)
+    const sessRes = await oauthApi("https://api.arena.rekart.racing/v1/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: authCode }),
+    });
+    assert.equal(sessRes.status, 200);
+    const sessJson = await sessRes.json();
+    assert.equal(sessJson.ok, true);
+    assert.ok(sessJson.sessionToken.startsWith("rekart_sess_v1."));
+    assert.equal(JSON.stringify(sessJson).includes("secret-alice-gh-login"), false);
+
+    const sessReplay = await oauthApi("https://api.arena.rekart.racing/v1/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: authCode }),
+    });
+    assert.equal(sessReplay.status, 401);
+
+    // Register team via sessionToken -> returns 201 + live upload apiToken
+    const regAlice = await oauthApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessJson.sessionToken}`,
+      },
+      body: JSON.stringify({ team: "Apex-OAuth.01", bio: "Local PPO bot", rulesAccepted: true }),
+    });
+    assert.equal(regAlice.status, 201);
+    const regAliceJson = await regAlice.json();
+    assert.equal(regAliceJson.ok, true);
+    assert.equal(regAliceJson.action, "registered");
+    assert.equal(regAliceJson.team.teamSlug, "Apex-OAuth.01");
+    assert.ok(regAliceJson.apiToken.startsWith("rekart_v1.apex-oauth.01."));
+
+    // Public GET /v1/teams exposes teamSlug/bio ONLY — zero ownerHash or GitHub username
+    const teamsRes = await oauthApi("https://api.arena.rekart.racing/v1/teams");
+    assert.equal(teamsRes.status, 200);
+    const teamsJson = await teamsRes.json();
+    assert.equal(teamsJson.count, 1);
+    assert.equal(teamsJson.teams[0].teamSlug, "Apex-OAuth.01");
+    assert.equal("ownerHash" in teamsJson.teams[0], false);
+    assert.equal(JSON.stringify(teamsJson).includes("secret-alice-gh-login"), false);
+    // KV itself must NEVER store GitHub username or access token
+    for (const val of kv._map.values()) {
+      assert.equal(String(val).includes("secret-alice-gh-login"), false);
+      assert.equal(String(val).includes("gho_alice_tok"), false);
+    }
+
+    // Minted upload apiToken immediately works for encrypted POST /v1/submissions!
+    const liveSelfSubmit = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "Apex-OAuth.01",
+      token: regAliceJson.apiToken,
+      expectedMeasurement: "a".repeat(64),
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl: oauthApi,
+    });
+    assert.equal(liveSelfSubmit.ok, true, JSON.stringify(liveSelfSubmit.errors));
+    assert.equal(liveSelfSubmit.upload.status, 201);
+
+    // 11. GitHub Device Flow (CLI) + Duplicate Slug 409 + 3-Team Limit 403 + Token Re-Issue
+    const devStart = await oauthApi("https://api.arena.rekart.racing/v1/auth/github/device/start", {
+      method: "POST",
+    });
+    assert.equal(devStart.status, 200);
+    const devStartJson = await devStart.json();
+    assert.equal(devStartJson.userCode, "WDJB-MJHT");
+    assert.equal(devStartJson.verificationUri, "https://github.com/login/device");
+
+    const devPending = await oauthApi("https://api.arena.rekart.racing/v1/auth/github/device/poll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceCode: "dev_code_pending" }),
+    });
+    assert.equal(devPending.status, 202);
+    assert.equal((await devPending.json()).pending, true);
+
+    const devOk = await oauthApi("https://api.arena.rekart.racing/v1/auth/github/device/poll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceCode: "dev_code_bob" }),
+    });
+    assert.equal(devOk.status, 200);
+    const bobSess = await devOk.json();
+    assert.ok(bobSess.sessionToken.startsWith("rekart_sess_v1."));
+
+    // Bob cannot steal Alice's slug (case-insensitive 409) or mint Alice's token (403)
+    const bobSteal = await oauthApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bobSess.sessionToken}`,
+      },
+      body: JSON.stringify({ team: "apex-oauth.01", rulesAccepted: true }),
+    });
+    assert.equal(bobSteal.status, 409);
+
+    const bobStealTok = await oauthApi("https://api.arena.rekart.racing/v1/teams/Apex-OAuth.01/token", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bobSess.sessionToken}` },
+    });
+    assert.equal(bobStealTok.status, 403);
+
+    // Bob registers 3 teams, 4th rejected (403), updating existing succeeds (200), re-issuing token succeeds (200)
+    for (const s of ["bob-1", "bob-2", "bob-3"]) {
+      const r = await oauthApi("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${bobSess.sessionToken}` },
+        body: JSON.stringify({ team: s, rulesAccepted: true }),
+      });
+      assert.equal(r.status, 201);
+    }
+    const bob4th = await oauthApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bobSess.sessionToken}` },
+      body: JSON.stringify({ team: "bob-4", rulesAccepted: true }),
+    });
+    assert.equal(bob4th.status, 403);
+
+    const bobUpd = await oauthApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bobSess.sessionToken}` },
+      body: JSON.stringify({ team: "bob-1", bio: "v2 RL", rulesAccepted: true }),
+    });
+    assert.equal(bobUpd.status, 200);
+    assert.equal((await bobUpd.json()).action, "updated");
+
+    const bobTok = await oauthApi("https://api.arena.rekart.racing/v1/teams/bob-1/token", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${bobSess.sessionToken}` },
+    });
+    assert.equal(bobTok.status, 200);
+    assert.ok((await bobTok.json()).apiToken.startsWith("rekart_v1.bob-1."));
+
+    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, GitHub OAuth + Device Flow + self-service tokens)");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error("FAIL arena/api:", err);
+  process.exit(1);
+});

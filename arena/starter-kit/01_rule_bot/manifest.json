@@ -1,0 +1,18 @@
+{
+  "schema": "rekart-arena-submission/v2",
+  "team": "starter-rule-bot",
+  "engineId": "rekart_phys",
+  "kartId": "demo_kart",
+  "stepDtMs": 32,
+  "speedTier": "official_default",
+  "sampler": {
+    "path": "sampler.mjs",
+    "format": "mjs"
+  },
+  "model": {
+    "path": "model.onnx",
+    "opset": 17
+  },
+  "obsBytes": 64,
+  "hiddenStateBytes": 0
+}

@@ -1,0 +1,121 @@
+# ReKart Arena — Competition Runtime & SDK
+
+Zero-dependency, zero-commercial-asset competition runtime, CLI, training dashboard, and reproducible judge for **ReKart Arena AI Racing Open**.
+
+[Website (中/EN/한)](https://arena.rekart.racing) · [Discord](https://discord.gg/drfAbpUkv2) · [Rule Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions) · [Register Your Team](https://arena.rekart.racing/#/leaderboard)
+
+<!-- COMPATIBILITY-NOTICE:START -->
+> **Compatibility & Non-Affiliation Notice / 兼容性与非官方免责声明**
+>
+> - **Target Client Compatibility / 兼容目标客户端**: Official track and vehicle physics formats are compatible with the classic PC client of **Crazyracing KartRider (《跑跑卡丁车》经典 PC 版)** — **not** *KartRider: Drift* (`《跑跑卡丁车：漂移》`) and **not** mobile editions.
+> - **Non-Affiliation / 非官方免责声明**: ReKart Arena is an independent, unofficial community open-source project and is **not affiliated with, endorsed by, or authorized by Nexon, Tiancity (世纪天成), or their affiliates**. Third-party product names are referenced solely to describe data format compatibility; all trademarks belong to their respective owners.
+> - **Zero Commercial Assets & Zero Keys / 零版权资产与零密钥**: This repository ships zero commercial game files, artwork, audio, proprietary parameter tables, archive decryption keys, or client download links. Start immediately with the built-in CC0 Demo Pack (`init --demo`). For official-track training, obtain a legal classic PC client through official channels, unpack locally, and convert/verify physics-only geometry via `convert` → `init --pack` or `init --client-dir --extractor` (see [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md)).
+<!-- COMPATIBILITY-NOTICE:END -->
+
+## Quick Start (2 Minutes · Node.js 22+ · Zero npm Dependencies)
+
+Designed for both human developers and AI coding assistants cloning this repository.
+
+### A. Local Demo Pack & Training Control Panel (Runs Out of the Box)
+
+```sh
+# 1. Initialize the built-in zero-copyright CC0 Demo Pack (./.rekart-arena-cache)
+node arena/cli/rekart-arena.mjs init --demo
+
+# 2. Launch the browser Local Training Control Panel (http://127.0.0.1:4180/)
+node arena/cli/rekart-arena.mjs dashboard --port 4180
+# Or run the zero-dependency starter RL trainer directly from CLI:
+# node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4
+
+# 3. Pre-flight verify and package the ready-to-run starter bot
+node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
+node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
+```
+
+### B. Official Tracks (BYOA), Registration & Zero-Knowledge Upload
+
+```sh
+# 0. Register anonymously via GitHub Device Flow & mint REKART_ARENA_TOKEN
+#    (or sign in with GitHub directly on https://arena.rekart.racing/#/leaderboard)
+node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot" --save-env ./.rekart-arena.env
+
+# 1. Convert your own locally unpacked geometry (zero keys shipped) & verify 0-ULP hashes
+node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-dir --out ./my-byoa-pack
+node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack
+
+# 2. Assemble & verify a submission directory from your own sampler.mjs + model.onnx
+node arena/cli/rekart-arena.mjs prepare \
+  --sampler ./my_sampler.mjs \
+  --model ./my_model.onnx \
+  --team my-team \
+  --kart-id demo_kart \
+  --out ./my_submission \
+  --verify
+
+# 3. Verify TEE hardware attestation & encrypt locally (plaintext never leaves your machine)
+#    Offline envelope test:
+node arena/cli/rekart-arena.mjs submit ./submission.zip \
+  --attestation ./attestation.json \
+  --expected-measurement <reproducible-judge-measurement-hex> \
+  --out ./encrypted-bundle.json
+
+#    Live HTTPS ciphertext upload once Stage 1 opens (add --dry-run to test without POSTing):
+export REKART_ARENA_TOKEN="<your-team-api-token>"
+node arena/cli/rekart-arena.mjs upload ./my_submission \
+  --endpoint https://api.arena.rekart.racing \
+  --board classic_tt \
+  --expected-measurement <reproducible-judge-measurement-hex>
+```
+
+## Competition Specs & Hard Limits
+
+| Item | Requirement |
+|---|---|
+| **Physics Core** | `rekart_phys.wasm` primary leaderboard (`~50×` faster headless throughput); external BYOE `kartsim` on strictly separate `kartsim:*` boards |
+| **Step & Controls** | Fixed `32 ms` (`31.25 Hz`), 7-bit mask `0x7F` (`UP / DOWN / LEFT / RIGHT / SHIFT / CTRL / EXCEED_X`), official default speed tier, blacklist-only banned karts |
+| **Submission Package** | `manifest.json` (`rekart-arena-submission/v2`) + `sampler.mjs` / `sampler.wasm` + `model.onnx` (Opset `17..21`, static concrete shapes), total `<= 32 MB` |
+| **Compute Budget** | Sampler P99 `<= 0.5 ms` (hard kill `3.0 ms`), `obsBytes <= 64 KB`, precompute `<= 2000 ms / 64 MB`; Model `<= 36M MACs`, P99 `<= 2.0 ms`, `hiddenStateBytes <= 16 KB` |
+| **Daily Quota** | `100` compute points / team / day (UTC+8): `single_tt` `1`, `classic_tt` `5`, `all_tt` `20`, `battle_single` `5`, `battle_classic` `5` |
+| **Model Security** | Client-side encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release + offline 1-Car-1-Sandbox RAM-only judge (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
+| **Team Registration** | Anonymous GitHub OAuth on [arena.rekart.racing/#/leaderboard](https://arena.rekart.racing/#/leaderboard) or CLI `rekart-arena register` (GitHub Device Flow) — GitHub username is never stored or published; mints `REKART_ARENA_TOKEN` automatically |
+
+## Migrating an Existing KartSim Model to ReKart (Low Cost)
+
+> Scope note: Speed and physics comparisons apply to the **open-source GitHub version of KartSim as of 2026-12-09**, not any private version from the original author.
+
+Models already trained on KartSim migrate to the primary `rekart_phys` engine at very low cost: both engines share the exact same 7-bit control mask (`0x7F`), canonical `PublicFrameState`, and 4 geometry queries (separated only by a fixed orthogonal `Y-up ↔ Z-up` axis transform); core racing dynamics align closely enough for direct weight warm-start; and ReKart's ~50× faster headless throughput lets short local fine-tuning close minor differences quickly (see [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md)).
+
+## Documentation & Repository Map
+
+| Guide / Module | Path | Description |
+|---|---|---|
+| **Submission & Upload Guide** | [`arena/SUBMISSION-GUIDE.md`](./arena/SUBMISSION-GUIDE.md) | Complete `sampler.mjs` / `model.onnx` contract, `prepare` / `upload` CLI, board keys & error codes |
+| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | `01_rule_bot` (zero-training), `02_bc_colab` (PyTorch BC, local or optional Colab), `03_rl_vecenv` (parallel `vec_env.mjs` + 1D/2D samplers) |
+| **Training Control Panel** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser dashboard (`http://127.0.0.1:4180/`), built-in starter trainer & external PyTorch `metrics.jsonl` support |
+| **BYOA Physics Pack Spec** | [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md) | Zero-key `convert-unpacked.mjs`, canonical SHA-256 verification ([`official-hashes.json`](./arena/byoa/official-hashes.json)), [`track-pools.json`](./arena/byoa/track-pools.json) & [`banned-karts.json`](./arena/byoa/banned-karts.json) |
+| **Model Security Proof** | [`arena/judge/SECURITY-PROOF.md`](./arena/judge/SECURITY-PROOF.md) | How competitors independently verify even organizers cannot read plaintext model weights |
+| **Public Physics Verification** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | Zero-source black-box vectors for Original Client vs ReKart vs KartSim cross-verification & `diff-report.json` |
+| **KartSim BYOE Adapter** | [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md) | External headless KartSim wrapper contract & separate `kartsim:*` leaderboard setup |
+| **Platform Architecture** | [`arena/README.md`](./arena/README.md) | Full M0–M6 module overview (`byoa`, `cli`, `judge`, `verify-physics`, `portal`, `registry`, `dashboard`, `api`) |
+| **Registration & Gateway** | [`arena/cli/rekart-arena-register.mjs`](./arena/cli/rekart-arena-register.mjs) | Anonymous GitHub Device Flow CLI + Cloudflare Worker OAuth/Token API ([`arena/api/worker.mjs`](./arena/api/worker.mjs)) |
+| **Headless Runtime & `.ksv`** | `WebClient/public/` | Prebuilt stripped `rekart_phys.wasm`, JS bindings, engine adapter, open `.ksv` replay codec & CC0 demo pack |
+
+## Verification & Local Commands
+
+```sh
+# Run full Arena & headless runtime test suites
+node arena/test-all.mjs
+cd WebClient && npm test
+
+# Run public black-box physics verification vectors (supports --compare-kartsim)
+node arena/verify-physics/run-verify-vectors.mjs
+
+# Preview the trilingual (zh / en / ko) static portal locally
+node arena/portal/serve-portal.mjs --port 4173
+```
+
+## License
+
+- Original source code and scripts: **ISC License** ([`LICENSE`](./LICENSE)).
+- Built-in demo pack (`WebClient/public/assets/demo-pack/`): **CC0-1.0**.
+- Vendored third-party modules retain their respective open-source licenses.

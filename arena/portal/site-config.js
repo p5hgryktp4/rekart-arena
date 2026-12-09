@@ -1,0 +1,67 @@
+/**
+ * ReKart Arena Portal — Runtime Site, API & Repository URL Configuration.
+ *
+ * Pure ES module (works in Browser and Node with zero dependencies).
+ * Overridable via env (`REKART_ARENA_GITHUB_URL`, `REKART_ARENA_SITE_URL`,
+ * `REKART_ARENA_DISCORD_URL`, `REKART_ARENA_API_URL`) or `serve-portal.mjs` CLI flags.
+ */
+
+export const DEFAULT_GITHUB_URL = "https://github.com/p5hgryktp4/rekart-arena";
+export const DEFAULT_SITE_URL = "https://arena.rekart.racing";
+export const DEFAULT_DISCORD_URL = "https://discord.gg/drfAbpUkv2";
+export const DEFAULT_API_URL = "https://api.arena.rekart.racing";
+
+function normalizeBaseUrl(raw, fallback) {
+  const cleaned = String(raw || "").trim().replace(/\/+$/, "");
+  return cleaned || fallback;
+}
+
+export function resolveSiteConfig(env) {
+  const source =
+    env && typeof env === "object"
+      ? env
+      : typeof globalThis !== "undefined" && globalThis.process && globalThis.process.env
+        ? globalThis.process.env
+        : {};
+
+  const githubUrl = normalizeBaseUrl(
+    source.REKART_ARENA_GITHUB_URL ?? source.githubUrl,
+    DEFAULT_GITHUB_URL
+  );
+  const siteUrl = normalizeBaseUrl(
+    source.REKART_ARENA_SITE_URL ?? source.siteUrl,
+    DEFAULT_SITE_URL
+  );
+  const discordUrl = normalizeBaseUrl(
+    source.REKART_ARENA_DISCORD_URL ?? source.discordUrl,
+    DEFAULT_DISCORD_URL
+  );
+  const apiUrl = normalizeBaseUrl(
+    source.REKART_ARENA_API_URL ?? source.apiUrl,
+    DEFAULT_API_URL
+  );
+
+  return Object.freeze({
+    githubUrl,
+    siteUrl,
+    discordUrl,
+    apiUrl,
+    issuesUrl: `${githubUrl}/issues`,
+    newIssueUrl: `${githubUrl}/issues/new`,
+    discussionsUrl: `${githubUrl}/discussions`,
+    githubOAuthStartUrl(returnTo) {
+      const target = String(returnTo || `${siteUrl}/#/leaderboard`);
+      return `${apiUrl}/v1/auth/github/start?return_to=${encodeURIComponent(target)}`;
+    },
+    repoBlob(relPath) {
+      const clean = String(relPath || "").replace(/^\/+/, "");
+      return `${githubUrl}/blob/main/${clean}`;
+    },
+    repoTree(relPath) {
+      const clean = String(relPath || "").replace(/^\/+/, "");
+      return `${githubUrl}/tree/main/${clean}`;
+    },
+  });
+}
+
+export const SITE_CONFIG = resolveSiteConfig();

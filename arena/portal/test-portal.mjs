@@ -1,0 +1,1033 @@
+#!/usr/bin/env node
+/**
+ * Pure Node verification suite for ReKart Arena Static Portal (`arena/portal/`).
+ *
+ * Verifies:
+ *   1. Deleted 3D replay theater files do not exist; `site-config.js` & `wrangler.toml` exist
+ *   2. All 5 SPA routes resolve accurately & legacy routes redirect gracefully
+ *   3. `site-config.js` defaults & env-var override helpers work accurately
+ *   4. All 5 views render required plain-Chinese content, spotlight ordering, AI prompt,
+ *      neutral model I/O boundaries, async encrypted 8-car battle explanation, & clickable GitHub links
+ *   5. Removed strings & jargon are completely absent (zero 第三方联名赛道, （10 : 14 : 28 天）,
+ *      图像路线提示, Google Colab/Colab, .footer-links, etc.)
+ *   6. `serve-portal.mjs` HTTP server & `--export-static` inject default/custom env URLs into
+ *      `/site-config.js` & `index.html` canonical link, 404 non-allowlisted paths, and pass strict desensitize
+ */
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  detectBrowserLocale,
+  getLocaleBundle,
+  normalizeLocale,
+  SUPPORTED_LOCALES,
+} from "./i18n.js";
+import {
+  CLASSIC_SPEED_TRACKS,
+  computeScheduleSnapshot,
+  formatUtc8DateRange,
+  formatUtc8IsoDate,
+  PORTAL_ROUTES,
+  SEASON_PHASES,
+  SEASON_SCHEDULE_TIMELINE,
+} from "./portal-data.js";
+import {
+  DEFAULT_DISCORD_URL,
+  DEFAULT_GITHUB_URL,
+  DEFAULT_SITE_URL,
+  resolveSiteConfig,
+  SITE_CONFIG,
+} from "./site-config.js";
+import {
+  renderViewHtml,
+  resolveRouteFromHash,
+} from "./app.js";
+import {
+  createPortalServer,
+  exportStaticBundle,
+  PORTAL_STATIC_FILES,
+} from "./serve-portal.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const DESENSITIZE_SCRIPT = path.join(REPO_ROOT, "WebClient", "scripts", "check-desensitize.mjs");
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed += 1;
+  console.log(`  PASS  ${name}`);
+}
+
+function httpGet(port, urlPath) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: "127.0.0.1", port, path: urlPath }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+    });
+    req.on("error", reject);
+  });
+}
+
+async function run() {
+  console.log("Running ReKart Arena Portal verification suite...\n");
+
+  await test("1. Deleted replay files stay absent; site-config.js and wrangler.toml are present", () => {
+    const deletedPaths = [
+      "replay-theater.js",
+      "generate-demo-ksv.mjs",
+      path.join("samples", "demo-showcase.ksv"),
+      "samples",
+      path.join("vendor-shims", "catalog-metadata.js"),
+      "vendor-shims",
+    ];
+    for (const rel of deletedPaths) {
+      assert.equal(
+        fs.existsSync(path.join(__dirname, rel)),
+        false,
+        `Deleted artifact must not exist: ${rel}`
+      );
+    }
+
+    assert.equal(fs.existsSync(path.join(__dirname, "site-config.js")), true);
+    const wranglerPath = path.join(__dirname, "wrangler.toml");
+    assert.equal(fs.existsSync(wranglerPath), true);
+    const wrangler = fs.readFileSync(wranglerPath, "utf8");
+    assert.ok(wrangler.includes('name = "rekart-arena"'));
+    assert.ok(wrangler.includes('pattern = "arena.rekart.racing"'));
+    assert.ok(wrangler.includes('custom_domain = true'));
+    assert.ok(wrangler.includes('compatibility_date = "2026-12-09"'));
+  });
+
+  await test("2. All 6 routes resolve accurately and legacy/unknown routes redirect gracefully", () => {
+    assert.equal(PORTAL_ROUTES.length, 6);
+    const cases = [
+      ["#/", "overview"],
+      ["", "overview"],
+      ["#/leaderboard", "leaderboard"],
+      ["#/rules", "rules"],
+      ["#/quickstart", "quickstart"],
+      ["#/security", "security"],
+      ["#/engine", "engine"],
+      ["#/replays", "leaderboard"],
+      ["#/register", "leaderboard"],
+      ["#/teams", "leaderboard"],
+      ["#/train", "quickstart"],
+      ["#/submission", "quickstart"],
+      ["#/nonexistent-page", "overview"],
+    ];
+    for (const [hash, expected] of cases) {
+      assert.equal(resolveRouteFromHash(hash), expected, `hash=${hash}`);
+    }
+  });
+
+  await test("3. site-config.js defaults and env-injected URL resolution helpers work accurately", () => {
+    assert.equal(DEFAULT_GITHUB_URL, "https://github.com/p5hgryktp4/rekart-arena");
+    assert.equal(DEFAULT_SITE_URL, "https://arena.rekart.racing");
+    assert.equal(DEFAULT_DISCORD_URL, "https://discord.gg/drfAbpUkv2");
+    assert.equal(SITE_CONFIG.discordUrl, "https://discord.gg/drfAbpUkv2");
+    assert.equal(SITE_CONFIG.issuesUrl, `${SITE_CONFIG.githubUrl}/issues`);
+    assert.equal(SITE_CONFIG.newIssueUrl, `${SITE_CONFIG.githubUrl}/issues/new`);
+    assert.equal(SITE_CONFIG.discussionsUrl, `${SITE_CONFIG.githubUrl}/discussions`);
+
+    const defaultCfg = resolveSiteConfig({});
+    assert.equal(defaultCfg.githubUrl, "https://github.com/p5hgryktp4/rekart-arena");
+    assert.equal(defaultCfg.siteUrl, "https://arena.rekart.racing");
+    assert.equal(defaultCfg.discordUrl, "https://discord.gg/drfAbpUkv2");
+    assert.equal(defaultCfg.issuesUrl, "https://github.com/p5hgryktp4/rekart-arena/issues");
+    assert.equal(defaultCfg.newIssueUrl, "https://github.com/p5hgryktp4/rekart-arena/issues/new");
+    assert.equal(defaultCfg.discussionsUrl, "https://github.com/p5hgryktp4/rekart-arena/discussions");
+    assert.equal(
+      defaultCfg.repoBlob("arena/README.md"),
+      "https://github.com/p5hgryktp4/rekart-arena/blob/main/arena/README.md"
+    );
+    assert.equal(
+      defaultCfg.repoTree("arena/judge"),
+      "https://github.com/p5hgryktp4/rekart-arena/tree/main/arena/judge"
+    );
+    assert.equal(defaultCfg.apiUrl, "https://api.arena.rekart.racing");
+    const oauthUrl = defaultCfg.githubOAuthStartUrl("https://arena.rekart.racing/#/leaderboard");
+    assert.ok(oauthUrl.startsWith("https://api.arena.rekart.racing/v1/auth/github/start?"));
+    assert.ok(oauthUrl.includes("return_to="));
+    assert.equal(oauthUrl.includes("team-registration.yml"), false, "OAuth registration must not use legacy Issue template");
+
+    const customCfg = resolveSiteConfig({
+      REKART_ARENA_GITHUB_URL: "https://github.com/custom-org/custom-arena///",
+      REKART_ARENA_SITE_URL: "https://custom.rekart.example/",
+      REKART_ARENA_DISCORD_URL: "https://discord.gg/customInvite/",
+      REKART_ARENA_API_URL: "https://api.custom.rekart.example/",
+    });
+    assert.equal(customCfg.apiUrl, "https://api.custom.rekart.example");
+    assert.equal(customCfg.githubUrl, "https://github.com/custom-org/custom-arena");
+    assert.equal(customCfg.siteUrl, "https://custom.rekart.example");
+    assert.equal(customCfg.discordUrl, "https://discord.gg/customInvite");
+    assert.equal(customCfg.issuesUrl, "https://github.com/custom-org/custom-arena/issues");
+    assert.equal(customCfg.newIssueUrl, "https://github.com/custom-org/custom-arena/issues/new");
+    assert.equal(customCfg.discussionsUrl, "https://github.com/custom-org/custom-arena/discussions");
+    assert.equal(
+      customCfg.repoBlob("/arena/byoa/BYOA-SCHEMA.md"),
+      "https://github.com/custom-org/custom-arena/blob/main/arena/byoa/BYOA-SCHEMA.md"
+    );
+    assert.equal(
+      customCfg.repoTree("/arena/verify-physics"),
+      "https://github.com/custom-org/custom-arena/tree/main/arena/verify-physics"
+    );
+  });
+
+  await test("4. All 6 views render required plain-Chinese content, ordering, prompt, & clickable links", () => {
+    const defaultCfg = resolveSiteConfig({});
+    const testNowMs = Date.parse("2026-12-09T15:00:00+08:00");
+    const overviewDefault = renderViewHtml("overview", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      siteConfig: defaultCfg,
+    });
+
+    for (const token of [
+      "ReKart Arena AI 竞速公开赛",
+      "人人可参与",
+      "10 分钟",
+      "开始训练",
+      "榜单与报名",
+      "赛制与赛道",
+      "参与规则讨论",
+      "加入 Discord 社区",
+      `href="${defaultCfg.discussionsUrl}"`,
+      `href="${defaultCfg.discordUrl}"`,
+      'target="_blank" rel="noopener noreferrer"',
+      "硬件加密防盗",
+      "10 分钟跑通起步模板",
+      "赛程一览",
+      "flex: 10 0 0",
+      "flex: 14 0 0",
+      "flex: 28 0 0",
+      "阶段 0",
+      "筹备与公开讨论期",
+      "剩余 9 天 9 小时",
+      "9 天 9 小时后开始",
+      "23 天 9 小时后开始",
+      "scheduleLiveSummary",
+      "剩余时间自动延至至少 3 天",
+      "homeLeaderboardLinkNote",
+      "查看已报名队伍与榜单总览",
+      ".ksv",
+    ]) {
+      assert.ok(overviewDefault.includes(token), `overview missing: ${token}`);
+    }
+
+    // Leaderboard MUST NOT appear on homepage during Stage 0 (only on standalone #/leaderboard)
+    assert.equal(
+      overviewDefault.includes('id="leaderboardSection"'),
+      false,
+      "homepage must NOT render leaderboardSection during Stage 0 before offline TT starts"
+    );
+
+    // Once Stage 1 starts (`showLeaderboardOnHome: true`), homepage can re-enable leaderboard cleanly
+    const overviewStage1 = renderViewHtml("overview", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      showLeaderboardOnHome: true,
+      siteConfig: defaultCfg,
+    });
+    assert.ok(overviewStage1.includes('id="leaderboardSection"'), "Stage 1 homepage toggle should render leaderboard");
+
+    // Home spotlights MUST sit above schedule, and Home must NOT mention "50 倍"
+    assert.ok(
+      overviewDefault.indexOf("homeHighlights") < overviewDefault.indexOf("scheduleSection"),
+      "homeHighlights spotlight strip must appear above scheduleSection"
+    );
+    assert.ok(
+      overviewDefault.indexOf("硬件加密防盗") < overviewDefault.indexOf("scheduleSection"),
+      "硬件加密防盗 must appear above scheduleSection"
+    );
+    assert.ok(
+      overviewDefault.indexOf("10 分钟跑通起步模板") < overviewDefault.indexOf("scheduleSection"),
+      "10 分钟跑通起步模板 must appear above scheduleSection"
+    );
+    assert.equal(overviewDefault.includes("50 倍"), false, "overview must not contain '50 倍'");
+    assert.ok(
+      SEASON_PHASES[2].note.includes("每日") &&
+        (SEASON_PHASES[2].note.includes("6 轮") || SEASON_PHASES[2].note.includes("6 次")) &&
+        SEASON_PHASES[2].note.includes("随时") &&
+        SEASON_PHASES[2].note.includes("多轮淘汰赛"),
+      "SEASON_PHASES[2] note must state daily 6 rounds, anytime updates, and >8-car elimination"
+    );
+
+    // Standalone `#/leaderboard` view: leaderboard comes BEFORE signup, collapsed by default pre-race
+    const leaderboardEmpty = renderViewHtml("leaderboard", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      registeredTeams: [],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(
+      leaderboardEmpty.indexOf('id="leaderboardSection"') < leaderboardEmpty.indexOf('id="registeredTeamsSection"'),
+      "leaderboardSection MUST appear BEFORE registeredTeamsSection"
+    );
+    assert.ok(
+      leaderboardEmpty.includes('data-collapsed="true"') &&
+        leaderboardEmpty.includes('id="leaderboardToggleBtn"') &&
+        leaderboardEmpty.includes('aria-expanded="false"') &&
+        leaderboardEmpty.includes('id="leaderboardCollapsibleBody" hidden'),
+      "leaderboardSection MUST be collapsed by default before Stage 1 starts"
+    );
+    for (const token of [
+      "榜单总览与队伍报名",
+      "比赛开始前默认折叠",
+      "展开榜单",
+      "registeredTeamsSection",
+      "registeredTeamsEmpty",
+      "暂未有公开报名队伍",
+      "teamRegisterCard",
+      "regPrivacyNote",
+      "GitHub 用户名绝不会保存或陈列在网站中",
+      "匿名参赛",
+      "使用 GitHub 登录报名",
+      "/v1/auth/github/start",
+      "node arena/cli/rekart-arena.mjs register --team",
+      "不设账号注册时长限制",
+      "报名时无需选定物理引擎",
+      "leaderboardSection",
+      "20 点/次",
+      "比赛期间每日开放前列 .ksv 回放下载",
+      "比赛期间每日开放高光 .ksv 回放下载",
+      "ReKart 引擎（主榜）",
+      "KartSim 引擎（独立分榜，不混排）",
+      "单图最速（城镇高速公路）",
+      "经典竞速随机最速（12 图总时）",
+      "全正常竞速图最速（126 图总时）",
+      "单图 8 车对抗（城镇高速公路）",
+      "经典竞速随机 8 车对抗（12 图轮换）",
+      "全部",
+      "仅 AI",
+      "仅 TAS",
+      "每次提交立即开跑，每张赛道跑 10 次取最快成绩",
+      "不禁止辅助脚本（TAS）",
+      "多轮淘汰赛决出排名",
+      "每日",
+      "6 次",
+      "随时",
+      "筹备中 · 等待开赛录入",
+      `href="${defaultCfg.repoBlob("arena/api/worker.mjs")}"`,
+      `href="${defaultCfg.repoBlob("arena/cli/rekart-arena-register.mjs")}"`,
+    ]) {
+      assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
+    }
+
+    // Unauthenticated registration card shows OAuth button + CLI command, zero legacy Issue templates
+    assert.equal(leaderboardEmpty.includes("template=team-registration.yml"), false, "must NOT reference legacy Issue registration template");
+    assert.equal(leaderboardEmpty.includes("<form"), false, "unauthenticated card must not render form before OAuth login");
+    assert.equal(leaderboardEmpty.includes("regTeamName"), false, "registration form must not have teamName input");
+    assert.equal(leaderboardEmpty.includes("regEngineChoice"), false, "registration form must not have engine select");
+    assert.equal(leaderboardEmpty.includes("参赛物理引擎"), false, "registration form must not ask for physics engine");
+    assert.equal(leaderboardEmpty.includes("30 天"), false, "leaderboard must not mention 30-day GitHub limit");
+    assert.equal(leaderboardEmpty.includes("一人一队"), false, "leaderboard must not emphasize 一人一队");
+
+    // Authenticated OAuth state renders in-page registration form, my teams & self-service token box
+    const leaderboardSignedIn = renderViewHtml("leaderboard", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      registeredTeams: [{ teamSlug: "apex-01", bio: "PPO", registeredAt: "2026-12-09T08:00:00Z" }],
+      oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      myTeams: [{ teamSlug: "apex-01", bio: "PPO" }],
+      issuedToken: { team: "apex-01", apiToken: "rekart_v1.apex-01.9999999999.sig" },
+      siteConfig: defaultCfg,
+    });
+    for (const tok of [
+      "oauthSessionBar",
+      "oauthRegisterForm",
+      "oauthTeamInput",
+      "oauthBioInput",
+      "oauthRulesCheck",
+      "myTeamsBox",
+      'data-issue-token="apex-01"',
+      "issuedTokenBox",
+      "export REKART_ARENA_TOKEN=",
+    ]) {
+      assert.ok(leaderboardSignedIn.includes(tok), `signed-in leaderboard missing: ${tok}`);
+    }
+
+    // Once Stage 1 begins (or user expands), leaderboard renders expanded
+    const leaderboardStage1 = renderViewHtml("leaderboard", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: Date.parse("2026-12-20T06:00:00+08:00"),
+      registeredTeams: [],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(leaderboardStage1.includes('data-collapsed="false"'), "Stage 1 leaderboard must be expanded by default");
+    assert.equal(leaderboardStage1.includes('id="leaderboardToggleBtn"'), false, "Stage 1 leaderboard should not render pre-race collapse bar");
+
+    // Standalone `#/leaderboard` view with registered teams + KartSim active tab + TAS filter (must NEVER display githubLogin!)
+    const leaderboardPopulated = renderViewHtml("leaderboard", {
+      activeEngine: "kartsim",
+      tasFilter: "tas",
+      nowMs: testNowMs,
+      leaderboardExpanded: true,
+      registeredTeams: [
+        {
+          teamSlug: "apex-01",
+          githubLogin: "secret-racer-dev",
+          bio: "PPO baseline",
+          registeredAt: "2026-12-09T08:00:00.000Z",
+        },
+      ],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(leaderboardPopulated.includes('data-collapsed="false"'), "manually expanded pre-race leaderboard must open");
+    assert.ok(leaderboardPopulated.includes("收起榜单"), "expanded pre-race leaderboard shows collapse button");
+    assert.ok(leaderboardPopulated.includes("registeredTeamsTable"), "populated leaderboard missing teams table");
+    assert.ok(leaderboardPopulated.includes("apex-01"));
+    assert.ok(leaderboardPopulated.includes("PPO baseline"));
+    assert.equal(leaderboardPopulated.includes("secret-racer-dev"), false, "website MUST NEVER display GitHub username");
+    assert.ok(leaderboardPopulated.includes("is-kartsim"), "KartSim active note class missing");
+    assert.ok(leaderboardPopulated.includes("筛选：仅 TAS"), "TAS filter feedback missing");
+
+    const rules = renderViewHtml("rules", { nowMs: testNowMs, siteConfig: defaultCfg });
+    assert.equal(CLASSIC_SPEED_TRACKS.length, 12);
+    assert.ok(
+      rules.indexOf("rulesScheduleSection") < rules.indexOf("rulesEventsSection") &&
+        rules.indexOf("rulesEventsSection") < rules.indexOf("rulesCoreSection") &&
+        rules.indexOf("rulesCoreSection") < rules.indexOf("rulesTracksSection"),
+      "rules view must follow When -> What -> How -> Tracks section order"
+    );
+    for (const token of [
+      "rulesScheduleSection",
+      "什么时候比 · 三阶段赛程",
+      "12/09 – 12/19 (UTC+8)",
+      "12/19 – 01/02 (UTC+8)",
+      "01/02 – 01/30 (UTC+8)",
+      "剩余 9 天 9 小时",
+      "rulesEventsSection",
+      "比什么 · 两大模式共 5 个赛项",
+      "rulesEventsTable",
+      "20 点 / 次",
+      "提交后立即开跑",
+      "连跑 10 次取最快完赛时间",
+      "每图跑 10 次取最快成绩后求和",
+      "参赛模型多于 8 个时自动分组进行多轮淘汰赛决出排名",
+      "超过 8 个模型自动分组多轮淘汰赛决出排名",
+      "rulesCoreSection",
+      "怎么比 · 全局统一规则",
+      "32 毫秒",
+      "氮气超载",
+      "官方默认速度档位",
+      "车型不限",
+      "100 点",
+      "匿名报名",
+      "绝不展示用户名",
+      "比赛期间每天都会开放前列与高光对局的 .ksv 原版回放下载",
+      "每日自动打榜 6 轮",
+      "rulesTracksSection",
+      "rulesPoolCards",
+      "跑哪些图 · 三档赛道池",
+      "126 张",
+      `href="${defaultCfg.repoTree("arena/byoa")}"`,
+      `href="${defaultCfg.discussionsUrl}"`,
+      `href="${defaultCfg.discordUrl}"`,
+      "沙漠 金字塔",
+      "desert_I02",
+      "沙漠 旋转工地",
+      "desert_R01",
+      "沙漠 古老水渠",
+      "desert_R02",
+      "森林 发夹",
+      "forest_R02",
+      "冰河 冰峰裂谷",
+      "ice_I01",
+      "冰河 滑雪场",
+      "ice_R01",
+      "矿山 曲折滑坡",
+      "mine_R01",
+      "墓地 骷髅手指",
+      "tomb_R01",
+      "城镇 手指",
+      "village_I02",
+      "城镇 高速公路",
+      "village_R01",
+      "城镇 公路",
+      "village_R03",
+      "太空 蜿蜒跑道",
+      "northeu_R01",
+    ]) {
+      assert.ok(rules.includes(token), `rules missing: ${token}`);
+    }
+
+    const quickstart = renderViewHtml("quickstart", { siteConfig: defaultCfg });
+    for (const token of [
+      "quickstartFlowSvg",
+      "aiPromptSection",
+      "一键复制 Prompt",
+      "data-copy-code",
+      "https://github.com/p5hgryktp4/rekart-arena",
+      "init / prepare / verify / pack / upload",
+      "arena/SUBMISSION-GUIDE.md",
+      "50 倍",
+      "不光快约 50 倍，而且更准",
+      "与原版游戏的物理一致性更高",
+      "查看两套引擎大致差异与复验说明",
+      "quickstartMigrationSection",
+      "已有 KartSim 模型？迁移到 ReKart 的代价非常小",
+      "接口与按键空间一致",
+      "核心物理规律高度相近",
+      "快约 50 倍，短时微调即可适应",
+      "准备本地赛道数据",
+      "选择引擎训练模型",
+      "本地一键检查",
+      "加密提交评测",
+      "node arena/cli/rekart-arena.mjs init --demo",
+      "node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot",
+      "采样函数输入",
+      "采样函数输出",
+      "模型输出",
+      "算力与体积上限",
+      "64 KB",
+      "16 KB",
+      "0.5 毫秒",
+      "64 MB",
+      "ONNX",
+      "3600 万次乘加",
+      "2 毫秒",
+      "32 MB",
+      "离线示范学习",
+      "01_rule_bot",
+      "02_bc_colab",
+      "03_rl_vecenv",
+      `href="${defaultCfg.repoBlob("arena/README.md")}"`,
+      `href="${defaultCfg.repoBlob("arena/byoa/BYOA-SCHEMA.md")}"`,
+      `href="${defaultCfg.repoBlob("arena/starter-kit/KARTSIM-BYOE.md")}"`,
+    ]) {
+      assert.ok(quickstart.includes(token), `quickstart missing: ${token}`);
+    }
+    assert.ok(
+      quickstart.indexOf("quickstartFlowSvg") < quickstart.indexOf("aiPromptSection"),
+      "AI prompt card must appear right after quickstartFlowSvg"
+    );
+
+    // Custom siteConfig interpolates into quickstart prompt & doc links
+    const customCfg = resolveSiteConfig({
+      REKART_ARENA_GITHUB_URL: "https://github.com/demo-team/my-rekart",
+      REKART_ARENA_SITE_URL: "https://demo.rekart.example",
+    });
+    const customQuickstart = renderViewHtml("quickstart", { siteConfig: customCfg });
+    assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart"));
+    assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart/blob/main/arena/README.md"));
+
+    const security = renderViewHtml("security", { siteConfig: defaultCfg });
+    for (const token of [
+      "securityFlowSvg",
+      "本地加密上传",
+      "硬件加密内存运行",
+      "仅输出成绩与回放",
+      "赛后自动清空",
+      "单车独立沙盒，全程物理断网",
+      "评测程序完全开源可核验",
+      "硬件级加密托管，主办方也看不到明文",
+      "securityVerifySteps",
+      "参赛者如何 3 步自行验证",
+      "自己审代码并算出唯一指纹",
+      "释放策略永久锁死不可修改",
+      "完全吻合后才在本地加密上传",
+      "加密留存完全支持异步在线 8 车对抗赛",
+      "硬件安全模块",
+      "硬件签名验证",
+      "开源原版镜像",
+      "纯密文包",
+      "6 次",
+      "8 车对抗",
+      "一键彻底销毁",
+      `href="${defaultCfg.repoBlob("arena/judge/SECURITY-PROOF.md")}"`,
+      `href="${defaultCfg.repoBlob("arena/judge/Dockerfile.judge")}"`,
+    ]) {
+      assert.ok(security.includes(token), `security missing: ${token}`);
+    }
+
+    const engine = renderViewHtml("engine", { siteConfig: defaultCfg });
+    for (const token of [
+      "50 倍",
+      "训练快约 50 倍且更准",
+      "目前尚未发现 ReKart 与原版游戏不一致的情况，但已存在 KartSim 与原版表现不符的情况",
+      "engineDiffSection",
+      "ReKart 与 KartSim 大致差异说明",
+      "engineDiffScopeNote",
+      "2026-12-09",
+      "GitHub 开源版本 KartSim",
+      "并非与 KartSim 项目原作者版本的对比",
+      "核心实现与训练速度",
+      "对齐版本与一致度",
+      "已核验的物理范围",
+      "参数来源与接入方式",
+      "榜单归属与三方核验",
+      "重建自不同代际的网页发行版本",
+      "--compare-kartsim",
+      "arena/verify-physics/",
+      "node arena/verify-physics/run-verify-vectors.mjs",
+      "提交物理差异反馈",
+      `href="${defaultCfg.issuesUrl}"`,
+      `href="${defaultCfg.repoBlob("arena/verify-physics/README.md")}"`,
+      `href="${defaultCfg.repoBlob("arena/starter-kit/KARTSIM-BYOE.md")}"`,
+      "本项目不分发任何原版美术、音频与游戏安装包密钥，仅包含用于复播对齐的开放 .ksv 回放文件读写工具；训练数据由选手在本地从官方客户端自行解析。",
+      ".ksv",
+    ]) {
+      assert.ok(engine.includes(token), `engine missing: ${token}`);
+    }
+    assert.ok(
+      engine.indexOf("engineDiffSection") < engine.indexOf("engineDiffScopeNote") &&
+        engine.indexOf("engineDiffScopeNote") < engine.indexOf("compare-table"),
+      "engineDiffScopeNote must appear at the start of engineDiffSection before the comparison table"
+    );
+    for (const migrationToken of [
+      "engineMigrationSection",
+      "已有 KartSim 模型？迁移到 ReKart 的代价非常小",
+      "接口与按键空间一致",
+      "核心物理规律高度相近",
+      "快约 50 倍，短时微调即可适应",
+    ]) {
+      assert.ok(engine.includes(migrationToken), `engine missing migration info: ${migrationToken}`);
+    }
+
+    // Complete CLI onboarding + upload guide & Option A compatibility notice remain documented in GitHub docs
+    const arenaReadme = fs.readFileSync(path.resolve(__dirname, "..", "README.md"), "utf8");
+    const subGuide = fs.readFileSync(path.resolve(__dirname, "..", "SUBMISSION-GUIDE.md"), "utf8");
+    for (const cliStep of [
+      "COMPATIBILITY-NOTICE:START",
+      "node arena/cli/rekart-arena.mjs init --demo",
+      "node arena/cli/rekart-arena.mjs prepare",
+      "node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot",
+      "node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip",
+      "node arena/cli/rekart-arena.mjs submit ./submission.zip",
+      "--expected-measurement",
+      "node arena/cli/rekart-arena.mjs upload ./my_submission",
+    ]) {
+      assert.ok(arenaReadme.includes(cliStep), `arena/README.md missing CLI/notice item: ${cliStep}`);
+    }
+    for (const guideToken of [
+      "COMPATIBILITY-NOTICE:START",
+      "rekart-arena.mjs prepare",
+      "rekart-arena.mjs upload",
+      "rekart-arena-submission/v2",
+      "precompute(staticGeometry)",
+      "sample(frameState, queries)",
+    ]) {
+      assert.ok(subGuide.includes(guideToken), `arena/SUBMISSION-GUIDE.md missing: ${guideToken}`);
+    }
+  });
+
+  await test("5. Removed strings, legacy jargon, and footer-links are completely absent; light theme intact", () => {
+    const indexSrc = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    const dataSrc = fs.readFileSync(path.join(__dirname, "portal-data.js"), "utf8");
+    const i18nSrc = fs.readFileSync(path.join(__dirname, "i18n.js"), "utf8");
+    const appSrc = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
+    const siteCfgSrc = fs.readFileSync(path.join(__dirname, "site-config.js"), "utf8");
+
+    const renderedAll = SUPPORTED_LOCALES.flatMap((locale) =>
+      PORTAL_ROUTES.map((r) => renderViewHtml(r.id, { locale }))
+    ).join("\n");
+    const proseWithoutDocFilenames = renderedAll
+      .replaceAll("BYOA-SCHEMA.md", "")
+      .replaceAll("KARTSIM-BYOE.md", "");
+
+    const forbiddenEverywhere = [
+      "15 点/次",
+      "15 点 / 次",
+      "15 pts / run",
+      "15포인트",
+      "teamRegisterForm",
+      "regTeamSlug",
+      "regTeamBio",
+      "直接打开空白 GitHub 报名表单",
+      "前往 GitHub 一键预填报名",
+      "Pre-fill GitHub Registration Form",
+      "Open blank GitHub registration form",
+      "单源同步自",
+      "synced from single source",
+      "阶段 1 离线计时赛开赛后同步展示于首页",
+      "待阶段 1 离线计时赛开赛后将在首页同步展示",
+      "also surfaced on Home once Stage 1 begins",
+      "also appear on Home once Stage 1 starts",
+      "단계 1 개막 시 홈에도 동시 표시",
+      "查看全部报名记录与审核进度",
+      "View All Registrations & Review Status",
+      "전체 신청 내역 및 검토 현황 보기",
+      "regTeamName",
+      "队伍名称",
+      "负责人账号",
+      "GitHub Owner",
+      "담당자 계정",
+      "三段赛程一览",
+      "快速参赛",
+      "（GitHub Issues）",
+      "regEngineChoice",
+      "REGISTRATION_ENGINE_OPTIONS",
+      "账号注册满 30 天",
+      "满 30 天",
+      "一人一队",
+      "4 步命令行上手",
+      "steps-grid",
+      "step-card",
+      "QUICKSTART_STEPS",
+      "第三方联名赛道",
+      "第三方联名",
+      "（10 : 14 : 28 天）",
+      "10 : 14 : 28",
+      "图像路线提示",
+      "局部 2D 地形图",
+      "2D 局部地形图",
+      "Google Colab",
+      "Colab",
+      "20图",
+      "20 图",
+      "kart_id",
+      "github.com/rekart-arena",
+      "tee.rekart-arena.org",
+      "replay-theater",
+      "AMD SEV-SNP",
+      "SEV-SNP",
+      "VCEK",
+      "tmpfs",
+      "seccomp",
+      "0 ULP",
+      "RecordStamp",
+      "Fail-Fast",
+      "TrueSkill",
+      "Scale-to-Zero",
+      "Opset",
+      "MACs",
+      "P99",
+    ];
+
+    for (const [label, content] of [
+      ["index.html", indexSrc],
+      ["portal-data.js", dataSrc],
+      ["i18n.js", i18nSrc],
+      ["app.js", appSrc],
+      ["site-config.js", siteCfgSrc],
+      ["rendered HTML (zh/en/ko)", renderedAll],
+    ]) {
+      for (const bad of forbiddenEverywhere) {
+        assert.equal(content.includes(bad), false, `${label} must not contain "${bad}"`);
+      }
+    }
+
+    // Footer redundant links completely removed
+    assert.equal(indexSrc.includes("footer-links"), false, "index.html must not contain .footer-links");
+    assert.equal(cssSrc.includes("footer-links"), false, "styles.css must not contain .footer-links");
+
+    // Outside literal repo doc filenames, user-facing prose must not contain BYOA / BYOE jargon
+    assert.equal(proseWithoutDocFilenames.includes("BYOA"), false, "prose must not contain BYOA jargon");
+    assert.equal(proseWithoutDocFilenames.includes("BYOE"), false, "prose must not contain BYOE jargon");
+
+    // APEX sunlit ceramic + obsidian + cobalt/vermilion/emerald palette tokens present; Malgun Gothic absent
+    for (const colorToken of ["#f6f8fc", "#ffffff", "#050914", "#0044ff", "#ff2612", "#00c47a"]) {
+      assert.ok(cssSrc.includes(colorToken), `styles.css missing APEX palette color ${colorToken}`);
+    }
+    assert.equal(/malgun/i.test(cssSrc), false, "styles.css must not include Malgun Gothic");
+  });
+
+  await test("6. serve-portal.mjs & --export-static support default + custom env URLs and pass strict desensitize", async () => {
+    // 6a. Default HTTP server
+    const defaultServer = createPortalServer({ env: {} });
+    await new Promise((resolve) => defaultServer.listen(0, "127.0.0.1", resolve));
+    const defaultPort = defaultServer.address().port;
+
+    try {
+      const okChecks = [
+        ["/", "text/html"],
+        ["/index.html", "text/html"],
+        ["/styles.css", "text/css"],
+        ["/app.js", "application/javascript"],
+        ["/i18n.js", "application/javascript"],
+        ["/portal-data.js", "application/javascript"],
+        ["/site-config.js", "application/javascript"],
+        ["/teams.json", "application/json"],
+      ];
+      for (const [urlPath, expectedMime] of okChecks) {
+        const res = await httpGet(defaultPort, urlPath);
+        assert.equal(res.status, 200, `GET ${urlPath} expected 200, got ${res.status}`);
+        assert.ok(
+          String(res.headers["content-type"] || "").includes(expectedMime),
+          `GET ${urlPath} expected ${expectedMime}, got ${res.headers["content-type"]}`
+        );
+        assert.ok(res.body.length > 0, `GET ${urlPath} must be non-empty`);
+      }
+
+      const defaultIndex = (await httpGet(defaultPort, "/")).body.toString("utf8");
+      assert.ok(
+        defaultIndex.includes('<link rel="canonical" href="https://arena.rekart.racing/" />'),
+        "default index.html missing default canonical link"
+      );
+
+      const defaultSiteCfg = (await httpGet(defaultPort, "/site-config.js")).body.toString("utf8");
+      assert.ok(defaultSiteCfg.includes("https://github.com/p5hgryktp4/rekart-arena"));
+      assert.ok(defaultSiteCfg.includes("https://arena.rekart.racing"));
+      assert.ok(defaultSiteCfg.includes("https://discord.gg/drfAbpUkv2"));
+
+      const blockedPaths = [
+        "/replay-theater.js",
+        "/vendor/ksv-codec.js",
+        "/vendor/catalog-metadata.js",
+        "/engine/catalog-metadata.js",
+        "/samples/demo-showcase.ksv",
+        "/serve-portal.mjs",
+        "/test-portal.mjs",
+        "/wrangler.toml",
+      ];
+      for (const urlPath of blockedPaths) {
+        const res = await httpGet(defaultPort, urlPath);
+        assert.equal(res.status, 404, `GET ${urlPath} expected 404, got ${res.status}`);
+      }
+
+      const trav = await httpGet(defaultPort, "/../../README.md");
+      assert.ok(trav.status === 403 || trav.status === 404, `traversal expected 403/404, got ${trav.status}`);
+      const encodedTrav = await httpGet(defaultPort, "/..%2f..%2fREADME.md");
+      assert.equal(encodedTrav.status, 403, `encoded .. traversal expected 403, got ${encodedTrav.status}`);
+    } finally {
+      await new Promise((resolve) => defaultServer.close(resolve));
+    }
+
+    // 6b. Custom env-injected HTTP server
+    const customGithub = "https://github.com/custom-user/rekart-custom";
+    const customSite = "https://custom.rekart.racing";
+    const customDiscord = "https://discord.gg/customServer";
+    const customServer = createPortalServer({
+      env: {
+        REKART_ARENA_GITHUB_URL: `${customGithub}/`,
+        REKART_ARENA_SITE_URL: `${customSite}/`,
+        REKART_ARENA_DISCORD_URL: `${customDiscord}/`,
+      },
+    });
+    await new Promise((resolve) => customServer.listen(0, "127.0.0.1", resolve));
+    const customPort = customServer.address().port;
+
+    try {
+      const customIndex = (await httpGet(customPort, "/index.html")).body.toString("utf8");
+      assert.ok(
+        customIndex.includes(`<link rel="canonical" href="${customSite}/" />`),
+        `custom index.html missing injected canonical link: ${customIndex}`
+      );
+      const customSiteCfg = (await httpGet(customPort, "/site-config.js")).body.toString("utf8");
+      assert.ok(customSiteCfg.includes(customGithub), "custom /site-config.js missing custom githubUrl");
+      assert.ok(customSiteCfg.includes(customSite), "custom /site-config.js missing custom siteUrl");
+      assert.ok(customSiteCfg.includes(customDiscord), "custom /site-config.js missing custom discordUrl");
+    } finally {
+      await new Promise((resolve) => customServer.close(resolve));
+    }
+
+    // 6c. Static bundle export (default + custom env + CLI flags) & strict desensitization
+    const tmpDefaultOut = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-portal-v4-default-"));
+    const tmpCustomOut = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-portal-v4-custom-"));
+    const tmpCliOut = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-portal-v4-cli-"));
+    try {
+      exportStaticBundle(tmpDefaultOut, { env: {} });
+      const exportedDefaultFiles = fs.readdirSync(tmpDefaultOut).sort();
+      assert.deepEqual(exportedDefaultFiles, [...PORTAL_STATIC_FILES].sort());
+      assert.ok(PORTAL_STATIC_FILES.includes("site-config.js"));
+
+      exportStaticBundle(tmpCustomOut, {
+        env: {
+          REKART_ARENA_GITHUB_URL: customGithub,
+          REKART_ARENA_SITE_URL: customSite,
+        },
+      });
+      const exportedCustomHtml = fs.readFileSync(path.join(tmpCustomOut, "index.html"), "utf8");
+      assert.ok(exportedCustomHtml.includes(`<link rel="canonical" href="${customSite}/" />`));
+
+      // Dynamically import exported site-config.js to verify it is valid ES module with injected values
+      const exportedCfgMod = await import(pathToFileURL(path.join(tmpCustomOut, "site-config.js")).href);
+      assert.equal(exportedCfgMod.SITE_CONFIG.githubUrl, customGithub);
+      assert.equal(exportedCfgMod.SITE_CONFIG.siteUrl, customSite);
+      assert.equal(exportedCfgMod.SITE_CONFIG.issuesUrl, `${customGithub}/issues`);
+
+      // CLI --export-static with REKART_ARENA_* env vars
+      const tmpEnvCliOut = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-portal-v4-envcli-"));
+      try {
+        const envGithub = "https://github.com/env-org/arena-env";
+        const envSite = "https://env.rekart.racing";
+        const envDiscord = "https://discord.gg/envChat";
+        execFileSync(
+          process.execPath,
+          [path.join(__dirname, "serve-portal.mjs"), "--export-static", tmpEnvCliOut],
+          {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              REKART_ARENA_GITHUB_URL: envGithub,
+              REKART_ARENA_SITE_URL: envSite,
+              REKART_ARENA_DISCORD_URL: envDiscord,
+            },
+          }
+        );
+        const envHtml = fs.readFileSync(path.join(tmpEnvCliOut, "index.html"), "utf8");
+        const envCfg = fs.readFileSync(path.join(tmpEnvCliOut, "site-config.js"), "utf8");
+        assert.ok(envHtml.includes(`<link rel="canonical" href="${envSite}/" />`));
+        assert.ok(envCfg.includes(envGithub));
+        assert.ok(envCfg.includes(envSite));
+        assert.ok(envCfg.includes(envDiscord));
+      } finally {
+        fs.rmSync(tmpEnvCliOut, { recursive: true, force: true });
+      }
+
+      // CLI --export-static with --github-url, --site-url & --discord-url overrides
+      const cliGithub = "https://github.com/cli-org/arena-cli";
+      const cliSite = "https://cli.rekart.racing";
+      const cliDiscord = "https://discord.gg/cliChat";
+      execFileSync(
+        process.execPath,
+        [
+          path.join(__dirname, "serve-portal.mjs"),
+          "--export-static",
+          tmpCliOut,
+          "--github-url",
+          cliGithub,
+          "--site-url",
+          cliSite,
+          "--discord-url",
+          cliDiscord,
+        ],
+        { encoding: "utf8" }
+      );
+      const cliHtml = fs.readFileSync(path.join(tmpCliOut, "index.html"), "utf8");
+      const cliCfg = fs.readFileSync(path.join(tmpCliOut, "site-config.js"), "utf8");
+      assert.ok(cliHtml.includes(`<link rel="canonical" href="${cliSite}/" />`));
+      assert.ok(cliCfg.includes(cliGithub));
+      assert.ok(cliCfg.includes(cliSite));
+      assert.ok(cliCfg.includes(cliDiscord));
+
+      if (fs.existsSync(DESENSITIZE_SCRIPT)) {
+        for (const scanTarget of [__dirname, tmpDefaultOut, tmpCustomOut, tmpCliOut]) {
+          const out = execFileSync(
+            process.execPath,
+            [DESENSITIZE_SCRIPT, "--strict", "--skip-git", "--scan-all-files", "--root", scanTarget],
+            { encoding: "utf8" }
+          );
+          assert.ok(out.includes("totalHits=0"), `desensitize check failed on ${scanTarget}: ${out}`);
+        }
+      }
+    } finally {
+      fs.rmSync(tmpDefaultOut, { recursive: true, force: true });
+      fs.rmSync(tmpCustomOut, { recursive: true, force: true });
+      fs.rmSync(tmpCliOut, { recursive: true, force: true });
+    }
+  });
+
+  await test("7. Tri-locale i18n (zh/en/ko) auto-detects browser language and renders all 6 views", () => {
+    assert.deepEqual([...SUPPORTED_LOCALES], ["zh", "en", "ko"]);
+
+    // Browser auto-detection & precedence rules
+    assert.equal(normalizeLocale("zh-CN"), "zh");
+    assert.equal(normalizeLocale("zh-Hant-TW"), "zh");
+    assert.equal(normalizeLocale("ko-KR"), "ko");
+    assert.equal(normalizeLocale("en-US"), "en");
+    assert.equal(normalizeLocale("fr-FR"), null);
+
+    assert.equal(detectBrowserLocale({ languages: ["zh-CN", "en-US"] }), "zh");
+    assert.equal(detectBrowserLocale({ languages: ["ko-KR", "en-US"] }), "ko");
+    assert.equal(detectBrowserLocale({ languages: ["en-GB", "zh-CN"] }), "en");
+    assert.equal(detectBrowserLocale({ languages: ["ja-JP", "ko-KR"] }), "ko");
+    assert.equal(detectBrowserLocale({ languages: ["de-DE", "fr-FR"] }), "en");
+    assert.equal(detectBrowserLocale({ language: "ko" }), "ko");
+    assert.equal(detectBrowserLocale({}), "zh");
+    assert.equal(detectBrowserLocale({ storedLocale: "ko", languages: ["en-US"] }), "ko");
+    assert.equal(detectBrowserLocale({ queryLang: "en", storedLocale: "ko", languages: ["zh-CN"] }), "en");
+
+    // Language switcher MUST live inside <footer> (not inside <header>)
+    const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    const headerEnd = indexHtml.indexOf("</header>");
+    const footerStart = indexHtml.indexOf("<footer");
+    const switcherIdx = indexHtml.indexOf('id="langSwitcher"');
+    assert.ok(headerEnd > 0 && footerStart > headerEnd && switcherIdx > footerStart, "langSwitcher must be inside <footer>");
+    assert.ok(indexHtml.includes('data-locale="zh"'));
+    assert.ok(indexHtml.includes('data-locale="en"'));
+    assert.ok(indexHtml.includes('data-locale="ko"'));
+
+    // Fixed UTC+8 date formatting must stay invariant regardless of host/browser timezone
+    assert.equal(
+      formatUtc8DateRange(
+        Date.parse(SEASON_SCHEDULE_TIMELINE.phase0.startAt),
+        Date.parse(SEASON_SCHEDULE_TIMELINE.phase0.endAt)
+      ),
+      "12/09 – 12/19"
+    );
+    // 2026-12-09T17:30:00Z is 2026-12-10 01:30 in UTC+8 (cross-midnight boundary check)
+    assert.equal(formatUtc8IsoDate("2026-12-09T17:30:00.000Z"), "2026-12-10");
+    assert.equal(formatUtc8IsoDate("2026-12-09T15:59:59.000Z"), "2026-12-09");
+
+    // Client-clock schedule calculation across Stage 0, Stage 1, and all-ended timestamps
+    const stage0Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-09T15:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
+    assert.equal(stage0Snap.activePhase.id, "phase0");
+    assert.deepEqual(stage0Snap.activePhase.remaining, { totalHours: 225, days: 9, hours: 9 });
+    assert.equal(stage0Snap.phases[1].state, "upcoming");
+    assert.deepEqual(stage0Snap.phases[1].remaining, { totalHours: 225, days: 9, hours: 9 });
+
+    const stage1Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-20T06:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
+    assert.equal(stage1Snap.activePhase.id, "phase1");
+    assert.equal(stage1Snap.phases[0].state, "ended");
+    assert.deepEqual(stage1Snap.activePhase.remaining, { totalHours: 306, days: 12, hours: 18 });
+
+    const endedSnap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2027-02-01T00:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
+    assert.equal(endedSnap.allEnded, true);
+    assert.equal(endedSnap.activePhase, null);
+
+    const cfg = resolveSiteConfig({});
+    const fixedNowMs = Date.parse("2026-12-09T15:00:00+08:00");
+    // Every locale renders all 6 views with distinct localized headings, hour-accurate countdowns, AI prompt, and KartSim scope disclaimer
+    for (const [locale, expectedByRoute] of [
+      [
+        "en",
+        {
+          overview: ["ReKart Arena AI Racing Open", "Start Training", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "9d 9h left", "Starts in 9d 9h"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Register Your Team", "Sign in with GitHub to Register", "Show Boards", "20 pts / run", "NEVER stored or displayed on the website", "Daily top .ksv replays during competition"],
+          rules: ["Rules &amp; Track Pools", "When · 3-Stage Season Schedule", "UTC+8", "20 pts / run", "10 attempts", "grouped multi-round elimination brackets", "Classic Speed Random (12 Tracks)", "Village Highway"],
+          quickstart: ["Start Training", "One-Click Prompt for Your Local AI Assistant", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
+          security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Retention Fully Supports Async Online 8-Car Battles"],
+          engine: ["Physics Engine", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
+        },
+      ],
+      [
+        "ko",
+        {
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "9일 9시간 남음", "9일 9시간 후 시작"],
+          leaderboard: ["순위표 및 팀 참가 신청", "지금 참가 신청하기", "GitHub 로그인 후 참가 신청", "순위표 펼치기", "회당 20포인트", "저장되거나 웹사이트에 공개되지 않으며", "대회 기간 매일 상위 .ksv 리플레이 공개"],
+          rules: ["규정 및 트랙 풀", "언제 · 3단계 대회 일정", "UTC+8", "20포인트 / 회", "10회 주행", "다라운드 토너먼트", "클래식 스피드 랜덤 (12개 트랙) 전체 목록", "타운 고속도로"],
+          quickstart: ["훈련 시작", "로컬 AI 도우미용 원클릭 프롬프트", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],
+          security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 보관으로 비동기 온라인 8인 대결 완벽 지원"],
+          engine: ["물리 엔진", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
+        },
+      ],
+    ]) {
+      const bundle = getLocaleBundle(locale);
+      assert.equal(bundle.routes.length, 6);
+      assert.equal(bundle.rules.classicTracks.length, 12);
+      for (const [routeId, tokens] of Object.entries(expectedByRoute)) {
+        const html = renderViewHtml(routeId, { locale, nowMs: fixedNowMs, siteConfig: cfg, registeredTeams: [] });
+        for (const tok of tokens) {
+          assert.ok(html.includes(tok), `[${locale}/${routeId}] missing expected text: ${tok}`);
+        }
+      }
+    }
+  });
+
+  console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);
+}
+
+run().catch((err) => {
+  console.error("\nPORTAL TEST FAILED:", err);
+  process.exit(1);
+});

@@ -1,0 +1,8 @@
+{
+  "schema": "rekart-arena-teams-registry/v1",
+  "updatedAt": "2026-12-09T00:00:00.000Z",
+  "rules": {
+    "uniqueTeamSlug": true
+  },
+  "teams": []
+}

@@ -1,0 +1,294 @@
+{
+  "schema": "rekart-arena-banned-karts/v1",
+  "status": "discussion-draft",
+  "policy": "blacklist-only",
+  "discussionPolicy": {
+    "baseDurationDays": 10,
+    "minCooldownAfterChangeDays": 3,
+    "note": "Minimal blacklist-only draft for the 10-day public discussion period. Legal karts are intentionally never enumerated in plaintext; any kart verified by official-hashes.json that does not match this blacklist is eligible."
+  },
+  "rules": [
+    {
+      "id": "R-PHYS-MISSING-CORE",
+      "category": "broken-physics",
+      "kind": "required-object",
+      "field": "core",
+      "reason": "Missing core physics parameter block"
+    },
+    {
+      "id": "R-PHYS-MISSING-RUNTIME",
+      "category": "broken-physics",
+      "kind": "required-object",
+      "field": "runtime",
+      "reason": "Missing runtime physics parameter block"
+    },
+    {
+      "id": "R-PHYS-NONPOS-MASS",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "core.mass",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive kart mass"
+    },
+    {
+      "id": "R-PHYS-NONPOS-FORWARD",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "core.forward",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive forward acceleration force"
+    },
+    {
+      "id": "R-PHYS-NONPOS-BACKWARD",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "core.backward",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive reverse acceleration force"
+    },
+    {
+      "id": "R-PHYS-NONPOS-DRAG",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "core.drag",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive drag factor"
+    },
+    {
+      "id": "R-PHYS-NONPOS-GAUGE",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "runtime.driftMaxGauge",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive drift gauge capacity"
+    },
+    {
+      "id": "R-PHYS-NONPOS-BOOST-TIME",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "runtime.normalBoosterTimeMs",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive normal booster duration"
+    },
+    {
+      "id": "R-PHYS-TRANS-ACCEL",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "runtime.transAccelFactor",
+      "op": "<=",
+      "threshold": 0,
+      "failIfMissing": true,
+      "reason": "Non-positive transform boost acceleration factor"
+    },
+    {
+      "id": "R-PHYS-BOOST-ACCEL",
+      "category": "broken-physics",
+      "kind": "number-threshold",
+      "field": "runtime.boostAccelFactor",
+      "op": "<",
+      "threshold": 1,
+      "failIfMissing": true,
+      "reason": "Sub-unity boost acceleration factor (boost decelerates kart)"
+    },
+    {
+      "id": "R-PHYS-BACKWARD-OUTLIER",
+      "category": "physics-outlier",
+      "kind": "number-threshold",
+      "field": "core.backward",
+      "op": ">",
+      "threshold": 3000,
+      "failIfMissing": false,
+      "reason": "Extreme reverse acceleration physics outlier (> 3000)"
+    },
+    {
+      "id": "R-PHYS-ANTI-COLLIDE-OUTLIER",
+      "category": "physics-outlier",
+      "kind": "number-threshold",
+      "field": "runtime.antiCollideBalance",
+      "op": ">",
+      "threshold": 1.5,
+      "failIfMissing": false,
+      "reason": "Extreme anti-collision balance physics outlier (> 1.5)"
+    },
+    {
+      "id": "R-ID-PLACEHOLDER-DUMMY",
+      "category": "non-race-placeholder",
+      "kind": "id-regex",
+      "pattern": "^dummy",
+      "flags": "i",
+      "reason": "Internal dummy/placeholder chassis"
+    },
+    {
+      "id": "R-ID-PLACEHOLDER-NPC",
+      "category": "non-race-placeholder",
+      "kind": "id-regex",
+      "pattern": "^npc_",
+      "flags": "i",
+      "reason": "Non-player NPC opponent chassis"
+    },
+    {
+      "id": "R-ID-PLACEHOLDER-PRACTICEBLACK",
+      "category": "non-race-placeholder",
+      "kind": "id-regex",
+      "pattern": "^practiceblack\\d+$",
+      "flags": "i",
+      "reason": "Uncataloged internal silhouette practice placeholder"
+    }
+  ],
+  "bannedCount": 17,
+  "bannedIds": [
+    {
+      "id": "bike32",
+      "idSha256": "08347dbacb7ce0fbce217312876c924521d04c790cfae4b95e5f67cd16f862c1",
+      "category": "broken-physics",
+      "ruleIds": [
+        "R-PHYS-TRANS-ACCEL"
+      ]
+    },
+    {
+      "id": "dummybox",
+      "idSha256": "f078c52880c3cf7484eb0237e94cf51f64bbc2c86238eaffa0108d0282df24fd",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-DUMMY"
+      ]
+    },
+    {
+      "id": "dummybox_facebook",
+      "idSha256": "c2e94ed89776a9c9b779fc6e4b951f7aff8e7c76adae311cc1a1ee8af52e4cc8",
+      "category": "broken-physics-and-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-DUMMY",
+        "R-PHYS-ANTI-COLLIDE-OUTLIER",
+        "R-PHYS-BACKWARD-OUTLIER",
+        "R-PHYS-BOOST-ACCEL"
+      ]
+    },
+    {
+      "id": "dummybox_facebook2",
+      "idSha256": "030edeb1d4466283946b4dd4037feb34b3821bbbc64e4293dbce9c0c1a891a10",
+      "category": "broken-physics-and-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-DUMMY",
+        "R-PHYS-ANTI-COLLIDE-OUTLIER",
+        "R-PHYS-BOOST-ACCEL"
+      ]
+    },
+    {
+      "id": "npc_f1",
+      "idSha256": "1a823b8071ab505b8f99916345dad31023ce888e0e53c89b72232d4dd3cf951d",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "npc_f12",
+      "idSha256": "e9a6a12094ca70f692c24e44658daf12e64feae04b48a2a7561ed7ca58cbe26b",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "npc_f13",
+      "idSha256": "710a8b4ce65075f052993670a8fb4859b718e174072533b44ef6747e3d02f6ca",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "npc_r01",
+      "idSha256": "23bcdcdcec946fa6654a7be4ad481f25256226bfc9061330f8ad47ab7eed0b6e",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "npc_r02",
+      "idSha256": "734ed530b5422f1195253b8f9639130a746cdd813daca2dca5f72a10221d15a1",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "npc_r03",
+      "idSha256": "84f9e431dcad6d7c01a3893f0d80f7da3900b6700cdaa4327224114afcb7a00d",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "npc_r04",
+      "idSha256": "ae242a23b53649e8fa833f9369e5d2e2b0d465f61a28a1960f59f9d7dcd94148",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-NPC"
+      ]
+    },
+    {
+      "id": "practiceblack0",
+      "idSha256": "4d6c09bfbbfc1db07b7ecaf9108a79fa09ae6754112681a5fce5695999e12a3f",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-PRACTICEBLACK"
+      ]
+    },
+    {
+      "id": "practiceblack1",
+      "idSha256": "aa8de4ee07247623077e4deec4fc2c43c480c71e1c3163e57263004e94326792",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-PRACTICEBLACK"
+      ]
+    },
+    {
+      "id": "practiceblack2",
+      "idSha256": "d56abbba5d6275d32eebb5c1e22bb46fc7c2d73f411b8fc7277648c78e8d7dd4",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-PRACTICEBLACK"
+      ]
+    },
+    {
+      "id": "practiceblack3",
+      "idSha256": "8f86f15b1489284a18b43cc44163cd1913cb669093fbc4388c0c8f8422ad5c73",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-PRACTICEBLACK"
+      ]
+    },
+    {
+      "id": "practiceblack4",
+      "idSha256": "149e72d2b738ad7bcf480ce85763acfa120123d32bb65586e003d93681070857",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-PRACTICEBLACK"
+      ]
+    },
+    {
+      "id": "practiceblack5",
+      "idSha256": "9d0dde2051ff72a93896123d3e8a54294f26267ba7a9614b5743a976617a1368",
+      "category": "non-race-placeholder",
+      "ruleIds": [
+        "R-ID-PLACEHOLDER-PRACTICEBLACK"
+      ]
+    }
+  ]
+}

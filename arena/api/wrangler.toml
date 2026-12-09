@@ -1,0 +1,19 @@
+name = "rekart-arena-api"
+main = "worker.mjs"
+compatibility_date = "2026-12-09"
+workers_dev = true
+
+[[routes]]
+pattern = "api.arena.rekart.racing"
+custom_domain = true
+
+[[kv_namespaces]]
+binding = "ARENA_STORE"
+id = "ec718919c84b4dc19fbda47348d1de8b"
+
+[vars]
+SEASON_PHASE = "phase0_prep"
+ENCLAVE_MODE = "gateway_prep"
+ATTESTATION_KEY_ID = "rekart-arena-gateway-v1"
+TEE_TCB_VERSION = "1.55.0"
+PORTAL_BASE_URL = "https://arena.rekart.racing"

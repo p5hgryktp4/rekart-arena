@@ -1,0 +1,9 @@
+{
+  "demo_driver": {
+    "name": "Test Driver",
+    "nameCn": "测试车手",
+    "procedural": true,
+    "url": null,
+    "faces": []
+  }
+}

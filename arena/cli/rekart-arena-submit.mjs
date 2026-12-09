@@ -1,0 +1,874 @@
+#!/usr/bin/env node
+/*
+ * ReKart Arena — Client-Side Zero-Knowledge TEE Encrypted Submission & Upload Tool
+ *
+ * Usage (offline encrypted envelope OR live HTTPS encrypted upload):
+ *   # 1. Offline mode (pack dir or existing .zip -> local encrypted-bundle.json)
+ *   node arena/cli/rekart-arena-submit.mjs <submission-dir|submission.zip> \
+ *     --attestation <attestation.json> \
+ *     --expected-measurement <sha256|sha384> \
+ *     --out <encrypted-bundle.json>
+ *
+ *   # 2. Live upload mode (fetch live attestation -> verify measurement -> encrypt locally -> POST ciphertext only)
+ *   node arena/cli/rekart-arena-submit.mjs <submission-dir|submission.zip> \
+ *     --endpoint https://api.arena.rekart.racing \
+ *     --board classic_tt \
+ *     --expected-measurement <sha256|sha384> \
+ *     [--token <api-token>] [--out <receipt-bundle.json>] [--dry-run] [--json]
+ *
+ * Security invariant:
+ *   Plaintext submission.zip / model.onnx / sampler.mjs NEVER leave the local
+ *   machine. The CLI fails closed if remote attestation verification fails and
+ *   transmits ONLY the AES-256-GCM + RSA-OAEP-SHA256 ciphertext envelope.
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  ARENA_LIMITS,
+  ARENA_TEE_ATTESTATION_SCHEMA,
+  ARENA_TEE_ENVELOPE_SCHEMA,
+} from "./submission-spec.mjs";
+import {
+  TEE_ATTESTATION_SCHEMA as JUDGE_TEE_ATTESTATION_SCHEMA,
+  TEE_ENVELOPE_SCHEMA as JUDGE_TEE_ENVELOPE_SCHEMA,
+  encryptSubmissionEnvelope as encryptJudgeTeeEnvelope,
+} from "../judge/tee-enclave.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+const SHA256_HEX_RX = /^[0-9a-f]{64}$/;
+export const HEX_64_OR_96_RE = /^[0-9a-f]{64}$|^[0-9a-f]{96}$/;
+const DEFAULT_MAX_ATTESTATION_AGE_MS = 15 * 60 * 1000; // 15 minutes
+const CLOCK_SKEW_TOLERANCE_MS = 60 * 1000; // 1 minute
+
+function sha256Hex(data) {
+  return crypto.createHash("sha256").update(data).digest("hex");
+}
+
+function timingSafeHexEqual(hexA, hexB, rx = SHA256_HEX_RX) {
+  const a = String(hexA || "").trim().toLowerCase();
+  const b = String(hexB || "").trim().toLowerCase();
+  if (a.length !== b.length || !rx.test(a) || !rx.test(b)) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+}
+
+function resolveMeasurementHex(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  return String(obj.measurementSha256 || obj.measurementSha384 || obj.measurement || "")
+    .trim()
+    .toLowerCase();
+}
+
+export function canonicalAttestationSignPayload(att) {
+  return [
+    att.schema || "",
+    att.teePlatform || "",
+    resolveMeasurementHex(att),
+    String(att.pkTeePem || "").trim(),
+    att.issuedAt || "",
+    att.expiresAt || "",
+    att.nonce || "",
+  ].join("|");
+}
+
+export function computeReportDataBinding(pkTeePem, nonce = "") {
+  return sha256Hex(`${String(pkTeePem || "").trim()}:${String(nonce || "")}`);
+}
+
+export function verifyTeeAttestation(attestation, opts = {}) {
+  const errors = [];
+  if (!attestation || typeof attestation !== "object" || Array.isArray(attestation)) {
+    return {
+      ok: false,
+      errors: [{ code: "TEE_ATTESTATION_INVALID", message: "Attestation must be a JSON object" }],
+      verified: null,
+    };
+  }
+
+  if (attestation.schema !== ARENA_TEE_ATTESTATION_SCHEMA) {
+    errors.push({
+      code: "TEE_ATTESTATION_SCHEMA_MISMATCH",
+      message: `Expected attestation schema "${ARENA_TEE_ATTESTATION_SCHEMA}", got "${String(attestation.schema)}"`,
+    });
+  }
+
+  const measurement = resolveMeasurementHex(attestation);
+  if (!HEX_64_OR_96_RE.test(measurement)) {
+    errors.push({
+      code: "TEE_INVALID_MEASUREMENT",
+      message:
+        "Attestation measurement must be a 64-char SHA-256 (32-byte image digest) or 96-char SHA-384 (48-byte SEV-SNP launch digest) lowercase hex string",
+    });
+  }
+
+  const expectedMeasurement = String(
+    opts.expectedMeasurementSha256 ||
+      opts.expectedMeasurementSha384 ||
+      opts.expectedMeasurement ||
+      attestation.expectedMeasurementSha256 ||
+      attestation.expectedMeasurementSha384 ||
+      attestation.expectedMeasurement ||
+      ""
+  )
+    .trim()
+    .toLowerCase();
+  if (!HEX_64_OR_96_RE.test(expectedMeasurement)) {
+    errors.push({
+      code: "TEE_EXPECTED_MEASUREMENT_REQUIRED",
+      message:
+        "Missing valid expected measurement (64-char SHA-256 or 96-char SHA-384 hex; pass --expected-measurement or include in trusted attestation policy)",
+    });
+  } else if (
+    HEX_64_OR_96_RE.test(measurement) &&
+    !timingSafeHexEqual(measurement, expectedMeasurement, HEX_64_OR_96_RE)
+  ) {
+    errors.push({
+      code: "TEE_MEASUREMENT_MISMATCH",
+      message: `Attested TEE measurement (${measurement}) does not match expected reproducible judge measurement (${expectedMeasurement})`,
+    });
+  }
+
+  // Freshness checks
+  const nowMs = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const maxAgeMs =
+    Number.isFinite(opts.maxAgeMs) && opts.maxAgeMs > 0
+      ? opts.maxAgeMs
+      : DEFAULT_MAX_ATTESTATION_AGE_MS;
+
+  const issuedAtMs = Date.parse(attestation.issuedAt || "");
+  if (!Number.isFinite(issuedAtMs)) {
+    errors.push({
+      code: "TEE_INVALID_TIMESTAMP",
+      message: "Attestation issuedAt must be a valid ISO-8601 timestamp",
+    });
+  } else {
+    if (issuedAtMs > nowMs + CLOCK_SKEW_TOLERANCE_MS) {
+      errors.push({
+        code: "TEE_ATTESTATION_FUTURE",
+        message: `Attestation issuedAt (${attestation.issuedAt}) is in the future`,
+      });
+    }
+    if (nowMs - issuedAtMs > maxAgeMs) {
+      errors.push({
+        code: "TEE_ATTESTATION_EXPIRED",
+        message: `Attestation age (${Math.round((nowMs - issuedAtMs) / 1000)}s) exceeds max freshness window (${Math.round(maxAgeMs / 1000)}s)`,
+      });
+    }
+  }
+
+  if (attestation.expiresAt) {
+    const expiresAtMs = Date.parse(attestation.expiresAt);
+    if (!Number.isFinite(expiresAtMs)) {
+      errors.push({
+        code: "TEE_INVALID_TIMESTAMP",
+        message: "Attestation expiresAt must be a valid ISO-8601 timestamp",
+      });
+    } else if (nowMs > expiresAtMs) {
+      errors.push({
+        code: "TEE_ATTESTATION_EXPIRED",
+        message: `Attestation expired at ${attestation.expiresAt}`,
+      });
+    }
+  }
+
+  // Validate TEE RSA public key (>= 2048-bit)
+  const pkTeePem = typeof attestation.pkTeePem === "string" ? attestation.pkTeePem.trim() : "";
+  let publicKey = null;
+  let pkTeeFingerprintSha256 = "";
+  if (!pkTeePem) {
+    errors.push({
+      code: "TEE_MISSING_PUBLIC_KEY",
+      message: "Attestation missing pkTeePem (attested TEE RSA public key)",
+    });
+  } else {
+    try {
+      publicKey = crypto.createPublicKey(pkTeePem);
+      if (publicKey.asymmetricKeyType !== "rsa") {
+        errors.push({
+          code: "TEE_INVALID_PUBLIC_KEY",
+          message: `pkTeePem must be an RSA public key, got "${publicKey.asymmetricKeyType}"`,
+        });
+      } else {
+        const modLen = publicKey.asymmetricKeyDetails && publicKey.asymmetricKeyDetails.modulusLength;
+        if (!modLen || modLen < 2048) {
+          errors.push({
+            code: "TEE_WEAK_PUBLIC_KEY",
+            message: `pkTeePem RSA modulus length (${modLen || 0} bits) must be >= 2048 bits`,
+          });
+        }
+        const der = publicKey.export({ type: "spki", format: "der" });
+        pkTeeFingerprintSha256 = sha256Hex(der);
+      }
+    } catch (err) {
+      errors.push({
+        code: "TEE_INVALID_PUBLIC_KEY",
+        message: `Failed to parse pkTeePem: ${err.message}`,
+      });
+    }
+  }
+
+  // Verify cryptographic binding between SEV-SNP report_data and pk_tee + nonce
+  if (attestation.reportDataSha256) {
+    const expectedBinding = computeReportDataBinding(pkTeePem, attestation.nonce || "");
+    if (!timingSafeHexEqual(attestation.reportDataSha256, expectedBinding)) {
+      errors.push({
+        code: "TEE_REPORT_DATA_MISMATCH",
+        message: "Attestation reportDataSha256 does not bind pkTeePem + nonce",
+      });
+    }
+  }
+
+  // Optional attestation root signature verification
+  if (attestation.signatureBase64 && (opts.signerPublicKeyPem || attestation.signerPublicKeyPem)) {
+    try {
+      const signerKey = crypto.createPublicKey(opts.signerPublicKeyPem || attestation.signerPublicKeyPem);
+      const payloadBuf = Buffer.from(canonicalAttestationSignPayload(attestation), "utf8");
+      const sigBuf = Buffer.from(attestation.signatureBase64, "base64");
+      const alg = signerKey.asymmetricKeyType === "ed25519" ? null : "sha256";
+      const valid = crypto.verify(alg, payloadBuf, signerKey, sigBuf);
+      if (!valid) {
+        errors.push({
+          code: "TEE_SIGNATURE_INVALID",
+          message: "Hardware/root signature over TEE attestation failed verification",
+        });
+      }
+    } catch (err) {
+      errors.push({
+        code: "TEE_SIGNATURE_INVALID",
+        message: `Failed to verify attestation signature: ${err.message}`,
+      });
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    verified:
+      errors.length === 0
+        ? {
+            teePlatform: String(attestation.teePlatform || "amd-sev-snp"),
+            measurementSha256: measurement,
+            pkTeeFingerprintSha256,
+            nonce: String(attestation.nonce || ""),
+            publicKey,
+          }
+        : null,
+  };
+}
+
+function buildCanonicalAad(teeMeta) {
+  return Buffer.from(
+    JSON.stringify({
+      schema: ARENA_TEE_ENVELOPE_SCHEMA,
+      platform: teeMeta.platform,
+      measurementSha256: teeMeta.measurementSha256,
+      pkTeeFingerprintSha256: teeMeta.pkTeeFingerprintSha256,
+      nonce: teeMeta.nonce,
+    }),
+    "utf8"
+  );
+}
+
+export function encryptSubmissionForTee(submissionZipBytes, attestation, opts = {}) {
+  const zipBuf = Buffer.isBuffer(submissionZipBytes)
+    ? submissionZipBytes
+    : Buffer.from(submissionZipBytes);
+
+  if (
+    zipBuf.byteLength < 22 ||
+    zipBuf[0] !== 0x50 ||
+    zipBuf[1] !== 0x4b ||
+    zipBuf[2] !== 0x03 ||
+    zipBuf[3] !== 0x04
+  ) {
+    return {
+      ok: false,
+      errors: [{ code: "INVALID_SUBMISSION_ZIP", message: "Input submission must be a valid .zip archive" }],
+      envelope: null,
+    };
+  }
+
+  if (zipBuf.byteLength > ARENA_LIMITS.MAX_PACKAGE_BYTES) {
+    return {
+      ok: false,
+      errors: [
+        {
+          code: "PACKAGE_TOO_LARGE",
+          message: `submission.zip (${zipBuf.byteLength} bytes) exceeds 32 MB limit (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
+        },
+      ],
+      envelope: null,
+    };
+  }
+
+  // First-class interoperability with Open Judge's canonical AMD SEV-SNP enclave protocol (`rekart-tee-attestation/v1`)
+  if (attestation && typeof attestation === "object" && attestation.schema === JUDGE_TEE_ATTESTATION_SCHEMA) {
+    try {
+      const rawExpected = String(
+        opts.expectedMeasurement ||
+          opts.expectedMeasurementSha256 ||
+          opts.expectedLaunchMeasurementSha384 ||
+          opts.expectedMeasurementSha384 ||
+          ""
+      )
+        .trim()
+        .toLowerCase();
+      const verifyOpts = {
+        expectedMeasurement: rawExpected || undefined,
+        expectedMeasurementSha256:
+          opts.expectedMeasurementSha256 && String(opts.expectedMeasurementSha256).trim().length === 64
+            ? opts.expectedMeasurementSha256
+            : !rawExpected
+              ? attestation.expectedMeasurementSha256
+              : undefined,
+        expectedLaunchMeasurementSha384:
+          opts.expectedLaunchMeasurementSha384 ||
+          opts.expectedMeasurementSha384 ||
+          (rawExpected.length === 96 ? rawExpected : undefined),
+        expectedNonce: opts.expectedNonce || attestation.nonce,
+        trustedRootPublicKeyPem: opts.trustedRootPublicKeyPem || opts.signerPublicKeyPem || attestation.rootPublicKeyPem || null,
+        verifier: opts.verifier || null,
+        maxAgeMs: Number.isFinite(opts.maxAgeMs) && opts.maxAgeMs > 0 ? opts.maxAgeMs : DEFAULT_MAX_ATTESTATION_AGE_MS,
+        nowMs: Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now(),
+      };
+      const envelope = encryptJudgeTeeEnvelope(zipBuf, attestation, verifyOpts, opts.metadata || {});
+      return { ok: true, errors: [], envelope };
+    } catch (err) {
+      return {
+        ok: false,
+        errors: [{ code: err.code || "TEE_ATTESTATION_FAILED", message: err.message }],
+        envelope: null,
+      };
+    }
+  }
+
+  const attCheck = verifyTeeAttestation(attestation, opts);
+  if (!attCheck.ok) {
+    return { ok: false, errors: attCheck.errors, envelope: null };
+  }
+
+  const v = attCheck.verified;
+  const teeMeta = {
+    platform: v.teePlatform,
+    measurementSha256: v.measurementSha256,
+    pkTeeFingerprintSha256: v.pkTeeFingerprintSha256,
+    nonce: v.nonce,
+  };
+  const aadBuf = buildCanonicalAad(teeMeta);
+
+  const sessionKey = crypto.randomBytes(32); // Ephemeral AES-256 key
+  const iv = crypto.randomBytes(12); // 96-bit GCM IV
+
+  let ciphertext;
+  let authTag;
+  let wrappedKey;
+  try {
+    const cipher = crypto.createCipheriv("aes-256-gcm", sessionKey, iv);
+    cipher.setAAD(aadBuf);
+    ciphertext = Buffer.concat([cipher.update(zipBuf), cipher.final()]);
+    authTag = cipher.getAuthTag();
+
+    wrappedKey = crypto.publicEncrypt(
+      {
+        key: v.publicKey,
+        padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+        oaepHash: "sha256",
+      },
+      sessionKey
+    );
+  } finally {
+    // Zeroize ephemeral symmetric key immediately
+    sessionKey.fill(0);
+  }
+
+  const envelope = {
+    schema: ARENA_TEE_ENVELOPE_SCHEMA,
+    createdAt: new Date(Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now()).toISOString(),
+    tee: teeMeta,
+    crypto: {
+      keyWrapAlg: "RSA-OAEP-SHA256",
+      cipherAlg: "AES-256-GCM",
+      ivBase64: iv.toString("base64"),
+      authTagBase64: authTag.toString("base64"),
+      wrappedKeyBase64: wrappedKey.toString("base64"),
+      aadBase64: aadBuf.toString("base64"),
+    },
+    payload: {
+      ciphertextBytes: ciphertext.byteLength,
+      ciphertextSha256: sha256Hex(ciphertext),
+      ciphertextBase64: ciphertext.toString("base64"),
+    },
+  };
+
+  return { ok: true, errors: [], envelope };
+}
+
+/**
+ * TEE-side decryption counterpart (used by judge inside encrypted enclave memory
+ * and by local roundtrip verification tests).
+ */
+export function decryptTeeEnvelope(envelope, skTeePem, opts = {}) {
+  if (!envelope || typeof envelope !== "object" || envelope.schema !== ARENA_TEE_ENVELOPE_SCHEMA) {
+    throw new Error(`Invalid TEE envelope schema "${envelope && envelope.schema}"`);
+  }
+  const expectedMeas =
+    opts.expectedMeasurementSha256 || opts.expectedMeasurementSha384 || opts.expectedMeasurement || "";
+  if (expectedMeas) {
+    if (!timingSafeHexEqual(envelope.tee && envelope.tee.measurementSha256, expectedMeas, HEX_64_OR_96_RE)) {
+      throw new Error("TEE_MEASUREMENT_MISMATCH: envelope measurement does not match enclave measurement");
+    }
+  }
+
+  const ciphertext = Buffer.from(envelope.payload.ciphertextBase64, "base64");
+  if (!timingSafeHexEqual(sha256Hex(ciphertext), envelope.payload.ciphertextSha256)) {
+    throw new Error("TEE_CIPHERTEXT_DIGEST_MISMATCH: ciphertext SHA-256 verification failed");
+  }
+
+  const expectedAad = buildCanonicalAad(envelope.tee);
+  const envelopeAad = Buffer.from(envelope.crypto.aadBase64, "base64");
+  if (expectedAad.byteLength !== envelopeAad.byteLength || !crypto.timingSafeEqual(expectedAad, envelopeAad)) {
+    throw new Error("TEE_AAD_MISMATCH: envelope metadata does not match authenticated AAD");
+  }
+
+  const wrappedKey = Buffer.from(envelope.crypto.wrappedKeyBase64, "base64");
+  const iv = Buffer.from(envelope.crypto.ivBase64, "base64");
+  const authTag = Buffer.from(envelope.crypto.authTagBase64, "base64");
+
+  const sessionKey = crypto.privateDecrypt(
+    {
+      key: skTeePem,
+      padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: "sha256",
+    },
+    wrappedKey
+  );
+
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-gcm", sessionKey, iv);
+    decipher.setAAD(expectedAad);
+    decipher.setAuthTag(authTag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } finally {
+    sessionKey.fill(0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Remote Attestation Fetch & Encrypted Upload Transport (Zero Plaintext Egress)
+// ---------------------------------------------------------------------------
+
+export const ARENA_UPLOAD_BOARDS = Object.freeze([
+  "single_tt",
+  "classic_tt",
+  "all_tt",
+  "battle_single",
+  "battle_classic",
+]);
+
+export const ARENA_UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
+
+function isLoopbackHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+
+export function validateEndpointUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    throw new Error(`Invalid --endpoint URL: "${rawUrl}"`);
+  }
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
+    throw new Error(
+      `Insecure --endpoint "${parsed.href}": HTTPS is required for all non-loopback upload endpoints`
+    );
+  }
+  return parsed.href.replace(/\/+$/, "");
+}
+
+export async function fetchRemoteAttestation(endpointUrl, opts = {}) {
+  const base = validateEndpointUrl(endpointUrl);
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
+  }
+  const headers = { Accept: "application/json" };
+  if (opts.token) {
+    headers.Authorization = `Bearer ${opts.token}`;
+  }
+  const nonce = typeof opts.nonce === "string" && opts.nonce.trim().length >= 8 ? opts.nonce.trim() : "";
+  if (nonce) {
+    headers["X-Arena-Nonce"] = nonce;
+  }
+  const url =
+    nonce && opts.appendNonceQuery
+      ? `${base}/v1/attestation?nonce=${encodeURIComponent(nonce)}`
+      : `${base}/v1/attestation`;
+  const res = await fetchImpl(url, { method: "GET", headers });
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    throw new Error(`Failed to fetch TEE attestation from ${url} (HTTP ${res.status}): ${bodyText.slice(0, 200)}`);
+  }
+  return res.json();
+}
+
+export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) {
+  const base = validateEndpointUrl(endpointUrl);
+  if (!envelope || typeof envelope !== "object") {
+    throw new Error("uploadEncryptedEnvelope requires a valid ciphertext envelope object");
+  }
+  const schema = envelope.schema;
+  if (schema !== ARENA_TEE_ENVELOPE_SCHEMA && schema !== JUDGE_TEE_ENVELOPE_SCHEMA) {
+    throw new Error(`Refusing to upload unencrypted or unrecognized payload schema "${String(schema)}"`);
+  }
+  const board = String(opts.board || "").trim();
+  if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
+    throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
+  }
+
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
+  }
+
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (opts.token) {
+    headers.Authorization = `Bearer ${opts.token}`;
+  }
+
+  const requestBody = {
+    schema: ARENA_UPLOAD_REQUEST_SCHEMA,
+    board: board || null,
+    team: opts.team || null,
+    engineId: opts.engineId || null,
+    kartId: opts.kartId || null,
+    envelope,
+  };
+
+  const url = `${base}/v1/submissions`;
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(requestBody),
+  });
+  const text = await res.text().catch(() => "");
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!res.ok) {
+    const detail = (parsed && (parsed.error || parsed.message)) || text.slice(0, 200);
+    throw new Error(`Encrypted submission upload failed at ${url} (HTTP ${res.status}): ${detail}`);
+  }
+  return {
+    endpoint: url,
+    status: res.status,
+    receipt: parsed || { ok: true },
+  };
+}
+
+export async function submitSubmission(opts = {}) {
+  const inputResolved = path.resolve(opts.inputPath || "");
+  if (!inputResolved || !fs.existsSync(inputResolved)) {
+    return {
+      ok: false,
+      errors: [{ code: "SUBMIT_INPUT_NOT_FOUND", message: `Submission path not found: "${opts.inputPath || ""}"` }],
+    };
+  }
+
+  if (opts.board && !ARENA_UPLOAD_BOARDS.includes(opts.board)) {
+    return {
+      ok: false,
+      errors: [
+        {
+          code: "INVALID_BOARD",
+          message: `Invalid --board "${opts.board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`,
+        },
+      ],
+    };
+  }
+
+  let zipBytes;
+  let manifestMeta = { team: opts.team || null, engineId: opts.engineId || null, kartId: opts.kartId || null };
+  let tempDir = null;
+  let packedFromDir = false;
+
+  try {
+    const stat = fs.statSync(inputResolved);
+    if (stat.isDirectory()) {
+      packedFromDir = true;
+      const manifestPath = path.join(inputResolved, "manifest.json");
+      if (fs.existsSync(manifestPath)) {
+        try {
+          const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          manifestMeta = {
+            team: opts.team || m.team || null,
+            engineId: opts.engineId || m.engineId || null,
+            kartId: opts.kartId || m.kartId || null,
+          };
+        } catch {
+          // Let verifySubmission report malformed manifest
+        }
+      }
+
+      const { packSubmissionZip, verifySubmission } = await import("./rekart-arena-verify.mjs");
+      if (!opts.skipVerify) {
+        const vRes = await verifySubmission(inputResolved, {
+          engineId: opts.engineId || undefined,
+          kartsimPath: opts.kartsimPath || undefined,
+        });
+        if (!vRes.ok) {
+          return {
+            ok: false,
+            errors: vRes.errors || [{ code: "PREFLIGHT_VERIFY_FAILED", message: "Pre-flight verification failed" }],
+          };
+        }
+      }
+
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-arena-submit-"));
+      const tempZip = path.join(tempDir, "submission.zip");
+      packSubmissionZip(inputResolved, tempZip);
+      zipBytes = fs.readFileSync(tempZip);
+    } else {
+      zipBytes = fs.readFileSync(inputResolved);
+    }
+  } finally {
+    if (tempDir) {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  let attestation = null;
+  let attestationSource = "file";
+  try {
+    if (opts.attestationPath) {
+      attestation = JSON.parse(fs.readFileSync(path.resolve(opts.attestationPath), "utf8"));
+    } else if (opts.endpoint) {
+      attestationSource = "remote";
+      const reqNonce =
+        typeof opts.expectedNonce === "string" && opts.expectedNonce.trim().length >= 8
+          ? opts.expectedNonce.trim()
+          : crypto.randomBytes(16).toString("hex");
+      attestation = await fetchRemoteAttestation(opts.endpoint, {
+        token: opts.token || "",
+        nonce: reqNonce,
+        appendNonceQuery: Boolean(opts.expectedNonce),
+        fetchImpl: opts.fetchImpl,
+      });
+    } else {
+      return {
+        ok: false,
+        errors: [
+          {
+            code: "ATTESTATION_SOURCE_REQUIRED",
+            message: "Provide either --attestation <file.json> or --endpoint <https://...>",
+          },
+        ],
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [{ code: "ATTESTATION_LOAD_FAILED", message: err.message || String(err) }],
+    };
+  }
+
+  const rootKeyPem = opts.rootKeyPath ? fs.readFileSync(path.resolve(opts.rootKeyPath), "utf8") : null;
+  const cleanExpMeas = String(opts.expectedMeasurement || "").trim().toLowerCase();
+  const encRes = encryptSubmissionForTee(zipBytes, attestation, {
+    expectedMeasurement: cleanExpMeas || undefined,
+    expectedMeasurementSha256: cleanExpMeas.length === 64 ? cleanExpMeas : undefined,
+    expectedLaunchMeasurementSha384: cleanExpMeas.length === 96 ? cleanExpMeas : undefined,
+    expectedNonce: opts.expectedNonce,
+    trustedRootPublicKeyPem: rootKeyPem,
+    maxAgeMs: opts.maxAgeMs,
+    nowMs: opts.nowMs,
+  });
+
+  if (!encRes.ok) {
+    return { ok: false, errors: encRes.errors };
+  }
+
+  let outResolved = null;
+  if (opts.outPath) {
+    outResolved = path.resolve(opts.outPath);
+    fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+    fs.writeFileSync(outResolved, JSON.stringify(encRes.envelope, null, 2) + "\n", "utf8");
+  }
+
+  let uploadResult = null;
+  if (opts.endpoint && !opts.dryRun) {
+    try {
+      uploadResult = await uploadEncryptedEnvelope(opts.endpoint, encRes.envelope, {
+        board: opts.board || "",
+        token: opts.token || "",
+        team: manifestMeta.team,
+        engineId: manifestMeta.engineId,
+        kartId: manifestMeta.kartId,
+        fetchImpl: opts.fetchImpl,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        errors: [{ code: "UPLOAD_FAILED", message: err.message || String(err) }],
+        outPath: outResolved,
+      };
+    }
+  }
+
+  const isJudgeEnvelope = encRes.envelope.schema === JUDGE_TEE_ENVELOPE_SCHEMA;
+  const meas = isJudgeEnvelope ? encRes.envelope.measurementSha256 : encRes.envelope.tee.measurementSha256;
+  const pkFp = isJudgeEnvelope ? encRes.envelope.pkTeeSha256 : encRes.envelope.tee.pkTeeFingerprintSha256;
+  const cBytes = isJudgeEnvelope ? encRes.envelope.ciphertextBytes : encRes.envelope.payload.ciphertextBytes;
+  const cSha = isJudgeEnvelope ? encRes.envelope.ciphertextSha256 : encRes.envelope.payload.ciphertextSha256;
+
+  return {
+    ok: true,
+    errors: [],
+    packedFromDir,
+    attestationSource,
+    outPath: outResolved,
+    uploaded: Boolean(uploadResult),
+    dryRun: Boolean(opts.dryRun),
+    board: opts.board || null,
+    schema: encRes.envelope.schema,
+    measurementSha256: meas,
+    pkTeeFingerprintSha256: pkFp,
+    ciphertextBytes: cBytes,
+    ciphertextSha256: cSha,
+    upload: uploadResult,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CLI Driver
+// ---------------------------------------------------------------------------
+
+function parseCliArgs(argv) {
+  const args = {
+    inputPath: null,
+    attestationPath: null,
+    outPath: null,
+    endpoint: process.env.REKART_ARENA_ENDPOINT || null,
+    token: process.env.REKART_ARENA_TOKEN || null,
+    board: null,
+    expectedMeasurement: process.env.REKART_ARENA_EXPECTED_MEASUREMENT || null,
+    expectedNonce: null,
+    rootKeyPath: null,
+    maxAgeMs: null,
+    engineId: null,
+    kartsimPath: null,
+    skipVerify: false,
+    dryRun: false,
+    json: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--help" || a === "-h") args.help = true;
+    else if (a === "--json") args.json = true;
+    else if (a === "--skip-verify") args.skipVerify = true;
+    else if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--attestation" && argv[i + 1]) args.attestationPath = argv[++i];
+    else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
+    else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
+    else if (a === "--token" && argv[i + 1]) args.token = argv[++i];
+    else if (a === "--board" && argv[i + 1]) args.board = argv[++i];
+    else if (a === "--expected-measurement" && argv[i + 1]) args.expectedMeasurement = argv[++i];
+    else if (a === "--expected-nonce" && argv[i + 1]) args.expectedNonce = argv[++i];
+    else if (a === "--root-key" && argv[i + 1]) args.rootKeyPath = argv[++i];
+    else if (a === "--max-age-ms" && argv[i + 1]) args.maxAgeMs = Number(argv[++i]);
+    else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
+    else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
+    else if (!a.startsWith("-") && !args.inputPath) args.inputPath = a;
+    else throw new Error(`Unknown argument for submit: ${a}`);
+  }
+  return args;
+}
+
+function printUsage() {
+  console.log(`ReKart Arena Zero-Knowledge TEE Encrypted Submission & Upload CLI
+
+Usage:
+  # Offline encryption (writes verifiable ciphertext envelope JSON locally)
+  node arena/cli/rekart-arena.mjs submit <submission-dir|submission.zip> \\
+    --attestation <attestation.json> \\
+    --expected-measurement <hex> \\
+    --out <encrypted-bundle.json> [options]
+
+  # Live encrypted upload (fetches attestation -> verifies measurement -> encrypts locally -> uploads ciphertext)
+  node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
+    --endpoint <https://...> \\
+    --board <single_tt|classic_tt|all_tt|battle_single|battle_classic> \\
+    --expected-measurement <hex> \\
+    [--token <token>] [--out <encrypted-bundle.json>] [--dry-run] [options]
+
+Options:
+  --attestation <file>           Local TEE attestation JSON (otherwise fetched from <endpoint>/v1/attestation)
+  --endpoint <url>               Competition upload API base URL (env: REKART_ARENA_ENDPOINT; HTTPS required)
+  --token <token>                Team Bearer token (env: REKART_ARENA_TOKEN)
+  --board <key>                  Target board (${ARENA_UPLOAD_BOARDS.join(", ")})
+  --expected-measurement <hex>   Expected reproducible judge measurement (64-hex SHA-256 or 96-hex SHA-384; env: REKART_ARENA_EXPECTED_MEASUREMENT)
+  --expected-nonce <str>         Expected attestation nonce
+  --root-key <pem>               Optional trusted root public key PEM for attestation signature check
+  --out <file>                   Write encrypted ciphertext envelope JSON locally
+  --skip-verify                  Skip pre-flight verify when input is a submission directory
+  --dry-run                      Verify attestation & encrypt locally without sending HTTP POST
+  --max-age-ms <ms>              Max attestation age in milliseconds (default: 900000)
+  --json                         Emit JSON summary to stdout
+`);
+}
+
+async function runCli() {
+  const args = parseCliArgs(process.argv.slice(2));
+  const hasDestination = Boolean(args.outPath || args.endpoint);
+  const hasAttestationSource = Boolean(args.attestationPath || args.endpoint);
+  if (args.help || !args.inputPath || !hasDestination || !hasAttestationSource) {
+    printUsage();
+    process.exit(args.help ? 0 : 1);
+  }
+
+  const res = await submitSubmission(args);
+  if (!res.ok) {
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, errors: res.errors }, null, 2));
+    } else {
+      console.error("FAIL rekart-arena-submit:");
+      for (const e of res.errors) {
+        console.error(`  [${e.code}] ${e.message}`);
+      }
+    }
+    process.exit(1);
+  }
+
+  if (args.json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    const modeLabel = res.uploaded
+      ? `uploaded=${res.upload.endpoint} (HTTP ${res.upload.status})`
+      : res.dryRun
+        ? "dry-run=true (not uploaded)"
+        : `out=${res.outPath}`;
+    console.log(
+      `PASS rekart-arena-submit ${modeLabel} schema=${res.schema} ciphertextBytes=${res.ciphertextBytes} measurement=${res.measurementSha256.slice(0, 16)}...`
+    );
+  }
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  runCli().catch((err) => {
+    console.error("FAIL rekart-arena-submit:", err.message || err);
+    process.exit(1);
+  });
+}

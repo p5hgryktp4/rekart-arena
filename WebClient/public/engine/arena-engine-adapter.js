@@ -1,0 +1,536 @@
+/*
+ * ReKart Arena — Unified Engine Adapter Contract.
+ *
+ * Single source of truth for the engine-agnostic competition boundary:
+ *   - Primary engine   : `rekart_phys` (stripped `rekart_phys.wasm`, default)
+ *   - Secondary engine : `kartsim`     (Option A BYOE thin adapter, separate leaderboard)
+ *
+ * Canonical conventions:
+ *   - Coordinate system : Z-up right-handed (`rekart_phys` native basis at identity quat `[1, 0, 0, 0]`:
+ *                         `right = [1, 0, 0]`, `forward = [0, -1, 0]`, `up = [0, 0, 1]`, columns `[right, -forward, up]`)
+ *   - Quaternion layout : `[w, x, y, z]` (identity `[1, 0, 0, 0]`, aligned with `rekart_phys`)
+ *   - Control mask      : 7-bit mask (`0x7F`, `UP/DOWN/LEFT/RIGHT/SHIFT/CTRL/EXCEED_X`)
+ *   - Unified step      : `32 ms` (`31.25 Hz`)
+ *
+ * Zero external dependencies; runs identically in Node.js (headless CLI / TEE judge)
+ * and browsers.
+ */
+
+export const ARENA_ENGINE_CONTRACT_VERSION = 1;
+export const ARENA_PUBLIC_FRAME_SCHEMA = "rekart-arena-public-frame/v2";
+export const ARENA_STEP_DT_MS = 32;
+
+export const ARENA_ENGINE_IDS = Object.freeze({
+  PRIMARY: "rekart_phys",
+  SECONDARY: "kartsim",
+});
+
+export const ARENA_SUPPORTED_ENGINE_IDS = Object.freeze([
+  ARENA_ENGINE_IDS.PRIMARY,
+  ARENA_ENGINE_IDS.SECONDARY,
+]);
+
+// Native 7-bit control mask aligned with ReKart Arena v2 (`0x7F`).
+export const ARENA_CONTROL_BITS = Object.freeze({
+  UP: 1 << 0,
+  DOWN: 1 << 1,
+  LEFT: 1 << 2,
+  RIGHT: 1 << 3,
+  SHIFT: 1 << 4,
+  CTRL: 1 << 5,
+  EXCEED_X: 1 << 6,
+  MASK: 0x7f,
+});
+
+const SQRT1_2 = Math.SQRT1_2;
+
+/**
+ * Right-handed orthogonal bijection from ReKart Z-up `(x, y, z)` to Y-up `(x, z, -y)`
+ * (rotation by -90 deg about +X; determinant = +1).
+ */
+export function zUpToYUpVec3(v) {
+  return [Number(v[0]) || 0, Number(v[2]) || 0, -(Number(v[1]) || 0)];
+}
+
+/**
+ * Exact inverse bijection from Y-up `(x, y, z)` to ReKart Z-up `(x, -z, y)`
+ * (rotation by +90 deg about +X; determinant = +1).
+ */
+export function yUpToZUpVec3(v) {
+  return [Number(v[0]) || 0, -(Number(v[2]) || 0), Number(v[1]) || 0];
+}
+
+function quatMulWxyz(a, b) {
+  const [aw, ax, ay, az] = a;
+  const [bw, bx, by, bz] = b;
+  return [
+    aw * bw - ax * bx - ay * by - az * bz,
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+  ];
+}
+
+function quatNormalizeWxyz(q) {
+  const len = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (!Number.isFinite(len) || len <= 1e-12) return [1, 0, 0, 0];
+  const inv = 1 / len;
+  return [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv];
+}
+
+/** Convert canonical `[w, x, y, z]` quaternion to `[x, y, z, w]`. */
+export function wxyzToXyzw(q) {
+  const n = quatNormalizeWxyz(q);
+  return [n[1], n[2], n[3], n[0]];
+}
+
+/** Convert `[x, y, z, w]` quaternion to canonical `[w, x, y, z]`. */
+export function xyzwToWxyz(q) {
+  return quatNormalizeWxyz([
+    Number(q[3]) || 0,
+    Number(q[0]) || 0,
+    Number(q[1]) || 0,
+    Number(q[2]) || 0,
+  ]);
+}
+
+// Q_Z_TO_Y = rotX(-pi/2) in [w, x, y, z]; Q_Y_TO_Z = rotX(+pi/2) = conj(Q_Z_TO_Y)
+const Q_Z_TO_Y = [SQRT1_2, -SQRT1_2, 0, 0];
+const Q_Y_TO_Z = [SQRT1_2, SQRT1_2, 0, 0];
+
+/**
+ * Conjugate a Z-up quaternion `[w, x, y, z]` into Y-up space: `q' = R * q * R^-1`.
+ */
+export function zUpToYUpQuat(q) {
+  return quatNormalizeWxyz(quatMulWxyz(quatMulWxyz(Q_Z_TO_Y, q), Q_Y_TO_Z));
+}
+
+/**
+ * Conjugate a Y-up quaternion `[w, x, y, z]` back into Z-up space: `q = R^-1 * q' * R`.
+ */
+export function yUpToZUpQuat(q) {
+  return quatNormalizeWxyz(quatMulWxyz(quatMulWxyz(Q_Y_TO_Z, q), Q_Z_TO_Y));
+}
+
+export function isSupportedArenaEngineId(engineId) {
+  return ARENA_SUPPORTED_ENGINE_IDS.includes(engineId);
+}
+
+export function assertSupportedArenaEngineId(engineId) {
+  if (!isSupportedArenaEngineId(engineId)) {
+    throw new Error(
+      `Unsupported Arena engineId "${engineId}" (expected one of: ${ARENA_SUPPORTED_ENGINE_IDS.join(", ")})`
+    );
+  }
+}
+
+/**
+ * Decode the unified 7-bit Arena control mask into `rekart_physBackend.setInput()` shape.
+ * Convention: `LEFT -> steer = -1`, `RIGHT -> steer = +1` (aligned with `rekart_phys` input contract).
+ */
+export function decodeArenaInputMaskToRekartPhys(mask7Bit, { finished = false } = {}) {
+  const mask = (Number(mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
+  const leftDown = Boolean(mask & ARENA_CONTROL_BITS.LEFT);
+  const rightDown = Boolean(mask & ARENA_CONTROL_BITS.RIGHT);
+  return {
+    throttle: Boolean(mask & ARENA_CONTROL_BITS.UP),
+    reverse: Boolean(mask & ARENA_CONTROL_BITS.DOWN),
+    steer: (rightDown ? 1 : 0) - (leftDown ? 1 : 0),
+    leftDown,
+    rightDown,
+    drift: Boolean(mask & ARENA_CONTROL_BITS.SHIFT),
+    boost: Boolean(mask & ARENA_CONTROL_BITS.CTRL),
+    exceed: Boolean(mask & ARENA_CONTROL_BITS.EXCEED_X),
+    finished: Boolean(finished),
+  };
+}
+
+/**
+ * Normalize and validate a canonical Z-up `PublicFrameState` emitted by any Arena engine.
+ * Orientation is canonical `[w, x, y, z]` (identity `[1, 0, 0, 0]`).
+ */
+export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } = {}) {
+  assertSupportedArenaEngineId(engineId);
+  const src = raw && typeof raw === "object" ? raw : {};
+  const vec3 = (arr, fallback = [0, 0, 0]) =>
+    Array.isArray(arr) && arr.length >= 3
+      ? [Number(arr[0]) || 0, Number(arr[1]) || 0, Number(arr[2]) || 0]
+      : fallback;
+  const quat = (arr) =>
+    Array.isArray(arr) && arr.length >= 4
+      ? quatNormalizeWxyz([
+          Number(arr[0]) || 0,
+          Number(arr[1]) || 0,
+          Number(arr[2]) || 0,
+          Number(arr[3]) || 0,
+        ])
+      : [1, 0, 0, 0];
+
+  return {
+    schema: ARENA_PUBLIC_FRAME_SCHEMA,
+    contractVersion: ARENA_ENGINE_CONTRACT_VERSION,
+    engineId,
+    engineSha256: String(engineSha256 || ""),
+    stepDtMs: Number(src.stepDtMs) > 0 ? Number(src.stepDtMs) : ARENA_STEP_DT_MS,
+    timeMs: Number(src.timeMs) || 0,
+    position: vec3(src.position),
+    orientation: quat(src.orientation),
+    velocity: vec3(src.velocity),
+    angularVelocity: vec3(src.angularVelocity),
+    forward: vec3(src.forward, [0, 1, 0]),
+    right: vec3(src.right, [1, 0, 0]),
+    up: vec3(src.up, [0, 0, 1]),
+    forwardSpeed: Number(src.forwardSpeed) || 0,
+    lateralSpeed: Number(src.lateralSpeed) || 0,
+    speedKmh: Number(src.speedKmh) || 0,
+    grounded: Boolean(src.grounded),
+    drifting: Boolean(src.drifting),
+    driftGauge: Number(src.driftGauge) || 0,
+    nitroSlots: Number(src.nitroSlots) || 0,
+    boostActive: Boolean(src.boostActive),
+    miniBoostReady: Boolean(src.miniBoostReady),
+    exceedGauge: Number(src.exceedGauge) || 0,
+    exceedActive: Boolean(src.exceedActive),
+    lap: Number(src.lap) || 0,
+    lapProgress: Number(src.lapProgress) || 0,
+    finished: Boolean(src.finished),
+  };
+}
+
+/**
+ * Guard against cross-engine leaderboard / replay mixing.
+ * `rekart_phys` and `kartsim` occupy strictly separate leaderboards.
+ */
+export function assertSameEngineLeaderboard(entryA, entryB) {
+  const idA = entryA && entryA.engineId;
+  const idB = entryB && entryB.engineId;
+  assertSupportedArenaEngineId(idA);
+  assertSupportedArenaEngineId(idB);
+  if (idA !== idB) {
+    throw new Error(
+      `Cross-engine leaderboard comparison forbidden: "${idA}" cannot be mixed with "${idB}"`
+    );
+  }
+  return idA;
+}
+
+/**
+ * Resolve the canonical leaderboard partition key for a given engine + event mode.
+ */
+export function resolveArenaLeaderboardId(engineId, boardKey) {
+  assertSupportedArenaEngineId(engineId);
+  const cleanKey = String(boardKey || "").trim();
+  if (!cleanKey) {
+    throw new Error("resolveArenaLeaderboardId requires a non-empty boardKey");
+  }
+  return `${engineId}:${cleanKey}`;
+}
+
+function dot3(a, b) {
+  return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+}
+
+function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs }) {
+  const snap = backend && typeof backend.snapshot === "function" ? backend.snapshot() : null;
+  const telem = backend && typeof backend.aiTelemetry === "function" ? backend.aiTelemetry() : null;
+  const stepSnap = backend && typeof backend.lastStep === "function" ? backend.lastStep() : null;
+  const item = backend && typeof backend.gaugeItem === "function" ? backend.gaugeItem() : null;
+  const health = backend && typeof backend.health === "function" ? backend.health() : null;
+
+  const s = snap && typeof snap === "object" ? snap : {};
+  const vel = Array.isArray(s.velocity) && s.velocity.length >= 3 ? s.velocity : [0, 0, 0];
+  const fwd = Array.isArray(s.forward) && s.forward.length >= 3 ? s.forward : [0, 1, 0];
+  const rgt = Array.isArray(s.right) && s.right.length >= 3 ? s.right : [1, 0, 0];
+  const up = Array.isArray(s.up) && s.up.length >= 3 ? s.up : [0, 0, 1];
+  const speedMps = Number.isFinite(Number(s.speed)) ? Number(s.speed) : Math.hypot(vel[0], vel[1], vel[2]);
+
+  const timeMs = Number.isFinite(Number(s.raceTimeMs))
+    ? Number(s.raceTimeMs)
+    : (stepSnap && stepSnap.frame && Number.isFinite(Number(stepSnap.frame.timeMs))
+      ? Number(stepSnap.frame.timeMs)
+      : 0);
+
+  let driftGauge = 0;
+  if (Number.isFinite(Number(s.boostGauge))) {
+    driftGauge = Number(s.boostGauge);
+  } else if (telem && Number(telem.gaugeCap) > 0) {
+    driftGauge = (Number(telem.gaugeCommitted) + Number(telem.gaugePending)) / Number(telem.gaugeCap);
+  }
+
+  let nitroSlots = 0;
+  if (telem && Number.isFinite(Number(telem.nitroItems))) {
+    nitroSlots = Number(telem.nitroItems);
+  } else if (item && item.ok && Number.isFinite(Number(item.items))) {
+    nitroSlots = Number(item.items);
+  } else if (Number.isFinite(Number(s.boosterCount))) {
+    nitroSlots = Number(s.boosterCount);
+  }
+
+  const miniBoostReady = Boolean(
+    (telem && Number(telem.instantBoostOpportunityS) > 0) ||
+    Number(s.instantBoostOpportunityTimer) > 0
+  );
+
+  const resolvedSha = engineSha256 || (health && typeof health.sha256 === "string" ? health.sha256 : "");
+
+  return normalizePublicFrameState(
+    {
+      stepDtMs,
+      timeMs,
+      position: s.position,
+      orientation: s.orientation,
+      velocity: vel,
+      angularVelocity: s.angularVelocity,
+      forward: fwd,
+      right: rgt,
+      up,
+      forwardSpeed: dot3(vel, fwd),
+      lateralSpeed: dot3(vel, rgt),
+      speedKmh: speedMps * 3.6,
+      grounded: Boolean(s.grounded),
+      drifting: Boolean(telem ? telem.driftSlip : s.driftSlip),
+      driftGauge,
+      nitroSlots,
+      boostActive: Boolean(telem ? telem.boostActive : s.boostActive),
+      miniBoostReady,
+      exceedGauge: Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0,
+      exceedActive: Boolean(s.exceedActive),
+      lap: Number.isFinite(Number(s.lap)) ? Number(s.lap) : 0,
+      lapProgress: Number.isFinite(Number(s.advance)) ? Number(s.advance) : 0,
+      finished: Boolean(s.finished),
+    },
+    { engineId: ARENA_ENGINE_IDS.PRIMARY, engineSha256: resolvedSha }
+  );
+}
+
+function projectPointOnRouteSectionsZUp(point, routeSections) {
+  if (!Array.isArray(routeSections) || routeSections.length === 0) {
+    throw new Error("queryCourseNearest requires loaded routeSections topology");
+  }
+  const px = Number(point[0]) || 0;
+  const py = Number(point[1]) || 0;
+  const pz = Number(point[2]) || 0;
+  let bestDist2 = Infinity;
+  let best = null;
+  let totalSegs = 0;
+
+  for (let si = 0; si < routeSections.length; si += 1) {
+    const sec = routeSections[si];
+    const pts = Array.isArray(sec && sec.points) ? sec.points : [];
+    for (let i = 0; i + 1 < pts.length; i += 1) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const abx = (Number(b[0]) || 0) - (Number(a[0]) || 0);
+      const aby = (Number(b[1]) || 0) - (Number(a[1]) || 0);
+      const abz = (Number(b[2]) || 0) - (Number(a[2]) || 0);
+      const len2 = abx * abx + aby * aby + abz * abz;
+      const t = len2 > 1e-12
+        ? Math.max(0, Math.min(1, ((px - a[0]) * abx + (py - a[1]) * aby + (pz - a[2]) * abz) / len2))
+        : 0;
+      const cx = (Number(a[0]) || 0) + abx * t;
+      const cy = (Number(a[1]) || 0) + aby * t;
+      const cz = (Number(a[2]) || 0) + abz * t;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestDist2) {
+        const len = Math.sqrt(len2) || 1;
+        bestDist2 = d2;
+        best = {
+          sectionId: sec.id != null ? sec.id : si,
+          segmentIndex: totalSegs,
+          segmentT: t,
+          point: [cx, cy, cz],
+          tangent: [abx / len, aby / len, abz / len],
+          distance: Math.sqrt(d2),
+          surfaceTag: sec.surfaceTag || "",
+        };
+      }
+      totalSegs += 1;
+    }
+  }
+  if (!best) {
+    throw new Error("queryCourseNearest: routeSections contained no polyline segments");
+  }
+  return best;
+}
+
+/**
+ * Engine factory supporting primary (`rekart_phys`) and secondary (`kartsim`) backends.
+ */
+export async function createArenaEngine(options = {}) {
+  const engineId = options.engineId || ARENA_ENGINE_IDS.PRIMARY;
+  assertSupportedArenaEngineId(engineId);
+
+  if (engineId === ARENA_ENGINE_IDS.SECONDARY) {
+    const { createKartSimEngineAdapter } = await import("./kartsim-adapter.js");
+    return createKartSimEngineAdapter(options);
+  }
+
+  // Primary engine: `rekart_phys`
+  const { rekart_physBackend, legacySnapshotToCallerData } = await import("./rekart-phys-backend.js");
+  let backend = options.backend || null;
+  let initialized = Boolean(backend && typeof backend.health === "function" && backend.health().ok);
+  let staticGeometry = options.staticGeometry || options.trackTopology || null;
+  let engineSha256 = String(options.engineSha256 || "");
+
+  const requireBackend = () => {
+    if (!backend) {
+      throw new Error("rekart_phys adapter not initialized; call init() first");
+    }
+    return backend;
+  };
+
+  return {
+    contractVersion: ARENA_ENGINE_CONTRACT_VERSION,
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    get backend() {
+      return backend;
+    },
+    get engineSha256() {
+      return engineSha256;
+    },
+    async init(initOpts) {
+      if (!backend) {
+        const rawCtx = options.backendContext || initOpts || options;
+        const ctx = { ...rawCtx };
+        if (!ctx.callerDataProvider && !ctx.callerData) {
+          const sp = ctx.track && ctx.track.startPose ? ctx.track.startPose : {};
+          const fallbackSnap = {
+            right: Array.isArray(sp.right) ? sp.right : [-1, 0, 0],
+            up: Array.isArray(sp.up) ? sp.up : [0, 0, 1],
+            forward: Array.isArray(sp.forward) ? sp.forward : [0, 1, 0],
+            velocity: Array.isArray(sp.velocity) ? sp.velocity : [0, 0, 0],
+            speed: 0,
+            grounded: true,
+          };
+          ctx.callerDataProvider = (frame) => {
+            const snap = frame && frame.previousSnapshot ? frame.previousSnapshot : fallbackSnap;
+            const mapped = legacySnapshotToCallerData(snap);
+            if (!mapped || mapped.ok === false) {
+              return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
+            }
+            return { ok: true, data: mapped };
+          };
+        }
+        backend = new rekart_physBackend(ctx);
+      }
+      if (!initialized && typeof backend.init === "function") {
+        await backend.init();
+        initialized = true;
+      }
+      if (!engineSha256 && typeof backend.health === "function") {
+        const h = backend.health();
+        if (h && typeof h.sha256 === "string") engineSha256 = h.sha256;
+      }
+      if (initOpts && initOpts.routeSections && !staticGeometry) {
+        staticGeometry = initOpts;
+      }
+      return { ok: true, engineId: ARENA_ENGINE_IDS.PRIMARY, engineSha256 };
+    },
+    async loadTrack(byoaTrack) {
+      const b = requireBackend();
+      if (byoaTrack && typeof byoaTrack === "object") {
+        staticGeometry = byoaTrack;
+      }
+      if (typeof b.loadTrack === "function") {
+        return b.loadTrack(byoaTrack);
+      }
+      return undefined;
+    },
+    async loadKart(byoaKart) {
+      const b = requireBackend();
+      if (typeof b.loadKart === "function") {
+        return b.loadKart(byoaKart);
+      }
+      return undefined;
+    },
+    reset(resetArg) {
+      const b = requireBackend();
+      if (typeof b.reset === "function") {
+        let resetOpts;
+        if (resetArg && typeof resetArg === "object") {
+          const isOptionsBag =
+            "startPose" in resetArg ||
+            "immediateRelease" in resetArg ||
+            "standingGoTemplate" in resetArg ||
+            "skipStartSnap" in resetArg;
+          resetOpts = isOptionsBag ? resetArg : { startPose: resetArg };
+        }
+        b.reset(resetOpts);
+      }
+      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: ARENA_STEP_DT_MS });
+    },
+    step(dtMs = ARENA_STEP_DT_MS, inputMask7Bit = 0, stepOpts = {}) {
+      const b = requireBackend();
+      const stepDt = Number(dtMs) > 0 ? Math.trunc(Number(dtMs)) : ARENA_STEP_DT_MS;
+      if (typeof b.setInput === "function") {
+        b.setInput(decodeArenaInputMaskToRekartPhys(inputMask7Bit, stepOpts));
+      }
+      if (typeof b.step === "function") {
+        b.step(stepDt);
+      }
+      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });
+    },
+    snapshot() {
+      const b = requireBackend();
+      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: ARENA_STEP_DT_MS });
+    },
+    // Arena v2 read-only geometry query primitives (native Z-up, zero duplication)
+    queryRaysBatch(originsZUp, dirsZUp, maxDist, flags = 0) {
+      const b = requireBackend();
+      if (typeof b.queryTrackRay !== "function") {
+        throw new Error("rekart_phys backend does not expose queryTrackRay");
+      }
+      const n = Math.min(originsZUp.length, dirsZUp.length);
+      const out = new Array(n);
+      for (let i = 0; i < n; i += 1) {
+        const md = Array.isArray(maxDist) ? Number(maxDist[i]) : Number(maxDist);
+        out[i] = b.queryTrackRay(originsZUp[i], dirsZUp[i], md, flags);
+      }
+      return out;
+    },
+    queryHeightfieldBatch(pointsZUp, { zRefOffset = 50, maxDrop = 200, flags = 0 } = {}) {
+      const b = requireBackend();
+      if (typeof b.queryTrackRay !== "function") {
+        throw new Error("rekart_phys backend does not expose queryTrackRay");
+      }
+      const n = pointsZUp.length;
+      const out = new Array(n);
+      for (let i = 0; i < n; i += 1) {
+        const pt = pointsZUp[i];
+        const x = Number(pt[0]) || 0;
+        const y = Number(pt[1]) || 0;
+        const zStart = (Number.isFinite(Number(pt[2])) ? Number(pt[2]) : 0) + zRefOffset;
+        const hit = b.queryTrackRay([x, y, zStart], [0, 0, -1], maxDrop, flags);
+        if (hit && hit.hit && Array.isArray(hit.point)) {
+          out[i] = {
+            hit: true,
+            z: hit.point[2],
+            normal: hit.normal,
+            point: hit.point,
+            distance: hit.distance,
+          };
+        } else {
+          out[i] = { hit: false, z: null, normal: null, point: null, distance: null };
+        }
+      }
+      return out;
+    },
+    queryCourseNearest(pointZUp) {
+      const sections = staticGeometry && staticGeometry.routeSections;
+      return projectPointOnRouteSectionsZUp(pointZUp, sections);
+    },
+    getStaticGeometry() {
+      return staticGeometry;
+    },
+    dispose() {
+      if (backend && typeof backend.dispose === "function") {
+        backend.dispose();
+      }
+      initialized = false;
+      staticGeometry = null;
+    },
+  };
+}

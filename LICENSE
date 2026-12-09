@@ -1,0 +1,7 @@
+SPDX-License-Identifier: ISC
+
+Copyright (c) 2026 ReKart Arena Contributors
+
+This repository's original source code and scripts are licensed under the ISC License.
+The built-in demo pack under WebClient/public/assets/demo-pack/ is dedicated under CC0-1.0.
+Third-party vendored modules retain their respective open-source licenses.

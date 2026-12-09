@@ -1,0 +1,2305 @@
+#!/usr/bin/env node
+/*
+ * ReKart Arena — Comprehensive Live E2E Test Suite for Open Judge & Sandbox TEE (`M2`).
+ *
+ * Verifies:
+ *   1. TEE Remote Attestation + RSA-OAEP-SHA256 / AES-256-GCM decrypt-in-memory
+ *      roundtrip + tampered measurement/nonce/signature rejection + RAM zeroization
+ *      + whitelist egress stripping attempted leaked weights/obs/logits/stack traces.
+ *   2. Container/gVisor/Firecracker isolation specs + Dockerfile.judge + `< 10 CNY/day`
+ *      Scale-to-Zero AMD SEV-SNP Spot cost estimator.
+ *   3. 1-Car-1-Sandbox OS process isolation driving live `rekart_phys.wasm` + `demo_kart.json`
+ *      (4 isolated OS processes, all 4 geometry queries, stripped env, public-only opponents)
+ *      + hostile workers (`infinite_loop` timeout SIGKILL, `oversized_ipc`, `malformed_ipc`,
+ *      `invalid_mask`, `extra_action_fields`, `forbidden_query`) killed cleanly without
+ *      crashing the referee or leaking other cars.
+ *   4. Real `.ksv` replay produced from live `rekart_phys.wasm` 4-car run decodes cleanly
+ *      via `parseKsvFile` (`ksv-codec.js`) with matching racer count & physical trajectories.
+ *   5. Hardest-First Fail-Fast Time Trial aborts immediately on hardest track DNF without
+ *      evaluating remaining tracks, and passes cleanly when all tracks finish.
+ *   6. Daily 100 compute-point quota (`1/5/15/5`, exhaustion rejection, UTC daily reset),
+ *      GitHub 30-day + manual whitelist + 1-user-1-team registration gate, banned kart
+ *      blacklist, 1 active battle model/team/board, one-click irreversible ciphertext purge,
+ *      symmetric 8-slot rotation (Latin square), Plackett-Luce ratings, and strict
+ *      `rekart_phys` vs `kartsim` leaderboard isolation (`assertSameEngineLeaderboard`).
+ */
+
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  ARENA_ENGINE_IDS,
+  assertSameEngineLeaderboard,
+  resolveArenaLeaderboardId,
+} from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
+  computeKsvDataHash,
+  computeKsvHeaderHash,
+  parseKsvFile,
+} from "../../WebClient/public/play/ksv-codec.js";
+import { zipSync } from "../../WebClient/public/vendor/fflate.js";
+
+import {
+  TEE_SEASON_KEY_MODE,
+  assertDigestHex,
+  createAttestedSeasonKeyVault,
+  createSimulatedSevSnpSigner,
+  createTeeEnclave,
+  encryptSubmissionEnvelope,
+  encryptSubmissionForSeasonVault,
+  verifyAttestationReport,
+  whitelistEgress,
+} from "./tee-enclave.mjs";
+import {
+  EGRESS_ALLOWED_KEYS,
+  assertNoForbiddenEgress,
+  inspectEgressCandidate,
+} from "./whitelist-egress.mjs";
+import {
+  ARENA_SANDBOX_LIMITS,
+  buildDockerSandboxArgs,
+  buildFirecrackerMicroVmSpec,
+  buildGVisorRuntimeSpec,
+  estimateDailyCost,
+} from "./sandbox-spec.mjs";
+import { createCarSandbox } from "./sandbox-host.mjs";
+import {
+  DAILY_BATTLE_ROUNDS as LEDGER_DAILY_BATTLE_ROUNDS,
+  DAILY_COMPUTE_POINTS,
+  SUBMISSION_POINT_COSTS,
+  createQuotaLedger,
+} from "./quota-ledger.mjs";
+import {
+  DAILY_BATTLE_ROUNDS,
+  DAILY_BATTLE_SCHEDULE_SCHEMA,
+  ELIMINATION_TOURNAMENT_SCHEMA,
+  planDailyBattleSchedule,
+  planEliminationHeats,
+  runEliminationTournament,
+} from "./matchmaker.mjs";
+import {
+  TAS_CLASSIFICATION_SCHEMA,
+  analyzeActionTraceForTas,
+  classifySubmissionTas,
+  sanitizeTasClassification,
+} from "./tas-detector.mjs";
+import {
+  OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
+  buildGhostRecordFromFrames,
+  buildSymmetricGridRotations,
+  buildSyntheticArenaTrack,
+  runBattleMatch,
+  runTimeTrialEvent,
+  sortTracksHardestFirst,
+  updatePlackettLuceRatings,
+} from "./race-runner.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DOCKERFILE_PATH = path.join(__dirname, "Dockerfile.judge");
+const RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
+
+function sha256Hex(str) {
+  return crypto.createHash("sha256").update(str).digest("hex");
+}
+
+function sha384Hex(str) {
+  return crypto.createHash("sha384").update(str).digest("hex");
+}
+
+async function testTeeAttestationEncryptionAndEgress() {
+  const expectedMeasurement = sha256Hex("rekart-judge-reproducible-build-v2");
+  const tamperedMeasurement = sha256Hex("malicious-modified-judge-build");
+  const signer = createSimulatedSevSnpSigner();
+  const enclave = createTeeEnclave({
+    measurementSha256: expectedMeasurement,
+    attestationSigner: signer,
+  });
+
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const report = enclave.getAttestationReport({ nonce });
+
+  // Valid attestation passes
+  const verified = verifyAttestationReport(report, {
+    expectedMeasurementSha256: expectedMeasurement,
+    expectedNonce: nonce,
+    trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+  });
+  assert.strictEqual(verified.ok, true);
+  assert.strictEqual(verified.measurementSha256, expectedMeasurement);
+
+  // Tampered measurement MUST be rejected
+  assert.throws(
+    () =>
+      verifyAttestationReport(
+        { ...report, measurementSha256: tamperedMeasurement },
+        {
+          expectedMeasurementSha256: expectedMeasurement,
+          expectedNonce: nonce,
+          trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+        }
+      ),
+    (err) => err && err.code === "MEASUREMENT_MISMATCH"
+  );
+
+  // Replayed / mismatched nonce MUST be rejected
+  assert.throws(
+    () =>
+      verifyAttestationReport(report, {
+        expectedMeasurementSha256: expectedMeasurement,
+        expectedNonce: "different-client-nonce-value",
+        trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+      }),
+    (err) => err && err.code === "NONCE_MISMATCH"
+  );
+
+  // Swapped public key MUST be rejected
+  const roguePair = crypto.generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  });
+  assert.throws(
+    () =>
+      verifyAttestationReport(
+        { ...report, pkTeePem: roguePair.publicKey },
+        {
+          expectedMeasurementSha256: expectedMeasurement,
+          expectedNonce: nonce,
+          trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+        }
+      ),
+    (err) => err && err.code === "KEY_BINDING_MISMATCH"
+  );
+
+  // Tampered signature MUST be rejected
+  const badSig = Buffer.from(report.signatureBase64, "base64");
+  badSig[0] ^= 0xff;
+  assert.throws(
+    () =>
+      verifyAttestationReport(
+        { ...report, signatureBase64: badSig.toString("base64") },
+        {
+          expectedMeasurementSha256: expectedMeasurement,
+          expectedNonce: nonce,
+          trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+        }
+      ),
+    (err) => err && err.code === "SIGNATURE_INVALID"
+  );
+
+  // Debug-enabled enclave report MUST be rejected
+  assert.throws(
+    () =>
+      verifyAttestationReport(
+        { ...report, policyFlags: { debugDisabled: false, migrateDisabled: true, smtAllowed: false } },
+        {
+          expectedMeasurementSha256: expectedMeasurement,
+          expectedNonce: nonce,
+          trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+        }
+      ),
+    (err) => err && err.code === "DEBUG_ENABLED"
+  );
+
+  // Hybrid RSA-OAEP-SHA256 + AES-256-GCM decrypt-in-memory roundtrip
+  const secretWeights = Buffer.from(
+    JSON.stringify({
+      manifest: { kartId: "demo_kart", version: 2 },
+      modelWeightsCanary: "CONFIDENTIAL_NEURAL_WEIGHTS_DO_NOT_LEAK_948271",
+    }),
+    "utf8"
+  );
+  const envelope = encryptSubmissionEnvelope(
+    secretWeights,
+    report,
+    {
+      expectedMeasurementSha256: expectedMeasurement,
+      expectedNonce: nonce,
+      trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+    },
+    { teamId: "team_alpha", submissionId: "sub_001", kartId: "demo_kart" }
+  );
+
+  // Verify ciphertext does not expose plaintext canary
+  assert.ok(!envelope.ciphertextBase64.includes("CONFIDENTIAL_NEURAL_WEIGHTS"));
+  assert.ok(!JSON.stringify(envelope).includes("CONFIDENTIAL_NEURAL_WEIGHTS"));
+
+  // Decrypt strictly in RAM and verify automatic zeroization after callback
+  let escapedBufRef = null;
+  const decryptedCopy = await enclave.withDecryptedSubmission(envelope, (plaintextBuf) => {
+    escapedBufRef = plaintextBuf;
+    assert.ok(Buffer.isBuffer(plaintextBuf));
+    assert.ok(plaintextBuf.equals(secretWeights));
+    return Buffer.from(plaintextBuf);
+  });
+  assert.ok(decryptedCopy.equals(secretWeights));
+  assert.strictEqual(enclave.stats.diskWrites, 0);
+  assert.strictEqual(enclave.stats.decryptedCount, 1);
+  // Plaintext RAM buffer MUST be zeroized right after callback exits
+  assert.ok(escapedBufRef.every((b) => b === 0), "decrypted buffer must be zeroized in RAM");
+
+  // Tampered ciphertext MUST fail integrity / GCM verification
+  const tamperedCipher = Buffer.from(envelope.ciphertextBase64, "base64");
+  tamperedCipher[0] ^= 0x01;
+  assert.throws(
+    () =>
+      enclave.decryptSubmissionInMemory({
+        ...envelope,
+        ciphertextBase64: tamperedCipher.toString("base64"),
+      }),
+    (err) => err && err.code === "CIPHERTEXT_CORRUPTED"
+  );
+
+  // Destroyed enclave MUST refuse further decryption
+  enclave.destroy();
+  assert.strictEqual(enclave.destroyed, true);
+  assert.throws(
+    () => enclave.decryptSubmissionInMemory(envelope),
+    (err) => err && err.code === "ENCLAVE_DESTROYED"
+  );
+
+  // AMD SEV-SNP SHA-384 (96-hex, 48-byte launch digest) + SHA-256 (64-hex) image digest support
+  const sevLaunchSha384 = sha384Hex("amd-sev-snp-ovmf-kernel-initrd-launch-digest-v1");
+  const badLaunchSha384 = sha384Hex("tampered-sev-snp-launch-digest");
+  assert.strictEqual(assertDigestHex(expectedMeasurement, "sha256"), expectedMeasurement);
+  assert.strictEqual(assertDigestHex(sevLaunchSha384, "sha384"), sevLaunchSha384);
+  assert.throws(() => assertDigestHex("abcd1234", "too-short"), /64-character SHA-256 or 96-character SHA-384/);
+
+  const sevSigner = createSimulatedSevSnpSigner({ keyId: "amd-sev-snp-vcek-sha384-v1" });
+  const sevEnclave = createTeeEnclave({
+    measurementSha256: expectedMeasurement,
+    launchMeasurementSha384: sevLaunchSha384,
+    imageDigest: expectedMeasurement,
+    attestationSigner: sevSigner,
+  });
+  assert.strictEqual(sevEnclave.launchMeasurementSha384, sevLaunchSha384);
+  assert.strictEqual(sevEnclave.measurementSha384, sevLaunchSha384);
+  const sevNonce = crypto.randomBytes(16).toString("hex");
+  const sevReport = sevEnclave.getAttestationReport({ nonce: sevNonce });
+  assert.strictEqual(sevReport.launchMeasurementSha384, sevLaunchSha384);
+  assert.strictEqual(sevReport.measurementSha384, sevLaunchSha384);
+
+  const sevVerifiedDual = verifyAttestationReport(sevReport, {
+    expectedMeasurementSha256: expectedMeasurement,
+    expectedLaunchMeasurementSha384: sevLaunchSha384,
+    expectedNonce: sevNonce,
+    trustedRootPublicKeyPem: sevSigner.rootPublicKeyPem,
+  });
+  assert.strictEqual(sevVerifiedDual.ok, true);
+  assert.strictEqual(sevVerifiedDual.launchMeasurementSha384, sevLaunchSha384);
+
+  const sevVerifiedGeneric = verifyAttestationReport(sevReport, {
+    expectedMeasurement: sevLaunchSha384,
+    expectedNonce: sevNonce,
+    trustedRootPublicKeyPem: sevSigner.rootPublicKeyPem,
+  });
+  assert.strictEqual(sevVerifiedGeneric.ok, true);
+
+  assert.throws(
+    () =>
+      verifyAttestationReport(sevReport, {
+        expectedMeasurementSha384: badLaunchSha384,
+        expectedNonce: sevNonce,
+        trustedRootPublicKeyPem: sevSigner.rootPublicKeyPem,
+      }),
+    (err) => err && err.code === "MEASUREMENT_MISMATCH"
+  );
+  assert.throws(
+    () =>
+      verifyAttestationReport(
+        { ...sevReport, launchMeasurementSha384: badLaunchSha384, measurementSha384: badLaunchSha384 },
+        {
+          expectedMeasurementSha256: expectedMeasurement,
+          expectedNonce: sevNonce,
+          trustedRootPublicKeyPem: sevSigner.rootPublicKeyPem,
+        }
+      ),
+    (err) => err && (err.code === "REPORT_DATA_TAMPERED" || err.code === "SIGNATURE_INVALID")
+  );
+
+  const sevEnvelope = encryptSubmissionEnvelope(
+    secretWeights,
+    sevReport,
+    {
+      expectedMeasurementSha256: expectedMeasurement,
+      expectedLaunchMeasurementSha384: sevLaunchSha384,
+      expectedNonce: sevNonce,
+      trustedRootPublicKeyPem: sevSigner.rootPublicKeyPem,
+    },
+    { teamId: "team_sev", submissionId: "sub_sev_001", kartId: "demo_kart" }
+  );
+  assert.strictEqual(sevEnvelope.launchMeasurementSha384, sevLaunchSha384);
+  const sevPlainCopy = await sevEnclave.withDecryptedSubmission(sevEnvelope, (buf) => Buffer.from(buf));
+  assert.ok(sevPlainCopy.equals(secretWeights));
+  assert.throws(
+    () =>
+      sevEnclave.decryptSubmissionInMemory({
+        ...sevEnvelope,
+        launchMeasurementSha384: badLaunchSha384,
+        measurementSha384: badLaunchSha384,
+      }),
+    (err) => err && err.code === "MEASUREMENT_MISMATCH"
+  );
+  sevEnclave.destroy();
+
+  // Hardcoded whitelistEgress MUST strip any attempted leaked weights/obs/logits/stack traces
+  const validSha = sha256Hex("rekart-phys-wasm-test");
+  const dirtyCandidate = {
+    runId: "run_egress_001",
+    engineId: "rekart_phys",
+    engineSha256: validSha,
+    leaderboardId: "rekart_phys:single_tt_highway",
+    finishTimesMs: { team_alpha: 51200 },
+    standings: [
+      {
+        rank: 1,
+        racerId: "alpha_bot",
+        teamId: "team_alpha",
+        slotIndex: 0,
+        finishTimeMs: 51200,
+        dnf: false,
+        lapsCompleted: 2,
+        distanceMeters: 1850.5,
+        logits: [0.91, 0.02, 0.07],
+        observations: [[1, 2, 3]],
+      },
+    ],
+    ratingDeltas: [
+      { teamId: "team_alpha", ratingBefore: 1500, ratingAfter: 1514.2, delta: 14.2, rawWeights: "leak" },
+    ],
+    ksvBytes: null,
+    weights: Buffer.from("SECRET_MODEL_WEIGHTS"),
+    observations: [[0.1, 0.2, 0.3]],
+    logits: [1.5, -0.4, 2.2],
+    hiddenState: [0.01, 0.02],
+    stackTrace: "Error: boom\n    at secretFn (/app/internal.mjs:10:2)",
+    privateKey: "-----BEGIN PRIVATE KEY-----",
+  };
+
+  const audit = inspectEgressCandidate(dirtyCandidate);
+  assert.strictEqual(audit.clean, false);
+  assert.ok(audit.forbiddenKeys.includes("weights"));
+  assert.ok(audit.forbiddenKeys.includes("observations"));
+  assert.ok(audit.forbiddenKeys.includes("logits"));
+  assert.ok(audit.forbiddenKeys.includes("stackTrace"));
+
+  assert.throws(
+    () => assertNoForbiddenEgress(dirtyCandidate),
+    (err) => err && err.code === "FORBIDDEN_EGRESS"
+  );
+
+  const sanitized = whitelistEgress(dirtyCandidate);
+  assert.deepStrictEqual(Object.keys(sanitized), [...EGRESS_ALLOWED_KEYS]);
+  assert.strictEqual("weights" in sanitized, false);
+  assert.strictEqual("observations" in sanitized, false);
+  assert.strictEqual("logits" in sanitized, false);
+  assert.strictEqual("hiddenState" in sanitized, false);
+  assert.strictEqual("stackTrace" in sanitized, false);
+  assert.strictEqual("privateKey" in sanitized, false);
+  assert.strictEqual("logits" in sanitized.standings[0], false);
+  assert.strictEqual("observations" in sanitized.standings[0], false);
+  assert.strictEqual("rawWeights" in sanitized.ratingDeltas[0], false);
+
+  // Stack trace smuggling inside an allowed string field MUST be rejected
+  assert.throws(
+    () =>
+      whitelistEgress({
+        ...sanitized,
+        runId: "run_1\n    at Object.leak (/secret/path.mjs:12:3)",
+      }),
+    /stack-trace/
+  );
+
+  console.log("  [1/10] PASS TEE attestation (SHA-256 + AMD SEV-SNP SHA-384), RSA-OAEP+AES-256-GCM RAM decrypt/zeroize, whitelist egress");
+}
+
+async function testSandboxSpecsAndCostBudget() {
+  const dockerArgs = buildDockerSandboxArgs({ carSlotIndex: 3, cpuPinIndex: 3 });
+  assert.ok(dockerArgs.includes("--network=none"));
+  assert.ok(dockerArgs.includes("--read-only"));
+  assert.ok(dockerArgs.includes("--tmpfs"));
+  assert.ok(dockerArgs.includes("/run/submission:ro,noexec,size=64m"));
+  assert.ok(dockerArgs.includes("--cap-drop=ALL"));
+  assert.ok(dockerArgs.includes("--ulimit"));
+  assert.ok(dockerArgs.includes("core=0"));
+  assert.ok(dockerArgs.includes("--cpus=1"));
+  assert.ok(dockerArgs.includes("--cpuset-cpus=3"));
+
+  const gvisor = buildGVisorRuntimeSpec({ carSlotIndex: 0 });
+  assert.strictEqual(gvisor.runtime, "runsc");
+  assert.strictEqual(gvisor.network, "none");
+  assert.strictEqual(gvisor.coreDumpLimitBytes, 0);
+  assert.ok(gvisor.commandLine.includes("--runtime=runsc"));
+
+  const fc = buildFirecrackerMicroVmSpec({ carSlotIndex: 2 });
+  assert.deepStrictEqual(fc["network-interfaces"], []);
+  assert.strictEqual(fc.drives[0].is_read_only, true);
+  assert.strictEqual(fc["machine-config"].vcpu_count, 1);
+  assert.strictEqual(fc.security.coreDumpLimitBytes, 0);
+
+  // Dockerfile.judge verification
+  assert.ok(fs.existsSync(DOCKERFILE_PATH), "Dockerfile.judge must exist");
+  const dockerfileText = fs.readFileSync(DOCKERFILE_PATH, "utf8");
+  assert.ok(dockerfileText.includes("ulimit -c 0"), "Dockerfile.judge must enforce ulimit -c 0");
+  assert.ok(dockerfileText.includes("USER 65532:65532"), "Dockerfile.judge must run as non-root");
+  assert.ok(dockerfileText.includes("--network=none"), "Dockerfile.judge must document --network=none");
+  assert.ok(dockerfileText.includes("onnxruntime"), "Dockerfile.judge must document onnxruntime layer");
+  assert.ok(dockerfileText.includes("wasi"), "Dockerfile.judge must document WASI runtime layer");
+
+  // < 10 CNY/day Scale-to-Zero Spot cost checks
+  const azure8h = estimateDailyCost({ profileId: "azure_dc8as_v5_spot", activeHoursPerDay: 8 });
+  const gcp8h = estimateDailyCost({ profileId: "gcp_c3d_standard_8_spot", activeHoursPerDay: 8 });
+  const azureMatches = estimateDailyCost({
+    profileId: "azure_dc8as_v5_spot",
+    matchesPerDay: 2000,
+    avgSecondsPerMatch: 5,
+  });
+  assert.strictEqual(azure8h.withinBudget, true);
+  assert.ok(azure8h.dailyCny > 3.5 && azure8h.dailyCny < ARENA_SANDBOX_LIMITS.dailyBudgetCny);
+  assert.ok(Math.abs(azure8h.dailyCny - 8 * 0.072 * 7.2) < 1e-3);
+  assert.strictEqual(gcp8h.withinBudget, true);
+  assert.ok(gcp8h.dailyCny > 5.0 && gcp8h.dailyCny < ARENA_SANDBOX_LIMITS.dailyBudgetCny);
+  assert.ok(Math.abs(gcp8h.dailyCny - 8 * 0.1 * 7.2) < 1e-3);
+  assert.strictEqual(azureMatches.withinBudget, true);
+  assert.strictEqual(azureMatches.estimatedMatchesPerDay, 2000);
+  assert.ok(azureMatches.dailyCny > 1.0 && azureMatches.dailyCny < 3.0);
+
+  console.log(
+    `  [2/10] PASS Sandbox specs (Docker/gVisor/Firecracker/Dockerfile.judge) & cost budget (Azure=${azure8h.dailyCny} CNY/day, GCP=${gcp8h.dailyCny} CNY/day < 10 CNY/day)`
+  );
+}
+
+async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
+  // Set a canary host secret in parent env to prove sandboxed workers cannot read it!
+  process.env.REKART_HOST_SECRET_CANARY = "SUPER_SECRET_HOST_TOKEN_DO_NOT_LEAK";
+  try {
+    const track = buildSyntheticArenaTrack({
+      trackId: "arena_battle_demo",
+      targetDistanceMeters: 25,
+    });
+
+    // Inline bot verifies environment stripping & opponent privacy inside its isolated OS process.
+    const isolationVerifierCode = `
+      function step(frame, opponents, _ctx, stepIndex) {
+        if (process.env.REKART_HOST_SECRET_CANARY) {
+          throw new Error("LEAKED_HOST_ENV");
+        }
+        if (process.env.REKART_SANDBOX_ISOLATED !== "1") {
+          throw new Error("MISSING_SANDBOX_MARKER");
+        }
+        for (const opp of opponents) {
+          if ("nitroSlots" in opp || "driftGauge" in opp || "exceedGauge" in opp || "weights" in opp) {
+            throw new Error("LEAKED_PRIVATE_OPPONENT_STATE");
+          }
+        }
+        return stepIndex >= 4 ? (BITS.UP | BITS.EXCEED_X) : BITS.UP;
+      }
+    `;
+
+    // 4 live cars running in 4 separate OS processes driving real rekart_phys.wasm + demo_kart.json
+    const battle = await runBattleMatch({
+      runId: "battle_live_4car_001",
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      boardKey: "battle_classic_pool",
+      track,
+      maxSteps: 70,
+      stepDtMs: 32,
+      stepTimeoutMs: 120,
+      firstStepTimeoutMs: 300,
+      exportKsv: true,
+      racers: [
+        { racerId: "bot_follower", teamId: "team_a", botSpec: { kind: "builtin", policy: "course_follower" } },
+        { racerId: "bot_probe", teamId: "team_b", botSpec: { kind: "builtin", policy: "query_probe" } },
+        { racerId: "bot_drift", teamId: "team_c", botSpec: { kind: "builtin", policy: "drift_demo" } },
+        { racerId: "bot_inline", teamId: "team_d", botSpec: { kind: "inline", code: isolationVerifierCode } },
+      ],
+      extraLeakedFieldsForTest: {
+        weights: "SHOULD_BE_STRIPPED_BY_WHITELIST_EGRESS",
+        observations: [[1, 2, 3]],
+        logits: [0.5, 0.5],
+        stackTrace: "Error: nope\n    at test:1:1",
+      },
+    });
+
+    const { egress, diagnostics } = battle;
+
+    // Verify whitelist egress strictly stripped all leaked fields
+    assert.deepStrictEqual(Object.keys(egress), [...EGRESS_ALLOWED_KEYS]);
+    assert.strictEqual(egress.engineId, "rekart_phys");
+    assert.strictEqual(egress.leaderboardId, "rekart_phys:battle_classic_pool");
+    assert.strictEqual(egress.engineSha256.length, 64);
+    assert.strictEqual("weights" in egress, false);
+    assert.strictEqual("observations" in egress, false);
+    assert.strictEqual("logits" in egress, false);
+
+    // Verify 4 distinct OS child PIDs (1-Car-1-Sandbox) & real geometry queries executed
+    const pids = diagnostics.sandboxes.map((s) => s.stats.pid);
+    assert.strictEqual(new Set(pids).size, 4, "all 4 cars must run in distinct OS processes");
+    for (const pid of pids) {
+      assert.notStrictEqual(pid, process.pid, "car sandbox PID must differ from referee PID");
+    }
+    assert.ok(diagnostics.sandboxes[0].stats.totalQueries > 0, "course_follower must execute live geometry queries");
+    assert.strictEqual(diagnostics.sandboxes[1].stats.totalQueries, 4, "query_probe must execute all 4 geometry queries");
+
+    // All 4 cars finished on real rekart_phys.wasm physics
+    assert.strictEqual(egress.standings.length, 4);
+    for (const row of egress.standings) {
+      assert.strictEqual(row.dnf, false, `expected ${row.racerId} to finish`);
+      assert.ok(row.finishTimeMs > 0, `expected positive finishTimeMs for ${row.racerId}`);
+      assert.ok(row.distanceMeters >= 25, `expected distance >= 25m for ${row.racerId}, got ${row.distanceMeters}`);
+    }
+
+    // Plackett-Luce rating deltas exist and are zero-sum
+    assert.strictEqual(egress.ratingDeltas.length, 4);
+    const deltaSum = egress.ratingDeltas.reduce((acc, d) => acc + d.delta, 0);
+    assert.ok(Math.abs(deltaSum) < 0.01, `Plackett-Luce deltas must be zero-sum (got ${deltaSum})`);
+
+    // Real `.ksv` replay produced from live 4-car `rekart_phys.wasm` run decodes cleanly via parseKsvFile!
+    assert.ok(egress.ksvBytes instanceof Uint8Array && egress.ksvBytes.length > 64, "valid .ksv bytes expected");
+    const parsedKsv = parseKsvFile(egress.ksvBytes);
+    assert.strictEqual(parsedKsv.version, 12);
+    assert.strictEqual(parsedKsv.trackId, "arena_battle_demo");
+    assert.strictEqual(parsedKsv.racers.length, 4, "KSV must contain all 4 live racers");
+    assert.strictEqual(parsedKsv.players.length, 4);
+    assert.strictEqual(parsedKsv.headerPlayerHash, computeKsvHeaderHash(parsedKsv.players));
+    assert.strictEqual(parsedKsv.dataIntegrityHash, computeKsvDataHash(parsedKsv.racers));
+    for (let i = 0; i < 4; i += 1) {
+      const stamps = parsedKsv.racers[i].stamps;
+      assert.ok(stamps.length >= 10, `racer ${i} expected >= 10 KSV stamps, got ${stamps.length}`);
+      const pStart = stamps[0].position;
+      const pEnd = stamps[stamps.length - 1].position;
+      const travel = Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1], pEnd[2] - pStart[2]);
+      assert.ok(travel >= 20, `racer ${i} KSV trajectory must reflect live physics motion (got ${travel.toFixed(2)}m)`);
+    }
+
+    // Hostile worker isolation tests inside a live match (must kill ONLY hostile car; healthy car finishes!)
+    const hostileAttacks = [
+      { attack: "infinite_loop", expectedCode: "STEP_TIMEOUT", stepTimeoutMs: 8, firstStepTimeoutMs: 12 },
+      { attack: "oversized_ipc", expectedCode: "OVERSIZED_IPC", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
+      { attack: "malformed_ipc", expectedCode: "MALFORMED_IPC", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
+      { attack: "invalid_mask", expectedCode: "INVALID_ACTION_MASK", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
+      { attack: "extra_action_fields", expectedCode: "INVALID_ACTION_PAYLOAD", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
+      { attack: "forbidden_query", expectedCode: "FORBIDDEN_QUERY", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
+    ];
+
+    for (const h of hostileAttacks) {
+      const res = await runBattleMatch({
+        runId: `hostile_${h.attack}`,
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        boardKey: "battle_security_check",
+        track: buildSyntheticArenaTrack({ trackId: `sec_${h.attack}`, targetDistanceMeters: 15 }),
+        maxSteps: 50,
+        stepDtMs: 32,
+        stepTimeoutMs: 120,
+        firstStepTimeoutMs: 300,
+        exportKsv: true,
+        racers: [
+          { racerId: "healthy_car", teamId: "team_good", botSpec: { kind: "builtin", policy: "straight" } },
+          {
+            racerId: `hostile_${h.attack}`,
+            teamId: "team_evil",
+            stepTimeoutMs: h.stepTimeoutMs,
+            firstStepTimeoutMs: h.firstStepTimeoutMs,
+            botSpec: { kind: "hostile", attack: h.attack, triggerStep: 1 },
+          },
+        ],
+      });
+
+      const goodRow = res.egress.standings.find((s) => s.teamId === "team_good");
+      const evilRow = res.egress.standings.find((s) => s.teamId === "team_evil");
+      const evilDiag = res.diagnostics.sandboxes.find((s) => s.teamId === "team_evil");
+      assert.strictEqual(goodRow.dnf, false, `healthy car must survive hostile ${h.attack}`);
+      assert.strictEqual(goodRow.rank, 1);
+      assert.strictEqual(evilRow.dnf, true, `hostile ${h.attack} must be DNF`);
+      assert.strictEqual(evilDiag.disqualified, true);
+      assert.strictEqual(
+        evilDiag.violation.code,
+        h.expectedCode,
+        `expected violation ${h.expectedCode} for ${h.attack}, got ${evilDiag.violation.code}`
+      );
+    }
+
+    // Direct single-sandbox strict 8ms timeout check on infinite loop + temp dir cleanup
+    const rogue = await createCarSandbox({
+      carId: "rogue_loop",
+      slotIndex: 0,
+      botSpec: { kind: "hostile", attack: "infinite_loop", triggerStep: 0 },
+      stepTimeoutMs: 8,
+    });
+    const rogueDir = rogue.sandboxDir;
+    await assert.rejects(
+      () => rogue.step({ position: [0, 0, 0], orientation: [1, 0, 0, 0], velocity: [0, 0, 0] }),
+      (err) => err && err.code === "STEP_TIMEOUT"
+    );
+    assert.strictEqual(rogue.alive, false);
+    await rogue.close();
+    assert.strictEqual(fs.existsSync(rogueDir), false, "sandbox temp cwd must be purged on close");
+
+    // Live 8-car battle across 8 distinct OS sandboxes + 8-racer KSV export & roundtrip
+    const battle8 = await runBattleMatch({
+      runId: "battle_live_8car_001",
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      boardKey: "battle_highway_8ai",
+      track: buildSyntheticArenaTrack({ trackId: "arena_8ai_demo", targetDistanceMeters: 15 }),
+      maxSteps: 50,
+      stepDtMs: 32,
+      stepTimeoutMs: 150,
+      firstStepTimeoutMs: 400,
+      exportKsv: true,
+      racers: Array.from({ length: 8 }, (_, idx) => ({
+        racerId: `ai_car_${idx + 1}`,
+        teamId: `team_8ai_${idx + 1}`,
+        botSpec: { kind: "builtin", policy: idx % 2 === 0 ? "straight" : "steer_left" },
+      })),
+    });
+    const pids8 = battle8.diagnostics.sandboxes.map((s) => s.stats.pid);
+    assert.strictEqual(new Set(pids8).size, 8, "all 8 battle cars must run in 8 distinct OS processes");
+    const parsed8 = parseKsvFile(battle8.egress.ksvBytes);
+    assert.strictEqual(parsed8.racers.length, 8, "8-car KSV must decode all 8 racers");
+
+    console.log(
+      `  [3/10] PASS 1-Car-1-Sandbox live 4-car & 8-car rekart_phys.wasm battles + 6 hostile worker attack kills (incl. 8ms timeout SIGKILL)`
+    );
+    console.log(
+      `  [4/10] PASS Real .ksv replay export & parseKsvFile roundtrip (4-car=${egress.ksvBytes.length}B, 8-car=${battle8.egress.ksvBytes.length}B, v${parsedKsv.version})`
+    );
+  } finally {
+    delete process.env.REKART_HOST_SECRET_CANARY;
+  }
+}
+
+async function testHardestFirstFailFastTimeTrial() {
+  // Supply tracks in ascending difficulty order; scheduler MUST re-order hardest-first!
+  const tracks = [
+    buildSyntheticArenaTrack({
+      trackId: "track_easy",
+      historicalDnfRate: 0.05,
+      targetDistanceMeters: 12,
+    }),
+    buildSyntheticArenaTrack({
+      trackId: "track_medium",
+      historicalDnfRate: 0.38,
+      targetDistanceMeters: 16,
+    }),
+    buildSyntheticArenaTrack({
+      trackId: "track_hardest",
+      historicalDnfRate: 0.89,
+      targetDistanceMeters: 250, // unreachable in maxSteps=15 -> guaranteed DNF
+    }),
+  ];
+
+  const sortedIds = sortTracksHardestFirst(tracks).map((t) => t.trackId);
+  assert.deepStrictEqual(sortedIds, ["track_hardest", "track_medium", "track_easy"]);
+
+  // Fail-Fast on track #1 (hardest): remaining 2 tracks MUST NOT be evaluated
+  const failRun = await runTimeTrialEvent({
+    runId: "tt_failfast_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "classic_tt",
+    tracks,
+    maxSteps: 15,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
+  });
+
+  assert.strictEqual(failRun.schedule.passed, false);
+  assert.strictEqual(failRun.schedule.failedTrackId, "track_hardest");
+  assert.deepStrictEqual(failRun.schedule.evaluatedTrackIds, ["track_hardest"]);
+  assert.deepStrictEqual(failRun.schedule.skippedTrackIds, ["track_medium", "track_easy"]);
+  assert.strictEqual(failRun.schedule.totalTimeMs, null);
+  assert.strictEqual(failRun.egress.standings[0].dnf, true);
+  assert.strictEqual(failRun.egress.finishTimesMs.track_hardest, null);
+  assert.strictEqual("track_medium" in failRun.egress.finishTimesMs, false);
+  assert.strictEqual("track_easy" in failRun.egress.finishTimesMs, false);
+
+  // Passing multi-track TT verifies hardest-first ordering & summed totalTimeMs
+  const passTracks = [
+    buildSyntheticArenaTrack({ trackId: "tt_easy_pass", historicalDnfRate: 0.1, targetDistanceMeters: 10 }),
+    buildSyntheticArenaTrack({ trackId: "tt_hard_pass", historicalDnfRate: 0.72, targetDistanceMeters: 14 }),
+  ];
+  const passRun = await runTimeTrialEvent({
+    runId: "tt_pass_002",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "classic_tt",
+    tracks: passTracks,
+    maxSteps: 50,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
+  });
+
+  assert.strictEqual(passRun.schedule.passed, true);
+  assert.deepStrictEqual(passRun.schedule.evaluatedTrackIds, ["tt_hard_pass", "tt_easy_pass"]);
+  assert.deepStrictEqual(passRun.schedule.skippedTrackIds, []);
+  const sumMs =
+    passRun.egress.finishTimesMs.tt_hard_pass + passRun.egress.finishTimesMs.tt_easy_pass;
+  assert.strictEqual(passRun.schedule.totalTimeMs, sumMs);
+  assert.strictEqual(passRun.egress.standings[0].finishTimeMs, sumMs);
+
+  console.log(
+    `  [5/10] PASS Hardest-First Fail-Fast TT (aborted on track #1 "${failRun.schedule.failedTrackId}", skipped ${failRun.schedule.skippedTrackIds.length} tracks; 2-track pass=${sumMs}ms)`
+  );
+}
+
+async function testQuotaGovernanceRotationAndEngineIsolation() {
+  let fakeNowMs = Date.parse("2026-12-09T04:00:00.000Z");
+  const ledger = createQuotaLedger({
+    bannedKartIds: ["banned_proto_999"],
+    getNowMs: () => fakeNowMs,
+  });
+
+  assert.strictEqual(DAILY_COMPUTE_POINTS, 100);
+  assert.deepStrictEqual(SUBMISSION_POINT_COSTS, {
+    single_tt: 1,
+    classic_tt: 5,
+    all_tt: 20,
+    battle_update: 5,
+  });
+
+  // No GitHub account-age restriction by default (0-day account registers immediately)
+  const regNewbie = ledger.registerTeam({
+    teamId: "team_newbie",
+    githubUserId: "gh_new_1",
+    githubLogin: "freshdev",
+    accountAgeDays: 0,
+  });
+  assert.strictEqual(regNewbie.teamId, "team_newbie");
+
+  // Optional non-zero minAccountAgeDays override still works if configured explicitly
+  const gatedLedger = createQuotaLedger({ minAccountAgeDays: 30 });
+  assert.throws(
+    () =>
+      gatedLedger.registerTeam({
+        teamId: "team_gated",
+        githubUserId: "gh_gated_1",
+        githubLogin: "freshdev2",
+        accountAgeDays: 12,
+      }),
+    (err) => err && err.code === "GITHUB_ACCOUNT_TOO_NEW"
+  );
+  gatedLedger.approveManualWhitelist("gh_gated_1", "verified");
+  assert.strictEqual(
+    gatedLedger.registerTeam({
+      teamId: "team_gated",
+      githubUserId: "gh_gated_1",
+      githubLogin: "freshdev2",
+      accountAgeDays: 12,
+    }).teamId,
+    "team_gated"
+  );
+
+  // Standard account registration
+  ledger.registerTeam({
+    teamId: "team_alpha",
+    githubUserId: "gh_1001",
+    githubLogin: "alice",
+  });
+
+  // Strict 1-user = 1-team gate (cannot create second team or join another team)
+  assert.throws(
+    () =>
+      ledger.registerTeam({
+        teamId: "team_duplicate",
+        githubUserId: "gh_1001",
+        githubLogin: "alice",
+        accountAgeDays: 45,
+      }),
+    (err) => err && err.code === "ONE_ACCOUNT_ONE_TEAM"
+  );
+  assert.throws(
+    () =>
+      ledger.addTeamMember({
+        teamId: "team_newbie",
+        githubUserId: "gh_1001",
+        githubLogin: "alice",
+        accountAgeDays: 45,
+      }),
+    (err) => err && err.code === "ONE_ACCOUNT_ONE_TEAM"
+  );
+
+  // Daily 100 compute points consumption (1 + 5 + 15 + 5 = 26 -> 74 left)
+  const meas = sha256Hex("rekart-judge-v2");
+  const enclave = createTeeEnclave({ measurementSha256: meas });
+  const nonce = "quota-test-nonce-1234";
+  const report = enclave.getAttestationReport({ nonce });
+  const env1 = encryptSubmissionEnvelope(Buffer.from("payload_v1"), report, {
+    expectedMeasurementSha256: meas,
+    expectedNonce: nonce,
+    trustedRootPublicKeyPem: enclave.rootPublicKeyPem,
+  });
+  const env2 = encryptSubmissionEnvelope(Buffer.from("payload_v2"), report, {
+    expectedMeasurementSha256: meas,
+    expectedNonce: nonce,
+    trustedRootPublicKeyPem: enclave.rootPublicKeyPem,
+  });
+
+  // Banned kart rejected without deducting points
+  assert.throws(
+    () =>
+      ledger.recordEncryptedSubmission({
+        teamId: "team_alpha",
+        submissionId: "sub_banned",
+        mode: "single_tt",
+        engineId: "rekart_phys",
+        leaderboardId: "rekart_phys:single_tt",
+        kartId: "banned_proto_999",
+        envelope: env1,
+      }),
+    (err) => err && err.code === "BANNED_KART"
+  );
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").remaining, 100);
+
+  // Plaintext submission rejected
+  assert.throws(
+    () =>
+      ledger.recordEncryptedSubmission({
+        teamId: "team_alpha",
+        submissionId: "sub_plain",
+        mode: "single_tt",
+        engineId: "rekart_phys",
+        leaderboardId: "rekart_phys:single_tt",
+        kartId: "demo_kart",
+        envelope: { weights: "plaintext" },
+      }),
+    (err) => err && err.code === "PLAINTEXT_SUBMISSION_FORBIDDEN"
+  );
+
+  // Record 1/5/15/5 encrypted submissions
+  ledger.recordEncryptedSubmission({
+    teamId: "team_alpha",
+    submissionId: "sub_single",
+    mode: "single_tt",
+    engineId: "rekart_phys",
+    leaderboardId: "rekart_phys:single_tt",
+    envelope: env1,
+  });
+  ledger.recordEncryptedSubmission({
+    teamId: "team_alpha",
+    submissionId: "sub_classic",
+    mode: "classic_tt",
+    engineId: "rekart_phys",
+    leaderboardId: "rekart_phys:classic_tt",
+    envelope: env1,
+  });
+  ledger.recordEncryptedSubmission({
+    teamId: "team_alpha",
+    submissionId: "sub_all",
+    mode: "all_tt",
+    engineId: "rekart_phys",
+    leaderboardId: "rekart_phys:all_tt",
+    envelope: env1,
+  });
+  const b1 = ledger.recordEncryptedSubmission({
+    teamId: "team_alpha",
+    submissionId: "sub_battle_v1",
+    mode: "battle_update",
+    engineId: "rekart_phys",
+    leaderboardId: "rekart_phys:battle_classic_pool",
+    envelope: env1,
+  });
+  assert.strictEqual(b1.replacedActiveSubmissionId, null);
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").spent, 31);
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").remaining, 69);
+
+  // Updating active battle model replaces v1 (strictly 1 active battle model/team/board)
+  const b2 = ledger.recordEncryptedSubmission({
+    teamId: "team_alpha",
+    submissionId: "sub_battle_v2",
+    mode: "battle_update",
+    engineId: "rekart_phys",
+    leaderboardId: "rekart_phys:battle_classic_pool",
+    envelope: env2,
+  });
+  assert.strictEqual(b2.replacedActiveSubmissionId, "sub_battle_v1");
+  assert.strictEqual(
+    ledger.getActiveBattleModel("team_alpha", "rekart_phys:battle_classic_pool").submissionId,
+    "sub_battle_v2"
+  );
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").remaining, 64);
+
+  // Drain remaining 64 points: 3*20 (60) + 4*1 (4) = 64 -> 0 remaining
+  for (let i = 0; i < 3; i += 1) ledger.consumePoints("team_alpha", "all_tt");
+  for (let i = 0; i < 4; i += 1) ledger.consumePoints("team_alpha", "single_tt");
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").remaining, 0);
+
+  // Exhaustion rejection
+  assert.throws(
+    () => ledger.consumePoints("team_alpha", "single_tt"),
+    (err) => err && err.code === "QUOTA_EXCEEDED"
+  );
+
+  // Daily UTC reset restores full 100 points
+  fakeNowMs += 24 * 60 * 60 * 1000;
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").remaining, 100);
+  ledger.consumePoints("team_alpha", "single_tt");
+  assert.strictEqual(ledger.getQuotaStatus("team_alpha").remaining, 99);
+
+  // One-click irreversible ciphertext purge
+  assert.strictEqual(ledger.getTeamSubmissions("team_alpha").length, 5);
+  const purgeReceipt = ledger.purgeTeamSubmissions("team_alpha");
+  assert.strictEqual(purgeReceipt.irreversible, true);
+  assert.strictEqual(purgeReceipt.purgedCount, 5);
+  assert.ok(purgeReceipt.purgedBytes > 0);
+  assert.strictEqual(purgeReceipt.clearedBattleSlots, 1);
+  assert.deepStrictEqual(ledger.getTeamSubmissions("team_alpha"), []);
+  assert.strictEqual(ledger.getActiveBattleModel("team_alpha", "rekart_phys:battle_classic_pool"), null);
+  enclave.destroy();
+
+  // Symmetric 8-slot rotation (exact Latin square: every team in every slot 1..8 once)
+  const eightTeams = Array.from({ length: 8 }, (_, i) => ({
+    teamId: `team_${i + 1}`,
+    racerId: `bot_${i + 1}`,
+  }));
+  const schedule8 = buildSymmetricGridRotations(eightTeams);
+  assert.strictEqual(schedule8.length, 8);
+  const slotCounts = new Map(eightTeams.map((t) => [t.teamId, new Array(8).fill(0)]));
+  for (const round of schedule8) {
+    assert.strictEqual(round.slots.length, 8);
+    for (let s = 0; s < 8; s += 1) {
+      assert.strictEqual(round.slots[s].slotIndex, s);
+      assert.strictEqual(round.slots[s].gridNumber, s + 1);
+      slotCounts.get(round.slots[s].racer.teamId)[s] += 1;
+    }
+  }
+  for (const [teamId, counts] of slotCounts.entries()) {
+    assert.deepStrictEqual(
+      counts,
+      [1, 1, 1, 1, 1, 1, 1, 1],
+      `${teamId} must occupy every grid slot 1..8 exactly once`
+    );
+  }
+
+  // Plackett-Luce 8-car rating properties (zero-sum, rank-monotonic, upset bonus)
+  const plEqual = updatePlackettLuceRatings(
+    eightTeams.map((t, i) => ({
+      teamId: t.teamId,
+      rank: i + 1,
+      rating: 1500,
+      engineId: "rekart_phys",
+    })),
+    { engineId: "rekart_phys" }
+  );
+  const plSum = plEqual.reduce((a, b) => a + b.delta, 0);
+  assert.ok(Math.abs(plSum) < 0.01, `8-car Plackett-Luce must be zero-sum (got ${plSum})`);
+  for (let i = 0; i < 7; i += 1) {
+    assert.ok(plEqual[i].delta > plEqual[i + 1].delta, "Plackett-Luce must be strictly rank-monotonic");
+  }
+  const plUpset = updatePlackettLuceRatings(
+    [
+      { teamId: "underdog", rank: 1, rating: 1300, engineId: "rekart_phys" },
+      { teamId: "favorite", rank: 2, rating: 1700, engineId: "rekart_phys" },
+    ],
+    { engineId: "rekart_phys" }
+  );
+  const plExpected = updatePlackettLuceRatings(
+    [
+      { teamId: "favorite", rank: 1, rating: 1700, engineId: "rekart_phys" },
+      { teamId: "underdog", rank: 2, rating: 1300, engineId: "rekart_phys" },
+    ],
+    { engineId: "rekart_phys" }
+  );
+  assert.ok(plUpset[0].delta > plExpected[0].delta * 3, "upset win must grant much larger rating gain");
+
+  // Strict `rekart_phys` vs `kartsim` leaderboard isolation (`assertSameEngineLeaderboard`)
+  assert.strictEqual(
+    resolveArenaLeaderboardId("rekart_phys", "battle_classic_pool"),
+    "rekart_phys:battle_classic_pool"
+  );
+  assert.strictEqual(
+    resolveArenaLeaderboardId("kartsim", "battle_classic_pool"),
+    "kartsim:battle_classic_pool"
+  );
+  assert.throws(
+    () => assertSameEngineLeaderboard({ engineId: "rekart_phys" }, { engineId: "kartsim" }),
+    /Cross-engine leaderboard comparison forbidden/
+  );
+  assert.throws(
+    () =>
+      updatePlackettLuceRatings([
+        { teamId: "a", rank: 1, rating: 1500, engineId: "rekart_phys" },
+        { teamId: "b", rank: 2, rating: 1500, engineId: "kartsim" },
+      ]),
+    /Cross-engine leaderboard comparison forbidden/
+  );
+
+  // Live Option A BYOE secondary `kartsim` engine run via race-runner + strict engine binding
+  const mockKartSimSha = sha256Hex("kartsim-byoe-engine-v1");
+  const mockKartSimModule = {
+    engineSha256: mockKartSimSha,
+    quatOrder: "wxyz",
+    async createSession() {
+      let pos = [0, 0, 0];
+      let timeMs = 0;
+      return {
+        loadTrack() {},
+        loadKart() {},
+        reset(pose) {
+          pos = [...pose.position];
+          timeMs = 0;
+          return { timeMs, position: pos, orientation: [1, 0, 0, 0], velocity: [0, 0, 0], grounded: true };
+        },
+        step(dtMs, ctrl) {
+          timeMs += dtMs;
+          const dz = ctrl.up ? 2.0 : 0; // Y-up +Z corresponds to Z-up -Y forward
+          pos = [pos[0], pos[1], pos[2] + dz];
+          return {
+            timeMs,
+            position: pos,
+            orientation: [1, 0, 0, 0],
+            velocity: [0, 0, dz / (dtMs / 1000)],
+            forwardSpeed: ctrl.up ? 62.5 : 0,
+            speedKmh: ctrl.up ? 225 : 0,
+            grounded: true,
+          };
+        },
+        dispose() {},
+      };
+    },
+  };
+
+  const ksMatch = await runBattleMatch({
+    runId: "kartsim_iso_001",
+    engineId: ARENA_ENGINE_IDS.SECONDARY,
+    boardKey: "single_tt_highway",
+    track: buildSyntheticArenaTrack({ trackId: "highway_demo", targetDistanceMeters: 10 }),
+    maxSteps: 20,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    kartsimModule: mockKartSimModule,
+    racers: [
+      { racerId: "ks_bot_1", teamId: "team_ks_1", engineId: "kartsim", botSpec: { kind: "builtin", policy: "straight" } },
+    ],
+  });
+  assert.strictEqual(ksMatch.egress.engineId, "kartsim");
+  assert.strictEqual(ksMatch.egress.engineSha256, mockKartSimSha);
+  assert.strictEqual(ksMatch.egress.leaderboardId, "kartsim:single_tt_highway");
+  assert.strictEqual(ksMatch.egress.standings[0].dnf, false);
+
+  // Mixing a rekart_phys racer into a kartsim match MUST fail closed!
+  await assert.rejects(
+    () =>
+      runBattleMatch({
+        runId: "mixed_forbidden",
+        engineId: ARENA_ENGINE_IDS.SECONDARY,
+        boardKey: "single_tt_highway",
+        kartsimModule: mockKartSimModule,
+        racers: [{ racerId: "rp_bot", teamId: "team_rp", engineId: "rekart_phys" }],
+      }),
+    /Cross-engine leaderboard comparison forbidden/
+  );
+
+  console.log(
+    "  [6/10] PASS Quota ledger (100pts 1/5/20/5 + reset + GitHub 30d/1-user-1-team + purge), 8-slot rotation, Plackett-Luce & rekart_phys/kartsim isolation"
+  );
+}
+
+async function testLiveRekartPhysCollisionAndDraftLockstep() {
+  // Neutral default driverId check (no legacy character ID leaks)
+  const sampleGhost = buildGhostRecordFromFrames({
+    trackId: "arena_floor",
+    frames: [
+      { timeMs: 0, position: [0, 120, 0.25], orientation: [1, 0, 0, 0], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+      { timeMs: 32, position: [0, 119, 0.25], orientation: [1, 0, 0, 0], velocity: [0, -10, 0], speedKmh: 36, grounded: true },
+    ],
+    masks: [0, 1],
+  });
+  assert.strictEqual(sampleGhost.driverId, "demo_driver");
+
+  // 1. Live 2-car converging side-swipe collision vs isolated solo run
+  const collideTrack = buildSyntheticArenaTrack({
+    trackId: "arena_collision_lab",
+    targetDistanceMeters: 500,
+  });
+
+  const soloBaseline = await runBattleMatch({
+    runId: "collision_solo_baseline",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "collision_verify",
+    track: collideTrack,
+    maxSteps: 36,
+    stepDtMs: 32,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racers: [
+      {
+        racerId: "car_a",
+        teamId: "team_a",
+        slotIndex: 0,
+        botSpec: { kind: "builtin", policy: "steer_left", params: { turnAfterStep: 2 } },
+      },
+    ],
+  });
+
+  const twoCarCollide = await runBattleMatch({
+    runId: "collision_live_2car",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "collision_verify",
+    track: collideTrack,
+    maxSteps: 36,
+    stepDtMs: 32,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: true,
+    racers: [
+      {
+        racerId: "car_a",
+        teamId: "team_a",
+        slotIndex: 0,
+        botSpec: { kind: "builtin", policy: "steer_left", params: { turnAfterStep: 2 } },
+      },
+      {
+        racerId: "car_b",
+        teamId: "team_b",
+        slotIndex: 1,
+        botSpec: { kind: "builtin", policy: "steer_right", params: { turnAfterStep: 2 } },
+      },
+    ],
+  });
+
+  assert.strictEqual(twoCarCollide.diagnostics.multiplayerPhysicsActive, true);
+  assert.ok(
+    twoCarCollide.diagnostics.collisionEvents > 0,
+    `expected live rekart_phys collisionEvents > 0, got ${twoCarCollide.diagnostics.collisionEvents}`
+  );
+  const soloCarA = soloBaseline.diagnostics.sandboxes[0];
+  const battleCarA = twoCarCollide.diagnostics.sandboxes[0];
+  const battleCarB = twoCarCollide.diagnostics.sandboxes[1];
+  assert.ok(battleCarA.collisionCount > 0, "car_a must receive live collision impulse");
+  assert.ok(battleCarB.collisionCount > 0, "car_b must receive live collision impulse");
+
+  const lateralDeflectionM = Math.abs(battleCarA.finalPosition[0] - soloCarA.finalPosition[0]);
+  const velocityDeflectionMps = Math.hypot(
+    battleCarA.finalVelocity[0] - soloCarA.finalVelocity[0],
+    battleCarA.finalVelocity[1] - soloCarA.finalVelocity[1],
+    battleCarA.finalVelocity[2] - soloCarA.finalVelocity[2]
+  );
+  assert.ok(
+    lateralDeflectionM > 0.1,
+    `expected measurable lateral deflection > 0.1m vs solo baseline (got ${lateralDeflectionM.toFixed(4)}m)`
+  );
+  assert.ok(
+    velocityDeflectionMps > 0.5,
+    `expected measurable velocity deflection > 0.5m/s vs solo baseline (got ${velocityDeflectionMps.toFixed(4)}m/s)`
+  );
+
+  // 2. Live 2-car slipstream / draft state machine + DRAFT physics boost vs solo run
+  const draftTrack = buildSyntheticArenaTrack({
+    trackId: "arena_draft_lab",
+    minX: 0,
+    maxX: 200,
+    minY: 0,
+    maxY: 1200,
+    targetDistanceMeters: 800,
+  });
+  const followerStartPose = {
+    ...draftTrack.startPose,
+    position: [0, 260, 0.25],
+  };
+  const leaderStartPose = {
+    ...draftTrack.startPose,
+    position: [0, 253, 0.25], // 7m ahead along -Y driving axis
+  };
+
+  const soloFollower = await runBattleMatch({
+    runId: "draft_solo_follower",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "draft_verify",
+    track: draftTrack,
+    maxSteps: 165,
+    stepDtMs: 32,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racers: [
+      {
+        racerId: "follower",
+        teamId: "team_follow",
+        slotIndex: 0,
+        startPose: followerStartPose,
+        botSpec: { kind: "builtin", policy: "straight" },
+      },
+    ],
+  });
+
+  const draftBattle = await runBattleMatch({
+    runId: "draft_live_2car",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "draft_verify",
+    track: draftTrack,
+    maxSteps: 165,
+    stepDtMs: 32,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racers: [
+      {
+        racerId: "leader",
+        teamId: "team_lead",
+        slotIndex: 0,
+        startPose: leaderStartPose,
+        botSpec: { kind: "builtin", policy: "straight" },
+      },
+      {
+        racerId: "follower",
+        teamId: "team_follow",
+        slotIndex: 1,
+        startPose: followerStartPose,
+        botSpec: { kind: "builtin", policy: "straight" },
+      },
+    ],
+  });
+
+  assert.ok(
+    draftBattle.diagnostics.draftChargingSteps > 0,
+    `expected draftChargingSteps > 0, got ${draftBattle.diagnostics.draftChargingSteps}`
+  );
+  assert.ok(
+    draftBattle.diagnostics.draftSteps > 0,
+    `expected active slipstream draftSteps > 0, got ${draftBattle.diagnostics.draftSteps}`
+  );
+  const followerDiag = draftBattle.diagnostics.sandboxes[1];
+  const soloFollowerDiag = soloFollower.diagnostics.sandboxes[0];
+  assert.ok(followerDiag.draftActiveSteps > 0, "follower must activate slipstream draft");
+  assert.ok(
+    followerDiag.distanceMeters > soloFollowerDiag.distanceMeters + 0.5,
+    `expected slipstream follower distance (${followerDiag.distanceMeters}m) > solo (${soloFollowerDiag.distanceMeters}m)`
+  );
+
+  console.log(
+    `  [7/10] PASS Real rekart_phys multi-car collision (events=${twoCarCollide.diagnostics.collisionEvents}, latDeflect=${lateralDeflectionM.toFixed(3)}m, velDeflect=${velocityDeflectionMps.toFixed(3)}m/s) & slipstream draft (activeSteps=${draftBattle.diagnostics.draftSteps}, gain=+${(followerDiag.distanceMeters - soloFollowerDiag.distanceMeters).toFixed(2)}m)`
+  );
+}
+
+async function testRealDualComponentSubmissionBattle() {
+  assert.ok(fs.existsSync(path.join(RULE_BOT_DIR, "manifest.json")), "01_rule_bot manifest.json missing");
+  assert.ok(fs.existsSync(path.join(RULE_BOT_DIR, "sampler.mjs")), "01_rule_bot sampler.mjs missing");
+  assert.ok(fs.existsSync(path.join(RULE_BOT_DIR, "model.onnx")), "01_rule_bot model.onnx missing");
+
+  const track = buildSyntheticArenaTrack({
+    trackId: "arena_submission_battle",
+    targetDistanceMeters: 25,
+  });
+
+  // 1. Live 2-car battle with BOTH cars running real `01_rule_bot` (`submission-dir`) in 2 separate OS processes
+  const dirBattle = await runBattleMatch({
+    runId: "real_submission_dir_2car",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "battle_submission_e2e",
+    track,
+    maxSteps: 75,
+    stepDtMs: 32,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    initTimeoutMs: 8000,
+    exportKsv: true,
+    racers: [
+      {
+        racerId: "rule_bot_p1",
+        teamId: "team_rule_1",
+        slotIndex: 0,
+        botSpec: { kind: "submission-dir", dirPath: RULE_BOT_DIR },
+      },
+      {
+        racerId: "rule_bot_p2",
+        teamId: "team_rule_2",
+        slotIndex: 1,
+        botSpec: { kind: "submission-dir", dirPath: RULE_BOT_DIR },
+      },
+    ],
+  });
+
+  const dirPids = dirBattle.diagnostics.sandboxes.map((s) => s.stats.pid);
+  assert.strictEqual(new Set(dirPids).size, 2, "both real submissions must run in distinct OS processes");
+  for (const pid of dirPids) {
+    assert.notStrictEqual(pid, process.pid);
+  }
+  for (const sb of dirBattle.diagnostics.sandboxes) {
+    assert.strictEqual(sb.disqualified, false, `submission ${sb.racerId} failed: ${JSON.stringify(sb.violation)}`);
+    assert.strictEqual(sb.finished, true, `expected ${sb.racerId} to finish`);
+    assert.ok(
+      sb.stats.totalQueries >= 20,
+      `expected ${sb.racerId} sampler.mjs to invoke live sync geometry queries (got ${sb.stats.totalQueries})`
+    );
+  }
+  const parsedDirKsv = parseKsvFile(dirBattle.egress.ksvBytes);
+  assert.strictEqual(parsedDirKsv.racers.length, 2);
+
+  // 2. Pack `01_rule_bot` into an in-memory .zip, encrypt with AMD SEV-SNP SHA-384 TEE enclave,
+  //    decrypt strictly in RAM, and execute BOTH cars via `submission-zip` (zero plaintext disk writes!)
+  const zipBytes = zipSync({
+    "manifest.json": new Uint8Array(fs.readFileSync(path.join(RULE_BOT_DIR, "manifest.json"))),
+    "sampler.mjs": new Uint8Array(fs.readFileSync(path.join(RULE_BOT_DIR, "sampler.mjs"))),
+    "model.onnx": new Uint8Array(fs.readFileSync(path.join(RULE_BOT_DIR, "model.onnx"))),
+  });
+
+  const meas256 = sha256Hex("rekart-judge-submission-e2e-image");
+  const meas384 = sha384Hex("amd-sev-snp-launch-digest-submission-e2e");
+  const signer = createSimulatedSevSnpSigner();
+  const enclave = createTeeEnclave({
+    measurementSha256: meas256,
+    launchMeasurementSha384: meas384,
+    attestationSigner: signer,
+  });
+  try {
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const report = enclave.getAttestationReport({ nonce });
+    const envelope = encryptSubmissionEnvelope(
+      zipBytes,
+      report,
+      {
+        expectedMeasurementSha256: meas256,
+        expectedLaunchMeasurementSha384: meas384,
+        expectedNonce: nonce,
+        trustedRootPublicKeyPem: signer.rootPublicKeyPem,
+      },
+      { teamId: "team_rule_zip", submissionId: "sub_rule_zip_001", kartId: "demo_kart" }
+    );
+
+    let decryptedRef = null;
+    const zipBattle = await enclave.withDecryptedSubmission(envelope, async (plaintextZipBuf) => {
+      decryptedRef = plaintextZipBuf;
+      return runBattleMatch({
+        runId: "real_submission_zip_2car",
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        boardKey: "battle_submission_e2e",
+        track,
+        maxSteps: 75,
+        stepDtMs: 32,
+        stepTimeoutMs: 120,
+        firstStepTimeoutMs: 300,
+        initTimeoutMs: 8000,
+        exportKsv: true,
+        racers: [
+          {
+            racerId: "rule_zip_p1",
+            teamId: "team_zip_1",
+            slotIndex: 0,
+            botSpec: { kind: "submission-zip", zipBytes: plaintextZipBuf },
+          },
+          {
+            racerId: "rule_zip_p2",
+            teamId: "team_zip_2",
+            slotIndex: 1,
+            botSpec: { kind: "submission-zip", zipBytes: plaintextZipBuf },
+          },
+        ],
+      });
+    });
+
+    assert.strictEqual(enclave.stats.diskWrites, 0);
+    assert.ok(decryptedRef.every((b) => b === 0), "decrypted zip buffer must be zeroized in RAM");
+    const zipPids = zipBattle.diagnostics.sandboxes.map((s) => s.stats.pid);
+    assert.strictEqual(new Set(zipPids).size, 2);
+    for (let i = 0; i < 2; i += 1) {
+      assert.strictEqual(zipBattle.diagnostics.sandboxes[i].finished, true);
+      assert.strictEqual(
+        zipBattle.diagnostics.sandboxes[i].stats.totalQueries,
+        dirBattle.diagnostics.sandboxes[i].stats.totalQueries,
+        "submission-zip and submission-dir must execute identical geometry queries"
+      );
+      assert.strictEqual(
+        zipBattle.egress.standings[i].finishTimeMs,
+        dirBattle.egress.standings[i].finishTimeMs,
+        "submission-zip and submission-dir must produce deterministic identical finish times"
+      );
+    }
+
+    console.log(
+      `  [8/10] PASS Real dual-component submission 2-car battle (01_rule_bot dir & TEE in-RAM zip, queries=${dirBattle.diagnostics.sandboxes[0].stats.totalQueries}/${dirBattle.diagnostics.sandboxes[1].stats.totalQueries}, finish=${dirBattle.egress.standings[0].finishTimeMs}ms/${dirBattle.egress.standings[1].finishTimeMs}ms)`
+    );
+  } finally {
+    enclave.destroy();
+  }
+}
+
+async function testTasAutoTaggingAndEgressSanitization() {
+  const track = buildSyntheticArenaTrack({
+    trackId: "arena_tas_probe_track",
+    historicalDnfRate: 0.2,
+    targetDistanceMeters: 25,
+  });
+
+  // 1. Open-loop memorized key-script bot MUST be tagged TAS (confidence="high", OPEN_LOOP_ZERO_FEEDBACK)
+  //    while its Time Trial result stays VALID & SCORED (never rejected/disqualified!).
+  const openLoopScriptCode = `
+    function step(_frame, _opponents, _ctx, stepIndex) {
+      if (stepIndex < 8) return BITS.UP;
+      if (stepIndex < 16) return BITS.UP | BITS.LEFT | BITS.SHIFT;
+      if (stepIndex < 24) return BITS.UP | BITS.RIGHT;
+      return BITS.UP | BITS.CTRL;
+    }
+  `;
+  const openLoopTt = await runTimeTrialEvent({
+    runId: "tt_tas_open_loop_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "classic_tt",
+    tracks: [track],
+    maxSteps: 60,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racer: {
+      racerId: "memorized_tape_bot",
+      teamId: "team_tas_tape",
+      botSpec: { kind: "inline", code: openLoopScriptCode },
+    },
+  });
+
+  assert.strictEqual(openLoopTt.schedule.passed, true, "TAS submission must NOT be rejected");
+  assert.strictEqual(openLoopTt.egress.standings[0].dnf, false, "TAS finish must remain scored");
+  assert.ok(openLoopTt.egress.standings[0].finishTimeMs > 0, "TAS finishTimeMs must be preserved");
+  assert.deepStrictEqual(openLoopTt.egress.tasClassification, {
+    isTas: true,
+    tag: "TAS",
+    confidence: "high",
+    reasons: ["OPEN_LOOP_ZERO_FEEDBACK"],
+  });
+  assert.strictEqual(openLoopTt.tasAnalysis.schema, TAS_CLASSIFICATION_SCHEMA);
+  assert.ok(openLoopTt.tasAnalysis.metrics.perturbationMatchRate >= 0.98);
+  assert.ok(openLoopTt.tasAnalysis.metrics.stateDivergenceM >= 0.35);
+
+  // 2. High-frequency single-step (32ms) key chirping bot triggers SUPERHUMAN_FRAME_CHIRPING.
+  //    Use a closed-loop centerline follower that chirps drift/boost every single step so it
+  //    isolates Rule 3 (confidence="medium", SUPERHUMAN_FRAME_CHIRPING) without triggering open-loop.
+  const closedLoopChirperCode = `
+    async function step(frame, _opponents, ctx, stepIndex) {
+      const near = await ctx.queryCourseNearest(frame.position);
+      const dx = (near && Array.isArray(near.point) ? near.point[0] : 0) - frame.position[0];
+      const right = Array.isArray(frame.right) ? frame.right : [1, 0, 0];
+      const latErr = dx * right[0];
+      let mask = BITS.UP;
+      if (latErr > 0.35) mask |= BITS.RIGHT;
+      else if (latErr < -0.35) mask |= BITS.LEFT;
+      if (stepIndex % 2 === 0) mask |= BITS.CTRL;
+      return mask;
+    }
+  `;
+  const chirperTt = await runTimeTrialEvent({
+    runId: "tt_tas_chirper_002",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "classic_tt",
+    tracks: [track],
+    maxSteps: 60,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racer: {
+      racerId: "chirping_bot",
+      teamId: "team_chirp",
+      botSpec: { kind: "inline", code: closedLoopChirperCode },
+    },
+  });
+
+  assert.strictEqual(chirperTt.schedule.passed, true, "chirping TAS must still be scored");
+  assert.strictEqual(chirperTt.egress.tasClassification.isTas, true);
+  assert.strictEqual(chirperTt.egress.tasClassification.tag, "TAS");
+  assert.strictEqual(chirperTt.egress.tasClassification.confidence, "medium");
+  assert.deepStrictEqual(chirperTt.egress.tasClassification.reasons, ["SUPERHUMAN_FRAME_CHIRPING"]);
+  assert.ok(chirperTt.tasAnalysis.metrics.effectiveChirpingRateHz > 12.0);
+
+  // Also verify combined open-loop + chirping escalates confidence to "high" with both reasons
+  const chirpNom = Array.from({ length: 24 }, (_, i) => (i % 2 === 0 ? 1 | 4 : 1 | 8));
+  const combinedAnalysis = analyzeActionTraceForTas(chirpNom, chirpNom.slice(), {
+    stepDtMs: 32,
+    stateDivergenceM: 0.65,
+  });
+  assert.strictEqual(combinedAnalysis.isTas, true);
+  assert.strictEqual(combinedAnalysis.tag, "TAS");
+  assert.strictEqual(combinedAnalysis.confidence, "high");
+  assert.deepStrictEqual(combinedAnalysis.reasons, [
+    "OPEN_LOOP_ZERO_FEEDBACK",
+    "SUPERHUMAN_FRAME_CHIRPING",
+  ]);
+
+  // Verify fragile memorization collapse (`PERTURBATION_MEMORIZATION_COLLAPSE`)
+  const nomTape = Array.from({ length: 20 }, () => 1 | 4);
+  const pertTape = nomTape.slice();
+  pertTape[19] = 1; // 19/20 = 0.95 (>= 0.90, < 0.98)
+  const collapseRes = classifySubmissionTas({
+    declaredTas: false,
+    nominalRun: { masks: nomTape, finished: true, stepDtMs: 32 },
+    perturbedRun: { masks: pertTape, finished: false, probeTruncated: false, stepDtMs: 32 },
+  });
+  assert.strictEqual(collapseRes.isTas, true);
+  assert.strictEqual(collapseRes.tag, "TAS");
+  assert.strictEqual(collapseRes.confidence, "high");
+  assert.deepStrictEqual(collapseRes.reasons, ["PERTURBATION_MEMORIZATION_COLLAPSE"]);
+
+  // Truncated probe must NOT falsely trigger PERTURBATION_MEMORIZATION_COLLAPSE
+  const truncatedRes = classifySubmissionTas({
+    declaredTas: false,
+    nominalRun: { masks: nomTape, finished: true, stepDtMs: 32 },
+    perturbedRun: { masks: pertTape, finished: false, probeTruncated: true, stepDtMs: 32 },
+  });
+  assert.strictEqual(truncatedRes.isTas, false);
+  assert.strictEqual(truncatedRes.tag, "AI");
+
+  // 3. Closed-loop reactive `course_follower` bot (steers back toward centerline under +0.45m/+2.5deg offset)
+  //    MUST be tagged `{ isTas: false, tag: "AI", confidence: "none", reasons: [] }`!
+  const followerTt = await runTimeTrialEvent({
+    runId: "tt_ai_follower_003",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "classic_tt",
+    tracks: [track],
+    maxSteps: 60,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racer: {
+      racerId: "reactive_ai_follower",
+      teamId: "team_reactive_ai",
+      botSpec: { kind: "builtin", policy: "course_follower" },
+    },
+  });
+
+  assert.strictEqual(followerTt.schedule.passed, true);
+  assert.strictEqual(followerTt.egress.standings[0].dnf, false);
+  assert.deepStrictEqual(followerTt.egress.tasClassification, {
+    isTas: false,
+    tag: "AI",
+    confidence: "none",
+    reasons: [],
+  });
+  assert.ok(
+    followerTt.tasAnalysis.metrics.perturbationMatchRate < 0.98,
+    `expected course_follower matchRate < 0.98, got ${followerTt.tasAnalysis.metrics.perturbationMatchRate}`
+  );
+
+  // 4. `declaredTas: true` immediately tags `{ isTas: true, tag: "TAS", confidence: "declared", reasons: ["DECLARED_TAS"] }`
+  //    both via explicit `racer.declaredTas` AND automatically via `manifest.json` in submission-dir / submission-zip!
+  const declaredDirectTt = await runTimeTrialEvent({
+    runId: "tt_declared_tas_004",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "classic_tt",
+    tracks: [track],
+    maxSteps: 60,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racer: {
+      racerId: "honest_tas_bot",
+      teamId: "team_honest_tas",
+      declaredTas: true,
+      botSpec: { kind: "builtin", policy: "course_follower" },
+    },
+  });
+  assert.strictEqual(declaredDirectTt.schedule.passed, true);
+  assert.deepStrictEqual(declaredDirectTt.egress.tasClassification, {
+    isTas: true,
+    tag: "TAS",
+    confidence: "declared",
+    reasons: ["DECLARED_TAS"],
+  });
+  assert.strictEqual(declaredDirectTt.tasAnalysis.metrics.probeSkipped, true);
+
+  // Automatic manifest.json `declaredTas: true` read for `submission-dir` & `submission-zip`
+  const tmpSubDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-tas-manifest-"));
+  try {
+    const baseManifest = JSON.parse(fs.readFileSync(path.join(RULE_BOT_DIR, "manifest.json"), "utf8"));
+    const tasManifestBytes = Buffer.from(
+      JSON.stringify({ ...baseManifest, declaredTas: true }, null, 2),
+      "utf8"
+    );
+    const samplerBytes = fs.readFileSync(path.join(RULE_BOT_DIR, "sampler.mjs"));
+    const modelBytes = fs.readFileSync(path.join(RULE_BOT_DIR, "model.onnx"));
+    fs.writeFileSync(path.join(tmpSubDir, "manifest.json"), tasManifestBytes);
+    fs.writeFileSync(path.join(tmpSubDir, "sampler.mjs"), samplerBytes);
+    fs.writeFileSync(path.join(tmpSubDir, "model.onnx"), modelBytes);
+
+    const declaredDirTt = await runTimeTrialEvent({
+      runId: "tt_declared_dir_005",
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      boardKey: "classic_tt",
+      tracks: [track],
+      maxSteps: 65,
+      stepTimeoutMs: 120,
+      firstStepTimeoutMs: 300,
+      initTimeoutMs: 8000,
+      exportKsv: false,
+      racer: {
+        racerId: "manifest_tas_dir",
+        teamId: "team_manifest_dir",
+        botSpec: { kind: "submission-dir", dirPath: tmpSubDir },
+      },
+    });
+    assert.strictEqual(declaredDirTt.schedule.passed, true);
+    assert.deepStrictEqual(declaredDirTt.egress.tasClassification, {
+      isTas: true,
+      tag: "TAS",
+      confidence: "declared",
+      reasons: ["DECLARED_TAS"],
+    });
+
+    const tasZipBytes = zipSync({
+      "manifest.json": new Uint8Array(tasManifestBytes),
+      "sampler.mjs": new Uint8Array(samplerBytes),
+      "model.onnx": new Uint8Array(modelBytes),
+    });
+    const declaredZipTt = await runTimeTrialEvent({
+      runId: "tt_declared_zip_006",
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      boardKey: "classic_tt",
+      tracks: [track],
+      maxSteps: 65,
+      stepTimeoutMs: 120,
+      firstStepTimeoutMs: 300,
+      initTimeoutMs: 8000,
+      exportKsv: false,
+      racer: {
+        racerId: "manifest_tas_zip",
+        teamId: "team_manifest_zip",
+        botSpec: { kind: "submission-zip", zipBytes: tasZipBytes },
+      },
+    });
+    assert.strictEqual(declaredZipTt.schedule.passed, true);
+    assert.deepStrictEqual(declaredZipTt.egress.tasClassification, {
+      isTas: true,
+      tag: "TAS",
+      confidence: "declared",
+      reasons: ["DECLARED_TAS"],
+    });
+  } finally {
+    fs.rmSync(tmpSubDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+
+  // 5. `whitelistEgress` MUST strip any smuggled extra keys inside `tasClassification`
+  //    and reject them under `strictReject: true` / `assertNoForbiddenEgress`.
+  const validSha = sha256Hex("rekart-phys-tas-egress-test");
+  const dirtyTasEgress = {
+    runId: "run_tas_egress_001",
+    engineId: "rekart_phys",
+    engineSha256: validSha,
+    leaderboardId: "rekart_phys:classic_tt",
+    finishTimesMs: { arena_tas_probe_track: 1408 },
+    standings: [
+      {
+        rank: 1,
+        racerId: "tas_smuggler",
+        teamId: "team_smuggler",
+        slotIndex: 0,
+        finishTimeMs: 1408,
+        dnf: false,
+        lapsCompleted: 1,
+        distanceMeters: 25.4,
+      },
+    ],
+    ratingDeltas: [],
+    ksvBytes: null,
+    tasClassification: {
+      isTas: true,
+      tag: "TAS",
+      confidence: "high",
+      reasons: ["OPEN_LOOP_ZERO_FEEDBACK"],
+      weights: "SMUGGLED_WEIGHTS",
+      obs: [[1, 2, 3]],
+      logits: [0.9, -0.2],
+      rawMasks: [1, 5, 1, 9],
+      metrics: { perturbationMatchRate: 1.0 },
+    },
+  };
+
+  const tasAudit = inspectEgressCandidate(dirtyTasEgress);
+  assert.strictEqual(tasAudit.clean, false);
+  assert.ok(tasAudit.strippedKeys.includes("tasClassification.weights"));
+  assert.ok(tasAudit.strippedKeys.includes("tasClassification.obs"));
+  assert.ok(tasAudit.strippedKeys.includes("tasClassification.logits"));
+  assert.ok(tasAudit.strippedKeys.includes("tasClassification.rawMasks"));
+  assert.ok(tasAudit.strippedKeys.includes("tasClassification.metrics"));
+  assert.ok(tasAudit.forbiddenKeys.includes("tasClassification.weights"));
+  assert.ok(tasAudit.forbiddenKeys.includes("tasClassification.obs"));
+  assert.ok(tasAudit.forbiddenKeys.includes("tasClassification.logits"));
+  assert.ok(tasAudit.forbiddenKeys.includes("tasClassification.rawMasks"));
+
+  assert.throws(
+    () => assertNoForbiddenEgress(dirtyTasEgress),
+    (err) => err && err.code === "FORBIDDEN_EGRESS"
+  );
+  assert.throws(
+    () => whitelistEgress(dirtyTasEgress, { strictReject: true }),
+    (err) => err && err.code === "FORBIDDEN_EGRESS"
+  );
+
+  const cleanTasEgress = whitelistEgress(dirtyTasEgress);
+  assert.deepStrictEqual(Object.keys(cleanTasEgress), [...EGRESS_ALLOWED_KEYS]);
+  assert.deepStrictEqual(cleanTasEgress.tasClassification, {
+    isTas: true,
+    tag: "TAS",
+    confidence: "high",
+    reasons: ["OPEN_LOOP_ZERO_FEEDBACK"],
+  });
+  assert.deepStrictEqual(Object.keys(cleanTasEgress.tasClassification), [
+    "isTas",
+    "tag",
+    "confidence",
+    "reasons",
+  ]);
+  assert.strictEqual("weights" in cleanTasEgress.tasClassification, false);
+  assert.strictEqual("obs" in cleanTasEgress.tasClassification, false);
+  assert.strictEqual("logits" in cleanTasEgress.tasClassification, false);
+  assert.strictEqual("rawMasks" in cleanTasEgress.tasClassification, false);
+  assert.strictEqual("metrics" in cleanTasEgress.tasClassification, false);
+
+  // Disallowed covert reason string inside `tasClassification.reasons` MUST be rejected fail-closed
+  assert.throws(
+    () =>
+      sanitizeTasClassification({
+        isTas: true,
+        tag: "TAS",
+        confidence: "high",
+        reasons: ["SMUGGLED_SECRET_DATA"],
+      }),
+    /disallowed tasClassification reason/
+  );
+
+  console.log(
+    `  [9/10] PASS TAS auto-tagging (open-loop=${openLoopTt.egress.tasClassification.tag}/${openLoopTt.egress.tasClassification.confidence} scored=${openLoopTt.egress.standings[0].finishTimeMs}ms, chirper=${chirperTt.egress.tasClassification.tag}/${chirperTt.egress.tasClassification.confidence}, reactive=${followerTt.egress.tasClassification.tag}, declared=TAS/declared, egress stripped)`
+  );
+}
+
+async function testPersistentSeasonKmsAndDailySixRoundBattle() {
+  // 1. Persistent Attested Season Key Vault (Cloud KMS / Managed HSM Key Release)
+  //    proving asynchronous multi-day 8-car ciphertext retention across Spot VM restarts.
+  const allowedSha256 = sha256Hex("rekart-judge-season1-reproducible-oci-image");
+  const allowedSha384 = sha384Hex("amd-sev-snp-season1-ovmf-kernel-initrd-launch-digest");
+  const tamperedSha256 = sha256Hex("malicious-backdoored-judge-oci-image");
+  const tamperedSha384 = sha384Hex("malicious-backdoored-sev-snp-launch-digest");
+
+  const hwSigner = createSimulatedSevSnpSigner({ keyId: "amd-sev-snp-vcek-season-v1" });
+  const rogueSigner = createSimulatedSevSnpSigner({ keyId: "untrusted-attacker-signer" });
+
+  const seasonVault = createAttestedSeasonKeyVault({
+    seasonId: "rekart-season-2026-s1",
+    allowedMeasurementSha256: allowedSha256,
+    allowedLaunchMeasurementSha384: allowedSha384,
+    trustedRootPublicKeyPem: hwSigner.rootPublicKeyPem,
+  });
+
+  const pubInfo = seasonVault.getPublicKeyInfo();
+  assert.deepStrictEqual(Object.keys(pubInfo).sort(), [
+    "allowedLaunchMeasurementSha384",
+    "allowedMeasurementSha256",
+    "exportable",
+    "pkSeasonPem",
+    "pkSeasonSha256",
+    "releasePolicyImmutable",
+    "seasonId",
+  ]);
+  assert.strictEqual(pubInfo.exportable, false, "HSM season key must be non-exportable");
+  assert.strictEqual(pubInfo.releasePolicyImmutable, true, "HSM release policy must be immutable");
+  assert.strictEqual(Object.isFrozen(pubInfo), true, "Public key attestation info must be frozen");
+  assert.strictEqual(pubInfo.seasonId, "rekart-season-2026-s1");
+  assert.strictEqual(pubInfo.allowedMeasurementSha256, allowedSha256);
+  assert.strictEqual(pubInfo.allowedLaunchMeasurementSha384, allowedSha384);
+  assert.ok(pubInfo.pkSeasonPem.includes("BEGIN PUBLIC KEY"));
+  assert.ok(!JSON.stringify(pubInfo).includes("PRIVATE KEY"), "getPublicKeyInfo must never expose private key");
+  assert.ok(!JSON.stringify(seasonVault).includes("PRIVATE KEY"), "vault object must never expose private key");
+
+  const day1Ms = Date.parse("2026-12-09T02:00:00.000Z");
+  const day2Ms = Date.parse("2026-12-10T14:30:00.000Z");
+  const day3Ms = Date.parse("2026-12-11T08:00:00.000Z");
+  let fakeNowMs = day1Ms;
+
+  const ledger = createQuotaLedger({ getNowMs: () => fakeNowMs });
+  const battleBoardId = "rekart_phys:battle_classic_pool";
+  for (let i = 1; i <= 8; i += 1) {
+    ledger.registerTeam({
+      teamId: `team_${i}`,
+      githubUserId: `gh_season_${i}`,
+      githubLogin: `racer_${i}`,
+      accountAgeDays: 90,
+    });
+  }
+
+  // Day 1: Enclave #1 is online; Team A (team_1) encrypts submission.zip to pkSeasonPem.
+  const enclave1 = createTeeEnclave({
+    measurementSha256: allowedSha256,
+    launchMeasurementSha384: allowedSha384,
+    attestationSigner: hwSigner,
+  });
+  const day1Nonce = crypto.randomBytes(16).toString("hex");
+  const day1StaleReport = enclave1.getAttestationReport({ nonce: day1Nonce, timestamp: day1Ms });
+
+  const teamAPayload = Buffer.from(
+    JSON.stringify({
+      team: "team_1",
+      day: 1,
+      weightsCanary: "CONFIDENTIAL_TEAM_A_DAY1_WEIGHTS_99812",
+    }),
+    "utf8"
+  );
+  const envTeamA = encryptSubmissionForSeasonVault(teamAPayload, pubInfo, {
+    teamId: "team_1",
+    submissionId: "sub_team_1_v1",
+    kartId: "demo_kart",
+    submittedAtMs: day1Ms,
+  });
+  assert.strictEqual(envTeamA.keyMode, TEE_SEASON_KEY_MODE);
+  assert.ok(!JSON.stringify(envTeamA).includes("CONFIDENTIAL_TEAM_A_DAY1_WEIGHTS"));
+
+  ledger.recordEncryptedSubmission({
+    teamId: "team_1",
+    submissionId: "sub_team_1_v1",
+    mode: "battle_update",
+    engineId: "rekart_phys",
+    leaderboardId: battleBoardId,
+    kartId: "demo_kart",
+    envelope: envTeamA,
+    nowMs: day1Ms,
+  });
+  assert.strictEqual(ledger.getQuotaStatus("team_1", day1Ms).remaining, 95);
+
+  // Enclave #1 shuts down completely (Scale-to-Zero Spot VM termination!)
+  const enclave1PkSha = enclave1.pkTeeSha256;
+  enclave1.destroy();
+  assert.strictEqual(enclave1.destroyed, true);
+  assert.throws(
+    () => enclave1.decryptWithSeasonKeyVault(envTeamA, seasonVault, { nowMs: day1Ms }),
+    (err) => err && err.code === "ENCLAVE_DESTROYED"
+  );
+
+  // Day 2: ZERO Spot VMs running — Team B (team_2) + Teams 3..8 asynchronously upload encrypted
+  // models targeting the same published `pkSeasonPem`.
+  fakeNowMs = day2Ms;
+  const teamBPayload = Buffer.from(
+    JSON.stringify({
+      team: "team_2",
+      day: 2,
+      weightsCanary: "CONFIDENTIAL_TEAM_B_DAY2_WEIGHTS_77451",
+    }),
+    "utf8"
+  );
+  const envTeamB = encryptSubmissionForSeasonVault(teamBPayload, pubInfo, {
+    teamId: "team_2",
+    submissionId: "sub_team_2_v1",
+    kartId: "demo_kart",
+    submittedAtMs: day2Ms,
+  });
+  assert.ok(!JSON.stringify(envTeamB).includes("CONFIDENTIAL_TEAM_B_DAY2_WEIGHTS"));
+  ledger.recordEncryptedSubmission({
+    teamId: "team_2",
+    submissionId: "sub_team_2_v1",
+    mode: "battle_update",
+    engineId: "rekart_phys",
+    leaderboardId: battleBoardId,
+    kartId: "demo_kart",
+    envelope: envTeamB,
+    nowMs: day2Ms,
+  });
+  for (let i = 3; i <= 8; i += 1) {
+    const envOther = encryptSubmissionForSeasonVault(
+      Buffer.from(`team_${i}_day2_model_payload`, "utf8"),
+      pubInfo,
+      { teamId: `team_${i}`, submissionId: `sub_team_${i}_v1`, kartId: "demo_kart", submittedAtMs: day2Ms }
+    );
+    ledger.recordEncryptedSubmission({
+      teamId: `team_${i}`,
+      submissionId: `sub_team_${i}_v1`,
+      mode: "battle_update",
+      engineId: "rekart_phys",
+      leaderboardId: battleBoardId,
+      kartId: "demo_kart",
+      envelope: envOther,
+      nowMs: day2Ms,
+    });
+  }
+
+  // Day 3: Fresh Spot VM Enclave #2 boots with a brand-new ephemeral keypair for one of the
+  // 6 daily full-pool 8-car battle rounds, presents its fresh AMD SEV-SNP attestation report
+  // to `seasonVault`, decrypts BOTH Team A (Day 1) and Team B (Day 2) strictly in RAM,
+  // and zeroizes both plaintext buffers immediately after use (`diskWrites === 0`)!
+  fakeNowMs = day3Ms;
+  const enclave2 = createTeeEnclave({
+    measurementSha256: allowedSha256,
+    launchMeasurementSha384: allowedSha384,
+    attestationSigner: hwSigner,
+  });
+  assert.notStrictEqual(
+    enclave2.pkTeeSha256,
+    enclave1PkSha,
+    "fresh Spot VM enclave #2 must generate a brand-new ephemeral keypair"
+  );
+
+  const retainedEnvA = ledger.getEncryptedEnvelope("sub_team_1_v1");
+  const retainedEnvB = ledger.getEncryptedEnvelope("sub_team_2_v1");
+  assert.ok(retainedEnvA && retainedEnvB);
+
+  let teamABufRef = null;
+  const decryptedA = await enclave2.withDecryptedSeasonSubmission(
+    retainedEnvA,
+    seasonVault,
+    (plaintextBuf, meta) => {
+      teamABufRef = plaintextBuf;
+      assert.strictEqual(meta.seasonId, "rekart-season-2026-s1");
+      assert.ok(plaintextBuf.equals(teamAPayload));
+      return Buffer.from(plaintextBuf);
+    },
+    { attestationNonce: crypto.randomBytes(16).toString("hex"), nowMs: day3Ms }
+  );
+  assert.ok(decryptedA.equals(teamAPayload));
+  assert.ok(teamABufRef.every((b) => b === 0), "Team A decrypted plaintext buffer must be zeroized in RAM");
+
+  let teamBBufRef = null;
+  const decryptedB = await enclave2.withDecryptedSeasonSubmission(
+    retainedEnvB,
+    seasonVault,
+    (plaintextBuf, meta) => {
+      teamBBufRef = plaintextBuf;
+      assert.strictEqual(meta.seasonId, "rekart-season-2026-s1");
+      assert.ok(plaintextBuf.equals(teamBPayload));
+      return Buffer.from(plaintextBuf);
+    },
+    { attestationNonce: crypto.randomBytes(16).toString("hex"), nowMs: day3Ms }
+  );
+  assert.ok(decryptedB.equals(teamBPayload));
+  assert.ok(teamBBufRef.every((b) => b === 0), "Team B decrypted plaintext buffer must be zeroized in RAM");
+  assert.strictEqual(enclave2.stats.diskWrites, 0);
+  assert.strictEqual(enclave2.stats.decryptedCount, 2);
+
+  // Verify KMS recipient binding: `authorizeEnclaveUnwrap` returns an RSA-OAEP ciphertext
+  // wrapped specifically to Enclave #2's `pkTeePem` (not raw 32-byte plaintext AES key).
+  const directNonce = crypto.randomBytes(16).toString("hex");
+  const directReport = enclave2.getAttestationReport({ nonce: directNonce, timestamp: day3Ms });
+  const directRelease = seasonVault.authorizeEnclaveUnwrap(
+    directReport,
+    Buffer.from(retainedEnvA.wrappedKeyBase64, "base64"),
+    { expectedNonce: directNonce, nowMs: day3Ms }
+  );
+  assert.strictEqual(directRelease.ok, true);
+  assert.strictEqual(directRelease.recipientPkTeeSha256, enclave2.pkTeeSha256);
+  assert.strictEqual(
+    directRelease.rewrappedAesKeyBuffer.length,
+    256,
+    "KMS must re-wrap 32B AES key to attested enclave pkTeePem (256B RSA-2048 ciphertext)"
+  );
+
+  // Rogue Enclave #3a (tampered SHA-256 measurement) MUST be 100% denied by `seasonVault`!
+  const rogueEnclave3a = createTeeEnclave({
+    measurementSha256: tamperedSha256,
+    launchMeasurementSha384: allowedSha384,
+    attestationSigner: hwSigner,
+  });
+  assert.throws(
+    () => rogueEnclave3a.decryptWithSeasonKeyVault(retainedEnvA, seasonVault, { nowMs: day3Ms }),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED" && err.reasonCode === "MEASUREMENT_MISMATCH"
+  );
+  assert.strictEqual(rogueEnclave3a.stats.decryptedCount, 0);
+
+  // Rogue Enclave #3b (tampered AMD SEV-SNP SHA-384 launch measurement) MUST be denied!
+  const rogueEnclave3b = createTeeEnclave({
+    measurementSha256: allowedSha256,
+    launchMeasurementSha384: tamperedSha384,
+    attestationSigner: hwSigner,
+  });
+  assert.throws(
+    () => rogueEnclave3b.decryptWithSeasonKeyVault(retainedEnvB, seasonVault, { nowMs: day3Ms }),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED" && err.reasonCode === "MEASUREMENT_MISMATCH"
+  );
+
+  // Rogue Enclave #3c (forged attestation signed by untrusted root key) MUST be denied!
+  const rogueEnclave3c = createTeeEnclave({
+    measurementSha256: allowedSha256,
+    launchMeasurementSha384: allowedSha384,
+    attestationSigner: rogueSigner,
+  });
+  assert.throws(
+    () => rogueEnclave3c.decryptWithSeasonKeyVault(retainedEnvA, seasonVault, { nowMs: day3Ms }),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED" && err.reasonCode === "SIGNATURE_INVALID"
+  );
+
+  // Host root caller without hardware attestation MUST be denied!
+  const wrappedKeyBufA = Buffer.from(retainedEnvA.wrappedKeyBase64, "base64");
+  assert.throws(
+    () => seasonVault.authorizeEnclaveUnwrap(null, wrappedKeyBufA, { expectedNonce: directNonce, nowMs: day3Ms }),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED"
+  );
+  assert.throws(
+    () => seasonVault.authorizeEnclaveUnwrap({}, wrappedKeyBufA, { expectedNonce: directNonce, nowMs: day3Ms }),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED"
+  );
+
+  // Stale Day 1 attestation replayed on Day 3 MUST be denied!
+  assert.throws(
+    () =>
+      seasonVault.authorizeEnclaveUnwrap(day1StaleReport, wrappedKeyBufA, {
+        expectedNonce: day1Nonce,
+        nowMs: day3Ms,
+        maxAgeMs: 300_000,
+      }),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED" && err.reasonCode === "ATTESTATION_EXPIRED"
+  );
+
+  // Debug-enabled enclave report MUST be denied!
+  assert.throws(
+    () =>
+      seasonVault.authorizeEnclaveUnwrap(
+        { ...directReport, policyFlags: { debugDisabled: false, migrateDisabled: true, smtAllowed: false } },
+        wrappedKeyBufA,
+        { expectedNonce: directNonce, nowMs: day3Ms }
+      ),
+    (err) => err && err.code === "KMS_ATTESTATION_DENIED" && err.reasonCode === "DEBUG_ENABLED"
+  );
+  assert.strictEqual(seasonVault.stats.unwrapCount, 3);
+  assert.strictEqual(seasonVault.stats.deniedCount, 7);
+
+  enclave2.destroy();
+  rogueEnclave3a.destroy();
+  rogueEnclave3b.destroy();
+  rogueEnclave3c.destroy();
+
+  // 2. Daily 6-Round Full-Pool 8-Car Battle Cadence (`DAILY_BATTLE_ROUNDS === 6` & `planDailyBattleSchedule`)
+  assert.strictEqual(DAILY_BATTLE_ROUNDS, 6);
+  assert.strictEqual(LEDGER_DAILY_BATTLE_ROUNDS, 6);
+
+  const active8 = ledger.listActiveBattleModels(battleBoardId);
+  assert.strictEqual(active8.length, 8);
+
+  const daily8 = planDailyBattleSchedule(active8, { dayKey: "2026-12-11" });
+  assert.strictEqual(daily8.schema, DAILY_BATTLE_SCHEDULE_SCHEMA);
+  assert.strictEqual(daily8.engineId, "rekart_phys");
+  assert.strictEqual(daily8.roundsPerDay, 6);
+  assert.strictEqual(daily8.slotsPerMatch, 8);
+  assert.strictEqual(daily8.matchesPerRound, 1);
+  assert.strictEqual(daily8.totalMatches, 6);
+  assert.strictEqual(daily8.rounds.length, 6);
+  assert.deepStrictEqual(
+    daily8.rounds.map((r) => r.scheduledUtcHour),
+    [0, 4, 8, 12, 16, 20]
+  );
+
+  for (const round of daily8.rounds) {
+    assert.strictEqual(round.matches.length, 1);
+    const slots = round.matches[0].slots;
+    assert.strictEqual(slots.length, 8);
+    assert.strictEqual(new Set(slots.map((s) => s.teamId)).size, 8);
+    assert.deepStrictEqual(
+      slots.map((s) => s.gridNumber),
+      [1, 2, 3, 4, 5, 6, 7, 8]
+    );
+  }
+  for (let i = 1; i <= 8; i += 1) {
+    const bal = daily8.slotBalanceByTeam[`team_${i}`];
+    assert.strictEqual(bal.appearances, 6);
+    assert.strictEqual(bal.distinctSlotsUsed, 6, `team_${i} must get 6 distinct grid slots across 6 daily rounds`);
+    assert.ok(bal.slotCounts.every((c) => c <= 1));
+    assert.strictEqual(bal.submissionId, `sub_team_${i}_v1`);
+  }
+
+  // Team 1 updates its active battle model between Round 1 and Round 2 (costs 5 pts) —
+  // next scheduled round MUST immediately reflect `sub_team_1_v2`!
+  const envTeamAv2 = encryptSubmissionForSeasonVault(
+    Buffer.from("team_1_improved_v2_weights", "utf8"),
+    pubInfo,
+    { teamId: "team_1", submissionId: "sub_team_1_v2", kartId: "demo_kart", submittedAtMs: day3Ms }
+  );
+  const updateReceipt = ledger.recordEncryptedSubmission({
+    teamId: "team_1",
+    submissionId: "sub_team_1_v2",
+    mode: "battle_update",
+    engineId: "rekart_phys",
+    leaderboardId: battleBoardId,
+    kartId: "demo_kart",
+    envelope: envTeamAv2,
+    nowMs: day3Ms,
+  });
+  assert.strictEqual(updateReceipt.quota.cost, 5);
+  assert.strictEqual(updateReceipt.replacedActiveSubmissionId, "sub_team_1_v1");
+
+  const updatedPool = ledger.listActiveBattleModels(battleBoardId);
+  const nextRoundsSchedule = planDailyBattleSchedule(updatedPool, {
+    roundsPerDay: DAILY_BATTLE_ROUNDS - 1,
+    startRoundOffset: 1,
+    dayKey: "2026-12-11",
+  });
+  assert.strictEqual(nextRoundsSchedule.rounds.length, 5);
+  const team1NextRoundSlot = nextRoundsSchedule.rounds[0].matches[0].slots.find(
+    (s) => s.teamId === "team_1"
+  );
+  assert.ok(team1NextRoundSlot);
+  assert.strictEqual(
+    team1NextRoundSlot.submissionId,
+    "sub_team_1_v2",
+    "updated active battle model must immediately enter the very next round"
+  );
+  assert.strictEqual(nextRoundsSchedule.slotBalanceByTeam.team_1.submissionId, "sub_team_1_v2");
+  assert.strictEqual(nextRoundsSchedule.slotBalanceByTeam.team_2.submissionId, "sub_team_2_v1");
+
+  // Full-pool 16-team 8-car schedule: 2 balanced 8-car matches/round, 6 distinct start slots/team,
+  // and deterministic opponent mixing across rounds.
+  const sixteenActive = Array.from({ length: 16 }, (_, i) => ({
+    teamId: `pool_team_${i + 1}`,
+    submissionId: `sub_pool_${i + 1}`,
+    engineId: "rekart_phys",
+  }));
+  const daily16 = planDailyBattleSchedule(sixteenActive, { dayKey: "2026-12-11" });
+  assert.strictEqual(daily16.rounds.length, 6);
+  assert.strictEqual(daily16.matchesPerRound, 2);
+  assert.strictEqual(daily16.totalMatches, 12);
+  const team1Opponents = new Set();
+  for (const round of daily16.rounds) {
+    assert.strictEqual(round.matches.length, 2);
+    const seenInRound = new Set();
+    for (const match of round.matches) {
+      assert.strictEqual(match.slots.length, 8);
+      const ids = match.slots.map((s) => s.teamId);
+      for (const id of ids) seenInRound.add(id);
+      if (ids.includes("pool_team_1")) {
+        for (const id of ids) {
+          if (id !== "pool_team_1") team1Opponents.add(id);
+        }
+      }
+    }
+    assert.strictEqual(seenInRound.size, 16, "every active team must race in every full-pool round");
+  }
+  assert.ok(
+    team1Opponents.size > 7,
+    `16-team 6-round schedule must mix opponents across matches (got ${team1Opponents.size} distinct opponents)`
+  );
+  for (const entry of sixteenActive) {
+    const bal = daily16.slotBalanceByTeam[entry.teamId];
+    assert.strictEqual(bal.appearances, 6);
+    assert.strictEqual(bal.distinctSlotsUsed, 6, `${entry.teamId} must occupy 6 distinct 1..8 grid slots`);
+  }
+
+  // Fail-closed schedule checks: duplicate teamId & cross-engine mixing rejected
+  assert.throws(
+    () =>
+      planDailyBattleSchedule([
+        { teamId: "dup_team", submissionId: "s1", engineId: "rekart_phys" },
+        { teamId: "dup_team", submissionId: "s2", engineId: "rekart_phys" },
+      ]),
+    (err) => err && err.code === "DUPLICATE_ACTIVE_TEAM"
+  );
+  assert.throws(
+    () =>
+      planDailyBattleSchedule([
+        { teamId: "eng_a", submissionId: "s1", engineId: "rekart_phys" },
+        { teamId: "eng_b", submissionId: "s2", engineId: "kartsim" },
+      ]),
+    /Cross-engine leaderboard comparison forbidden/
+  );
+
+  // Destroyed season vault refuses further unwraps
+  seasonVault.destroy();
+  assert.strictEqual(seasonVault.destroyed, true);
+  assert.throws(
+    () => seasonVault.authorizeEnclaveUnwrap(directReport, wrappedKeyBufA, { expectedNonce: directNonce, nowMs: day3Ms }),
+    (err) => err && err.code === "KMS_VAULT_DESTROYED"
+  );
+
+  console.log(
+    `  [10/10] PASS Persistent Season KMS TEE (multi-day async decrypt across Spot VM restart, diskWrites=0, 7 rogue/unattested denials) & Daily ${DAILY_BATTLE_ROUNDS}-Round Full-Pool 8-Car Schedule (8-team & 16-team balanced slots + next-round model update)`
+  );
+}
+
+async function testTenAttemptTimeTrialAndEliminationBrackets() {
+  assert.strictEqual(OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK, 10);
+
+  // 1. Live Time Trial with `attemptsPerTrack: 3` completes and records best finish time cleanly
+  const track = buildSyntheticArenaTrack({ trackId: "tt_multi_attempt", targetDistanceMeters: 12 });
+  const multiTt = await runTimeTrialEvent({
+    runId: "tt_multi_attempt_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "single_tt",
+    tracks: [track],
+    attemptsPerTrack: 3,
+    maxSteps: 60,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: true,
+    racer: { racerId: "bot_fast", teamId: "team_fast", botSpec: { kind: "builtin", policy: "straight" } },
+  });
+  assert.strictEqual(multiTt.schedule.passed, true);
+  assert.strictEqual(multiTt.schedule.trackResults[0].rawResult.attempts, 3);
+  assert.strictEqual(multiTt.attemptSummaries.tt_multi_attempt.attempts, 3);
+  assert.strictEqual(multiTt.attemptSummaries.tt_multi_attempt.completedAttempts, 3);
+  assert.ok(multiTt.schedule.trackResults[0].finishTimeMs > 0);
+
+  // 2. Grouped multi-round elimination tournament honors 8-car per-track cap for 6, 16, and 25 models
+  const mockStrength = new Map();
+  const runMockHeat = async ({ entries }) => {
+    assert.ok(entries.length >= 2 && entries.length <= 8, `heat must have 2..8 cars, got ${entries.length}`);
+    const sorted = [...entries].sort(
+      (a, b) => (mockStrength.get(b.teamId) || 0) - (mockStrength.get(a.teamId) || 0)
+    );
+    return sorted.map((e, idx) => ({
+      teamId: e.teamId,
+      rank: idx + 1,
+      dnf: false,
+      finishTimeMs: 60_000 - (mockStrength.get(e.teamId) || 0) * 10 + idx,
+    }));
+  };
+
+  // 6 models -> 1 round direct final
+  const pool6 = Array.from({ length: 6 }, (_, i) => {
+    const id = `elim6_${i + 1}`;
+    mockStrength.set(id, (6 - i) * 10);
+    return { teamId: id, engineId: ARENA_ENGINE_IDS.PRIMARY };
+  });
+  const t6 = await runEliminationTournament(pool6, runMockHeat);
+  assert.strictEqual(t6.schema, ELIMINATION_TOURNAMENT_SCHEMA);
+  assert.strictEqual(t6.totalRounds, 1);
+  assert.strictEqual(t6.standings.length, 6);
+  assert.strictEqual(t6.standings[0].teamId, "elim6_1");
+
+  // 16 models -> 2 heats of 8 -> 8-car final
+  const pool16 = Array.from({ length: 16 }, (_, i) => {
+    const id = `elim16_${i + 1}`;
+    mockStrength.set(id, (16 - i) * 10);
+    return { teamId: id, engineId: ARENA_ENGINE_IDS.PRIMARY };
+  });
+  const t16 = await runEliminationTournament(pool16, runMockHeat);
+  assert.strictEqual(t16.totalRounds, 2);
+  assert.strictEqual(t16.rounds[0].heatCount, 2);
+  assert.strictEqual(t16.rounds[1].heatCount, 1);
+  assert.strictEqual(t16.rounds[1].entryCount, 8);
+  assert.strictEqual(t16.standings.length, 16);
+  assert.strictEqual(new Set(t16.standings.map((s) => s.teamId)).size, 16);
+  assert.strictEqual(t16.standings[0].teamId, "elim16_1");
+
+  // 25 models -> 4 heats (7/6/6/6) -> 2 semifinals -> 8-car final; zero duplicates or drops
+  const pool25 = Array.from({ length: 25 }, (_, i) => {
+    const id = `elim25_${i + 1}`;
+    mockStrength.set(id, (25 - i) * 10);
+    return { teamId: id, engineId: ARENA_ENGINE_IDS.PRIMARY };
+  });
+  const heats25 = planEliminationHeats(pool25);
+  assert.strictEqual(heats25.length, 4);
+  assert.ok(heats25.every((h) => h.entries.length <= 8));
+  const t25 = await runEliminationTournament(pool25, runMockHeat);
+  assert.ok(t25.totalRounds >= 2);
+  assert.strictEqual(t25.rounds[t25.totalRounds - 1].isFinal, true);
+  assert.ok(t25.rounds[t25.totalRounds - 1].entryCount <= 8);
+  assert.strictEqual(t25.standings.length, 25);
+  assert.strictEqual(new Set(t25.standings.map((s) => s.teamId)).size, 25);
+  assert.strictEqual(t25.standings[0].teamId, "elim25_1");
+
+  console.log(
+    "  [11/11] PASS Best-of-N Time Trial (OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK=10) & >8-Car Grouped Multi-Round Elimination Brackets (6 / 16 / 25 entrants)"
+  );
+}
+
+async function main() {
+  console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
+  await testTeeAttestationEncryptionAndEgress();
+  await testSandboxSpecsAndCostBudget();
+  await testLiveMultiCarSandboxesHostileIsolationAndKsv();
+  await testHardestFirstFailFastTimeTrial();
+  await testQuotaGovernanceRotationAndEngineIsolation();
+  await testLiveRekartPhysCollisionAndDraftLockstep();
+  await testRealDualComponentSubmissionBattle();
+  await testTasAutoTaggingAndEgressSanitization();
+  await testPersistentSeasonKmsAndDailySixRoundBattle();
+  await testTenAttemptTimeTrialAndEliminationBrackets();
+  console.log("PASS test-judge (11/11 suites green)");
+}
+
+main().catch((err) => {
+  console.error("FAIL test-judge:", err);
+  process.exit(1);
+});

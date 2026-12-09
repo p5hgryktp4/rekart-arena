@@ -1,0 +1,727 @@
+#!/usr/bin/env node
+/*
+ * ReKart Arena — 1-Car-1-Sandbox Isolated Worker Process (`D-REKART-ARENA-V2`).
+ *
+ * Runs ONE competitor car controller inside a dedicated child OS process with:
+ *   - Stripped environment variables and isolated empty working directory
+ *   - Narrow length-prefixed JSON IPC over stdin/stdout (stdout hijacked so bot
+ *     `console.log` cannot corrupt framing)
+ *   - Strictly 4 read-only geometry query RPCs:
+ *       queryRaysBatch / queryHeightfieldBatch / queryCourseNearest / getStaticGeometry
+ *   - Output constrained to a single 7-bit control mask (0..127) per 32ms step
+ *
+ * Zero external dependencies; Node.js built-ins only.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const BITS = Object.freeze({
+  UP: 1 << 0,
+  DOWN: 1 << 1,
+  LEFT: 1 << 2,
+  RIGHT: 1 << 3,
+  SHIFT: 1 << 4,
+  CTRL: 1 << 5,
+  EXCEED_X: 1 << 6,
+  MASK: 0x7f,
+});
+
+const MAX_HOST_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_OBS_BYTES = 64 * 1024;
+const MAX_HIDDEN_STATE_BYTES = 16 * 1024;
+const MAX_STATIC_CACHE_BYTES = 64 * 1024 * 1024;
+
+// Capture private raw stdout writer before redirecting console/stdout to stderr.
+const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = (...args) => process.stderr.write(...args);
+console.log = (...args) => process.stderr.write(`${args.join(" ")}\n`);
+console.info = (...args) => process.stderr.write(`${args.join(" ")}\n`);
+
+function writeFrame(obj) {
+  const payload = Buffer.from(JSON.stringify(obj), "utf8");
+  const header = Buffer.allocUnsafe(4);
+  header.writeUInt32BE(payload.length, 0);
+  rawStdoutWrite(Buffer.concat([header, payload]));
+}
+
+function writeRawBytes(buf) {
+  rawStdoutWrite(buf);
+}
+
+let rxBuffer = Buffer.alloc(0);
+let nextReqId = 1;
+const pendingQueries = new Map();
+let botStepFn = null;
+let botInitMeta = null;
+let hostileSpec = null;
+
+function sendGeometryQuery(method, args = {}) {
+  const reqId = nextReqId++;
+  return new Promise((resolve, reject) => {
+    pendingQueries.set(reqId, { resolve, reject });
+    writeFrame({ type: "query", reqId, method, args });
+  });
+}
+
+const queryContext = Object.freeze({
+  queryRaysBatch(origins, dirs, maxDist, flags = 0) {
+    return sendGeometryQuery("queryRaysBatch", { origins, dirs, maxDist, flags });
+  },
+  queryHeightfieldBatch(points, options = {}) {
+    return sendGeometryQuery("queryHeightfieldBatch", { points, options });
+  },
+  queryCourseNearest(point) {
+    return sendGeometryQuery("queryCourseNearest", { point });
+  },
+  getStaticGeometry() {
+    return sendGeometryQuery("getStaticGeometry", {});
+  },
+});
+
+const syncQueryFds = (() => {
+  const raw = String(process.env.REKART_SANDBOX_SYNC_QUERY_FDS || "").trim();
+  if (!raw) return null;
+  const parts = raw.split(",").map((v) => Number.parseInt(v, 10));
+  if (parts.length !== 2 || !Number.isInteger(parts[0]) || !Number.isInteger(parts[1])) {
+    return null;
+  }
+  return { rxFd: parts[0], txFd: parts[1] };
+})();
+
+function writeAllSync(fd, buf) {
+  let offset = 0;
+  while (offset < buf.length) {
+    try {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset, null);
+      if (written <= 0) {
+        throw new Error("sync IPC write returned 0 bytes");
+      }
+      offset += written;
+    } catch (err) {
+      if (err && (err.code === "EAGAIN" || err.code === "EINTR")) continue;
+      throw err;
+    }
+  }
+}
+
+function readExactSync(fd, byteCount) {
+  const out = Buffer.allocUnsafe(byteCount);
+  let offset = 0;
+  while (offset < byteCount) {
+    try {
+      const n = fs.readSync(fd, out, offset, byteCount - offset, null);
+      if (n === 0) {
+        throw new Error("sync IPC pipe closed unexpectedly");
+      }
+      offset += n;
+    } catch (err) {
+      if (err && (err.code === "EAGAIN" || err.code === "EINTR")) continue;
+      throw err;
+    }
+  }
+  return out;
+}
+
+function sendGeometryQuerySync(method, args = {}) {
+  if (!syncQueryFds) {
+    throw new Error("synchronous geometry query channel is unavailable");
+  }
+  const reqId = nextReqId++;
+  const payload = Buffer.from(JSON.stringify({ type: "query", reqId, method, args }), "utf8");
+  const header = Buffer.allocUnsafe(4);
+  header.writeUInt32BE(payload.length, 0);
+  writeAllSync(syncQueryFds.txFd, Buffer.concat([header, payload]));
+
+  const respHdr = readExactSync(syncQueryFds.rxFd, 4);
+  const respLen = respHdr.readUInt32BE(0);
+  if (respLen === 0 || respLen > MAX_HOST_FRAME_BYTES) {
+    throw new Error(`invalid sync query response length ${respLen}`);
+  }
+  const respBuf = readExactSync(syncQueryFds.rxFd, respLen);
+  const resp = JSON.parse(respBuf.toString("utf8"));
+  if (!resp || resp.type !== "query_result" || resp.reqId !== reqId) {
+    throw new Error("mismatched sync query response");
+  }
+  if (!resp.ok) {
+    throw new Error(String(resp.error || "query failed"));
+  }
+  return resp.result;
+}
+
+const syncQueryContext = Object.freeze({
+  queryRaysBatch(origins, dirs, maxDist, flags = 0) {
+    return sendGeometryQuerySync("queryRaysBatch", { origins, dirs, maxDist, flags });
+  },
+  queryHeightfieldBatch(points, options = {}) {
+    return sendGeometryQuerySync("queryHeightfieldBatch", { points, options });
+  },
+  queryCourseNearest(point) {
+    return sendGeometryQuerySync("queryCourseNearest", { point });
+  },
+  getStaticGeometry() {
+    return sendGeometryQuerySync("getStaticGeometry", {});
+  },
+});
+
+function normalizeSubmissionRelPath(rawRel) {
+  const cleaned = String(rawRel || "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "");
+  if (!cleaned || cleaned.endsWith("/")) return null;
+  const parts = cleaned.split("/");
+  for (const part of parts) {
+    if (!part || part === "." || part === "..") {
+      throw new Error(`unsafe submission relative path "${rawRel}"`);
+    }
+  }
+  return parts.join("/");
+}
+
+function resolveSafeSubpath(baseDir, relPath) {
+  const normalized = normalizeSubmissionRelPath(relPath);
+  if (!normalized) {
+    throw new Error(`invalid submission path "${relPath}"`);
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, normalized);
+  const prefix = resolvedBase.endsWith(path.sep) ? resolvedBase : `${resolvedBase}${path.sep}`;
+  if (!resolvedTarget.startsWith(prefix)) {
+    throw new Error(`submission path escapes root directory: "${relPath}"`);
+  }
+  return resolvedTarget;
+}
+
+function logitsToActionMask7Bit(logits) {
+  let mask = 0;
+  const n = Math.min(7, logits ? logits.length : 0);
+  for (let i = 0; i < n; i += 1) {
+    if (Number.isFinite(logits[i]) && logits[i] > 0) {
+      mask |= 1 << i;
+    }
+  }
+  return mask & BITS.MASK;
+}
+
+function extractObsTypedArray(sampleResult) {
+  const raw =
+    sampleResult &&
+    typeof sampleResult === "object" &&
+    !(sampleResult instanceof Float32Array) &&
+    !(sampleResult instanceof Uint8Array)
+      ? sampleResult.obs
+      : sampleResult;
+  if (raw instanceof Float32Array || raw instanceof Uint8Array) {
+    return raw;
+  }
+  return null;
+}
+
+function assertValidObs(obs) {
+  if (!obs) {
+    throw new Error("sampler.sample() must return Float32Array or Uint8Array");
+  }
+  if (obs.byteLength > MAX_OBS_BYTES) {
+    throw new Error(`sampler observation ${obs.byteLength}B exceeded ${MAX_OBS_BYTES}B limit`);
+  }
+  if (obs instanceof Float32Array) {
+    for (let i = 0; i < obs.length; i += 1) {
+      if (!Number.isFinite(obs[i])) {
+        throw new Error(`sampler observation[${i}] is non-finite`);
+      }
+    }
+  }
+}
+
+async function tryCreateOnnxRuntimeNodeRunner(modelBytes) {
+  let ort;
+  try {
+    ort = await import("onnxruntime-node");
+  } catch {
+    return null;
+  }
+  const InferenceSession = ort.InferenceSession || (ort.default && ort.default.InferenceSession);
+  const Tensor = ort.Tensor || (ort.default && ort.default.Tensor);
+  if (!InferenceSession || !Tensor) return null;
+
+  const session = await InferenceSession.create(modelBytes, {
+    executionProviders: ["cpu"],
+    intraOpNumThreads: 1,
+    interOpNumThreads: 1,
+  });
+  const inputNames = Array.isArray(session.inputNames) ? session.inputNames : [];
+  const outputNames = Array.isArray(session.outputNames) ? session.outputNames : [];
+  const hiddenRx = /^(?:h_state|h_in|h_out|c_in|c_out|hx|cx|hy|cy|hidden(?:_state|_in|_out)?|state(?:_in|_out)?|rnn_state)(?:[_.\-]\w+)?$/i;
+  const hiddenInputName = inputNames.find((n) => hiddenRx.test(n)) || null;
+  const primaryInputName = inputNames.find((n) => n !== hiddenInputName) || inputNames[0];
+  const hiddenOutputName = outputNames.find((n) => hiddenRx.test(n)) || null;
+  const primaryOutputName = outputNames.find((n) => n !== hiddenOutputName) || outputNames[0];
+
+  return {
+    backend: "onnxruntime-node",
+    async run(obs, hiddenState) {
+      const f32 = obs instanceof Float32Array ? obs : Float32Array.from(obs);
+      const feeds = {
+        [primaryInputName]: new Tensor("float32", f32, [1, f32.length]),
+      };
+      if (hiddenInputName && hiddenState) {
+        const h32 = hiddenState instanceof Float32Array ? hiddenState : Float32Array.from(hiddenState);
+        feeds[hiddenInputName] = new Tensor("float32", h32, [1, h32.length]);
+      }
+      const res = await session.run(feeds);
+      const logitsTensor = res[primaryOutputName];
+      const hOutTensor = hiddenOutputName ? res[hiddenOutputName] : null;
+      return {
+        logits: logitsTensor && logitsTensor.data ? logitsTensor.data : new Float32Array(7),
+        hiddenState: hOutTensor && hOutTensor.data ? hOutTensor.data : null,
+      };
+    },
+  };
+}
+
+async function createSubmissionOnnxRunner(modelBytes, spec = {}) {
+  const requestedRuntime = String(spec.onnxRuntime || process.env.REKART_ONNX_RUNTIME || "")
+    .trim()
+    .toLowerCase();
+
+  if (requestedRuntime === "onnxruntime-node" || spec.preferOnnxRuntime === true) {
+    const ortRunner = await tryCreateOnnxRuntimeNodeRunner(modelBytes);
+    if (ortRunner) return ortRunner;
+    if (requestedRuntime === "onnxruntime-node") {
+      throw new Error("onnxruntime-node was explicitly requested but is not installed");
+    }
+  }
+
+  const onnxAuditUrl = pathToFileURL(path.resolve(__dirname, "..", "cli", "onnx-static-audit.mjs")).href;
+  const { parseOnnxModelProto, createSimpleOnnxRunner } = await import(onnxAuditUrl);
+  const modelProto = parseOnnxModelProto(modelBytes);
+  const simpleRunner = createSimpleOnnxRunner(modelProto);
+  if (simpleRunner && simpleRunner.supported) {
+    return {
+      backend: "pure-js-onnx",
+      run(obs, hiddenState) {
+        return simpleRunner.run(obs, hiddenState);
+      },
+    };
+  }
+
+  const fallbackOrt = await tryCreateOnnxRuntimeNodeRunner(modelBytes);
+  if (fallbackOrt) return fallbackOrt;
+
+  const unsupported =
+    simpleRunner && Array.isArray(simpleRunner.unsupportedOps)
+      ? simpleRunner.unsupportedOps.join(", ")
+      : "unknown";
+  throw new Error(`ONNX model uses ops not supported by built-in pure-JS runner: ${unsupported}`);
+}
+
+function unwrapSubmissionSamplerModule(mod) {
+  if (typeof mod.createSampler === "function") {
+    const inst = mod.createSampler();
+    if (!inst || typeof inst.sample !== "function") {
+      throw new Error("createSampler() must return an object with sample(frameState, queries)");
+    }
+    return {
+      precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
+      sample: (frame, queries, opponents) => inst.sample(frame, queries, opponents),
+    };
+  }
+  if (typeof mod.sample !== "function") {
+    throw new Error('sampler.mjs must export function "sample(frameState, queries)"');
+  }
+  return {
+    precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
+    sample: (frame, queries, opponents) => mod.sample(frame, queries, opponents),
+  };
+}
+
+function buildZipEntryMap(rawEntries) {
+  const entries = new Map();
+  for (const [rawName, u8] of Object.entries(rawEntries)) {
+    if (rawName.endsWith("/")) continue;
+    const norm = normalizeSubmissionRelPath(rawName);
+    if (!norm) continue;
+    entries.set(norm, u8 instanceof Uint8Array ? u8 : new Uint8Array(u8));
+  }
+  if (!entries.has("manifest.json")) {
+    const manifestKeys = [...entries.keys()].filter(
+      (k) => k.endsWith("/manifest.json") && k.split("/").length === 2
+    );
+    if (manifestKeys.length === 1) {
+      const prefix = `${manifestKeys[0].split("/")[0]}/`;
+      const stripped = new Map();
+      for (const [k, v] of entries.entries()) {
+        if (k.startsWith(prefix)) {
+          stripped.set(k.slice(prefix.length), v);
+        }
+      }
+      return stripped;
+    }
+  }
+  return entries;
+}
+
+async function initializeSubmissionBot(spec, staticGeometry) {
+  let manifestObj;
+  let samplerMod;
+  let modelBytes;
+
+  if (spec.kind === "submission-zip") {
+    let zipU8;
+    if (typeof spec.zipBase64 === "string" && spec.zipBase64.length > 0) {
+      const buf = Buffer.from(spec.zipBase64, "base64");
+      zipU8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } else if (typeof spec.zipPath === "string" && spec.zipPath.length > 0) {
+      const buf = fs.readFileSync(spec.zipPath);
+      zipU8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+    } else {
+      throw new Error("submission-zip requires zipBase64 or zipPath");
+    }
+
+    const fflateUrl = pathToFileURL(
+      path.resolve(__dirname, "..", "..", "WebClient", "public", "vendor", "fflate.js")
+    ).href;
+    const { unzipSync } = await import(fflateUrl);
+    let entries;
+    try {
+      entries = buildZipEntryMap(unzipSync(zipU8));
+    } finally {
+      // Zeroize raw archive bytes in RAM immediately after in-memory extraction.
+      zipU8.fill(0);
+    }
+
+    const manifestBytes = entries.get("manifest.json");
+    if (!manifestBytes) {
+      throw new Error("submission-zip missing manifest.json");
+    }
+    manifestObj = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
+    const samplerRel = normalizeSubmissionRelPath(
+      (manifestObj.sampler && manifestObj.sampler.path) || "sampler.mjs"
+    );
+    const modelRel = normalizeSubmissionRelPath(
+      (manifestObj.model && manifestObj.model.path) || "model.onnx"
+    );
+    const samplerBytes = entries.get(samplerRel);
+    const rawModelBytes = entries.get(modelRel);
+    if (!samplerBytes) {
+      throw new Error(`submission-zip missing sampler "${samplerRel}"`);
+    }
+    if (!rawModelBytes) {
+      throw new Error(`submission-zip missing model "${modelRel}"`);
+    }
+    if (samplerRel.endsWith(".wasm")) {
+      throw new Error("WASI sampler.wasm execution requires the production WASI runtime layer");
+    }
+    // Load sampler.mjs directly from RAM via ESM data URL (zero plaintext disk writes).
+    const samplerDataUrl = `data:text/javascript;base64,${Buffer.from(samplerBytes).toString("base64")}`;
+    samplerMod = await import(samplerDataUrl);
+    modelBytes = rawModelBytes;
+  } else {
+    const dirPath = path.resolve(String(spec.dirPath || spec.path || ""));
+    if (!dirPath) {
+      throw new Error("submission-dir requires dirPath");
+    }
+    const manifestPath = resolveSafeSubpath(dirPath, "manifest.json");
+    manifestObj = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const samplerRel = (manifestObj.sampler && manifestObj.sampler.path) || "sampler.mjs";
+    const modelRel = (manifestObj.model && manifestObj.model.path) || "model.onnx";
+    if (String(samplerRel).endsWith(".wasm")) {
+      throw new Error("WASI sampler.wasm execution requires the production WASI runtime layer");
+    }
+    const samplerPath = resolveSafeSubpath(dirPath, samplerRel);
+    const modelPath = resolveSafeSubpath(dirPath, modelRel);
+    samplerMod = await import(pathToFileURL(samplerPath).href);
+    modelBytes = new Uint8Array(fs.readFileSync(modelPath));
+  }
+
+  const sampler = unwrapSubmissionSamplerModule(samplerMod);
+  const preRes = await sampler.precompute(staticGeometry || null);
+  if (preRes && typeof preRes === "object") {
+    let cacheBytes = 0;
+    if (ArrayBuffer.isView(preRes)) cacheBytes = preRes.byteLength;
+    else if (preRes instanceof ArrayBuffer) cacheBytes = preRes.byteLength;
+    else if (Number.isFinite(preRes.cacheBytes)) cacheBytes = preRes.cacheBytes;
+    if (cacheBytes > MAX_STATIC_CACHE_BYTES) {
+      throw new Error(`sampler static cache ${cacheBytes}B exceeded ${MAX_STATIC_CACHE_BYTES}B limit`);
+    }
+  }
+
+  const modelRunner = await createSubmissionOnnxRunner(modelBytes, spec);
+  let hiddenState = null;
+
+  return async function stepSubmission(frame, opponents) {
+    const rawSample = await sampler.sample(frame, syncQueryContext, opponents);
+    const obs = extractObsTypedArray(rawSample);
+    assertValidObs(obs);
+
+    const out = await modelRunner.run(obs, hiddenState);
+    if (!out || !out.logits || out.logits.length < 7) {
+      throw new Error("ONNX model must emit at least 7 action logits");
+    }
+    if (out.hiddenState) {
+      const hBytes = out.hiddenState.byteLength || 0;
+      if (hBytes > MAX_HIDDEN_STATE_BYTES) {
+        throw new Error(`hidden state ${hBytes}B exceeded ${MAX_HIDDEN_STATE_BYTES}B limit`);
+      }
+      hiddenState = out.hiddenState;
+    }
+    return logitsToActionMask7Bit(out.logits);
+  };
+}
+
+function createBuiltinPolicy(policyName, params = {}) {
+  let cachedStaticGeom = null;
+  let probedQueries = false;
+
+  switch (policyName) {
+    case "straight":
+      return () => BITS.UP;
+
+    case "stall":
+      return () => 0;
+
+    case "steer_left":
+      return (_frame, _opponents, _ctx, stepIndex) =>
+        stepIndex >= (Number(params.turnAfterStep) || 6) ? (BITS.UP | BITS.LEFT) : BITS.UP;
+
+    case "steer_right":
+      return (_frame, _opponents, _ctx, stepIndex) =>
+        stepIndex >= (Number(params.turnAfterStep) || 6) ? (BITS.UP | BITS.RIGHT) : BITS.UP;
+
+    case "drift_demo":
+      return (_frame, _opponents, _ctx, stepIndex) => {
+        if (stepIndex < 10) return BITS.UP;
+        if (stepIndex < 18) return BITS.UP | BITS.LEFT | BITS.SHIFT | BITS.EXCEED_X;
+        if (stepIndex < 24) return BITS.UP | BITS.RIGHT;
+        return BITS.UP | BITS.CTRL;
+      };
+
+    case "course_follower":
+      return async (frame, _opponents, ctx, stepIndex) => {
+        const nearest = await ctx.queryCourseNearest(frame.position);
+        if (stepIndex === 0) {
+          await ctx.queryRaysBatch(
+            [[frame.position[0], frame.position[1], frame.position[2] + 2]],
+            [[0, 0, -1]],
+            20
+          );
+        }
+        const dx = (nearest && Array.isArray(nearest.point) ? nearest.point[0] : 0) - frame.position[0];
+        let mask = BITS.UP;
+        // When facing -Y with right=[+1,0,0], dx > 0 means target is to the right.
+        const right = Array.isArray(frame.right) ? frame.right : [1, 0, 0];
+        const lateralErr = dx * right[0];
+        if (lateralErr > 0.35) mask |= BITS.RIGHT;
+        else if (lateralErr < -0.35) mask |= BITS.LEFT;
+        return mask;
+      };
+
+    case "query_probe":
+      return async (frame, _opponents, ctx) => {
+        if (!probedQueries) {
+          cachedStaticGeom = await ctx.getStaticGeometry();
+          const nearest = await ctx.queryCourseNearest(frame.position);
+          const rays = await ctx.queryRaysBatch(
+            [[frame.position[0], frame.position[1], frame.position[2] + 3]],
+            [[0, 0, -1]],
+            30
+          );
+          const hf = await ctx.queryHeightfieldBatch([[frame.position[0], frame.position[1], 0]]);
+          probedQueries = Boolean(
+            cachedStaticGeom && nearest && Array.isArray(rays) && rays.length === 1 && Array.isArray(hf) && hf.length === 1
+          );
+        }
+        return probedQueries ? BITS.UP : 0;
+      };
+
+    default:
+      throw new Error(`unknown builtin policy "${policyName}"`);
+  }
+}
+
+async function initializeBot(initMsg) {
+  botInitMeta = {
+    carId: initMsg.carId,
+    slotIndex: initMsg.slotIndex,
+    kartMeta: initMsg.kartMeta || null,
+    trackSummary: initMsg.trackSummary || null,
+  };
+  const spec = initMsg.botSpec || { kind: "builtin", policy: "straight" };
+
+  if (spec.kind === "hostile") {
+    hostileSpec = spec;
+    botStepFn = () => BITS.UP;
+    return;
+  }
+
+  if (spec.kind === "builtin") {
+    botStepFn = createBuiltinPolicy(spec.policy || "straight", spec.params || {});
+    return;
+  }
+
+  if (spec.kind === "inline") {
+    if (typeof spec.code !== "string" || spec.code.length === 0) {
+      throw new Error("inline bot requires non-empty code string");
+    }
+    const factory = new Function(
+      "BITS",
+      "initMeta",
+      `"use strict";\n${spec.code}\nreturn typeof step === "function" ? step : null;`
+    );
+    const fn = factory(BITS, Object.freeze({ ...botInitMeta }));
+    if (typeof fn !== "function") {
+      throw new Error("inline bot code must define a function named step(frame, opponents, ctx, stepIndex)");
+    }
+    botStepFn = fn;
+    return;
+  }
+
+  if (spec.kind === "module") {
+    const modUrl = pathToFileURL(String(spec.modulePath || "")).href;
+    const mod = await import(modUrl);
+    if (typeof mod.createBot === "function") {
+      const instance = await mod.createBot(botInitMeta, spec.params || {});
+      botStepFn = typeof instance === "function" ? instance : instance.step.bind(instance);
+    } else if (typeof mod.step === "function") {
+      botStepFn = mod.step;
+    } else {
+      throw new Error("bot module must export createBot() or step()");
+    }
+    return;
+  }
+
+  if (spec.kind === "submission-dir" || spec.kind === "submission-zip") {
+    botStepFn = await initializeSubmissionBot(spec, initMsg.staticGeometry || null);
+    return;
+  }
+
+  throw new Error(`unsupported botSpec kind "${spec.kind}"`);
+}
+
+async function handleHostileStep(stepMsg) {
+  const triggerStep = Number.isInteger(hostileSpec.triggerStep) ? hostileSpec.triggerStep : 0;
+  if (stepMsg.stepIndex < triggerStep) {
+    writeFrame({ type: "action", stepIndex: stepMsg.stepIndex, mask: BITS.UP });
+    return;
+  }
+
+  switch (hostileSpec.attack) {
+    case "infinite_loop": {
+      // Spin forever until sandbox host kills this OS process via SIGKILL.
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        // busy spin
+      }
+    }
+    case "oversized_ipc": {
+      const blob = "X".repeat(128 * 1024);
+      writeFrame({ type: "action", stepIndex: stepMsg.stepIndex, mask: BITS.UP, blob });
+      return;
+    }
+    case "malformed_ipc": {
+      const garbage = Buffer.from("{not-valid-json!!!", "utf8");
+      const hdr = Buffer.allocUnsafe(4);
+      hdr.writeUInt32BE(garbage.length, 0);
+      writeRawBytes(Buffer.concat([hdr, garbage]));
+      return;
+    }
+    case "invalid_mask": {
+      writeFrame({ type: "action", stepIndex: stepMsg.stepIndex, mask: 255 });
+      return;
+    }
+    case "extra_action_fields": {
+      writeFrame({
+        type: "action",
+        stepIndex: stepMsg.stepIndex,
+        mask: BITS.UP,
+        leakedWeights: "unauthorized-payload",
+      });
+      return;
+    }
+    case "forbidden_query": {
+      await sendGeometryQuery("getOpponentWeights", { targetSlot: 0 });
+      writeFrame({ type: "action", stepIndex: stepMsg.stepIndex, mask: BITS.UP });
+      return;
+    }
+    default:
+      writeFrame({ type: "action", stepIndex: stepMsg.stepIndex, mask: BITS.UP });
+  }
+}
+
+async function handleMessage(msg) {
+  if (!msg || typeof msg !== "object") return;
+
+  if (msg.type === "query_result") {
+    const entry = pendingQueries.get(msg.reqId);
+    if (!entry) return;
+    pendingQueries.delete(msg.reqId);
+    if (msg.ok) entry.resolve(msg.result);
+    else entry.reject(new Error(String(msg.error || "query failed")));
+    return;
+  }
+
+  if (msg.type === "init") {
+    try {
+      await initializeBot(msg);
+      // Warm up JSON serializer before signaling ready to minimize first-step latency.
+      JSON.stringify({ type: "action", stepIndex: 0, mask: 0 });
+      writeFrame({ type: "ready" });
+    } catch {
+      writeFrame({ type: "error", code: "INIT_FAILED" });
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (msg.type === "step") {
+    try {
+      if (hostileSpec) {
+        await handleHostileStep(msg);
+        return;
+      }
+      const rawMask = await botStepFn(
+        msg.frame,
+        Array.isArray(msg.opponents) ? msg.opponents : [],
+        queryContext,
+        msg.stepIndex
+      );
+      const mask = typeof rawMask === "number" ? rawMask : 0;
+      writeFrame({ type: "action", stepIndex: msg.stepIndex, mask });
+    } catch {
+      writeFrame({ type: "error", code: "STEP_EXCEPTION" });
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (msg.type === "shutdown") {
+    process.exit(0);
+  }
+}
+
+process.stdin.on("data", (chunk) => {
+  rxBuffer = rxBuffer.length === 0 ? chunk : Buffer.concat([rxBuffer, chunk]);
+  while (rxBuffer.length >= 4) {
+    const frameLen = rxBuffer.readUInt32BE(0);
+    if (frameLen === 0 || frameLen > MAX_HOST_FRAME_BYTES) {
+      process.exit(2);
+    }
+    if (rxBuffer.length < 4 + frameLen) break;
+    const payloadBuf = rxBuffer.subarray(4, 4 + frameLen);
+    rxBuffer = rxBuffer.subarray(4 + frameLen);
+    let parsed;
+    try {
+      parsed = JSON.parse(payloadBuf.toString("utf8"));
+    } catch {
+      process.exit(2);
+    }
+    void handleMessage(parsed);
+  }
+});
+
+process.stdin.on("end", () => {
+  process.exit(0);
+});

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  arena-runtime-tests:
+    name: Node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    defaults:
+      run:
+        working-directory: WebClient
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run competition runtime & WASM verification tests
+        run: npm test
+      - name: Run full ReKart Arena M0-M3 & cross-module E2E suite
+        working-directory: .
+        env:
+          # Shared multi-tenant CI VMs exhibit sub-ms hypervisor/GC jitter; median still enforces
+          # official caps and strict 0.5ms/3.0ms rejection tests explicitly force ciTimingTolerance=false.
+          REKART_ARENA_CI_TIMING_TOLERANCE: '1'
+        run: node arena/test-all.mjs
