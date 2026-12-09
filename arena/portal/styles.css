@@ -1530,25 +1530,84 @@ a:hover code {
 
 .token-reveal-box {
   margin-top: 14px;
-  padding: 14px 16px;
+  padding: 16px 18px;
   background: var(--obsidian);
   color: #f4f6f9;
   border-left: 3px solid var(--emerald);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+}
+
+.token-reveal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .token-reveal-title {
-  font-size: 0.84rem;
+  font-size: 0.86rem;
   font-weight: 800;
   color: #86efac;
 }
 
-.token-reveal-hint {
+.token-reveal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-token-action {
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font: inherit;
   font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-token-action:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.btn-token-action.is-primary {
+  background: var(--emerald);
+  border-color: var(--emerald);
+  color: #ffffff;
+}
+
+.token-reveal-hint {
+  font-size: 0.82rem;
   color: #cbd5e1;
+  line-height: 1.55;
   margin: 0;
+}
+
+.token-shell-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.token-shell-tab {
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: transparent;
+  color: #cbd5e1;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.token-shell-tab.is-active {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #ffffff;
 }
 
 .token-reveal-box .code-box {
@@ -1558,6 +1617,7 @@ a:hover code {
 
 .token-reveal-box .code-box code {
   color: #f8fafc;
+  word-break: break-all;
 }
 
 /* =========================================================================

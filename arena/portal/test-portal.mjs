@@ -299,7 +299,6 @@ async function run() {
       "匿名参赛",
       "使用 GitHub 登录报名",
       "/v1/auth/github/start",
-      "node arena/cli/rekart-arena.mjs register --team",
       "不设账号注册时长限制",
       "报名时无需选定物理引擎",
       "leaderboardSection",
@@ -329,8 +328,10 @@ async function run() {
       assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
     }
 
-    // Unauthenticated registration card shows OAuth button + CLI command, zero legacy Issue templates
+    // Unauthenticated registration card shows OAuth button only — no CLI registration command or legacy Issue templates
     assert.equal(leaderboardEmpty.includes("template=team-registration.yml"), false, "must NOT reference legacy Issue registration template");
+    assert.equal(leaderboardEmpty.includes("cliRegisterBox"), false, "website must NOT display CLI registration command");
+    assert.equal(leaderboardEmpty.includes("rekart-arena.mjs register"), false, "website must NOT display CLI registration command");
     assert.equal(leaderboardEmpty.includes("<form"), false, "unauthenticated card must not render form before OAuth login");
     assert.equal(leaderboardEmpty.includes("regTeamName"), false, "registration form must not have teamName input");
     assert.equal(leaderboardEmpty.includes("regEngineChoice"), false, "registration form must not have engine select");
@@ -338,8 +339,8 @@ async function run() {
     assert.equal(leaderboardEmpty.includes("30 天"), false, "leaderboard must not mention 30-day GitHub limit");
     assert.equal(leaderboardEmpty.includes("一人一队"), false, "leaderboard must not emphasize 一人一队");
 
-    // Authenticated OAuth state renders in-page registration form, my teams & self-service token box
-    const leaderboardSignedIn = renderViewHtml("leaderboard", {
+    // Authenticated OAuth state renders in-page registration form, my teams & cross-platform token box (Windows PS/CMD + Unix + .env download)
+    const leaderboardSignedInPs = renderViewHtml("leaderboard", {
       activeEngine: "rekart",
       tasFilter: "all",
       nowMs: testNowMs,
@@ -347,6 +348,7 @@ async function run() {
       oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
       myTeams: [{ teamSlug: "apex-01", bio: "PPO" }],
       issuedToken: { team: "apex-01", apiToken: "rekart_v1.apex-01.9999999999.sig" },
+      tokenShell: "ps",
       siteConfig: defaultCfg,
     });
     for (const tok of [
@@ -358,10 +360,31 @@ async function run() {
       "myTeamsBox",
       'data-issue-token="apex-01"',
       "issuedTokenBox",
-      "export REKART_ARENA_TOKEN=",
+      "downloadArenaEnvBtn",
+      "copyRawTokenBtn",
+      "issuedTokenRaw",
+      "rekart_v1.apex-01.9999999999.sig",
+      '$env:REKART_ARENA_TOKEN=&quot;rekart_v1.apex-01.9999999999.sig&quot;',
+      "Windows (PowerShell)",
+      "Windows (CMD)",
+      "macOS / Linux",
     ]) {
-      assert.ok(leaderboardSignedIn.includes(tok), `signed-in leaderboard missing: ${tok}`);
+      assert.ok(leaderboardSignedInPs.includes(tok), `signed-in leaderboard missing: ${tok}`);
     }
+    const leaderboardSignedInCmd = renderViewHtml("leaderboard", {
+      oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      issuedToken: { team: "apex-01", apiToken: "rekart_v1.apex-01.9999999999.sig" },
+      tokenShell: "cmd",
+      siteConfig: defaultCfg,
+    });
+    assert.ok(leaderboardSignedInCmd.includes("set REKART_ARENA_TOKEN=rekart_v1.apex-01.9999999999.sig"));
+    const leaderboardSignedInUnix = renderViewHtml("leaderboard", {
+      oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      issuedToken: { team: "apex-01", apiToken: "rekart_v1.apex-01.9999999999.sig" },
+      tokenShell: "unix",
+      siteConfig: defaultCfg,
+    });
+    assert.ok(leaderboardSignedInUnix.includes("export REKART_ARENA_TOKEN=&quot;rekart_v1.apex-01.9999999999.sig&quot;"));
 
     // Once Stage 1 begins (or user expands), leaderboard renders expanded
     const leaderboardStage1 = renderViewHtml("leaderboard", {

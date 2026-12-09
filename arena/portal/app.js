@@ -201,19 +201,28 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   `;
 }
 
+function renderTokenShellCommand(shell, apiToken) {
+  if (shell === "cmd") return `set REKART_ARENA_TOKEN=${apiToken}`;
+  if (shell === "unix") return `export REKART_ARENA_TOKEN="${apiToken}"`;
+  return `$env:REKART_ARENA_TOKEN="${apiToken}"`;
+}
+
 function renderRegisteredTeamsSection(state, siteConfig, t) {
   const teams = Array.isArray(state && state.registeredTeams) ? state.registeredTeams : [];
   const oauthSession = state && state.oauthSession ? String(state.oauthSession) : "";
   const myTeams = Array.isArray(state && state.myTeams) ? state.myTeams : [];
   const issuedToken = state && state.issuedToken ? state.issuedToken : null;
   const authNotice = state && state.authNotice ? state.authNotice : null;
+  const tokenShell =
+    state && (state.tokenShell === "ps" || state.tokenShell === "cmd" || state.tokenShell === "unix")
+      ? state.tokenShell
+      : "ps";
   const lb = t.leaderboard;
   const colon = t.locale === "zh" ? "：" : ": ";
   const oauthStartUrl =
     typeof siteConfig.githubOAuthStartUrl === "function"
       ? siteConfig.githubOAuthStartUrl()
       : `${siteConfig.apiUrl || "https://api.arena.rekart.racing"}/v1/auth/github/start`;
-  const cliRegCmd = "node arena/cli/rekart-arena.mjs register --team <your-team>";
 
   return `
     <section class="section" id="registeredTeamsSection">
@@ -332,22 +341,28 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
 
         ${issuedToken && issuedToken.apiToken ? `
           <div class="token-reveal-box" id="issuedTokenBox">
-            <div class="token-reveal-title">${esc(lb.registerTokenTitle)} · <code>${esc(issuedToken.team)}</code></div>
+            <div class="token-reveal-head">
+              <div class="token-reveal-title">${esc(lb.registerTokenTitle)} · <code>${esc(issuedToken.team)}</code></div>
+              <div class="token-reveal-actions">
+                <button type="button" class="btn-token-action is-primary" id="downloadArenaEnvBtn">${esc(lb.registerTokenDownloadBtn)}</button>
+                <button type="button" class="btn-token-action" id="copyRawTokenBtn">${esc(lb.registerTokenCopyBtn)}</button>
+              </div>
+            </div>
             <div class="code-box">
-              <code>export REKART_ARENA_TOKEN="${esc(issuedToken.apiToken)}"</code>
+              <code id="issuedTokenRaw">${esc(issuedToken.apiToken)}</code>
+            </div>
+            <p class="token-reveal-hint">${esc(lb.registerTokenEnvHint)}</p>
+            <div class="token-shell-tabs" role="tablist">
+              <button type="button" class="token-shell-tab${tokenShell === "ps" ? " is-active" : ""}" data-token-shell="ps" aria-selected="${tokenShell === "ps" ? "true" : "false"}">${esc(lb.registerTokenShellPs)}</button>
+              <button type="button" class="token-shell-tab${tokenShell === "cmd" ? " is-active" : ""}" data-token-shell="cmd" aria-selected="${tokenShell === "cmd" ? "true" : "false"}">${esc(lb.registerTokenShellCmd)}</button>
+              <button type="button" class="token-shell-tab${tokenShell === "unix" ? " is-active" : ""}" data-token-shell="unix" aria-selected="${tokenShell === "unix" ? "true" : "false"}">${esc(lb.registerTokenShellUnix)}</button>
+            </div>
+            <div class="code-box" id="tokenShellCodeBox">
+              <code id="tokenShellCmd">${esc(renderTokenShellCommand(tokenShell, issuedToken.apiToken))}</code>
               <button class="btn-copy" type="button" data-copy-code>${esc(t.common.copy)}</button>
             </div>
-            <p class="token-reveal-hint">${esc(lb.registerTokenHint)}</p>
           </div>
         ` : ""}
-
-        <div class="cli-register-row" id="cliRegisterBox">
-          <div class="cli-register-label">${esc(lb.registerCliLabel)}</div>
-          <div class="code-box">
-            <code>${esc(cliRegCmd)}</code>
-            <button class="btn-copy" type="button" data-copy-code>${esc(t.common.copy)}</button>
-          </div>
-        </div>
       </div>
     </section>
   `;
@@ -1019,6 +1034,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
+  function detectDefaultTokenShell() {
+    try {
+      const ua = `${navigator.platform || ""} ${navigator.userAgent || ""}`.toLowerCase();
+      return ua.includes("win") ? "ps" : "unix";
+    } catch {
+      return "ps";
+    }
+  }
+
   const state = {
     locale: readInitialLocale(),
     routeId: "overview",
@@ -1031,6 +1055,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     oauthSessionVerified: false,
     myTeams: [],
     issuedToken: null,
+    tokenShell: detectDefaultTokenShell(),
     authNotice: null,
   };
 
@@ -1464,6 +1489,44 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.authNotice = { kind: "error", text: err.message || String(err) };
         }
         rerenderRegisteredTeams();
+      });
+    }
+    const copyRawBtn = rootEl.querySelector("#copyRawTokenBtn");
+    if (copyRawBtn && state.issuedToken && state.issuedToken.apiToken) {
+      copyRawBtn.addEventListener("click", () => {
+        copyText(state.issuedToken.apiToken, copyRawBtn);
+      });
+    }
+
+    const downloadEnvBtn = rootEl.querySelector("#downloadArenaEnvBtn");
+    if (downloadEnvBtn && state.issuedToken && state.issuedToken.apiToken) {
+      downloadEnvBtn.addEventListener("click", () => {
+        const lines = [
+          `# ReKart Arena upload credentials for "${state.issuedToken.team}" (DO NOT COMMIT)`,
+          `REKART_ARENA_ENDPOINT=${SITE_CONFIG.apiUrl || "https://api.arena.rekart.racing"}`,
+          `REKART_ARENA_TEAM=${state.issuedToken.team}`,
+          `REKART_ARENA_TOKEN=${state.issuedToken.apiToken}`,
+          "",
+        ];
+        const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = ".rekart-arena.env";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+    }
+
+    for (const tab of rootEl.querySelectorAll("[data-token-shell]")) {
+      tab.addEventListener("click", () => {
+        const next = tab.getAttribute("data-token-shell");
+        if (next === "ps" || next === "cmd" || next === "unix") {
+          state.tokenShell = next;
+          rerenderRegisteredTeams();
+        }
       });
     }
   }

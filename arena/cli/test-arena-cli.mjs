@@ -45,6 +45,7 @@ import {
   computeReportDataBinding,
   decryptTeeEnvelope,
   encryptSubmissionForTee,
+  readLocalArenaEnvFile,
   submitSubmission,
   validateEndpointUrl,
 } from "./rekart-arena-submit.mjs";
@@ -1280,6 +1281,9 @@ export async function createSession() {
       const envTxt = fs.readFileSync(envOut, "utf8");
       assert.ok(envTxt.includes(`REKART_ARENA_TOKEN=${reg.apiToken}`));
       assert.strictEqual(envTxt.includes("hidden-cli-user"), false);
+      const loadedEnv = readLocalArenaEnvFile(tmpRoot);
+      assert.strictEqual(loadedEnv.REKART_ARENA_TOKEN, reg.apiToken);
+      assert.strictEqual(loadedEnv.REKART_ARENA_ENDPOINT, "https://api.arena.rekart.racing");
 
       // `--token-only` re-issues token cleanly
       const tokRes = await registerTeamViaDeviceFlow({

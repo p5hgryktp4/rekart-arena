@@ -754,15 +754,46 @@ export async function submitSubmission(opts = {}) {
 // CLI Driver
 // ---------------------------------------------------------------------------
 
+export function readLocalArenaEnvFile(cwd = process.cwd(), filename = ".rekart-arena.env") {
+  const out = {};
+  try {
+    const filePath = path.resolve(cwd, filename);
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return out;
+    const raw = fs.readFileSync(filePath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key) out[key] = val;
+    }
+  } catch {
+    // Ignore unreadable local env file
+  }
+  return out;
+}
+
 function parseCliArgs(argv) {
+  const localEnv = readLocalArenaEnvFile();
   const args = {
     inputPath: null,
     attestationPath: null,
     outPath: null,
-    endpoint: process.env.REKART_ARENA_ENDPOINT || null,
-    token: process.env.REKART_ARENA_TOKEN || null,
+    endpoint: process.env.REKART_ARENA_ENDPOINT || localEnv.REKART_ARENA_ENDPOINT || null,
+    token: process.env.REKART_ARENA_TOKEN || localEnv.REKART_ARENA_TOKEN || null,
     board: null,
-    expectedMeasurement: process.env.REKART_ARENA_EXPECTED_MEASUREMENT || null,
+    expectedMeasurement:
+      process.env.REKART_ARENA_EXPECTED_MEASUREMENT ||
+      localEnv.REKART_ARENA_EXPECTED_MEASUREMENT ||
+      null,
     expectedNonce: null,
     rootKeyPath: null,
     maxAgeMs: null,
