@@ -353,12 +353,33 @@ function renderTokenShellCommand(shell, apiToken) {
   return `$env:REKART_ARENA_TOKEN="${apiToken}"`;
 }
 
+export function maskEmailForDisplay(email) {
+  const clean = String(email || "").trim();
+  const at = clean.indexOf("@");
+  if (at <= 0 || at === clean.length - 1) return clean;
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
 function renderRegisteredTeamsSection(state, siteConfig, t) {
   const teams = Array.isArray(state && state.registeredTeams) ? state.registeredTeams : [];
   const oauthSession = state && state.oauthSession ? String(state.oauthSession) : "";
+  const authMethod = state && state.authMethod ? String(state.authMethod) : "";
   const myTeams = Array.isArray(state && state.myTeams) ? state.myTeams : [];
   const issuedToken = state && state.issuedToken ? state.issuedToken : null;
   const authNotice = state && state.authNotice ? state.authNotice : null;
+  const emailOtpStep = state && state.emailOtpStep === "verify" ? "verify" : "input";
+  const emailOtpEmail = state && state.emailOtpEmail ? String(state.emailOtpEmail) : "";
+  const turnstileSiteKey = String(
+    (state && state.turnstileSiteKey) || (siteConfig && siteConfig.turnstileSiteKey) || ""
+  ).trim();
+  const nowMs = state && state.nowMs !== undefined ? Number(state.nowMs) : Date.now();
+  const cooldownUntil = state && Number.isFinite(Number(state.emailOtpCooldownUntil))
+    ? Number(state.emailOtpCooldownUntil)
+    : 0;
+  const cooldownSec = Math.max(0, Math.ceil((cooldownUntil - nowMs) / 1000));
   const tokenShell =
     state && (state.tokenShell === "ps" || state.tokenShell === "cmd" || state.tokenShell === "unix")
       ? state.tokenShell
@@ -369,6 +390,12 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
     typeof siteConfig.githubOAuthStartUrl === "function"
       ? siteConfig.githubOAuthStartUrl()
       : `${siteConfig.apiUrl || "https://api.arena.rekart.racing"}/v1/auth/github/start`;
+  const signedInBadge =
+    authMethod === "email"
+      ? (lb.registerSignedInEmailBadge || lb.registerSignedInBadge)
+      : authMethod === "github"
+        ? (lb.registerSignedInGitHubBadge || lb.registerSignedInBadge)
+        : lb.registerSignedInBadge;
 
   return `
     <section class="section" id="registeredTeamsSection">
@@ -439,12 +466,55 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             ${lb.registrationRules.map((line) => `<li>${esc(line)}</li>`).join("")}
           </ul>
 
-          <div class="form-actions">
-            <a class="btn btn-primary" id="githubOAuthLoginBtn" href="${esc(oauthStartUrl)}">${esc(lb.registerOAuthBtn)}</a>
+          <div class="email-otp-box" id="emailOtpBox">
+            ${emailOtpStep === "verify" ? `
+              <form class="email-otp-form" id="emailOtpVerifyForm">
+                <div class="email-otp-sent-hint" id="emailOtpSentHint">
+                  ${esc(lb.registerCodeSentHint(maskEmailForDisplay(emailOtpEmail)))}
+                </div>
+                <div class="oauth-field">
+                  <label for="emailOtpCodeInput">${esc(lb.registerCodeLabel)}</label>
+                  <input type="text" class="email-otp-code-input" id="emailOtpCodeInput" name="code" required inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="${esc(lb.registerCodePlaceholder)}" />
+                </div>
+                ${turnstileSiteKey ? `
+                  <div class="turnstile-wrap is-compact" id="turnstileWidgetWrap">
+                    <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                  </div>
+                ` : ""}
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="emailOtpVerifyBtn">${esc(lb.registerVerifyCodeBtn)}</button>
+                  <button type="button" class="btn btn-ghost" id="emailOtpResendBtn"${cooldownSec > 0 ? " disabled" : ""}>${esc(lb.registerResendBtn(cooldownSec))}</button>
+                  <button type="button" class="btn btn-ghost" id="emailOtpChangeBtn">${esc(lb.registerChangeEmailBtn)}</button>
+                </div>
+              </form>
+            ` : `
+              <form class="email-otp-form" id="emailOtpStartForm">
+                <div class="oauth-field">
+                  <label for="emailOtpInput">${esc(lb.registerEmailLabel)}</label>
+                  <input type="email" id="emailOtpInput" name="email" required maxlength="254" autocomplete="email" placeholder="${esc(lb.registerEmailPlaceholder)}" value="${esc(emailOtpEmail)}" />
+                  <span class="oauth-field-hint">${esc(lb.registerEmailHint)}</span>
+                </div>
+                ${turnstileSiteKey ? `
+                  <div class="turnstile-wrap" id="turnstileWidgetWrap">
+                    <div class="turnstile-hint">${esc(lb.registerTurnstileHint)}</div>
+                    <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                  </div>
+                ` : ""}
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="emailOtpSendBtn">${esc(lb.registerSendCodeBtn)}</button>
+                </div>
+              </form>
+            `}
+          </div>
+
+          <div class="auth-or-divider" role="separator"><span>${esc(lb.registerOrDivider)}</span></div>
+
+          <div class="form-actions auth-secondary-actions">
+            <a class="btn" id="githubOAuthLoginBtn" href="${esc(oauthStartUrl)}">${esc(lb.registerOAuthBtn)}</a>
           </div>
         ` : `
           <div class="oauth-session-bar" id="oauthSessionBar">
-            <span>${esc(lb.registerSignedInBadge)}</span>
+            <span>${esc(signedInBadge)}</span>
             <button type="button" class="btn btn-ghost" id="oauthSignOutBtn">${esc(lb.registerSignOutBtn)}</button>
           </div>
 
@@ -1759,6 +1829,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   const SESSION_STORAGE_KEY = "rekart_arena_oauth_session_v1";
+  const AUTH_METHOD_STORAGE_KEY = "rekart_arena_auth_method_v1";
 
   function readStoredSession() {
     try {
@@ -1773,6 +1844,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!window.sessionStorage) return;
       if (tok) window.sessionStorage.setItem(SESSION_STORAGE_KEY, tok);
       else window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore private mode
+    }
+  }
+
+  function readStoredAuthMethod() {
+    try {
+      return window.sessionStorage ? window.sessionStorage.getItem(AUTH_METHOD_STORAGE_KEY) || "" : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function writeStoredAuthMethod(method) {
+    try {
+      if (!window.sessionStorage) return;
+      if (method) window.sessionStorage.setItem(AUTH_METHOD_STORAGE_KEY, method);
+      else window.sessionStorage.removeItem(AUTH_METHOD_STORAGE_KEY);
     } catch {
       // ignore private mode
     }
@@ -1803,12 +1892,136 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     registeredTeams: [],
     teamsLoaded: false,
     oauthSession: readStoredSession(),
+    authMethod: readStoredAuthMethod(),
     oauthSessionVerified: false,
     myTeams: [],
     issuedToken: null,
     tokenShell: detectDefaultTokenShell(),
     authNotice: null,
+    emailOtpStep: "input",
+    emailOtpEmail: "",
+    emailOtpCooldownUntil: 0,
+    turnstileSiteKey: String(SITE_CONFIG.turnstileSiteKey || "").trim(),
+    turnstileRequired: Boolean(SITE_CONFIG.turnstileSiteKey),
+    turnstileToken: "",
+    authConfigLoaded: false,
   };
+
+  let turnstileScriptPromise = null;
+  let turnstileWidgetId = null;
+  let otpCooldownTimer = null;
+
+  function cleanupTurnstileWidget() {
+    if (turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.remove === "function") {
+      try {
+        window.turnstile.remove(turnstileWidgetId);
+      } catch {
+        // ignore stale widget cleanup errors
+      }
+    }
+    turnstileWidgetId = null;
+    state.turnstileToken = "";
+  }
+
+  function loadTurnstileScript() {
+    if (window.turnstile && typeof window.turnstile.render === "function") {
+      return Promise.resolve();
+    }
+    if (turnstileScriptPromise) return turnstileScriptPromise;
+    turnstileScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      script.onload = () => resolve();
+      script.onerror = () => {
+        turnstileScriptPromise = null;
+        reject(new Error("Turnstile script load failed"));
+      };
+      document.head.appendChild(script);
+    });
+    return turnstileScriptPromise;
+  }
+
+  async function mountTurnstileWidget(rootEl = document) {
+    cleanupTurnstileWidget();
+    if (!state.turnstileSiteKey || state.oauthSession) return;
+    const slot = rootEl ? rootEl.querySelector("#turnstileSlot") : document.getElementById("turnstileSlot");
+    if (!slot) return;
+    try {
+      await loadTurnstileScript();
+      if (!slot.isConnected || !window.turnstile || typeof window.turnstile.render !== "function") return;
+      const lang = state.locale === "zh" ? "zh-cn" : state.locale === "ko" ? "ko" : "en";
+      turnstileWidgetId = window.turnstile.render(slot, {
+        sitekey: state.turnstileSiteKey,
+        theme: "light",
+        language: lang,
+        callback: (tok) => {
+          state.turnstileToken = String(tok || "");
+        },
+        "expired-callback": () => {
+          state.turnstileToken = "";
+        },
+        "error-callback": () => {
+          state.turnstileToken = "";
+        },
+      });
+    } catch {
+      // keep form usable if third-party Turnstile CDN is blocked offline
+    }
+  }
+
+  function syncOtpCooldownTimer() {
+    if (otpCooldownTimer !== null) {
+      window.clearInterval(otpCooldownTimer);
+      otpCooldownTimer = null;
+    }
+    if (state.routeId !== "leaderboard" || state.oauthSession || state.emailOtpStep !== "verify") return;
+    const updateBtn = () => {
+      const btn = document.getElementById("emailOtpResendBtn");
+      if (!btn) {
+        if (otpCooldownTimer !== null) {
+          window.clearInterval(otpCooldownTimer);
+          otpCooldownTimer = null;
+        }
+        return;
+      }
+      const remaining = Math.max(0, Math.ceil((state.emailOtpCooldownUntil - Date.now()) / 1000));
+      const lb = getLocaleBundle(state.locale).leaderboard;
+      btn.textContent = lb.registerResendBtn(remaining);
+      btn.disabled = remaining > 0;
+      if (remaining <= 0 && otpCooldownTimer !== null) {
+        window.clearInterval(otpCooldownTimer);
+        otpCooldownTimer = null;
+      }
+    };
+    if (state.emailOtpCooldownUntil > Date.now()) {
+      updateBtn();
+      otpCooldownTimer = window.setInterval(updateBtn, 1000);
+    }
+  }
+
+  async function loadAuthConfig() {
+    if (state.authConfigLoaded || !SITE_CONFIG.apiUrl) return;
+    state.authConfigLoaded = true;
+    try {
+      const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/auth/config`, { cache: "no-cache" });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data || !data.ok) return;
+      const nextSiteKey = String(data.turnstileSiteKey || SITE_CONFIG.turnstileSiteKey || "").trim();
+      const nextRequired = Boolean(data.turnstileRequired || nextSiteKey);
+      if (nextSiteKey !== state.turnstileSiteKey || nextRequired !== state.turnstileRequired) {
+        const inputEl = document.getElementById("emailOtpInput");
+        if (inputEl && inputEl.value) state.emailOtpEmail = inputEl.value.trim();
+        state.turnstileSiteKey = nextSiteKey;
+        state.turnstileRequired = nextRequired;
+        rerenderRegisteredTeams();
+      }
+    } catch {
+      // stay graceful offline
+    }
+  }
 
   const appEl = document.getElementById("app");
   const topbarEl = document.getElementById("topbar");
@@ -2420,6 +2633,156 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
+    const emailStartForm = rootEl.querySelector("#emailOtpStartForm");
+    if (emailStartForm) {
+      emailStartForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const lb = getLocaleBundle(state.locale).leaderboard;
+        const emailInput = emailStartForm.querySelector("#emailOtpInput");
+        const sendBtn = emailStartForm.querySelector("#emailOtpSendBtn");
+        const emailVal = String(emailInput ? emailInput.value : "").trim();
+        state.emailOtpEmail = emailVal;
+        if (state.turnstileRequired && !state.turnstileToken) {
+          state.authNotice = { kind: "error", text: lb.registerTurnstileRequiredMsg };
+          rerenderRegisteredTeams();
+          return;
+        }
+        if (sendBtn) {
+          sendBtn.disabled = true;
+          sendBtn.textContent = lb.registerSendingCodeBtn;
+        }
+        try {
+          const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/auth/email/start`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: emailVal,
+              locale: state.locale,
+              turnstileToken: state.turnstileToken || undefined,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          state.turnstileToken = "";
+          if (res.ok && data.ok) {
+            state.emailOtpEmail = emailVal;
+            state.emailOtpStep = "verify";
+            state.emailOtpCooldownUntil = Date.now() + (Number(data.cooldownSec) || 60) * 1000;
+            state.authNotice = null;
+            rerenderRegisteredTeams();
+            const codeEl = document.getElementById("emailOtpCodeInput");
+            if (codeEl) codeEl.focus();
+            return;
+          }
+          if (data && Number(data.retryAfterSec) > 0) {
+            state.emailOtpCooldownUntil = Date.now() + Number(data.retryAfterSec) * 1000;
+          }
+          state.authNotice = { kind: "error", text: (data && data.error) || lb.registerEmailErrorGeneric };
+        } catch (err) {
+          state.turnstileToken = "";
+          state.authNotice = { kind: "error", text: err.message || lb.registerEmailErrorGeneric };
+        }
+        rerenderRegisteredTeams();
+      });
+    }
+
+    const emailVerifyForm = rootEl.querySelector("#emailOtpVerifyForm");
+    if (emailVerifyForm) {
+      emailVerifyForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const lb = getLocaleBundle(state.locale).leaderboard;
+        const codeInput = emailVerifyForm.querySelector("#emailOtpCodeInput");
+        const verifyBtn = emailVerifyForm.querySelector("#emailOtpVerifyBtn");
+        const codeVal = String(codeInput ? codeInput.value : "").replace(/\s+/g, "").trim();
+        if (verifyBtn) {
+          verifyBtn.disabled = true;
+          verifyBtn.textContent = lb.registerVerifyingCodeBtn;
+        }
+        try {
+          const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/auth/email/verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: state.emailOtpEmail,
+              code: codeVal,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.ok && data.sessionToken) {
+            state.oauthSession = data.sessionToken;
+            state.authMethod = "email";
+            state.oauthSessionVerified = true;
+            state.myTeams = Array.isArray(data.teams) ? data.teams : [];
+            state.emailOtpStep = "input";
+            state.emailOtpEmail = "";
+            state.emailOtpCooldownUntil = 0;
+            state.turnstileToken = "";
+            state.authNotice = null;
+            writeStoredSession(data.sessionToken);
+            writeStoredAuthMethod("email");
+            rerenderRegisteredTeams();
+            return;
+          }
+          state.authNotice = { kind: "error", text: (data && data.error) || lb.registerEmailErrorGeneric };
+        } catch (err) {
+          state.authNotice = { kind: "error", text: err.message || lb.registerEmailErrorGeneric };
+        }
+        rerenderRegisteredTeams();
+      });
+    }
+
+    const emailResendBtn = rootEl.querySelector("#emailOtpResendBtn");
+    if (emailResendBtn) {
+      emailResendBtn.addEventListener("click", async () => {
+        if (state.emailOtpCooldownUntil > Date.now()) return;
+        const lb = getLocaleBundle(state.locale).leaderboard;
+        if (state.turnstileRequired && !state.turnstileToken) {
+          state.authNotice = { kind: "error", text: lb.registerTurnstileRequiredMsg };
+          rerenderRegisteredTeams();
+          return;
+        }
+        emailResendBtn.disabled = true;
+        emailResendBtn.textContent = lb.registerSendingCodeBtn;
+        try {
+          const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/auth/email/start`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: state.emailOtpEmail,
+              locale: state.locale,
+              turnstileToken: state.turnstileToken || undefined,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          state.turnstileToken = "";
+          if (res.ok && data.ok) {
+            state.emailOtpCooldownUntil = Date.now() + (Number(data.cooldownSec) || 60) * 1000;
+            state.authNotice = null;
+          } else {
+            if (data && Number(data.retryAfterSec) > 0) {
+              state.emailOtpCooldownUntil = Date.now() + Number(data.retryAfterSec) * 1000;
+            }
+            state.authNotice = { kind: "error", text: (data && data.error) || lb.registerEmailErrorGeneric };
+          }
+        } catch (err) {
+          state.turnstileToken = "";
+          state.authNotice = { kind: "error", text: err.message || lb.registerEmailErrorGeneric };
+        }
+        rerenderRegisteredTeams();
+      });
+    }
+
+    const emailChangeBtn = rootEl.querySelector("#emailOtpChangeBtn");
+    if (emailChangeBtn) {
+      emailChangeBtn.addEventListener("click", () => {
+        state.emailOtpStep = "input";
+        state.authNotice = null;
+        state.turnstileToken = "";
+        rerenderRegisteredTeams();
+        const emailEl = document.getElementById("emailOtpInput");
+        if (emailEl) emailEl.focus();
+      });
+    }
+
     const oauthLoginBtn = rootEl.querySelector("#githubOAuthLoginBtn");
     if (oauthLoginBtn && typeof SITE_CONFIG.githubOAuthStartUrl === "function") {
       const returnTarget = `${window.location.origin}${window.location.pathname}#/leaderboard`;
@@ -2430,11 +2793,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (signOutBtn) {
       signOutBtn.addEventListener("click", () => {
         state.oauthSession = "";
+        state.authMethod = "";
         state.oauthSessionVerified = false;
         state.myTeams = [];
         state.issuedToken = null;
         state.authNotice = null;
+        state.emailOtpStep = "input";
+        state.emailOtpEmail = "";
+        state.emailOtpCooldownUntil = 0;
+        state.turnstileToken = "";
         writeStoredSession("");
+        writeStoredAuthMethod("");
         rerenderRegisteredTeams();
       });
     }
@@ -2464,8 +2833,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           const data = await res.json().catch(() => ({}));
           if (res.status === 401) {
             state.oauthSession = "";
+            state.authMethod = "";
             state.myTeams = [];
             writeStoredSession("");
+            writeStoredAuthMethod("");
             state.authNotice = { kind: "error", text: data.error || lb.registerAuthErrorGeneric };
           } else if (!res.ok || !data.ok) {
             state.authNotice = { kind: "error", text: data.error || `HTTP ${res.status}` };
@@ -2660,7 +3031,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       SITE_CONFIG,
       getLocaleBundle(state.locale)
     );
-    bindDynamicEvents(document.getElementById("registeredTeamsSection"));
+    const updated = document.getElementById("registeredTeamsSection");
+    bindDynamicEvents(updated);
+    mountTurnstileWidget(updated);
+    syncOtpCooldownTimer();
   }
 
   function rerenderLeaderboard() {
@@ -2741,10 +3115,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok && data.sessionToken) {
           state.oauthSession = data.sessionToken;
+          state.authMethod = "github";
           state.oauthSessionVerified = true;
           state.myTeams = Array.isArray(data.teams) ? data.teams : [];
           state.authNotice = null;
           writeStoredSession(data.sessionToken);
+          writeStoredAuthMethod("github");
         } else {
           state.authNotice = { kind: "error", text: data.error || lb.registerAuthErrorGeneric };
         }
@@ -2766,8 +3142,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.myTeams = Array.isArray(data.teams) ? data.teams : [];
         } else if (res.status === 401) {
           state.oauthSession = "";
+          state.authMethod = "";
           state.myTeams = [];
           writeStoredSession("");
+          writeStoredAuthMethod("");
         }
       } catch {
         // keep session offline
@@ -2798,12 +3176,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     mountDrivingDemo();
     if (routeId === "leaderboard") {
       loadRegisteredTeams(false);
+      loadAuthConfig();
       hydrateOAuthCallbackOrSession();
+      mountTurnstileWidget(appEl);
+      syncOtpCooldownTimer();
       loadTrackPools();
       loadWeeklyTracks();
     } else if (routeId === "rules") {
+      cleanupTurnstileWidget();
+      syncOtpCooldownTimer();
       loadTrackPools();
       loadWeeklyTracks();
+    } else {
+      cleanupTurnstileWidget();
+      syncOtpCooldownTimer();
     }
     if (scrollTop) {
       window.scrollTo({ top: 0, behavior: "auto" });

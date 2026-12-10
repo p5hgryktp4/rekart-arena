@@ -48,11 +48,13 @@ import {
   DEFAULT_GITHUB_URL,
   DEFAULT_OFFICIAL_GAME_URL,
   DEFAULT_SITE_URL,
+  DEFAULT_TURNSTILE_SITE_KEY,
   resolveSiteConfig,
   SITE_CONFIG,
 } from "./site-config.js";
 import {
   evaluateDrivingDemoFrame,
+  maskEmailForDisplay,
   renderViewHtml,
   resolveRouteFromHash,
 } from "./app.js";
@@ -149,6 +151,8 @@ async function run() {
     assert.equal(DEFAULT_SITE_URL, "https://arena.rekart.racing");
     assert.equal(DEFAULT_DISCORD_URL, "https://discord.gg/drfAbpUkv2");
     assert.equal(DEFAULT_OFFICIAL_GAME_URL, "https://popkart.tiancity.com");
+    assert.equal(DEFAULT_TURNSTILE_SITE_KEY, "");
+    assert.equal(SITE_CONFIG.turnstileSiteKey, "");
     assert.equal(SITE_CONFIG.discordUrl, "https://discord.gg/drfAbpUkv2");
     assert.equal(SITE_CONFIG.officialGameUrl, "https://popkart.tiancity.com");
     assert.equal(SITE_CONFIG.issuesUrl, `${SITE_CONFIG.githubUrl}/issues`);
@@ -181,8 +185,10 @@ async function run() {
       REKART_ARENA_SITE_URL: "https://custom.rekart.example/",
       REKART_ARENA_DISCORD_URL: "https://discord.gg/customInvite/",
       REKART_ARENA_API_URL: "https://api.custom.rekart.example/",
+      REKART_ARENA_TURNSTILE_SITE_KEY: "0x4AAAAAAA_custom_sitekey",
     });
     assert.equal(customCfg.apiUrl, "https://api.custom.rekart.example");
+    assert.equal(customCfg.turnstileSiteKey, "0x4AAAAAAA_custom_sitekey");
     assert.equal(customCfg.githubUrl, "https://github.com/custom-org/custom-arena");
     assert.equal(customCfg.siteUrl, "https://custom.rekart.example");
     assert.equal(customCfg.discordUrl, "https://discord.gg/customInvite");
@@ -418,9 +424,16 @@ async function run() {
       "暂未有公开报名队伍",
       "teamRegisterCard",
       "regPrivacyNote",
-      "GitHub 用户名绝不会保存或陈列在网站中",
+      "你的邮箱地址与 GitHub 用户名绝不会保存或陈列在网站中",
       "匿名参赛",
-      "使用 GitHub 登录报名",
+      "emailOtpStartForm",
+      "emailOtpInput",
+      "emailOtpSendBtn",
+      "常用邮箱（免 GitHub 账号）",
+      "发送 6 位验证码",
+      "auth-or-divider",
+      'class="btn" id="githubOAuthLoginBtn"',
+      "使用 GitHub 登录（可选）→",
       "/v1/auth/github/start",
       "不设账号注册时长限制",
       "报名时无需选定物理引擎",
@@ -477,24 +490,57 @@ async function run() {
     assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
     assert.equal(leaderboardEmpty.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
 
-    // Unauthenticated registration card shows OAuth button only — no CLI registration command or legacy Issue templates
+    // Unauthenticated registration card shows primary Email OTP form + optional GitHub OAuth button — no CLI command, no legacy Issue template, no team form before auth
     assert.equal(leaderboardEmpty.includes("template=team-registration.yml"), false, "must NOT reference legacy Issue registration template");
     assert.equal(leaderboardEmpty.includes("cliRegisterBox"), false, "website must NOT display CLI registration command");
     assert.equal(leaderboardEmpty.includes("rekart-arena.mjs register"), false, "website must NOT display CLI registration command");
-    assert.equal(leaderboardEmpty.includes("<form"), false, "unauthenticated card must not render form before OAuth login");
+    assert.equal(leaderboardEmpty.includes('id="oauthRegisterForm"'), false, "unauthenticated card must not render team register form before auth");
+    assert.equal(leaderboardEmpty.includes('id="turnstileWidgetWrap"'), false, "Turnstile widget must stay hidden when turnstileSiteKey is empty");
     assert.equal(leaderboardEmpty.includes("regTeamName"), false, "registration form must not have teamName input");
     assert.equal(leaderboardEmpty.includes("regEngineChoice"), false, "registration form must not have engine select");
     assert.equal(leaderboardEmpty.includes("参赛物理引擎"), false, "registration form must not ask for physics engine");
     assert.equal(leaderboardEmpty.includes("30 天"), false, "leaderboard must not mention 30-day GitHub limit");
     assert.equal(leaderboardEmpty.includes("一人一队"), false, "leaderboard must not emphasize 一人一队");
 
-    // Authenticated OAuth state renders in-page registration form, my teams & cross-platform token box (Windows PS/CMD + Unix + .env download)
+    // Email OTP step 2 (code entry) + Cloudflare Turnstile widget slot + masked email
+    assert.equal(maskEmailForDisplay("racer.alice@example.com"), "ra***@example.com");
+    assert.equal(maskEmailForDisplay("x@qq.com"), "x***@qq.com");
+    const leaderboardOtpVerify = renderViewHtml("leaderboard", {
+      nowMs: testNowMs,
+      emailOtpStep: "verify",
+      emailOtpEmail: "racer.alice@example.com",
+      emailOtpCooldownUntil: testNowMs + 42_000,
+      turnstileSiteKey: "0x4AAAAAAA_demo_key",
+      siteConfig: defaultCfg,
+    });
+    for (const tok of [
+      "emailOtpVerifyForm",
+      "emailOtpSentHint",
+      "ra***@example.com",
+      "emailOtpCodeInput",
+      "emailOtpVerifyBtn",
+      "emailOtpResendBtn",
+      "重新发送 (42s)",
+      "emailOtpChangeBtn",
+      "turnstileWidgetWrap",
+      'data-sitekey="0x4AAAAAAA_demo_key"',
+    ]) {
+      assert.ok(leaderboardOtpVerify.includes(tok), `OTP verify step missing: ${tok}`);
+    }
+    assert.equal(
+      leaderboardOtpVerify.includes("racer.alice@example.com"),
+      false,
+      "OTP verify step must mask email address in visible hint"
+    );
+
+    // Authenticated OAuth / Email OTP state renders in-page registration form, my teams & cross-platform token box (Windows PS/CMD + Unix + .env download)
     const leaderboardSignedInPs = renderViewHtml("leaderboard", {
       activeEngine: "rekart",
       tasFilter: "all",
       nowMs: testNowMs,
       registeredTeams: [{ teamSlug: "apex-01", bio: "PPO", registeredAt: "2026-12-09T08:00:00Z" }],
       oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      authMethod: "email",
       myTeams: [{ teamSlug: "apex-01", bio: "PPO" }],
       issuedToken: { team: "apex-01", apiToken: "rekart_v1.apex-01.9999999999.sig" },
       tokenShell: "ps",
@@ -502,6 +548,7 @@ async function run() {
     });
     for (const tok of [
       "oauthSessionBar",
+      "已通过邮箱验证码匿名验证",
       "oauthRegisterForm",
       "oauthTeamInput",
       "oauthBioInput",
@@ -520,6 +567,12 @@ async function run() {
     ]) {
       assert.ok(leaderboardSignedInPs.includes(tok), `signed-in leaderboard missing: ${tok}`);
     }
+    const leaderboardSignedInGithub = renderViewHtml("leaderboard", {
+      oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      authMethod: "github",
+      siteConfig: defaultCfg,
+    });
+    assert.ok(leaderboardSignedInGithub.includes("已通过 GitHub 匿名验证"));
     const leaderboardSignedInCmd = renderViewHtml("leaderboard", {
       oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
       issuedToken: { team: "apex-01", apiToken: "rekart_v1.apex-01.9999999999.sig" },
@@ -610,6 +663,7 @@ async function run() {
       "车型不限",
       "100 点",
       "匿名报名",
+      "支持常用邮箱验证码（无需 GitHub 账号）",
       "6 档段位分组",
       "32 强对抗池",
       "长期密文留存与未来人机对抗",
@@ -1053,11 +1107,13 @@ async function run() {
     const customGithub = "https://github.com/custom-user/rekart-custom";
     const customSite = "https://custom.rekart.racing";
     const customDiscord = "https://discord.gg/customServer";
+    const customTurnstileKey = "0x4AAAAAAA_env_turnstile_key";
     const customServer = createPortalServer({
       env: {
         REKART_ARENA_GITHUB_URL: `${customGithub}/`,
         REKART_ARENA_SITE_URL: `${customSite}/`,
         REKART_ARENA_DISCORD_URL: `${customDiscord}/`,
+        REKART_ARENA_TURNSTILE_SITE_KEY: customTurnstileKey,
       },
     });
     await new Promise((resolve) => customServer.listen(0, "127.0.0.1", resolve));
@@ -1073,6 +1129,7 @@ async function run() {
       assert.ok(customSiteCfg.includes(customGithub), "custom /site-config.js missing custom githubUrl");
       assert.ok(customSiteCfg.includes(customSite), "custom /site-config.js missing custom siteUrl");
       assert.ok(customSiteCfg.includes(customDiscord), "custom /site-config.js missing custom discordUrl");
+      assert.ok(customSiteCfg.includes(customTurnstileKey), "custom /site-config.js missing custom turnstileSiteKey");
     } finally {
       await new Promise((resolve) => customServer.close(resolve));
     }
@@ -1131,10 +1188,11 @@ async function run() {
         fs.rmSync(tmpEnvCliOut, { recursive: true, force: true });
       }
 
-      // CLI --export-static with --github-url, --site-url & --discord-url overrides
+      // CLI --export-static with --github-url, --site-url, --discord-url & --turnstile-site-key overrides
       const cliGithub = "https://github.com/cli-org/arena-cli";
       const cliSite = "https://cli.rekart.racing";
       const cliDiscord = "https://discord.gg/cliChat";
+      const cliTurnstileKey = "0x4AAAAAAA_cli_turnstile_key";
       execFileSync(
         process.execPath,
         [
@@ -1147,6 +1205,8 @@ async function run() {
           cliSite,
           "--discord-url",
           cliDiscord,
+          "--turnstile-site-key",
+          cliTurnstileKey,
         ],
         { encoding: "utf8" }
       );
@@ -1156,6 +1216,7 @@ async function run() {
       assert.ok(cliCfg.includes(cliGithub));
       assert.ok(cliCfg.includes(cliSite));
       assert.ok(cliCfg.includes(cliDiscord));
+      assert.ok(cliCfg.includes(cliTurnstileKey));
 
       if (fs.existsSync(DESENSITIZE_SCRIPT)) {
         for (const scanTarget of [__dirname, tmpDefaultOut, tmpCustomOut, tmpCliOut]) {
@@ -1253,7 +1314,7 @@ async function run() {
         "en",
         {
           overview: ["ReKart Arena AI Racing Open", "Start Training", "Watch Races Online", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "Warmup Time Trial Ranking"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Warmup Time Trial Ranking Open", "reset to zero when Stage 1 launches", "Register Your Team", "Sign in with GitHub to Register", "Show Boards", "6-Tier Division Ladder", "Challenger", "Weekly Random 3 Tracks", "2 pts / run", "20 pts / run", "Hard Speed Random (19-Track Total)", "NEVER stored or displayed on the website", "leaderboardKsvFootnote"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Warmup Time Trial Ranking Open", "reset to zero when Stage 1 launches", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "6-Tier Division Ladder", "Challenger", "Weekly Random 3 Tracks", "2 pts / run", "20 pts / run", "Hard Speed Random (19-Track Total)", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote"],
           replays: ["Match Replays", "Under Construction", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
           quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
@@ -1265,7 +1326,7 @@ async function run() {
         "ko",
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "온라인 경기 관전", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "워밍업 타임어택"],
-          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "지금 참가 신청하기", "GitHub 로그인 후 참가 신청", "순위표 펼치기", "6단계 티어 구분", "챌린저", "금주 랜덤 3트랙", "회당 2포인트", "회당 20포인트", "어려움 랜덤 최속 (19트랙 합산)", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
+          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "6단계 티어 구분", "챌린저", "금주 랜덤 3트랙", "회당 2포인트", "회당 20포인트", "어려움 랜덤 최속 (19트랙 합산)", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
           quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],

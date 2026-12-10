@@ -76,10 +76,11 @@ node arena/cli/rekart-arena.mjs pack ./my_submission --out ./submission.zip
 
 #### A. 开赛后在线加密上传（`--endpoint` 模式）
 
-先通过官网（https://arena.rekart.racing/#/leaderboard GitHub 登录）或终端命令行完成匿名报名并自动领取你的团队上传令牌 `REKART_ARENA_TOKEN`：
+先通过官网（https://arena.rekart.racing/#/leaderboard 邮箱验证码，无需 GitHub 账号；也可选 GitHub 登录）或终端命令行完成匿名报名，下载 `.rekart-arena.env` 放入仓库根目录即可自动领取并加载你的团队上传令牌 `REKART_ARENA_TOKEN`：
 
 ```sh
-# 终端一键匿名报名并签发 90 天 REKART_ARENA_TOKEN（GitHub Device Flow，不保存也不公开 GitHub 用户名）
+# 方式 1（推荐）：在官网 https://arena.rekart.racing/#/leaderboard 用常用邮箱收 6 位验证码报名，下载 .rekart-arena.env 放到仓库根目录
+# 方式 2：终端匿名报名并签发 90 天 REKART_ARENA_TOKEN（可选 --email 走邮箱验证码，或默认走 GitHub Device Flow；均不保存也不公开邮箱/用户名）
 node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot" --save-env ./.rekart-arena.env
 
 # 将团队令牌与你从开源评测机复现构建算出的唯一镜像指纹写入环境变量：

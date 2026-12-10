@@ -126,6 +126,9 @@ function resolvePortalConfig(options = {}) {
   if (options.discordUrl) merged.REKART_ARENA_DISCORD_URL = options.discordUrl;
   if (options.apiUrl) merged.REKART_ARENA_API_URL = options.apiUrl;
   if (options.officialGameUrl) merged.REKART_ARENA_OFFICIAL_GAME_URL = options.officialGameUrl;
+  if (options.turnstileSiteKey !== undefined && options.turnstileSiteKey !== "") {
+    merged.REKART_ARENA_TURNSTILE_SITE_KEY = options.turnstileSiteKey;
+  }
   return resolveSiteConfig(merged);
 }
 
@@ -147,12 +150,13 @@ export function renderSiteConfigModule(siteConfig) {
   const discordLiteral = JSON.stringify(siteConfig.discordUrl);
   const apiLiteral = JSON.stringify(siteConfig.apiUrl);
   const officialGameLiteral = JSON.stringify(siteConfig.officialGameUrl);
+  const turnstileLiteral = JSON.stringify(siteConfig.turnstileSiteKey || "");
   return `/**
  * ReKart Arena Portal — Runtime Site, API & Repository URL Configuration.
  *
  * Pure ES module (works in Browser and Node with zero dependencies).
- * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`)
- * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--api-url\`, \`--official-game-url\`).
+ * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`, \`REKART_ARENA_TURNSTILE_SITE_KEY\`)
+ * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--api-url\`, \`--official-game-url\`, \`--turnstile-site-key\`).
  */
 
 export const DEFAULT_GITHUB_URL = ${githubLiteral};
@@ -160,6 +164,7 @@ export const DEFAULT_SITE_URL = ${siteLiteral};
 export const DEFAULT_DISCORD_URL = ${discordLiteral};
 export const DEFAULT_API_URL = ${apiLiteral};
 export const DEFAULT_OFFICIAL_GAME_URL = ${officialGameLiteral};
+export const DEFAULT_TURNSTILE_SITE_KEY = ${turnstileLiteral};
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\\/+$/, "");
@@ -194,6 +199,9 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_OFFICIAL_GAME_URL ?? source.officialGameUrl,
     DEFAULT_OFFICIAL_GAME_URL
   );
+  const turnstileSiteKey = String(
+    source.REKART_ARENA_TURNSTILE_SITE_KEY ?? source.turnstileSiteKey ?? DEFAULT_TURNSTILE_SITE_KEY
+  ).trim();
 
   return Object.freeze({
     githubUrl,
@@ -201,6 +209,7 @@ export function resolveSiteConfig(env) {
     discordUrl,
     apiUrl,
     officialGameUrl,
+    turnstileSiteKey,
     issuesUrl: \`\${githubUrl}/issues\`,
     newIssueUrl: \`\${githubUrl}/issues/new\`,
     discussionsUrl: \`\${githubUrl}/discussions\`,
@@ -384,6 +393,7 @@ function parseCliArgs(argv) {
     discordUrl: "",
     apiUrl: "",
     officialGameUrl: "",
+    turnstileSiteKey: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -400,6 +410,8 @@ function parseCliArgs(argv) {
     else if (a.startsWith("--api-url=")) opts.apiUrl = a.slice("--api-url=".length);
     else if (a === "--official-game-url" && argv[i + 1]) opts.officialGameUrl = String(argv[++i]);
     else if (a.startsWith("--official-game-url=")) opts.officialGameUrl = a.slice("--official-game-url=".length);
+    else if (a === "--turnstile-site-key" && argv[i + 1]) opts.turnstileSiteKey = String(argv[++i]);
+    else if (a.startsWith("--turnstile-site-key=")) opts.turnstileSiteKey = a.slice("--turnstile-site-key=".length);
   }
   return opts;
 }
@@ -412,6 +424,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     discordUrl: opts.discordUrl,
     apiUrl: opts.apiUrl,
     officialGameUrl: opts.officialGameUrl,
+    turnstileSiteKey: opts.turnstileSiteKey,
   };
   if (opts.exportStatic) {
     const out = exportStaticBundle(opts.exportStatic, configOpts);

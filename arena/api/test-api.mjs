@@ -18,6 +18,7 @@ import {
   BOARD_COSTS,
   DAILY_COMPUTE_POINTS_LIMIT,
   UPLOAD_REQUEST_SCHEMA,
+  canonicalizeEmail,
   getUtc8DateKey,
   handleArenaApiRequest,
   isValidTeamSlug,
@@ -657,7 +658,205 @@ async function main() {
     });
     assert.equal(badTrackRes.ok, false, "excluded crossover trackId must fail closed");
 
-    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, GitHub OAuth + Device Flow + self-service tokens)");
+    // 12. Email OTP (Resend) + Cloudflare Turnstile + Canonical Anti-Abuse + Zero PII in KV
+    assert.equal(canonicalizeEmail("R.a.c.e.r+bot1@googlemail.com").canonicalEmail, "racer@gmail.com");
+    assert.equal(canonicalizeEmail("racer@gmail.com").canonicalEmail, "racer@gmail.com");
+    assert.equal(canonicalizeEmail("user+tag@qq.com").canonicalEmail, "user@qq.com");
+    assert.equal(canonicalizeEmail("test@10minutemail.com").code, "DISPOSABLE_EMAIL_REJECTED");
+    assert.equal(canonicalizeEmail("x@sub.guerrillamail.com").code, "DISPOSABLE_EMAIL_REJECTED");
+    assert.equal(canonicalizeEmail("bad\r\n@gmail.com").code, "INVALID_EMAIL");
+
+    const sentEmails = [];
+    const mockEmailUpstreamFetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+        const bodyStr = String(init.body || "");
+        const params = new URLSearchParams(bodyStr);
+        const ok = params.get("response") === "ts_valid_token" && params.get("secret") === "ts_secret_test";
+        return new Response(JSON.stringify({ success: ok }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (u === "https://api.resend.com/emails") {
+        assert.equal(init.headers && init.headers.Authorization, "Bearer re_test_key_123");
+        const payload = JSON.parse(String(init.body || "{}"));
+        sentEmails.push(payload);
+        return new Response(JSON.stringify({ id: `email_${sentEmails.length}` }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected upstream URL: ${u}`);
+    };
+
+    const emailEnv = {
+      ...env,
+      RESEND_API_KEY: "re_test_key_123",
+      EMAIL_FROM: "ReKart Arena <noreply@rekart.racing>",
+      TURNSTILE_SITE_KEY: "0x4AAAAAAA_site_key_demo",
+      TURNSTILE_SECRET_KEY: "ts_secret_test",
+    };
+    let emailNowMs = Date.parse("2026-12-09T12:00:00+08:00");
+    const emailApi = (url, init = {}) =>
+      handleArenaApiRequest(new Request(url, init), emailEnv, emailNowMs, mockEmailUpstreamFetch);
+
+    const authCfgRes = await emailApi("https://api.arena.rekart.racing/v1/auth/config");
+    assert.equal(authCfgRes.status, 200);
+    const authCfg = await authCfgRes.json();
+    assert.equal(authCfg.emailOtpEnabled, true);
+    assert.equal(authCfg.turnstileRequired, true);
+    assert.equal(authCfg.turnstileSiteKey, "0x4AAAAAAA_site_key_demo");
+
+    // Turnstile fail-closed: missing -> 400, bad -> 403
+    const tsMissing = await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "R.a.c.e.r+test@gmail.com" }),
+    });
+    assert.equal(tsMissing.status, 400);
+    assert.equal((await tsMissing.json()).code, "TURNSTILE_REQUIRED");
+
+    const tsBad = await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "R.a.c.e.r+test@gmail.com", turnstileToken: "ts_fake" }),
+    });
+    assert.equal(tsBad.status, 403);
+    assert.equal((await tsBad.json()).code, "TURNSTILE_FAILED");
+
+    // Disposable email rejected before sending
+    const dispRes = await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "spam@mailinator.com", turnstileToken: "ts_valid_token" }),
+    });
+    assert.equal(dispRes.status, 400);
+    assert.equal((await dispRes.json()).code, "DISPOSABLE_EMAIL_REJECTED");
+    assert.equal(sentEmails.length, 0);
+
+    // Valid Email OTP dispatch via Resend
+    const otpStart = await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "R.a.c.e.r+test@gmail.com", locale: "zh", turnstileToken: "ts_valid_token" }),
+    });
+    assert.equal(otpStart.status, 200);
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].from, "ReKart Arena <noreply@rekart.racing>");
+    assert.deepEqual(sentEmails[0].to, ["R.a.c.e.r+test@gmail.com"]);
+    const codeMatch = String(sentEmails[0].text || "").match(/\b(\d{6})\b/);
+    assert.ok(codeMatch, "Resend email text must contain 6-digit OTP");
+    const otpCode1 = codeMatch[1];
+
+    // ZERO plaintext email & ZERO plaintext OTP in KV!
+    for (const [k, v] of kv._map.entries()) {
+      assert.equal(String(k).toLowerCase().includes("racer"), false, `KV key leaked email: ${k}`);
+      assert.equal(String(v).toLowerCase().includes("racer"), false, `KV value leaked email: ${k}`);
+      assert.equal(String(v).includes(otpCode1), false, `KV value leaked plaintext OTP: ${k}`);
+    }
+
+    // 60s cooldown enforced even on canonical alias variant
+    const cdRes = await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "racer@googlemail.com", turnstileToken: "ts_valid_token" }),
+    });
+    assert.equal(cdRes.status, 429);
+    assert.equal((await cdRes.json()).code, "OTP_COOLDOWN");
+
+    // Wrong OTP -> 401 with attemptsRemaining
+    const wrongOtp = otpCode1 === "000000" ? "111111" : "000000";
+    const badVerify = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "racer@gmail.com", code: wrongOtp }),
+    });
+    assert.equal(badVerify.status, 401);
+    const badVerifyJson = await badVerify.json();
+    assert.equal(badVerifyJson.code, "OTP_INVALID");
+    assert.equal(badVerifyJson.attemptsRemaining, 4);
+
+    // Correct OTP succeeds -> standard sessionToken, single-use replay fails 401
+    const okVerify = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "racer@gmail.com", code: otpCode1 }),
+    });
+    assert.equal(okVerify.status, 200);
+    const okVerifyJson = await okVerify.json();
+    assert.equal(okVerifyJson.ok, true);
+    assert.equal(okVerifyJson.authMethod, "email");
+    assert.ok(okVerifyJson.sessionToken.startsWith("rekart_sess_v1."));
+
+    const replayVerify = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "racer@gmail.com", code: otpCode1 }),
+    });
+    assert.equal(replayVerify.status, 401);
+    assert.equal((await replayVerify.json()).code, "OTP_EXPIRED");
+
+    // Register team via Email OTP session -> zero email in public registry
+    const emailTeamReg = await emailApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${okVerifyJson.sessionToken}`,
+      },
+      body: JSON.stringify({ team: "email-racer-01", bio: "No GitHub needed", rulesAccepted: true }),
+    });
+    assert.equal(emailTeamReg.status, 201);
+    const emailTeamJson = await emailTeamReg.json();
+    assert.ok(emailTeamJson.apiToken.startsWith("rekart_v1.email-racer-01."));
+
+    // Advance clock past 60s cooldown, verify alias maps to SAME ownerHash and sees email-racer-01 + lockout on 5 failures
+    emailNowMs += 65_000;
+    const otpStart2 = await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "r.a.c.e.r+second@googlemail.com", locale: "en", turnstileToken: "ts_valid_token" }),
+    });
+    assert.equal(otpStart2.status, 200);
+    const otpCode2 = String(sentEmails[1].text || "").match(/\b(\d{6})\b/)[1];
+    const okVerify2 = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "r.a.c.e.r+second@googlemail.com", code: otpCode2 }),
+    });
+    assert.equal(okVerify2.status, 200);
+    const okVerify2Json = await okVerify2.json();
+    assert.ok(
+      okVerify2Json.teams.some((t) => t.teamSlug === "email-racer-01"),
+      "Canonical Gmail alias must map to the exact same anonymous ownerHash"
+    );
+
+    // 5 failed attempts lock out and delete OTP
+    emailNowMs += 65_000;
+    await emailApi("https://api.arena.rekart.racing/v1/auth/email/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.10" },
+      body: JSON.stringify({ email: "lockout@example.org", locale: "ko", turnstileToken: "ts_valid_token" }),
+    });
+    const otpCode3 = String(sentEmails[2].text || "").match(/\b(\d{6})\b/)[1];
+    const wrong3 = otpCode3 === "999999" ? "888888" : "999999";
+    for (let i = 0; i < 4; i += 1) {
+      const r = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "lockout@example.org", code: wrong3 }),
+      });
+      assert.equal(r.status, 401);
+    }
+    const r5 = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "lockout@example.org", code: wrong3 }),
+    });
+    assert.equal(r5.status, 429);
+    assert.equal((await r5.json()).code, "OTP_TOO_MANY_ATTEMPTS");
+
+    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -17,3 +17,9 @@ ENCLAVE_MODE = "gateway_prep"
 ATTESTATION_KEY_ID = "rekart-arena-gateway-v1"
 TEE_TCB_VERSION = "1.55.0"
 PORTAL_BASE_URL = "https://arena.rekart.racing"
+EMAIL_FROM = "ReKart Arena <noreply@rekart.racing>"
+# Configure via Wrangler secrets (never commit):
+#   wrangler secret put RESEND_API_KEY
+#   wrangler secret put TURNSTILE_SECRET_KEY
+# Public Turnstile site key (set once widget is created in Cloudflare Dashboard):
+TURNSTILE_SITE_KEY = ""

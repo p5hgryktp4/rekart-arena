@@ -69,7 +69,88 @@ const SESSION_TTL_SECONDS = 2 * 3600;
 const TEAM_API_TOKEN_TTL_SECONDS = 90 * 24 * 3600;
 const OAUTH_STATE_TTL_SECONDS = 600;
 const OAUTH_EXCHANGE_TTL_SECONDS = 120;
+const EMAIL_OTP_TTL_SECONDS = 600; // 10 minutes
+const EMAIL_OTP_COOLDOWN_SECONDS = 60;
+const EMAIL_OTP_MAX_ATTEMPTS = 5;
+const EMAIL_OTP_MAX_SENDS_PER_EMAIL_HOUR = 5;
+const EMAIL_OTP_MAX_SENDS_PER_IP_HOUR = 15;
+const EMAIL_OTP_CODE_RX = /^\d{6}$/;
+const DEFAULT_EMAIL_FROM = "ReKart Arena <noreply@rekart.racing>";
 const TEAMS_REGISTRY_KV_KEY = "registry:teams:v1";
+
+// Block common disposable / throwaway mailbox domains to deter automated quota farming.
+// Standard mainstream, regional (QQ/163/Naver/Kakao/etc.), university, and company domains are allowed.
+export const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  "10minutemail.com",
+  "10minutemail.net",
+  "10minutemail.org",
+  "10minmail.com",
+  "20minutemail.com",
+  "burnermail.io",
+  "crazymailing.com",
+  "discard.email",
+  "dispostable.com",
+  "dropmail.me",
+  "emailondeck.com",
+  "fakeinbox.com",
+  "fakemailgenerator.com",
+  "getairmail.com",
+  "getnada.com",
+  "grr.la",
+  "guerrillamail.biz",
+  "guerrillamail.com",
+  "guerrillamail.de",
+  "guerrillamail.info",
+  "guerrillamail.net",
+  "guerrillamail.org",
+  "guerrillamailblock.com",
+  "harakirimail.com",
+  "inboxbear.com",
+  "incognitomail.org",
+  "jetable.org",
+  "mailcatch.com",
+  "maildrop.cc",
+  "mailforspam.com",
+  "mailinator.com",
+  "mailinator.net",
+  "mailinator.org",
+  "mailnesia.com",
+  "mailsac.com",
+  "mailtemp.info",
+  "mintemail.com",
+  "minuteinbox.com",
+  "mohmal.com",
+  "moakt.com",
+  "mytemp.email",
+  "nada.email",
+  "nada.ltd",
+  "pokemail.net",
+  "sharklasers.com",
+  "spam4.me",
+  "spambox.us",
+  "spamgourmet.com",
+  "temp-mail.io",
+  "temp-mail.org",
+  "tempail.com",
+  "tempemail.net",
+  "tempinbox.com",
+  "tempmail.com",
+  "tempmail.de",
+  "tempmail.net",
+  "tempmailo.com",
+  "tempr.email",
+  "throwawaymail.com",
+  "tmpmail.net",
+  "tmpmail.org",
+  "trashmail.com",
+  "trashmail.de",
+  "trashmail.me",
+  "trashmail.net",
+  "wegwerfmail.de",
+  "yopmail.com",
+  "yopmail.fr",
+  "yopmail.net",
+]);
 
 const textEncoder = new TextEncoder();
 
@@ -153,7 +234,7 @@ async function authenticateSessionRequest(req, env, nowMs) {
       ok: false,
       status: 401,
       code: "SESSION_REQUIRED",
-      error: "Sign in with GitHub first (missing Authorization Bearer session token)",
+      error: "Sign in via email code or GitHub first (missing Authorization Bearer session token)",
     };
   }
   const token = match[1];
@@ -172,7 +253,7 @@ async function authenticateSessionRequest(req, env, nowMs) {
               ok: false,
               status: 401,
               code: "SESSION_EXPIRED",
-              error: "Session has expired — please sign in with GitHub again",
+              error: "Session has expired — please sign in again",
             };
           }
           return { ok: true, ownerHash: cleanHash, expUnixSec: exp };
@@ -184,7 +265,7 @@ async function authenticateSessionRequest(req, env, nowMs) {
     ok: false,
     status: 401,
     code: "INVALID_SESSION",
-    error: "Invalid session token — please sign in with GitHub again",
+    error: "Invalid session token — please sign in again",
   };
 }
 
@@ -199,6 +280,229 @@ async function computeAnonymousOwnerHash(githubUserId, env) {
   }
   const digest = await hmacSha256Hex(pepper, `rekart-arena-owner/v1:${id}`);
   return digest.slice(0, 32);
+}
+
+const EMAIL_LOCAL_RX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/;
+const EMAIL_DOMAIN_RX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+export function isDisposableEmailDomain(domain) {
+  const clean = String(domain || "").trim().toLowerCase();
+  if (!clean) return false;
+  if (DISPOSABLE_EMAIL_DOMAINS.has(clean)) return true;
+  const parts = clean.split(".");
+  for (let i = 1; i < parts.length - 1; i += 1) {
+    const parent = parts.slice(i).join(".");
+    if (DISPOSABLE_EMAIL_DOMAINS.has(parent)) return true;
+  }
+  return false;
+}
+
+/**
+ * Validate and normalize an email address for anonymous OTP hashing:
+ *   - Rejects control chars, malformed addresses, and disposable domains
+ *   - Maps `googlemail.com` -> `gmail.com`
+ *   - Strips `+alias` subaddressing and Gmail local-part dots so trivial
+ *     aliases map to the same anonymous `ownerHash`
+ *   - Returns `{ ok, deliverEmail, canonicalEmail, domain }` (never persisted)
+ */
+export function canonicalizeEmail(rawEmail) {
+  if (typeof rawEmail !== "string") {
+    return { ok: false, code: "INVALID_EMAIL", error: "Please enter a valid email address" };
+  }
+  const trimmed = rawEmail.trim();
+  if (!trimmed || trimmed.length > 254 || /[\r\n\t\0\s]/.test(trimmed)) {
+    return { ok: false, code: "INVALID_EMAIL", error: "Please enter a valid email address" };
+  }
+  const atIdx = trimmed.indexOf("@");
+  if (atIdx <= 0 || atIdx !== trimmed.lastIndexOf("@")) {
+    return { ok: false, code: "INVALID_EMAIL", error: "Please enter a valid email address" };
+  }
+  const rawLocal = trimmed.slice(0, atIdx);
+  const rawDomain = trimmed.slice(atIdx + 1).toLowerCase();
+  if (
+    !EMAIL_LOCAL_RX.test(rawLocal) ||
+    rawLocal.startsWith(".") ||
+    rawLocal.endsWith(".") ||
+    rawLocal.includes("..") ||
+    !EMAIL_DOMAIN_RX.test(rawDomain)
+  ) {
+    return { ok: false, code: "INVALID_EMAIL", error: "Please enter a valid email address" };
+  }
+
+  const canonDomain = rawDomain === "googlemail.com" ? "gmail.com" : rawDomain;
+  if (isDisposableEmailDomain(canonDomain)) {
+    return {
+      ok: false,
+      code: "DISPOSABLE_EMAIL_REJECTED",
+      error: "Disposable temporary email domains are not supported; please use a regular email address or GitHub login",
+    };
+  }
+
+  let canonLocal = rawLocal.toLowerCase();
+  const plusIdx = canonLocal.indexOf("+");
+  if (plusIdx > 0) {
+    canonLocal = canonLocal.slice(0, plusIdx);
+  }
+  if (canonDomain === "gmail.com") {
+    canonLocal = canonLocal.replaceAll(".", "");
+  }
+  if (!canonLocal) {
+    return { ok: false, code: "INVALID_EMAIL", error: "Please enter a valid email address" };
+  }
+
+  return {
+    ok: true,
+    deliverEmail: `${rawLocal}@${rawDomain}`,
+    canonicalEmail: `${canonLocal}@${canonDomain}`,
+    domain: canonDomain,
+  };
+}
+
+async function computeAnonymousEmailOwnerHash(canonicalEmail, env) {
+  const pepper = String(env.OWNER_HASH_PEPPER || env.API_TOKEN_SIGNING_SECRET || "").trim();
+  if (!pepper) {
+    throw new Error("Missing OWNER_HASH_PEPPER / API_TOKEN_SIGNING_SECRET");
+  }
+  const digest = await hmacSha256Hex(pepper, `rekart-arena-email-owner/v1:${canonicalEmail}`);
+  return digest.slice(0, 32);
+}
+
+async function computeEmailOtpStorageKey(canonicalEmail, env) {
+  const pepper = String(env.OWNER_HASH_PEPPER || env.API_TOKEN_SIGNING_SECRET || "").trim();
+  const digest = await hmacSha256Hex(pepper, `rekart-arena-email-otp-key/v1:${canonicalEmail}`);
+  return digest.slice(0, 32);
+}
+
+function generateSixDigitOtp() {
+  const range = 1_000_000;
+  const limit = Math.floor(0x100000000 / range) * range;
+  const buf = new Uint32Array(1);
+  let val = limit;
+  while (val >= limit) {
+    crypto.getRandomValues(buf);
+    val = buf[0];
+  }
+  return String(val % range).padStart(6, "0");
+}
+
+function extractClientIp(req) {
+  const cfIp = String(req.headers.get("CF-Connecting-IP") || "").trim();
+  if (cfIp) return cfIp;
+  const xff = String(req.headers.get("X-Forwarded-For") || "").split(",")[0].trim();
+  return xff || "unknown";
+}
+
+async function verifyTurnstileToken({ token, remoteIp, secretKey, fetchImpl }) {
+  const cleanTok = String(token || "").trim();
+  if (!cleanTok || cleanTok.length > 2048) {
+    return {
+      ok: false,
+      status: 400,
+      code: "TURNSTILE_REQUIRED",
+      error: "Please complete the human verification widget before requesting a code",
+    };
+  }
+  const form = new URLSearchParams();
+  form.set("secret", secretKey);
+  form.set("response", cleanTok);
+  if (remoteIp && remoteIp !== "unknown") {
+    form.set("remoteip", remoteIp);
+  }
+  try {
+    const res = await fetchImpl("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || json.success !== true) {
+      return {
+        ok: false,
+        status: 403,
+        code: "TURNSTILE_FAILED",
+        error: "Human verification failed or expired — please retry",
+      };
+    }
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      code: "TURNSTILE_UNAVAILABLE",
+      error: "Human verification service temporarily unavailable — please retry",
+    };
+  }
+}
+
+function buildOtpEmailContent(code, rawLocale) {
+  const loc = String(rawLocale || "").toLowerCase().startsWith("ko")
+    ? "ko"
+    : String(rawLocale || "").toLowerCase().startsWith("en")
+      ? "en"
+      : "zh";
+  if (loc === "en") {
+    return {
+      subject: `ReKart Arena Verification Code: ${code}`,
+      text: [
+        `Your ReKart Arena verification code is: ${code}`,
+        "",
+        "This code expires in 10 minutes and can only be used once.",
+        "Privacy note: Your email address is never stored or displayed on ReKart Arena.",
+        "If you did not request this code, you can safely ignore this email.",
+      ].join("\n"),
+      html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:460px;margin:0 auto;padding:24px;color:#050914;"><h2 style="margin:0 0 12px;font-size:20px;">ReKart Arena Verification Code</h2><p style="margin:0 0 16px;color:#2d3952;line-height:1.6;">Enter this 6-digit code to finish anonymous team registration:</p><div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:30px;font-weight:800;letter-spacing:8px;padding:16px 20px;background:#f6f8fc;border:1px solid #d5deee;border-radius:8px;text-align:center;color:#0044ff;">${code}</div><p style="margin:16px 0 0;font-size:13px;color:#647494;line-height:1.6;">Valid for 10 minutes (single-use). Your email is never stored or displayed on the website.</p></div>`,
+    };
+  }
+  if (loc === "ko") {
+    return {
+      subject: `ReKart Arena 인증 코드: ${code}`,
+      text: [
+        `ReKart Arena 이메일 인증 코드: ${code}`,
+        "",
+        "이 코드는 10분간 유효하며 1회만 사용할 수 있습니다.",
+        "개인정보 안내: 이메일 주소는 서버에 저장되거나 웹사이트에 공개되지 않습니다.",
+        "본인이 요청하지 않았다면 이 메일을 무시하셔도 됩니다.",
+      ].join("\n"),
+      html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Noto Sans KR',sans-serif;max-width:460px;margin:0 auto;padding:24px;color:#050914;"><h2 style="margin:0 0 12px;font-size:20px;">ReKart Arena 인증 코드</h2><p style="margin:0 0 16px;color:#2d3952;line-height:1.6;">아래 6자리 인증 코드를 입력해 익명 참가 신청을 완료하세요:</p><div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:30px;font-weight:800;letter-spacing:8px;padding:16px 20px;background:#f6f8fc;border:1px solid #d5deee;border-radius:8px;text-align:center;color:#0044ff;">${code}</div><p style="margin:16px 0 0;font-size:13px;color:#647494;line-height:1.6;">10분간 1회 유효합니다. 이메일 주소는 저장되거나 공개되지 않습니다.</p></div>`,
+    };
+  }
+  return {
+    subject: `ReKart Arena 报名验证码：${code}`,
+    text: [
+      `你的 ReKart Arena 报名验证码为：${code}`,
+      "",
+      "验证码 10 分钟内单次有效。",
+      "隐私说明：你的邮箱地址绝不会保存或公开展示在官网上。",
+      "如非本人操作，请忽略此邮件。",
+    ].join("\n"),
+    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;max-width:460px;margin:0 auto;padding:24px;color:#050914;"><h2 style="margin:0 0 12px;font-size:20px;">ReKart Arena 报名验证码</h2><p style="margin:0 0 16px;color:#2d3952;line-height:1.6;">输入下方 6 位验证码即可完成匿名报名：</p><div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:30px;font-weight:800;letter-spacing:8px;padding:16px 20px;background:#f6f8fc;border:1px solid #d5deee;border-radius:8px;text-align:center;color:#0044ff;">${code}</div><p style="margin:16px 0 0;font-size:13px;color:#647494;line-height:1.6;">10 分钟内单次有效。你的邮箱地址绝不会保存或展示在网站中。</p></div>`,
+  };
+}
+
+async function sendOtpViaResend({ deliverEmail, code, locale, env, fetchImpl }) {
+  const apiKey = String(env.RESEND_API_KEY || "").trim();
+  const from = String(env.EMAIL_FROM || DEFAULT_EMAIL_FROM).trim() || DEFAULT_EMAIL_FROM;
+  const content = buildOtpEmailContent(code, locale);
+  const res = await fetchImpl("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from,
+      to: [deliverEmail],
+      subject: content.subject,
+      text: content.text,
+      html: content.html,
+    }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = (json && (json.message || json.error || json.name)) || `Resend HTTP ${res.status}`;
+    return { ok: false, error: String(detail) };
+  }
+  return { ok: true, id: (json && json.id) || null };
 }
 
 function resolveAllowedReturnUrl(rawReturnTo, env) {
@@ -606,6 +910,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
   const expectedMeas384 = String(env.TEE_LAUNCH_MEASUREMENT_SHA384 || "").trim().toLowerCase();
   const githubClientId = String(env.GITHUB_OAUTH_CLIENT_ID || "").trim();
   const githubClientSecret = String(env.GITHUB_OAUTH_CLIENT_SECRET || "").trim();
+  const resendApiKey = String(env.RESEND_API_KEY || "").trim();
+  const turnstileSiteKey = String(env.TURNSTILE_SITE_KEY || "").trim();
+  const turnstileSecretKey = String(env.TURNSTILE_SECRET_KEY || "").trim();
 
   // 1. Health & service discovery
   if (req.method === "GET" && (pathname === "/" || pathname === "/v1/health")) {
@@ -618,6 +925,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       storageConnected: Boolean(store),
       zeroKnowledge: true,
       authRequired: true,
+      emailOtpConfigured: Boolean(resendApiKey),
+      turnstileRequired: Boolean(turnstileSecretKey),
+      turnstileSiteKey: turnstileSiteKey || null,
       oauthConfigured: Boolean(githubClientId && githubClientSecret),
       deviceFlowConfigured: Boolean(githubClientId),
       decryptionPrivateKeyInGateway: false,
@@ -643,12 +953,262 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         teams: "/v1/teams",
         registerTeam: "/v1/teams/register",
         teamToken: "/v1/teams/:team/token",
+        authConfig: "/v1/auth/config",
+        emailAuthStart: "/v1/auth/email/start",
+        emailAuthVerify: "/v1/auth/email/verify",
         githubOAuthStart: "/v1/auth/github/start",
         githubDeviceStart: "/v1/auth/github/device/start",
         githubDevicePoll: "/v1/auth/github/device/poll",
         authSession: "/v1/auth/session",
         authMe: "/v1/auth/me",
       },
+    });
+  }
+
+  // 1a-0. Lightweight public auth capabilities (Turnstile site key + enabled methods)
+  if (req.method === "GET" && pathname === "/v1/auth/config") {
+    return jsonResponse({
+      ok: true,
+      emailOtpEnabled: Boolean(resendApiKey),
+      githubOAuthEnabled: Boolean(githubClientId && githubClientSecret),
+      githubDeviceFlowEnabled: Boolean(githubClientId),
+      turnstileRequired: Boolean(turnstileSecretKey),
+      turnstileSiteKey: turnstileSiteKey || null,
+      otpCooldownSec: EMAIL_OTP_COOLDOWN_SECONDS,
+      otpTtlSec: EMAIL_OTP_TTL_SECONDS,
+    });
+  }
+
+  // 1a-1. Email OTP — Start (Resend + optional Cloudflare Turnstile + KV rate limits; ZERO email stored)
+  if (req.method === "POST" && pathname === "/v1/auth/email/start") {
+    const signingSecret = String(env.API_TOKEN_SIGNING_SECRET || "").trim();
+    if (!resendApiKey || !signingSecret || !store) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "EMAIL_OTP_NOT_CONFIGURED",
+          error: "Email verification service is not yet configured on the gateway",
+        },
+        503
+      );
+    }
+    let body;
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON body" }, 400);
+    }
+
+    const parsedEmail = canonicalizeEmail(body && body.email);
+    if (!parsedEmail.ok) {
+      return jsonResponse({ ok: false, code: parsedEmail.code, error: parsedEmail.error }, 400);
+    }
+
+    const clientIp = extractClientIp(req);
+    if (turnstileSecretKey) {
+      const tsRes = await verifyTurnstileToken({
+        token: body && body.turnstileToken,
+        remoteIp: clientIp,
+        secretKey: turnstileSecretKey,
+        fetchImpl,
+      });
+      if (!tsRes.ok) {
+        return jsonResponse({ ok: false, code: tsRes.code, error: tsRes.error }, tsRes.status);
+      }
+    }
+
+    const emailKey = await computeEmailOtpStorageKey(parsedEmail.canonicalEmail, env);
+    const cdRec = await kvReadJson(store, `otp_cd:${emailKey}`);
+    if (cdRec && Number(cdRec.untilMs) > nowMs) {
+      const retryAfterSec = Math.max(1, Math.ceil((Number(cdRec.untilMs) - nowMs) / 1000));
+      return jsonResponse(
+        {
+          ok: false,
+          code: "OTP_COOLDOWN",
+          retryAfterSec,
+          error: `Please wait ${retryAfterSec}s before requesting another verification code`,
+        },
+        429,
+        { "Retry-After": String(retryAfterSec) }
+      );
+    }
+
+    const hourBucket = Math.floor(nowMs / 3600_000);
+    const emailHourKey = `otp_eh:${emailKey}:${hourBucket}`;
+    const emailHourRec = (await kvReadJson(store, emailHourKey)) || { count: 0 };
+    if (Number(emailHourRec.count) >= EMAIL_OTP_MAX_SENDS_PER_EMAIL_HOUR) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "OTP_RATE_LIMITED",
+          error: "Too many verification codes requested for this email this hour — please try again later",
+        },
+        429
+      );
+    }
+
+    const ipHash = (await hmacSha256Hex(signingSecret, `rekart-arena-ip/v1:${clientIp}`)).slice(0, 24);
+    const ipHourKey = `otp_ip:${ipHash}:${hourBucket}`;
+    const ipHourRec = (await kvReadJson(store, ipHourKey)) || { count: 0 };
+    if (Number(ipHourRec.count) >= EMAIL_OTP_MAX_SENDS_PER_IP_HOUR) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "OTP_IP_RATE_LIMITED",
+          error: "Too many verification requests from this network — please try again later",
+        },
+        429
+      );
+    }
+
+    const otpCode = generateSixDigitOtp();
+    const sent = await sendOtpViaResend({
+      deliverEmail: parsedEmail.deliverEmail,
+      code: otpCode,
+      locale: body && body.locale,
+      env,
+      fetchImpl,
+    });
+    if (!sent.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "EMAIL_SEND_FAILED",
+          error: "Failed to dispatch verification email — please retry shortly",
+        },
+        502
+      );
+    }
+
+    const codeHash = await hmacSha256Hex(signingSecret, `rekart-arena-otp-code/v1:${emailKey}:${otpCode}`);
+    await store.put(
+      `otp:${emailKey}`,
+      JSON.stringify({
+        codeHash,
+        attempts: 0,
+        createdAt: nowMs,
+        expiresAt: nowMs + EMAIL_OTP_TTL_SECONDS * 1000,
+      }),
+      { expirationTtl: EMAIL_OTP_TTL_SECONDS }
+    );
+    await store.put(
+      `otp_cd:${emailKey}`,
+      JSON.stringify({ untilMs: nowMs + EMAIL_OTP_COOLDOWN_SECONDS * 1000 }),
+      { expirationTtl: EMAIL_OTP_COOLDOWN_SECONDS }
+    );
+    await store.put(emailHourKey, JSON.stringify({ count: Number(emailHourRec.count) + 1 }), {
+      expirationTtl: 3600,
+    });
+    await store.put(ipHourKey, JSON.stringify({ count: Number(ipHourRec.count) + 1 }), {
+      expirationTtl: 3600,
+    });
+
+    return jsonResponse({
+      ok: true,
+      expiresInSec: EMAIL_OTP_TTL_SECONDS,
+      cooldownSec: EMAIL_OTP_COOLDOWN_SECONDS,
+    });
+  }
+
+  // 1a-2. Email OTP — Verify (single-use constant-time hash check -> standard anonymous sessionToken)
+  if (req.method === "POST" && pathname === "/v1/auth/email/verify") {
+    const signingSecret = String(env.API_TOKEN_SIGNING_SECRET || "").trim();
+    if (!signingSecret || !store) {
+      return jsonResponse(
+        { ok: false, code: "AUTH_NOT_CONFIGURED", error: "Auth storage/secret unavailable" },
+        503
+      );
+    }
+    let body;
+    try {
+      body = await req.json();
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON body" }, 400);
+    }
+
+    const parsedEmail = canonicalizeEmail(body && body.email);
+    if (!parsedEmail.ok) {
+      return jsonResponse({ ok: false, code: parsedEmail.code, error: parsedEmail.error }, 400);
+    }
+    const rawCode = String((body && body.code) || "").trim();
+    if (!EMAIL_OTP_CODE_RX.test(rawCode)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_OTP_FORMAT", error: "Please enter the 6-digit numeric verification code" },
+        400
+      );
+    }
+
+    const emailKey = await computeEmailOtpStorageKey(parsedEmail.canonicalEmail, env);
+    const otpRec = await kvReadJson(store, `otp:${emailKey}`);
+    if (!otpRec || !otpRec.codeHash || Number(otpRec.expiresAt) <= nowMs) {
+      if (otpRec) await store.delete(`otp:${emailKey}`);
+      return jsonResponse(
+        { ok: false, code: "OTP_EXPIRED", error: "Verification code expired or not found — please request a new code" },
+        401
+      );
+    }
+    const attempts = Number(otpRec.attempts) || 0;
+    if (attempts >= EMAIL_OTP_MAX_ATTEMPTS) {
+      await store.delete(`otp:${emailKey}`);
+      return jsonResponse(
+        { ok: false, code: "OTP_TOO_MANY_ATTEMPTS", error: "Too many failed attempts — please request a new code" },
+        429
+      );
+    }
+
+    const expectedHash = await hmacSha256Hex(signingSecret, `rekart-arena-otp-code/v1:${emailKey}:${rawCode}`);
+    if (!constantTimeHexEqual(expectedHash, otpRec.codeHash)) {
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= EMAIL_OTP_MAX_ATTEMPTS) {
+        await store.delete(`otp:${emailKey}`);
+        return jsonResponse(
+          {
+            ok: false,
+            code: "OTP_TOO_MANY_ATTEMPTS",
+            attemptsRemaining: 0,
+            error: "Too many failed attempts — please request a new verification code",
+          },
+          429
+        );
+      }
+      const remainingSec = Math.max(10, Math.ceil((Number(otpRec.expiresAt) - nowMs) / 1000));
+      await store.put(
+        `otp:${emailKey}`,
+        JSON.stringify({ ...otpRec, attempts: nextAttempts }),
+        { expirationTtl: remainingSec }
+      );
+      return jsonResponse(
+        {
+          ok: false,
+          code: "OTP_INVALID",
+          attemptsRemaining: EMAIL_OTP_MAX_ATTEMPTS - nextAttempts,
+          error: "Incorrect verification code — please try again",
+        },
+        401
+      );
+    }
+
+    // Consume OTP immediately (strict single-use)
+    await store.delete(`otp:${emailKey}`);
+
+    const ownerHash = await computeAnonymousEmailOwnerHash(parsedEmail.canonicalEmail, env);
+    const expUnixSec = Math.floor(nowMs / 1000) + SESSION_TTL_SECONDS;
+    const sessionToken = await mintSessionToken({
+      ownerHash,
+      secret: signingSecret,
+      expUnixSec,
+    });
+    const registry = await loadTeamsRegistryKv(store, nowMs);
+    const myTeams = registry.teams
+      .filter((t) => t.ownerHash === ownerHash)
+      .map(sanitizePublicTeam);
+    return jsonResponse({
+      ok: true,
+      authMethod: "email",
+      sessionToken,
+      expiresAt: new Date(expUnixSec * 1000).toISOString(),
+      maxTeamsPerOwner: MAX_TEAMS_PER_OWNER,
+      teams: myTeams,
     });
   }
 

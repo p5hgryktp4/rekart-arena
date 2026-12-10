@@ -40,8 +40,8 @@ node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submi
 ### B. Official Tracks (BYOA), Registration & Zero-Knowledge Upload
 
 ```sh
-# 0. Register anonymously via GitHub Device Flow & mint REKART_ARENA_TOKEN
-#    (or sign in with GitHub directly on https://arena.rekart.racing/#/leaderboard)
+# 0. Register anonymously on https://arena.rekart.racing/#/leaderboard via email verification code (no GitHub account required) or GitHub login
+#    and save the downloaded .rekart-arena.env in the repo root (or use the CLI below):
 node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot" --save-env ./.rekart-arena.env
 
 # 1. Convert locally unpacked tracks (geometry + all physics sidecars) & vehicles (zero keys shipped) and initialize cache
@@ -86,7 +86,7 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
 | **Season & Tiers** | 2-stage ongoing season (10-day discussion → permanent concurrent Time Trials & 8-Car Battles, monthly snapshots at month-end `24:00 UTC+8`); 6 adaptive tiers (`Challenger` → `Bronze`, top-down fill when sample size is small) |
 | **Daily Quota (8 Boards)** | `100` compute points / team / day (UTC+8): `single_tt` `1` (any of 141 speed tracks via `--track`), `weekly_tt` `2` (3 weekly random tracks rotated Mon `00:00 UTC+8`), `classic_tt` `5` (12 tracks), `hard_tt` `5` (19 tracks), `all_tt` `20` (141 tracks), `battle_single` / `battle_classic` / `battle_hard` `5` (32-slot active pool, free TT qualifier, bottom-8 relegation gauntlet, permanent ciphertext retention) |
 | **Model Security** | Client-side encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release + offline 1-Car-1-Sandbox RAM-only judge (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
-| **Team Registration** | Anonymous GitHub OAuth on [arena.rekart.racing/#/leaderboard](https://arena.rekart.racing/#/leaderboard) or CLI `rekart-arena register` (GitHub Device Flow) — GitHub username is never stored or published; mints `REKART_ARENA_TOKEN` automatically |
+| **Team Registration** | Anonymous Email Verification Code (no GitHub account required, protected by Cloudflare Turnstile) or optional GitHub login on [arena.rekart.racing/#/leaderboard](https://arena.rekart.racing/#/leaderboard), or CLI `rekart-arena register` — email & GitHub username are never stored or published; mints `REKART_ARENA_TOKEN` automatically |
 
 ## Migrating an Existing KartSim Model to ReKart (Low Cost)
 
@@ -106,7 +106,7 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 | **Public Physics Verification** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | Zero-source black-box vectors for Original Client vs ReKart vs KartSim cross-verification & `diff-report.json` |
 | **KartSim BYOE Adapter** | [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md) | External headless KartSim wrapper contract & separate `kartsim:*` leaderboard setup |
 | **Platform Architecture** | [`arena/README.md`](./arena/README.md) | Full M0–M6 module overview (`byoa`, `cli`, `judge`, `verify-physics`, `portal`, `registry`, `dashboard`, `api`) |
-| **Registration & Gateway** | [`arena/cli/rekart-arena-register.mjs`](./arena/cli/rekart-arena-register.mjs) | Anonymous GitHub Device Flow CLI + Cloudflare Worker OAuth/Token API ([`arena/api/worker.mjs`](./arena/api/worker.mjs)) |
+| **Registration & Gateway** | [`arena/cli/rekart-arena-register.mjs`](./arena/cli/rekart-arena-register.mjs) | Anonymous Email OTP / GitHub Device Flow CLI + Cloudflare Worker Auth/Token API ([`arena/api/worker.mjs`](./arena/api/worker.mjs)) |
 | **Headless Runtime & `.ksv`** | `WebClient/public/` | Prebuilt stripped `rekart_phys.wasm`, JS bindings, engine adapter, open `.ksv` replay codec & CC0 demo pack |
 
 ## Verification & Local Commands

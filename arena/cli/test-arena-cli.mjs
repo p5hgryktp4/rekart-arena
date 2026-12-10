@@ -35,7 +35,7 @@ import {
   createSimpleOnnxRunner,
 } from "./onnx-static-audit.mjs";
 import { prepareSubmissionDir } from "./rekart-arena-prepare.mjs";
-import { registerTeamViaDeviceFlow } from "./rekart-arena-register.mjs";
+import { registerTeamViaDeviceFlow, registerTeamViaEmailOtp } from "./rekart-arena-register.mjs";
 import { packSubmissionZip, verifySubmission } from "./rekart-arena-verify.mjs";
 import { handleArenaApiRequest } from "../api/worker.mjs";
 import {
@@ -1332,6 +1332,82 @@ export function sample(frameState, queries, opponents) {
       });
       const verRes = await verifySubmission(dirOpp, { steps: 8 });
       assert.strictEqual(verRes.ok, true, JSON.stringify(verRes.errors));
+    });
+
+    // 35. CLI `rekart-arena register --email` completes Email OTP flow & handles Turnstile guidance cleanly
+    await runTest("rekart-arena register --email completes Email OTP flow against gateway API and guards Turnstile", async () => {
+      const kvMap = new Map();
+      const kv = {
+        async get(k) { return kvMap.has(k) ? kvMap.get(k) : null; },
+        async put(k, v) { kvMap.set(k, String(v)); },
+        async delete(k) { kvMap.delete(k); },
+      };
+      const apiEnv = {
+        ARENA_STORE: kv,
+        RESEND_API_KEY: "re_cli_test_key",
+        EMAIL_FROM: "ReKart Arena <noreply@rekart.racing>",
+        API_TOKEN_SIGNING_SECRET: "cli-email-otp-test-secret-0123456789abcdef",
+      };
+      const sentEmails = [];
+      const mockResend = async (urlStr, init) => {
+        if (String(urlStr) === "https://api.resend.com/emails") {
+          const payload = JSON.parse(String(init.body || "{}"));
+          sentEmails.push(payload);
+          return new Response(JSON.stringify({ id: "em_cli_001" }), { status: 200 });
+        }
+        throw new Error(`Unexpected upstream URL: ${urlStr}`);
+      };
+      const fetchAdapter = (u, init) => handleArenaApiRequest(new Request(u, init), apiEnv, null, mockResend);
+
+      const envOut = path.join(tmpRoot, "email-otp-dir", ".rekart-arena.env");
+      let sentCallbackCount = 0;
+      const reg = await registerTeamViaEmailOtp({
+        email: "Racer.Demo+cli@gmail.com",
+        locale: "zh",
+        team: "cli-email-01",
+        bio: "Email OTP PPO",
+        endpoint: "https://api.arena.rekart.racing",
+        saveEnvPath: envOut,
+        fetchImpl: fetchAdapter,
+        onCodeSent: () => { sentCallbackCount += 1; },
+        promptCode: async () => {
+          assert.strictEqual(sentEmails.length, 1);
+          const m = String(sentEmails[0].text || "").match(/\b(\d{6})\b/);
+          assert.ok(m, `Expected 6-digit OTP in Resend email text: ${sentEmails[0].text}`);
+          return m[1];
+        },
+      });
+      assert.strictEqual(reg.ok, true, JSON.stringify(reg));
+      assert.strictEqual(reg.action, "registered");
+      assert.strictEqual(reg.authMethod, "email");
+      assert.strictEqual(reg.team, "cli-email-01");
+      assert.strictEqual(sentCallbackCount, 1);
+      assert.ok(reg.apiToken.startsWith("rekart_v1.cli-email-01."));
+      assert.ok(fs.existsSync(envOut));
+      const envTxt = fs.readFileSync(envOut, "utf8");
+      assert.ok(envTxt.includes(`REKART_ARENA_TOKEN=${reg.apiToken}`));
+      assert.strictEqual(envTxt.toLowerCase().includes("racer.demo"), false, "Raw email must never be written to .rekart-arena.env");
+      for (const [k, v] of kvMap.entries()) {
+        assert.strictEqual(`${k}:${v}`.toLowerCase().includes("racer.demo"), false, "Raw email must never be stored in KV");
+      }
+
+      // When Turnstile is enforced on the gateway, CLI returns clear browser signup guidance
+      const turnstileEnv = {
+        ...apiEnv,
+        TURNSTILE_SECRET_KEY: "0x4AAAAAAA_secret_turnstile",
+        TURNSTILE_SITE_KEY: "0x4AAAAAAA_site_turnstile",
+      };
+      const turnstileAdapter = (u, init) => handleArenaApiRequest(new Request(u, init), turnstileEnv, null, mockResend);
+      const blocked = await registerTeamViaEmailOtp({
+        email: "another@example.com",
+        team: "cli-email-02",
+        endpoint: "https://api.arena.rekart.racing",
+        fetchImpl: turnstileAdapter,
+        promptCode: async () => "000000",
+      });
+      assert.strictEqual(blocked.ok, false);
+      assert.strictEqual(blocked.code, "TURNSTILE_REQUIRED");
+      assert.ok(blocked.error.includes("https://arena.rekart.racing/#/leaderboard"));
     });
 
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);

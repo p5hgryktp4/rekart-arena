@@ -507,6 +507,15 @@ a:hover code {
   color: var(--ink-body);
 }
 
+.btn:disabled,
+.btn-primary:disabled,
+.btn-ghost:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
 .btn-ghost:hover {
   border-color: var(--cobalt);
   color: var(--cobalt);
@@ -1519,7 +1528,8 @@ a:hover code {
   color: var(--ink);
 }
 
-.oauth-field input[type="text"] {
+.oauth-field input[type="text"],
+.oauth-field input[type="email"] {
   width: 100%;
   max-width: 520px;
   padding: 10px 12px;
@@ -1530,10 +1540,84 @@ a:hover code {
   font-size: 0.94rem;
 }
 
-.oauth-field input[type="text"]:focus {
+.oauth-field input[type="text"]:focus,
+.oauth-field input[type="email"]:focus {
   outline: 2px solid var(--cobalt);
   outline-offset: 1px;
   border-color: var(--cobalt);
+}
+
+.email-otp-box {
+  margin-top: 10px;
+  padding: 18px 20px;
+  background: var(--ceramic);
+  border: 1px solid var(--rule-strong);
+}
+
+.email-otp-form {
+  display: grid;
+  gap: 14px;
+}
+
+.email-otp-sent-hint {
+  padding: 10px 14px;
+  background: var(--cobalt-soft);
+  border-left: 3px solid var(--cobalt);
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.email-otp-code-input {
+  max-width: 240px !important;
+  font-family: var(--font-mono) !important;
+  font-size: 1.24rem !important;
+  font-weight: 800;
+  letter-spacing: 0.34em;
+  text-align: center;
+}
+
+.turnstile-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.turnstile-wrap.is-compact {
+  margin-top: -2px;
+}
+
+.turnstile-hint {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.turnstile-slot {
+  min-height: 65px;
+}
+
+.auth-or-divider {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0 12px;
+  color: var(--ink-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.auth-or-divider::before,
+.auth-or-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--rule-strong);
+}
+
+.auth-secondary-actions {
+  margin-top: 0;
 }
 
 .oauth-field-hint {
