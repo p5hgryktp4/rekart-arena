@@ -83,7 +83,7 @@ export async function loadSamplerModule(samplerPath) {
       throw new Error(`Sampler factory in "${samplerPath}" did not return a sample() method`);
     }
     return {
-      precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
+      precompute: (geo, veh, ctx) => (typeof inst.precompute === "function" ? inst.precompute(geo, veh, ctx) : undefined),
       sample: (frame, queries, opponents = [], dynamicWorld = null) =>
         inst.sample(frame, queries, opponents, dynamicWorld),
     };
@@ -92,7 +92,7 @@ export async function loadSamplerModule(samplerPath) {
     throw new Error(`Sampler "${samplerPath}" must export function sample(frameState, queries, opponents, dynamicWorld)`);
   }
   return {
-    precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
+    precompute: (geo, veh, ctx) => (typeof mod.precompute === "function" ? mod.precompute(geo, veh, ctx) : undefined),
     sample: (frame, queries, opponents = [], dynamicWorld = null) =>
       mod.sample(frame, queries, opponents, dynamicWorld),
   };
@@ -153,6 +153,7 @@ export async function createArenaVecEnv({
 
   const envs = [];
   let staticGeometry = null;
+  let vehicleSpec = null;
   let resolvedTrackId = trackId || "arena_verify_track";
   let kartFromPack = false;
   let trackFromPack = false;
@@ -166,6 +167,7 @@ export async function createArenaVecEnv({
       kartsimPath,
     });
     staticGeometry = handle.staticGeometry;
+    vehicleSpec = handle.vehicleSpec || vehicleSpec;
     resolvedTrackId = handle.trackId || resolvedTrackId;
     kartFromPack = Boolean(handle.kartFromPack);
     trackFromPack = Boolean(handle.trackFromPack);
@@ -179,7 +181,7 @@ export async function createArenaVecEnv({
     });
   }
 
-  const preRes = samplerMod.precompute(staticGeometry);
+  const preRes = await samplerMod.precompute(staticGeometry, vehicleSpec, { hasPrecomputeModel: false });
   const { subscribe } = normalizePrecomputeResult(preRes);
 
   function sampleObs(env, frame, opponents = []) {

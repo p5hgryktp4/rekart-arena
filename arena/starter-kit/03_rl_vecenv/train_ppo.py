@@ -5,7 +5,7 @@ ReKart Arena Starter Template 03 — Clean PPO Baseline Training Loop
 Drives N concurrent `rekart_phys.wasm` (or external BYOE `kartsim`) environments
 via `node vec_env.mjs --stdio` (32 ms step, 7-bit V1 Exceed mask, pluggable
 `--sampler <preset|path>` defaulting to 36D pure 1D lidar), trains a compact
-clipped-PPO actor-critic baseline (<= 36M MACs, h_state <= 16 KB), and saves a
+clipped-PPO actor-critic baseline (<= 150M MACs, h_state <= 64 KB), and saves a
 checkpoint compatible with `export_onnx.py`.
 
 Usage:

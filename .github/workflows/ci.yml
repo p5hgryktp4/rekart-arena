@@ -30,6 +30,6 @@ jobs:
         working-directory: .
         env:
           # Shared multi-tenant CI VMs exhibit sub-ms hypervisor/GC jitter; median still enforces
-          # official caps and strict 0.5ms/3.0ms rejection tests explicitly force ciTimingTolerance=false.
+          # official caps and strict 10ms/30ms rejection tests explicitly force ciTimingTolerance=false.
           REKART_ARENA_CI_TIMING_TOLERANCE: '1'
         run: node arena/test-all.mjs

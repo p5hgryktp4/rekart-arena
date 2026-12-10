@@ -124,7 +124,7 @@ export function sample(frameState, queries) {
       ? 1.0
       : -1.0;
 
-  // 16 x float32 = 64 bytes (<= 64 KB cap)
+  // 16 x float32 = 64 bytes (<= 256 KB cap)
   const obs = new Float32Array(16);
   obs[0] = wantThrottle;
   obs[1] = wantReverse;

@@ -23,9 +23,9 @@ import torch.nn as nn
 
 from train_ppo import ACTION_BITS, OBS_DIM, ActorCriticPolicy
 
-MAX_MACS = 36_000_000
-MAX_PACKAGE_BYTES = 33_554_432
-MAX_HIDDEN_STATE_BYTES = 16_384
+MAX_MACS = 150_000_000
+MAX_PACKAGE_BYTES = 67_108_864
+MAX_HIDDEN_STATE_BYTES = 65_536
 SUPPORTED_ENGINES = ("rekart_phys", "kartsim")
 
 
@@ -83,7 +83,7 @@ def main() -> None:
 
     hidden_state_bytes = state_dim * 4
     if hidden_state_bytes > MAX_HIDDEN_STATE_BYTES:
-        raise ValueError(f"h_state ({hidden_state_bytes} B) exceeds 16 KB limit")
+        raise ValueError(f"h_state ({hidden_state_bytes} B) exceeds 64 KB limit")
 
     args.out.mkdir(parents=True, exist_ok=True)
     wrapper = ExportableActorWrapper(policy).eval()
@@ -148,7 +148,7 @@ def main() -> None:
 
     total_bytes = sum(p.stat().st_size for p in args.out.rglob("*") if p.is_file())
     if total_bytes > MAX_PACKAGE_BYTES:
-        raise ValueError(f"Submission directory ({total_bytes:,} B) exceeds 32 MB limit")
+        raise ValueError(f"Submission directory ({total_bytes:,} B) exceeds 64 MB limit")
 
     print(
         f"[EXPORT] Ready at {args.out} | obs_dim={OBS_DIM} | action_bits={ACTION_BITS} | "

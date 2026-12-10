@@ -141,10 +141,8 @@ async function main() {
       assert.strictEqual(res.metrics.stepDtMs, 32);
       assert.ok(res.metrics.finalSpeedKmh > 50, `Expected kart speed > 50 km/h, got ${res.metrics.finalSpeedKmh}`);
       if (process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1") {
-        assert.ok(res.metrics.samplerP50Ms <= ARENA_LIMITS.MAX_SAMPLER_STEP_P99_MS);
         assert.ok(res.metrics.e2eP50Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS);
       } else {
-        assert.ok(res.metrics.samplerP99Ms <= ARENA_LIMITS.MAX_SAMPLER_STEP_P99_MS);
         assert.ok(res.metrics.e2eP99Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS);
       }
     });
@@ -188,8 +186,8 @@ async function main() {
       assert.strictEqual(rlRes.metrics.hiddenStateBytesObserved, 256);
     });
 
-    // 4. Rejection: oversized package > 32 MB
-    await runTest("Rejects oversized package > 32 MB", async () => {
+    // 4. Rejection: oversized package > 64 MB
+    await runTest("Rejects oversized package > 64 MB", async () => {
       const bigBuf = Buffer.alloc(ARENA_LIMITS.MAX_PACKAGE_BYTES + 1024, 0x41);
       const dir = makeTempSubmission(tmpRoot, "oversized_pkg", {
         manifest: VALID_MANIFEST_BASE,
@@ -306,28 +304,28 @@ async function main() {
       assert.ok(hasErrorCode(audit22, "ONNX_UNSUPPORTED_OPSET"), JSON.stringify(audit22.errors));
     });
 
-    // 10. Rejection: ONNX graph exceeding 36M MACs (and passes legal Conv under 36M MACs)
-    await runTest("Rejects > 36M MACs ONNX Conv graph and accepts legal Conv under cap", async () => {
-      // 1 * 32 * 64 * 64 * 32 * 9 = 37,748,736 (+ 224 Gemm head = 37,748,960 MACs), < 45 KB on disk
+    // 10. Rejection: ONNX graph exceeding 150M MACs (and passes legal Conv under 150M MACs)
+    await runTest("Rejects > 150M MACs ONNX Conv graph and accepts legal Conv under cap", async () => {
+      // 1 * 64 * 64 * 64 * 64 * 9 = 150,994,944 (+ 448 Gemm head = 150,995,392 MACs), < 180 KB on disk
       const heavyConv = buildMinimalValidOnnxConvModel({
-        inChannels: 32,
+        inChannels: 64,
         height: 64,
         width: 64,
-        outChannels: 32,
+        outChannels: 64,
         kernelSize: 3,
         stride: 1,
         pad: 1,
         outDim: 7,
         opset: 17,
       });
-      assert.ok(heavyConv.byteLength < 100_000, "heavyConv test binary should be compact on disk");
+      assert.ok(heavyConv.byteLength < 250_000, "heavyConv test binary should be compact on disk");
       const heavyAudit = auditOnnxModel(heavyConv);
       assert.strictEqual(heavyAudit.ok, false);
-      assert.strictEqual(heavyAudit.summary.totalMacs, 37_748_960);
+      assert.strictEqual(heavyAudit.summary.totalMacs, 150_995_392);
       assert.ok(hasErrorCode(heavyAudit, "MACS_BUDGET_EXCEEDED"), JSON.stringify(heavyAudit.errors));
 
       const dirHeavy = makeTempSubmission(tmpRoot, "heavy_macs", {
-        manifest: { ...VALID_MANIFEST_BASE, obsBytes: 32 * 64 * 64 * 4 > 65536 ? 65536 : 32 * 64 * 64 * 4 },
+        manifest: { ...VALID_MANIFEST_BASE, obsBytes: ARENA_LIMITS.MAX_OBS_BYTES },
         samplerCode: FAST_DETERMINISTIC_SAMPLER,
         modelBytes: heavyConv,
       });
@@ -352,12 +350,12 @@ async function main() {
       assert.strictEqual(lightAudit.summary.totalMacs, 1_179_760);
     });
 
-    // 11. Rejection: h_state > 16 KB (and passes exact 16 KB boundary)
-    await runTest("Rejects recurrent h_state > 16 KB and accepts exact 16 KB boundary", async () => {
+    // 11. Rejection: h_state > 64 KB (and passes exact 64 KB boundary)
+    await runTest("Rejects recurrent h_state > 64 KB and accepts exact 64 KB boundary", async () => {
       const tooBigH = buildMinimalValidOnnxLinearModel({
         inDim: 16,
         outDim: 7,
-        hiddenStateDim: 4097, // 16,388 bytes > 16,384
+        hiddenStateDim: 16385, // 65,540 bytes > 65,536
         opset: 17,
       });
       const dirBigH = makeTempSubmission(tmpRoot, "big_h_state", {
@@ -372,20 +370,20 @@ async function main() {
       const exactCapH = buildMinimalValidOnnxLinearModel({
         inDim: 16,
         outDim: 7,
-        hiddenStateDim: 4096, // 16,384 bytes exact cap
+        hiddenStateDim: 16384, // 65,536 bytes exact cap
         opset: 17,
       });
       const exactAudit = auditOnnxModel(exactCapH);
       assert.strictEqual(exactAudit.ok, true, JSON.stringify(exactAudit.errors));
-      assert.strictEqual(exactAudit.summary.hiddenStateBytes, 16_384);
+      assert.strictEqual(exactAudit.summary.hiddenStateBytes, 65_536);
     });
 
-    // 12. Rejection: oversized runtime observation > 64 KB
-    await runTest("Rejects sampler returning observation > 64 KB at runtime", async () => {
+    // 12. Rejection: oversized runtime observation > 256 KB
+    await runTest("Rejects sampler returning observation > 256 KB at runtime", async () => {
       const bigObsSampler = `
 export function precompute() {}
 export function sample() {
-  return new Float32Array(16385); // 65,540 bytes > 65,536
+  return new Float32Array(65537); // 262,148 bytes > 262,144
 }
 `;
       const dir = makeTempSubmission(tmpRoot, "oversized_obs", {
@@ -398,13 +396,13 @@ export function sample() {
       assert.ok(hasErrorCode(res, "OBS_BYTES_EXCEEDED"), JSON.stringify(res.errors));
     });
 
-    // 13. Rejection: slow sampler exceeding single-frame hard kill (3.0 ms) & P99 (0.5 ms)
-    await runTest("Rejects slow sampler exceeding step latency cap", async () => {
+    // 13. Rejection: slow sampler exceeding unified E2E latency cap (10 ms P99 / 30 ms hard kill)
+    await runTest("Rejects slow sampler exceeding unified E2E step latency cap", async () => {
       const slowSampler = `
 export function precompute() {}
 export function sample() {
   const start = performance.now();
-  while (performance.now() - start < 4.5) {}
+  while (performance.now() - start < 12.5) {}
   const obs = new Float32Array(16);
   obs[0] = 1.0;
   return obs;
@@ -415,11 +413,10 @@ export function sample() {
         samplerCode: slowSampler,
         modelBytes: validLinearOnnx,
       });
-      // Always test strict official 0.5 ms P99 / 3.0 ms hard-kill enforcement even under CI runners.
       const res = await verifySubmission(dir, { steps: 6, ciTimingTolerance: false });
       assert.strictEqual(res.ok, false);
       assert.ok(
-        hasErrorCode(res, "SAMPLER_STEP_HARD_KILL") || hasErrorCode(res, "SAMPLER_STEP_P99_EXCEEDED"),
+        hasErrorCode(res, "E2E_STEP_HARD_KILL") || hasErrorCode(res, "E2E_STEP_P99_EXCEEDED"),
         JSON.stringify(res.errors)
       );
     });
@@ -620,12 +617,12 @@ export function sample() {
       assert.strictEqual(localFnAudit.ok, false);
       assert.ok(hasErrorCode(localFnAudit, "ONNX_LOCAL_FUNCTIONS_FORBIDDEN"), JSON.stringify(localFnAudit.errors));
 
-      // ConvTranspose > 36M MACs: 1 * 32 * 32 * 32 * 64 * 16 = 33,554,432 (use 40x32x32x64x16 = 41,943,040)
+      // ConvTranspose > 150M MACs: 1 * 64 * 32 * 32 * 160 * 16 = 167,772,160
       const heavyDeconv = buildMinimalOnnxConvTransposeModel({
-        inChannels: 40,
+        inChannels: 64,
         height: 32,
         width: 32,
-        outChannels: 64,
+        outChannels: 160,
         kernelSize: 4,
         stride: 2,
         pad: 1,
@@ -670,19 +667,19 @@ export function sample() {
       assert.ok(hasErrorCode(auditNeg, "DYNAMIC_SHAPE_FORBIDDEN"), JSON.stringify(auditNeg.errors));
     });
 
-    // 20. PoC Regression: Renamed hidden state ctx_in / ctx_out > 16 KB rejected
-    await runTest("P0-4 PoC: Rejects renamed auxiliary state ctx_in/ctx_out > 16 KB", async () => {
+    // 20. PoC Regression: Renamed hidden state ctx_in / ctx_out > 64 KB rejected
+    await runTest("P0-4 PoC: Rejects renamed auxiliary state ctx_in/ctx_out > 64 KB", async () => {
       const renamedBigH = buildMinimalValidOnnxLinearModel({
         inDim: 16,
         outDim: 7,
-        hiddenStateDim: 4097, // 16,388 B > 16,384 B
+        hiddenStateDim: 16385, // 65,540 B > 65,536 B
         hiddenInputName: "ctx_in",
         hiddenOutputName: "ctx_out",
         opset: 17,
       });
       const auditRenamed = auditOnnxModel(renamedBigH);
       assert.strictEqual(auditRenamed.ok, false);
-      assert.strictEqual(auditRenamed.summary.hiddenStateBytes, 16_388);
+      assert.strictEqual(auditRenamed.summary.hiddenStateBytes, 65_540);
       assert.ok(hasErrorCode(auditRenamed, "HIDDEN_STATE_TOO_LARGE"), JSON.stringify(auditRenamed.errors));
     });
 
@@ -724,18 +721,41 @@ export function sample() {
       assert.ok(hasErrorCode(resFake, "UNKNOWN_KART_ID"), JSON.stringify(resFake.errors));
     });
 
-    // 23. PoC Regression: sampler.wasm fail-closed without --static-only; labeled PASS (STATIC-ONLY) with flag
-    await runTest("P0-4 PoC: sampler.wasm fails closed without --static-only and labels static-only explicitly", async () => {
-      // Minimal valid WASM binary exporting functions `precompute` and `sample`:
-      // (module (func (export "precompute")) (func (export "sample")))
+    // 23. PoC Regression: sampler.wasm missing memory fails closed; valid WASI module runs --static-only cleanly
+    await runTest("P0-4 PoC: sampler.wasm validates memory export & supports --static-only explicitly", async () => {
+      // Minimal WASM binary exporting `precompute` and `sample` WITHOUT linear memory -> rejected fail-closed
+      const noMemoryWasm = Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x03, 0x02, 0x00, 0x00,
+        0x07, 0x17, 0x02,
+        0x0a, 0x70, 0x72, 0x65, 0x63, 0x6f, 0x6d, 0x70, 0x75, 0x74, 0x65, 0x00, 0x00,
+        0x06, 0x73, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x00, 0x01,
+        0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b,
+      ]);
+      const dirNoMem = makeTempSubmission(tmpRoot, "wasm_no_mem_check", {
+        manifest: {
+          ...VALID_MANIFEST_BASE,
+          sampler: { path: "sampler.wasm", format: "wasi" },
+        },
+        modelBytes: validLinearOnnx,
+        extraFiles: { "sampler.wasm": noMemoryWasm },
+      });
+      const resNoMem = await verifySubmission(dirNoMem, { steps: 4 });
+      assert.strictEqual(resNoMem.ok, false);
+      assert.ok(hasErrorCode(resNoMem, "MISSING_SAMPLER_WASM_MEMORY"), JSON.stringify(resNoMem.errors));
+
+      // Minimal valid WASM binary exporting `memory`, `precompute`, and `sample` -> PASS (STATIC-ONLY) with --static-only
       const minimalValidWasm = Uint8Array.from([
-        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + version 1
-        0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type section: () -> ()
-        0x03, 0x03, 0x02, 0x00, 0x00, // func section: 2 funcs of type 0
-        0x07, 0x17, 0x02, // export section: 2 exports
-        0x0a, 0x70, 0x72, 0x65, 0x63, 0x6f, 0x6d, 0x70, 0x75, 0x74, 0x65, 0x00, 0x00, // "precompute" -> func 0
-        0x06, 0x73, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x00, 0x01, // "sample" -> func 1
-        0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, // code section: 2 empty bodies
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x03, 0x02, 0x00, 0x00,
+        0x05, 0x03, 0x01, 0x00, 0x01, // memory section: min 1 page
+        0x07, 0x20, 0x03, // export section: 3 exports
+        0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, // "memory" -> mem 0
+        0x0a, 0x70, 0x72, 0x65, 0x63, 0x6f, 0x6d, 0x70, 0x75, 0x74, 0x65, 0x00, 0x00,
+        0x06, 0x73, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x00, 0x01,
+        0x0a, 0x07, 0x02, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b,
       ]);
       const dirWasm = makeTempSubmission(tmpRoot, "wasm_sampler_check", {
         manifest: {
@@ -745,10 +765,6 @@ export function sample() {
         modelBytes: validLinearOnnx,
         extraFiles: { "sampler.wasm": minimalValidWasm },
       });
-
-      const resDefault = await verifySubmission(dirWasm, { steps: 4 });
-      assert.strictEqual(resDefault.ok, false);
-      assert.ok(hasErrorCode(resDefault, "WASM_SAMPLER_RUNTIME_REQUIRED"), JSON.stringify(resDefault.errors));
 
       const resStaticOnly = await verifySubmission(dirWasm, { steps: 4, staticOnly: true });
       assert.strictEqual(resStaticOnly.ok, true, JSON.stringify(resStaticOnly.errors));

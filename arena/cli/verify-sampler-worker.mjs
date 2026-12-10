@@ -2,19 +2,22 @@
 /*
  * ReKart Arena — Process-Isolated Sampler Worker for Pre-Flight Verification
  *
- * Executes user `sampler.mjs` inside a dedicated child OS process with:
+ * Executes user `sampler.mjs` OR `sampler.wasm` (WASI preview1) inside a dedicated
+ * child OS process with:
  *   - Stripped environment variables (`env: {}`) and isolated empty cwd
  *   - Hijacked stdout (user `console.log` redirected to stderr)
  *   - Length-prefixed binary/JSON control channel on stdin (fd 0) / stdout (fd 1)
- *   - Data-First in-sandbox world & optional lazy-BVH geometry helpers (zero per-step IPC):
- *       - `precompute(trackWorld)` receives full anonymized static collision + event mesh
- *         and branching `courseGraph` once via compact binary frame (`RKW3`)
- *       - `sample(frameState, queries, opponents, dynamicWorld)` runs all user code AND any
- *         optional built-in spatial queries under ONE unified `0.5 ms` step timer.
+ *   - Data-First in-sandbox world & WASM SIMD128 BVH geometry helpers (zero per-step IPC):
+ *       - `precompute(trackWorld, vehicleSpec, precomputeCtx)` receives anonymized static
+ *         mesh, branching `courseGraph`, read-only `vehicleSpec`, and optional `precompute.onnx`
+ *         runner (`precomputeCtx.runPrecomputeModel(inputs)`).
+ *       - `sample(frameState, queries, opponents, dynamicWorld)` returns either a single
+ *         native TypedArray or a named map `{ inputName: TypedArray }` (native bytes <= 256 KB).
  *
  * Zero external npm dependencies; Node.js built-ins only.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,12 +28,18 @@ import {
   decodeTrackWorldBinary,
   normalizePrecomputeResult,
 } from "../../WebClient/public/engine/arena-world-geometry.js";
+import {
+  deserializeObsFromIpc,
+  extractSamplerOutput,
+  serializeObsForIpc,
+} from "./onnx-runtime-bridge.mjs";
+import { createWasiSamplerHandle } from "./wasi-sampler-runtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Capture tamper-proof timing handle before any competitor sampler module loads.
 const perfNow = performance.now.bind(performance);
 
-const MAX_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_FRAME_BYTES = 256 * 1024 * 1024;
 
 // Capture private stdout writer before redirecting user console/stdout to stderr.
 const rawStdoutWrite = process.stdout.write.bind(process.stdout);
@@ -50,43 +59,116 @@ function align4(n) {
 }
 
 let cachedTrackWorld = null;
+let cachedVehicleSpec = null;
+let hasPrecomputeModel = false;
+let precomputeModelActive = false;
+let precomputeModelInvoked = false;
+let precomputeModelOutputBytes = 0;
+let pendingPrecomputeModelReq = null;
+let inFlightPrecomputePromise = null;
 let queryEngine = createSandboxWorldQueryEngine(null);
 let samplerHandle = null;
 
-function extractObsTypedArray(sampleResult) {
-  const raw =
-    sampleResult &&
-    typeof sampleResult === "object" &&
-    !(sampleResult instanceof Float32Array) &&
-    !(sampleResult instanceof Uint8Array)
-      ? sampleResult.obs
-      : sampleResult;
-  if (raw instanceof Float32Array) {
-    return { arr: raw, dtype: "f32" };
+function deepFreezeJson(obj) {
+  if (!obj || typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i += 1) deepFreezeJson(obj[i]);
+    return Object.freeze(obj);
   }
-  if (raw instanceof Uint8Array) {
-    return { arr: raw, dtype: "u8" };
+  for (const val of Object.values(obj)) {
+    deepFreezeJson(val);
   }
-  return null;
+  return Object.freeze(obj);
+}
+
+function createPrecomputeContext() {
+  return Object.freeze({
+    hasPrecomputeModel,
+    async runPrecomputeModel(inputs) {
+      if (!hasPrecomputeModel) {
+        throw new Error("No precomputeModel is declared in manifest.json");
+      }
+      if (!precomputeModelActive) {
+        throw new Error("runPrecomputeModel() may only be called during precompute()");
+      }
+      if (precomputeModelInvoked) {
+        throw new Error("runPrecomputeModel() may only be invoked once per track");
+      }
+      const extracted = extractSamplerOutput(inputs);
+      if (!extracted) {
+        throw new Error("runPrecomputeModel(inputs) requires a TypedArray or named map { inputName: TypedArray }");
+      }
+      precomputeModelInvoked = true;
+      const serialized = serializeObsForIpc(extracted);
+      const runPromise = (async () => {
+        const resp = await new Promise((resolve, reject) => {
+          pendingPrecomputeModelReq = { resolve, reject };
+          writeControlFrame({ type: "precompute_model_run", inputs: serialized });
+        });
+        if (!resp || !resp.ok) {
+          throw new Error((resp && resp.message) || "precompute.onnx execution failed");
+        }
+        const outExtracted = deserializeObsFromIpc(resp.outputs);
+        if (!outExtracted) {
+          throw new Error("precompute.onnx returned empty outputs");
+        }
+        precomputeModelOutputBytes += outExtracted.totalBytes;
+        return outExtracted.kind === "map" ? outExtracted.tensors : { output: outExtracted.tensor };
+      })();
+      inFlightPrecomputePromise = runPromise;
+      try {
+        return await runPromise;
+      } finally {
+        if (inFlightPrecomputePromise === runPromise) inFlightPrecomputePromise = null;
+      }
+    },
+  });
 }
 
 async function runPrecompute(trackWorld) {
   try {
     cachedTrackWorld = trackWorld || null;
     queryEngine = createSandboxWorldQueryEngine(cachedTrackWorld);
+    precomputeModelActive = true;
+    precomputeModelInvoked = false;
+    precomputeModelOutputBytes = 0;
+    const preCtx = createPrecomputeContext();
     const t0 = perfNow();
-    const preRes = await samplerHandle.precompute(cachedTrackWorld);
+    let preRes;
+    try {
+      preRes = await samplerHandle.precompute(cachedTrackWorld, cachedVehicleSpec, preCtx);
+      // Ensure any unawaited runPrecomputeModel() settles inside the timed 5s/128MB budget!
+      if (inFlightPrecomputePromise) {
+        await inFlightPrecomputePromise;
+      }
+    } finally {
+      precomputeModelActive = false;
+      if (inFlightPrecomputePromise) {
+        try {
+          await inFlightPrecomputePromise;
+        } catch {
+          // ignore cleanup rejection
+        }
+      }
+    }
     const precomputeMs = perfNow() - t0;
     const { cacheBytes, subscribe } = normalizePrecomputeResult(preRes);
     writeControlFrame({
       type: "precompute_done",
       precomputeMs,
-      cacheBytes,
+      cacheBytes: Math.max(cacheBytes, precomputeModelOutputBytes),
+      precomputeModelInvoked,
+      precomputeModelOutputBytes,
       subscribe,
       hasSpatialIndex: queryEngine.hasSpatialIndex(),
     });
   } catch (err) {
-    writeControlFrame({ type: "error", code: "SAMPLER_PRECOMPUTE_ERROR", message: err.message });
+    precomputeModelActive = false;
+    writeControlFrame({
+      type: "error",
+      code: err.code || "SAMPLER_PRECOMPUTE_ERROR",
+      message: err.message || String(err),
+    });
   }
 }
 
@@ -107,66 +189,96 @@ function runSample(frame, opponents, dynamicWorld) {
     const t0 = perfNow();
     const rawSample = samplerHandle.sample(frame, queryEngine, safeOpps, dyn);
     const workerSampleMs = perfNow() - t0;
-    const extracted = extractObsTypedArray(rawSample);
+    const extracted = extractSamplerOutput(rawSample);
     if (!extracted) {
       writeControlFrame({
         type: "sample_invalid",
         workerSampleMs,
         workerComputeMs: workerSampleMs,
-        message: "sampler.sample() must return Float32Array or Uint8Array",
+        message:
+          "sampler.sample() must return a TypedArray (Float32Array/Uint8Array/Uint16Array/Int32Array/BigInt64Array) or named map { inputName: TypedArray }",
       });
       return;
     }
-    const { arr, dtype } = extracted;
-    const bytes = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+    const serialized = serializeObsForIpc(extracted);
     writeControlFrame({
       type: "sample_done",
-      dtype,
-      byteLength: arr.byteLength,
-      obsBase64: bytes.toString("base64"),
+      ...serialized,
       workerSampleMs,
       workerComputeMs: workerSampleMs,
       hasSpatialIndex: queryEngine.hasSpatialIndex(),
     });
   } catch (err) {
-    writeControlFrame({ type: "error", code: "SAMPLER_STEP_ERROR", message: err.message });
+    writeControlFrame({
+      type: "error",
+      code: err.code || "SAMPLER_STEP_ERROR",
+      message: err.message || String(err),
+    });
   }
 }
 
 async function handleJsonMessage(msg) {
   if (!msg || typeof msg !== "object") return;
 
+  if (msg.type === "precompute_model_result") {
+    if (pendingPrecomputeModelReq) {
+      const p = pendingPrecomputeModelReq;
+      pendingPrecomputeModelReq = null;
+      p.resolve(msg);
+    }
+    return;
+  }
+
   if (msg.type === "init") {
     try {
       const samplerPath = path.resolve(String(msg.samplerPath || ""));
-      const url = `${pathToFileURL(samplerPath).href}?run=${encodeURIComponent(String(msg.runTag || "v"))}`;
-      const mod = await import(url);
-      if (typeof mod.createSampler === "function") {
-        const inst = mod.createSampler();
-        if (!inst || typeof inst.sample !== "function") {
-          throw new Error('createSampler() must return an object with "sample(frameState, queries, opponents, dynamicWorld)"');
-        }
-        samplerHandle = {
-          precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-          sample: (frame, queries, opponents = [], dynamicWorld = null) =>
-            inst.sample(frame, queries, opponents, dynamicWorld),
-        };
+      cachedVehicleSpec = msg.vehicleSpec ? deepFreezeJson(msg.vehicleSpec) : null;
+      hasPrecomputeModel = Boolean(msg.hasPrecomputeModel);
+
+      if (samplerPath.toLowerCase().endsWith(".wasm")) {
+        const wasmBytes = new Uint8Array(fs.readFileSync(samplerPath));
+        samplerHandle = await createWasiSamplerHandle(wasmBytes, {
+          obsInputs: Array.isArray(msg.obsInputs) ? msg.obsInputs : null,
+        });
       } else {
-        if (typeof mod.sample !== "function") {
-          throw new Error('sampler.mjs must export function "sample(frameState, queries, opponents, dynamicWorld)"');
+        const url = `${pathToFileURL(samplerPath).href}?run=${encodeURIComponent(String(msg.runTag || "v"))}`;
+        const mod = await import(url);
+        if (typeof mod.createSampler === "function") {
+          const inst = mod.createSampler();
+          if (!inst || typeof inst.sample !== "function") {
+            throw new Error(
+              'createSampler() must return an object with "sample(frameState, queries, opponents, dynamicWorld)"'
+            );
+          }
+          samplerHandle = {
+            precompute: (geo, veh, ctx) =>
+              typeof inst.precompute === "function" ? inst.precompute(geo, veh, ctx) : undefined,
+            sample: (frame, queries, opponents = [], dynamicWorld = null) =>
+              inst.sample(frame, queries, opponents, dynamicWorld),
+          };
+        } else {
+          if (typeof mod.sample !== "function") {
+            throw new Error(
+              'sampler.mjs must export function "sample(frameState, queries, opponents, dynamicWorld)"'
+            );
+          }
+          if (typeof mod.precompute !== "function") {
+            throw new Error('sampler.mjs must export function "precompute(trackWorld, vehicleSpec, precomputeCtx)"');
+          }
+          samplerHandle = {
+            precompute: (geo, veh, ctx) => mod.precompute(geo, veh, ctx),
+            sample: (frame, queries, opponents = [], dynamicWorld = null) =>
+              mod.sample(frame, queries, opponents, dynamicWorld),
+          };
         }
-        if (typeof mod.precompute !== "function") {
-          throw new Error('sampler.mjs must export function "precompute(trackWorld)"');
-        }
-        samplerHandle = {
-          precompute: (geo) => mod.precompute(geo),
-          sample: (frame, queries, opponents = [], dynamicWorld = null) =>
-            mod.sample(frame, queries, opponents, dynamicWorld),
-        };
       }
-      writeControlFrame({ type: "ready" });
+      writeControlFrame({ type: "ready", isWasi: Boolean(samplerHandle && samplerHandle.isWasi) });
     } catch (err) {
-      writeControlFrame({ type: "error", code: "SAMPLER_LOAD_FAILED", message: err.message });
+      writeControlFrame({
+        type: "error",
+        code: err.code || "SAMPLER_LOAD_FAILED",
+        message: err.message || String(err),
+      });
     }
     return;
   }

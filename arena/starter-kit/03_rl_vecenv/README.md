@@ -6,10 +6,10 @@ High-throughput local reinforcement learning template driving `N` concurrent liv
 
 - `requirements.txt` — Python dependencies (`torch>=2.2`, `numpy>=1.26`, `onnx>=1.16`, `onnxruntime>=1.18`).
 - `sampler.mjs` — Shared single-source-of-truth 36-float (`144 B`) vector feature extractor (11-ray lidar fan, 4 heightfield probes, course-nearest projection, kinematics, drift/nitro/mini-boost/Exceed state).
-- `sampler_2d_grid.mjs` — Real 2D ego-centric heightfield + ray obstacle + course centerline grid rasterizer (`3x16x16 = 768` floats = `3,072 B <= 64 KB`) using strictly the 4 official read-only geometry primitives — zero commercial RGB textures required for 2D CNN policies.
+- `sampler_2d_grid.mjs` — Real 2D ego-centric heightfield + ray obstacle + course centerline grid rasterizer (`3x16x16 = 768` floats = `3,072 B <= 256 KB`) using strictly the official read-only geometry primitives — zero commercial RGB textures required for 2D CNN policies.
 - `vec_env.mjs` — Zero-dependency Node.js parallel `ArenaVecEnv` supporting `--pack <byoa-dir>`, `--track <trackId>`, `--kart-id <id>`, `--engine kartsim --kartsim-path <path>`, CLI throughput benchmark, and `--stdio` JSONL IPC mode.
 - `train_ppo.py` — Clean clipped-PPO actor-critic baseline bridging to `node vec_env.mjs --stdio`.
-- `export_onnx.py` — Strips critic head, exports ONNX Opset 17 (with optional INT8 dynamic quantization), enforces `<= 36M MACs`, `h_state <= 16 KB`, `<= 32 MB`, and bundles `manifest.json` + `sampler.mjs`.
+- `export_onnx.py` — Strips critic head, exports ONNX Opset 17 (with optional INT8 dynamic quantization), enforces `<= 150M MACs`, `h_state <= 64 KB`, `<= 64 MB`, and bundles `manifest.json` + `sampler.mjs`.
 
 ## Quick Run
 

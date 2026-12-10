@@ -10,10 +10,11 @@ Build, verify, package, and encrypt a compliant ReKart Arena v2 AI submission in
 |---|---|
 | Physics step & controls | `32 ms` (`31.25 Hz`), 7-bit mask (`0x7F`: `UP`, `DOWN`, `LEFT`, `RIGHT`, `SHIFT`, `CTRL`, `EXCEED_X`), official default speed tier |
 | Supported engines | `"rekart_phys"` (primary), `"kartsim"` (secondary BYOE, strictly separate `kartsim:*` leaderboard — see [KARTSIM-BYOE.md](./KARTSIM-BYOE.md)) |
-| Submission format | `submission.zip` with `manifest.json` (`rekart-arena-submission/v2`), `sampler` (`.mjs` or `.wasm` WASI), and `model.onnx` (Opset `17..21`, standard official ops only, concrete static shapes, no local `FunctionProto`, no `Einsum`, no `.pt`/`.pth`/`.pkl`, no inline kart physics overrides) |
-| Package size | `<= 32 MB` (`33_554_432` bytes) |
-| Sampler budget | Precompute `<= 2000 ms`, static cache `<= 64 MB`, step P99 `<= 0.5 ms` (hard kill `3.0 ms`), obs output `<= 64 KB` |
-| Model budget | `<= 36_000_000 MACs/step`, total auxiliary/recurrent state `<= 16 KB` (`16_384` bytes), single-core P99 `<= 2.0 ms`, end-to-end P99 `<= 2.5 ms` (hard kill `8.0 ms`) |
+| Submission format | `submission.zip` with `manifest.json` (`rekart-arena-submission/v2`), `sampler` (`.mjs` or `.wasm` WASI), `model.onnx` (Opset `17..21`, standard official ops, concrete static shapes, multi-input & native dtypes), and optional `precompute.onnx` (no local `FunctionProto`, no `Einsum`, no `.pt`/`.pth`/`.pkl`, no inline kart physics overrides) |
+| Package size | `<= 64 MB` (`67_108_864` bytes) |
+| Precompute budget | `<= 5000 ms`, static cache `<= 128 MB` (includes optional one-shot `precompute.onnx` per track) |
+| Observation & State | `obsBytes <= 256 KB` (native dtype bytes across all inputs: `float32`, `uint8`, `float16`, `int32`, `int64`, ...), total recurrent hidden state `<= 64 KB` (supports 3D GRU & multi-tensor LSTM `h+c`) |
+| Unified Step Budget | `<= 150_000_000 MACs/step`, unified `E2E P99 <= 10.0 ms` (single-step hard kill `30.0 ms`, no split sampler/model gates), sandbox RAM `1 GB` (1-core CPU ORT + WASM SIMD128 BVH) |
 
 ## Distinct Minimal Baseline Sampling Paradigms
 
@@ -26,7 +27,7 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 | **2. Pure 1D Horizontal Lidar** | `lidar_1d` | `03_rl_vecenv/sampler.mjs` | `36` floats (`144 B`) | Single batched 15-ray `queryRaysBatch` (zero heightfield, zero course query) |
 | **3. 2D Local BEV Grid (CNN)** | `grid_2d` | `03_rl_vecenv/sampler_2d_grid.mjs` | `3x16x16 = 768` floats (`3,072 B`) | Heightfield + rays + cached route ribbon (zero RGB textures) |
 | **4. Minimal Kinematics + Tangent** | `minimal_state` | `03_rl_vecenv/sampler_minimal_state.mjs` | `16` floats (`64 B`) | Single `queryCourseNearest` only (zero rays, zero heightfield, zero grid) |
-| **Custom Competitor Sampler** | `./my_sampler.mjs` | Any standalone `.mjs` | Any `<= 64 KB` | Any subset of the 4 official read-only primitives |
+| **Custom Competitor Sampler** | `./my_sampler.mjs` / `.wasm` | Any standalone `.mjs` or WASI `.wasm` | Any `<= 256 KB` (single or named multi-input) | Any subset of read-only trackWorld, `vehicleSpec`, WASM-SIMD BVH queries, & optional `precompute.onnx` |
 
 ## Starter Templates & Reference Guides
 

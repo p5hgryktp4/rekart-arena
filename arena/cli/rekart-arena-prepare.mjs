@@ -63,6 +63,7 @@ export async function prepareSubmissionDir(opts = {}) {
 
   const samplerSrc = opts.samplerPath ? path.resolve(opts.samplerPath) : "";
   const modelSrc = opts.modelPath ? path.resolve(opts.modelPath) : "";
+  const precomputeModelSrc = opts.precomputeModelPath ? path.resolve(opts.precomputeModelPath) : "";
   const outDir = opts.outDir ? path.resolve(opts.outDir) : "";
   const team = String(opts.team || "").trim();
   const engineId = String(opts.engineId || ARENA_ENGINE_IDS.PRIMARY).trim();
@@ -81,6 +82,12 @@ export async function prepareSubmissionDir(opts = {}) {
     errors.push({
       code: "PREPARE_MISSING_MODEL",
       message: `ONNX model file not found: "${opts.modelPath || ""}"`,
+    });
+  }
+  if (precomputeModelSrc && (!fs.existsSync(precomputeModelSrc) || !fs.statSync(precomputeModelSrc).isFile())) {
+    errors.push({
+      code: "PREPARE_MISSING_PRECOMPUTE_MODEL",
+      message: `ONNX precompute model file not found: "${opts.precomputeModelPath || ""}"`,
     });
   }
   if (!outDir) {
@@ -114,6 +121,7 @@ export async function prepareSubmissionDir(opts = {}) {
     "manifest.json",
     samplerExt === ".wasm" ? "sampler.wasm" : "sampler.mjs",
     "model.onnx",
+    ...(precomputeModelSrc ? ["precompute.onnx"] : []),
   ]);
   for (const rawExtra of extraFiles) {
     const absExtra = path.resolve(rawExtra);
@@ -164,6 +172,24 @@ export async function prepareSubmissionDir(opts = {}) {
   }
   warnings.push(...(onnxAudit.warnings || []));
 
+  let precomputeAudit = null;
+  if (precomputeModelSrc) {
+    const preBytes = fs.readFileSync(precomputeModelSrc);
+    precomputeAudit = auditOnnxModel(preBytes, { mode: "precompute" });
+    if (!precomputeAudit.ok) {
+      return {
+        ok: false,
+        errors: precomputeAudit.errors,
+        warnings: [...warnings, ...(precomputeAudit.warnings || [])],
+        outDir,
+        manifest: null,
+        onnxSummary: onnxAudit.summary || null,
+        verifyResult: null,
+      };
+    }
+    warnings.push(...(precomputeAudit.warnings || []));
+  }
+
   const summary = onnxAudit.summary;
   const opset = resolveOnnxOpset(summary);
   const obsBytes =
@@ -196,6 +222,12 @@ export async function prepareSubmissionDir(opts = {}) {
     obsBytes,
     hiddenStateBytes,
   };
+  if (precomputeModelSrc && precomputeAudit) {
+    manifest.precomputeModel = {
+      path: "precompute.onnx",
+      opset: resolveOnnxOpset(precomputeAudit.summary),
+    };
+  }
   if (declaredTas) {
     manifest.declaredTas = true;
   }
@@ -251,6 +283,9 @@ export async function prepareSubmissionDir(opts = {}) {
 
   fs.copyFileSync(samplerSrc, path.join(outDir, samplerDestName));
   fs.copyFileSync(modelSrc, path.join(outDir, "model.onnx"));
+  if (precomputeModelSrc) {
+    fs.copyFileSync(precomputeModelSrc, path.join(outDir, "precompute.onnx"));
+  }
   for (const extra of resolvedExtras) {
     fs.copyFileSync(extra.src, path.join(outDir, extra.destName));
   }
@@ -278,7 +313,13 @@ export async function prepareSubmissionDir(opts = {}) {
     errors: [],
     warnings,
     outDir,
-    files: ["manifest.json", samplerDestName, "model.onnx", ...resolvedExtras.map((e) => e.destName)],
+    files: [
+      "manifest.json",
+      samplerDestName,
+      "model.onnx",
+      ...(precomputeModelSrc ? ["precompute.onnx"] : []),
+      ...resolvedExtras.map((e) => e.destName),
+    ],
     manifest,
     onnxSummary: {
       opset,
@@ -296,6 +337,7 @@ function parseCliArgs(argv) {
   const args = {
     samplerPath: "",
     modelPath: "",
+    precomputeModelPath: "",
     outDir: "",
     team: "",
     engineId: ARENA_ENGINE_IDS.PRIMARY,
@@ -317,6 +359,7 @@ function parseCliArgs(argv) {
     else if (a === "--declared-tas") args.declaredTas = true;
     else if (a === "--sampler" && argv[i + 1]) args.samplerPath = argv[++i];
     else if (a === "--model" && argv[i + 1]) args.modelPath = argv[++i];
+    else if (a === "--precompute-model" && argv[i + 1]) args.precomputeModelPath = argv[++i];
     else if (a === "--out" && argv[i + 1]) args.outDir = argv[++i];
     else if (a === "--team" && argv[i + 1]) args.team = argv[++i];
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
@@ -341,6 +384,7 @@ Usage:
 Options:
   --kart-id <id>          Official kart ID (default: demo_kart)
   --engine <id>           Target engine: rekart_phys (default) or kartsim
+  --precompute-model <f>  Optional one-shot per-track precompute.onnx model (<= 5s / 128 MB)
   --declared-tas          Self-declare TAS submission (tagged TAS on time-trial boards)
   --extra <file>          Include an additional local helper file (repeatable)
   --force                 Overwrite existing files in --out directory
@@ -360,6 +404,7 @@ async function runCli() {
   const res = await prepareSubmissionDir({
     samplerPath: args.samplerPath,
     modelPath: args.modelPath,
+    precomputeModelPath: args.precomputeModelPath || undefined,
     outDir: args.outDir,
     team: args.team,
     engineId: args.engineId,

@@ -201,6 +201,7 @@ async function main() {
   console.log("Running ReKart Arena unified verification & cross-module E2E suite...");
   runSubSuite("M0 BYOA & Classic 12-Track Pool", "arena/byoa/test-byoa.mjs");
   runSubSuite("M1 Starter Kit & CLI", "arena/cli/test-arena-cli.mjs");
+  runSubSuite("M1.5 Route A API Freedom, WASI, precompute.onnx & v8a/v5 Dogfood", "arena/cli/test-route-a-dogfood.mjs");
   runSubSuite("M2 Open Judge, TEE & TAS Auto-Tag", "arena/judge/test-judge.mjs");
   runSubSuite("M2.5 Public Physics Verification Pack", "arena/verify-physics/test-verify-physics.mjs");
   runSubSuite("M3 Simplified Static Portal", "arena/portal/test-portal.mjs");
@@ -210,7 +211,7 @@ async function main() {
   await testCrossModuleByoaBlacklist();
   await testCrossModuleStarterKitToTeeEnclave();
   await testCrossModuleJudgeKsvAndTasEgress();
-  console.log("PASS arena/test-all (8 module suites + 3 cross-module E2E pipelines green)");
+  console.log("PASS arena/test-all (9 module suites + 3 cross-module E2E pipelines green)");
 }
 
 main().catch((err) => {

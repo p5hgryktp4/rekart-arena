@@ -4,7 +4,7 @@
  * Single source of truth shared across:
  *   - `arena/byoa/track-runtime.mjs` (static collision + event mesh & branching course graph extraction)
  *   - `WebClient/public/engine/arena-engine-adapter.js` (per-step dynamic world snapshots)
- *   - `arena/cli/verify-sampler-worker.mjs` (isolated local verification under 0.5 ms budget)
+ *   - `arena/cli/verify-sampler-worker.mjs` (isolated local verification under 10 ms unified E2E budget)
  *   - `arena/judge/sandbox-worker.mjs` (1-Car-1-Sandbox Open Judge worker, zero per-step IPC)
  *   - `arena/dashboard/replay-runner.mjs` & `arena/starter-kit/03_rl_vecenv/vec_env.mjs`
  *
@@ -255,11 +255,17 @@ export function extractAnonymizedCourseGraph(graphJson, transform) {
     }
 
     const flags = el.flags && typeof el.flags === "object" ? el.flags : {};
+    const isPortal = Boolean(
+      el.isPortal === true ||
+      flags.isPortal === true ||
+      (typeof el.name === "string" && (el.name === "warpnext" || el.name.startsWith("warpnext:")))
+    );
     elements[i] = {
       id: Number.isInteger(el.id) ? el.id : i,
       next,
       prev,
       finishGate: Boolean(el.finishGate),
+      isPortal,
       branchFork: Boolean(flags.branchFork || next.length > 1),
       hasRail: Boolean(flags.hasRail),
       length: Number.isFinite(Number(el.length)) ? Number(el.length) : 0,
@@ -651,6 +657,7 @@ export function buildSyntheticTrackWorld({
         next: Array.isArray(sec.next) ? sec.next : [],
         prev: Array.isArray(sec.prev) ? sec.prev : [],
         finishGate: idx === 0,
+        isPortal: Boolean(sec.isPortal),
         branchFork: Array.isArray(sec.next) && sec.next.length > 1,
         hasRail: false,
         length: len,
@@ -1383,7 +1390,7 @@ function rayAabbIntersect(ox, oy, oz, invDx, invDy, invDz, minX, minY, minZ, max
   if (tzNear > tNear) tNear = tzNear;
   if (tzFar < tFar) tFar = tzFar;
 
-  if (tFar < 0 || tNear > tFar || tNear > tMax) return -1;
+  if (!(tFar >= 0 && tNear <= tFar && tNear <= tMax)) return -1;
   return tNear >= 0 ? tNear : 0;
 }
 
@@ -1411,23 +1418,23 @@ function rayTriangleIntersect(
   const pz = dx * e2y - dy * e2x;
 
   const det = e1x * px + e1y * py + e1z * pz;
-  if (det > -1e-4 && det < 1e-4) return -1;
+  if (!(det <= -1e-4 || det >= 1e-4)) return -1;
 
   const invDet = 1.0 / det;
   const tx = ox - ax;
   const ty = oy - ay;
   const tz = oz - az;
   const u = (tx * px + ty * py + tz * pz) * invDet;
-  if (u < 0 || u > 1) return -1;
+  if (!(u >= 0 && u <= 1)) return -1;
 
   const qx = ty * e1z - tz * e1y;
   const qy = tz * e1x - tx * e1z;
   const qz = tx * e1y - ty * e1x;
   const v = (dx * qx + dy * qy + dz * qz) * invDet;
-  if (v < 0 || u + v > 1) return -1;
+  if (!(v >= 0 && u + v <= 1)) return -1;
 
   const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-  if (dist < 0 || dist > maxDist) return -1;
+  if (!(dist >= 0 && dist <= maxDist)) return -1;
 
   // Canonical right-handed face normal: normalize(e1 x e2)
   const nx = e1y * e2z - e1z * e2y;
@@ -1707,6 +1714,7 @@ function projectPointOnPolylineList(px, py, pz, items, isGraphElements) {
           prev: Array.isArray(sec.prev) ? sec.prev : [],
           branchFork: Boolean(sec.branchFork || (Array.isArray(sec.next) && sec.next.length > 1)),
           finishGate: Boolean(sec.finishGate),
+          isPortal: Boolean(sec.isPortal),
           gateWidth: sec.gate && Number.isFinite(sec.gate.width) ? sec.gate.width : null,
         };
       }
@@ -1717,11 +1725,245 @@ function projectPointOnPolylineList(px, py, pz, items, isGraphElements) {
 }
 
 // ---------------------------------------------------------------------------
+// Optional Lazy WASM SIMD128 BVH Accelerator (`WebClient/public/assets/arena_bvh.wasm`)
+// ---------------------------------------------------------------------------
+
+let cachedWasmBvhModule = undefined; // undefined = not attempted, null = unavailable, WebAssembly.Module = ready
+
+export function setArenaBvhWasmBytes(wasmBytes) {
+  if (!wasmBytes) {
+    cachedWasmBvhModule = null;
+    return false;
+  }
+  try {
+    cachedWasmBvhModule = wasmBytes instanceof WebAssembly.Module ? wasmBytes : new WebAssembly.Module(wasmBytes);
+    return true;
+  } catch {
+    cachedWasmBvhModule = null;
+    return false;
+  }
+}
+
+function getCachedWasmBvhModule() {
+  if (cachedWasmBvhModule !== undefined) return cachedWasmBvhModule;
+  cachedWasmBvhModule = null;
+  try {
+    if (typeof process === "undefined" || typeof process.getBuiltinModule !== "function") {
+      return null;
+    }
+    const fsMod = process.getBuiltinModule("node:fs");
+    const urlMod = process.getBuiltinModule("node:url");
+    const pathMod = process.getBuiltinModule("node:path");
+    if (!fsMod || !urlMod || !pathMod) return null;
+    const hereDir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+    const wasmPath = pathMod.resolve(hereDir, "..", "assets", "arena_bvh.wasm");
+    if (!fsMod.existsSync(wasmPath)) return null;
+    const bytes = fsMod.readFileSync(wasmPath);
+    cachedWasmBvhModule = new WebAssembly.Module(bytes);
+  } catch {
+    cachedWasmBvhModule = null;
+  }
+  return cachedWasmBvhModule;
+}
+
+function createWasmBvhHandle(positions, indices, triMeshIds, meshes) {
+  const mod = getCachedWasmBvhModule();
+  if (!mod) return null;
+  const triCount = Math.floor(indices.length / 3);
+  const vertCount = Math.floor(positions.length / 3);
+  if (triCount === 0 || vertCount === 0) return null;
+
+  try {
+    const inst = new WebAssembly.Instance(mod, {});
+    const ex = inst.exports;
+    if (
+      !ex ||
+      !ex.memory ||
+      typeof ex.bvh_alloc !== "function" ||
+      typeof ex.bvh_build !== "function" ||
+      typeof ex.bvh_cast_rays_batch !== "function" ||
+      typeof ex.bvh_cast_heightfield_batch !== "function"
+    ) {
+      return null;
+    }
+
+    ex.bvh_reset();
+    const posPtr = ex.bvh_alloc(positions.byteLength);
+    const idxPtr = ex.bvh_alloc(indices.byteLength);
+    const layerPtr = ex.bvh_alloc(triCount);
+    const meshIdPtr = ex.bvh_alloc(triCount * 2);
+    if (!posPtr || !idxPtr || !layerPtr || !meshIdPtr) return null;
+
+    new Float32Array(ex.memory.buffer, posPtr, positions.length).set(positions);
+    new Uint32Array(ex.memory.buffer, idxPtr, indices.length).set(indices);
+    const layersU8 = new Uint8Array(ex.memory.buffer, layerPtr, triCount);
+    for (let t = 0; t < triCount; t += 1) {
+      const m = meshes[triMeshIds[t]];
+      layersU8[t] = m ? (m.layer & 0xff) : ARENA_GEOMETRY_LAYER.STATIC_COLLISION;
+    }
+    const meshIdsU16 = new Uint16Array(ex.memory.buffer, meshIdPtr, triCount);
+    meshIdsU16.set(triMeshIds.subarray(0, triCount));
+
+    const nodeCount = ex.bvh_build(posPtr, vertCount, idxPtr, triCount, layerPtr, meshIdPtr);
+    if (!nodeCount) return null;
+
+    // Reusable scratch buffers allocated lazily after the permanent BVH
+    let batchCap = 0;
+    let origPtr = 0;
+    let dirPtr = 0;
+    let maxDistPtr = 0;
+    let outDistPtr = 0;
+    let outNormPtr = 0;
+    let outTriPtr = 0;
+    let skipPtr = 0;
+    let skipCap = 0;
+
+    function ensureBatchScratch(n) {
+      if (n <= batchCap) return true;
+      const cap = Math.max(256, n);
+      origPtr = ex.bvh_alloc(cap * 3 * 4);
+      dirPtr = ex.bvh_alloc(cap * 3 * 4);
+      maxDistPtr = ex.bvh_alloc(cap * 4);
+      outDistPtr = ex.bvh_alloc(cap * 4);
+      outNormPtr = ex.bvh_alloc(cap * 3 * 4);
+      outTriPtr = ex.bvh_alloc(cap * 4);
+      if (!origPtr || !dirPtr || !maxDistPtr || !outDistPtr || !outNormPtr || !outTriPtr) {
+        return false;
+      }
+      batchCap = cap;
+      return true;
+    }
+
+    function setSkipMeshIds(localMeshIds) {
+      if (!localMeshIds || localMeshIds.length === 0) {
+        ex.bvh_set_skip_meshes(0, 0);
+        return;
+      }
+      if (localMeshIds.length > skipCap) {
+        skipCap = Math.max(32, localMeshIds.length);
+        skipPtr = ex.bvh_alloc(skipCap * 2);
+      }
+      if (!skipPtr) return;
+      new Uint16Array(ex.memory.buffer, skipPtr, localMeshIds.length).set(localMeshIds);
+      ex.bvh_set_skip_meshes(skipPtr, localMeshIds.length);
+    }
+
+    return {
+      nodeCount,
+      setSkipMeshIds,
+      castRays(origins, dirs, maxDist, n, flags, staticMask) {
+        if (!ensureBatchScratch(n)) return null;
+        const memBuf = ex.memory.buffer;
+        const oF32 = new Float32Array(memBuf, origPtr, n * 3);
+        const dF32 = new Float32Array(memBuf, dirPtr, n * 3);
+        if (origins instanceof Float32Array) {
+          oF32.set(origins.subarray(0, n * 3));
+        } else {
+          for (let i = 0; i < n; i += 1) {
+            const o = origins[i];
+            const b = i * 3;
+            oF32[b] = Number(o[0]) || 0;
+            oF32[b + 1] = Number(o[1]) || 0;
+            oF32[b + 2] = Number(o[2]) || 0;
+          }
+        }
+        if (dirs instanceof Float32Array) {
+          dF32.set(dirs.subarray(0, n * 3));
+        } else {
+          for (let i = 0; i < n; i += 1) {
+            const d = dirs[i];
+            const b = i * 3;
+            dF32[b] = Number(d[0]) || 0;
+            dF32[b + 1] = Number(d[1]) || 0;
+            dF32[b + 2] = Number(d[2]) || 0;
+          }
+        }
+        let useDistPtr = 0;
+        let scalarDist = 0;
+        if (maxDist instanceof Float32Array) {
+          new Float32Array(memBuf, maxDistPtr, n).set(maxDist.subarray(0, n));
+          useDistPtr = maxDistPtr;
+        } else if (Array.isArray(maxDist)) {
+          const mdF32 = new Float32Array(memBuf, maxDistPtr, n);
+          for (let i = 0; i < n; i += 1) mdF32[i] = Number(maxDist[i]) || 0;
+          useDistPtr = maxDistPtr;
+        } else {
+          scalarDist = Number(maxDist) || 0;
+        }
+
+        ex.bvh_cast_rays_batch(
+          origPtr,
+          dirPtr,
+          useDistPtr,
+          scalarDist,
+          n,
+          flags >>> 0,
+          staticMask >>> 0,
+          outDistPtr,
+          outNormPtr,
+          outTriPtr
+        );
+
+        const curBuf = ex.memory.buffer;
+        return {
+          origins: new Float32Array(curBuf, origPtr, n * 3),
+          dirs: new Float32Array(curBuf, dirPtr, n * 3),
+          dists: new Float32Array(curBuf, outDistPtr, n),
+          norms: new Float32Array(curBuf, outNormPtr, n * 3),
+          tris: new Int32Array(curBuf, outTriPtr, n),
+        };
+      },
+      castHeightfield(points, n, zRefOffset, maxDrop, flags, staticMask, zMin, zMax) {
+        if (!ensureBatchScratch(n)) return null;
+        const memBuf = ex.memory.buffer;
+        const pF32 = new Float32Array(memBuf, origPtr, n * 3);
+        if (points instanceof Float32Array) {
+          pF32.set(points.subarray(0, n * 3));
+        } else {
+          for (let i = 0; i < n; i += 1) {
+            const pt = points[i];
+            const b = i * 3;
+            pF32[b] = Number(pt[0]) || 0;
+            pF32[b + 1] = Number(pt[1]) || 0;
+            pF32[b + 2] = Number.isFinite(Number(pt[2])) ? Number(pt[2]) : 0;
+          }
+        }
+        const loZ = Number.isFinite(zMin) ? zMin : -1e30;
+        const hiZ = Number.isFinite(zMax) ? zMax : 1e30;
+        ex.bvh_cast_heightfield_batch(
+          origPtr,
+          n,
+          zRefOffset,
+          maxDrop,
+          flags >>> 0,
+          staticMask >>> 0,
+          loZ,
+          hiZ,
+          outDistPtr,
+          outNormPtr,
+          outTriPtr
+        );
+        const curBuf = ex.memory.buffer;
+        return {
+          points: new Float32Array(curBuf, origPtr, n * 3),
+          dists: new Float32Array(curBuf, outDistPtr, n),
+          norms: new Float32Array(curBuf, outNormPtr, n * 3),
+          tris: new Int32Array(curBuf, outTriPtr, n),
+        };
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // In-Sandbox Zero-IPC Optional World Query Engine
 // ---------------------------------------------------------------------------
 
-export function createSandboxWorldQueryEngine(trackWorld) {
+export function createSandboxWorldQueryEngine(trackWorld, engineOpts = {}) {
   const world = trackWorld && typeof trackWorld === "object" ? trackWorld : null;
+  const allowWasmBvh = engineOpts.useWasmBvh !== false;
   const positions = world && world.positions instanceof Float32Array ? world.positions : new Float32Array(0);
   const indices = world && world.indices instanceof Uint32Array ? world.indices : new Uint32Array(0);
   const triMeshIds = world && world.triMeshIds instanceof Uint16Array ? world.triMeshIds : new Uint16Array(0);
@@ -1738,6 +1980,7 @@ export function createSandboxWorldQueryEngine(trackWorld) {
   }
 
   let bvh = null;
+  let wasmBvh = undefined; // undefined = not yet attempted, null = unavailable
   let queryCount = 0;
   const travStack = new Int32Array(128);
   const scratchNormal = new Float32Array(3);
@@ -1753,11 +1996,53 @@ export function createSandboxWorldQueryEngine(trackWorld) {
   };
   let overriddenStaticMeshOriginalSet = null;
 
+  function syncWasmSkipMeshes() {
+    if (!wasmBvh) return;
+    if (!overriddenStaticMeshOriginalSet || overriddenStaticMeshOriginalSet.size === 0) {
+      wasmBvh.setSkipMeshIds(null);
+      return;
+    }
+    const skipIds = [];
+    for (const origIdx of overriddenStaticMeshOriginalSet) {
+      const m = meshByOriginalIndex.get(origIdx);
+      if (m && Number.isInteger(m.id)) skipIds.push(m.id);
+    }
+    wasmBvh.setSkipMeshIds(skipIds);
+  }
+
+  function ensureWasmBvh() {
+    if (!allowWasmBvh) return null;
+    if (wasmBvh === undefined) {
+      wasmBvh = indices.length >= 3 ? createWasmBvhHandle(positions, indices, triMeshIds, meshes) : null;
+      if (wasmBvh) syncWasmSkipMeshes();
+    }
+    return wasmBvh;
+  }
+
   function ensureBvh() {
     if (bvh === null && indices.length >= 3) {
       bvh = buildFlatBvh(positions, indices, triMeshIds, meshes);
     }
     return bvh;
+  }
+
+  function hasActiveDynamicGeometry(layerMask) {
+    const mov = dynamicWorld && dynamicWorld.movableSurfaces;
+    if ((layerMask & ARENA_GEOMETRY_LAYER.MOVABLE_SURFACE) !== 0 && mov && mov.triCount > 0 && mov.triangles) {
+      return true;
+    }
+    const dynObs = dynamicWorld && dynamicWorld.dynamicObstacles;
+    if ((layerMask & ARENA_GEOMETRY_LAYER.DYNAMIC_OBSTACLE) !== 0 && dynObs) {
+      if ((dynObs.hasTriangles && dynObs.triangles && dynObs.triangles.length >= 9) ||
+          (Array.isArray(dynObs.items) && dynObs.items.length > 0)) {
+        return true;
+      }
+    }
+    const evz = dynamicWorld && dynamicWorld.eventZones;
+    if ((layerMask & ARENA_GEOMETRY_LAYER.DYNAMIC_EVENT) !== 0 && evz && evz.triCount > 0 && evz.triangles) {
+      return true;
+    }
+    return false;
   }
 
   function makeStaticHit(dist, ox, oy, oz, dx, dy, dz, nx, ny, nz, triIdx) {
@@ -1780,8 +2065,11 @@ export function createSandboxWorldQueryEngine(trackWorld) {
   }
 
   function castSingleRay(ox, oy, oz, rdx, rdy, rdz, maxDist, flags, layerMask, allHits, maxHitsPerRay) {
+    if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) {
+      return allHits ? [] : { hit: false, distance: null, normal: null, point: null };
+    }
     const dLen = Math.hypot(rdx, rdy, rdz);
-    if (!(dLen > 1e-12) || !(maxDist > 0)) {
+    if (!Number.isFinite(dLen) || !(dLen > 1e-12) || !Number.isFinite(maxDist) || !(maxDist > 0)) {
       return allHits ? [] : { hit: false, distance: null, normal: null, point: null };
     }
     const dx = rdx / dLen;
@@ -2068,27 +2356,187 @@ export function createSandboxWorldQueryEngine(trackWorld) {
 
   function queryRaysBatch(origins, dirs, maxDist, optsOrFlags = 0) {
     queryCount += 1;
-    const n = Math.min(Array.isArray(origins) ? origins.length : 0, Array.isArray(dirs) ? dirs.length : 0);
+    const isFlatOrig = origins instanceof Float32Array;
+    const isFlatDirs = dirs instanceof Float32Array;
+    const nOrig = isFlatOrig ? Math.floor(origins.length / 3) : (Array.isArray(origins) ? origins.length : 0);
+    const nDirs = isFlatDirs ? Math.floor(dirs.length / 3) : (Array.isArray(dirs) ? dirs.length : 0);
+    const n = Math.min(nOrig, nDirs);
+
     const isObj = optsOrFlags && typeof optsOrFlags === "object";
     const flags = isObj ? (Number(optsOrFlags.flags) || 0) : (Number(optsOrFlags) || 0);
     const allHits = Boolean(isObj && optsOrFlags.allHits === true);
+    const packed = Boolean(isObj && optsOrFlags.packed === true);
     const layerMask = isObj && Number.isInteger(optsOrFlags.layerMask)
       ? optsOrFlags.layerMask
       : (allHits ? ARENA_GEOMETRY_LAYER.ALL : ARENA_GEOMETRY_LAYER.ALL_COLLIDABLE);
     const maxHitsPerRay = isObj && Number.isInteger(optsOrFlags.maxHitsPerRay) ? optsOrFlags.maxHitsPerRay : 0;
 
-    const out = new Array(n);
-    const isArrDist = Array.isArray(maxDist);
+    const isArrDist = Array.isArray(maxDist) || maxDist instanceof Float32Array;
     const scalarDist = Number(maxDist) || 0;
+    const staticMask = layerMask & (ARENA_GEOMETRY_LAYER.STATIC_COLLISION | ARENA_GEOMETRY_LAYER.STATIC_EVENT);
+    const dynMask = layerMask & (
+      ARENA_GEOMETRY_LAYER.MOVABLE_SURFACE |
+      ARENA_GEOMETRY_LAYER.DYNAMIC_OBSTACLE |
+      ARENA_GEOMETRY_LAYER.DYNAMIC_EVENT
+    );
+
+    // Fast WASM SIMD128 batch path for nearest-hit raycasts (sub-millisecond for 2048 rays!)
+    if (!allHits && n > 0 && staticMask !== 0) {
+      const wb = ensureWasmBvh();
+      if (wb) {
+        const wRes = wb.castRays(origins, dirs, maxDist, n, flags, staticMask);
+        if (wRes) {
+          const needDyn = dynMask !== 0 && hasActiveDynamicGeometry(dynMask);
+          if (packed) {
+            const distances = new Float32Array(wRes.dists);
+            const normals = new Float32Array(wRes.norms);
+            const triangles = new Int32Array(wRes.tris);
+            const meshIds = new Int32Array(n);
+            const layers = new Uint8Array(n);
+            const surfaceCodes = new Uint8Array(n);
+            const specialSurfaces = new Uint8Array(n);
+            const eventKinds = new Uint8Array(n);
+            for (let i = 0; i < n; i += 1) {
+              const t = triangles[i];
+              if (t >= 0) {
+                const mIdx = triMeshIds[t];
+                const mesh = meshes[mIdx];
+                meshIds[i] = mIdx;
+                layers[i] = mesh ? mesh.layer : ARENA_GEOMETRY_LAYER.STATIC_COLLISION;
+                surfaceCodes[i] = mesh ? mesh.surfaceCode : ARENA_SURFACE_CODE.NONE;
+                specialSurfaces[i] = mesh ? mesh.specialSurface : ARENA_SPECIAL_SURFACE.NONE;
+                eventKinds[i] = mesh ? mesh.eventKind : ARENA_SURFACE_EVENT.NONE;
+              } else {
+                meshIds[i] = -1;
+              }
+              if (needDyn) {
+                const b = i * 3;
+                const lim = distances[i] >= 0 ? distances[i] : (isArrDist ? (Number(maxDist[i]) || 0) : scalarDist);
+                const dh = castSingleRay(
+                  wRes.origins[b], wRes.origins[b + 1], wRes.origins[b + 2],
+                  wRes.dirs[b], wRes.dirs[b + 1], wRes.dirs[b + 2],
+                  lim, flags, dynMask, false, 0
+                );
+                if (dh && dh.hit && (distances[i] < 0 || dh.distance <= distances[i])) {
+                  distances[i] = dh.distance;
+                  normals[b] = dh.normal[0];
+                  normals[b + 1] = dh.normal[1];
+                  normals[b + 2] = dh.normal[2];
+                  triangles[i] = dh.triangleIndex;
+                  meshIds[i] = dh.meshId;
+                  layers[i] = dh.layer;
+                  surfaceCodes[i] = dh.surfaceCode;
+                  specialSurfaces[i] = dh.specialSurface;
+                  eventKinds[i] = dh.eventKind;
+                }
+              }
+            }
+            return {
+              count: n,
+              distances,
+              normals,
+              triangles,
+              meshIds,
+              layers,
+              surfaceCodes,
+              specialSurfaces,
+              eventKinds,
+            };
+          }
+
+          const out = new Array(n);
+          const wOrig = wRes.origins;
+          const wDirs = wRes.dirs;
+          const wDists = wRes.dists;
+          const wNorms = wRes.norms;
+          const wTris = wRes.tris;
+          for (let i = 0; i < n; i += 1) {
+            const b = i * 3;
+            const ox = wOrig[b], oy = wOrig[b + 1], oz = wOrig[b + 2];
+            const rdx = wDirs[b], rdy = wDirs[b + 1], rdz = wDirs[b + 2];
+            const t = wTris[i];
+            let best = null;
+            if (t >= 0) {
+              const dLen = Math.hypot(rdx, rdy, rdz) || 1;
+              const invL = 1.0 / dLen;
+              best = makeStaticHit(
+                wDists[i],
+                ox, oy, oz,
+                rdx * invL, rdy * invL, rdz * invL,
+                wNorms[b], wNorms[b + 1], wNorms[b + 2],
+                t
+              );
+            }
+            if (needDyn) {
+              const lim = best ? best.distance : (isArrDist ? (Number(maxDist[i]) || 0) : scalarDist);
+              const dh = castSingleRay(ox, oy, oz, rdx, rdy, rdz, lim, flags, dynMask, false, 0);
+              if (dh && dh.hit && (!best || dh.distance <= best.distance)) {
+                best = dh;
+              }
+            }
+            out[i] = best || { hit: false, distance: null, normal: null, point: null };
+          }
+          return out;
+        }
+      }
+    }
+
+    if (packed && !allHits) {
+      const distances = new Float32Array(n).fill(-1);
+      const normals = new Float32Array(n * 3);
+      const triangles = new Int32Array(n).fill(-1);
+      const meshIds = new Int32Array(n).fill(-1);
+      const layers = new Uint8Array(n);
+      const surfaceCodes = new Uint8Array(n);
+      const specialSurfaces = new Uint8Array(n);
+      const eventKinds = new Uint8Array(n);
+      for (let i = 0; i < n; i += 1) {
+        const b = i * 3;
+        const ox = isFlatOrig ? origins[b] : (Number(origins[i][0]) || 0);
+        const oy = isFlatOrig ? origins[b + 1] : (Number(origins[i][1]) || 0);
+        const oz = isFlatOrig ? origins[b + 2] : (Number(origins[i][2]) || 0);
+        const dx = isFlatDirs ? dirs[b] : (Number(dirs[i][0]) || 0);
+        const dy = isFlatDirs ? dirs[b + 1] : (Number(dirs[i][1]) || 0);
+        const dz = isFlatDirs ? dirs[b + 2] : (Number(dirs[i][2]) || 0);
+        const md = isArrDist ? (Number(maxDist[i]) || 0) : scalarDist;
+        const h = castSingleRay(ox, oy, oz, dx, dy, dz, md, flags, layerMask, false, 0);
+        if (h && h.hit) {
+          distances[i] = h.distance;
+          normals[b] = h.normal[0];
+          normals[b + 1] = h.normal[1];
+          normals[b + 2] = h.normal[2];
+          triangles[i] = h.triangleIndex;
+          meshIds[i] = h.meshId;
+          layers[i] = h.layer;
+          surfaceCodes[i] = h.surfaceCode;
+          specialSurfaces[i] = h.specialSurface;
+          eventKinds[i] = h.eventKind;
+        }
+      }
+      return {
+        count: n,
+        distances,
+        normals,
+        triangles,
+        meshIds,
+        layers,
+        surfaceCodes,
+        specialSurfaces,
+        eventKinds,
+      };
+    }
+
+    const out = new Array(n);
     for (let i = 0; i < n; i += 1) {
-      const o = origins[i];
-      const d = dirs[i];
+      const b = i * 3;
+      const ox = isFlatOrig ? origins[b] : (Number(origins[i][0]) || 0);
+      const oy = isFlatOrig ? origins[b + 1] : (Number(origins[i][1]) || 0);
+      const oz = isFlatOrig ? origins[b + 2] : (Number(origins[i][2]) || 0);
+      const dx = isFlatDirs ? dirs[b] : (Number(dirs[i][0]) || 0);
+      const dy = isFlatDirs ? dirs[b + 1] : (Number(dirs[i][1]) || 0);
+      const dz = isFlatDirs ? dirs[b + 2] : (Number(dirs[i][2]) || 0);
       const md = isArrDist ? (Number(maxDist[i]) || 0) : scalarDist;
-      out[i] = castSingleRay(
-        Number(o[0]) || 0, Number(o[1]) || 0, Number(o[2]) || 0,
-        Number(d[0]) || 0, Number(d[1]) || 0, Number(d[2]) || 0,
-        md, flags, layerMask, allHits, maxHitsPerRay
-      );
+      out[i] = castSingleRay(ox, oy, oz, dx, dy, dz, md, flags, layerMask, allHits, maxHitsPerRay);
     }
     return out;
   }
@@ -2105,12 +2553,14 @@ export function createSandboxWorldQueryEngine(trackWorld) {
 
   function queryHeightfieldBatch(points, opts = {}) {
     queryCount += 1;
-    const n = Array.isArray(points) ? points.length : 0;
+    const isFlat = points instanceof Float32Array;
+    const n = isFlat ? Math.floor(points.length / 3) : (Array.isArray(points) ? points.length : 0);
     const o = opts && typeof opts === "object" ? opts : {};
     const zRefOffset = Number.isFinite(Number(o.zRefOffset)) ? Number(o.zRefOffset) : 50;
     const maxDrop = Number.isFinite(Number(o.maxDrop)) ? Number(o.maxDrop) : 200;
     const flags = Number(o.flags) || 0;
     const allHits = Boolean(o.allHits === true);
+    const packed = Boolean(o.packed === true);
     const layerMask = Number.isInteger(o.layerMask)
       ? o.layerMask
       : (allHits ? ARENA_GEOMETRY_LAYER.ALL : ARENA_GEOMETRY_LAYER.ALL_COLLIDABLE);
@@ -2118,12 +2568,120 @@ export function createSandboxWorldQueryEngine(trackWorld) {
     const zMax = Number.isFinite(Number(o.zMax)) ? Number(o.zMax) : Infinity;
     const maxHitsPerPoint = Number.isInteger(o.maxHitsPerPoint) ? o.maxHitsPerPoint : 0;
 
+    const staticMask = layerMask & (ARENA_GEOMETRY_LAYER.STATIC_COLLISION | ARENA_GEOMETRY_LAYER.STATIC_EVENT);
+    const dynMask = layerMask & (
+      ARENA_GEOMETRY_LAYER.MOVABLE_SURFACE |
+      ARENA_GEOMETRY_LAYER.DYNAMIC_OBSTACLE |
+      ARENA_GEOMETRY_LAYER.DYNAMIC_EVENT
+    );
+
+    if (!allHits && n > 0 && staticMask !== 0) {
+      const wb = ensureWasmBvh();
+      if (wb) {
+        const wRes = wb.castHeightfield(points, n, zRefOffset, maxDrop, flags, staticMask, zMin, zMax);
+        if (wRes) {
+          const needDyn = dynMask !== 0 && hasActiveDynamicGeometry(dynMask);
+          if (packed) {
+            const distances = new Float32Array(wRes.dists);
+            const normals = new Float32Array(wRes.norms);
+            const triangles = new Int32Array(wRes.tris);
+            const zValues = new Float32Array(n).fill(Number.NaN);
+            const surfaceCodes = new Uint8Array(n);
+            const specialSurfaces = new Uint8Array(n);
+            const eventKinds = new Uint8Array(n);
+            for (let i = 0; i < n; i += 1) {
+              const b = i * 3;
+              const zStart = wRes.points[b + 2] + zRefOffset;
+              const t = triangles[i];
+              if (t >= 0) {
+                zValues[i] = zStart - distances[i];
+                const mesh = meshes[triMeshIds[t]];
+                surfaceCodes[i] = mesh ? mesh.surfaceCode : ARENA_SURFACE_CODE.NONE;
+                specialSurfaces[i] = mesh ? mesh.specialSurface : ARENA_SPECIAL_SURFACE.NONE;
+                eventKinds[i] = mesh ? mesh.eventKind : ARENA_SURFACE_EVENT.NONE;
+              }
+              if (needDyn) {
+                const lim = distances[i] >= 0 ? distances[i] : maxDrop;
+                const dh = castSingleRay(wRes.points[b], wRes.points[b + 1], zStart, 0, 0, -1, lim, flags, dynMask, false, 0);
+                if (dh && dh.hit && dh.point[2] >= zMin && dh.point[2] <= zMax && (distances[i] < 0 || dh.distance <= distances[i])) {
+                  distances[i] = dh.distance;
+                  zValues[i] = dh.point[2];
+                  normals[b] = dh.normal[0];
+                  normals[b + 1] = dh.normal[1];
+                  normals[b + 2] = dh.normal[2];
+                  triangles[i] = dh.triangleIndex;
+                  surfaceCodes[i] = dh.surfaceCode;
+                  specialSurfaces[i] = dh.specialSurface;
+                  eventKinds[i] = dh.eventKind;
+                }
+              }
+            }
+            return { count: n, z: zValues, distances, normals, triangles, surfaceCodes, specialSurfaces, eventKinds };
+          }
+
+          const out = new Array(n);
+          for (let i = 0; i < n; i += 1) {
+            const b = i * 3;
+            const x = wRes.points[b];
+            const y = wRes.points[b + 1];
+            const zStart = wRes.points[b + 2] + zRefOffset;
+            const t = wRes.tris[i];
+            let best = null;
+            if (t >= 0) {
+              const d = wRes.dists[i];
+              const h = makeStaticHit(d, x, y, zStart, 0, 0, -1, wRes.norms[b], wRes.norms[b + 1], wRes.norms[b + 2], t);
+              best = { ...h, z: h.point[2] };
+            }
+            if (needDyn) {
+              const lim = best ? best.distance : maxDrop;
+              const dh = castSingleRay(x, y, zStart, 0, 0, -1, lim, flags, dynMask, false, 0);
+              if (dh && dh.hit && dh.point && dh.point[2] >= zMin && dh.point[2] <= zMax && (!best || dh.distance <= best.distance)) {
+                best = { ...dh, z: dh.point[2] };
+              }
+            }
+            out[i] = best || { hit: false, z: null, normal: null, point: null, distance: null };
+          }
+          return out;
+        }
+      }
+    }
+
+    if (packed && !allHits) {
+      const zValues = new Float32Array(n).fill(Number.NaN);
+      const distances = new Float32Array(n).fill(-1);
+      const normals = new Float32Array(n * 3);
+      const triangles = new Int32Array(n).fill(-1);
+      const surfaceCodes = new Uint8Array(n);
+      const specialSurfaces = new Uint8Array(n);
+      const eventKinds = new Uint8Array(n);
+      for (let i = 0; i < n; i += 1) {
+        const b = i * 3;
+        const x = isFlat ? points[b] : (Number(points[i][0]) || 0);
+        const y = isFlat ? points[b + 1] : (Number(points[i][1]) || 0);
+        const zBase = isFlat ? points[b + 2] : (Number.isFinite(Number(points[i][2])) ? Number(points[i][2]) : 0);
+        const zStart = zBase + zRefOffset;
+        const h = castSingleRay(x, y, zStart, 0, 0, -1, maxDrop, flags, layerMask, false, 0);
+        if (h && h.hit && h.point && h.point[2] >= zMin && h.point[2] <= zMax) {
+          distances[i] = h.distance;
+          zValues[i] = h.point[2];
+          normals[b] = h.normal[0];
+          normals[b + 1] = h.normal[1];
+          normals[b + 2] = h.normal[2];
+          triangles[i] = h.triangleIndex;
+          surfaceCodes[i] = h.surfaceCode;
+          specialSurfaces[i] = h.specialSurface;
+          eventKinds[i] = h.eventKind;
+        }
+      }
+      return { count: n, z: zValues, distances, normals, triangles, surfaceCodes, specialSurfaces, eventKinds };
+    }
+
     const out = new Array(n);
     for (let i = 0; i < n; i += 1) {
-      const pt = points[i];
-      const x = Number(pt[0]) || 0;
-      const y = Number(pt[1]) || 0;
-      const zStart = (Number.isFinite(Number(pt[2])) ? Number(pt[2]) : 0) + zRefOffset;
+      const b = i * 3;
+      const x = isFlat ? points[b] : (Number(points[i][0]) || 0);
+      const y = isFlat ? points[b + 1] : (Number(points[i][1]) || 0);
+      const zStart = (isFlat ? points[b + 2] : (Number.isFinite(Number(points[i][2])) ? Number(points[i][2]) : 0)) + zRefOffset;
       if (allHits) {
         const rawHits = castSingleRay(x, y, zStart, 0, 0, -1, maxDrop, flags, layerMask, true, 0);
         const filtered = [];
@@ -2730,15 +3288,22 @@ export function createSandboxWorldQueryEngine(trackWorld) {
     } else {
       overriddenStaticMeshOriginalSet = null;
     }
+    syncWasmSkipMeshes();
   }
 
   function prepareSpatialIndex() {
+    const wb = ensureWasmBvh();
+    if (wb) return true;
     ensureBvh();
     return Boolean(bvh);
   }
 
   function hasSpatialIndex() {
-    return bvh !== null;
+    return bvh !== null || (wasmBvh !== undefined && wasmBvh !== null);
+  }
+
+  function hasWasmBvh() {
+    return wasmBvh !== undefined && wasmBvh !== null;
   }
 
   function getQueryCount() {
@@ -2769,6 +3334,7 @@ export function createSandboxWorldQueryEngine(trackWorld) {
     // Lifecycle (internal runtime / optional explicit warmup during precompute)
     prepareSpatialIndex,
     hasSpatialIndex,
+    hasWasmBvh,
     getQueryCount,
     setDynamicWorld,
   });

@@ -6,7 +6,7 @@ Imitation-learning starter template that trains a compact 7-bit control policy f
 
 - `requirements.txt` — Python dependencies (`torch>=2.2`, `numpy>=1.26`, `onnx>=1.16`, `onnxruntime>=1.18`).
 - `sampler.mjs` — Deterministic 32-float (`128 B`) feature extractor (9-ray lidar fan, 3 lookahead heightfield probes, course-nearest projection, kinematics, drift/nitro/mini-boost/Exceed state).
-- `bc_train_and_export.py` — Standalone PyTorch trainer + ONNX Opset 17 exporter + optional INT8 dynamic quantization + static cap checks (`<= 36M MACs`, `<= 32 MB`, `h_state <= 16 KB`) + `manifest.json` emitter.
+- `bc_train_and_export.py` — Standalone PyTorch trainer + ONNX Opset 17 exporter + optional INT8 dynamic quantization + static cap checks (`<= 150M MACs`, `<= 64 MB`, `h_state <= 64 KB`) + `manifest.json` emitter.
 - `colab_quickstart.ipynb` — Ready-to-run Colab T4 Jupyter Notebook.
 
 ## Quick Run

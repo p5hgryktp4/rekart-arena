@@ -15,6 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -23,8 +24,25 @@ import {
   decodeTrackWorldBinary,
   normalizePrecomputeResult,
 } from "../../WebClient/public/engine/arena-world-geometry.js";
+import {
+  ARENA_LIMITS,
+  scanSamplerSource,
+  validateManifest,
+} from "../cli/submission-spec.mjs";
+import { auditOnnxModel } from "../cli/onnx-static-audit.mjs";
+import {
+  computeHiddenStateBytes,
+  createUnifiedOnnxRunner,
+  extractSamplerOutput,
+  logitsToActionMask7Bit,
+  obsPayloadToRunnerInput,
+  validateSamplerOutput,
+} from "../cli/onnx-runtime-bridge.mjs";
+import { createWasiSamplerHandle } from "../cli/wasi-sampler-runtime.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Capture tamper-proof monotonic clock before any competitor code loads.
+const perfNow = performance.now.bind(performance);
 const BITS = Object.freeze({
   UP: 1 << 0,
   DOWN: 1 << 1,
@@ -36,10 +54,11 @@ const BITS = Object.freeze({
   MASK: 0x7f,
 });
 
-const MAX_HOST_FRAME_BYTES = 64 * 1024 * 1024;
-const MAX_OBS_BYTES = 64 * 1024;
-const MAX_HIDDEN_STATE_BYTES = 16 * 1024;
-const MAX_STATIC_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_HOST_FRAME_BYTES = 128 * 1024 * 1024;
+const MAX_OBS_BYTES = ARENA_LIMITS.MAX_OBS_BYTES;
+const MAX_HIDDEN_STATE_BYTES = ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES;
+const MAX_STATIC_CACHE_BYTES = ARENA_LIMITS.MAX_SAMPLER_STATIC_CACHE_BYTES;
+const MAX_PRECOMPUTE_MS = ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS;
 
 // Capture private raw stdout writer before redirecting console/stdout to stderr.
 const rawStdoutWrite = process.stdout.write.bind(process.stdout);
@@ -244,127 +263,16 @@ function resolveSafeSubpath(baseDir, relPath) {
   return resolvedTarget;
 }
 
-function logitsToActionMask7Bit(logits) {
-  let mask = 0;
-  const n = Math.min(7, logits ? logits.length : 0);
-  for (let i = 0; i < n; i += 1) {
-    if (Number.isFinite(logits[i]) && logits[i] > 0) {
-      mask |= 1 << i;
-    }
+function deepFreezeJson(obj) {
+  if (!obj || typeof obj !== "object") return obj;
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i += 1) deepFreezeJson(obj[i]);
+    return Object.freeze(obj);
   }
-  return mask & BITS.MASK;
-}
-
-function extractObsTypedArray(sampleResult) {
-  const raw =
-    sampleResult &&
-    typeof sampleResult === "object" &&
-    !(sampleResult instanceof Float32Array) &&
-    !(sampleResult instanceof Uint8Array)
-      ? sampleResult.obs
-      : sampleResult;
-  if (raw instanceof Float32Array || raw instanceof Uint8Array) {
-    return raw;
+  for (const val of Object.values(obj)) {
+    deepFreezeJson(val);
   }
-  return null;
-}
-
-function assertValidObs(obs) {
-  if (!obs) {
-    throw new Error("sampler.sample() must return Float32Array or Uint8Array");
-  }
-  if (obs.byteLength > MAX_OBS_BYTES) {
-    throw new Error(`sampler observation ${obs.byteLength}B exceeded ${MAX_OBS_BYTES}B limit`);
-  }
-  if (obs instanceof Float32Array) {
-    for (let i = 0; i < obs.length; i += 1) {
-      if (!Number.isFinite(obs[i])) {
-        throw new Error(`sampler observation[${i}] is non-finite`);
-      }
-    }
-  }
-}
-
-async function tryCreateOnnxRuntimeNodeRunner(modelBytes) {
-  let ort;
-  try {
-    ort = await import("onnxruntime-node");
-  } catch {
-    return null;
-  }
-  const InferenceSession = ort.InferenceSession || (ort.default && ort.default.InferenceSession);
-  const Tensor = ort.Tensor || (ort.default && ort.default.Tensor);
-  if (!InferenceSession || !Tensor) return null;
-
-  const session = await InferenceSession.create(modelBytes, {
-    executionProviders: ["cpu"],
-    intraOpNumThreads: 1,
-    interOpNumThreads: 1,
-  });
-  const inputNames = Array.isArray(session.inputNames) ? session.inputNames : [];
-  const outputNames = Array.isArray(session.outputNames) ? session.outputNames : [];
-  const hiddenRx = /^(?:h_state|h_in|h_out|c_in|c_out|hx|cx|hy|cy|hidden(?:_state|_in|_out)?|state(?:_in|_out)?|rnn_state)(?:[_.\-]\w+)?$/i;
-  const hiddenInputName = inputNames.find((n) => hiddenRx.test(n)) || null;
-  const primaryInputName = inputNames.find((n) => n !== hiddenInputName) || inputNames[0];
-  const hiddenOutputName = outputNames.find((n) => hiddenRx.test(n)) || null;
-  const primaryOutputName = outputNames.find((n) => n !== hiddenOutputName) || outputNames[0];
-
-  return {
-    backend: "onnxruntime-node",
-    async run(obs, hiddenState) {
-      const f32 = obs instanceof Float32Array ? obs : Float32Array.from(obs);
-      const feeds = {
-        [primaryInputName]: new Tensor("float32", f32, [1, f32.length]),
-      };
-      if (hiddenInputName && hiddenState) {
-        const h32 = hiddenState instanceof Float32Array ? hiddenState : Float32Array.from(hiddenState);
-        feeds[hiddenInputName] = new Tensor("float32", h32, [1, h32.length]);
-      }
-      const res = await session.run(feeds);
-      const logitsTensor = res[primaryOutputName];
-      const hOutTensor = hiddenOutputName ? res[hiddenOutputName] : null;
-      return {
-        logits: logitsTensor && logitsTensor.data ? logitsTensor.data : new Float32Array(7),
-        hiddenState: hOutTensor && hOutTensor.data ? hOutTensor.data : null,
-      };
-    },
-  };
-}
-
-async function createSubmissionOnnxRunner(modelBytes, spec = {}) {
-  const requestedRuntime = String(spec.onnxRuntime || process.env.REKART_ONNX_RUNTIME || "")
-    .trim()
-    .toLowerCase();
-
-  if (requestedRuntime === "onnxruntime-node" || spec.preferOnnxRuntime === true) {
-    const ortRunner = await tryCreateOnnxRuntimeNodeRunner(modelBytes);
-    if (ortRunner) return ortRunner;
-    if (requestedRuntime === "onnxruntime-node") {
-      throw new Error("onnxruntime-node was explicitly requested but is not installed");
-    }
-  }
-
-  const onnxAuditUrl = pathToFileURL(path.resolve(__dirname, "..", "cli", "onnx-static-audit.mjs")).href;
-  const { parseOnnxModelProto, createSimpleOnnxRunner } = await import(onnxAuditUrl);
-  const modelProto = parseOnnxModelProto(modelBytes);
-  const simpleRunner = createSimpleOnnxRunner(modelProto);
-  if (simpleRunner && simpleRunner.supported) {
-    return {
-      backend: "pure-js-onnx",
-      run(obs, hiddenState) {
-        return simpleRunner.run(obs, hiddenState);
-      },
-    };
-  }
-
-  const fallbackOrt = await tryCreateOnnxRuntimeNodeRunner(modelBytes);
-  if (fallbackOrt) return fallbackOrt;
-
-  const unsupported =
-    simpleRunner && Array.isArray(simpleRunner.unsupportedOps)
-      ? simpleRunner.unsupportedOps.join(", ")
-      : "unknown";
-  throw new Error(`ONNX model uses ops not supported by built-in pure-JS runner: ${unsupported}`);
+  return Object.freeze(obj);
 }
 
 function unwrapSubmissionSamplerModule(mod) {
@@ -374,7 +282,8 @@ function unwrapSubmissionSamplerModule(mod) {
       throw new Error("createSampler() must return an object with sample(frameState, queries, opponents, dynamicWorld)");
     }
     return {
-      precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
+      precompute: (geo, veh, ctx) =>
+        typeof inst.precompute === "function" ? inst.precompute(geo, veh, ctx) : undefined,
       sample: (frame, queries, opponents, dyn) => inst.sample(frame, queries, opponents, dyn),
     };
   }
@@ -382,7 +291,8 @@ function unwrapSubmissionSamplerModule(mod) {
     throw new Error('sampler.mjs must export function "sample(frameState, queries, opponents, dynamicWorld)"');
   }
   return {
-    precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
+    precompute: (geo, veh, ctx) =>
+      typeof mod.precompute === "function" ? mod.precompute(geo, veh, ctx) : undefined,
     sample: (frame, queries, opponents, dyn) => mod.sample(frame, queries, opponents, dyn),
   };
 }
@@ -413,10 +323,42 @@ function buildZipEntryMap(rawEntries) {
   return entries;
 }
 
-async function initializeSubmissionBot(spec, staticGeometry) {
+function extractManifestIoHints(manifestObj) {
+  const m = manifestObj && typeof manifestObj.model === "object" ? manifestObj.model : null;
+  if (!m) return null;
+  if (!m.obsInputs && !m.hiddenInputs && !m.statePairs) return null;
+  return {
+    obsInputs: Array.isArray(m.obsInputs) ? m.obsInputs : null,
+    hiddenInputs: Array.isArray(m.hiddenInputs) ? m.hiddenInputs : null,
+    statePairs: Array.isArray(m.statePairs)
+      ? m.statePairs.map((p) =>
+          Array.isArray(p) ? { in: p[0], out: p[1] } : { in: p.in || p.input, out: p.out || p.output }
+        )
+      : null,
+  };
+}
+
+function resolveManifestPrecomputeModelRel(manifestObj) {
+  if (!manifestObj || typeof manifestObj !== "object") return null;
+  if (typeof manifestObj.precomputeModel === "string" && manifestObj.precomputeModel.trim()) {
+    return normalizeSubmissionRelPath(manifestObj.precomputeModel.trim());
+  }
+  if (manifestObj.precomputeModel && typeof manifestObj.precomputeModel === "object") {
+    const p = String(manifestObj.precomputeModel.path || manifestObj.precomputeModel.entry || "").trim();
+    return p ? normalizeSubmissionRelPath(p) : null;
+  }
+  if (manifestObj.model && typeof manifestObj.model === "object" && typeof manifestObj.model.precomputePath === "string") {
+    return normalizeSubmissionRelPath(manifestObj.model.precomputePath.trim());
+  }
+  return null;
+}
+
+async function initializeSubmissionBot(spec, staticGeometry, vehicleSpec = null) {
   let manifestObj;
-  let samplerMod;
+  let samplerMod = null;
+  let samplerWasmBytes = null;
   let modelBytes;
+  let precomputeModelBytes = null;
 
   if (spec.kind === "submission-zip") {
     let zipU8;
@@ -447,12 +389,15 @@ async function initializeSubmissionBot(spec, staticGeometry) {
       throw new Error("submission-zip missing manifest.json");
     }
     manifestObj = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
-    const samplerRel = normalizeSubmissionRelPath(
-      (manifestObj.sampler && manifestObj.sampler.path) || "sampler.mjs"
-    );
-    const modelRel = normalizeSubmissionRelPath(
-      (manifestObj.model && manifestObj.model.path) || "model.onnx"
-    );
+    const manCheck = validateManifest(manifestObj);
+    if (!manCheck.ok) {
+      const first = manCheck.errors[0];
+      throw new Error(`Invalid manifest.json: ${(first && first.code) || "INVALID_MANIFEST"} - ${(first && first.message) || ""}`);
+    }
+    const norm = manCheck.normalized;
+    const samplerRel = normalizeSubmissionRelPath(norm.samplerPath);
+    const modelRel = normalizeSubmissionRelPath(norm.modelPath);
+    const preModelRel = norm.precomputeModelPath ? normalizeSubmissionRelPath(norm.precomputeModelPath) : null;
     const samplerBytes = entries.get(samplerRel);
     const rawModelBytes = entries.get(modelRel);
     if (!samplerBytes) {
@@ -461,13 +406,31 @@ async function initializeSubmissionBot(spec, staticGeometry) {
     if (!rawModelBytes) {
       throw new Error(`submission-zip missing model "${modelRel}"`);
     }
-    if (samplerRel.endsWith(".wasm")) {
-      throw new Error("WASI sampler.wasm execution requires the production WASI runtime layer");
+    if (preModelRel) {
+      precomputeModelBytes = entries.get(preModelRel) || null;
+      if (!precomputeModelBytes) {
+        throw new Error(`submission-zip missing precomputeModel "${preModelRel}"`);
+      }
     }
-    // Load sampler.mjs directly from RAM via ESM data URL (zero plaintext disk writes).
-    const samplerDataUrl = `data:text/javascript;base64,${Buffer.from(samplerBytes).toString("base64")}`;
-    samplerMod = await import(samplerDataUrl);
+    // Enforce JS source static security scan on ALL .mjs/.js/.cjs entries BEFORE importing any code!
+    for (const [entryRel, entryBytes] of entries.entries()) {
+      const low = entryRel.toLowerCase();
+      if (low.endsWith(".mjs") || low.endsWith(".js") || low.endsWith(".cjs")) {
+        const scan = scanSamplerSource(Buffer.from(entryBytes).toString("utf8"), entryRel);
+        if (!scan.ok) {
+          const first = scan.errors[0];
+          throw new Error(`Blocked sampler source "${entryRel}": ${(first && first.code) || "FORBIDDEN_SAMPLER_IMPORT"} - ${(first && first.message) || ""}`);
+        }
+      }
+    }
     modelBytes = rawModelBytes;
+    if (samplerRel.toLowerCase().endsWith(".wasm")) {
+      samplerWasmBytes = samplerBytes;
+    } else {
+      // Defer importing sampler.mjs until AFTER ONNX static audits pass below.
+      spec._deferredSamplerDataUrl = `data:text/javascript;base64,${Buffer.from(samplerBytes).toString("base64")}`;
+    }
+    spec._normalizedIoHints = norm.modelIoHints || null;
   } else {
     const dirPath = path.resolve(String(spec.dirPath || spec.path || ""));
     if (!dirPath) {
@@ -475,31 +438,183 @@ async function initializeSubmissionBot(spec, staticGeometry) {
     }
     const manifestPath = resolveSafeSubpath(dirPath, "manifest.json");
     manifestObj = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    const samplerRel = (manifestObj.sampler && manifestObj.sampler.path) || "sampler.mjs";
-    const modelRel = (manifestObj.model && manifestObj.model.path) || "model.onnx";
-    if (String(samplerRel).endsWith(".wasm")) {
-      throw new Error("WASI sampler.wasm execution requires the production WASI runtime layer");
+    const manCheck = validateManifest(manifestObj);
+    if (!manCheck.ok) {
+      const first = manCheck.errors[0];
+      throw new Error(`Invalid manifest.json: ${(first && first.code) || "INVALID_MANIFEST"} - ${(first && first.message) || ""}`);
     }
+    const norm = manCheck.normalized;
+    const samplerRel = norm.samplerPath;
+    const modelRel = norm.modelPath;
+    const preModelRel = norm.precomputeModelPath || null;
     const samplerPath = resolveSafeSubpath(dirPath, samplerRel);
     const modelPath = resolveSafeSubpath(dirPath, modelRel);
-    samplerMod = await import(pathToFileURL(samplerPath).href);
     modelBytes = new Uint8Array(fs.readFileSync(modelPath));
+    if (preModelRel) {
+      const prePath = resolveSafeSubpath(dirPath, preModelRel);
+      precomputeModelBytes = new Uint8Array(fs.readFileSync(prePath));
+    }
+    // Recursively walk dirPath (rejecting symlinks) and scan EVERY .mjs/.js/.cjs file
+    // so sibling relative imports (e.g. `import "./helper.mjs"`) cannot smuggle forbidden imports!
+    const scanDirRecursive = (curDir, relPrefix = "") => {
+      const dirEntries = fs.readdirSync(curDir, { withFileTypes: true });
+      for (const ent of dirEntries) {
+        const full = path.join(curDir, ent.name);
+        const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+        if (ent.isSymbolicLink()) {
+          throw new Error(`Symlink forbidden inside submission-dir: "${rel}"`);
+        }
+        if (ent.isDirectory()) {
+          scanDirRecursive(full, rel);
+        } else if (ent.isFile()) {
+          const low = ent.name.toLowerCase();
+          if (low.endsWith(".mjs") || low.endsWith(".js") || low.endsWith(".cjs")) {
+            const srcText = fs.readFileSync(full, "utf8");
+            const scan = scanSamplerSource(srcText, rel);
+            if (!scan.ok) {
+              const first = scan.errors[0];
+              throw new Error(`Blocked sampler source "${rel}": ${(first && first.code) || "FORBIDDEN_SAMPLER_IMPORT"} - ${(first && first.message) || ""}`);
+            }
+          }
+        }
+      }
+    };
+    scanDirRecursive(dirPath);
+    if (String(samplerRel).toLowerCase().endsWith(".wasm")) {
+      samplerWasmBytes = new Uint8Array(fs.readFileSync(samplerPath));
+    } else {
+      spec._deferredSamplerFileUrl = pathToFileURL(samplerPath).href;
+    }
+    spec._normalizedIoHints = norm.modelIoHints || null;
   }
 
-  const sampler = unwrapSubmissionSamplerModule(samplerMod);
+  // Mandatory fail-closed ONNX static security & compute audit INSIDE the TEE sandbox
+  // BEFORE creating any ONNX Runtime session (blocks data_location=1 external-data file reads,
+  // custom domains, Loop/Scan/Einsum/FunctionProto, dynamic shapes, >150M MACs, >256KB obs, >64KB state).
+  const ioHints = spec._normalizedIoHints || extractManifestIoHints(manifestObj);
+  const policyAudit = auditOnnxModel(modelBytes, { mode: "policy", ioHints });
+  if (!policyAudit.ok) {
+    const first = policyAudit.errors[0];
+    throw new Error(`ONNX policy audit failed: ${(first && first.code) || "ONNX_AUDIT_FAILED"} - ${(first && first.message) || ""}`);
+  }
+  let precomputeAudit = null;
+  if (precomputeModelBytes) {
+    precomputeAudit = auditOnnxModel(precomputeModelBytes, { mode: "precompute" });
+    if (!precomputeAudit.ok) {
+      const first = precomputeAudit.errors[0];
+      throw new Error(`precompute.onnx audit failed: ${(first && first.code) || "ONNX_AUDIT_FAILED"} - ${(first && first.message) || ""}`);
+    }
+  }
+
+  const modelRunner = await createUnifiedOnnxRunner(modelBytes, {
+    ...spec,
+    modelProto: policyAudit.model,
+    mode: "policy",
+    ioHints,
+  });
+
+  let precomputeModelRunner = null;
+  if (precomputeModelBytes) {
+    precomputeModelRunner = await createUnifiedOnnxRunner(precomputeModelBytes, {
+      ...spec,
+      modelProto: precomputeAudit ? precomputeAudit.model : undefined,
+      mode: "precompute",
+    });
+  }
+
+  if (!samplerWasmBytes) {
+    const importUrl = spec._deferredSamplerDataUrl || spec._deferredSamplerFileUrl;
+    samplerMod = await import(importUrl);
+  }
+
+  const sampler = samplerWasmBytes
+    ? await createWasiSamplerHandle(samplerWasmBytes, {
+        obsInputs: modelRunner.io ? modelRunner.io.obsInputs : null,
+      })
+    : unwrapSubmissionSamplerModule(samplerMod);
+
   const activeWorld = loadedTrackWorld || staticGeometry || null;
   if (!hasLocalWorld() && activeWorld) {
     loadedTrackWorld = activeWorld;
     localWorldEngine = createSandboxWorldQueryEngine(activeWorld);
   }
-  const preRes = await sampler.precompute(activeWorld);
+
+  const frozenVehicleSpec = vehicleSpec ? deepFreezeJson(vehicleSpec) : null;
+  let precomputeActive = true;
+  let precomputeInvoked = false;
+  let precomputeOutputBytes = 0;
+  let inFlightPrecomputePromise = null;
+  const precomputeCtx = Object.freeze({
+    hasPrecomputeModel: Boolean(precomputeModelRunner),
+    async runPrecomputeModel(inputs) {
+      if (!precomputeModelRunner) {
+        throw new Error("No precomputeModel is declared in manifest.json");
+      }
+      if (!precomputeActive) {
+        throw new Error("runPrecomputeModel() may only be called during precompute()");
+      }
+      if (precomputeInvoked) {
+        throw new Error("runPrecomputeModel() may only be invoked once per track");
+      }
+      precomputeInvoked = true;
+      const runPromise = (async () => {
+        const out = await precomputeModelRunner.run(inputs, null);
+        const outputs = out && out.outputs ? out.outputs : {};
+        for (const v of Object.values(outputs)) {
+          if (ArrayBuffer.isView(v)) precomputeOutputBytes += v.byteLength;
+        }
+        if (precomputeOutputBytes > MAX_STATIC_CACHE_BYTES) {
+          throw new Error(`precompute.onnx output ${precomputeOutputBytes}B exceeded ${MAX_STATIC_CACHE_BYTES}B limit`);
+        }
+        return outputs;
+      })();
+      inFlightPrecomputePromise = runPromise;
+      try {
+        return await runPromise;
+      } finally {
+        if (inFlightPrecomputePromise === runPromise) inFlightPrecomputePromise = null;
+      }
+    },
+  });
+
+  const preStartMs = perfNow();
+  let preRes;
+  try {
+    preRes = await sampler.precompute(activeWorld, frozenVehicleSpec, precomputeCtx);
+    // Ensure any unawaited precompute.onnx call settles INSIDE the timed 5s/128MB budget!
+    if (inFlightPrecomputePromise) {
+      await inFlightPrecomputePromise;
+    }
+  } finally {
+    precomputeActive = false;
+    if (inFlightPrecomputePromise) {
+      try {
+        await inFlightPrecomputePromise;
+      } catch {
+        // ignore
+      }
+    }
+    if (precomputeModelRunner && typeof precomputeModelRunner.dispose === "function") {
+      try {
+        await precomputeModelRunner.dispose();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const preElapsedMs = perfNow() - preStartMs;
+  if (preElapsedMs > MAX_PRECOMPUTE_MS) {
+    throw new Error(`sampler precompute ${preElapsedMs.toFixed(1)}ms exceeded ${MAX_PRECOMPUTE_MS}ms limit`);
+  }
   const { cacheBytes, subscribe } = normalizePrecomputeResult(preRes);
-  if (cacheBytes > MAX_STATIC_CACHE_BYTES) {
-    throw new Error(`sampler static cache ${cacheBytes}B exceeded ${MAX_STATIC_CACHE_BYTES}B limit`);
+  const effectiveCacheBytes = Math.max(cacheBytes, precomputeOutputBytes);
+  if (effectiveCacheBytes > MAX_STATIC_CACHE_BYTES) {
+    throw new Error(`sampler static cache ${effectiveCacheBytes}B exceeded ${MAX_STATIC_CACHE_BYTES}B limit`);
   }
   workerSubscribe = subscribe;
 
-  const modelRunner = await createSubmissionOnnxRunner(modelBytes, spec);
+  // Step-0 hiddenState starts null; `createUnifiedOnnxRunner` deterministically zero-initializes
+  // ALL recurrent state inputs (`h_in`, `c_in`, etc.) with exact ONNX dims & native dtype!
   let hiddenState = null;
 
   return async function stepSubmission(frame, opponents, _ctx, _stepIndex, dynamicWorld) {
@@ -517,21 +632,29 @@ async function initializeSubmissionBot(spec, staticGeometry) {
 
     const activeQueries = hasLocalWorld() ? localWorldEngine : syncQueryContext;
     const rawSample = await sampler.sample(frame, activeQueries, safeOpps, dyn);
-    const obs = extractObsTypedArray(rawSample);
-    assertValidObs(obs);
+    const obsPayload = extractSamplerOutput(rawSample);
+    const check = validateSamplerOutput(obsPayload, {
+      maxObsBytes: MAX_OBS_BYTES,
+      io: modelRunner.io || null,
+    });
+    if (!check.ok) {
+      throw new Error(check.message);
+    }
 
-    const out = await modelRunner.run(obs, hiddenState);
+    const out = await modelRunner.run(obsPayloadToRunnerInput(obsPayload), hiddenState);
     if (!out || !out.logits || out.logits.length < 7) {
       throw new Error("ONNX model must emit at least 7 action logits");
     }
-    if (out.hiddenState) {
-      const hBytes = out.hiddenState.byteLength || 0;
+    const nextHidden = out.hiddenStates || out.hiddenState || null;
+    if (nextHidden) {
+      const hBytes = computeHiddenStateBytes(nextHidden);
       if (hBytes > MAX_HIDDEN_STATE_BYTES) {
         throw new Error(`hidden state ${hBytes}B exceeded ${MAX_HIDDEN_STATE_BYTES}B limit`);
       }
-      hiddenState = out.hiddenState;
+      hiddenState = nextHidden;
     }
-    return logitsToActionMask7Bit(out.logits);
+    const logitsElemType = modelRunner.io && modelRunner.io.primaryOutput ? modelRunner.io.primaryOutput.elemType : 1;
+    return logitsToActionMask7Bit(out.logits, logitsElemType);
   };
 }
 
@@ -657,7 +780,11 @@ async function initializeBot(initMsg) {
   }
 
   if (spec.kind === "submission-dir" || spec.kind === "submission-zip") {
-    botStepFn = await initializeSubmissionBot(spec, initMsg.staticGeometry || null);
+    botStepFn = await initializeSubmissionBot(
+      spec,
+      initMsg.staticGeometry || null,
+      initMsg.vehicleSpec || initMsg.kartMeta || null
+    );
     return;
   }
 

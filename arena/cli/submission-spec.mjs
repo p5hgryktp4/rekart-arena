@@ -31,20 +31,20 @@ export const ARENA_LIMITS = Object.freeze({
   CONTROL_MASK: ARENA_CONTROL_BITS.MASK, // 0x7F (V1 Exceed enabled)
   SPEED_TIER: "official_default",
 
-  // Package & memory budgets
-  MAX_PACKAGE_BYTES: 33_554_432, // 32 MB
-  MAX_SAMPLER_STATIC_CACHE_BYTES: 67_108_864, // 64 MB
-  MAX_OBS_BYTES: 65_536, // 64 KB
-  MAX_HIDDEN_STATE_BYTES: 16_384, // 16 KB
+  // Package & memory budgets (Route A: AMD SEV-SNP multi-core CPU TEE)
+  MAX_PACKAGE_BYTES: 67_108_864, // 64 MB
+  MAX_SAMPLER_STATIC_CACHE_BYTES: 134_217_728, // 128 MB
+  MAX_OBS_BYTES: 262_144, // 256 KB (native dtype bytes across all obs inputs)
+  MAX_HIDDEN_STATE_BYTES: 65_536, // 64 KB (sum across all recurrent state tensors)
+  MAX_SANDBOX_MEMORY_BYTES: 1_073_741_824, // 1 GB per car sandbox
+  MAX_SANDBOX_MEMORY_MB: 1024,
 
-  // Compute & latency budgets
-  MAX_SAMPLER_PRECOMPUTE_MS: 2000,
-  MAX_SAMPLER_STEP_P99_MS: 0.5,
-  MAX_SAMPLER_STEP_HARD_KILL_MS: 3.0,
-  MAX_MODEL_MACS: 36_000_000,
-  MAX_MODEL_STEP_P99_MS: 2.0,
-  MAX_E2E_STEP_P99_MS: 2.5,
-  MAX_E2E_STEP_HARD_KILL_MS: 8.0,
+  // Compute & unified end-to-end latency budgets (single-core CPU deterministic)
+  MAX_SAMPLER_PRECOMPUTE_MS: 5000, // 5 s (includes optional precompute.onnx)
+  MAX_MODEL_MACS: 150_000_000, // 150M MACs/step anti-DoS static guardrail
+  MAX_PRECOMPUTE_MODEL_MACS: 5_000_000_000, // 5B MACs one-shot per track (bounded by 5 s timer)
+  MAX_E2E_STEP_P99_MS: 10.0, // Unified E2E P99 gate (sampler + model)
+  MAX_E2E_STEP_HARD_KILL_MS: 30.0, // Unified single-step hard kill
 
   // ONNX bounds
   ONNX_OPSET_MIN: 17,
@@ -661,15 +661,74 @@ export function validateManifest(manifest, opts = {}) {
     }
   }
 
-  // Model descriptor
+  // Model descriptor (+ optional explicit obsInputs/hiddenInputs/statePairs & optional precomputeModel)
   let modelPath = "";
   let declaredOpset = null;
+  let declaredObsInputs = null;
+  let declaredHiddenInputs = null;
+  let declaredStatePairs = null;
+  let precomputeModelPath = null;
+  let precomputeModelOpset = null;
+
   if (typeof manifest.model === "string") {
     modelPath = manifest.model.trim();
   } else if (manifest.model && typeof manifest.model === "object" && !Array.isArray(manifest.model)) {
     modelPath = String(manifest.model.path || manifest.model.entry || "").trim();
     if (manifest.model.opset !== undefined) {
       declaredOpset = Number(manifest.model.opset);
+    }
+    if (manifest.model.obsInputs !== undefined) {
+      if (!Array.isArray(manifest.model.obsInputs) || !manifest.model.obsInputs.every((s) => typeof s === "string" && s.trim())) {
+        errors.push({
+          code: "MANIFEST_INVALID_MODEL_IO",
+          message: "manifest.model.obsInputs must be an array of non-empty tensor names",
+        });
+      } else {
+        declaredObsInputs = manifest.model.obsInputs.map((s) => s.trim());
+      }
+    }
+    if (manifest.model.hiddenInputs !== undefined) {
+      if (!Array.isArray(manifest.model.hiddenInputs) || !manifest.model.hiddenInputs.every((s) => typeof s === "string" && s.trim())) {
+        errors.push({
+          code: "MANIFEST_INVALID_MODEL_IO",
+          message: "manifest.model.hiddenInputs must be an array of non-empty tensor names",
+        });
+      } else {
+        declaredHiddenInputs = manifest.model.hiddenInputs.map((s) => s.trim());
+      }
+    }
+    if (manifest.model.statePairs !== undefined) {
+      if (!Array.isArray(manifest.model.statePairs)) {
+        errors.push({
+          code: "MANIFEST_INVALID_MODEL_IO",
+          message: "manifest.model.statePairs must be an array of { in, out } pairs",
+        });
+      } else {
+        const parsedPairs = [];
+        for (const pair of manifest.model.statePairs) {
+          let inName = "";
+          let outName = "";
+          if (Array.isArray(pair) && pair.length === 2) {
+            inName = String(pair[0] || "").trim();
+            outName = String(pair[1] || "").trim();
+          } else if (pair && typeof pair === "object") {
+            inName = String(pair.in || pair.input || "").trim();
+            outName = String(pair.out || pair.output || "").trim();
+          }
+          if (!inName || !outName) {
+            errors.push({
+              code: "MANIFEST_INVALID_MODEL_IO",
+              message: "Each entry in manifest.model.statePairs must provide non-empty { in, out } tensor names",
+            });
+          } else {
+            parsedPairs.push({ in: inName, out: outName });
+          }
+        }
+        declaredStatePairs = parsedPairs;
+      }
+    }
+    if (typeof manifest.model.precomputePath === "string" && manifest.model.precomputePath.trim()) {
+      precomputeModelPath = manifest.model.precomputePath.trim();
     }
   }
   const normModel = normalizeRelPath(modelPath);
@@ -699,6 +758,52 @@ export function validateManifest(manifest, opts = {}) {
     });
   }
 
+  // Optional one-shot per-track precompute.onnx descriptor
+  if (manifest.precomputeModel !== undefined && manifest.precomputeModel !== null) {
+    if (typeof manifest.precomputeModel === "string") {
+      precomputeModelPath = manifest.precomputeModel.trim();
+    } else if (typeof manifest.precomputeModel === "object" && !Array.isArray(manifest.precomputeModel)) {
+      precomputeModelPath = String(manifest.precomputeModel.path || manifest.precomputeModel.entry || "").trim();
+      if (manifest.precomputeModel.opset !== undefined) {
+        precomputeModelOpset = Number(manifest.precomputeModel.opset);
+      }
+    } else {
+      errors.push({
+        code: "MANIFEST_INVALID_PRECOMPUTE_MODEL",
+        message: "manifest.precomputeModel must be a relative .onnx path string or { path, opset } object",
+      });
+    }
+  }
+  if (precomputeModelPath !== null) {
+    const normPre = normalizeRelPath(precomputeModelPath);
+    if (!normPre.ok) {
+      errors.push({
+        code: "MANIFEST_INVALID_PRECOMPUTE_MODEL",
+        message: `manifest.precomputeModel path invalid: ${normPre.message}`,
+      });
+      precomputeModelPath = null;
+    } else {
+      precomputeModelPath = normPre.path;
+      if (path.posix.extname(precomputeModelPath).toLowerCase() !== ".onnx") {
+        errors.push({
+          code: "MANIFEST_UNSUPPORTED_MODEL_EXT",
+          message: `precomputeModel "${precomputeModelPath}" must be an .onnx file`,
+        });
+      }
+    }
+  }
+  if (
+    precomputeModelOpset !== null &&
+    (!Number.isInteger(precomputeModelOpset) ||
+      precomputeModelOpset < ARENA_LIMITS.ONNX_OPSET_MIN ||
+      precomputeModelOpset > ARENA_LIMITS.ONNX_OPSET_MAX)
+  ) {
+    errors.push({
+      code: "MANIFEST_UNSUPPORTED_OPSET",
+      message: `Declared precomputeModel opset ${precomputeModelOpset} outside [${ARENA_LIMITS.ONNX_OPSET_MIN}, ${ARENA_LIMITS.ONNX_OPSET_MAX}]`,
+    });
+  }
+
   // Observation & recurrent hidden-state byte caps
   const obsBytes = Number(manifest.obsBytes);
   if (!Number.isInteger(obsBytes) || obsBytes <= 0) {
@@ -709,7 +814,7 @@ export function validateManifest(manifest, opts = {}) {
   } else if (obsBytes > ARENA_LIMITS.MAX_OBS_BYTES) {
     errors.push({
       code: "OBS_BYTES_EXCEEDED",
-      message: `manifest.obsBytes (${obsBytes}) exceeds limit ${ARENA_LIMITS.MAX_OBS_BYTES} (64 KB)`,
+      message: `manifest.obsBytes (${obsBytes}) exceeds limit ${ARENA_LIMITS.MAX_OBS_BYTES} (${Math.round(ARENA_LIMITS.MAX_OBS_BYTES / 1024)} KB)`,
     });
   }
 
@@ -722,7 +827,7 @@ export function validateManifest(manifest, opts = {}) {
   } else if (hiddenStateBytes > ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES) {
     errors.push({
       code: "HIDDEN_STATE_TOO_LARGE",
-      message: `manifest.hiddenStateBytes (${hiddenStateBytes}) exceeds limit ${ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES} (16 KB)`,
+      message: `manifest.hiddenStateBytes (${hiddenStateBytes}) exceeds limit ${ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES} (${Math.round(ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES / 1024)} KB)`,
     });
   }
 
@@ -757,6 +862,16 @@ export function validateManifest(manifest, opts = {}) {
       samplerFormat,
       modelPath,
       declaredOpset,
+      modelIoHints:
+        declaredObsInputs || declaredHiddenInputs || declaredStatePairs
+          ? {
+              obsInputs: declaredObsInputs,
+              hiddenInputs: declaredHiddenInputs,
+              statePairs: declaredStatePairs,
+            }
+          : null,
+      precomputeModelPath,
+      precomputeModelOpset,
       obsBytes,
       hiddenStateBytes,
       declaredTas,
@@ -771,11 +886,12 @@ export function scanSubmissionEntries(entriesMap, opts = {}) {
   const warnings = [];
   const forbiddenExtSet = new Set(FORBIDDEN_FILE_EXTENSIONS);
   const archiveBytes = Number(opts.archiveBytes) || 0;
+  const maxPkgMb = Math.round(ARENA_LIMITS.MAX_PACKAGE_BYTES / (1024 * 1024));
 
   if (archiveBytes > ARENA_LIMITS.MAX_PACKAGE_BYTES) {
     errors.push({
       code: "PACKAGE_TOO_LARGE",
-      message: `Submission archive size (${archiveBytes} bytes) exceeds 32 MB cap (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
+      message: `Submission archive size (${archiveBytes} bytes) exceeds ${maxPkgMb} MB cap (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
     });
   }
 
@@ -827,7 +943,7 @@ export function scanSubmissionEntries(entriesMap, opts = {}) {
   if (totalUncompressedBytes > ARENA_LIMITS.MAX_PACKAGE_BYTES) {
     errors.push({
       code: "PACKAGE_TOO_LARGE",
-      message: `Submission total size (${totalUncompressedBytes} bytes) exceeds 32 MB cap (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
+      message: `Submission total size (${totalUncompressedBytes} bytes) exceeds ${maxPkgMb} MB cap (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
     });
   }
 

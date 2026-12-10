@@ -437,7 +437,9 @@ async function testSandboxSpecsAndCostBudget() {
   assert.ok(dockerArgs.includes("--network=none"));
   assert.ok(dockerArgs.includes("--read-only"));
   assert.ok(dockerArgs.includes("--tmpfs"));
-  assert.ok(dockerArgs.includes("/run/submission:ro,noexec,size=64m"));
+  assert.ok(dockerArgs.includes("/run/submission:ro,noexec,size=128m"));
+  assert.ok(dockerArgs.includes("--memory=1024m"));
+  assert.ok(dockerArgs.includes("--memory-swap=1024m"));
   assert.ok(dockerArgs.includes("--cap-drop=ALL"));
   assert.ok(dockerArgs.includes("--ulimit"));
   assert.ok(dockerArgs.includes("core=0"));

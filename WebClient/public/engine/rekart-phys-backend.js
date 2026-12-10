@@ -4385,11 +4385,12 @@ export class rekart_physBackend {
 
       const pGaugeComm = (u32[wireW + RKST_L_GAUGE_COMMITTED.presenceHeaderWord] & RKST_L_GAUGE_COMMITTED.presenceMask) !== 0;
       const pGaugePend = (u32[wireW + RKST_L_GAUGE_PENDING.presenceHeaderWord] & RKST_L_GAUGE_PENDING.presenceMask) !== 0;
+      const driftGaugeCommitted = pGaugeComm ? (f32[wireW + RKST_L_GAUGE_COMMITTED.payloadWordOffset] || 0) : 0;
+      const driftGaugePending = pGaugePend ? (f32[wireW + RKST_L_GAUGE_PENDING.payloadWordOffset] || 0) : 0;
       let driftGauge = 0;
       if (pGaugeComm && pGaugePend) {
         const cap = this._kart ? this._kart.driftMaxGauge : 3710;
-        const sum = f32[wireW + RKST_L_GAUGE_COMMITTED.payloadWordOffset] +
-          f32[wireW + RKST_L_GAUGE_PENDING.payloadWordOffset];
+        const sum = driftGaugeCommitted + driftGaugePending;
         driftGauge = sum < cap ? sum : cap;
       }
 
@@ -4429,11 +4430,13 @@ export class rekart_physBackend {
 
       let exceedActive = false;
       let exceedGauge = 0;
+      let exceedUsable = false;
       const exW = ptrs.hasExceed ? ((ex.rekart_phys_step_exceed_ptr() >>> 0) >>> 2) : -1;
       if (exW > 0) {
         exceedActive = f32[exW] !== 0;
         const eg = f32[exW + 1];
         exceedGauge = Number.isFinite(eg) ? eg : 0;
+        exceedUsable = f32[exW + 4] !== 0;
       }
 
       const pLap = (u32[wireW + RKST_L_COURSE_LAP.presenceHeaderWord] & RKST_L_COURSE_LAP.presenceMask) !== 0;
@@ -4471,7 +4474,10 @@ export class rekart_physBackend {
         speedKmh: (speedMps * 3.6) || 0,
         grounded: f32[wireW + RKST_L_GROUNDED.payloadWordOffset] !== 0,
         drifting,
+        driftSlipActive: drifting,
         driftGauge: driftGauge || 0,
+        driftGaugeCommitted: driftGaugeCommitted || 0,
+        driftGaugePending: driftGaugePending || 0,
         nitroSlots,
         boostActive,
         boostRemainingMs: boostRemainingMs || 0,
@@ -4487,6 +4493,7 @@ export class rekart_physBackend {
         steerAngleRad: steerAngleRad || 0,
         exceedGauge: exceedGauge || 0,
         exceedActive,
+        exceedUsable,
         lap: lap || 0,
         lapProgress: lapProgress || 0,
         finished,
@@ -5305,10 +5312,17 @@ export class rekart_physBackend {
     const runtime = kart.runtime || {};
     const geom = kart.geometry || {};
     const mass = isFiniteNumber(core.mass) && core.mass > 0 ? core.mass : 100.0;
-    /* Half-width capped at 0.98 m as single source of truth. */
+    /* Half-width capped at 0.98 m as single source of truth; half-height = 0.7 * f220 (default 0.42 m). */
     const rawHalfWidth = isFiniteNumber(geom.halfWidth) && geom.halfWidth > 0 ? geom.halfWidth : 0.754264;
     const halfWidth = Math.min(0.98, rawHalfWidth);
     const halfLength = isFiniteNumber(geom.halfLength) && geom.halfLength > 0 ? geom.halfLength : 1.095991;
+    const queryF220 =
+      this._ctx && this._ctx.query && isFiniteNumber(this._ctx.query.f220) && this._ctx.query.f220 > 0
+        ? this._ctx.query.f220
+        : 0.6;
+    const halfHeight = isFiniteNumber(geom.halfHeight) && geom.halfHeight > 0
+      ? geom.halfHeight
+      : 0.7 * queryF220;
     const antiCollideBalance = isFiniteNumber(runtime.antiCollideBalance) && runtime.antiCollideBalance > 0
       ? runtime.antiCollideBalance : 1.0;
     const chargeAntiCollideBalance = isFiniteNumber(runtime.chargeAntiCollideBalance) && runtime.chargeAntiCollideBalance > 0
@@ -5321,6 +5335,8 @@ export class rekart_physBackend {
       invMass: 1.0 / mass,
       halfWidth,
       halfLength,
+      halfHeight,
+      halfExtents: Object.freeze([halfWidth, halfLength, halfHeight]),
       antiCollideBalance,
       chargeAntiCollideBalance,
       draftTickMs,
@@ -5679,6 +5695,9 @@ export class rekart_physBackend {
       instantBoostActiveS: fx ? (Number(fx.instantBoostTimer) || 0) : 0,
       instantBoostOpportunityS: fx ? (Number(fx.instantBoostOpportunityTimer) || 0) : 0,
       dualActive: fx ? Boolean(fx.dualBurst) : false,
+      exceedUsable: fx ? Boolean(fx.exceedUsable) : false,
+      exceedGauge: fx && Number.isFinite(Number(fx.exceedGauge)) ? Number(fx.exceedGauge) : 0,
+      exceedActive: fx ? Boolean(fx.exceedActive) : false,
       wallEventFired: c.wallEventFired === true,
       wallContacts: Number(k.wallContacts) || 0,
       surfaceApplied: Number(s.applied) || 0,

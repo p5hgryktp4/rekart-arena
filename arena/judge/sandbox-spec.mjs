@@ -8,20 +8,21 @@
  * Zero external dependencies.
  */
 
+import { ARENA_LIMITS } from "../cli/submission-spec.mjs";
+
 export const ARENA_SANDBOX_LIMITS = Object.freeze({
-  stepDtMs: 32,
-  samplerP99Ms: 0.5,
-  samplerHardTimeoutMs: 3.0,
-  samplerCacheMb: 64,
-  samplerOutputKb: 64,
-  modelMaxMacs: 36_000_000,
-  packageMaxBytes: 32 * 1024 * 1024,
-  hiddenStateMaxBytes: 16 * 1024,
-  modelP99Ms: 2.0,
-  totalStepP99Ms: 2.5,
-  totalStepHardTimeoutMs: 8.0,
+  stepDtMs: ARENA_LIMITS.STEP_DT_MS,
+  precomputeMs: ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS,
+  samplerCacheMb: Math.round(ARENA_LIMITS.MAX_SAMPLER_STATIC_CACHE_BYTES / (1024 * 1024)),
+  samplerOutputKb: Math.round(ARENA_LIMITS.MAX_OBS_BYTES / 1024),
+  modelMaxMacs: ARENA_LIMITS.MAX_MODEL_MACS,
+  packageMaxBytes: ARENA_LIMITS.MAX_PACKAGE_BYTES,
+  hiddenStateMaxBytes: ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES,
+  totalStepP99Ms: ARENA_LIMITS.MAX_E2E_STEP_P99_MS,
+  totalStepHardTimeoutMs: ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS,
+  sandboxMemoryMb: ARENA_LIMITS.MAX_SANDBOX_MEMORY_MB,
   maxCarsPerMatch: 8,
-  submissionTmpfsMb: 64,
+  submissionTmpfsMb: 128,
   dailyBudgetCny: 10.0,
 });
 
@@ -36,6 +37,32 @@ export const CLOUD_TEE_PROFILES = Object.freeze({
     vcpus: 8,
     ramGb: 32,
     hourlyUsd: 0.1,
+    scaleToZero: true,
+    idleCostUsdPerHour: 0,
+  }),
+  gcp_c3d_standard_32_spot: Object.freeze({
+    id: "gcp_c3d_standard_32_spot",
+    provider: "gcp",
+    instanceType: "c3d-standard-32",
+    billing: "spot",
+    teeTechnology: "amd-sev-snp",
+    cpuArchitecture: "AMD EPYC Genoa (AVX-512 + VNNI)",
+    vcpus: 32,
+    ramGb: 128,
+    hourlyUsd: 0.36,
+    scaleToZero: true,
+    idleCostUsdPerHour: 0,
+  }),
+  gcp_c3d_standard_64_spot: Object.freeze({
+    id: "gcp_c3d_standard_64_spot",
+    provider: "gcp",
+    instanceType: "c3d-standard-64",
+    billing: "spot",
+    teeTechnology: "amd-sev-snp",
+    cpuArchitecture: "AMD EPYC Genoa (AVX-512 + VNNI)",
+    vcpus: 64,
+    ramGb: 256,
+    hourlyUsd: 0.72,
     scaleToZero: true,
     idleCostUsdPerHour: 0,
   }),
@@ -56,8 +83,8 @@ export const CLOUD_TEE_PROFILES = Object.freeze({
 
 /**
  * Build hardened Docker / gVisor CLI arguments for a single-car sandbox container.
- * Includes `--network=none --read-only --tmpfs /run/submission:ro,noexec,size=64m
- * --cap-drop=ALL --ulimit core=0 --cpus=1`.
+ * Includes `--network=none --read-only --tmpfs /run/submission:ro,noexec,size=128m
+ * --cap-drop=ALL --ulimit core=0 --cpus=1 --memory=1024m`.
  */
 export function buildDockerSandboxArgs({
   image = "ghcr.io/rekart-arena/rekart-judge:pinned",
@@ -65,14 +92,14 @@ export function buildDockerSandboxArgs({
   runtime = null,
   submissionTmpfsMb = ARENA_SANDBOX_LIMITS.submissionTmpfsMb,
   cpuPinIndex = null,
-  memoryLimitMb = 512,
+  memoryLimitMb = ARENA_SANDBOX_LIMITS.sandboxMemoryMb,
   pidsLimit = 64,
   user = "65532:65532",
   command = ["node", "/app/arena/judge/sandbox-worker.mjs"],
 } = {}) {
   const slot = Number.isInteger(carSlotIndex) && carSlotIndex >= 0 ? carSlotIndex : 0;
-  const tmpfsMb = Math.max(16, Math.min(256, Math.trunc(Number(submissionTmpfsMb) || 64)));
-  const memMb = Math.max(128, Math.trunc(Number(memoryLimitMb) || 512));
+  const tmpfsMb = Math.max(16, Math.min(256, Math.trunc(Number(submissionTmpfsMb) || ARENA_SANDBOX_LIMITS.submissionTmpfsMb)));
+  const memMb = Math.max(128, Math.trunc(Number(memoryLimitMb) || ARENA_SANDBOX_LIMITS.sandboxMemoryMb));
   const pids = Math.max(16, Math.trunc(Number(pidsLimit) || 64));
 
   const args = ["run", "--rm", "--interactive"];
@@ -123,7 +150,7 @@ export function buildGVisorRuntimeSpec(options = {}) {
     singleCarOnly: true,
     network: "none",
     readOnlyRootfs: true,
-    submissionMount: `/run/submission:ro,noexec,size=${options.submissionTmpfsMb || 64}m`,
+    submissionMount: `/run/submission:ro,noexec,size=${options.submissionTmpfsMb || ARENA_SANDBOX_LIMITS.submissionTmpfsMb}m`,
     capabilitiesDropped: ["ALL"],
     coreDumpLimitBytes: 0,
     vcpuLimit: 1,
@@ -148,7 +175,7 @@ export function buildFirecrackerMicroVmSpec({
   carSlotIndex = 0,
   kernelImagePath = "/opt/rekart-judge/vmlinux.bin",
   rootfsPath = "/opt/rekart-judge/judge-rootfs.ext4",
-  memSizeMib = 512,
+  memSizeMib = ARENA_SANDBOX_LIMITS.sandboxMemoryMb,
   vsockCidBase = 100,
 } = {}) {
   const slot = Number.isInteger(carSlotIndex) && carSlotIndex >= 0 ? carSlotIndex : 0;
@@ -171,7 +198,7 @@ export function buildFirecrackerMicroVmSpec({
     ],
     "machine-config": {
       vcpu_count: 1,
-      mem_size_mib: Math.max(128, Math.trunc(Number(memSizeMib) || 512)),
+      mem_size_mib: Math.max(128, Math.trunc(Number(memSizeMib) || ARENA_SANDBOX_LIMITS.sandboxMemoryMb)),
       smt: false,
     },
     "network-interfaces": [],

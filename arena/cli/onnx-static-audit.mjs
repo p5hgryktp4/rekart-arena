@@ -8,8 +8,8 @@
  *        - Enforces IR version & Opset 17..21 on standard domain ("" / "ai.onnx") only
  *        - Enforces official standard operator whitelist (ONNX_ALLOWED_OPS)
  *        - Rejects external tensor data_location references
- *        - Computes static MACs across Gemm / MatMul / Conv / GRU / LSTM / RNN (<= 36M)
- *        - Computes recurrent hidden state h_state byte budget (<= 16 KB)
+ *        - Computes static MACs across Gemm / MatMul / Conv / GRU / LSTM / RNN (<= 150M)
+ *        - Computes recurrent hidden state h_state byte budget (<= 64 KB)
  *   3. Minimal pure-JS ONNX forward runner for live verification rollouts
  *   4. Minimal spec-compliant ONNX binary builders for starter kits & automated tests
  */
@@ -21,28 +21,63 @@ import {
   detectForbiddenBinaryMagic,
 } from "./submission-spec.mjs";
 
-// ONNX TensorProto.DataType enum -> byte size
+// ONNX TensorProto.DataType enum -> byte size & ONNX Runtime type name
 export const ONNX_DTYPE_INFO = Object.freeze({
-  1: { name: "FLOAT", bytes: 4 },
-  2: { name: "UINT8", bytes: 1 },
-  3: { name: "INT8", bytes: 1 },
-  4: { name: "UINT16", bytes: 2 },
-  5: { name: "INT16", bytes: 2 },
-  6: { name: "INT32", bytes: 4 },
-  7: { name: "INT64", bytes: 8 },
-  8: { name: "STRING", bytes: 0 },
-  9: { name: "BOOL", bytes: 1 },
-  10: { name: "FLOAT16", bytes: 2 },
-  11: { name: "DOUBLE", bytes: 8 },
-  12: { name: "UINT32", bytes: 4 },
-  13: { name: "UINT64", bytes: 8 },
-  16: { name: "BFLOAT16", bytes: 2 },
+  1: { name: "FLOAT", ortType: "float32", bytes: 4 },
+  2: { name: "UINT8", ortType: "uint8", bytes: 1 },
+  3: { name: "INT8", ortType: "int8", bytes: 1 },
+  4: { name: "UINT16", ortType: "uint16", bytes: 2 },
+  5: { name: "INT16", ortType: "int16", bytes: 2 },
+  6: { name: "INT32", ortType: "int32", bytes: 4 },
+  7: { name: "INT64", ortType: "int64", bytes: 8 },
+  8: { name: "STRING", ortType: "string", bytes: 0 },
+  9: { name: "BOOL", ortType: "bool", bytes: 1 },
+  10: { name: "FLOAT16", ortType: "float16", bytes: 2 },
+  11: { name: "DOUBLE", ortType: "float64", bytes: 8 },
+  12: { name: "UINT32", ortType: "uint32", bytes: 4 },
+  13: { name: "UINT64", ortType: "uint64", bytes: 8 },
+  16: { name: "BFLOAT16", ortType: "bfloat16", bytes: 2 },
 });
 
+export function float16BitsToFloat32(h) {
+  const s = (h & 0x8000) >> 15;
+  const e = (h & 0x7c00) >> 10;
+  const f = h & 0x03ff;
+  if (e === 0) {
+    return (s ? -1 : 1) * Math.pow(2, -14) * (f / 1024);
+  }
+  if (e === 31) {
+    return f ? Number.NaN : s ? -Infinity : Infinity;
+  }
+  return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
+}
+
+const _f32Scratch = new Float32Array(1);
+const _u32Scratch = new Uint32Array(_f32Scratch.buffer);
+
+export function float32ToFloat16Bits(val) {
+  _f32Scratch[0] = Number(val);
+  const x = _u32Scratch[0];
+  const sign = (x >>> 16) & 0x8000;
+  let exp = ((x >>> 23) & 0xff) - 127 + 15;
+  let mant = x & 0x007fffff;
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    mant = (mant | 0x00800000) >>> (1 - exp);
+    return sign | ((mant + 0x00001000) >>> 13);
+  }
+  if (exp === 0xff - 127 + 15) {
+    if (mant === 0) return sign | 0x7c00;
+    return sign | 0x7c00 | (mant >>> 13) | 1;
+  }
+  if (exp > 30) return sign | 0x7c00;
+  return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+}
+
 const PRIMARY_OBS_NAME_RX = /^(?:obs|observation|input|x)$/i;
-const PRIMARY_OUT_NAME_RX = /^(?:action_logits|logits|actions?|output|y)$/i;
+const PRIMARY_OUT_NAME_RX = /^(?:action_logits|policy_logits|logits|actions?|output|y)$/i;
 const HIDDEN_STATE_NAME_RX =
-  /^(?:h_state|h_in|h_out|c_in|c_out|hx|cx|hy|cy|hidden(?:_state|_in|_out)?|state(?:_in|_out)?|rnn_state)(?:[_.\-]\w+)?$/i;
+  /^(?:h_state|h_in|h_out|c_in|c_out|hx|cx|hy|cy|h0|c0|h1|c1|hidden(?:_state|_in|_out)?|state(?:_in|_out)?|rnn_state|cell(?:_state|_in|_out)?)(?:[_.\-]\w+)?$/i;
 
 // ---------------------------------------------------------------------------
 // Minimal Protobuf Wire Reader
@@ -538,6 +573,38 @@ function tensorToFloat32Array(t) {
       for (let i = 0; i < t.rawData.byteLength; i += 1) out[i] = t.rawData[i];
       return out;
     }
+    if (t.dataType === 10) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) out[i] = float16BitsToFloat32(view.getUint16(i * 2, true));
+      return out;
+    }
+    if (t.dataType === 16) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) {
+        _u32Scratch[0] = view.getUint16(i * 2, true) << 16;
+        out[i] = _f32Scratch[0];
+      }
+      return out;
+    }
+    if (t.dataType === 4) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) out[i] = view.getUint16(i * 2, true);
+      return out;
+    }
+    if (t.dataType === 5) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) out[i] = view.getInt16(i * 2, true);
+      return out;
+    }
+    if (t.dataType === 9) {
+      const out = new Float32Array(t.rawData.byteLength);
+      for (let i = 0; i < t.rawData.byteLength; i += 1) out[i] = t.rawData[i] ? 1 : 0;
+      return out;
+    }
     if (t.dataType === 6) {
       const count = Math.floor(t.rawData.byteLength / 4);
       const out = new Float32Array(count);
@@ -565,6 +632,38 @@ function tensorToInt64Array(t) {
       const count = Math.floor(t.rawData.byteLength / 8);
       const out = [];
       for (let i = 0; i < count; i += 1) out.push(Number(view.getBigInt64(i * 8, true)));
+      return out;
+    }
+    if (t.dataType === 10) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) out[i] = float16BitsToFloat32(view.getUint16(i * 2, true));
+      return out;
+    }
+    if (t.dataType === 16) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) {
+        _u32Scratch[0] = view.getUint16(i * 2, true) << 16;
+        out[i] = _f32Scratch[0];
+      }
+      return out;
+    }
+    if (t.dataType === 4) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) out[i] = view.getUint16(i * 2, true);
+      return out;
+    }
+    if (t.dataType === 5) {
+      const count = Math.floor(t.rawData.byteLength / 2);
+      const out = new Float32Array(count);
+      for (let i = 0; i < count; i += 1) out[i] = view.getInt16(i * 2, true);
+      return out;
+    }
+    if (t.dataType === 9) {
+      const out = new Float32Array(t.rawData.byteLength);
+      for (let i = 0; i < t.rawData.byteLength; i += 1) out[i] = t.rawData[i] ? 1 : 0;
       return out;
     }
     if (t.dataType === 6) {
@@ -661,6 +760,400 @@ function broadcastShape(a, b) {
   return out;
 }
 
+function dimsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function normalizeStateStem(rawName) {
+  const s = String(rawName || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s === "hx" || s === "hy" || s === "hn" || s === "h0" || s === "h1") return "h";
+  if (s === "cx" || s === "cy" || s === "cn" || s === "c0" || s === "c1") return "c";
+  return s
+    .replace(/^(?:prev|next|in|out)[_.-]/, "")
+    .replace(/[_.-](?:in|out|prev|next|0|1)$/, "")
+    .replace(/(?:in|out)$/i, (m, off) => (off > 0 ? "" : m));
+}
+
+function isStatePairNameMatch(inName, outName) {
+  const a = String(inName || "").trim().toLowerCase();
+  const b = String(outName || "").trim().toLowerCase();
+  if (!a || !b || a === b) return false;
+  const directPairs = [
+    ["hx", "hy"],
+    ["hx", "hn"],
+    ["cx", "cy"],
+    ["cx", "cn"],
+    ["h0", "h1"],
+    ["h0", "hn"],
+    ["c0", "c1"],
+    ["c0", "cn"],
+    ["h_0", "h_1"],
+    ["c_0", "c_1"],
+  ];
+  for (const [pIn, pOut] of directPairs) {
+    if (a === pIn && b === pOut) return true;
+  }
+  const stemA = normalizeStateStem(a);
+  const stemB = normalizeStateStem(b);
+  if (!stemA || stemA !== stemB) return false;
+  const looksIn =
+    /(?:^|[_.-])(?:in|prev|0)$/.test(a) ||
+    /^(?:in|prev)[_.-]/.test(a) ||
+    /(?:^|[_.-])(?:hx|cx)$/.test(a);
+  const looksOut =
+    /(?:^|[_.-])(?:out|next|1|n)$/.test(b) ||
+    /^(?:out|next)[_.-]/.test(b) ||
+    /(?:^|[_.-])(?:hy|cy|hn|cn)$/.test(b);
+  return looksIn || looksOut || HIDDEN_STATE_NAME_RX.test(a) || HIDDEN_STATE_NAME_RX.test(b);
+}
+
+/**
+ * Classify ONNX graph inputs/outputs into observation inputs vs recurrent state pairs.
+ * Supports:
+ *   - Multi-input named observations (`img`, `ego`, `opp`; `bev`, `vec`, `global_ctx`, etc.)
+ *   - Single or multi-tensor recurrent hidden states (GRU `h_in/h_out`, LSTM `(h, c)`, etc.)
+ *   - Explicit manifest hints (`ioHints.statePairs`, `ioHints.obsInputs`, `ioHints.hiddenInputs`)
+ *   - Anti-smuggling: every extra policy output beyond action logits counts against hiddenStateBytes
+ *   - `mode: "precompute"` for one-shot per-track `precompute.onnx` encoders
+ */
+export function classifyOnnxModelIo(model, opts = {}) {
+  const mode = opts.mode === "precompute" ? "precompute" : "policy";
+  const ioHints = opts.ioHints && typeof opts.ioHints === "object" ? opts.ioHints : null;
+  const graph = model && model.graph ? model.graph : null;
+  if (!graph) {
+    return {
+      mode,
+      errors: [],
+      inputs: [],
+      outputs: [],
+      obsInputs: [],
+      hiddenInputs: [],
+      statePairs: [],
+      primaryOutput: null,
+      auxOutputs: [],
+      obsInputBytes: 0,
+      hiddenInputBytes: 0,
+      auxOutputBytes: 0,
+      hiddenStateBytes: 0,
+      outputTotalBytes: 0,
+    };
+  }
+
+  const initNames = new Set((graph.initializers || []).map((init) => init.name));
+  const rawInputs = [];
+  for (const inp of graph.inputs || []) {
+    if (initNames.has(inp.name)) continue;
+    const tt = inp.type && inp.type.tensorType;
+    const dimInfo = tt ? analyzeRawDims(tt.dims) : { dims: null, hasDynamic: true, reason: "missing tensorType" };
+    const elemType = tt ? tt.elemType || 1 : 1;
+    const dtypeInfo = ONNX_DTYPE_INFO[elemType] || ONNX_DTYPE_INFO[1];
+    const dims = dimInfo.dims || [];
+    const byteSize = dimInfo.dims ? tensorByteSize(dimInfo.dims, elemType) : 0;
+    rawInputs.push({
+      name: inp.name,
+      dims,
+      elemType,
+      ortType: dtypeInfo.ortType,
+      dtypeName: dtypeInfo.name,
+      byteSize,
+      hasDynamic: dimInfo.hasDynamic,
+      dynamicReason: dimInfo.reason,
+    });
+  }
+
+  const rawOutputs = [];
+  for (const out of graph.outputs || []) {
+    const tt = out.type && out.type.tensorType;
+    const dimInfo = tt ? analyzeRawDims(tt.dims) : { dims: null, hasDynamic: true, reason: "missing tensorType" };
+    const elemType = tt ? tt.elemType || 1 : 1;
+    const dtypeInfo = ONNX_DTYPE_INFO[elemType] || ONNX_DTYPE_INFO[1];
+    const dims = dimInfo.dims || [];
+    const byteSize = dimInfo.dims ? tensorByteSize(dimInfo.dims, elemType) : 0;
+    rawOutputs.push({
+      name: out.name,
+      dims,
+      elemType,
+      ortType: dtypeInfo.ortType,
+      dtypeName: dtypeInfo.name,
+      byteSize,
+      hasDynamic: dimInfo.hasDynamic,
+      dynamicReason: dimInfo.reason,
+    });
+  }
+
+  const outputTotalBytes = rawOutputs.reduce((acc, o) => acc + o.byteSize, 0);
+
+  if (mode === "precompute") {
+    const inputs = rawInputs.map((item) => ({ ...item, isHidden: false, isAuxiliary: false }));
+    const outputs = rawOutputs.map((item) => ({ ...item, isHidden: false, isAuxiliary: false }));
+    const obsInputBytes = inputs.reduce((acc, x) => acc + x.byteSize, 0);
+    return {
+      mode,
+      errors: [],
+      inputs,
+      outputs,
+      obsInputs: inputs,
+      hiddenInputs: [],
+      statePairs: [],
+      primaryOutput: outputs[0] || null,
+      auxOutputs: [],
+      obsInputBytes,
+      hiddenInputBytes: 0,
+      auxOutputBytes: 0,
+      hiddenStateBytes: 0,
+      outputTotalBytes,
+    };
+  }
+
+  const errors = [];
+  const declaredOutSet = new Set(
+    ioHints && Array.isArray(ioHints.statePairs) ? ioHints.statePairs.map((p) => p.out) : []
+  );
+
+  // Pick primary action output (never a declared state output).
+  let primaryOutputIdx = -1;
+  if (rawOutputs.length > 0) {
+    primaryOutputIdx = rawOutputs.findIndex(
+      (o) => !declaredOutSet.has(o.name) && PRIMARY_OUT_NAME_RX.test(o.name)
+    );
+    if (primaryOutputIdx < 0) {
+      primaryOutputIdx = rawOutputs.findIndex(
+        (o) => !declaredOutSet.has(o.name) && !HIDDEN_STATE_NAME_RX.test(o.name)
+      );
+    }
+    if (primaryOutputIdx < 0) primaryOutputIdx = 0;
+  }
+
+  const matchedInputIdxs = new Set();
+  const matchedOutputIdxs = new Set();
+  const statePairs = [];
+
+  // Step A: Honor explicit manifest.model.statePairs
+  if (ioHints && Array.isArray(ioHints.statePairs)) {
+    for (const pair of ioHints.statePairs) {
+      const inIdx = rawInputs.findIndex((x) => x.name === pair.in);
+      const outIdx = rawOutputs.findIndex((x) => x.name === pair.out);
+      if (inIdx < 0) {
+        errors.push({
+          code: "MANIFEST_MODEL_IO_MISMATCH",
+          message: `Declared statePair input "${pair.in}" not found in ONNX graph inputs`,
+        });
+        continue;
+      }
+      if (outIdx < 0) {
+        errors.push({
+          code: "MANIFEST_MODEL_IO_MISMATCH",
+          message: `Declared statePair output "${pair.out}" not found in ONNX graph outputs`,
+        });
+        continue;
+      }
+      const inItem = rawInputs[inIdx];
+      const outItem = rawOutputs[outIdx];
+      if (!inItem.hasDynamic && !outItem.hasDynamic && (!dimsEqual(inItem.dims, outItem.dims) || inItem.elemType !== outItem.elemType)) {
+        errors.push({
+          code: "MANIFEST_MODEL_IO_MISMATCH",
+          message: `Declared statePair "${pair.in}" -> "${pair.out}" has mismatched shape/dtype`,
+        });
+        continue;
+      }
+      matchedInputIdxs.add(inIdx);
+      matchedOutputIdxs.add(outIdx);
+      statePairs.push({
+        inName: inItem.name,
+        outName: outItem.name,
+        dims: inItem.dims,
+        elemType: inItem.elemType,
+        ortType: inItem.ortType,
+        byteSize: Math.max(inItem.byteSize, outItem.byteSize),
+      });
+    }
+  }
+
+  // Step B: Stem-pair auxiliary outputs with matching inputs (e.g. h_in/h_out, c_in/c_out, hx/hy, ctx_in/ctx_out)
+  for (let oi = 0; oi < rawOutputs.length; oi += 1) {
+    if (oi === primaryOutputIdx || matchedOutputIdxs.has(oi)) continue;
+    const outItem = rawOutputs[oi];
+    let bestInIdx = -1;
+    for (let ii = 0; ii < rawInputs.length; ii += 1) {
+      if (matchedInputIdxs.has(ii)) continue;
+      const inItem = rawInputs[ii];
+      if (!isStatePairNameMatch(inItem.name, outItem.name)) continue;
+      if (dimsEqual(inItem.dims, outItem.dims) && inItem.elemType === outItem.elemType) {
+        bestInIdx = ii;
+        break;
+      }
+      if (bestInIdx < 0) bestInIdx = ii;
+    }
+    if (bestInIdx >= 0) {
+      const inItem = rawInputs[bestInIdx];
+      matchedInputIdxs.add(bestInIdx);
+      matchedOutputIdxs.add(oi);
+      statePairs.push({
+        inName: inItem.name,
+        outName: outItem.name,
+        dims: inItem.dims,
+        elemType: inItem.elemType,
+        ortType: inItem.ortType,
+        byteSize: Math.max(inItem.byteSize, outItem.byteSize),
+      });
+    }
+  }
+
+  // Step C: Explicit hiddenInputs or inputs matching HIDDEN_STATE_NAME_RX
+  const explicitHiddenSet = new Set(
+    ioHints && Array.isArray(ioHints.hiddenInputs) ? ioHints.hiddenInputs : []
+  );
+  const explicitObsSet = new Set(
+    ioHints && Array.isArray(ioHints.obsInputs) ? ioHints.obsInputs : []
+  );
+  for (let ii = 0; ii < rawInputs.length; ii += 1) {
+    if (matchedInputIdxs.has(ii)) continue;
+    const inItem = rawInputs[ii];
+    const isMarkedHidden =
+      explicitHiddenSet.has(inItem.name) ||
+      (!explicitObsSet.has(inItem.name) && HIDDEN_STATE_NAME_RX.test(inItem.name));
+    if (!isMarkedHidden) continue;
+    // Try pairing with an unmatched aux output of matching shape & dtype
+    let matchOutIdx = -1;
+    for (let oi = 0; oi < rawOutputs.length; oi += 1) {
+      if (oi === primaryOutputIdx || matchedOutputIdxs.has(oi)) continue;
+      const outItem = rawOutputs[oi];
+      if (dimsEqual(inItem.dims, outItem.dims) && inItem.elemType === outItem.elemType) {
+        matchOutIdx = oi;
+        break;
+      }
+    }
+    matchedInputIdxs.add(ii);
+    if (matchOutIdx >= 0) {
+      const outItem = rawOutputs[matchOutIdx];
+      matchedOutputIdxs.add(matchOutIdx);
+      statePairs.push({
+        inName: inItem.name,
+        outName: outItem.name,
+        dims: inItem.dims,
+        elemType: inItem.elemType,
+        ortType: inItem.ortType,
+        byteSize: Math.max(inItem.byteSize, outItem.byteSize),
+      });
+    } else {
+      statePairs.push({
+        inName: inItem.name,
+        outName: null,
+        dims: inItem.dims,
+        elemType: inItem.elemType,
+        ortType: inItem.ortType,
+        byteSize: inItem.byteSize,
+      });
+    }
+  }
+
+  // Step D: Anti-smuggling fallback — pair any remaining unmatched auxiliary output with an
+  // unmatched non-sole input of identical shape & dtype (catches renamed recurrent state tensors).
+  for (let oi = 0; oi < rawOutputs.length; oi += 1) {
+    if (oi === primaryOutputIdx || matchedOutputIdxs.has(oi)) continue;
+    const outItem = rawOutputs[oi];
+    const remainingUnmatchedInputs = rawInputs.length - matchedInputIdxs.size;
+    if (remainingUnmatchedInputs <= 1) continue;
+    for (let ii = 0; ii < rawInputs.length; ii += 1) {
+      if (matchedInputIdxs.has(ii)) continue;
+      const inItem = rawInputs[ii];
+      if (explicitObsSet.has(inItem.name)) continue;
+      if (PRIMARY_OBS_NAME_RX.test(inItem.name)) continue;
+      if (dimsEqual(inItem.dims, outItem.dims) && inItem.elemType === outItem.elemType) {
+        matchedInputIdxs.add(ii);
+        matchedOutputIdxs.add(oi);
+        statePairs.push({
+          inName: inItem.name,
+          outName: outItem.name,
+          dims: inItem.dims,
+          elemType: inItem.elemType,
+          ortType: inItem.ortType,
+          byteSize: Math.max(inItem.byteSize, outItem.byteSize),
+        });
+        break;
+      }
+    }
+  }
+
+  // Validate explicit obsInputs if declared
+  if (ioHints && Array.isArray(ioHints.obsInputs)) {
+    const inputNameSet = new Set(rawInputs.map((x) => x.name));
+    for (const obsName of ioHints.obsInputs) {
+      if (!inputNameSet.has(obsName)) {
+        errors.push({
+          code: "MANIFEST_MODEL_IO_MISMATCH",
+          message: `Declared obsInput "${obsName}" not found in ONNX graph inputs`,
+        });
+      }
+    }
+  }
+
+  const inputs = [];
+  const obsInputs = [];
+  const hiddenInputs = [];
+  let obsInputBytes = 0;
+  let hiddenInputBytes = 0;
+  for (let i = 0; i < rawInputs.length; i += 1) {
+    const item = rawInputs[i];
+    const isHidden = matchedInputIdxs.has(i);
+    const enriched = {
+      ...item,
+      isHidden,
+      isAuxiliary: isHidden,
+    };
+    inputs.push(enriched);
+    if (isHidden) {
+      hiddenInputs.push(enriched);
+      hiddenInputBytes += item.byteSize;
+    } else {
+      obsInputs.push(enriched);
+      obsInputBytes += item.byteSize;
+    }
+  }
+
+  const outputs = [];
+  const auxOutputs = [];
+  let auxOutputBytes = 0;
+  for (let i = 0; i < rawOutputs.length; i += 1) {
+    const item = rawOutputs[i];
+    const isAux = i !== primaryOutputIdx;
+    const enriched = {
+      ...item,
+      isHidden: isAux,
+      isAuxiliary: isAux,
+    };
+    outputs.push(enriched);
+    if (isAux) {
+      auxOutputs.push(enriched);
+      auxOutputBytes += item.byteSize;
+    }
+  }
+
+  const hiddenStateBytes = Math.max(hiddenInputBytes, auxOutputBytes);
+
+  return {
+    mode,
+    errors,
+    inputs,
+    outputs,
+    obsInputs,
+    hiddenInputs,
+    statePairs,
+    primaryOutput: primaryOutputIdx >= 0 ? outputs[primaryOutputIdx] : null,
+    auxOutputs,
+    obsInputBytes,
+    hiddenInputBytes,
+    auxOutputBytes,
+    hiddenStateBytes,
+    outputTotalBytes,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Static Auditor
 // ---------------------------------------------------------------------------
@@ -669,11 +1162,23 @@ export function auditOnnxModel(bytes, opts = {}) {
   const errors = [];
   const warnings = [];
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const maxMacs = Number.isFinite(opts.maxMacs) ? opts.maxMacs : ARENA_LIMITS.MAX_MODEL_MACS;
+  const mode = opts.mode === "precompute" ? "precompute" : "policy";
+  const maxMacs = Number.isFinite(opts.maxMacs)
+    ? opts.maxMacs
+    : mode === "precompute"
+      ? ARENA_LIMITS.MAX_PRECOMPUTE_MODEL_MACS
+      : ARENA_LIMITS.MAX_MODEL_MACS;
   const maxHiddenBytes = Number.isFinite(opts.maxHiddenStateBytes)
     ? opts.maxHiddenStateBytes
     : ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES;
-  const maxObsBytes = Number.isFinite(opts.maxObsBytes) ? opts.maxObsBytes : ARENA_LIMITS.MAX_OBS_BYTES;
+  const maxObsBytes = Number.isFinite(opts.maxObsBytes)
+    ? opts.maxObsBytes
+    : mode === "precompute"
+      ? ARENA_LIMITS.MAX_SAMPLER_STATIC_CACHE_BYTES
+      : ARENA_LIMITS.MAX_OBS_BYTES;
+  const maxPrecomputeOutBytes = Number.isFinite(opts.maxPrecomputeOutputBytes)
+    ? opts.maxPrecomputeOutputBytes
+    : ARENA_LIMITS.MAX_SAMPLER_STATIC_CACHE_BYTES;
 
   // 1. Magic byte check (PyTorch ZIP / Python Pickle)
   const magicErr = detectForbiddenBinaryMagic(u8);
@@ -772,6 +1277,7 @@ export function auditOnnxModel(bytes, opts = {}) {
   const tensorTypes = new Map();
   const dynamicTensors = new Map();
   const constInts = new Map();
+  const constFloats = new Map();
   const initializerNames = new Set();
   let parameterCount = 0;
 
@@ -794,128 +1300,93 @@ export function auditOnnxModel(bytes, opts = {}) {
     tensorTypes.set(init.name, init.dataType || 1);
     if (init.dataType === 6 || init.dataType === 7) {
       constInts.set(init.name, tensorToInt64Array(init));
+    } else if (init.dataType === 1 || init.dataType === 10 || init.dataType === 11 || init.dataType === 16) {
+      constFloats.set(init.name, tensorToFloat32Array(init));
     }
   }
 
-  const rawRuntimeInputs = [];
-  for (const inp of graph.inputs) {
-    if (initializerNames.has(inp.name)) continue;
-    const tt = inp.type && inp.type.tensorType;
-    const dimInfo = tt ? analyzeRawDims(tt.dims) : { dims: null, hasDynamic: true, reason: "missing tensorType" };
-    const elemType = tt ? tt.elemType : 1;
-    const dims = dimInfo.dims || [];
-    const byteSize = dimInfo.dims ? tensorByteSize(dimInfo.dims, elemType) : 0;
-    if (dimInfo.hasDynamic || !dimInfo.dims) {
-      dynamicTensors.set(inp.name, dimInfo.reason || "dynamic graph input");
-    } else {
-      tensorShapes.set(inp.name, dimInfo.dims);
-    }
-    tensorTypes.set(inp.name, elemType);
-    rawRuntimeInputs.push({
-      name: inp.name,
-      dims,
-      elemType,
-      byteSize,
-      hasDynamic: dimInfo.hasDynamic,
-      dynamicReason: dimInfo.reason,
-    });
+  const io = classifyOnnxModelIo(model, { mode, ioHints: opts.ioHints || null });
+  if (io.errors.length > 0) {
+    errors.push(...io.errors);
   }
 
-  const primaryInputIdx = selectPrimaryTensorIndex(rawRuntimeInputs, PRIMARY_OBS_NAME_RX);
-  const realInputs = [];
-  let auxInputBytes = 0;
-  let obsInputBytes = 0;
-  for (let i = 0; i < rawRuntimeInputs.length; i += 1) {
-    const item = rawRuntimeInputs[i];
-    const isAuxiliary = i !== primaryInputIdx;
+  for (const item of io.inputs) {
     if (item.hasDynamic) {
+      dynamicTensors.set(item.name, item.dynamicReason || "dynamic graph input");
       errors.push({
         code: "DYNAMIC_SHAPE_FORBIDDEN",
         message: `Graph input "${item.name}" has dynamic/unresolved shape (${item.dynamicReason})`,
       });
+    } else {
+      tensorShapes.set(item.name, item.dims);
     }
-    if (isAuxiliary) auxInputBytes += item.byteSize;
-    else obsInputBytes += item.byteSize;
-    realInputs.push({
-      name: item.name,
-      dims: item.dims,
-      elemType: item.elemType,
-      byteSize: item.byteSize,
-      isHidden: isAuxiliary,
-      isAuxiliary,
+    tensorTypes.set(item.name, item.elemType);
+  }
+
+  const realInputs = io.inputs;
+  const obsInputBytes = io.obsInputBytes;
+  if (realInputs.length === 0) {
+    errors.push({ code: "ONNX_MISSING_INPUTS", message: "ONNX graph has zero runtime inputs" });
+  } else if (mode === "policy" && io.obsInputs.length === 0) {
+    errors.push({
+      code: "ONNX_MISSING_OBS_INPUTS",
+      message: "ONNX policy graph must have at least one observation input tensor",
     });
   }
 
-  if (realInputs.length === 0) {
-    errors.push({ code: "ONNX_MISSING_INPUTS", message: "ONNX graph has zero runtime inputs" });
-  }
-
+  // Never seed trusted compute shapes from untrusted graph.valueInfos (a hostile model could
+  // forge small intermediate value_info dims to mask shape-expanding ops). Only record explicit
+  // dynamic markers and types; every internal tensor shape is derived deterministically from inputs/ops.
   for (const vi of graph.valueInfos) {
     const tt = vi.type && vi.type.tensorType;
     if (tt) {
       const dimInfo = analyzeRawDims(tt.dims);
-      if (dimInfo.dims && !dimInfo.hasDynamic) {
-        tensorShapes.set(vi.name, dimInfo.dims);
-      } else {
+      if (!dimInfo.dims || dimInfo.hasDynamic) {
         dynamicTensors.set(vi.name, dimInfo.reason || "dynamic value_info");
       }
-      tensorTypes.set(vi.name, tt.elemType || 1);
+      if (!tensorTypes.has(vi.name)) {
+        tensorTypes.set(vi.name, tt.elemType || 1);
+      }
     }
   }
 
-  const rawRuntimeOutputs = [];
-  for (const out of graph.outputs) {
-    const tt = out.type && out.type.tensorType;
-    const dimInfo = tt ? analyzeRawDims(tt.dims) : { dims: null, hasDynamic: true, reason: "missing tensorType" };
-    const elemType = tt ? tt.elemType : 1;
-    const dims = dimInfo.dims || [];
-    const byteSize = dimInfo.dims ? tensorByteSize(dimInfo.dims, elemType) : 0;
-    rawRuntimeOutputs.push({
-      name: out.name,
-      dims,
-      elemType,
-      byteSize,
-      hasDynamic: dimInfo.hasDynamic,
-      dynamicReason: dimInfo.reason,
-    });
-  }
-
-  const primaryOutputIdx = selectPrimaryTensorIndex(rawRuntimeOutputs, PRIMARY_OUT_NAME_RX);
-  const realOutputs = [];
-  let auxOutputBytes = 0;
-  for (let i = 0; i < rawRuntimeOutputs.length; i += 1) {
-    const item = rawRuntimeOutputs[i];
-    const isAuxiliary = i !== primaryOutputIdx;
-    if (isAuxiliary && item.hasDynamic) {
+  const realOutputs = io.outputs;
+  for (const item of realOutputs) {
+    if ((item.isAuxiliary || mode === "precompute") && item.hasDynamic) {
       errors.push({
         code: "DYNAMIC_SHAPE_FORBIDDEN",
-        message: `Auxiliary graph output "${item.name}" has dynamic/unresolved shape (${item.dynamicReason})`,
+        message: `${mode === "precompute" ? "Precompute" : "Auxiliary"} graph output "${item.name}" has dynamic/unresolved shape (${item.dynamicReason})`,
       });
     }
-    if (isAuxiliary) auxOutputBytes += item.byteSize;
-    realOutputs.push({
-      name: item.name,
-      dims: item.dims,
-      elemType: item.elemType,
-      byteSize: item.byteSize,
-      isHidden: isAuxiliary,
-      isAuxiliary,
-    });
   }
 
-  const hiddenStateBytes = Math.max(auxInputBytes, auxOutputBytes);
-  if (hiddenStateBytes > maxHiddenBytes) {
-    errors.push({
-      code: "HIDDEN_STATE_TOO_LARGE",
-      message: `ONNX auxiliary/recurrent state (${hiddenStateBytes} bytes; auxInputs=${auxInputBytes} B, auxOutputs=${auxOutputBytes} B) exceeds 16 KB limit (${maxHiddenBytes} bytes)`,
-    });
-  }
-
-  if (obsInputBytes > maxObsBytes) {
-    errors.push({
-      code: "OBS_BYTES_EXCEEDED",
-      message: `ONNX observation input size (${obsInputBytes} bytes) exceeds 64 KB limit (${maxObsBytes} bytes)`,
-    });
+  const hiddenStateBytes = io.hiddenStateBytes;
+  if (mode === "policy") {
+    if (hiddenStateBytes > maxHiddenBytes) {
+      errors.push({
+        code: "HIDDEN_STATE_TOO_LARGE",
+        message: `ONNX auxiliary/recurrent state (${hiddenStateBytes} bytes; hiddenInputs=${io.hiddenInputBytes} B, auxOutputs=${io.auxOutputBytes} B) exceeds ${Math.round(maxHiddenBytes / 1024)} KB limit (${maxHiddenBytes} bytes)`,
+      });
+    }
+    if (obsInputBytes > maxObsBytes) {
+      errors.push({
+        code: "OBS_BYTES_EXCEEDED",
+        message: `ONNX observation input size (${obsInputBytes} bytes across ${io.obsInputs.length} input(s)) exceeds ${Math.round(maxObsBytes / 1024)} KB limit (${maxObsBytes} bytes)`,
+      });
+    }
+  } else {
+    if (obsInputBytes > maxObsBytes) {
+      errors.push({
+        code: "PRECOMPUTE_INPUT_TOO_LARGE",
+        message: `precompute.onnx input size (${obsInputBytes} bytes) exceeds ${Math.round(maxObsBytes / (1024 * 1024))} MB cache limit`,
+      });
+    }
+    if (io.outputTotalBytes > maxPrecomputeOutBytes) {
+      errors.push({
+        code: "SAMPLER_STATIC_CACHE_EXCEEDED",
+        message: `precompute.onnx static output size (${io.outputTotalBytes} bytes) exceeds ${Math.round(maxPrecomputeOutBytes / (1024 * 1024))} MB limit`,
+      });
+    }
   }
 
   // 5. Audit all nodes (recursive over subgraphs) + propagate shapes & accumulate MACs
@@ -949,6 +1420,32 @@ export function auditOnnxModel(bytes, opts = {}) {
       const inShapes = node.inputs.map((name) => (name ? tensorShapes.get(name) || null : null));
       const outName = node.outputs[0];
 
+      // Fail-closed dynamic propagation for non-compute ops (compute ops emit explicit DYNAMIC_SHAPE_FORBIDDEN below)
+      const isComputeMacOp =
+        node.opType === "Gemm" ||
+        node.opType === "MatMul" ||
+        node.opType === "MatMulInteger" ||
+        node.opType === "QLinearMatMul" ||
+        node.opType === "Conv" ||
+        node.opType === "ConvInteger" ||
+        node.opType === "QLinearConv" ||
+        node.opType === "ConvTranspose" ||
+        node.opType === "GRU" ||
+        node.opType === "LSTM" ||
+        node.opType === "RNN";
+      if (!isComputeMacOp && node.opType !== "Constant") {
+        // Resize commonly takes empty [0] initializers for optional roi / scales / sizes;
+        // Resize validates scales/sizes fail-closed in its own handler below.
+        const inputsToCheck = node.opType === "Resize" ? [node.inputs[0]] : node.inputs;
+        const dynIn = inputsToCheck.find((name) => name && dynamicTensors.has(name));
+        if (dynIn) {
+          for (const o of node.outputs) {
+            if (o) dynamicTensors.set(o, `propagated dynamic input "${dynIn}" through ${node.opType}`);
+          }
+          continue;
+        }
+      }
+
       if (node.opType === "Constant") {
         const val = attrs.get("value");
         if (val && val.t) {
@@ -957,6 +1454,8 @@ export function auditOnnxModel(bytes, opts = {}) {
             tensorShapes.set(outName, dimInfo.dims);
             if (val.t.dataType === 6 || val.t.dataType === 7) {
               constInts.set(outName, tensorToInt64Array(val.t));
+            } else if (val.t.dataType === 1 || val.t.dataType === 10 || val.t.dataType === 11 || val.t.dataType === 16) {
+              constFloats.set(outName, tensorToFloat32Array(val.t));
             }
           }
         }
@@ -1208,6 +1707,9 @@ export function auditOnnxModel(bytes, opts = {}) {
         macsBreakdown.push({ node: node.name || node.opType, opType: node.opType, macs });
         if (node.outputs[0]) tensorShapes.set(node.outputs[0], [seqLen, numDirs, batch, hiddenSize]);
         if (node.outputs[1]) tensorShapes.set(node.outputs[1], [numDirs, batch, hiddenSize]);
+        if (node.opType === "LSTM" && node.outputs[2]) {
+          tensorShapes.set(node.outputs[2], [numDirs, batch, hiddenSize]);
+        }
         continue;
       }
 
@@ -1273,6 +1775,8 @@ export function auditOnnxModel(bytes, opts = {}) {
           });
           if (negIdx >= 0 && known > 0) resolved[negIdx] = Math.max(1, Math.floor(totalIn / known));
           tensorShapes.set(outName, resolved);
+        } else {
+          dynamicTensors.set(outName, "non-constant Reshape shape");
         }
         continue;
       }
@@ -1319,17 +1823,278 @@ export function auditOnnxModel(bytes, opts = {}) {
         continue;
       }
 
-      // Default elementwise / activation / norm propagation
+      if (
+        (node.opType === "ReduceMean" ||
+          node.opType === "ReduceSum" ||
+          node.opType === "ReduceMax" ||
+          node.opType === "ReduceMin") &&
+        inShapes[0] &&
+        outName
+      ) {
+        const s = inShapes[0];
+        const keepdims = attrs.has("keepdims") ? attrs.get("keepdims").i : 1;
+        const axes = attrs.has("axes")
+          ? attrs.get("axes").ints
+          : node.inputs[1] && constInts.has(node.inputs[1])
+            ? constInts.get(node.inputs[1])
+            : Array.from({ length: s.length }, (_, idx) => idx);
+        const axSet = new Set(axes.map((a) => (a < 0 ? a + s.length : a)));
+        const outDims = [];
+        for (let idx = 0; idx < s.length; idx += 1) {
+          if (axSet.has(idx)) {
+            if (keepdims) outDims.push(1);
+          } else {
+            outDims.push(s[idx]);
+          }
+        }
+        tensorShapes.set(outName, outDims.length > 0 ? outDims : [1]);
+        continue;
+      }
+
+      if (node.opType === "Slice" && inShapes[0] && outName) {
+        const s = [...inShapes[0]];
+        const starts = attrs.has("starts")
+          ? attrs.get("starts").ints
+          : node.inputs[1] && constInts.has(node.inputs[1])
+            ? constInts.get(node.inputs[1])
+            : null;
+        const ends = attrs.has("ends")
+          ? attrs.get("ends").ints
+          : node.inputs[2] && constInts.has(node.inputs[2])
+            ? constInts.get(node.inputs[2])
+            : null;
+        const axes = attrs.has("axes")
+          ? attrs.get("axes").ints
+          : node.inputs[3] && constInts.has(node.inputs[3])
+            ? constInts.get(node.inputs[3])
+            : starts
+              ? starts.map((_, i) => i)
+              : null;
+        const steps = node.inputs[4] && constInts.has(node.inputs[4]) ? constInts.get(node.inputs[4]) : null;
+        if (starts && ends && axes) {
+          for (let i = 0; i < axes.length; i += 1) {
+            let ax = axes[i];
+            if (ax < 0) ax += s.length;
+            const dim = s[ax];
+            if (!Number.isInteger(dim)) continue;
+            const st = steps ? steps[i] || 1 : 1;
+            let a = starts[i] < 0 ? starts[i] + dim : starts[i];
+            let b = ends[i] < 0 ? ends[i] + dim : ends[i];
+            a = Math.max(0, Math.min(dim, a));
+            b = Math.max(0, Math.min(dim, b));
+            s[ax] = st > 0 ? Math.max(1, Math.ceil((b - a) / st)) : Math.max(1, Math.ceil((a - b) / -st));
+          }
+          tensorShapes.set(outName, s);
+        } else {
+          tensorShapes.set(outName, s);
+        }
+        continue;
+      }
+
+      if (node.opType === "Split" && inShapes[0]) {
+        const s = inShapes[0];
+        let axis = attrs.has("axis") ? attrs.get("axis").i : 0;
+        if (axis < 0) axis += s.length;
+        const splitSizes = attrs.has("split")
+          ? attrs.get("split").ints
+          : node.inputs[1] && constInts.has(node.inputs[1])
+            ? constInts.get(node.inputs[1])
+            : null;
+        const nOut = node.outputs.length;
+        for (let oi = 0; oi < nOut; oi += 1) {
+          if (!node.outputs[oi]) continue;
+          const outDims = [...s];
+          outDims[axis] = splitSizes
+            ? splitSizes[oi] || 1
+            : Math.max(1, Math.floor((s[axis] || 1) / Math.max(1, nOut)));
+          tensorShapes.set(node.outputs[oi], outDims);
+        }
+        continue;
+      }
+
+      if (node.opType === "Gather" && outName) {
+        const dataShape = inShapes[0];
+        const idxShape = inShapes[1];
+        if (!dataShape || !idxShape) {
+          dynamicTensors.set(outName, "unresolved Gather data or indices shape");
+        } else {
+          let axis = attrs.has("axis") ? attrs.get("axis").i : 0;
+          if (axis < 0) axis += dataShape.length;
+          if (axis < 0 || axis >= dataShape.length) {
+            dynamicTensors.set(outName, "out-of-range Gather axis");
+          } else {
+            tensorShapes.set(outName, [...dataShape.slice(0, axis), ...idxShape, ...dataShape.slice(axis + 1)]);
+          }
+        }
+        continue;
+      }
+
+      if (node.opType === "GatherElements" && outName) {
+        if (inShapes[1]) {
+          tensorShapes.set(outName, [...inShapes[1]]);
+        } else {
+          dynamicTensors.set(outName, "unresolved GatherElements indices shape");
+        }
+        continue;
+      }
+
+      if (node.opType === "GatherND" && outName) {
+        const dataShape = inShapes[0];
+        const idxShape = inShapes[1];
+        const batchDims = attrs.has("batch_dims") ? attrs.get("batch_dims").i : 0;
+        if (dataShape && idxShape && idxShape.length >= 1) {
+          const k = idxShape[idxShape.length - 1];
+          if (Number.isInteger(k) && batchDims >= 0 && batchDims + k <= dataShape.length) {
+            tensorShapes.set(outName, [...idxShape.slice(0, -1), ...dataShape.slice(batchDims + k)]);
+          } else {
+            dynamicTensors.set(outName, "invalid GatherND dims");
+          }
+        } else {
+          dynamicTensors.set(outName, "unresolved GatherND shape");
+        }
+        continue;
+      }
+
+      if (node.opType === "TopK" && outName) {
+        const dataShape = inShapes[0];
+        const kVals = node.inputs[1] && constInts.has(node.inputs[1]) ? constInts.get(node.inputs[1]) : null;
+        if (dataShape && kVals && kVals.length >= 1 && Number.isInteger(kVals[0]) && kVals[0] > 0) {
+          let axis = attrs.has("axis") ? attrs.get("axis").i : -1;
+          if (axis < 0) axis += dataShape.length;
+          const outDims = [...dataShape];
+          if (axis >= 0 && axis < outDims.length) {
+            outDims[axis] = kVals[0];
+            for (const o of node.outputs) if (o) tensorShapes.set(o, [...outDims]);
+          } else {
+            for (const o of node.outputs) if (o) dynamicTensors.set(o, "invalid TopK axis");
+          }
+        } else {
+          for (const o of node.outputs) if (o) dynamicTensors.set(o, "non-constant TopK K");
+        }
+        continue;
+      }
+
+      if (node.opType === "Pad" && outName) {
+        const pads = attrs.has("pads")
+          ? attrs.get("pads").ints
+          : node.inputs[1] && constInts.has(node.inputs[1])
+            ? constInts.get(node.inputs[1])
+            : null;
+        if (inShapes[0] && pads && pads.length === inShapes[0].length * 2) {
+          const s = [...inShapes[0]];
+          let valid = true;
+          for (let i = 0; i < s.length; i += 1) {
+            s[i] += (pads[i] || 0) + (pads[s.length + i] || 0);
+            if (!Number.isInteger(s[i]) || s[i] <= 0) valid = false;
+          }
+          if (valid) tensorShapes.set(outName, s);
+          else dynamicTensors.set(outName, "invalid Pad resulting shape");
+        } else {
+          dynamicTensors.set(outName, "non-constant or invalid Pad pads");
+        }
+        continue;
+      }
+
+      if (node.opType === "Tile" && inShapes[0] && outName) {
+        const reps = node.inputs[1] && constInts.has(node.inputs[1]) ? constInts.get(node.inputs[1]) : null;
+        if (reps && reps.length === inShapes[0].length && reps.every((r) => Number.isInteger(r) && r > 0)) {
+          tensorShapes.set(outName, inShapes[0].map((d, i) => d * reps[i]));
+        } else {
+          dynamicTensors.set(outName, "non-constant or invalid Tile repeats");
+        }
+        continue;
+      }
+
+      if (node.opType === "Expand" && inShapes[0] && outName) {
+        const target = node.inputs[1] && constInts.has(node.inputs[1]) ? constInts.get(node.inputs[1]) : null;
+        if (target && target.length > 0 && target.every((d) => Number.isInteger(d) && d > 0)) {
+          tensorShapes.set(outName, broadcastShape(inShapes[0], target));
+        } else {
+          dynamicTensors.set(outName, "non-constant or invalid Expand shape");
+        }
+        continue;
+      }
+
+      if (node.opType === "Resize" && inShapes[0] && outName) {
+        const sizes = node.inputs[3] && constInts.has(node.inputs[3]) ? constInts.get(node.inputs[3]) : null;
+        if (sizes && sizes.length === inShapes[0].length && sizes.every((d) => Number.isInteger(d) && d > 0)) {
+          tensorShapes.set(outName, [...sizes]);
+        } else {
+          const sc = node.inputs[2] && constFloats.has(node.inputs[2]) ? constFloats.get(node.inputs[2]) : null;
+          if (sc && sc.length === inShapes[0].length && sc.every((v) => Number.isFinite(v) && v > 0)) {
+            tensorShapes.set(outName, inShapes[0].map((d, i) => Math.max(1, Math.floor(d * sc[i]))));
+            continue;
+          }
+          dynamicTensors.set(outName, "non-constant Resize scales/sizes");
+        }
+        continue;
+      }
+
+      if ((node.opType === "DepthToSpace" || node.opType === "SpaceToDepth") && inShapes[0] && outName) {
+        const s = inShapes[0];
+        const bs = attrs.has("blocksize") ? attrs.get("blocksize").i : 0;
+        if (s.length === 4 && Number.isInteger(bs) && bs > 0) {
+          if (node.opType === "DepthToSpace" && s[1] % (bs * bs) === 0) {
+            tensorShapes.set(outName, [s[0], Math.floor(s[1] / (bs * bs)), s[2] * bs, s[3] * bs]);
+          } else if (node.opType === "SpaceToDepth" && s[2] % bs === 0 && s[3] % bs === 0) {
+            tensorShapes.set(outName, [s[0], s[1] * bs * bs, Math.floor(s[2] / bs), Math.floor(s[3] / bs)]);
+          } else {
+            dynamicTensors.set(outName, `invalid ${node.opType} blocksize`);
+          }
+        } else {
+          dynamicTensors.set(outName, `invalid ${node.opType} rank/blocksize`);
+        }
+        continue;
+      }
+
+      if (node.opType === "OneHot" && inShapes[0] && outName) {
+        const depthVals = node.inputs[1] && constInts.has(node.inputs[1]) ? constInts.get(node.inputs[1]) : null;
+        if (depthVals && depthVals.length >= 1 && Number.isInteger(depthVals[0]) && depthVals[0] > 0) {
+          const depth = depthVals[0];
+          const s = inShapes[0];
+          let axis = attrs.has("axis") ? attrs.get("axis").i : -1;
+          if (axis < 0) axis += s.length + 1;
+          const outDims = [...s];
+          outDims.splice(Math.max(0, Math.min(outDims.length, axis)), 0, depth);
+          tensorShapes.set(outName, outDims);
+        } else {
+          dynamicTensors.set(outName, "non-constant OneHot depth");
+        }
+        continue;
+      }
+
+      // Default elementwise / broadcast / activation / norm propagation
       if (outName) {
+        const BROADCAST_ALL_OPS = new Set([
+          "Add", "Sub", "Mul", "Div", "Min", "Max", "Pow",
+          "Where", "Sum", "Mean",
+          "Equal", "Greater", "GreaterOrEqual", "Less", "LessOrEqual",
+          "And", "Or", "BitShift",
+        ]);
         if (node.opType === "Shape" || node.opType === "NonZero" || node.opType === "Range" || node.opType === "ConstantOfShape") {
           // Do not guess unknown/data-dependent output shapes; downstream compute ops must fail closed.
           dynamicTensors.set(outName, `data-dependent shape from ${node.opType}`);
-        } else if (inShapes[0]) {
-          if (inShapes[1] && ["Add", "Sub", "Mul", "Div", "Min", "Max", "Pow"].includes(node.opType)) {
-            tensorShapes.set(outName, broadcastShape(inShapes[0], inShapes[1]));
-          } else {
-            tensorShapes.set(outName, [...inShapes[0]]);
+        } else if (BROADCAST_ALL_OPS.has(node.opType)) {
+          let accShape = null;
+          let missing = false;
+          for (let i = 0; i < node.inputs.length; i += 1) {
+            if (!node.inputs[i]) continue;
+            const sh = inShapes[i];
+            if (!sh) {
+              missing = true;
+              break;
+            }
+            accShape = accShape ? broadcastShape(accShape, sh) : [...sh];
           }
+          if (missing || !accShape) {
+            dynamicTensors.set(outName, `unresolved broadcast input shape in ${node.opType}`);
+          } else {
+            tensorShapes.set(outName, accShape);
+          }
+        } else if (inShapes[0]) {
+          tensorShapes.set(outName, [...inShapes[0]]);
+        } else {
+          dynamicTensors.set(outName, `unresolved input shape in ${node.opType}`);
         }
       }
     }
@@ -1349,6 +2114,7 @@ export function auditOnnxModel(bytes, opts = {}) {
     errors,
     warnings,
     summary: {
+      mode,
       irVersion: model.irVersion,
       producerName: model.producerName,
       opsetImports: model.opsetImports,
@@ -1357,11 +2123,15 @@ export function auditOnnxModel(bytes, opts = {}) {
       opTypes: [...opTypeSet].sort(),
       inputs: realInputs,
       outputs: realOutputs,
+      obsInputs: io.obsInputs,
+      statePairs: io.statePairs,
+      primaryOutput: io.primaryOutput,
       initializerCount: graph.initializers.length,
       parameterCount,
       totalMacs,
       obsInputBytes,
       hiddenStateBytes,
+      outputTotalBytes: io.outputTotalBytes,
       macsBreakdown,
     },
     model,
@@ -1392,6 +2162,7 @@ const LIGHT_RUNNER_SUPPORTED_OPS = new Set([
   "Transpose",
   "Concat",
   "GlobalAveragePool",
+  "GlobalMaxPool",
   "Identity",
   "Cast",
   "Constant",
@@ -1400,14 +2171,103 @@ const LIGHT_RUNNER_SUPPORTED_OPS = new Set([
   "Abs",
   "Neg",
   "Sqrt",
+  "Exp",
+  "Log",
+  "Pow",
+  "Elu",
+  "Gelu",
+  "LayerNormalization",
+  "GroupNormalization",
+  "ReduceMean",
+  "ReduceMax",
+  "ReduceSum",
+  "ReduceMin",
+  "Slice",
+  "Split",
+  "Gather",
+  "GRU",
+  "LSTM",
 ]);
 
-export function createSimpleOnnxRunner(model) {
+function nativeTypedArrayToFloat32(arr, elemType) {
+  if (arr instanceof Float32Array) return arr;
+  const n = arr.length;
+  const out = new Float32Array(n);
+  if (elemType === 10 && arr instanceof Uint16Array) {
+    for (let i = 0; i < n; i += 1) out[i] = float16BitsToFloat32(arr[i]);
+    return out;
+  }
+  for (let i = 0; i < n; i += 1) out[i] = Number(arr[i]);
+  return out;
+}
+
+function float32ToNativeTypedArray(f32, elemType) {
+  const n = f32.length;
+  if (elemType === 1 || !elemType) return f32 instanceof Float32Array ? f32 : Float32Array.from(f32);
+  if (elemType === 2) {
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) out[i] = Math.max(0, Math.min(255, Math.round(f32[i])));
+    return out;
+  }
+  if (elemType === 3) {
+    const out = new Int8Array(n);
+    for (let i = 0; i < n; i += 1) out[i] = Math.max(-128, Math.min(127, Math.round(f32[i])));
+    return out;
+  }
+  if (elemType === 10) {
+    const out = new Uint16Array(n);
+    for (let i = 0; i < n; i += 1) out[i] = float32ToFloat16Bits(f32[i]);
+    return out;
+  }
+  if (elemType === 6) {
+    const out = new Int32Array(n);
+    for (let i = 0; i < n; i += 1) out[i] = Math.trunc(f32[i]);
+    return out;
+  }
+  if (elemType === 7) {
+    const out = new BigInt64Array(n);
+    for (let i = 0; i < n; i += 1) out[i] = BigInt(Math.trunc(f32[i]));
+    return out;
+  }
+  return f32 instanceof Float32Array ? f32 : Float32Array.from(f32);
+}
+
+function computeStrides(dims) {
+  const rank = dims.length;
+  const strides = new Array(rank);
+  let s = 1;
+  for (let i = rank - 1; i >= 0; i -= 1) {
+    strides[i] = s;
+    s *= dims[i] || 1;
+  }
+  return strides;
+}
+
+function sigmoidScalar(x) {
+  return 1 / (1 + Math.exp(-x));
+}
+
+export function createSimpleOnnxRunner(model, opts = {}) {
   if (!model || !model.graph) {
     throw new Error("createSimpleOnnxRunner requires a parsed ONNX model with a graph");
   }
   const graph = model.graph;
-  const unsupported = graph.nodes.filter((n) => !LIGHT_RUNNER_SUPPORTED_OPS.has(n.opType)).map((n) => n.opType);
+  const unsupported = [];
+  for (const n of graph.nodes) {
+    if (!LIGHT_RUNNER_SUPPORTED_OPS.has(n.opType)) {
+      unsupported.push(n.opType);
+      continue;
+    }
+    if (n.opType === "Conv") {
+      const a = new Map((n.attributes || []).map((x) => [x.name, x]));
+      const grp = a.has("group") ? a.get("group").i : 1;
+      const dil = a.has("dilations") ? a.get("dilations").ints : null;
+      const ap = a.has("auto_pad") ? a.get("auto_pad").s : "NOTSET";
+      if (grp > 1 || (dil && dil.some((d) => d !== 1)) || (ap && ap !== "NOTSET")) {
+        unsupported.push(`Conv(group=${grp},auto_pad=${ap})`);
+      }
+    }
+  }
   if (unsupported.length > 0) {
     return {
       supported: false,
@@ -1420,65 +2280,148 @@ export function createSimpleOnnxRunner(model) {
 
   const initTensors = new Map();
   const initInts = new Map();
-  const initNames = new Set();
   for (const init of graph.initializers) {
-    initNames.add(init.name);
     const dims = resolveConcreteDims(init.dims);
-    initTensors.set(init.name, { data: tensorToFloat32Array(init), dims });
+    initTensors.set(init.name, { data: tensorToFloat32Array(init), dims, elemType: init.dataType || 1 });
     if (init.dataType === 6 || init.dataType === 7) {
       initInts.set(init.name, tensorToInt64Array(init));
     }
   }
 
-  const runtimeInputs = graph.inputs
-    .filter((i) => !initNames.has(i.name))
-    .map((i) => ({
-      name: i.name,
-      dims: i.type && i.type.tensorType ? resolveConcreteDims(i.type.tensorType.dims) : [],
-    }));
-
-  const runtimeOutputs = graph.outputs.map((o) => ({
-    name: o.name,
-    dims: o.type && o.type.tensorType ? resolveConcreteDims(o.type.tensorType.dims) : [],
-  }));
-
-  const primaryInputIdx = selectPrimaryTensorIndex(runtimeInputs, PRIMARY_OBS_NAME_RX);
-  const primaryOutputIdx = selectPrimaryTensorIndex(runtimeOutputs, PRIMARY_OUT_NAME_RX);
-  const primaryInput = primaryInputIdx >= 0 ? runtimeInputs[primaryInputIdx] : runtimeInputs[0];
-  const hiddenInput = runtimeInputs.find((_, idx) => idx !== primaryInputIdx) || null;
-  const primaryOutput = primaryOutputIdx >= 0 ? runtimeOutputs[primaryOutputIdx] : runtimeOutputs[0];
-  const hiddenOutput = runtimeOutputs.find((_, idx) => idx !== primaryOutputIdx) || null;
+  const io = classifyOnnxModelIo(model, opts);
+  const primaryInput = io.obsInputs[0] || io.inputs[0] || null;
+  const hiddenInput = io.statePairs.length > 0 ? io.inputs.find((x) => x.name === io.statePairs[0].inName) || null : null;
+  const primaryOutput = io.primaryOutput || io.outputs[0] || null;
+  const hiddenOutput = io.statePairs.length > 0 && io.statePairs[0].outName
+    ? io.outputs.find((x) => x.name === io.statePairs[0].outName) || null
+    : null;
 
   function evalBinary(a, b, fn) {
-    const aLen = a.data.length;
-    const bLen = b.data.length;
-    const outLen = Math.max(aLen, bLen);
+    const outDims = broadcastShape(a.dims, b.dims);
+    const outLen = outDims.length > 0 ? outDims.reduce((p, d) => p * d, 1) : 1;
     const out = new Float32Array(outLen);
-    for (let i = 0; i < outLen; i += 1) {
-      out[i] = fn(a.data[i % aLen], b.data[i % bLen]);
+    if (a.data.length === outLen && b.data.length === outLen) {
+      for (let i = 0; i < outLen; i += 1) out[i] = fn(a.data[i], b.data[i]);
+      return { data: out, dims: outDims };
     }
-    return { data: out, dims: broadcastShape(a.dims, b.dims) };
+    if (b.data.length === 1) {
+      const bv = b.data[0];
+      for (let i = 0; i < outLen; i += 1) out[i] = fn(a.data[i % a.data.length], bv);
+      return { data: out, dims: outDims };
+    }
+    if (a.data.length === 1) {
+      const av = a.data[0];
+      for (let i = 0; i < outLen; i += 1) out[i] = fn(av, b.data[i % b.data.length]);
+      return { data: out, dims: outDims };
+    }
+    const rank = outDims.length;
+    const padA = new Array(rank).fill(1);
+    const padB = new Array(rank).fill(1);
+    for (let i = 0; i < a.dims.length; i += 1) padA[rank - 1 - i] = a.dims[a.dims.length - 1 - i];
+    for (let i = 0; i < b.dims.length; i += 1) padB[rank - 1 - i] = b.dims[b.dims.length - 1 - i];
+    const strOut = computeStrides(outDims);
+    const strA = computeStrides(padA);
+    const strB = computeStrides(padB);
+    for (let idx = 0; idx < outLen; idx += 1) {
+      let rem = idx;
+      let ia = 0;
+      let ib = 0;
+      for (let d = 0; d < rank; d += 1) {
+        const coord = Math.floor(rem / strOut[d]);
+        rem -= coord * strOut[d];
+        if (padA[d] > 1) ia += coord * strA[d];
+        if (padB[d] > 1) ib += coord * strB[d];
+      }
+      out[idx] = fn(a.data[ia], b.data[ib]);
+    }
+    return { data: out, dims: outDims };
   }
 
-  function run(obsTypedArray, hiddenStateArray = null) {
-    const obsF32 =
-      obsTypedArray instanceof Float32Array
-        ? obsTypedArray
-        : Float32Array.from(obsTypedArray);
-
+  function run(obsInput, hiddenStateInput = null) {
     const env = new Map(initTensors);
     const ints = new Map(initInts);
 
-    const inDims = primaryInput.dims.length > 0 ? primaryInput.dims : [1, obsF32.length];
-    env.set(primaryInput.name, { data: obsF32, dims: inDims });
+    // 1. Bind observation / precompute inputs (supports single TypedArray OR named map `{ name: TypedArray }`)
+    const isNamedMap =
+      obsInput &&
+      typeof obsInput === "object" &&
+      !ArrayBuffer.isView(obsInput) &&
+      !Array.isArray(obsInput);
 
-    if (hiddenInput) {
-      const hSize = hiddenInput.dims.reduce((p, d) => p * Math.max(1, d), 1);
+    if (isNamedMap) {
+      for (const inp of io.obsInputs) {
+        const raw = obsInput[inp.name];
+        if (!raw) {
+          throw new Error(`Missing required ONNX input "${inp.name}"`);
+        }
+        const f32 = nativeTypedArrayToFloat32(raw, inp.elemType);
+        const dims = inp.dims.length > 0 ? [...inp.dims] : [1, f32.length];
+        env.set(inp.name, { data: f32, dims, elemType: inp.elemType });
+        if (inp.elemType === 6 || inp.elemType === 7) {
+          ints.set(inp.name, Array.from(raw, (v) => Number(v)));
+        }
+      }
+    } else if (io.obsInputs.length === 1) {
+      const inp = io.obsInputs[0];
+      const f32 = nativeTypedArrayToFloat32(obsInput, inp.elemType);
+      const dims = inp.dims.length > 0 ? [...inp.dims] : [1, f32.length];
+      env.set(inp.name, { data: f32, dims, elemType: inp.elemType });
+      if (inp.elemType === 6 || inp.elemType === 7) {
+        ints.set(inp.name, Array.from(obsInput, (v) => Number(v)));
+      }
+    } else if (io.obsInputs.length > 1 && ArrayBuffer.isView(obsInput)) {
+      // Packed byte buffer fallback (used by WASI samplers emitting concatenated native-dtype inputs)
+      const rawU8 = new Uint8Array(obsInput.buffer, obsInput.byteOffset, obsInput.byteLength);
+      let byteCursor = 0;
+      for (const inp of io.obsInputs) {
+        const slice = rawU8.subarray(byteCursor, byteCursor + inp.byteSize);
+        if (slice.byteLength < inp.byteSize) {
+          throw new Error(`Packed observation buffer too short for input "${inp.name}"`);
+        }
+        byteCursor += inp.byteSize;
+        const aligned = new Uint8Array(inp.byteSize);
+        aligned.set(slice);
+        let typed;
+        if (inp.elemType === 2 || inp.elemType === 9) typed = aligned;
+        else if (inp.elemType === 3) typed = new Int8Array(aligned.buffer);
+        else if (inp.elemType === 4 || inp.elemType === 10) typed = new Uint16Array(aligned.buffer);
+        else if (inp.elemType === 5) typed = new Int16Array(aligned.buffer);
+        else if (inp.elemType === 6) typed = new Int32Array(aligned.buffer);
+        else if (inp.elemType === 7) typed = new BigInt64Array(aligned.buffer);
+        else typed = new Float32Array(aligned.buffer);
+        const f32 = nativeTypedArrayToFloat32(typed, inp.elemType);
+        env.set(inp.name, { data: f32, dims: [...inp.dims], elemType: inp.elemType });
+        if (inp.elemType === 6 || inp.elemType === 7) {
+          ints.set(inp.name, Array.from(typed, (v) => Number(v)));
+        }
+      }
+    } else if (primaryInput) {
+      const f32 = nativeTypedArrayToFloat32(obsInput, primaryInput.elemType);
+      const dims = primaryInput.dims.length > 0 ? [...primaryInput.dims] : [1, f32.length];
+      env.set(primaryInput.name, { data: f32, dims, elemType: primaryInput.elemType });
+    }
+
+    // 2. Bind ALL recurrent hidden-state inputs (auto zero-init on step 0!)
+    const isHiddenMap =
+      hiddenStateInput &&
+      typeof hiddenStateInput === "object" &&
+      !ArrayBuffer.isView(hiddenStateInput) &&
+      !Array.isArray(hiddenStateInput);
+
+    for (let si = 0; si < io.statePairs.length; si += 1) {
+      const pair = io.statePairs[si];
+      const hSize = pair.dims.reduce((p, d) => p * Math.max(1, d), 1);
+      let rawH = null;
+      if (isHiddenMap) {
+        rawH = hiddenStateInput[pair.inName] || (pair.outName ? hiddenStateInput[pair.outName] : null) || null;
+      } else if (si === 0 && hiddenStateInput && ArrayBuffer.isView(hiddenStateInput)) {
+        rawH = hiddenStateInput;
+      }
       const hData =
-        hiddenStateArray instanceof Float32Array && hiddenStateArray.length === hSize
-          ? hiddenStateArray
+        rawH && rawH.length === hSize
+          ? nativeTypedArrayToFloat32(rawH, pair.elemType)
           : new Float32Array(hSize);
-      env.set(hiddenInput.name, { data: hData, dims: hiddenInput.dims });
+      env.set(pair.inName, { data: hData, dims: [...pair.dims], elemType: pair.elemType });
     }
 
     for (const node of graph.nodes) {
@@ -1542,6 +2485,9 @@ export function createSimpleOnnxRunner(model) {
       if (node.opType === "MatMul") {
         const A = env.get(node.inputs[0]);
         const B = env.get(node.inputs[1]);
+        if (A.dims.length > 2 || B.dims.length > 2) {
+          throw new Error(`Pure-JS MatMul only supports <= 2D operands (got ${JSON.stringify(A.dims)} x ${JSON.stringify(B.dims)}); use onnxruntime-node`);
+        }
         const M = A.dims.length >= 2 ? A.dims[A.dims.length - 2] : 1;
         const K = A.dims[A.dims.length - 1];
         const N = B.dims.length >= 2 ? B.dims[B.dims.length - 1] : 1;
@@ -1555,7 +2501,7 @@ export function createSimpleOnnxRunner(model) {
             out[m * N + n] = acc;
           }
         }
-        env.set(outName, { data: out, dims: [M, N] });
+        env.set(outName, { data: out, dims: A.dims.length === 1 && B.dims.length === 1 ? [1] : (A.dims.length === 1 ? [N] : (B.dims.length === 1 ? [M] : [M, N])) });
         continue;
       }
 
@@ -1693,17 +2639,34 @@ export function createSimpleOnnxRunner(model) {
 
       if (node.opType === "Softmax") {
         const x = env.get(node.inputs[0]);
+        const dims = x.dims;
+        let axis = attrs.has("axis") ? attrs.get("axis").i : -1;
+        if (axis < 0) axis += dims.length;
+        const outer = dims.slice(0, axis).reduce((p, d) => p * d, 1);
+        const axisDim = dims[axis] || 1;
+        const inner = dims.slice(axis + 1).reduce((p, d) => p * d, 1);
         const out = new Float32Array(x.data.length);
-        let maxV = -Infinity;
-        for (let i = 0; i < x.data.length; i += 1) if (x.data[i] > maxV) maxV = x.data[i];
-        let sum = 0;
-        for (let i = 0; i < x.data.length; i += 1) {
-          out[i] = Math.exp(x.data[i] - maxV);
-          sum += out[i];
+        for (let o = 0; o < outer; o += 1) {
+          for (let inn = 0; inn < inner; inn += 1) {
+            let maxV = -Infinity;
+            for (let k = 0; k < axisDim; k += 1) {
+              const v = x.data[(o * axisDim + k) * inner + inn];
+              if (v > maxV) maxV = v;
+            }
+            let sum = 0;
+            for (let k = 0; k < axisDim; k += 1) {
+              const idx = (o * axisDim + k) * inner + inn;
+              const e = Math.exp(x.data[idx] - maxV);
+              out[idx] = e;
+              sum += e;
+            }
+            const inv = sum > 0 ? 1 / sum : 1;
+            for (let k = 0; k < axisDim; k += 1) {
+              out[(o * axisDim + k) * inner + inn] *= inv;
+            }
+          }
         }
-        const inv = sum > 0 ? 1 / sum : 1;
-        for (let i = 0; i < out.length; i += 1) out[i] *= inv;
-        env.set(outName, { data: out, dims: [...x.dims] });
+        env.set(outName, { data: out, dims: [...dims] });
         continue;
       }
 
@@ -1793,15 +2756,499 @@ export function createSimpleOnnxRunner(model) {
 
       if (node.opType === "Concat") {
         const tensors = node.inputs.map((name) => env.get(name));
-        let total = 0;
-        for (const t of tensors) total += t.data.length;
-        const out = new Float32Array(total);
-        let offset = 0;
-        for (const t of tensors) {
-          out.set(t.data, offset);
-          offset += t.data.length;
+        const rank = tensors[0].dims.length;
+        let axis = attrs.has("axis") ? attrs.get("axis").i : 1;
+        if (axis < 0) axis += rank;
+        const outDims = [...tensors[0].dims];
+        for (let k = 1; k < tensors.length; k += 1) {
+          outDims[axis] += tensors[k].dims[axis] || 0;
         }
-        env.set(outName, { data: out, dims: [1, total] });
+        const total = outDims.reduce((p, d) => p * d, 1);
+        const out = new Float32Array(total);
+        const outerSize = outDims.slice(0, axis).reduce((p, d) => p * d, 1);
+        const innerSize = outDims.slice(axis + 1).reduce((p, d) => p * d, 1);
+        const outAxisStride = outDims[axis] * innerSize;
+        for (let o = 0; o < outerSize; o += 1) {
+          let axisOff = 0;
+          for (const t of tensors) {
+            const chunk = t.dims[axis] * innerSize;
+            const srcBase = o * chunk;
+            const dstBase = o * outAxisStride + axisOff;
+            out.set(t.data.subarray(srcBase, srcBase + chunk), dstBase);
+            axisOff += chunk;
+          }
+        }
+        env.set(outName, { data: out, dims: outDims });
+        continue;
+      }
+
+      if (node.opType === "GlobalMaxPool") {
+        const x = env.get(node.inputs[0]);
+        const N = x.dims[0];
+        const C = x.dims[1];
+        const spatial = x.data.length / (N * C);
+        const out = new Float32Array(N * C);
+        for (let nc = 0; nc < N * C; nc += 1) {
+          let mv = -Infinity;
+          const base = nc * spatial;
+          for (let s = 0; s < spatial; s += 1) {
+            if (x.data[base + s] > mv) mv = x.data[base + s];
+          }
+          out[nc] = mv;
+        }
+        env.set(outName, { data: out, dims: [N, C, ...new Array(Math.max(0, x.dims.length - 2)).fill(1)] });
+        continue;
+      }
+
+      if (node.opType === "Exp") {
+        const x = env.get(node.inputs[0]);
+        const out = new Float32Array(x.data.length);
+        for (let i = 0; i < x.data.length; i += 1) out[i] = Math.exp(x.data[i]);
+        env.set(outName, { data: out, dims: [...x.dims] });
+        continue;
+      }
+      if (node.opType === "Log") {
+        const x = env.get(node.inputs[0]);
+        const out = new Float32Array(x.data.length);
+        for (let i = 0; i < x.data.length; i += 1) out[i] = Math.log(Math.max(1e-12, x.data[i]));
+        env.set(outName, { data: out, dims: [...x.dims] });
+        continue;
+      }
+      if (node.opType === "Pow") {
+        env.set(outName, evalBinary(env.get(node.inputs[0]), env.get(node.inputs[1]), (a, b) => Math.pow(a, b)));
+        continue;
+      }
+      if (node.opType === "Elu") {
+        const x = env.get(node.inputs[0]);
+        const alpha = attrs.has("alpha") ? attrs.get("alpha").f : 1.0;
+        const out = new Float32Array(x.data.length);
+        for (let i = 0; i < x.data.length; i += 1) out[i] = x.data[i] >= 0 ? x.data[i] : alpha * (Math.exp(x.data[i]) - 1);
+        env.set(outName, { data: out, dims: [...x.dims] });
+        continue;
+      }
+      if (node.opType === "Gelu") {
+        const x = env.get(node.inputs[0]);
+        const out = new Float32Array(x.data.length);
+        const c = Math.sqrt(2 / Math.PI);
+        for (let i = 0; i < x.data.length; i += 1) {
+          const v = x.data[i];
+          out[i] = 0.5 * v * (1 + Math.tanh(c * (v + 0.044715 * v * v * v)));
+        }
+        env.set(outName, { data: out, dims: [...x.dims] });
+        continue;
+      }
+
+      if (node.opType === "LayerNormalization") {
+        const x = env.get(node.inputs[0]);
+        const scale = env.get(node.inputs[1]);
+        const bias = node.inputs[2] ? env.get(node.inputs[2]) : null;
+        let axis = attrs.has("axis") ? attrs.get("axis").i : -1;
+        if (axis < 0) axis += x.dims.length;
+        const eps = attrs.has("epsilon") ? attrs.get("epsilon").f : 1e-5;
+        const outer = x.dims.slice(0, axis).reduce((p, d) => p * d, 1);
+        const inner = x.dims.slice(axis).reduce((p, d) => p * d, 1);
+        const out = new Float32Array(x.data.length);
+        for (let o = 0; o < outer; o += 1) {
+          const base = o * inner;
+          let mean = 0;
+          for (let i = 0; i < inner; i += 1) mean += x.data[base + i];
+          mean /= inner;
+          let varSum = 0;
+          for (let i = 0; i < inner; i += 1) {
+            const d = x.data[base + i] - mean;
+            varSum += d * d;
+          }
+          const invStd = 1 / Math.sqrt(varSum / inner + eps);
+          for (let i = 0; i < inner; i += 1) {
+            const norm = (x.data[base + i] - mean) * invStd;
+            const sc = scale ? scale.data[i % scale.data.length] : 1;
+            const bi = bias ? bias.data[i % bias.data.length] : 0;
+            out[base + i] = norm * sc + bi;
+          }
+        }
+        env.set(outName, { data: out, dims: [...x.dims] });
+        continue;
+      }
+
+      if (node.opType === "GroupNormalization") {
+        const x = env.get(node.inputs[0]);
+        const scale = env.get(node.inputs[1]);
+        const bias = env.get(node.inputs[2]);
+        const numGroups = attrs.has("num_groups") ? attrs.get("num_groups").i : 1;
+        const eps = attrs.has("epsilon") ? attrs.get("epsilon").f : 1e-5;
+        const N = x.dims[0];
+        const C = x.dims[1];
+        const spatial = x.data.length / (N * C);
+        const chPerGroup = Math.max(1, Math.floor(C / numGroups));
+        const groupSize = chPerGroup * spatial;
+        const out = new Float32Array(x.data.length);
+        for (let n = 0; n < N; n += 1) {
+          for (let g = 0; g < numGroups; g += 1) {
+            const cStart = g * chPerGroup;
+            let mean = 0;
+            for (let c = 0; c < chPerGroup; c += 1) {
+              const base = (n * C + cStart + c) * spatial;
+              for (let s = 0; s < spatial; s += 1) mean += x.data[base + s];
+            }
+            mean /= groupSize;
+            let varSum = 0;
+            for (let c = 0; c < chPerGroup; c += 1) {
+              const base = (n * C + cStart + c) * spatial;
+              for (let s = 0; s < spatial; s += 1) {
+                const d = x.data[base + s] - mean;
+                varSum += d * d;
+              }
+            }
+            const invStd = 1 / Math.sqrt(varSum / groupSize + eps);
+            for (let c = 0; c < chPerGroup; c += 1) {
+              const chIdx = cStart + c;
+              const base = (n * C + chIdx) * spatial;
+              const sc = scale ? scale.data[scale.data.length === C ? chIdx : g] : 1;
+              const bi = bias ? bias.data[bias.data.length === C ? chIdx : g] : 0;
+              for (let s = 0; s < spatial; s += 1) {
+                out[base + s] = (x.data[base + s] - mean) * invStd * sc + bi;
+              }
+            }
+          }
+        }
+        env.set(outName, { data: out, dims: [...x.dims] });
+        continue;
+      }
+
+      if (
+        node.opType === "ReduceMean" ||
+        node.opType === "ReduceMax" ||
+        node.opType === "ReduceSum" ||
+        node.opType === "ReduceMin"
+      ) {
+        const x = env.get(node.inputs[0]);
+        const keepdims = attrs.has("keepdims") ? attrs.get("keepdims").i : 1;
+        const axes = attrs.has("axes")
+          ? attrs.get("axes").ints
+          : node.inputs[1] && ints.has(node.inputs[1])
+            ? ints.get(node.inputs[1])
+            : Array.from({ length: x.dims.length }, (_, idx) => idx);
+        const axSet = new Set(axes.map((a) => (a < 0 ? a + x.dims.length : a)));
+        const outDims = [];
+        const keptDims = [];
+        let redCount = 1;
+        for (let d = 0; d < x.dims.length; d += 1) {
+          if (axSet.has(d)) {
+            redCount *= x.dims[d];
+            if (keepdims) outDims.push(1);
+          } else {
+            outDims.push(x.dims[d]);
+            keptDims.push(x.dims[d]);
+          }
+        }
+        const outLen = Math.max(1, outDims.reduce((p, d) => p * d, 1));
+        const initVal =
+          node.opType === "ReduceMax" ? -Infinity : node.opType === "ReduceMin" ? Infinity : 0;
+        const out = new Float32Array(outLen).fill(initVal);
+        const inStrides = computeStrides(x.dims);
+        const keptStrides = computeStrides(keptDims.length > 0 ? keptDims : [1]);
+        for (let idx = 0; idx < x.data.length; idx += 1) {
+          let rem = idx;
+          let oIdx = 0;
+          let kPtr = 0;
+          for (let d = 0; d < x.dims.length; d += 1) {
+            const coord = Math.floor(rem / inStrides[d]);
+            rem -= coord * inStrides[d];
+            if (!axSet.has(d)) {
+              oIdx += coord * keptStrides[kPtr++];
+            }
+          }
+          const v = x.data[idx];
+          if (node.opType === "ReduceMax") {
+            if (v > out[oIdx]) out[oIdx] = v;
+          } else if (node.opType === "ReduceMin") {
+            if (v < out[oIdx]) out[oIdx] = v;
+          } else {
+            out[oIdx] += v;
+          }
+        }
+        if (node.opType === "ReduceMean" && redCount > 0) {
+          for (let i = 0; i < outLen; i += 1) out[i] /= redCount;
+        }
+        env.set(outName, { data: out, dims: outDims.length > 0 ? outDims : [1] });
+        continue;
+      }
+
+      if (node.opType === "Slice") {
+        const x = env.get(node.inputs[0]);
+        const starts = attrs.has("starts") ? attrs.get("starts").ints : ints.get(node.inputs[1]) || [];
+        const ends = attrs.has("ends") ? attrs.get("ends").ints : ints.get(node.inputs[2]) || [];
+        const axes = attrs.has("axes")
+          ? attrs.get("axes").ints
+          : node.inputs[3] && ints.has(node.inputs[3])
+            ? ints.get(node.inputs[3])
+            : starts.map((_, i) => i);
+        const steps = node.inputs[4] && ints.has(node.inputs[4]) ? ints.get(node.inputs[4]) : starts.map(() => 1);
+        const rank = x.dims.length;
+        const axStart = new Array(rank).fill(0);
+        const axStep = new Array(rank).fill(1);
+        const outDims = [...x.dims];
+        for (let i = 0; i < axes.length; i += 1) {
+          let ax = axes[i];
+          if (ax < 0) ax += rank;
+          const dim = x.dims[ax];
+          const st = steps[i] || 1;
+          let a = starts[i] < 0 ? starts[i] + dim : starts[i];
+          let b = ends[i] < 0 ? ends[i] + dim : ends[i];
+          a = Math.max(0, Math.min(dim, a));
+          b = Math.max(0, Math.min(dim, b));
+          axStart[ax] = a;
+          axStep[ax] = st;
+          outDims[ax] = st > 0 ? Math.max(0, Math.ceil((b - a) / st)) : Math.max(0, Math.ceil((a - b) / -st));
+        }
+        const total = outDims.reduce((p, d) => p * d, 1);
+        const out = new Float32Array(total);
+        const inStrides = computeStrides(x.dims);
+        const outStrides = computeStrides(outDims);
+        for (let oIdx = 0; oIdx < total; oIdx += 1) {
+          let rem = oIdx;
+          let iIdx = 0;
+          for (let d = 0; d < rank; d += 1) {
+            const coord = Math.floor(rem / outStrides[d]);
+            rem -= coord * outStrides[d];
+            iIdx += (axStart[d] + coord * axStep[d]) * inStrides[d];
+          }
+          out[oIdx] = x.data[iIdx];
+        }
+        env.set(outName, { data: out, dims: outDims });
+        continue;
+      }
+
+      if (node.opType === "Split") {
+        const x = env.get(node.inputs[0]);
+        let axis = attrs.has("axis") ? attrs.get("axis").i : 0;
+        if (axis < 0) axis += x.dims.length;
+        const splitSizes = attrs.has("split")
+          ? attrs.get("split").ints
+          : node.inputs[1] && ints.has(node.inputs[1])
+            ? ints.get(node.inputs[1])
+            : null;
+        const nOut = node.outputs.length;
+        const outer = x.dims.slice(0, axis).reduce((p, d) => p * d, 1);
+        const inner = x.dims.slice(axis + 1).reduce((p, d) => p * d, 1);
+        const totalAxis = x.dims[axis];
+        let cursor = 0;
+        for (let oi = 0; oi < nOut; oi += 1) {
+          const sz = splitSizes ? splitSizes[oi] : Math.floor(totalAxis / nOut);
+          const outDims = [...x.dims];
+          outDims[axis] = sz;
+          const out = new Float32Array(outer * sz * inner);
+          for (let o = 0; o < outer; o += 1) {
+            const srcBase = (o * totalAxis + cursor) * inner;
+            const dstBase = o * sz * inner;
+            out.set(x.data.subarray(srcBase, srcBase + sz * inner), dstBase);
+          }
+          if (node.outputs[oi]) env.set(node.outputs[oi], { data: out, dims: outDims });
+          cursor += sz;
+        }
+        continue;
+      }
+
+      if (node.opType === "Gather") {
+        const data = env.get(node.inputs[0]);
+        const idxTensor = env.get(node.inputs[1]);
+        const idxInts = ints.get(node.inputs[1]) || Array.from(idxTensor.data, (v) => Math.trunc(v));
+        let axis = attrs.has("axis") ? attrs.get("axis").i : 0;
+        if (axis < 0) axis += data.dims.length;
+        const outer = data.dims.slice(0, axis).reduce((p, d) => p * d, 1);
+        const inner = data.dims.slice(axis + 1).reduce((p, d) => p * d, 1);
+        const axisDim = data.dims[axis];
+        const outDims = [...data.dims.slice(0, axis), ...idxTensor.dims, ...data.dims.slice(axis + 1)];
+        const out = new Float32Array(Math.max(1, outDims.reduce((p, d) => p * d, 1)));
+        const nIdx = idxInts.length;
+        for (let o = 0; o < outer; o += 1) {
+          for (let ii = 0; ii < nIdx; ii += 1) {
+            let pick = idxInts[ii];
+            if (pick < 0) pick += axisDim;
+            pick = Math.max(0, Math.min(axisDim - 1, pick));
+            const srcBase = (o * axisDim + pick) * inner;
+            const dstBase = (o * nIdx + ii) * inner;
+            out.set(data.data.subarray(srcBase, srcBase + inner), dstBase);
+          }
+        }
+        env.set(outName, { data: out, dims: outDims });
+        continue;
+      }
+
+      if (node.opType === "GRU") {
+        // ONNX GRU: X [seq, batch, in], W [dir, 3H, in], R [dir, 3H, H], B [dir, 6H], seq_lens, initial_h [dir, batch, H]
+        // Gate order in ONNX GRU: z (update), r (reset), h (hidden)
+        const X = env.get(node.inputs[0]);
+        const W = env.get(node.inputs[1]);
+        const R = env.get(node.inputs[2]);
+        const B = node.inputs[3] ? env.get(node.inputs[3]) : null;
+        const initH = node.inputs[5] ? env.get(node.inputs[5]) : null;
+        const linearBeforeReset = attrs.has("linear_before_reset") ? attrs.get("linear_before_reset").i : 0;
+        const seqLen = X.dims[0];
+        const batch = X.dims[1];
+        const inSize = X.dims[2];
+        const numDirs = W.dims[0];
+        const H = Math.floor(W.dims[1] / 3);
+        const Y = new Float32Array(seqLen * numDirs * batch * H);
+        const Yh = new Float32Array(numDirs * batch * H);
+        const hCur = new Float32Array(H);
+        const zGate = new Float32Array(H);
+        const rGate = new Float32Array(H);
+        const rhBuf = new Float32Array(H);
+
+        for (let dir = 0; dir < numDirs; dir += 1) {
+          const wDirOff = dir * 3 * H * inSize;
+          const rDirOff = dir * 3 * H * H;
+          const bDirOff = dir * 6 * H;
+          for (let b = 0; b < batch; b += 1) {
+            if (initH) {
+              const base = (dir * batch + b) * H;
+              hCur.set(initH.data.subarray(base, base + H));
+            } else {
+              hCur.fill(0);
+            }
+            for (let sIdx = 0; sIdx < seqLen; sIdx += 1) {
+              const t = dir === 1 ? seqLen - 1 - sIdx : sIdx;
+              const xBase = (t * batch + b) * inSize;
+              // z and r gates
+              for (let h = 0; h < H; h += 1) {
+                let vz = B ? B.data[bDirOff + h] + B.data[bDirOff + 3 * H + h] : 0;
+                let vr = B ? B.data[bDirOff + H + h] + B.data[bDirOff + 4 * H + h] : 0;
+                const wzOff = wDirOff + h * inSize;
+                const wrOff = wDirOff + (H + h) * inSize;
+                for (let k = 0; k < inSize; k += 1) {
+                  const xv = X.data[xBase + k];
+                  vz += W.data[wzOff + k] * xv;
+                  vr += W.data[wrOff + k] * xv;
+                }
+                const rzOff = rDirOff + h * H;
+                const rrOff = rDirOff + (H + h) * H;
+                for (let k = 0; k < H; k += 1) {
+                  const hv = hCur[k];
+                  vz += R.data[rzOff + k] * hv;
+                  vr += R.data[rrOff + k] * hv;
+                }
+                zGate[h] = sigmoidScalar(vz);
+                rGate[h] = sigmoidScalar(vr);
+              }
+              // candidate hidden h_tilde
+              for (let h = 0; h < H; h += 1) {
+                let wx = B ? B.data[bDirOff + 2 * H + h] : 0;
+                const whOff = wDirOff + (2 * H + h) * inSize;
+                for (let k = 0; k < inSize; k += 1) wx += W.data[whOff + k] * X.data[xBase + k];
+                const rhOff = rDirOff + (2 * H + h) * H;
+                let rec = 0;
+                if (linearBeforeReset) {
+                  let rLin = B ? B.data[bDirOff + 5 * H + h] : 0;
+                  for (let k = 0; k < H; k += 1) rLin += R.data[rhOff + k] * hCur[k];
+                  rec = rGate[h] * rLin;
+                } else {
+                  let rLin = B ? B.data[bDirOff + 5 * H + h] : 0;
+                  for (let k = 0; k < H; k += 1) rLin += R.data[rhOff + k] * (rGate[k] * hCur[k]);
+                  rec = rLin;
+                }
+                const hCand = Math.tanh(wx + rec);
+                rhBuf[h] = (1 - zGate[h]) * hCand + zGate[h] * hCur[h];
+              }
+              hCur.set(rhBuf);
+              const yBase = ((t * numDirs + dir) * batch + b) * H;
+              Y.set(hCur, yBase);
+            }
+            Yh.set(hCur, (dir * batch + b) * H);
+          }
+        }
+        if (node.outputs[0]) env.set(node.outputs[0], { data: Y, dims: [seqLen, numDirs, batch, H] });
+        if (node.outputs[1]) env.set(node.outputs[1], { data: Yh, dims: [numDirs, batch, H] });
+        continue;
+      }
+
+      if (node.opType === "LSTM") {
+        // ONNX LSTM: X [seq, batch, in], W [dir, 4H, in], R [dir, 4H, H], B [dir, 8H], seq_lens, initial_h, initial_c
+        // Gate order in ONNX LSTM: i (input), o (output), f (forget), c (cell)
+        const X = env.get(node.inputs[0]);
+        const W = env.get(node.inputs[1]);
+        const R = env.get(node.inputs[2]);
+        const B = node.inputs[3] ? env.get(node.inputs[3]) : null;
+        const initH = node.inputs[5] ? env.get(node.inputs[5]) : null;
+        const initC = node.inputs[6] ? env.get(node.inputs[6]) : null;
+        const seqLen = X.dims[0];
+        const batch = X.dims[1];
+        const inSize = X.dims[2];
+        const numDirs = W.dims[0];
+        const H = Math.floor(W.dims[1] / 4);
+        const Y = new Float32Array(seqLen * numDirs * batch * H);
+        const Yh = new Float32Array(numDirs * batch * H);
+        const Yc = new Float32Array(numDirs * batch * H);
+        const hCur = new Float32Array(H);
+        const cCur = new Float32Array(H);
+        const nextH = new Float32Array(H);
+
+        for (let dir = 0; dir < numDirs; dir += 1) {
+          const wDirOff = dir * 4 * H * inSize;
+          const rDirOff = dir * 4 * H * H;
+          const bDirOff = dir * 8 * H;
+          for (let b = 0; b < batch; b += 1) {
+            if (initH) {
+              const base = (dir * batch + b) * H;
+              hCur.set(initH.data.subarray(base, base + H));
+            } else {
+              hCur.fill(0);
+            }
+            if (initC) {
+              const base = (dir * batch + b) * H;
+              cCur.set(initC.data.subarray(base, base + H));
+            } else {
+              cCur.fill(0);
+            }
+            for (let sIdx = 0; sIdx < seqLen; sIdx += 1) {
+              const t = dir === 1 ? seqLen - 1 - sIdx : sIdx;
+              const xBase = (t * batch + b) * inSize;
+              for (let h = 0; h < H; h += 1) {
+                let vi = B ? B.data[bDirOff + h] + B.data[bDirOff + 4 * H + h] : 0;
+                let vo = B ? B.data[bDirOff + H + h] + B.data[bDirOff + 5 * H + h] : 0;
+                let vf = B ? B.data[bDirOff + 2 * H + h] + B.data[bDirOff + 6 * H + h] : 0;
+                let vc = B ? B.data[bDirOff + 3 * H + h] + B.data[bDirOff + 7 * H + h] : 0;
+                const wiOff = wDirOff + h * inSize;
+                const woOff = wDirOff + (H + h) * inSize;
+                const wfOff = wDirOff + (2 * H + h) * inSize;
+                const wcOff = wDirOff + (3 * H + h) * inSize;
+                for (let k = 0; k < inSize; k += 1) {
+                  const xv = X.data[xBase + k];
+                  vi += W.data[wiOff + k] * xv;
+                  vo += W.data[woOff + k] * xv;
+                  vf += W.data[wfOff + k] * xv;
+                  vc += W.data[wcOff + k] * xv;
+                }
+                const riOff = rDirOff + h * H;
+                const roOff = rDirOff + (H + h) * H;
+                const rfOff = rDirOff + (2 * H + h) * H;
+                const rcOff = rDirOff + (3 * H + h) * H;
+                for (let k = 0; k < H; k += 1) {
+                  const hv = hCur[k];
+                  vi += R.data[riOff + k] * hv;
+                  vo += R.data[roOff + k] * hv;
+                  vf += R.data[rfOff + k] * hv;
+                  vc += R.data[rcOff + k] * hv;
+                }
+                const ig = sigmoidScalar(vi);
+                const og = sigmoidScalar(vo);
+                const fg = sigmoidScalar(vf);
+                const cg = Math.tanh(vc);
+                const newC = fg * cCur[h] + ig * cg;
+                cCur[h] = newC;
+                nextH[h] = og * Math.tanh(newC);
+              }
+              hCur.set(nextH);
+              const yBase = ((t * numDirs + dir) * batch + b) * H;
+              Y.set(hCur, yBase);
+            }
+            Yh.set(hCur, (dir * batch + b) * H);
+            Yc.set(cCur, (dir * batch + b) * H);
+          }
+        }
+        if (node.outputs[0]) env.set(node.outputs[0], { data: Y, dims: [seqLen, numDirs, batch, H] });
+        if (node.outputs[1]) env.set(node.outputs[1], { data: Yh, dims: [numDirs, batch, H] });
+        if (node.outputs[2]) env.set(node.outputs[2], { data: Yc, dims: [numDirs, batch, H] });
         continue;
       }
 
@@ -1891,17 +3338,50 @@ export function createSimpleOnnxRunner(model) {
       }
     }
 
-    const logitsTensor = env.get(primaryOutput.name);
-    const hOutTensor = hiddenOutput ? env.get(hiddenOutput.name) : null;
+    const outputsMap = {};
+    for (const o of io.outputs) {
+      const t = env.get(o.name);
+      if (t) {
+        outputsMap[o.name] = float32ToNativeTypedArray(t.data, o.elemType);
+      }
+    }
+
+    if (io.mode === "precompute") {
+      return {
+        logits: null,
+        hiddenState: null,
+        hiddenStates: null,
+        outputs: outputsMap,
+      };
+    }
+
+    const logitsTensor = primaryOutput ? env.get(primaryOutput.name) : null;
+    let hiddenStates = null;
+    if (io.statePairs.length > 0) {
+      hiddenStates = {};
+      for (const pair of io.statePairs) {
+        if (!pair.outName) continue;
+        const hOut = env.get(pair.outName);
+        if (hOut) {
+          hiddenStates[pair.inName] = float32ToNativeTypedArray(hOut.data, pair.elemType);
+        }
+      }
+    }
+    const firstHidden =
+      io.statePairs.length > 0 && hiddenStates ? hiddenStates[io.statePairs[0].inName] || null : null;
+
     return {
       logits: logitsTensor ? logitsTensor.data : new Float32Array(7),
-      hiddenState: hOutTensor ? hOutTensor.data : null,
+      hiddenState: firstHidden,
+      hiddenStates,
+      outputs: outputsMap,
     };
   }
 
   return {
     supported: true,
     unsupportedOps: [],
+    io,
     primaryInput,
     hiddenInput,
     primaryOutput,
@@ -2310,7 +3790,7 @@ export function buildMinimalOnnxConvTransposeModel({
 
 /**
  * Build a compact Conv2d -> GlobalAveragePool -> Flatten -> Gemm ONNX model.
- * Useful for testing exact Conv2d MAC accounting (including >36M MACs with tiny disk size).
+ * Useful for testing exact Conv2d MAC accounting (including >150M MACs with tiny disk size).
  */
 export function buildMinimalValidOnnxConvModel({
   inChannels = 8,
@@ -2398,6 +3878,145 @@ export function buildMinimalValidOnnxConvModel({
   const modelW = new ProtoWriter();
   modelW.writeInt64Field(1, irVersion);
   modelW.writeStringField(2, "rekart-arena-starter");
+  modelW.writeStringField(3, "2.0.0");
+  modelW.writeBytesField(7, graphW.finish());
+  modelW.writeBytesField(8, encodeOpsetImport("", opset));
+  return modelW.finish();
+}
+
+function encodeValueInfoTyped(name, dims, elemType = 1) {
+  const shapeW = new ProtoWriter();
+  for (const d of dims) {
+    const dimW = new ProtoWriter();
+    if (typeof d === "string") {
+      dimW.writeStringField(2, d);
+    } else {
+      dimW.writeInt64Field(1, d);
+    }
+    shapeW.writeBytesField(1, dimW.finish());
+  }
+  const tensorTypeW = new ProtoWriter();
+  tensorTypeW.writeInt64Field(1, elemType);
+  tensorTypeW.writeBytesField(2, shapeW.finish());
+
+  const typeW = new ProtoWriter();
+  typeW.writeBytesField(1, tensorTypeW.finish());
+
+  const viW = new ProtoWriter();
+  viW.writeStringField(1, name);
+  viW.writeBytesField(2, typeW.finish());
+  return viW.finish();
+}
+
+function encodeTypedTensorProto(name, dims, elemType, values) {
+  const w = new ProtoWriter();
+  for (const d of dims) w.writeInt64Field(1, d);
+  w.writeInt64Field(2, elemType);
+  w.writeStringField(8, name);
+  if (elemType === 7) {
+    // INT64
+    const arr = values instanceof BigInt64Array ? values : BigInt64Array.from(values, (v) => BigInt(Math.trunc(Number(v))));
+    const raw = new Uint8Array(arr.length * 8);
+    const dv = new DataView(raw.buffer);
+    for (let i = 0; i < arr.length; i += 1) dv.setBigInt64(i * 8, arr[i], true);
+    w.writeBytesField(9, raw);
+  } else if (elemType === 6) {
+    // INT32
+    const arr = values instanceof Int32Array ? values : Int32Array.from(values, (v) => Math.trunc(Number(v)));
+    const raw = new Uint8Array(arr.length * 4);
+    const dv = new DataView(raw.buffer);
+    for (let i = 0; i < arr.length; i += 1) dv.setInt32(i * 4, arr[i], true);
+    w.writeBytesField(9, raw);
+  } else if (elemType === 2) {
+    // UINT8
+    const arr = values instanceof Uint8Array ? values : Uint8Array.from(values, (v) => Math.trunc(Number(v)) & 0xff);
+    w.writeBytesField(9, arr);
+  } else if (elemType === 10) {
+    // FLOAT16
+    const arr = values instanceof Uint16Array
+      ? values
+      : Uint16Array.from(values, (v) => float32ToFloat16Bits(Number(v)));
+    const raw = new Uint8Array(arr.length * 2);
+    const dv = new DataView(raw.buffer);
+    for (let i = 0; i < arr.length; i += 1) dv.setUint16(i * 2, arr[i], true);
+    w.writeBytesField(9, raw);
+  } else {
+    const f32 = values instanceof Float32Array ? values : Float32Array.from(values);
+    const raw = new Uint8Array(f32.length * 4);
+    const dv = new DataView(raw.buffer);
+    for (let i = 0; i < f32.length; i += 1) dv.setFloat32(i * 4, f32[i], true);
+    w.writeBytesField(9, raw);
+  }
+  return w.finish();
+}
+
+function encodeFloatAttr(name, value) {
+  const w = new ProtoWriter();
+  w.writeStringField(1, name);
+  w.writeFloatField(2, value);
+  w.writeInt64Field(20, 1); // FLOAT
+  return w.finish();
+}
+
+function encodeStringAttr(name, value) {
+  const w = new ProtoWriter();
+  w.writeStringField(1, name);
+  w.writeStringField(4, value);
+  w.writeInt64Field(20, 3); // STRING
+  return w.finish();
+}
+
+/**
+ * Build an arbitrary spec-compliant ONNX binary graph for testing multi-input,
+ * native dtypes, GRU/LSTM, GroupNorm, Conv2d, and precompute.onnx pipelines.
+ */
+export function buildCustomOnnxModel({
+  graphName = "rekart_custom_graph",
+  opset = 17,
+  irVersion = 9,
+  inputs = [],
+  outputs = [],
+  initializers = [],
+  nodes = [],
+} = {}) {
+  const graphW = new ProtoWriter();
+  for (const n of nodes) {
+    const encodedAttrs = [];
+    for (const a of n.attributes || []) {
+      if (a.type === "int") encodedAttrs.push(encodeIntAttr(a.name, a.value));
+      else if (a.type === "ints") encodedAttrs.push(encodeIntsAttr(a.name, a.value));
+      else if (a.type === "float") encodedAttrs.push(encodeFloatAttr(a.name, a.value));
+      else if (a.type === "string") encodedAttrs.push(encodeStringAttr(a.name, a.value));
+    }
+    graphW.writeBytesField(
+      1,
+      encodeNodeProto({
+        name: n.name || n.opType,
+        opType: n.opType,
+        domain: n.domain || "",
+        inputs: n.inputs || [],
+        outputs: n.outputs || [],
+        attributes: encodedAttrs,
+      })
+    );
+  }
+  graphW.writeStringField(2, graphName);
+  for (const init of initializers) {
+    graphW.writeBytesField(
+      5,
+      encodeTypedTensorProto(init.name, init.dims, init.elemType || 1, init.values)
+    );
+  }
+  for (const inp of inputs) {
+    graphW.writeBytesField(11, encodeValueInfoTyped(inp.name, inp.dims, inp.elemType || 1));
+  }
+  for (const out of outputs) {
+    graphW.writeBytesField(12, encodeValueInfoTyped(out.name, out.dims, out.elemType || 1));
+  }
+
+  const modelW = new ProtoWriter();
+  modelW.writeInt64Field(1, irVersion);
+  modelW.writeStringField(2, "rekart-arena-test");
   modelW.writeStringField(3, "2.0.0");
   modelW.writeBytesField(7, graphW.finish());
   modelW.writeBytesField(8, encodeOpsetImport("", opset));

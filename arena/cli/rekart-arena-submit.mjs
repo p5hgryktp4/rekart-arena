@@ -298,7 +298,7 @@ export function encryptSubmissionForTee(submissionZipBytes, attestation, opts = 
       errors: [
         {
           code: "PACKAGE_TOO_LARGE",
-          message: `submission.zip (${zipBuf.byteLength} bytes) exceeds 32 MB limit (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
+          message: `submission.zip (${zipBuf.byteLength} bytes) exceeds ${Math.round(ARENA_LIMITS.MAX_PACKAGE_BYTES / (1024 * 1024))} MB limit (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
         },
       ],
       envelope: null,

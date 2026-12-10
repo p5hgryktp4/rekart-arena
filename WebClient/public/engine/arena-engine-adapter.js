@@ -23,7 +23,68 @@ import {
 
 export const ARENA_ENGINE_CONTRACT_VERSION = 1;
 export const ARENA_PUBLIC_FRAME_SCHEMA = "rekart-arena-public-frame/v2";
+export const ARENA_VEHICLE_SPEC_SCHEMA = "rekart-arena-vehicle-spec/v1";
 export const ARENA_STEP_DT_MS = 32;
+
+function freezePlainRecord(obj) {
+  if (!obj || typeof obj !== "object") return Object.freeze({});
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "number" || typeof v === "boolean" || typeof v === "string") {
+      out[k] = v;
+    }
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * Build a read-only, frozen standard vehicle specification passed to `sampler.precompute(trackWorld, vehicleSpec)`.
+ * Exposes standard kart physics parameters and collision half-extents `[hx, hy, hz]` (meters, Z-up)
+ * without ever allowing submissions to override vehicle physics.
+ */
+export function buildReadOnlyVehicleSpec(kartId = "demo_kart", kartSpec = null, kartMeta = null) {
+  const spec = kartSpec && typeof kartSpec === "object" ? kartSpec : {};
+  const meta = kartMeta && typeof kartMeta === "object" ? kartMeta : {};
+  const geom = spec.geometry && typeof spec.geometry === "object" ? spec.geometry : {};
+  const core = spec.core && typeof spec.core === "object" ? spec.core : {};
+  const runtime = spec.runtime && typeof spec.runtime === "object" ? spec.runtime : {};
+
+  const hx = Number.isFinite(Number(meta.halfWidth)) && Number(meta.halfWidth) > 0
+    ? Number(meta.halfWidth)
+    : Number.isFinite(Number(geom.halfWidth)) && Number(geom.halfWidth) > 0
+      ? Math.min(0.98, Number(geom.halfWidth))
+      : 0.754264;
+  const hy = Number.isFinite(Number(meta.halfLength)) && Number(meta.halfLength) > 0
+    ? Number(meta.halfLength)
+    : Number.isFinite(Number(geom.halfLength)) && Number(geom.halfLength) > 0
+      ? Number(geom.halfLength)
+      : 1.095991;
+  const hz = Number.isFinite(Number(meta.halfHeight)) && Number(meta.halfHeight) > 0
+    ? Number(meta.halfHeight)
+    : Number.isFinite(Number(geom.halfHeight)) && Number(geom.halfHeight) > 0
+      ? Number(geom.halfHeight)
+      : 0.42;
+
+  const mass = Number.isFinite(Number(meta.mass)) && Number(meta.mass) > 0
+    ? Number(meta.mass)
+    : Number.isFinite(Number(core.mass)) && Number(core.mass) > 0
+      ? Number(core.mass)
+      : 100.0;
+
+  return Object.freeze({
+    schema: ARENA_VEHICLE_SPEC_SCHEMA,
+    kartId: String(kartId || spec.id || "demo_kart"),
+    mass,
+    halfExtents: Object.freeze([hx, hy, hz]),
+    geometry: Object.freeze({
+      halfWidth: hx,
+      halfLength: hy,
+      halfHeight: hz,
+    }),
+    core: freezePlainRecord(core),
+    runtime: freezePlainRecord(runtime),
+  });
+}
 
 export const ARENA_ENGINE_IDS = Object.freeze({
   PRIMARY: "rekart_phys",
@@ -194,7 +255,10 @@ export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } =
     speedKmh: Number(src.speedKmh) || 0,
     grounded: Boolean(src.grounded),
     drifting: Boolean(src.drifting),
+    driftSlipActive: src.driftSlipActive !== undefined ? Boolean(src.driftSlipActive) : Boolean(src.drifting),
     driftGauge: Number(src.driftGauge) || 0,
+    driftGaugeCommitted: Number(src.driftGaugeCommitted) || 0,
+    driftGaugePending: Number(src.driftGaugePending) || 0,
     nitroSlots: Number(src.nitroSlots) || 0,
     boostActive: Boolean(src.boostActive),
     boostRemainingMs: Number(src.boostRemainingMs) || 0,
@@ -210,6 +274,7 @@ export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } =
     steerAngleRad: Number(src.steerAngleRad) || 0,
     exceedGauge: Number(src.exceedGauge) || 0,
     exceedActive: Boolean(src.exceedActive),
+    exceedUsable: Boolean(src.exceedUsable),
     lap: Number(src.lap) || 0,
     lapProgress: Number(src.lapProgress) || 0,
     finished: Boolean(src.finished),
@@ -269,7 +334,10 @@ function formatFastPublicFrame(raw, resolvedSha) {
     speedKmh: raw.speedKmh,
     grounded: raw.grounded,
     drifting: raw.drifting,
+    driftSlipActive: raw.driftSlipActive !== undefined ? raw.driftSlipActive : raw.drifting,
     driftGauge: raw.driftGauge,
+    driftGaugeCommitted: Number(raw.driftGaugeCommitted) || 0,
+    driftGaugePending: Number(raw.driftGaugePending) || 0,
     nitroSlots: raw.nitroSlots,
     boostActive: raw.boostActive,
     boostRemainingMs: raw.boostRemainingMs,
@@ -285,6 +353,7 @@ function formatFastPublicFrame(raw, resolvedSha) {
     steerAngleRad: raw.steerAngleRad,
     exceedGauge: raw.exceedGauge,
     exceedActive: raw.exceedActive,
+    exceedUsable: Boolean(raw.exceedUsable),
     lap: raw.lap,
     lapProgress: raw.lapProgress,
     finished: raw.finished,
@@ -362,6 +431,15 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
     }
   }
 
+  const driftSlipActive = Boolean(telem ? telem.driftSlip : s.driftSlip);
+  const driftGaugeCommitted = telem && Number.isFinite(Number(telem.gaugeCommitted)) ? Number(telem.gaugeCommitted) : 0;
+  const driftGaugePending = telem && Number.isFinite(Number(telem.gaugePending)) ? Number(telem.gaugePending) : 0;
+  const exceedGauge = telem && Number.isFinite(Number(telem.exceedGauge))
+    ? Number(telem.exceedGauge)
+    : (Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0);
+  const exceedActive = Boolean(telem && telem.exceedActive !== undefined ? telem.exceedActive : s.exceedActive);
+  const exceedUsable = Boolean(telem && telem.exceedUsable !== undefined ? telem.exceedUsable : s.exceedUsable);
+
   return normalizePublicFrameState(
     {
       stepDtMs,
@@ -377,8 +455,11 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
       lateralSpeed: dot3(vel, rgt),
       speedKmh: speedMps * 3.6,
       grounded: Boolean(s.grounded),
-      drifting: Boolean(telem ? telem.driftSlip : s.driftSlip),
+      drifting: driftSlipActive,
+      driftSlipActive,
       driftGauge,
+      driftGaugeCommitted,
+      driftGaugePending,
       nitroSlots,
       boostActive: Boolean(telem ? telem.boostActive : s.boostActive),
       boostRemainingMs,
@@ -392,8 +473,9 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
       groundEventKind,
       courseElementId,
       steerAngleRad,
-      exceedGauge: Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0,
-      exceedActive: Boolean(s.exceedActive),
+      exceedGauge,
+      exceedActive,
+      exceedUsable,
       lap: Number.isFinite(Number(s.lap)) ? Number(s.lap) : 0,
       lapProgress,
       finished: Boolean(s.finished),
@@ -492,6 +574,7 @@ export async function createArenaEngine(options = {}) {
   let hasMovableSurfaces = false;
   let obstacleTimeMs = 0;
   let lastObstacleVisualEvalMs = -1;
+  let resolvedVehicleSpec = null;
 
   function ensureLocalQueryEngine() {
     if (!staticGeometry) return null;
@@ -589,6 +672,9 @@ export async function createArenaEngine(options = {}) {
     get obstacleRuntime() {
       return obstacleRuntime;
     },
+    get vehicleSpec() {
+      return resolvedVehicleSpec;
+    },
     async init(initOpts) {
       if (!backend) {
         const rawCtx = options.backendContext || initOpts || options;
@@ -676,6 +762,18 @@ export async function createArenaEngine(options = {}) {
         const h = backend.health();
         if (h && typeof h.sha256 === "string") engineSha256 = h.sha256;
       }
+      const rawCtxKart =
+        (options.backendContext && options.backendContext.kart) ||
+        (initOpts && initOpts.kart) ||
+        options.kart ||
+        null;
+      const kartMeta =
+        backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
+      resolvedVehicleSpec = buildReadOnlyVehicleSpec(
+        (rawCtxKart && rawCtxKart.id) || "demo_kart",
+        rawCtxKart,
+        kartMeta
+      );
       if (initOpts && initOpts.routeSections && !staticGeometry) {
         staticGeometry = initOpts;
       }

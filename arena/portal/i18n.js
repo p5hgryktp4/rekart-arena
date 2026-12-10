@@ -727,14 +727,14 @@ const ZH_BUNDLE = Object.freeze({
     limitsSub: "不管你在本地用 PyTorch、JAX、强化学习、模仿学习还是纯规则，最终提交的都不是训练脚本，而是打包好的一个压缩包（含以下 3 个核心文件）。比赛时云端每 32 毫秒按「读取车态/赛道 → 采样程序 → 决策模型 → 7 个按键」循环驱动赛车：",
     deliverableFiles: [
       {
-        file: "sampler.mjs",
-        role: "前置采样程序（也可编译为 .wasm）",
-        summary: "每步读取赛车状态（对抗赛含对手公开位姿与速度）与完整脱敏纯物理赛道世界（含岔路拓扑、路面/加速带语义与动态障碍），可零射线自建采样或调内置多命中几何库。",
+        file: "sampler.mjs / .wasm",
+        role: "前置采样程序（JS 或 WASI）",
+        summary: "每步读取赛车状态（含漂移集气细分、超载可用与对手包围盒尺寸）、只读车型参数与脱敏纯物理赛道世界（含岔路、传送门标记与动态障碍），内置高速加速几何查询库。",
       },
       {
         file: "model.onnx",
-        role: "训练好的决策模型",
-        summary: "用任意框架训练后导出的标准 ONNX 模型，输入上述特征，直接输出 7 个按键的开关信号。",
+        role: "决策模型（可选配 precompute.onnx）",
+        summary: "用任意框架导出的标准 ONNX 模型，支持多命名输入与原生数据类型（如 uint8 / float16），直接输出 7 个按键信号；可选附带每赛道仅跑 1 次的 precompute.onnx 先验编码器。",
       },
       {
         file: "manifest.json",
@@ -745,19 +745,19 @@ const ZH_BUNDLE = Object.freeze({
     modelLimitRows: [
       {
         item: "采样函数输入",
-        limit: "当前帧公开赛车状态（位姿、速度、接触/路面材质、漂移/氮气/超载与小喷窗口；对抗赛含对手公开位姿速度）+ 完整脱敏纯物理赛道世界（静态碰撞与触发三角网格、全岔路近道拓扑、动态障碍与活动路面；不提供像素画面）；做不做射线完全自由，内置可选多命中射线、多层高度场与局部球体/包围盒/最近点几何工具，统一计入单步 0.5 毫秒预算",
+        limit: "当前帧公开赛车状态（位姿、速度、接触/路面材质、漂移/集气细分、氮气/超载可用与小喷窗口；对抗赛含对手位姿、速度与包围盒尺寸）+ 只读车型参数 + 完整脱敏纯物理赛道世界（静态碰撞与触发网格、含岔路与传送门标记的拓扑、动态障碍与活动路面；不提供像素画面）；内置可选多命中射线、多层高度场与局部球体/包围盒/最近点加速工具",
       },
       {
         item: "采样函数输出",
-        limit: "由选手自由设计的任意数值张量（总大小不超过 64 KB），直接送入你的 model.onnx，不限定特征形态与模型路线",
+        limit: "支持单个或多个命名张量并保留原生数据类型（float32 / uint8 / float16 / int32 / int64，按原生字节合计不超过 256 KB），直接送入 model.onnx，不限定特征形态与模型路线",
       },
       {
         item: "模型输出",
-        limit: "7 位按键控制信号（前、后、左、右、漂移、氮气、超载；可选循环隐状态不超过 16 KB）",
+        limit: "7 位按键控制信号（前、后、左、右、漂移、氮气、超载；支持 3D GRU 与 LSTM 多张量循环隐状态，总计不超过 64 KB）",
       },
       {
         item: "算力与体积上限",
-        limit: "采样每步不超过 0.5 毫秒（缓存 ≤ 64 MB）；标准 ONNX 模型单步不超过 3600 万次乘加、每步推理不超过 2 毫秒；整包压缩不超过 32 MB，不提交 .py/.pt 脚本或自定义车辆参数",
+        limit: "采样 + 推理合并计入每步统一不超过 10 毫秒（单步超时 30 毫秒硬杀，不拆死分项配额）；赛道预计算 ≤ 5 秒 / 缓存 ≤ 128 MB（含可选 precompute.onnx）；模型单步不超过 1.5 亿次乘加；单沙箱内存 1 GB，整包压缩不超过 64 MB，不提交 .py/.pt 脚本或自定义车辆参数",
       },
     ],
     submitGuide: {
@@ -1594,14 +1594,14 @@ const EN_BUNDLE = Object.freeze({
     limitsSub: "No matter how you train locally (PyTorch, JAX, RL, imitation learning, or rules), you never upload training scripts—only one compact zip containing 3 core files. During evaluation, the judge runs \"track/kart state → sampler → ONNX model → 7 keys\" every 32 ms:",
     deliverableFiles: [
       {
-        file: "sampler.mjs",
-        role: "Feature Sampler (or .wasm)",
-        summary: "Reads public vehicle state (plus opponent pose & velocity in battles) and the full anonymized pure-physics track world (branching topology, surface/event tags & dynamic obstacles)—use zero-ray custom math or built-in multi-hit geometry helpers freely.",
+        file: "sampler.mjs / .wasm",
+        role: "Feature Sampler (JS or WASI)",
+        summary: "Reads public vehicle state (including granular drift/gauge, Exceed availability & opponent half-extents), read-only vehicle specs, and the anonymized pure-physics track world (branching topology, portal flags & dynamic obstacles) with built-in WASM SIMD geometry acceleration.",
       },
       {
         file: "model.onnx",
-        role: "Trained Policy Model",
-        summary: "Standard ONNX model exported from any framework; takes your sampler tensor and outputs the 7 key control signals.",
+        role: "Policy Model (+ optional precompute.onnx)",
+        summary: "Standard ONNX model exported from any framework supporting named multi-input tensors and native dtypes (uint8 / float16 / float32) to output the 7 key signals; optionally pair with a one-shot per-track precompute.onnx encoder.",
       },
       {
         file: "manifest.json",
@@ -1612,19 +1612,19 @@ const EN_BUNDLE = Object.freeze({
     modelLimitRows: [
       {
         item: "Sampler Inputs",
-        limit: "Public per-step vehicle state (pose, velocity, contact/surface tags, drift/nitro/Exceed and mini-boost windows; plus public opponent pose & velocity in battles) + full anonymized pure-physics track world (collidable & trigger meshes, full branching shortcut topology, dynamic obstacles & movable surfaces; no RGB camera pixels). Rays are completely optional—build zero-ray custom features or use built-in multi-hit ray, multi-layer heightfield, sphere/box/nearest-point helpers under the unified 0.5 ms per-step budget",
+        limit: "Public per-step vehicle state (pose, velocity, contact/surface tags, granular drift/gauge, nitro/Exceed availability and mini-boost windows; plus opponent pose, velocity & bounding half-extents in battles) + read-only vehicle spec + full anonymized pure-physics track world (collidable & trigger meshes, branching shortcut & portal topology, dynamic obstacles & movable surfaces; no RGB camera pixels) with optional WASM SIMD multi-hit ray, multi-layer heightfield, and sphere/box/nearest-point helpers",
       },
       {
         item: "Sampler Output",
-        limit: "Any custom numeric tensor up to 64 KB total fed directly into your model.onnx—zero restriction on feature layout or model architecture",
+        limit: "Single or named multi-input numeric tensors preserving native dtypes (float32 / uint8 / float16 / int32 / int64, up to 256 KB native bytes total) fed directly into model.onnx—zero restriction on feature layout or model architecture",
       },
       {
         item: "Model Output",
-        limit: "7 key control signals (up, down, left, right, drift, nitro, Exceed; optional recurrent hidden state up to 16 KB)",
+        limit: "7 key control signals (up, down, left, right, drift, nitro, Exceed; supports 3D GRU and multi-tensor LSTM recurrent hidden states up to 64 KB total)",
       },
       {
         item: "Compute & Size Caps",
-        limit: "Sampler ≤ 0.5 ms/step (cache ≤ 64 MB); standard ONNX model ≤ 36M multiply-adds and ≤ 2 ms/step; compressed package ≤ 32 MB, no .py/.pt scripts or custom kart parameters",
+        limit: "Unified sampler + inference budget ≤ 10 ms/step (hard kill 30 ms, no split sampler/model caps); track precompute ≤ 5 s / static cache ≤ 128 MB (including optional precompute.onnx); standard ONNX model ≤ 150M multiply-adds; 1 GB sandbox RAM, compressed package ≤ 64 MB, no .py/.pt scripts or custom kart parameters",
       },
     ],
     submitGuide: {
@@ -2461,14 +2461,14 @@ const KO_BUNDLE = Object.freeze({
     limitsSub: "로컬에서 PyTorch, JAX, 강화학습, 모방 학습 등 무엇으로 훈련하든 훈련 스크립트를 올리는 것이 아니라 아래 3개 핵심 파일이 담긴 압축 파일 1개만 제출합니다. 경기 중 심판기가 32밀리초마다 「트랙/차량 상태 → 샘플러 → ONNX 모델 → 7키 조작」 순으로 실행합니다:",
     deliverableFiles: [
       {
-        file: "sampler.mjs",
-        role: "전처리 샘플러 (.wasm 지원)",
-        summary: "매 스텝 공개 차량 상태(대결 시 상대 위치·속도 포함)와 비식별 순수 물리 트랙 월드(분기·지름길 토폴로지, 노면·가속대 태그, 동적 장애물 포함)를 읽어 무레이 커스텀 특징이나 내장 다중 히트 기하 도구로 자유롭게 텐서를 구성합니다.",
+        file: "sampler.mjs / .wasm",
+        role: "전처리 샘플러 (JS 또는 WASI)",
+        summary: "매 스텝 공개 차량 상태(세분화된 드리프트·게이지, 익시드 가능 여부, 상대 바운딩 크기 포함), 읽기 전용 차량 제원 및 비식별 순수 물리 트랙 월드(분기·포털 표시·동적 장애물 포함)를 읽어 WASM SIMD 가속 기하 도구로 자유롭게 텐서를 구성합니다.",
       },
       {
         file: "model.onnx",
-        role: "훈련된 주행 정책 모델",
-        summary: "어떤 프레임워크에서든 내보낸 표준 ONNX 모델로, 샘플러 텐서를 입력받아 7개 키 제어 신호를 출력합니다.",
+        role: "주행 정책 모델 (선택 precompute.onnx 지원)",
+        summary: "어떤 프레임워크에서든 내보낸 표준 ONNX 모델로, 다중 명명 입력과 네이티브 dtype(uint8 / float16 등)을 그대로 받아 7개 키 신호를 출력하며 트랙당 1회 실행되는 precompute.onnx도 선택적으로 함께 제출할 수 있습니다.",
       },
       {
         file: "manifest.json",
@@ -2479,19 +2479,19 @@ const KO_BUNDLE = Object.freeze({
     modelLimitRows: [
       {
         item: "샘플러 입력",
-        limit: "현재 프레임 공개 차량 상태(위치·자세·속도·접촉/노면 속성·드리프트/부스터/익시드·순부 타이밍, 대결 시 상대 공개 위치·속도 포함) + 비식별 순수 물리 트랙 월드(충돌·트리거 삼각 메시, 전체 분기·지름길 토폴로지, 동적 장애물 및 이동 노면 포함, RGB 화면 픽셀 미제공). 레이캐스트 사용 여부는 완전 자유이며, 무레이 자체 연산이나 내장 다중 히트 레이·다층 높이맵·구/박스/최근접점 도구를 모두 단일 0.5ms 스텝 예산 안에서 자유롭게 사용할 수 있습니다",
+        limit: "현재 프레임 공개 차량 상태(위치·자세·속도·접촉/노면 속성·세분화 드리프트/게이지·부스터/익시드 가능 여부·순부 창, 대결 시 상대 위치·속도·바운딩 크기 포함) + 읽기 전용 차량 제원 + 비식별 순수 물리 트랙 월드(충돌·트리거 메시, 분기·포털 토폴로지, 동적 장애물 및 이동 노면 포함, RGB 픽셀 미제공) 및 선택형 WASM SIMD 다중 히트 레이·다층 높이맵·구/박스/최근접점 도구",
       },
       {
         item: "샘플러 출력",
-        limit: "참가자가 자유롭게 설계해 model.onnx로 넘기는 임의 수치 텐서(총 64 KB 이하) — 특징 형태나 모델 구조 제한 없음",
+        limit: "단일 또는 다중 명명 텐서와 네이티브 dtype(float32 / uint8 / float16 / int32 / int64, 네이티브 바이트 합계 256 KB 이하)을 그대로 model.onnx로 전달 — 특징 형태나 모델 구조 제한 없음",
       },
       {
         item: "모델 출력",
-        limit: "7비트 키 제어 신호(전진, 후진, 좌, 우, 드리프트, 부스터, 익시드; 선택적 순환 은닉 상태 16 KB 이하)",
+        limit: "7비트 키 제어 신호(전진, 후진, 좌, 우, 드리프트, 부스터, 익시드; 3D GRU 및 다중 텐서 LSTM 순환 은닉 상태 합계 64 KB 이하 지원)",
       },
       {
         item: "연산 · 용량 상한",
-        limit: "샘플러 스텝당 0.5 ms 이하(캐시 ≤ 64 MB); 표준 ONNX 모델 스텝당 3,600만 곱셈-덧셈 이하 · 추론 2 ms 이하; 전체 패키지 32 MB 이하, .py/.pt 스크립트 및 임의 차량 파라미터 제출 불가",
+        limit: "샘플링 + 추론 통합 스텝당 10 ms 이하(단일 스텝 강제 종료 30 ms, 개별 분할 상한 폐지); 트랙 사전 계산 ≤ 5초 / 정적 캐시 ≤ 128 MB(선택 precompute.onnx 포함); 표준 ONNX 모델 스텝당 1.5억 곱셈-덧셈 이하; 샌드박스 메모리 1 GB, 전체 패키지 64 MB 이하, .py/.pt 스크립트 및 임의 차량 파라미터 제출 불가",
       },
     ],
     submitGuide: {

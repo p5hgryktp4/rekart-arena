@@ -5,7 +5,7 @@ ReKart Arena Starter Template 02 — Behavioral Cloning Trainer & ONNX Exporter
 Trains a compact 7-bit multi-label racing policy (UP, DOWN, LEFT, RIGHT, SHIFT,
 CTRL, EXCEED_X) on 32-dim observations matching `02_bc_colab/sampler.mjs`,
 exports standard ONNX Opset 17 (optional INT8 dynamic quantization), verifies
-Arena v2 hard caps (<= 36M MACs, <= 32 MB package, h_state <= 16 KB), and emits
+Arena v2 Route A hard caps (<= 150M MACs, <= 64 MB package, h_state <= 64 KB), and emits
 a complete `manifest.json` + `sampler.mjs` + `model.onnx` submission directory.
 
 Usage:
@@ -28,10 +28,10 @@ from torch.utils.data import DataLoader, TensorDataset
 
 OBS_DIM = 32
 ACTION_BITS = 7
-MAX_MACS = 36_000_000
-MAX_PACKAGE_BYTES = 33_554_432
-MAX_HIDDEN_STATE_BYTES = 16_384
-MAX_OBS_BYTES = 65_536
+MAX_MACS = 150_000_000
+MAX_PACKAGE_BYTES = 67_108_864
+MAX_HIDDEN_STATE_BYTES = 65_536
+MAX_OBS_BYTES = 262_144
 SUPPORTED_ENGINES = ("rekart_phys", "kartsim")
 
 
@@ -63,7 +63,7 @@ class BCPolicyMLP(nn.Module):
 
 
 class BCPolicyRecurrent(nn.Module):
-    """Recurrent policy with explicit bounded hidden state (h_in -> h_out, <= 16 KB)."""
+    """Recurrent policy with explicit bounded hidden state (h_in -> h_out, <= 64 KB)."""
 
     def __init__(
         self,
@@ -245,12 +245,12 @@ def export_submission(
     hidden_state_bytes = recurrent_state_dim * 4
     if hidden_state_bytes > MAX_HIDDEN_STATE_BYTES:
         raise ValueError(
-            f"Recurrent hidden state ({hidden_state_bytes} B) exceeds 16 KB limit ({MAX_HIDDEN_STATE_BYTES} B)"
+            f"Recurrent hidden state ({hidden_state_bytes} B) exceeds 64 KB limit ({MAX_HIDDEN_STATE_BYTES} B)"
         )
 
     obs_bytes = OBS_DIM * 4
     if obs_bytes > MAX_OBS_BYTES:
-        raise ValueError(f"Observation size ({obs_bytes} B) exceeds 64 KB limit")
+        raise ValueError(f"Observation size ({obs_bytes} B) exceeds 256 KB limit")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     model_cpu = model.to("cpu").eval()
@@ -316,7 +316,7 @@ def export_submission(
 
     total_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
     if total_bytes > MAX_PACKAGE_BYTES:
-        raise ValueError(f"Submission directory ({total_bytes:,} B) exceeds 32 MB limit")
+        raise ValueError(f"Submission directory ({total_bytes:,} B) exceeds 64 MB limit")
 
     print(
         f"[EXPORT] Ready at {out_dir} | macs={macs:,} | h_state={hidden_state_bytes} B "

@@ -27,8 +27,8 @@ export const UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
 export const TEE_PLATFORM_AMD_SEV_SNP = "amd-sev-snp";
 
 export const DAILY_COMPUTE_POINTS_LIMIT = 100;
-export const MAX_PACKAGE_BYTES = 33_554_432; // 32 MB
-export const MAX_BODY_BYTES = 48 * 1024 * 1024; // 48 MB JSON (covers base64 of 32 MB ciphertext)
+export const MAX_PACKAGE_BYTES = 67_108_864; // 64 MB (Route A)
+export const MAX_BODY_BYTES = 96 * 1024 * 1024; // 96 MB JSON (covers base64 of 64 MB ciphertext)
 export const KV_CHUNK_CHARS = 16 * 1024 * 1024; // 16 MiB per KV chunk (< 25 MiB KV cap)
 export const RETENTION_TTL_SECONDS = 45 * 24 * 3600; // 45 days for TT submissions; battle models retained long-term until purge
 export const MAX_ACTIVE_BATTLE_POOL = 32;

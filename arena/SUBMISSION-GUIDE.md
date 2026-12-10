@@ -1,6 +1,6 @@
 # ReKart Arena 模型与采样函数提交与上传指南 (`arena/SUBMISSION-GUIDE.md`)
 
-本指南面向参赛开发者及本地 AI 编程助手，提供将自研 **采样函数 (`sampler.mjs` / `sampler.wasm`)** 与 **ONNX 模型 (`model.onnx`)** 组装、本地预检、打包并在验证硬件证明后完成零知识加密上传的完整工具与接口规范。
+本指南面向参赛开发者及本地 AI 编程助手，提供将自研 **采样函数 (`sampler.mjs` / WASI `sampler.wasm`)**、**ONNX 策略模型 (`model.onnx`)** 与可选 **每赛道一次性预计算模型 (`precompute.onnx`)** 组装、本地预检、打包并在验证硬件证明后完成零知识加密上传的完整工具与接口规范。
 
 <!-- COMPATIBILITY-NOTICE:START -->
 > **兼容性与非官方免责声明（Compatibility & Non-Affiliation Notice）**
@@ -34,6 +34,7 @@ node arena/cli/rekart-arena.mjs prepare \
 - `--engine <rekart_phys|kartsim>`：目标物理引擎（默认 `rekart_phys` 进入主榜；`kartsim` 归入独立分榜，需同时提供 `--kartsim-path` 才可 `--verify`）。
 - `--kart-id <id>`：合法车型编号（演示试跑填 `demo_kart`，正式打榜填经本地验证的官方车型编号；严禁提交自定义车参）。
 - `--declared-tas`：若提交物属于 TAS 策略，可显式自声明（计时赛不禁止 TAS，榜单会标注 `TAS` 标签）。
+- `--precompute-model <file>`：可选，每条赛道开赛前仅执行 1 次的静态预计算 ONNX 模型（如全图编码器 `GlobalTrackEncoder`，自动打包为 `precompute.onnx` 并计入 `5000 ms / 128 MB` 预计算预算）。
 - `--extra <file>`：可重复指定同目录内采样函数依赖的本地纯 JS 辅助模块（禁止 `.py`/`.pt`/`.so` 等黑名单后缀）。
 - `--force`：覆盖已有的 `--out` 目录。
 
@@ -49,8 +50,8 @@ node arena/cli/rekart-arena.mjs verify ./my_submission
 1. 清单字段、禁用车型黑名单（`arena/byoa/banned-karts.json`）与车型哈希存在性检查；
 2. 文件后缀与二进制魔数安全扫描（拦截 `.pt`/`.pth`/`.pkl`/`.py`/`.so`/`.dll` 等）；
 3. 采样函数静态导入审计（禁止网络/文件系统/子进程/动态代码执行等危险模块）；
-4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、MACs `<= 36,000,000`、`obsBytes <= 64 KB`、`hiddenStateBytes <= 16 KB`）；
-5. 真实 `rekart_phys.wasm` 实跑 64 步（约 2 秒）验证采样耗时（P99 `<= 0.5 ms`、硬杀 `3.0 ms`）、端到端推理耗时与两次重放逐帧确定性校验。
+4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、多输入与原生 dtype 识别、MACs `<= 150,000,000`、`obsBytes <= 256 KB`、`hiddenStateBytes <= 64 KB`，可选 `precompute.onnx` `<= 5B MACs`）；
+5. 真实 `rekart_phys.wasm` 实跑 64 步（约 2 秒）验证统一端到端单步延迟（`E2E P99 <= 10.0 ms`、单步硬杀 `30.0 ms`，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
 
 > **注意：`verify` 仅做 64 步合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
 >
@@ -112,13 +113,14 @@ node arena/cli/rekart-arena.mjs submit ./submission.zip \
 
 ## 2. 提交目录结构与 `manifest.json` 规范
 
-标准提交目录（或 `submission.zip` 根目录）包含以下核心文件（总压缩体积 `<= 32 MB`）：
+标准提交目录（或 `submission.zip` 根目录）包含以下核心文件（总压缩体积 `<= 64 MB`）：
 
 ```text
 my_submission/
-├── manifest.json     # 提交清单（schema: "rekart-arena-submission/v2"）
-├── sampler.mjs       # 前置采样函数（ESM；或 WASI sampler.wasm）
-└── model.onnx        # 标准 ONNX 推理模型（Opset 17..21）
+├── manifest.json       # 提交清单（schema: "rekart-arena-submission/v2"）
+├── sampler.mjs         # 前置采样函数（ESM；或 WASI preview1 编译产物 sampler.wasm）
+├── model.onnx          # 标准 ONNX 推理模型（Opset 17..21，支持多输入/原生 dtype/多隐状态）
+└── precompute.onnx     # 可选：每赛道开赛前仅运行 1 次的赛道先验编码器
 ```
 
 完整 `manifest.json` 示例：
@@ -152,38 +154,45 @@ my_submission/
 | `kartId` | 官方合法车型编号（字符串）；严禁内联任何自定义车辆物理参数对象 |
 | `stepDtMs` | 固定 `32`（`31.25 Hz`） |
 | `speedTier` | 固定 `"official_default"` |
-| `sampler` | `{ "path": "sampler.mjs" \| "sampler.wasm", "format": "mjs" \| "wasi" }` |
-| `model` | `{ "path": "model.onnx", "opset": 17..21 }` |
-| `obsBytes` | 单步采样输出张量字节数（`1 .. 65536`，即 `<= 64 KB`） |
-| `hiddenStateBytes` | 可选循环隐状态总字节数（`0 .. 16384`，即 `<= 16 KB`） |
+| `sampler` | `{ "path": "sampler.mjs" \| "sampler.wasm", "format": "mjs" \| "wasi" \| "wasm" }` |
+| `model` | `{ "path": "model.onnx", "opset": 17..21, "obsInputs"?: [...], "statePairs"?: [...], "precomputePath"?: "precompute.onnx" }` |
+| `precomputeModel` | 可选：`{ "path": "precompute.onnx", "opset": 17..21 }`（每条赛道开赛前仅运行 1 次） |
+| `obsBytes` | 单步所有观测输入张量按**原生 dtype** 合计的字节数（`1 .. 262144`，即 `<= 256 KB`；如 `uint8` 按 1 B/元素计，不强转 FP32） |
+| `hiddenStateBytes` | 可选循环隐状态所有张量总字节数（`0 .. 65536`，即 `<= 64 KB`；支持 3D GRU 与 LSTM `(h, c)` 多张量状态） |
 | `declaredTas` | 可选布尔值；若为 `true`，计时赛直接标记为 `TAS` |
 
 ---
 
-## 3. 采样函数契约 (`sampler.mjs`)
+## 3. 采样函数契约 (`sampler.mjs` / WASI `sampler.wasm`)
 
-`sampler.mjs` 在物理断网、无文件系统访问权限的独立子进程中运行，必须导出纯确定性函数（不得使用非确定性随机数或外部 I/O）。
+`sampler.mjs` 与 `sampler.wasm`（Node 内置 `node:wasi` preview1 沙箱，零目录挂载 `preopens: {}`、零环境变量、256 MB 线性内存上限）均在物理断网、无文件系统访问权限的独立子进程中运行，必须导出纯确定性函数（不得使用非确定性随机数或外部 I/O）。
 
-赛事采用 **Data-First（数据优先）+ 沙箱内零 IPC 可选查询库** 架构：保持无头纯物理（不提供原始像素画面）与单步 `0.5 ms` 预算，同时把**完整脱敏纯物理赛道世界**直接送入沙箱——**做不做射线、打多少层、自建空间索引还是离线烘焙查找表，全部由参赛者自由决定**。
+赛事采用 **Data-First（数据优先）+ WASM SIMD128 加速零 IPC 几何引擎** 架构：保持无头纯物理（不提供原始像素画面），取消采样/推理独立死预算，合并为**统一单步端到端预算 `E2E P99 <= 10.0 ms`（单步硬杀 `30.0 ms`）**——选手可自由权衡复杂几何特征工程（如 2,048 射线 / 多层 BEV / `precompute.onnx`）与网络深度。
 
 ```js
 /**
- * 赛道载入时调用一次（可选）：
- * 接收完整脱敏静态物理赛道世界 `trackWorld`，可离线构建 BVH / SDF / 最优线 / 局部查找表。
- * 耗时 <= 2000 ms，缓存 <= 64 MB。
- * 可选返回 `subscribe` 声明是否需要每步接收完整动态障碍三角形（默认仅传轻量 AABB + 速度）。
+ * 赛道载入时调用一次（可选，支持 async）：
+ * 接收完整脱敏静态物理赛道世界 `trackWorld`、只读冻结车型规格 `vehicleSpec`、
+ * 以及可选预计算模型上下文 `precomputeCtx`。
+ * 总耗时 <= 5000 ms，静态缓存 <= 128 MB（含可选 precompute.onnx 一次性推理）。
  */
-export function precompute(trackWorld) {
+export async function precompute(trackWorld, vehicleSpec, precomputeCtx) {
   // trackWorld: {
   //   positions: Float32Array,    // 静态可碰撞面 + 事件触发面世界坐标顶点 (Z-up)
   //   indices: Uint32Array,       // 三角索引（已对齐右手世界法向，已剔除纯装饰模型与全部美术信息）
   //   triMeshIds: Uint16Array,    // 每个三角形对应的 meshes[] 索引
-  //   meshes: [...],              // 每组纯物理元数据：layer, surfaceCode, specialSurface, railSurfaceId, eventKind, eventParams, bounds, collidable, movable
-  //   courseGraph: {              // 完整赛道拓扑图（含全部岔路/近道分支 next[]/prev[]、过门左右边界与宽度 gate.width、复位面）
+  //   meshes: [...],              // 纯物理元数据：layer, surfaceCode, specialSurface, railSurfaceId, eventKind, eventParams, bounds, collidable, movable
+  //   courseGraph: {              // 完整赛道拓扑图（含岔路/近道 next[]/prev[]、gate.width、匿名化传送门标记 isPortal、复位面）
   //     startElementId, finishElementId, elements, resetTriangles
   //   },
   //   routeSections, bounds, startPose, laps
   // }
+  // vehicleSpec (只读冻结): {
+  //   schema, kartId, mass, halfExtents: [hx, hy, hz],
+  //   geometry: { halfWidth, halfLength, halfHeight }, core, runtime
+  // }
+  // 若 manifest 声明了 precomputeModel，可在此调用一次：
+  // const staticOut = await precomputeCtx.runPrecomputeModel({ track_tokens: ... });
   return {
     cacheBytes: 0,
     subscribe: {
@@ -194,39 +203,46 @@ export function precompute(trackWorld) {
 
 /**
  * 每 32 ms 物理步调用一次（必选）：
- * 返回固定大小的 Float32Array / TypedArray（字节数须与 manifest.obsBytes 一致，<= 64 KB）。
- * P99 耗时 <= 0.5 ms（单步超时 3.0 ms 硬杀）；自定义代码与内置查询库均在沙箱内统一计入该 0.5 ms 预算。
- * 可完全不调用 `queries`（零射线模式，懒加载 BVH 零开销）。
+ * 返回单个 TypedArray（向后兼容）或命名张量字典 `{ img: Uint8Array, ego: Float32Array, ... }`，
+ * 原生 dtype 字节总和须与 manifest.obsBytes 一致（<= 256 KB），支持 float32 / uint8 / float16(Uint16Array) / int32 / int64(BigInt64Array)。
+ * 采样 + 推理合并计入统一 E2E P99 <= 10.0 ms（单步硬杀 30.0 ms）。
  */
 export function sample(frameState, queries, opponents = [], dynamicWorld = null) {
   const obs = new Float32Array(16);
-  // ... 自由构造任意特征向量、2D/3D 栅格、局部点云或无射线查表特征 ...
+  // 推荐高性能批量射线写法（直接命中 Zig WASM SIMD128 BVH，2048 射线 < 0.4 ms）：
+  // const hits = queries.queryRaysBatch(flatOriginsF32, flatDirsF32, 120.0, { flags: 0, packed: true });
   return obs;
 }
 ```
+
+### WASI `sampler.wasm` 原生 ABI（C / Rust / Zig）
+
+可将高性能 C / Rust / Zig 采样器编译为 WASI Preview1 Reactor（例如 `zig cc -target wasm32-wasi -Os -mexec-model=reactor -Wl,--export-memory -o sampler.wasm sampler.c`）：
+- **必需导出**：`memory`、`arena_precompute(worldPtr, worldLen, vehPtr, vehLen) -> i32`、`arena_sample(framePtr, frameBytes, oppPtr, oppCount, outPtr, outCap) -> writtenBytes`（另可选 `arena_alloc` / `arena_free` 或静态指针导出 `arena_frame_ptr` / `arena_opp_ptr` / `arena_out_ptr`）。
+- **只读宿主导入 (`arena_env`)**：
+  - `query_rays_batch(origPtr, dirPtr, maxDistF32, rayCount, flags, layerMask, outPtr) -> hitCount`（每条写 `float32[5]`: `[dist, nx, ny, nz, surfaceCode]`）
+  - `query_heightfield_batch(ptsPtr, count, zRefOffset, maxDrop, flags, layerMask, outPtr) -> hitCount`（每点写 `float32[5]`: `[z, nx, ny, nz, surfaceCode]`）
+  - `query_course_nearest(px, py, pz, outPtr) -> 0|1`（写 `float32[9]`: `[dist, cx, cy, cz, tx, ty, tz, elementId, gateWidth]`）
+- **输入布局**：`framePtr` 为 `ArenaFrameV1`（40 × `float32` = 160 B），`oppPtr` 为最多 8 辆对手（每辆 16 × `float32` = 64 B，末尾含 `halfExtents`），`worldPtr` 为 `RKW3` 二进制赛道包，`vehPtr` 为冻结 `vehicleSpec` UTF-8 JSON；多输入模型按 ONNX 输入顺序紧密拼接写入 `outPtr` 即可由运行时自动按原生 dtype 解包。
 
 ### 可用输入边界
 
 1. **`frameState`（`rekart-arena-public-frame/v2`，Z-up 右手坐标系）**：
    - 位姿与运动学：`timeMs`、`position [x,y,z]`、`velocity [vx,vy,vz]`、`angularVelocity [wx,wy,wz]`、`orientation [w,x,y,z]`、`forward`、`right`、`up`、`speedKmh`、`forwardSpeed`、`lateralSpeed`、`steerAngleRad`
-   - 漂移、氮气与超载：`grounded`、`drifting`、`driftGauge`、`nitroSlots`、`boostActive`、`boostRemainingMs`、`miniBoostReady`、`miniBoostWindowMs`、`miniBoostActiveMs`、`dualBoostActive`、`exceedGauge`、`exceedActive`
+   - 漂移、氮气与超载：`grounded`、`drifting`、`driftSlipActive`、`driftGauge`、`driftGaugeCommitted`、`driftGaugePending`、`nitroSlots`、`boostActive`、`boostRemainingMs`、`miniBoostReady`、`miniBoostWindowMs`、`miniBoostActiveMs`、`dualBoostActive`、`exceedGauge`、`exceedActive`、`exceedUsable`
    - 接触与进度：`wallContact`、`wallContactCount`、`groundSurfaceCode`、`groundEventKind`、`courseElementId`、`lap`、`lapProgress`、`finished`
-2. **`trackWorld`（静态，开赛前传入 `precompute`）与 `dynamicWorld`（动态，每步第 4 参数）**：
-   - 静态：仅含参与物理碰撞的赛道三角网格 + 事件触发面（加速带、跳板、特殊路面、重置区等，已剥离装饰模型、贴图、UV 与原版名称），外加完整含近道岔路的 `courseGraph`；
-   - 动态：`dynamicWorld.dynamicObstacles`（默认每步提供全部动态障碍物的紧凑 `min/max/center/velocity` AABB 列表；在 `precompute` 声明 `subscribe: { dynamicObstacleTriangles: true }` 后额外提供精确世界坐标三角形 `triangles` 与 `velocities`）、`movableSurfaces`（活动桥/移动路面实时三角形与速度）、`eventZones`（动态事件触发面）。
-3. **`queries`（可选沙箱内零 IPC 几何库，无“单次最近命中”和“调用次数”硬卡）**：
+2. **`trackWorld`（静态，开赛前传入 `precompute`）、`vehicleSpec`（只读冻结车参）与 `dynamicWorld`（动态，每步第 4 参数）**：
+   - 静态：仅含参与物理碰撞的赛道三角网格 + 事件触发面（已剥离装饰模型、贴图、UV 与原版名称），外加完整含近道岔路与匿名化传送门布尔标记 `isPortal` 的 `courseGraph`；
+   - 只读车参：`vehicleSpec` 提供所选官方车型的只读质量、碰撞半尺寸 `halfExtents: [hx, hy, hz]` 与标准核心/运行时参数（严禁覆盖篡改）；
+   - 动态：`dynamicWorld.dynamicObstacles`（默认提供全部动态障碍物紧凑 AABB 与速度；声明 `subscribe: { dynamicObstacleTriangles: true }` 后额外提供精确世界坐标三角形与速度）、`movableSurfaces`（活动路面）、`eventZones`（动态事件面）。
+3. **`queries`（WASM SIMD128 BVH 加速的沙箱内零 IPC 几何库）**：
    - **完全可选**：不调用任何方法时，内置空间索引（BVH）不会构建，零额外耗时与内存；
-   - **多命中射线 & 高度场**：
-     - `queries.queryRaysBatch(origins, dirs, maxDist, optsOrFlags)`（支持 `allHits: true`、`layerMask`、`maxHitsPerRay`）与快捷方式 `queries.queryRaysAllBatch(origins, dirs, maxDist, opts)`——按距离返回沿途全部命中（天然穿透立交桥多层与事件面），每条命中均携带 `layer`、`surfaceCode`、`specialSurface`、`railSurfaceId`、`eventKind`、`velocity`；
-     - `queries.queryHeightfieldBatch(points, { zRefOffset, maxDrop, allHits, zMin, zMax, layerMask })`——支持单层或 `allHits: true` 多层高度切片；
-   - **非射线几何原语**：
-     - `queries.queryAabbTriangles(min, max, opts)`：返回局部包围盒内所有静态/动态三角形及语义；
-     - `queries.querySphereOverlap(center, radius, opts)`：返回球体半径内按距离排序的所有表面接触点；
-     - `queries.queryNearestPoint(point, { maxDist, layerMask })`：查询任意点到赛道/障碍的精确最近表面点与法向；
-     - `queries.queryCourseNearest(point, { allBranches })` & `queries.queryCourseGraph()`：支持主线或全岔路近道拓扑投影。
+   - **紧凑高速模式**：`queryRaysBatch` 与 `queryHeightfieldBatch` 除数组写法外，均支持传入扁平 `Float32Array` 并设 `{ packed: true }`，直接命中 `arena_bvh.wasm` SIMD128 内核（2,048 射线实测 `< 0.4 ms`）；
+   - **多命中射线 & 高度场**：`queryRaysBatch(..., { allHits: true, layerMask, maxHitsPerRay })` / `queryRaysAllBatch` / `queryHeightfieldBatch(..., { zRefOffset, maxDrop, allHits, zMin, zMax, layerMask })`；
+   - **非射线几何原语**：`queryAabbTriangles`、`querySphereOverlap`、`queryNearestPoint`、`queryCourseNearest(point, { allBranches })`（含 `isPortal`）与 `queryCourseGraph()`。
 4. **`opponents`（第 3 参数，公开对手状态数组，亦同步于 `dynamicWorld.opponents`）**：
-   - 单车计时赛（Time Trial）和本地单车预检固定为空数组 `[]`；
-   - 8 车对抗赛传入除己方外其余车辆的公开状态对象数组，每辆车包含：`slotIndex`、`position [x,y,z]`、`orientation [w,x,y,z]`、`velocity [vx,vy,vz]`、`speedKmh`、`lap`、`lapProgress`、`finished`（绝不包含对手按键、集气、氮气槽或模型内部状态）。
+   - 单车计时赛固定为空数组 `[]`；
+   - 8 车对抗赛传入除己方外其余车辆的公开状态对象数组，每辆车包含：`slotIndex`、`position [x,y,z]`、`orientation [w,x,y,z]`、`velocity [vx,vy,vz]`、`speedKmh`、`lap`、`lapProgress`、`finished`、`halfExtents [hx,hy,hz]`（绝不包含对手按键、集气、氮气槽或模型内部状态）。
 
 参考实现：
 - 零训练规则示例：[`arena/starter-kit/01_rule_bot/sampler.mjs`](./starter-kit/01_rule_bot/sampler.mjs)
@@ -235,13 +251,15 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 
 ---
 
-## 4. 模型契约 (`model.onnx`) 与硬上限
+## 4. 模型契约 (`model.onnx` + 可选 `precompute.onnx`) 与硬上限（路线 A：多核 CPU TEE）
 
 - **标准格式**：ONNX Opset `17..21`（IR `4..12`），所有输入/输出张量必须为**具体静态正整数维度**（禁止 `-1` / 符号动态维度），仅允许官方 `ai.onnx` 算子白名单（禁止 CustomOp、`Loop`/`Scan`、`Einsum`、`FunctionProto`）。
+- **多输入与原生 dtype 透传**：支持任意多个命名观测输入（如 `{ img: [1,9,32,64], ego: [1,47], opp: [1,7,6] }` 或 `{ bev: uint8[1,10,48,36], vec: [1,204], global_ctx: [1,384] }`），运行时严格保留 ONNX 真实 N-D 维度与原生 dtype（`float32` / `uint8` / `int8` / `float16` / `int32` / `int64`），不再强转 `Float32Array` 或压平为 2D；总观测上限 **`256 KB`**。
 - **输出动作空间**：主输出为 7 维按键信号（`logits > 0` 或概率 `> 0.5` 触发），依次对应 7-bit 按键掩码 `0x7F`：
   - `0`: `UP`（前进 / 小喷） · `1`: `DOWN`（刹车 / 倒车） · `2`: `LEFT`（左转） · `3`: `RIGHT`（右转） · `4`: `SHIFT`（漂移） · `5`: `CTRL`（氮气） · `6`: `EXCEED_X`（V1 氮气超载）。
-- **可选循环隐状态**：允许额外的状态输入/输出张量（如 GRU/LSTM 隐状态），总大小 `<= 16 KB`（`16,384` 字节）。
-- **硬性算力预算**：单步乘加 `<= 36,000,000 MACs`、单核推理 P99 `<= 2.0 ms`、端到端 P99 `<= 2.5 ms`（单步硬杀 `8.0 ms`）、整包压缩体积 `<= 32 MB`。
+- **多张量循环隐状态**：支持 3D GRU（如 `[1, 1, 256]`）与 LSTM 双隐状态（`h_in/h_out` + `c_in/c_out`），第 0 步由评测机自动按模型真实 shape/dtype 零初始化并绑定；全部隐状态张量总大小 **`<= 64 KB`**（`65,536` 字节）。
+- **可选 `precompute.onnx`**：每条赛道开赛前仅运行 1 次（如 GNN / Transformer / `GlobalTrackEncoder` 赛道先验编码），计入 **`5,000 ms / 128 MB`** 预计算预算（单次算力上限 `5B MACs`），输出静态张量直接传回 `sampler` 供每步 `O(1)` 查询。
+- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT）**：单步乘加 **`<= 150,000,000 MACs`**、**统一端到端 `E2E P99 <= 10.0 ms`**（单步硬杀 **`30.0 ms`**，取消 0.5/2.0 ms 独立卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
 
 ---
 
@@ -273,8 +291,8 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 |---|---|---|
 | `ONNX_DISALLOWED_OP` / `ONNX_CUSTOM_DOMAIN_FORBIDDEN` | 模型含自定义算子或非白名单算子（如 `Einsum`/`Loop`） | 导出标准 Opset 17–21 图并改用标准 `MatMul`/`Gemm`/`Conv` 等算子 |
 | `DYNAMIC_SHAPE_FORBIDDEN` | ONNX 输入或中间张量含动态维度 | 导出时固定 `batch_size = 1` 且关闭 `dynamic_axes` |
-| `MACS_BUDGET_EXCEEDED` | 单步计算量超过 `36,000,000 MACs` | 裁剪网络宽度/通道数或改用更轻量的特征表示 |
-| `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS/WASM 数学运算、传入的纯物理赛道数据与沙箱内只读 `queries` 工具 |
-| `SAMPLER_LATENCY_EXCEEDED` | 采样单步 P99 超过 `0.5 ms` | 复用预分配 `Float32Array`、减少冗余射线并将静几何索引移至 `precompute` |
+| `MACS_BUDGET_EXCEEDED` | 单步计算量超过 `150,000,000 MACs` | 裁剪网络宽度/通道数或改用更轻量的特征表示 |
+| `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS/WASI 数学运算、传入的纯物理赛道数据与沙箱内只读 `queries` 工具 |
+| `E2E_STEP_P99_EXCEEDED` / `E2E_STEP_HARD_KILL` | 采样 + 推理统一端到端 P99 超过 `10.0 ms`（或单步超时 `30.0 ms`） | 使用 `packed: true` WASM SIMD BVH 批量查询、复用预分配 TypedArray、或将重计算移至 `precompute` / `sampler.wasm` / `precompute.onnx` |
 | `BANNED_KART_ID` / `UNKNOWN_KART_ID` | 使用了禁用车型或未登记车型编号 | 更换为 `official-hashes.json` 中的合法车型编号（试跑用 `demo_kart`） |
 | `TEE_MEASUREMENT_MISMATCH` | 云端证明指纹与 `--expected-measurement` 不一致 | **立即停止上传**；核对开源评测机版本与 `arena/judge/SECURITY-PROOF.md` |

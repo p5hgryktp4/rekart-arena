@@ -24,6 +24,7 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  buildReadOnlyVehicleSpec,
   createArenaEngine,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
@@ -53,9 +54,12 @@ import {
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 
 import {
-  createSimpleOnnxRunner,
-  parseOnnxModelProto,
-} from "../cli/onnx-static-audit.mjs";
+  createUnifiedOnnxRunner,
+  extractSamplerOutput,
+  logitsToActionMask7Bit,
+  obsPayloadToRunnerInput,
+} from "../cli/onnx-runtime-bridge.mjs";
+import { createWasiSamplerHandle } from "../cli/wasi-sampler-runtime.mjs";
 import { buildSyntheticArenaTrack } from "../cli/rekart-arena-verify.mjs";
 import {
   buildGhostRecordFromFrames,
@@ -290,103 +294,22 @@ function loadKartSpecForReplay({ packDir = null, kartId = "demo_kart" } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Submission Controller Loader (reuses onnx-static-audit pure-JS runner)
+// Submission Controller Loader (uses unified onnx-runtime-bridge)
 // ---------------------------------------------------------------------------
 
-function logitsToActionMask7Bit(logits) {
-  let mask = 0;
-  const n = Math.min(7, logits ? logits.length : 0);
-  for (let i = 0; i < n; i += 1) {
-    if (Number.isFinite(logits[i]) && logits[i] > 0) {
-      mask |= 1 << i;
-    }
-  }
-  return mask & ARENA_CONTROL_BITS.MASK;
-}
-
-async function tryCreateOnnxRuntimeNodeRunner(modelBytes) {
-  let ort;
-  try {
-    ort = await import("onnxruntime-node");
-  } catch {
-    return null;
-  }
-  const InferenceSession = ort.InferenceSession || (ort.default && ort.default.InferenceSession);
-  const Tensor = ort.Tensor || (ort.default && ort.default.Tensor);
-  if (!InferenceSession || !Tensor) return null;
-
-  const session = await InferenceSession.create(modelBytes, {
-    executionProviders: ["cpu"],
-    intraOpNumThreads: 1,
-    interOpNumThreads: 1,
-  });
-  const inputNames = Array.isArray(session.inputNames) ? session.inputNames : [];
-  const outputNames = Array.isArray(session.outputNames) ? session.outputNames : [];
-  const hiddenRx = /^(?:h_state|h_in|h_out|c_in|c_out|hx|cx|hy|cy|hidden(?:_state|_in|_out)?|state(?:_in|_out)?|rnn_state)(?:[_.\-]\w+)?$/i;
-  const hiddenInputName = inputNames.find((n) => hiddenRx.test(n)) || null;
-  const primaryInputName = inputNames.find((n) => n !== hiddenInputName) || inputNames[0];
-  const hiddenOutputName = outputNames.find((n) => hiddenRx.test(n)) || null;
-  const primaryOutputName = outputNames.find((n) => n !== hiddenOutputName) || outputNames[0];
-
-  return {
-    backend: "onnxruntime-node",
-    async run(obs, hiddenState) {
-      const f32Arr = obs instanceof Float32Array ? obs : Float32Array.from(obs);
-      const feeds = {
-        [primaryInputName]: new Tensor("float32", f32Arr, [1, f32Arr.length]),
-      };
-      if (hiddenInputName && hiddenState) {
-        const h32 = hiddenState instanceof Float32Array ? hiddenState : Float32Array.from(hiddenState);
-        feeds[hiddenInputName] = new Tensor("float32", h32, [1, h32.length]);
-      }
-      const res = await session.run(feeds);
-      const logitsTensor = res[primaryOutputName];
-      const hOutTensor = hiddenOutputName ? res[hiddenOutputName] : null;
-      return {
-        logits: logitsTensor && logitsTensor.data ? logitsTensor.data : new Float32Array(7),
-        hiddenState: hOutTensor && hOutTensor.data ? hOutTensor.data : null,
-      };
-    },
-  };
-}
-
-async function createOnnxInferenceRunner(modelBytes) {
-  const modelProto = parseOnnxModelProto(modelBytes);
-  const simple = createSimpleOnnxRunner(modelProto);
-  if (simple && simple.supported) {
-    return {
-      backend: "pure-js-onnx",
-      run(obs, hiddenState) {
-        return simple.run(obs, hiddenState);
-      },
-    };
-  }
-  const ortRunner = await tryCreateOnnxRuntimeNodeRunner(modelBytes);
-  if (ortRunner) return ortRunner;
-  const unsupported =
-    simple && Array.isArray(simple.unsupportedOps) ? simple.unsupportedOps.join(", ") : "unknown";
-  throw new Error(`ONNX model uses ops unsupported by built-in pure-JS runner: ${unsupported}`);
+async function createOnnxInferenceRunner(modelBytes, opts = {}) {
+  return createUnifiedOnnxRunner(modelBytes, opts);
 }
 
 function extractSampleOutput(rawSample) {
-  if (rawSample instanceof Float32Array || rawSample instanceof Uint8Array) {
-    const debugPrimitives =
-      rawSample.debugPrimitives !== undefined && rawSample.debugPrimitives !== null
-        ? rawSample.debugPrimitives
-        : null;
-    return { obs: rawSample, debugPrimitives };
+  const extracted = extractSamplerOutput(rawSample);
+  if (!extracted) {
+    throw new Error("sampler.sample() must return a TypedArray, named map { name: TypedArray }, or { obs, debugPrimitives? }");
   }
-  if (rawSample && typeof rawSample === "object") {
-    const obs = rawSample.obs;
-    if (obs instanceof Float32Array || obs instanceof Uint8Array) {
-      const debugPrimitives =
-        rawSample.debugPrimitives !== undefined && rawSample.debugPrimitives !== null
-          ? rawSample.debugPrimitives
-          : null;
-      return { obs, debugPrimitives };
-    }
-  }
-  throw new Error("sampler.sample() must return Float32Array, Uint8Array, or { obs, debugPrimitives? }");
+  return {
+    obs: obsPayloadToRunnerInput(extracted),
+    debugPrimitives: extracted.debugPrimitives || null,
+  };
 }
 
 function normalizeEntrySpec(rawEntry, idx, defaultKartId) {
@@ -469,7 +392,7 @@ function extractZipToTempDir(zipPath) {
   return stagingDir;
 }
 
-async function loadSubmissionController(entrySpec, staticGeometry) {
+async function loadSubmissionController(entrySpec, staticGeometry, packDir = null) {
   if (entrySpec.kind === "builtin") {
     return {
       label: entrySpec.label,
@@ -502,6 +425,10 @@ async function loadSubmissionController(entrySpec, staticGeometry) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     const samplerRel = manifest?.sampler?.path || "sampler.mjs";
     const modelRel = manifest?.model?.path || "model.onnx";
+    const preModelRel =
+      typeof manifest?.precomputeModel === "string"
+        ? manifest.precomputeModel
+        : manifest?.precomputeModel?.path || manifest?.model?.precomputePath || null;
     const samplerPath = resolveContainedFile(subRoot, samplerRel);
     const modelPath = resolveContainedFile(subRoot, modelRel);
 
@@ -512,38 +439,107 @@ async function loadSubmissionController(entrySpec, staticGeometry) {
       throw new Error(`Submission missing ONNX model at ${modelPath}`);
     }
 
-    const importTag = `${Date.now()}_${entrySpec.slot}_${crypto.randomBytes(3).toString("hex")}`;
-    const samplerMod = await import(`${pathToFileURL(samplerPath).href}?replay=${importTag}`);
-    let sampler;
-    if (typeof samplerMod.createSampler === "function") {
-      const inst = samplerMod.createSampler();
-      if (!inst || typeof inst.sample !== "function") {
-        throw new Error(`createSampler() in ${samplerPath} did not return a sample() method`);
+    const modelBytes = new Uint8Array(fs.readFileSync(modelPath));
+    const ioHints =
+      manifest?.model && (manifest.model.obsInputs || manifest.model.hiddenInputs || manifest.model.statePairs)
+        ? {
+            obsInputs: manifest.model.obsInputs || null,
+            hiddenInputs: manifest.model.hiddenInputs || null,
+            statePairs: manifest.model.statePairs || null,
+          }
+        : null;
+    const onnxRunner = await createOnnxInferenceRunner(modelBytes, { mode: "policy", ioHints });
+
+    let precomputeRunner = null;
+    if (preModelRel) {
+      const prePath = resolveContainedFile(subRoot, preModelRel);
+      if (!safeStat(prePath)?.isFile()) {
+        throw new Error(`Submission missing precomputeModel at ${prePath}`);
       }
-      sampler = {
-        precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-        sample: (frame, queries, opps, dyn) => inst.sample(frame, queries, opps, dyn),
-      };
-    } else if (typeof samplerMod.sample === "function") {
-      sampler = {
-        precompute: (geo) => (typeof samplerMod.precompute === "function" ? samplerMod.precompute(geo) : undefined),
-        sample: (frame, queries, opps, dyn) => samplerMod.sample(frame, queries, opps, dyn),
-      };
-    } else {
-      throw new Error(`Submission sampler ${samplerPath} must export sample() or createSampler()`);
+      precomputeRunner = await createOnnxInferenceRunner(new Uint8Array(fs.readFileSync(prePath)), {
+        mode: "precompute",
+      });
     }
 
-    const modelBytes = new Uint8Array(fs.readFileSync(modelPath));
-    const onnxRunner = await createOnnxInferenceRunner(modelBytes);
-    const hiddenFloats = Math.max(0, Math.floor((Number(manifest.hiddenStateBytes) || 0) / 4));
-    let hiddenState = hiddenFloats > 0 ? new Float32Array(hiddenFloats) : null;
-
-    const preRes = await sampler.precompute(staticGeometry);
-    const { subscribe } = normalizePrecomputeResult(preRes);
+    let sampler;
+    if (String(samplerRel).toLowerCase().endsWith(".wasm")) {
+      const wasmBytes = new Uint8Array(fs.readFileSync(samplerPath));
+      sampler = await createWasiSamplerHandle(wasmBytes, {
+        obsInputs: onnxRunner.io ? onnxRunner.io.obsInputs : null,
+      });
+    } else {
+      const importTag = `${Date.now()}_${entrySpec.slot}_${crypto.randomBytes(3).toString("hex")}`;
+      const samplerMod = await import(`${pathToFileURL(samplerPath).href}?replay=${importTag}`);
+      if (typeof samplerMod.createSampler === "function") {
+        const inst = samplerMod.createSampler();
+        if (!inst || typeof inst.sample !== "function") {
+          throw new Error(`createSampler() in ${samplerPath} did not return a sample() method`);
+        }
+        sampler = {
+          precompute: (geo, veh, ctx) =>
+            typeof inst.precompute === "function" ? inst.precompute(geo, veh, ctx) : undefined,
+          sample: (frame, queries, opps, dyn) => inst.sample(frame, queries, opps, dyn),
+        };
+      } else if (typeof samplerMod.sample === "function") {
+        sampler = {
+          precompute: (geo, veh, ctx) =>
+            typeof samplerMod.precompute === "function" ? samplerMod.precompute(geo, veh, ctx) : undefined,
+          sample: (frame, queries, opps, dyn) => samplerMod.sample(frame, queries, opps, dyn),
+        };
+      } else {
+        throw new Error(`Submission sampler ${samplerPath} must export sample() or createSampler()`);
+      }
+    }
 
     const team = String(entrySpec.team || manifest.team || path.basename(entrySpec.sourcePath));
     const label = String(entrySpec.label || team);
     const kartId = String(entrySpec.kartId || manifest.kartId || "demo_kart");
+    const loadedKart = loadKartSpecForReplay({ packDir, kartId });
+    const vehicleSpec = buildReadOnlyVehicleSpec(loadedKart.kartId, loadedKart.spec, null);
+
+    let preActive = true;
+    let preInvoked = false;
+    let inFlightPrecomputePromise = null;
+    const preCtx = Object.freeze({
+      hasPrecomputeModel: Boolean(precomputeRunner),
+      async runPrecomputeModel(inputs) {
+        if (!precomputeRunner) throw new Error("No precomputeModel declared");
+        if (!preActive) throw new Error("runPrecomputeModel() may only be called during precompute()");
+        if (preInvoked) throw new Error("runPrecomputeModel() may only be invoked once per track");
+        preInvoked = true;
+        const p = (async () => {
+          const out = await precomputeRunner.run(inputs, null);
+          return out && out.outputs ? out.outputs : {};
+        })();
+        inFlightPrecomputePromise = p;
+        try {
+          return await p;
+        } finally {
+          if (inFlightPrecomputePromise === p) inFlightPrecomputePromise = null;
+        }
+      },
+    });
+    let preRes;
+    try {
+      preRes = await sampler.precompute(staticGeometry, vehicleSpec, preCtx);
+      if (inFlightPrecomputePromise) {
+        await inFlightPrecomputePromise;
+      }
+    } finally {
+      preActive = false;
+      if (inFlightPrecomputePromise) {
+        try {
+          await inFlightPrecomputePromise;
+        } catch {
+          // ignore
+        }
+      }
+      if (precomputeRunner && typeof precomputeRunner.dispose === "function") {
+        await precomputeRunner.dispose();
+      }
+    }
+    const { subscribe } = normalizePrecomputeResult(preRes);
+    let hiddenState = null;
 
     return {
       label,
@@ -555,16 +551,18 @@ async function loadSubmissionController(entrySpec, staticGeometry) {
         const rawSample = await sampler.sample(frameState, queries, opponents, dynamicWorld);
         const { obs, debugPrimitives } = extractSampleOutput(rawSample);
         const out = await onnxRunner.run(obs, hiddenState);
-        if (hiddenFloats > 0 && out && out.hiddenState) {
-          hiddenState =
-            out.hiddenState instanceof Float32Array
-              ? out.hiddenState
-              : Float32Array.from(out.hiddenState);
+        const nextHidden = out ? (out.hiddenStates || out.hiddenState || null) : null;
+        if (nextHidden) {
+          hiddenState = nextHidden;
         }
-        const mask = logitsToActionMask7Bit(out ? out.logits : null);
+        const logitsElemType = onnxRunner.io && onnxRunner.io.primaryOutput ? onnxRunner.io.primaryOutput.elemType : 1;
+        const mask = logitsToActionMask7Bit(out ? out.logits : null, logitsElemType);
         return { mask, debugPrimitives };
       },
       dispose() {
+        if (onnxRunner && typeof onnxRunner.dispose === "function") {
+          void onnxRunner.dispose();
+        }
         if (tempStagingDir) {
           try {
             fs.rmSync(tempStagingDir, { recursive: true, force: true });
@@ -903,7 +901,7 @@ export async function recordReplay({
 
   try {
     for (let i = 0; i < normalizedSpecs.length; i += 1) {
-      const ctrl = await loadSubmissionController(normalizedSpecs[i], track.staticGeometry);
+      const ctrl = await loadSubmissionController(normalizedSpecs[i], track.staticGeometry, packDir);
       controllers.push(ctrl);
     }
 
@@ -1041,6 +1039,10 @@ export async function recordReplay({
           lap: c.currentFrame.lap,
           lapProgress: c.currentFrame.lapProgress,
           finished: c.finished,
+          halfExtents:
+            c.kartMeta && Array.isArray(c.kartMeta.halfExtents)
+              ? c.kartMeta.halfExtents.slice(0, 3)
+              : [0.754264, 1.095991, 0.42],
         }));
 
         // Update slipstream / draft state before physics step

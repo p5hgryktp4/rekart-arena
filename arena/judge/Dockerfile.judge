@@ -1,35 +1,37 @@
-# ReKart Arena — Open Reproducible Confidential Judge Image (`D-REKART-ARENA-V2`)
+# ReKart Arena — Open Reproducible Confidential Judge Image (Route A: AMD SEV-SNP Multi-Core CPU TEE)
 #
 # Reproducible build (verify both 64-hex SHA-256 OCI image digest AND
 # 96-hex SHA-384 AMD SEV-SNP 48-byte CVM launch measurement against attestation):
 #   SOURCE_DATE_EPOCH=1735689600 docker build --no-cache -f arena/judge/Dockerfile.judge -t rekart-judge:pinned .
 #
-# Production Inference & Sampler Runtime Layers (mounted read-only or baked in production builds):
-#   1. ONNX Model Runtime (`/opt/rekart-runtimes/onnxruntime`):
-#      - Default zero-dependency base image runs pure-JS ONNX inference via
-#        `/app/arena/cli/onnx-static-audit.mjs` (`parseOnnxModelProto` + `createSimpleOnnxRunner`).
-#      - Production AMD SEV-SNP Genoa images add a pinned native `onnxruntime-node`
-#        CPU Execution Provider layer at `/opt/rekart-runtimes/onnxruntime` (AVX-512 + VNNI,
-#        `intraOpNumThreads=1`, `interOpNumThreads=1`, no GPU, no custom ops) exposed via
-#        `NODE_PATH=/opt/rekart-runtimes/onnxruntime/node_modules` and `REKART_ONNX_RUNTIME=onnxruntime-node`.
-#   2. WASI Sampler Runtime (`/opt/rekart-runtimes/wasi`):
+# Production Inference & Sampler Runtime Layers:
+#   1. Native ONNX Model Runtime (`/opt/rekart-runtimes/onnxruntime`):
+#      - Default production image installs a pinned native `onnxruntime-node` CPU Execution
+#        Provider (AMD EPYC Genoa AVX-512 + VNNI, `intraOpNumThreads=1`, `interOpNumThreads=1`,
+#        no GPU, no custom ops) exposed via `NODE_PATH=/opt/rekart-runtimes/onnxruntime/node_modules`
+#        and `REKART_ONNX_RUNTIME=onnxruntime-node`.
+#      - Zero-dependency air-gapped builds can pass `--build-arg INSTALL_ONNXRUNTIME=0` to fall back
+#        to the pure-JS ONNX runner (`/app/arena/cli/onnx-static-audit.mjs`).
+#   2. WASI Sampler Runtime (built-in `node:wasi` preview1):
 #      - JS `sampler.mjs` submissions execute in-RAM inside `sandbox-worker.mjs` with zero
 #        plaintext disk writes.
-#      - Compiled `sampler.wasm` submissions execute inside the production WASI layer at
-#        `/opt/rekart-runtimes/wasi` (pinned `wasmtime` / Node built-in `node:wasi` preview1
-#        sandbox with zero filesystem preopens, deterministic fuel/epoch interruption, and
-#        strict 3 ms per-step hard-kill enforcement).
+#      - Compiled `sampler.wasm` submissions execute inside Node's `node:wasi` preview1 sandbox
+#        (`preopens: {}`, `env: {}`, 256 MB linear memory ceiling) with WASM SIMD128 BVH host queries.
+#   3. Unified Route A Compute Budgets (single-core deterministic per sandbox, 32-64 vCPU host fan-out):
+#      - Package <= 64 MB, Obs <= 256 KB (native dtype), Hidden state <= 64 KB (multi-tensor),
+#        Static cache <= 128 MB, Precompute <= 5 s (incl. optional precompute.onnx),
+#        MACs <= 150M/step, Unified E2E P99 <= 10.0 ms, Hard-Kill 30.0 ms, Sandbox RAM 1 GB.
 #
 # Hardened 1-Car-1-Sandbox execution (zero network, read-only rootfs, no core dumps):
 #   docker run --rm --interactive \
 #     --network=none \
 #     --read-only \
-#     --tmpfs /run/submission:ro,noexec,size=64m \
+#     --tmpfs /run/submission:ro,noexec,size=128m \
 #     --cap-drop=ALL \
 #     --security-opt=no-new-privileges:true \
 #     --ulimit core=0 \
 #     --cpus=1 \
-#     --memory=512m --memory-swap=512m \
+#     --memory=1g --memory-swap=1g \
 #     --pids-limit=64 \
 #     --user=65532:65532 \
 #     rekart-judge:pinned
@@ -37,31 +39,48 @@
 FROM node:22.14.0-bookworm-slim
 
 ARG SOURCE_DATE_EPOCH=1735689600
+ARG INSTALL_ONNXRUNTIME=1
+ARG ONNXRUNTIME_NODE_VERSION=1.31.1
+
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
     NODE_ENV=production \
     NODE_NO_WARNINGS=1 \
     NODE_PATH=/opt/rekart-runtimes/onnxruntime/node_modules \
+    REKART_ONNX_RUNTIME=onnxruntime-node \
+    OMP_NUM_THREADS=1 \
+    OMP_WAIT_POLICY=PASSIVE \
     TZ=UTC \
     LANG=C.UTF-8
 
-# Create dedicated unprivileged judge user (UID/GID 65532) with no login shell
-# and immutable mount points for judge code, read-only runtimes, and RAM submission tmpfs.
+# Create dedicated unprivileged judge user (UID/GID 65532) with no login shell,
+# immutable mount points, and pinned native `onnxruntime-node` CPU EP runtime layer.
 RUN groupadd --gid 65532 rekart \
  && useradd --uid 65532 --gid 65532 --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home rekart \
- && mkdir -p /app/arena/judge /app/arena/cli /app/WebClient/public/engine /app/WebClient/public/play /app/WebClient/public/vendor /app/WebClient/public/assets /opt/rekart-runtimes/onnxruntime /opt/rekart-runtimes/wasi /run/submission \
+ && mkdir -p /app/arena/judge /app/arena/cli /app/arena/byoa /app/WebClient/public/engine /app/WebClient/public/play /app/WebClient/public/vendor /app/WebClient/public/assets /opt/rekart-runtimes/onnxruntime /opt/rekart-runtimes/wasi /run/submission \
+ && if [ "${INSTALL_ONNXRUNTIME}" = "1" ]; then \
+      cd /opt/rekart-runtimes/onnxruntime && \
+      npm init -y >/dev/null 2>&1 && \
+      npm install --omit=dev --no-audit --no-fund "onnxruntime-node@${ONNXRUNTIME_NODE_VERSION}" && \
+      npm cache clean --force; \
+    fi \
  && chown -R root:rekart /app /opt/rekart-runtimes \
  && chmod -R 0555 /app /opt/rekart-runtimes
 
 WORKDIR /app
 
-# Copy strictly the zero-dependency judge modules, ONNX parser/runner, and headless engine/KSV contracts.
+# Copy strictly the judge modules, ONNX audit/runtime bridge, WASI sampler runtime,
+# headless physics/geometry/KSV contracts, and SIMD128 BVH + physics WASM binaries.
 COPY --chown=root:rekart --chmod=0444 arena/judge/ /app/arena/judge/
 COPY --chown=root:rekart --chmod=0444 arena/cli/onnx-static-audit.mjs /app/arena/cli/onnx-static-audit.mjs
+COPY --chown=root:rekart --chmod=0444 arena/cli/onnx-runtime-bridge.mjs /app/arena/cli/onnx-runtime-bridge.mjs
+COPY --chown=root:rekart --chmod=0444 arena/cli/wasi-sampler-runtime.mjs /app/arena/cli/wasi-sampler-runtime.mjs
 COPY --chown=root:rekart --chmod=0444 arena/cli/submission-spec.mjs /app/arena/cli/submission-spec.mjs
+COPY --chown=root:rekart --chmod=0444 arena/byoa/canonical-hash.mjs /app/arena/byoa/canonical-hash.mjs
 COPY --chown=root:rekart --chmod=0444 WebClient/public/engine/ /app/WebClient/public/engine/
 COPY --chown=root:rekart --chmod=0444 WebClient/public/play/ /app/WebClient/public/play/
 COPY --chown=root:rekart --chmod=0444 WebClient/public/vendor/ /app/WebClient/public/vendor/
 COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/rekart_phys.wasm /app/WebClient/public/assets/rekart_phys.wasm
+COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/arena_bvh.wasm /app/WebClient/public/assets/arena_bvh.wasm
 COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/demo-pack/ /app/WebClient/public/assets/demo-pack/
 
 USER 65532:65532

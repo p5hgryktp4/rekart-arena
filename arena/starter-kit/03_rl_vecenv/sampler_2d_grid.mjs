@@ -9,7 +9,7 @@
  *   - `queryCourseNearest(point)`
  *
  * Output tensor layout: NCHW Float32Array of shape `[3, 16, 16]`
- *   - 3 * 16 * 16 = 768 floats = 3,072 bytes (<= 64 KB obs budget)
+ *   - 3 * 16 * 16 = 768 floats = 3,072 bytes (<= 256 KB obs budget)
  *   - Channel 0 (0..255)   : Ego-centric ground elevation delta (z - kart.z) / 5m in [-1, 1] (-1 = off-road void)
  *   - Channel 1 (256..511) : Ego-centric ray obstacle / barrier wall occupancy in [0, 1]
  *   - Channel 2 (512..767) : Ego-centric course centerline ribbon guidance in [0, 1]

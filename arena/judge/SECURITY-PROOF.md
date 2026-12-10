@@ -23,7 +23,7 @@
 1. 拉取本仓库 `arena/judge/` 全部源码与 `arena/judge/Dockerfile.judge`，人工或借助工具审计：
    - 出口模块 `arena/judge/whitelist-egress.mjs` 写死仅允许输出 `{ runId, engineId, engineSha256, leaderboardId, finishTimesMs, standings, ratingDeltas, tasClassification, ksvBytes }`，结构性剥离任何权重、观测、logits 或堆栈字段；
    - `arena/judge/tee-enclave.mjs` 解密全程仅在内存 `Buffer` 中完成（`diskWrites = 0`），运行后立即调用 `.fill(0)` 覆写清零；
-   - `arena/judge/sandbox-spec.mjs` 强制 `--network=none --read-only --tmpfs /run/submission:ro,noexec,size=64m --cap-drop=ALL --ulimit core=0 --cpus=1`。
+   - `arena/judge/sandbox-spec.mjs` 强制 `--network=none --read-only --tmpfs /run/submission:ro,noexec,size=128m --cap-drop=ALL --ulimit core=0 --cpus=1 --memory=1024m`。
 2. 按 `Dockerfile.judge` 在自己电脑上执行可复现构建，得到该开源代码对应的唯一预期度量值：
    - 容器镜像摘要（64 位 `SHA-256`）
    - 机密计算启动度量值（AMD SEV-SNP 96 位 `SHA-384` Launch Digest）

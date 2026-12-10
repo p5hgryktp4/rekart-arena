@@ -371,6 +371,20 @@ export async function createSession() {
   assert.strictEqual(initInfo.engineId, "rekart_phys");
   assert.strictEqual(initInfo.engineSha256, wasmSha);
 
+  // Route A: read-only frozen vehicleSpec exposed on primary engine
+  assert.ok(primary.vehicleSpec && typeof primary.vehicleSpec === "object", "primary.vehicleSpec must be populated");
+  assert.strictEqual(Object.isFrozen(primary.vehicleSpec), true, "vehicleSpec must be frozen");
+  assert.strictEqual(Object.isFrozen(primary.vehicleSpec.geometry), true, "vehicleSpec.geometry must be frozen");
+  assert.strictEqual(primary.vehicleSpec.kartId, "demo_kart");
+  near(primary.vehicleSpec.geometry.halfWidth, 0.754264, 1e-5, "vehicleSpec halfWidth");
+  near(primary.vehicleSpec.geometry.halfLength, 1.095991, 1e-5, "vehicleSpec halfLength");
+  near(primary.vehicleSpec.geometry.halfHeight, 0.42, 1e-5, "vehicleSpec halfHeight (0.7 * f220)");
+  nearVec(primary.vehicleSpec.halfExtents, [0.754264, 1.095991, 0.42], 1e-5, "vehicleSpec halfExtents");
+  assert.strictEqual(Object.isFrozen(primary.vehicleSpec.halfExtents), true, "vehicleSpec.halfExtents must be frozen");
+  assert.throws(() => {
+    primary.vehicleSpec.geometry.halfWidth = 99;
+  }, TypeError, "mutating frozen vehicleSpec must throw");
+
   const p0 = primary.reset({ immediateRelease: true });
   assert.strictEqual(p0.engineId, "rekart_phys");
   assert.strictEqual(p0.schema, arenaMod.ARENA_PUBLIC_FRAME_SCHEMA);
@@ -399,6 +413,10 @@ export async function createSession() {
   const leftTurnX = cur.position[0];
   assert.strictEqual(typeof cur.miniBoostReady, "boolean");
   assert.strictEqual(typeof cur.exceedGauge, "number");
+  assert.strictEqual(typeof cur.exceedUsable, "boolean");
+  assert.strictEqual(typeof cur.driftGaugeCommitted, "number");
+  assert.strictEqual(typeof cur.driftGaugePending, "number");
+  assert.strictEqual(typeof cur.driftSlipActive, "boolean");
   assert.strictEqual(typeof cur.nitroSlots, "number");
 
   // Symmetric right-turn check: reset + accelerate + turn right must move along -X (driver right)
@@ -426,6 +444,22 @@ export async function createSession() {
   const courseNear = primary.queryCourseNearest([3.5, 42.0, 1.0]);
   nearVec(courseNear.point, [0, 42.0, 0], 1e-5, "queryCourseNearest projected point");
   near(courseNear.distance, Math.hypot(3.5, 1.0), 1e-5, "queryCourseNearest distance");
+
+  // High-speed drift check on open synthetic floor: verifies driftSlipActive & driftGaugePending/Committed
+  primary.reset({ immediateRelease: true });
+  let sawDriftSlip = false;
+  let sawGaugePending = false;
+  let sawGaugeCommitted = false;
+  for (let i = 1; i <= 110; i += 1) {
+    const mask = i < 40 ? bits.UP : i < 70 ? (bits.UP | bits.RIGHT | bits.SHIFT) : bits.UP;
+    const f = primary.step(32, mask);
+    if (f.driftSlipActive) sawDriftSlip = true;
+    if (f.driftGaugePending > 0) sawGaugePending = true;
+    if (f.driftGaugeCommitted > 0) sawGaugeCommitted = true;
+  }
+  assert.strictEqual(sawDriftSlip, true, "expected driftSlipActive=true during high-speed drift");
+  assert.strictEqual(sawGaugePending, true, "expected driftGaugePending > 0 during high-speed drift");
+  assert.strictEqual(sawGaugeCommitted, true, "expected driftGaugeCommitted > 0 after exiting drift");
 
   primary.dispose();
 
@@ -602,6 +636,10 @@ export async function createSession() {
     const ff = engFast.step(32, mask);
     const fs_ = engSlow.step(32, mask, { forceFullStep: true });
     assert.deepStrictEqual(ff, fs_, `fast vs forceFullStep bit-exact mismatch at step ${i}`);
+    assert.strictEqual(typeof ff.exceedUsable, "boolean");
+    assert.strictEqual(typeof ff.driftGaugeCommitted, "number");
+    assert.strictEqual(typeof ff.driftGaugePending, "number");
+    assert.strictEqual(typeof ff.driftSlipActive, "boolean");
   }
   assert.deepStrictEqual(engFast.backend.snapshot().position, engSlow.backend.snapshot().position);
   assert.deepStrictEqual(engFast.backend.lastStep().kart.velocity, engSlow.backend.lastStep().kart.velocity);

@@ -18,3 +18,4 @@ WebClient/public/assets/*
 !WebClient/public/assets/demo-pack/
 !WebClient/public/assets/demo-pack/**
 !WebClient/public/assets/rekart_phys.wasm
+!WebClient/public/assets/arena_bvh.wasm

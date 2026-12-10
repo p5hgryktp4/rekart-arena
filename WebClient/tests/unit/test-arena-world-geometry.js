@@ -232,11 +232,23 @@ async function main() {
         name: "shortcut_secret",
         nodeName: "en02",
         finishGate: false,
-        next: [0],
+        next: [3],
         flags: { branchFork: false, hasRail: true, official: true },
         length: 18,
         roadIndex: 1,
         path: [[0, 0, 10], [8, 12, 10]],
+        gate: null,
+      },
+      {
+        id: 3,
+        name: "warpnext:in:portal_secret",
+        nodeName: "en03",
+        finishGate: false,
+        next: [0],
+        flags: { branchFork: false, hasRail: false, official: true },
+        length: 10,
+        roadIndex: 1,
+        path: [[8, 12, 10], [16, 18, 10]],
         gate: null,
       },
     ],
@@ -259,14 +271,17 @@ async function main() {
   assert.strictEqual(world.meshes.length, 4, "decorative non-collidable mesh must be stripped");
   assert.strictEqual(world.triangleCount, 8, "only 4 quads = 8 triangles kept");
   const serializedStr = JSON.stringify({ meshes: world.meshes, courseGraph: world.courseGraph });
-  for (const forbidden of ["SECRET_ROAD_LOWER", "DECOR_TREE_PROP", "secret_asphalt", "start_secret", "en00", "SECRET_NODE_NAME"]) {
+  for (const forbidden of ["SECRET_ROAD_LOWER", "DECOR_TREE_PROP", "secret_asphalt", "start_secret", "en00", "SECRET_NODE_NAME", "warpnext", "portal_secret"]) {
     assert.strictEqual(serializedStr.includes(forbidden), false, `anonymized world must not contain "${forbidden}"`);
   }
 
-  // Verify full branching courseGraph preserved both branches & gate width = 16
-  assert.strictEqual(world.courseGraph.elementCount, 3);
+  // Verify full branching courseGraph preserved both branches, gate width = 16, and anonymized isPortal boolean
+  assert.strictEqual(world.courseGraph.elementCount, 4);
   assert.deepStrictEqual(world.courseGraph.elements[0].next, [1, 2]);
   assert.strictEqual(world.courseGraph.elements[0].branchFork, true);
+  assert.strictEqual(world.courseGraph.elements[0].isPortal, false);
+  assert.strictEqual(world.courseGraph.elements[2].isPortal, false);
+  assert.strictEqual(world.courseGraph.elements[3].isPortal, true, "warpnext:* element must expose anonymized isPortal=true");
   near(world.courseGraph.elements[0].gate.width, 16, 1e-4, "gate width");
   assert.deepStrictEqual(world.courseGraph.elements[2].prev, [0]);
 
@@ -278,12 +293,18 @@ async function main() {
   assert.deepStrictEqual(Array.from(decodedWorld.indices), Array.from(world.indices));
   assert.deepStrictEqual(Array.from(decodedWorld.triMeshIds), Array.from(world.triMeshIds));
   assert.deepStrictEqual(decodedWorld.courseGraph.elements[0].next, [1, 2]);
+  assert.strictEqual(decodedWorld.courseGraph.elements[0].isPortal, false);
+  assert.strictEqual(decodedWorld.courseGraph.elements[3].isPortal, true, "isPortal must survive RKW3 binary round-trip");
 
   // 3. Lazy BVH (zero-ray samplers incur 0 BVH build!)
   const qe = geom.createSandboxWorldQueryEngine(decodedWorld);
   assert.strictEqual(qe.hasSpatialIndex(), false, "BVH must remain unbuilt before spatial query");
   const branchNear = qe.queryCourseNearest([7, 11, 10], { allBranches: true });
   assert.strictEqual(branchNear.elementId, 2, "allBranches must find shortcut node 2");
+  assert.strictEqual(branchNear.isPortal, false);
+  const portalNear = qe.queryCourseNearest([15, 17, 10], { allBranches: true });
+  assert.strictEqual(portalNear.elementId, 3, "allBranches must find portal node 3");
+  assert.strictEqual(portalNear.isPortal, true, "queryCourseNearest must propagate isPortal=true");
   assert.strictEqual(qe.hasSpatialIndex(), false, "courseGraph query must NOT build triangle BVH");
 
   // 4. All-Hits Multi-Layer Raycast (no single-nearest-hit limit!) + surface/event semantics
@@ -509,7 +530,152 @@ async function main() {
     }
   }
 
-  console.log("PASS test-arena-world-geometry (extract+strip, mirrorX WASM parity, branching graph, RKW3/RKD1 codecs, all-hits, non-ray, dynamic obstacles & movable override)");
+  // 8. Zig WASM SIMD128 BVH (`arena_bvh.wasm`) parity vs JS BVH + movable-surface skip parity + <1ms 2048-ray speed
+  {
+    // Parity on multi-layer decodedWorld with movable-surface override active
+    const qeWasm = geom.createSandboxWorldQueryEngine(decodedWorld, { useWasmBvh: true });
+    const qeJs = geom.createSandboxWorldQueryEngine(decodedWorld, { useWasmBvh: false });
+    qeWasm.prepareSpatialIndex();
+    assert.strictEqual(qeWasm.hasWasmBvh(), true, "arena_bvh.wasm must load & activate in WASM SIMD mode");
+    assert.strictEqual(qeJs.hasWasmBvh(), false, "useWasmBvh:false must stay on JS BVH");
+
+    qeWasm.setDynamicWorld(dynOptIn);
+    qeJs.setDynamicWorld(dynOptIn);
+
+    const testOrigins = [
+      [0, 0, 30],
+      [0, 0, 2],
+      [2.5, 0, 3],
+      [0, 0, 1],
+      [-5, 5, 15],
+    ];
+    const testDirs = [
+      [0, 0, -1],
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 1, 0],
+      [0.3, -0.2, -0.9327],
+    ];
+    const wHits = qeWasm.queryRaysBatch(testOrigins, testDirs, 50, 0);
+    const jHits = qeJs.queryRaysBatch(testOrigins, testDirs, 50, 0);
+    assert.strictEqual(wHits.length, jHits.length);
+    for (let i = 0; i < wHits.length; i += 1) {
+      assert.strictEqual(wHits[i].hit, jHits[i].hit, `WASM vs JS hit[${i}] mismatch`);
+      if (wHits[i].hit) {
+        near(wHits[i].distance, jHits[i].distance, 1e-4, `WASM vs JS dist[${i}]`);
+        assert.strictEqual(wHits[i].layer, jHits[i].layer, `WASM vs JS layer[${i}]`);
+      }
+    }
+
+    // Flat Float32Array + packed:true parity & < 1ms 2048-ray benchmark on 4,000-tri wavy corridor
+    const cols = 40;
+    const rows = 50;
+    const verts = [];
+    const idxs = [];
+    for (let r = 0; r <= rows; r += 1) {
+      for (let c = 0; c <= cols; c += 1) {
+        const x = (c - cols / 2) * 1.2;
+        const y = r * 4.0;
+        const z = Math.sin(r * 0.15) * 1.5 + (Math.abs(c - cols / 2) > cols * 0.42 ? 3.5 : 0);
+        verts.push([x, y, z, 0, 0]);
+      }
+    }
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const a = r * stride + c;
+        const b = a + 1;
+        const d = a + stride;
+        const e = d + 1;
+        idxs.push(a, b, e, a, e, d);
+      }
+    }
+    const benchKtrk = buildMultiMeshKtrk([
+      { name: "BENCH_CORRIDOR", texture: "t", collidable: true, vertices: verts, indices: idxs },
+    ]);
+    const benchWorld = geom.extractStaticTrackWorld({
+      trackId: "bvh_bench_4k",
+      ktkzRawBytes: benchKtrk.raw,
+      transform: { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
+      meshProperties: [],
+      routeSections: [{ id: 0, points: [[0, 0, 0], [0, 200, 0]], next: [], prev: [], surfaceTag: "normal" }],
+    });
+    const bwWasm = geom.createSandboxWorldQueryEngine(benchWorld, { useWasmBvh: true });
+    const bwJs = geom.createSandboxWorldQueryEngine(benchWorld, { useWasmBvh: false });
+    bwWasm.prepareSpatialIndex();
+    bwJs.prepareSpatialIndex();
+    const rayCount = 2048;
+    const flatOrigins = new Float32Array(rayCount * 3);
+    const flatDirs = new Float32Array(rayCount * 3);
+    for (let i = 0; i < rayCount; i += 1) {
+      const yaw = ((i % 64) / 64 - 0.5) * Math.PI * 1.1;
+      const pitch = (Math.floor(i / 64) / 31 - 0.55) * 0.7;
+      flatOrigins[i * 3] = 0;
+      flatOrigins[i * 3 + 1] = 20;
+      flatOrigins[i * 3 + 2] = 1.2;
+      const cp = Math.cos(pitch);
+      flatDirs[i * 3] = Math.sin(yaw) * cp;
+      flatDirs[i * 3 + 1] = Math.cos(yaw) * cp;
+      flatDirs[i * 3 + 2] = Math.sin(pitch);
+    }
+    const packedWasm = bwWasm.queryRaysBatch(flatOrigins, flatDirs, 120, { flags: 0, packed: true });
+    const packedJs = bwJs.queryRaysBatch(flatOrigins, flatDirs, 120, { flags: 0, packed: true });
+    assert.strictEqual(packedWasm.count, rayCount);
+    assert.strictEqual(packedJs.count, rayCount);
+    let maxDistDiff = 0;
+    let hitCount = 0;
+    for (let i = 0; i < rayCount; i += 1) {
+      const wHit = packedWasm.distances[i] >= 0;
+      const jHit = packedJs.distances[i] >= 0;
+      assert.strictEqual(wHit, jHit, `2048-ray packed hit[${i}] mismatch`);
+      if (wHit) {
+        hitCount += 1;
+        const diff = Math.abs(packedWasm.distances[i] - packedJs.distances[i]);
+        if (diff > maxDistDiff) maxDistDiff = diff;
+      }
+    }
+    assert.ok(hitCount > 500, `expected > 500 hits on bench corridor, got ${hitCount}`);
+    assert.ok(maxDistDiff < 1e-3, `WASM vs JS 2048-ray maxDistDiff=${maxDistDiff}`);
+    // Warmed 2048-ray packed query latency sanity check (target < 1ms on modern CPU; allow generous 5ms CI guardrail)
+    const { performance: perf } = require("node:perf_hooks");
+    for (let w = 0; w < 3; w += 1) {
+      bwWasm.queryRaysBatch(flatOrigins, flatDirs, 120, { flags: 0, packed: true });
+    }
+    const t0 = perf.now();
+    const iters = 10;
+    for (let w = 0; w < iters; w += 1) {
+      bwWasm.queryRaysBatch(flatOrigins, flatDirs, 120, { flags: 0, packed: true });
+    }
+    const avgMs = (perf.now() - t0) / iters;
+    assert.ok(avgMs < 5.0, `WASM SIMD BVH 2048-ray avg=${avgMs.toFixed(3)}ms exceeded 5ms guardrail`);
+
+    // T2 Regression: NaN origins must return miss (-1) identically on both WASM SIMD BVH and JS BVH
+    const nanOrig = new Float32Array([Number.NaN, Number.NaN, Number.NaN]);
+    const nanDir = new Float32Array([0, 0, -1]);
+    const nanW = bwWasm.queryRaysBatch(nanOrig, nanDir, 100, { flags: 0, packed: true });
+    const nanJ = bwJs.queryRaysBatch(nanOrig, nanDir, 100, { flags: 0, packed: true });
+    assert.strictEqual(nanW.triangles[0], -1, "WASM BVH must reject NaN origin as miss");
+    assert.strictEqual(nanW.distances[0], -1, "WASM BVH must return distance=-1 on NaN origin");
+    assert.strictEqual(nanJ.triangles[0], -1, "JS BVH must reject NaN origin as miss");
+    assert.strictEqual(nanJ.distances[0], -1, "JS BVH must return distance=-1 on NaN origin");
+
+    // T2 Regression: queryHeightfieldBatch(..., { packed: true }) must return packed object on JS fallback & dynamic-only layerMask
+    const hfPts = new Float32Array([0, 0, 0, 5, 5, 0]);
+    const hfPackedJs = qeJs.queryHeightfieldBatch(hfPts, { zRefOffset: 30, maxDrop: 50, packed: true });
+    assert.strictEqual(hfPackedJs.count, 2);
+    assert.ok(hfPackedJs.z instanceof Float32Array && Number.isFinite(hfPackedJs.z[0]));
+    const hfPackedDynOnly = qeWasm.queryHeightfieldBatch(hfPts, {
+      zRefOffset: 30,
+      maxDrop: 50,
+      layerMask: geom.ARENA_GEOMETRY_LAYER.MOVABLE_SURFACE,
+      packed: true,
+    });
+    assert.strictEqual(hfPackedDynOnly.count, 2);
+    assert.ok(hfPackedDynOnly.z instanceof Float32Array);
+    near(hfPackedDynOnly.z[0], 14.0, 1e-4, "dynamic-only packed heightfield must hit movable bridge at z=14");
+  }
+
+  console.log("PASS test-arena-world-geometry (extract+strip, isPortal, mirrorX WASM parity, WASM SIMD128 BVH, branching graph, RKW3/RKD1 codecs, all-hits, non-ray, dynamic obstacles & movable override)");
 }
 
 main().catch((err) => {

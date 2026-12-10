@@ -26,17 +26,18 @@ import {
   encodeDynamicWorldBinary,
   encodeTrackWorldBinary,
 } from "../../WebClient/public/engine/arena-world-geometry.js";
+import { ARENA_LIMITS } from "../cli/submission-spec.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_ENTRY_PATH = path.join(__dirname, "sandbox-worker.mjs");
 
-export const DEFAULT_STEP_TIMEOUT_MS = 8;
-export const DEFAULT_INIT_TIMEOUT_MS = 8000;
+export const DEFAULT_STEP_TIMEOUT_MS = ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS; // 30 ms
+export const DEFAULT_INIT_TIMEOUT_MS = 12000;
 export const DEFAULT_MAX_IPC_BYTES = 65536;
 export const DEFAULT_MAX_ACTION_BYTES = 256;
 export const DEFAULT_MAX_QUERIES_PER_STEP = 16;
-export const DEFAULT_MAX_RAY_BATCH = 2048;
-export const DEFAULT_MAX_HEIGHTFIELD_BATCH = 1024;
+export const DEFAULT_MAX_RAY_BATCH = 4096;
+export const DEFAULT_MAX_HEIGHTFIELD_BATCH = 2048;
 
 export const ALLOWED_GEOMETRY_QUERIES = Object.freeze([
   "queryRaysBatch",
@@ -124,6 +125,14 @@ export function sanitizePublicOpponents(opponents = []) {
     lap: Number(opp.lap) || 0,
     lapProgress: Number(opp.lapProgress) || 0,
     finished: Boolean(opp.finished),
+    halfExtents:
+      Array.isArray(opp.halfExtents) && opp.halfExtents.length >= 3
+        ? [
+            Number(opp.halfExtents[0]) || 0.754264,
+            Number(opp.halfExtents[1]) || 1.095991,
+            Number(opp.halfExtents[2]) || 0.42,
+          ]
+        : [0.754264, 1.095991, 0.42],
   }));
 }
 
@@ -198,6 +207,7 @@ export async function createCarSandbox({
   slotIndex = 0,
   botSpec = { kind: "builtin", policy: "straight" },
   kartMeta = null,
+  vehicleSpec = null,
   trackSummary = null,
   queryProvider = null,
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
@@ -216,6 +226,12 @@ export async function createCarSandbox({
     REKART_SANDBOX_CAR_ID: String(carId),
     REKART_SANDBOX_SYNC_QUERY_FDS: "3,4",
   };
+  // Forward strictly trusted runtime loader env vars from host (never secrets/tokens/credentials)
+  for (const key of ["NODE_PATH", "REKART_ONNX_RUNTIME", "OMP_NUM_THREADS", "OMP_WAIT_POLICY"]) {
+    if (typeof process.env[key] === "string" && process.env[key].length > 0) {
+      strippedEnv[key] = process.env[key];
+    }
+  }
 
   const child = spawn(process.execPath, [WORKER_ENTRY_PATH], {
     cwd: sandboxDir,
@@ -595,6 +611,7 @@ export async function createCarSandbox({
       slotIndex: Number(slotIndex) || 0,
       botSpec: preparedBotSpec,
       kartMeta,
+      vehicleSpec: vehicleSpec || null,
       trackSummary,
       staticGeometry: null,
     });

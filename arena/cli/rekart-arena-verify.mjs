@@ -10,11 +10,12 @@
  *   - Default-loads `arena/byoa/banned-karts.json` and `arena/byoa/official-hashes.json`
  *     (unless `--no-default-byoa` is passed) so banned karts and fabricated kartIds
  *     fail closed automatically.
- *   - Executes user `sampler.mjs` inside a dedicated child OS process
+ *   - Executes user `sampler.mjs` OR `sampler.wasm` (WASI preview1, zero preopens,
+ *     capability-restricted stdout/stdin/fs) inside a dedicated child OS process
  *     (`verify-sampler-worker.mjs`) with stripped `env`, isolated empty `cwd`,
- *     and zero-IPC in-sandbox Data-First track world + optional geometry helpers.
- *   - Fails closed on `sampler.wasm` (`WASM_SAMPLER_RUNTIME_REQUIRED`) unless
- *     `--static-only` is explicitly requested (labeled `PASS (STATIC-ONLY)`).
+ *     and zero-IPC in-sandbox Data-First track world + WASM SIMD128 BVH helpers.
+ *   - Supports `--static-only` explicitly (labeled `PASS (STATIC-ONLY)`) when skipping
+ *     live rollout.
  *   - Fails closed on ONNX ops unsupported by the pure-JS runner
  *     (`LIVE_INFERENCE_UNVERIFIED`) unless local Python `onnxruntime` succeeds or
  *     `--allow-static-model-fallback` is explicitly requested (never fakes PASS metrics).
@@ -37,6 +38,7 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  buildReadOnlyVehicleSpec,
   createArenaEngine,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
@@ -59,7 +61,21 @@ import {
   scanSubmissionEntries,
   validateManifest,
 } from "./submission-spec.mjs";
-import { auditOnnxModel, createSimpleOnnxRunner } from "./onnx-static-audit.mjs";
+import { auditOnnxModel, classifyOnnxModelIo, createSimpleOnnxRunner } from "./onnx-static-audit.mjs";
+import {
+  coerceTypedArrayForOnnx,
+  computeHiddenStateBytes,
+  deserializeObsFromIpc,
+  extractSamplerOutput,
+  hashObsPayload,
+  logitsToActionMask7Bit,
+  obsPayloadToRunnerInput,
+  serializeObsForIpc,
+  tryCreateOnnxRuntimeNodeRunner,
+  unpackPackedObsBuffer,
+  validateSamplerOutput,
+} from "./onnx-runtime-bridge.mjs";
+import { validateWasmSamplerModule } from "./wasi-sampler-runtime.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -75,7 +91,7 @@ const DEFAULT_DEMO_KART_PATH = path.join(
   "demo_kart.json"
 );
 const SAMPLER_WORKER_PATH = path.join(__dirname, "verify-sampler-worker.mjs");
-const MAX_IPC_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_IPC_FRAME_BYTES = 256 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Synthetic Verification Track Builder (Straight + Sweeping Turn + Corridor Walls)
@@ -356,6 +372,7 @@ export async function createLiveArenaTestEngine({
     return {
       engine,
       staticGeometry: trackBundle.staticGeometry,
+      vehicleSpec: buildReadOnlyVehicleSpec(kartId, { ...kartSpec, geometry: kartGeom }, null),
       startPose: trackBundle.startPose,
       transform: trackBundle.transform || null,
       trackId: trackBundle.trackId,
@@ -400,6 +417,7 @@ export async function createLiveArenaTestEngine({
   return {
     engine,
     staticGeometry: trackBundle.staticGeometry,
+    vehicleSpec: engine.vehicleSpec || buildReadOnlyVehicleSpec(kartId, { ...kartSpec, geometry: kartGeom }, null),
     startPose: trackBundle.startPose,
     transform: trackBundle.transform || null,
     trackId: trackBundle.trackId,
@@ -564,7 +582,15 @@ function encodeSampleFrameBinary(frame, opponents, dynamicWorld) {
   return out;
 }
 
-function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
+function createIsolatedSamplerClient({
+  samplerPath,
+  cwd,
+  runTag,
+  vehicleSpec = null,
+  hasPrecomputeModel = false,
+  obsInputs = null,
+  onPrecomputeModelRun = null,
+}) {
   const child = spawn(process.execPath, [SAMPLER_WORKER_PATH], {
     cwd,
     env: {}, // Stripped environment variables
@@ -619,6 +645,8 @@ function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
   });
 
   // Control responses from worker stdout (fd 1)
+  let hostPrecomputeActive = false;
+  let hostPrecomputeModelCalls = 0;
   let ctrlRx = Buffer.alloc(0);
   child.stdout.on("data", (chunk) => {
     ctrlRx = ctrlRx.length === 0 ? chunk : Buffer.concat([ctrlRx, chunk]);
@@ -639,6 +667,42 @@ function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
         failPending(new Error(`Sampler worker sent malformed JSON: ${err.message}`));
         dispose();
         return;
+      }
+      if (msg.type === "precompute_model_run") {
+        (async () => {
+          try {
+            if (!hostPrecomputeActive) {
+              throw new Error("precompute_model_run rejected outside active precompute() phase");
+            }
+            if (hostPrecomputeModelCalls >= 1) {
+              throw new Error("precompute_model_run may only be invoked once per track");
+            }
+            if (typeof onPrecomputeModelRun !== "function") {
+              throw new Error("No precompute.onnx runner configured");
+            }
+            hostPrecomputeModelCalls += 1;
+            const inExtracted = deserializeObsFromIpc(msg.inputs);
+            const outMap = await onPrecomputeModelRun(obsPayloadToRunnerInput(inExtracted));
+            const outExtracted = extractSamplerOutput(outMap);
+            if (!outExtracted) {
+              throw new Error("precompute.onnx produced no valid output tensors");
+            }
+            writeLengthPrefixedFrame(child.stdin, {
+              type: "precompute_model_result",
+              ok: true,
+              outputs: serializeObsForIpc(outExtracted),
+            });
+          } catch (err) {
+            if (!closed && child.stdin.writable) {
+              writeLengthPrefixedFrame(child.stdin, {
+                type: "precompute_model_result",
+                ok: false,
+                message: err && err.message ? err.message : String(err),
+              });
+            }
+          }
+        })();
+        continue;
       }
       if (pendingResolve) {
         const res = pendingResolve;
@@ -727,29 +791,52 @@ function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
 
   return {
     async init() {
-      const resp = await sendAndWait({ type: "init", samplerPath, runTag }, 5000);
+      const resp = await sendAndWait(
+        {
+          type: "init",
+          samplerPath,
+          runTag,
+          vehicleSpec,
+          hasPrecomputeModel,
+          obsInputs,
+        },
+        5000
+      );
       if (resp.type !== "ready") {
-        throw new Error(resp.message || "Failed to initialize sampler worker");
+        const err = new Error(resp.message || "Failed to initialize sampler worker");
+        if (resp.code) err.code = resp.code;
+        throw err;
       }
     },
     async precompute(staticGeometry) {
       const t0 = performance.now();
-      const resp = staticGeometry
-        ? await sendRawAndWait(
-            encodeTrackWorldBinary(staticGeometry),
-            ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 1000
-          )
-        : await sendAndWait(
-            { type: "precompute", staticGeometry: null },
-            ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 1000
-          );
+      hostPrecomputeActive = true;
+      hostPrecomputeModelCalls = 0;
+      let resp;
+      try {
+        resp = staticGeometry
+          ? await sendRawAndWait(
+              encodeTrackWorldBinary(staticGeometry),
+              ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 2000
+            )
+          : await sendAndWait(
+              { type: "precompute", staticGeometry: null },
+              ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 2000
+            );
+      } finally {
+        hostPrecomputeActive = false;
+      }
       const hostPreMs = performance.now() - t0;
       if (resp.type !== "precompute_done") {
-        throw new Error(resp.message || "sampler.precompute() failed in isolated worker");
+        const err = new Error(resp.message || "sampler.precompute() failed in isolated worker");
+        if (resp.code) err.code = resp.code;
+        throw err;
       }
       return {
         precomputeMs: Math.max(Number(resp.precomputeMs) || 0, hostPreMs),
         cacheBytes: Number(resp.cacheBytes) || 0,
+        precomputeModelInvoked: Boolean(resp.precomputeModelInvoked),
+        precomputeModelOutputBytes: Number(resp.precomputeModelOutputBytes) || 0,
         subscribe: resp.subscribe || {
           dynamicObstacleTriangles: false,
           movableSurfaces: true,
@@ -761,8 +848,8 @@ function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
     async sample(frame, opponents = [], dynamicWorld = null) {
       const t0 = performance.now();
       const resp = dynamicWorld
-        ? await sendRawAndWait(encodeSampleFrameBinary(frame, opponents, dynamicWorld), 500)
-        : await sendAndWait({ type: "sample", frame, opponents }, 500);
+        ? await sendRawAndWait(encodeSampleFrameBinary(frame, opponents, dynamicWorld), 2000)
+        : await sendAndWait({ type: "sample", frame, opponents }, 2000);
       const hostSampleMs = performance.now() - t0;
       if (resp.type === "sample_invalid") {
         return {
@@ -773,23 +860,17 @@ function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
         };
       }
       if (resp.type !== "sample_done") {
-        throw new Error(resp.message || "sampler.sample() failed in isolated worker");
+        const err = new Error(resp.message || "sampler.sample() failed in isolated worker");
+        if (resp.code) err.code = resp.code;
+        throw err;
       }
-      const rawBuf = Buffer.from(resp.obsBase64, "base64");
-      let obs;
-      if (resp.dtype === "u8") {
-        obs = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength).slice();
-      } else {
-        const copy = new Uint8Array(rawBuf.byteLength);
-        copy.set(rawBuf);
-        obs = new Float32Array(copy.buffer);
-      }
+      const obsPayload = deserializeObsFromIpc(resp);
       const pureComputeMs = Number.isFinite(resp.workerSampleMs)
         ? resp.workerSampleMs
         : hostSampleMs;
       return {
         ok: true,
-        obs,
+        obs: obsPayload,
         samplerMs: pureComputeMs,
         hostSampleMs,
       };
@@ -799,7 +880,7 @@ function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
 }
 
 // ---------------------------------------------------------------------------
-// Optional Local Python ONNX Runtime Bridge (when pure-JS runner lacks an op)
+// Optional Local Python ONNX Runtime Bridge (multi-input, native dtype, multi-state)
 // ---------------------------------------------------------------------------
 
 const PYTHON_ORT_BRIDGE_SCRIPT = `
@@ -812,6 +893,30 @@ except Exception as exc:
     sys.stdout.flush()
     sys.exit(0)
 
+ORT_TO_NP = {
+    "tensor(float)": np.float32,
+    "tensor(uint8)": np.uint8,
+    "tensor(int8)": np.int8,
+    "tensor(uint16)": np.uint16,
+    "tensor(int16)": np.int16,
+    "tensor(int32)": np.int32,
+    "tensor(int64)": np.int64,
+    "tensor(bool)": np.bool_,
+    "tensor(float16)": np.float16,
+    "tensor(double)": np.float64,
+}
+NP_TO_TAG = {
+    np.dtype(np.float32): "f32",
+    np.dtype(np.uint8): "u8",
+    np.dtype(np.int8): "i8",
+    np.dtype(np.uint16): "u16",
+    np.dtype(np.int16): "i16",
+    np.dtype(np.int32): "i32",
+    np.dtype(np.int64): "i64",
+    np.dtype(np.bool_): "u8",
+    np.dtype(np.float16): "u16",
+}
+
 model_path = sys.argv[1]
 try:
     so = ort.SessionOptions()
@@ -820,10 +925,11 @@ try:
     sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
     inps = sess.get_inputs()
     outs = sess.get_outputs()
+    inp_meta = {i.name: (ORT_TO_NP.get(i.type, np.float32), [int(d) if isinstance(d, int) else 1 for d in i.shape]) for i in inps}
     sys.stdout.write(json.dumps({
         "ready": True,
-        "inputs": [{"name": i.name, "shape": [int(d) if isinstance(d, int) else 1 for d in i.shape]} for i in inps],
-        "outputs": [{"name": o.name, "shape": [int(d) if isinstance(d, int) else 1 for d in o.shape]} for o in outs],
+        "inputs": [{"name": i.name, "type": i.type, "shape": inp_meta[i.name][1]} for i in inps],
+        "outputs": [{"name": o.name, "type": o.type, "shape": [int(d) if isinstance(d, int) else 1 for d in o.shape]} for o in outs],
     }) + "\\n")
     sys.stdout.flush()
 except Exception as exc:
@@ -838,30 +944,37 @@ for line in sys.stdin:
     req = json.loads(line)
     if req.get("cmd") == "close":
         break
-    obs_bytes = base64.b64decode(req["obsBase64"])
-    obs_arr = np.frombuffer(obs_bytes, dtype=np.float32).reshape(inps[0].shape)
-    feed = {inps[0].name: obs_arr}
-    if len(inps) > 1:
-        if req.get("hBase64"):
-            h_bytes = base64.b64decode(req["hBase64"])
-            feed[inps[1].name] = np.frombuffer(h_bytes, dtype=np.float32).reshape(inps[1].shape)
+    feed = {}
+    tensors_req = req.get("tensors") or {}
+    for inp in inps:
+        np_dt, shape = inp_meta[inp.name]
+        if inp.name in tensors_req and tensors_req[inp.name] is not None:
+            raw = base64.b64decode(tensors_req[inp.name])
+            feed[inp.name] = np.frombuffer(raw, dtype=np_dt).reshape(shape)
         else:
-            feed[inps[1].name] = np.zeros(inps[1].shape, dtype=np.float32)
+            feed[inp.name] = np.zeros(shape, dtype=np_dt)
     t0 = time.perf_counter()
     res = sess.run(None, feed)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    logits = np.asarray(res[0], dtype=np.float32).reshape(-1)
-    h_out = np.asarray(res[1], dtype=np.float32).reshape(-1) if len(res) > 1 else None
-    sys.stdout.write(json.dumps({
-        "ok": True,
-        "logitsBase64": base64.b64encode(logits.tobytes()).decode("ascii"),
-        "hBase64": base64.b64encode(h_out.tobytes()).decode("ascii") if h_out is not None else None,
-        "elapsedMs": elapsed_ms,
-    }) + "\\n")
+    out_map = {}
+    for o, arr in zip(outs, res):
+        a = np.ascontiguousarray(arr)
+        tag = NP_TO_TAG.get(a.dtype, "f32")
+        if tag == "f32" and a.dtype != np.float32:
+            a = a.astype(np.float32)
+        out_map[o.name] = {
+            "dtype": tag,
+            "dataBase64": base64.b64encode(a.tobytes()).decode("ascii"),
+        }
+    sys.stdout.write(json.dumps({"ok": True, "outputs": out_map, "elapsedMs": elapsed_ms}) + "\\n")
     sys.stdout.flush()
 `;
 
-async function tryCreatePythonOrtRunner(modelPath) {
+async function tryCreatePythonOrtRunner(modelPath, modelProto, opts = {}) {
+  const io = classifyOnnxModelIo(modelProto, {
+    mode: opts.mode || "policy",
+    ioHints: opts.ioHints || null,
+  });
   return new Promise((resolve) => {
     let settled = false;
     const finish = (val) => {
@@ -877,6 +990,7 @@ async function tryCreatePythonOrtRunner(modelPath) {
 
     let lineBuf = "";
     let pendingLineResolve = null;
+    let pendingLineReject = null;
 
     const handleLine = (line) => {
       if (!line.trim()) return;
@@ -899,39 +1013,89 @@ async function tryCreatePythonOrtRunner(modelPath) {
         finish({
           available: true,
           runnerMode: "python-onnxruntime",
-          async run(obsTypedArray, hiddenStateArray = null) {
-            const obsF32 =
-              obsTypedArray instanceof Float32Array ? obsTypedArray : Float32Array.from(obsTypedArray);
-            const obsBuf = Buffer.from(obsF32.buffer, obsF32.byteOffset, obsF32.byteLength);
-            const hBuf =
-              hiddenStateArray instanceof Float32Array
-                ? Buffer.from(hiddenStateArray.buffer, hiddenStateArray.byteOffset, hiddenStateArray.byteLength)
-                : null;
+          io,
+          async run(obsInput, hiddenStateInput = null) {
+            const tensors = {};
+            const isNamed =
+              obsInput && typeof obsInput === "object" && !ArrayBuffer.isView(obsInput) && !Array.isArray(obsInput);
+            let resolvedObs = null;
+            if (isNamed) {
+              resolvedObs = obsInput;
+            } else if (io.obsInputs.length === 1) {
+              resolvedObs = { [io.obsInputs[0].name]: obsInput };
+            } else if (io.obsInputs.length > 1 && ArrayBuffer.isView(obsInput)) {
+              resolvedObs = unpackPackedObsBuffer(obsInput, io.obsInputs);
+            }
+            for (const inp of io.obsInputs) {
+              const raw = resolvedObs ? resolvedObs[inp.name] : null;
+              if (!raw) throw new Error(`Missing required ONNX input "${inp.name}"`);
+              const numel = inp.dims.reduce((p, d) => p * Math.max(1, d), 1);
+              const typed = coerceTypedArrayForOnnx(raw, inp.elemType, numel, inp.name);
+              tensors[inp.name] = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength).toString("base64");
+            }
+            const isHiddenMap =
+              hiddenStateInput &&
+              typeof hiddenStateInput === "object" &&
+              !ArrayBuffer.isView(hiddenStateInput) &&
+              !Array.isArray(hiddenStateInput);
+            for (let si = 0; si < io.statePairs.length; si += 1) {
+              const pair = io.statePairs[si];
+              let arr = null;
+              if (isHiddenMap) arr = hiddenStateInput[pair.inName] || null;
+              else if (si === 0 && ArrayBuffer.isView(hiddenStateInput)) arr = hiddenStateInput;
+              if (arr) {
+                const numel = pair.dims.reduce((p, d) => p * Math.max(1, d), 1);
+                const typedH = coerceTypedArrayForOnnx(arr, pair.elemType, numel, pair.inName);
+                tensors[pair.inName] = Buffer.from(typedH.buffer, typedH.byteOffset, typedH.byteLength).toString("base64");
+              } else {
+                tensors[pair.inName] = null;
+              }
+            }
             const resp = await new Promise((res, rej) => {
               pendingLineResolve = res;
-              child.stdin.write(
-                JSON.stringify({
-                  cmd: "run",
-                  obsBase64: obsBuf.toString("base64"),
-                  hBase64: hBuf ? hBuf.toString("base64") : null,
-                }) + "\n",
-                (err) => {
-                  if (err) rej(err);
+              pendingLineReject = rej;
+              child.stdin.write(JSON.stringify({ cmd: "run", tensors }) + "\n", (err) => {
+                if (err) {
+                  pendingLineResolve = null;
+                  pendingLineReject = null;
+                  rej(err);
                 }
-              );
+              });
             });
-            const lBuf = Buffer.from(resp.logitsBase64, "base64");
-            const lCopy = new Uint8Array(lBuf.byteLength);
-            lCopy.set(lBuf);
-            const logits = new Float32Array(lCopy.buffer);
-            let hiddenState = null;
-            if (resp.hBase64) {
-              const hb = Buffer.from(resp.hBase64, "base64");
-              const hCopy = new Uint8Array(hb.byteLength);
-              hCopy.set(hb);
-              hiddenState = new Float32Array(hCopy.buffer);
+            const decodedOutputs = {};
+            for (const [name, entry] of Object.entries(resp.outputs || {})) {
+              const dec = deserializeObsFromIpc({ kind: "single", dtype: entry.dtype, obsBase64: entry.dataBase64 });
+              if (dec) decodedOutputs[name] = dec.tensor;
             }
-            return { logits, hiddenState, elapsedMs: Number(resp.elapsedMs) || 0 };
+            if (io.mode === "precompute") {
+              return {
+                logits: null,
+                hiddenState: null,
+                hiddenStates: null,
+                outputs: decodedOutputs,
+                elapsedMs: Number(resp.elapsedMs) || 0,
+              };
+            }
+            const primaryOutName = io.primaryOutput ? io.primaryOutput.name : (io.outputs[0] && io.outputs[0].name);
+            const logits = primaryOutName ? decodedOutputs[primaryOutName] : new Float32Array(7);
+            let hiddenStates = null;
+            if (io.statePairs.length > 0) {
+              hiddenStates = {};
+              for (const pair of io.statePairs) {
+                if (pair.outName && decodedOutputs[pair.outName]) {
+                  hiddenStates[pair.inName] = decodedOutputs[pair.outName];
+                }
+              }
+            }
+            const firstHidden =
+              io.statePairs.length > 0 && hiddenStates ? hiddenStates[io.statePairs[0].inName] || null : null;
+            return {
+              logits,
+              hiddenState: firstHidden,
+              hiddenStates,
+              outputs: decodedOutputs,
+              elapsedMs: Number(resp.elapsedMs) || 0,
+            };
           },
           async dispose() {
             const closePromise = new Promise((resolve) => {
@@ -961,6 +1125,7 @@ async function tryCreatePythonOrtRunner(modelPath) {
       if (pendingLineResolve) {
         const cb = pendingLineResolve;
         pendingLineResolve = null;
+        pendingLineReject = null;
         cb(msg);
       }
     };
@@ -976,10 +1141,22 @@ async function tryCreatePythonOrtRunner(modelPath) {
     });
 
     child.on("error", (err) => {
+      if (pendingLineReject) {
+        const rej = pendingLineReject;
+        pendingLineResolve = null;
+        pendingLineReject = null;
+        rej(err);
+      }
       finish({ available: false, reason: err.message });
     });
 
-    child.on("exit", () => {
+    child.on("exit", (code, signal) => {
+      if (pendingLineReject) {
+        const rej = pendingLineReject;
+        pendingLineResolve = null;
+        pendingLineReject = null;
+        rej(new Error(`python3 onnxruntime bridge exited unexpectedly (code=${code}, signal=${signal})`));
+      }
       finish({ available: false, reason: "python3 onnxruntime exited before ready" });
     });
 
@@ -1005,17 +1182,6 @@ function percentile(values, p) {
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(p * (sorted.length - 1))));
   return sorted[idx];
-}
-
-function logitsToActionMask7Bit(logits) {
-  let mask = 0;
-  const n = Math.min(7, logits.length);
-  for (let i = 0; i < n; i += 1) {
-    if (Number.isFinite(logits[i]) && logits[i] > 0) {
-      mask |= 1 << i;
-    }
-  }
-  return mask & ARENA_CONTROL_BITS.MASK;
 }
 
 function hashTypedArray(arr) {
@@ -1162,7 +1328,7 @@ export async function verifySubmission(targetPath, opts = {}) {
   if (loaded.oversizedArchiveOnly) {
     errors.push({
       code: "PACKAGE_TOO_LARGE",
-      message: `Submission archive size (${loaded.archiveBytes} bytes) exceeds 32 MB cap (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
+      message: `Submission archive size (${loaded.archiveBytes} bytes) exceeds ${Math.round(ARENA_LIMITS.MAX_PACKAGE_BYTES / (1024 * 1024))} MB cap (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`,
     });
     report.phases.packageScan = {
       ok: false,
@@ -1238,6 +1404,8 @@ export async function verifySubmission(targetPath, opts = {}) {
   const norm = manifestCheck.normalized;
   const samplerBytes = norm && norm.samplerPath ? scan.files.get(norm.samplerPath) : null;
   const modelBytes = norm && norm.modelPath ? scan.files.get(norm.modelPath) : null;
+  const precomputeModelBytes =
+    norm && norm.precomputeModelPath ? scan.files.get(norm.precomputeModelPath) : null;
 
   if (!samplerBytes) {
     errors.push({
@@ -1251,11 +1419,18 @@ export async function verifySubmission(targetPath, opts = {}) {
       message: `Model file "${norm ? norm.modelPath : ""}" not found in submission`,
     });
   }
+  if (norm && norm.precomputeModelPath && !precomputeModelBytes) {
+    errors.push({
+      code: "MISSING_PRECOMPUTE_MODEL_FILE",
+      message: `Declared precomputeModel "${norm.precomputeModelPath}" not found in submission`,
+    });
+  }
 
-  // Phase 3: ONNX static audit
+  // Phase 3: ONNX static audit (policy model + optional one-shot precompute.onnx)
   let onnxAudit = null;
+  let precomputeAudit = null;
   if (modelBytes) {
-    onnxAudit = auditOnnxModel(modelBytes);
+    onnxAudit = auditOnnxModel(modelBytes, { ioHints: norm ? norm.modelIoHints : null });
     report.phases.onnxAudit = {
       ok: onnxAudit.ok,
       summary: onnxAudit.summary,
@@ -1277,6 +1452,17 @@ export async function verifySubmission(targetPath, opts = {}) {
       });
     }
   }
+  if (precomputeModelBytes) {
+    precomputeAudit = auditOnnxModel(precomputeModelBytes, { mode: "precompute" });
+    report.phases.precomputeAudit = {
+      ok: precomputeAudit.ok,
+      summary: precomputeAudit.summary,
+    };
+    if (!precomputeAudit.ok) {
+      errors.push(...precomputeAudit.errors);
+    }
+    warnings.push(...precomputeAudit.warnings);
+  }
 
   if (errors.length > 0) {
     return report;
@@ -1286,49 +1472,39 @@ export async function verifySubmission(targetPath, opts = {}) {
   let tempSandboxDir = null;
   let workerEmptyCwd = null;
   let engineHandle = null;
-  let pyOrtHandle = null;
+  let activeModelDispose = null;
+  let precomputeModelDispose = null;
 
   try {
     const isWasmSampler = norm.samplerPath.endsWith(".wasm");
     if (isWasmSampler) {
-      const wasmCheck = await validateWasmSamplerBinary(samplerBytes);
+      const wasmCheck = await validateWasmSamplerModule(samplerBytes);
       if (!wasmCheck.ok) {
         errors.push({ code: wasmCheck.code, message: wasmCheck.message });
         return report;
       }
-      if (!staticOnly) {
-        errors.push({
-          code: "WASM_SAMPLER_RUNTIME_REQUIRED",
+      if (staticOnly) {
+        warnings.push({
+          code: "STATIC_ONLY_SKIPPED_LIVE",
           message:
-            "sampler.wasm cannot be executed in the zero-dependency JS verifier; live rollout is unverified. Run inside the WASI judge runtime or pass --static-only for static-only header/export checks.",
+            "Live rollout and determinism replay were skipped for sampler.wasm because --static-only was explicitly specified",
         });
+        report.staticOnly = true;
+        report.statusLabel = "PASS (STATIC-ONLY)";
         report.phases.liveRollout = {
-          ok: false,
-          status: "wasm-runtime-required",
+          ok: true,
+          status: "static-only-skipped",
+          mode: "wasi-static-only",
           exports: wasmCheck.exportsList,
         };
-        report.phases.determinism = { ok: false, status: "wasm-runtime-required" };
+        report.phases.determinism = {
+          ok: true,
+          status: "static-only-skipped",
+          mode: "wasi-static-only",
+        };
+        report.ok = true;
         return report;
       }
-      warnings.push({
-        code: "STATIC_ONLY_SKIPPED_LIVE",
-        message: "Live rollout and determinism replay were skipped for sampler.wasm because --static-only was explicitly specified",
-      });
-      report.staticOnly = true;
-      report.statusLabel = "PASS (STATIC-ONLY)";
-      report.phases.liveRollout = {
-        ok: true,
-        status: "static-only-skipped",
-        mode: "wasi-static-only",
-        exports: wasmCheck.exportsList,
-      };
-      report.phases.determinism = {
-        ok: true,
-        status: "static-only-skipped",
-        mode: "wasi-static-only",
-      };
-      report.ok = true;
-      return report;
     }
 
     // Materialize submission files into an isolated temporary sandbox directory
@@ -1341,34 +1517,68 @@ export async function verifySubmission(targetPath, opts = {}) {
     }
     const samplerFilePath = path.join(tempSandboxDir, norm.samplerPath);
     const modelFilePath = path.join(tempSandboxDir, norm.modelPath);
+    const precomputeModelFilePath = norm.precomputeModelPath
+      ? path.join(tempSandboxDir, norm.precomputeModelPath)
+      : null;
 
-    // Select model runner: pure-JS -> optional local Python onnxruntime -> fail-closed unless opted into static fallback
-    const jsRunner = createSimpleOnnxRunner(onnxAudit.model);
+    // Select model runner cleanly separating native ORT vs zero-dependency pure-JS path
+    const preferPureJs = Boolean(opts.preferPureJsOnnx);
+    const jsRunner = createSimpleOnnxRunner(onnxAudit.model, {
+      mode: "policy",
+      ioHints: norm.modelIoHints,
+    });
     let activeModelRunner = null;
     let runnerMode = "pure-js-onnx";
 
-    if (jsRunner.supported) {
+    if (!preferPureJs) {
+      const nodeOrt = await tryCreateOnnxRuntimeNodeRunner(modelBytes, {
+        modelProto: onnxAudit.model,
+        mode: "policy",
+        ioHints: norm.modelIoHints,
+        ortModule: opts.ortModule || null,
+      });
+      if (nodeOrt) {
+        runnerMode = "onnxruntime-node";
+        activeModelDispose = () => nodeOrt.dispose();
+        activeModelRunner = {
+          mode: "onnxruntime-node",
+          io: nodeOrt.io,
+          async run(obs, hState) {
+            const t0 = performance.now();
+            const out = await nodeOrt.run(obs, hState);
+            return { ...out, elapsedMs: performance.now() - t0 };
+          },
+        };
+      }
+    }
+
+    if (!activeModelRunner && jsRunner.supported) {
+      runnerMode = "pure-js-onnx";
       activeModelRunner = {
         mode: "pure-js-onnx",
+        io: jsRunner.io,
         async run(obs, hState) {
           const t0 = performance.now();
           const out = jsRunner.run(obs, hState);
           return { ...out, elapsedMs: performance.now() - t0 };
         },
       };
-    } else {
+    } else if (!activeModelRunner) {
       let pyProbe = { available: false, reason: "disabled" };
       if (!disablePythonOrt) {
-        pyProbe = await tryCreatePythonOrtRunner(modelFilePath);
+        pyProbe = await tryCreatePythonOrtRunner(modelFilePath, onnxAudit.model, {
+          mode: "policy",
+          ioHints: norm.modelIoHints,
+        });
       }
       if (pyProbe.available) {
-        pyOrtHandle = pyProbe;
+        activeModelDispose = () => pyProbe.dispose();
         runnerMode = "python-onnxruntime";
         activeModelRunner = pyProbe;
       } else if (!allowStaticModelFallback) {
         errors.push({
           code: "LIVE_INFERENCE_UNVERIFIED",
-          message: `Model uses ONNX ops unsupported by pure-JS runner (${jsRunner.unsupportedOps.join(", ")}) and local Python onnxruntime is unavailable (${pyProbe.reason}). Install onnxruntime or pass --allow-static-model-fallback for static-only model verification.`,
+          message: `Model uses ONNX ops unsupported by pure-JS runner (${jsRunner.unsupportedOps.join(", ")}) and neither onnxruntime-node nor Python onnxruntime is available (${pyProbe.reason}). Install onnxruntime-node or Python onnxruntime, or pass --allow-static-model-fallback for static-only model verification.`,
         });
         report.phases.liveRollout = {
           ok: false,
@@ -1382,8 +1592,49 @@ export async function verifySubmission(targetPath, opts = {}) {
         report.staticModelFallback = true;
         warnings.push({
           code: "STATIC_MODEL_FALLBACK",
-          message: `Model uses ops unsupported by pure-JS runner (${jsRunner.unsupportedOps.join(", ")}) and Python onnxruntime is unavailable; running sampler live with static-model-fallback (model inference timing is NOT verified)`,
+          message: `Model uses ops unsupported by pure-JS runner (${jsRunner.unsupportedOps.join(", ")}) and ORT is unavailable; running sampler live with static-model-fallback (model inference timing is NOT verified)`,
         });
+      }
+    }
+
+    // Optional one-shot per-track precompute.onnx runner
+    let precomputeModelRunner = null;
+    if (precomputeModelBytes && precomputeAudit && precomputeAudit.ok) {
+      if (!preferPureJs) {
+        const nodePreOrt = await tryCreateOnnxRuntimeNodeRunner(precomputeModelBytes, {
+          modelProto: precomputeAudit.model,
+          mode: "precompute",
+          ortModule: opts.ortModule || null,
+        });
+        if (nodePreOrt) {
+          precomputeModelDispose = () => nodePreOrt.dispose();
+          precomputeModelRunner = nodePreOrt;
+        }
+      }
+      if (!precomputeModelRunner) {
+        const jsPre = createSimpleOnnxRunner(precomputeAudit.model, { mode: "precompute" });
+        if (jsPre.supported) {
+          precomputeModelRunner = {
+            async run(inputs) {
+              return jsPre.run(inputs, null);
+            },
+          };
+        } else if (!disablePythonOrt && precomputeModelFilePath) {
+          const pyPre = await tryCreatePythonOrtRunner(precomputeModelFilePath, precomputeAudit.model, {
+            mode: "precompute",
+          });
+          if (pyPre.available) {
+            precomputeModelDispose = () => pyPre.dispose();
+            precomputeModelRunner = pyPre;
+          }
+        }
+      }
+      if (!precomputeModelRunner && !allowStaticModelFallback) {
+        errors.push({
+          code: "PRECOMPUTE_MODEL_UNVERIFIED",
+          message: "precompute.onnx uses ops unsupported by pure-JS runner and no ONNX Runtime is available",
+        });
+        return report;
       }
     }
 
@@ -1395,23 +1646,30 @@ export async function verifySubmission(targetPath, opts = {}) {
       trackId: opts.trackId || null,
       kartsimPath: opts.kartsimPath || null,
     });
-    const { engine, staticGeometry } = engineBundle;
+    const { engine, staticGeometry, vehicleSpec } = engineBundle;
     engineHandle = engine;
 
-    const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 50;
-    const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 25;
-    const effectiveSamplerHardKillMs = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_SAMPLER_STEP_HARD_KILL_MS, 15)
-      : ARENA_LIMITS.MAX_SAMPLER_STEP_HARD_KILL_MS;
+    const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 100;
+    const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 60;
     const effectiveE2eHardKillMs = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS, 40)
+      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS, 80)
       : ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS;
+    const policyIo = onnxAudit.summary;
 
     async function executeSingleRun(runLabel, { doWarmup = true, checkLatency = true } = {}) {
       const worker = createIsolatedSamplerClient({
         samplerPath: samplerFilePath,
         cwd: workerEmptyCwd,
         runTag: runLabel,
+        vehicleSpec,
+        hasPrecomputeModel: Boolean(precomputeModelRunner),
+        obsInputs: policyIo.obsInputs,
+        onPrecomputeModelRun: precomputeModelRunner
+          ? async (inputs) => {
+              const out = await precomputeModelRunner.run(inputs, null);
+              return out.outputs || {};
+            }
+          : null,
       });
 
       try {
@@ -1440,24 +1698,23 @@ export async function verifySubmission(targetPath, opts = {}) {
         if (pre.cacheBytes > ARENA_LIMITS.MAX_SAMPLER_STATIC_CACHE_BYTES) {
           errors.push({
             code: "SAMPLER_STATIC_CACHE_EXCEEDED",
-            message: `sampler static cache (${pre.cacheBytes} bytes) exceeds 64 MB limit`,
+            message: `sampler static cache (${pre.cacheBytes} bytes) exceeds ${Math.round(ARENA_LIMITS.MAX_SAMPLER_STATIC_CACHE_BYTES / (1024 * 1024))} MB limit`,
           });
         }
 
-        // Brief warmup (32 calls) before timing so V8 JIT + lazy BVH stabilize.
-        // Never abort on cold w=0..2 JIT/BVH spikes; abort early once a persistently slow sampler is obvious.
+        // Brief warmup before timing so V8 JIT + lazy WASM BVH stabilize.
         if (doWarmup) {
           const wFrame = engine.reset({ immediateRelease: true });
           const wDyn = readDyn();
-          for (let w = 0; w < 32; w += 1) {
+          for (let w = 0; w < 16; w += 1) {
             const wRes = await worker.sample(wFrame, [], wDyn);
             if (!wRes.ok) {
               errors.push({ code: wRes.code, message: wRes.message });
               return null;
             }
             if (!ciTimingTolerance && wRes.samplerMs > HOST_IPC_HARD_KILL_CEILING_MS) break;
-            if (w >= 3 && wRes.samplerMs > effectiveSamplerHardKillMs) break;
-            if (activeModelRunner) await activeModelRunner.run(wRes.obs, null);
+            if (w >= 3 && wRes.samplerMs > effectiveE2eHardKillMs) break;
+            if (activeModelRunner) await activeModelRunner.run(obsPayloadToRunnerInput(wRes.obs), null);
           }
         }
 
@@ -1470,7 +1727,6 @@ export async function verifySubmission(targetPath, opts = {}) {
         let maxObsBytes = 0;
         let maxHiddenBytes = 0;
         let hardKillTriggered = false;
-        let samplerHardKillHits = 0;
         let e2eHardKillHits = 0;
         const requiredHardKillHits = ciTimingTolerance ? Math.min(steps, 3) : steps <= 2 ? 1 : 2;
 
@@ -1485,32 +1741,26 @@ export async function verifySubmission(targetPath, opts = {}) {
             return null;
           }
 
-          const obs = sRes.obs;
-          // Anti-forge host wall-clock ceiling (workerComputeMs already uses a closed-over tamper-proof
-          // perfNow() handle, so normal multi-hop CI pipe scheduling jitter < 50ms is not miscounted).
+          const obsPayload = sRes.obs;
           const samplerMs =
             sRes.hostSampleMs > HOST_IPC_HARD_KILL_CEILING_MS
               ? Math.max(sRes.samplerMs, sRes.hostSampleMs)
               : sRes.samplerMs;
 
-          if (obs.byteLength > maxObsBytes) maxObsBytes = obs.byteLength;
-          if (obs.byteLength > ARENA_LIMITS.MAX_OBS_BYTES) {
-            errors.push({
-              code: "OBS_BYTES_EXCEEDED",
-              message: `Step ${stepIdx}: sampler returned ${obs.byteLength} bytes (limit ${ARENA_LIMITS.MAX_OBS_BYTES} bytes)`,
-            });
-            return null;
-          }
-          const obsValErr = validateObsValues(obs);
-          if (obsValErr) {
-            errors.push({ code: "OBS_NON_FINITE", message: `Step ${stepIdx}: ${obsValErr}` });
+          if (obsPayload.totalBytes > maxObsBytes) maxObsBytes = obsPayload.totalBytes;
+          const obsCheck = validateSamplerOutput(obsPayload, {
+            maxObsBytes: ARENA_LIMITS.MAX_OBS_BYTES,
+            io: policyIo,
+          });
+          if (!obsCheck.ok) {
+            errors.push({ code: obsCheck.code, message: `Step ${stepIdx}: ${obsCheck.message}` });
             return null;
           }
 
           let actionMask = ARENA_CONTROL_BITS.UP;
           let modelMs = 0;
           if (activeModelRunner) {
-            const out = await activeModelRunner.run(obs, hiddenState);
+            const out = await activeModelRunner.run(obsPayloadToRunnerInput(obsPayload), hiddenState);
             modelMs = out.elapsedMs;
             if (!out.logits || out.logits.length < 7) {
               errors.push({
@@ -1519,14 +1769,17 @@ export async function verifySubmission(targetPath, opts = {}) {
               });
               return null;
             }
-            actionMask = logitsToActionMask7Bit(out.logits);
-            if (out.hiddenState) {
-              hiddenState = out.hiddenState;
-              if (hiddenState.byteLength > maxHiddenBytes) maxHiddenBytes = hiddenState.byteLength;
-              if (hiddenState.byteLength > ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES) {
+            const logitsElemType = policyIo.primaryOutput ? policyIo.primaryOutput.elemType : 1;
+            actionMask = logitsToActionMask7Bit(out.logits, logitsElemType);
+            const nextHidden = out.hiddenStates || out.hiddenState || null;
+            if (nextHidden) {
+              hiddenState = nextHidden;
+              const hBytes = computeHiddenStateBytes(hiddenState);
+              if (hBytes > maxHiddenBytes) maxHiddenBytes = hBytes;
+              if (hBytes > ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES) {
                 errors.push({
                   code: "HIDDEN_STATE_TOO_LARGE",
-                  message: `Step ${stepIdx}: h_out (${hiddenState.byteLength} bytes) exceeds 16 KB limit`,
+                  message: `Step ${stepIdx}: recurrent state (${hBytes} bytes) exceeds ${Math.round(ARENA_LIMITS.MAX_HIDDEN_STATE_BYTES / 1024)} KB limit`,
                 });
                 return null;
               }
@@ -1538,40 +1791,26 @@ export async function verifySubmission(targetPath, opts = {}) {
           if (activeModelRunner) modelTimesMs.push(modelMs);
           e2eTimesMs.push(e2eMs);
 
-          if (checkLatency) {
-            if (samplerMs > effectiveSamplerHardKillMs) {
-              samplerHardKillHits += 1;
-              if (
-                !hardKillTriggered &&
-                (samplerMs > EXTREME_SINGLE_STEP_HANG_MS || samplerHardKillHits >= requiredHardKillHits)
-              ) {
-                hardKillTriggered = true;
-                errors.push({
-                  code: "SAMPLER_STEP_HARD_KILL",
-                  message: `Step ${stepIdx}: sampler took ${samplerMs.toFixed(3)} ms (hard kill ${ARENA_LIMITS.MAX_SAMPLER_STEP_HARD_KILL_MS} ms)`,
-                });
-              }
-            }
-            if (e2eMs > effectiveE2eHardKillMs) {
-              e2eHardKillHits += 1;
-              if (
-                !hardKillTriggered &&
-                (e2eMs > EXTREME_SINGLE_STEP_HANG_MS || e2eHardKillHits >= requiredHardKillHits)
-              ) {
-                hardKillTriggered = true;
-                errors.push({
-                  code: "E2E_STEP_HARD_KILL",
-                  message: `Step ${stepIdx}: e2e step took ${e2eMs.toFixed(3)} ms (hard kill ${ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS} ms)`,
-                });
-              }
+          // Unified E2E single-step hard kill (Route A: 30 ms)
+          if (checkLatency && e2eMs > effectiveE2eHardKillMs) {
+            e2eHardKillHits += 1;
+            if (
+              !hardKillTriggered &&
+              (e2eMs > EXTREME_SINGLE_STEP_HANG_MS || e2eHardKillHits >= requiredHardKillHits)
+            ) {
+              hardKillTriggered = true;
+              errors.push({
+                code: "E2E_STEP_HARD_KILL",
+                message: `Step ${stepIdx}: e2e step took ${e2eMs.toFixed(3)} ms (sampler=${samplerMs.toFixed(3)} ms, model=${modelMs.toFixed(3)} ms; hard kill ${ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS} ms)`,
+              });
             }
           }
 
           frame = engine.step(ARENA_STEP_DT_MS, actionMask);
           trace.push({
             step: stepIdx,
-            obsBytes: obs.byteLength,
-            obsSha256: hashTypedArray(obs),
+            obsBytes: obsPayload.totalBytes,
+            obsSha256: hashObsPayload(obsPayload),
             actionMask,
             frame,
           });
@@ -1583,6 +1822,7 @@ export async function verifySubmission(targetPath, opts = {}) {
 
         return {
           precomputeMs: pre.precomputeMs,
+          precomputeModelInvoked: pre.precomputeModelInvoked,
           maxObsBytes,
           maxHiddenBytes,
           samplerP50Ms: percentile(samplerTimesMs, 0.5),
@@ -1591,9 +1831,9 @@ export async function verifySubmission(targetPath, opts = {}) {
           modelP50Ms: activeModelRunner ? percentile(modelTimesMs, 0.5) : null,
           modelP99Ms: activeModelRunner ? percentile(modelTimesMs, 0.99) : null,
           modelMaxMs: activeModelRunner ? Math.max(0, ...modelTimesMs) : null,
-          e2eP50Ms: activeModelRunner ? percentile(e2eTimesMs, 0.5) : null,
-          e2eP99Ms: activeModelRunner ? percentile(e2eTimesMs, 0.99) : null,
-          e2eMaxMs: activeModelRunner ? Math.max(0, ...e2eTimesMs) : null,
+          e2eP50Ms: percentile(e2eTimesMs, 0.5),
+          e2eP99Ms: percentile(e2eTimesMs, 0.99),
+          e2eMaxMs: Math.max(0, ...e2eTimesMs),
           finalFrame: frame,
           trace,
         };
@@ -1608,43 +1848,18 @@ export async function verifySubmission(targetPath, opts = {}) {
       return report;
     }
 
-    const samplerP99Cap = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_SAMPLER_STEP_P99_MS, 4.0)
-      : ARENA_LIMITS.MAX_SAMPLER_STEP_P99_MS;
-    const modelP99Cap = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_MODEL_STEP_P99_MS, 10.0)
-      : ARENA_LIMITS.MAX_MODEL_STEP_P99_MS;
+    // Unified Route A E2E P99 gate (10.0 ms). Component timings remain reported for diagnostics.
     const e2eP99Cap = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_P99_MS, 12.0)
+      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_P99_MS, 20.0)
       : ARENA_LIMITS.MAX_E2E_STEP_P99_MS;
 
     if (
-      run1.samplerP99Ms > samplerP99Cap ||
-      (ciTimingTolerance && run1.samplerP50Ms > ARENA_LIMITS.MAX_SAMPLER_STEP_P99_MS)
-    ) {
-      errors.push({
-        code: "SAMPLER_STEP_P99_EXCEEDED",
-        message: `sampler P99 ${run1.samplerP99Ms.toFixed(3)} ms (P50 ${run1.samplerP50Ms.toFixed(3)} ms) exceeds limit ${ARENA_LIMITS.MAX_SAMPLER_STEP_P99_MS} ms`,
-      });
-    }
-    if (
-      run1.modelP99Ms !== null &&
-      (run1.modelP99Ms > modelP99Cap ||
-        (ciTimingTolerance && run1.modelP50Ms > ARENA_LIMITS.MAX_MODEL_STEP_P99_MS))
-    ) {
-      errors.push({
-        code: "MODEL_STEP_P99_EXCEEDED",
-        message: `model P99 ${run1.modelP99Ms.toFixed(3)} ms exceeds limit ${ARENA_LIMITS.MAX_MODEL_STEP_P99_MS} ms`,
-      });
-    }
-    if (
-      run1.e2eP99Ms !== null &&
-      (run1.e2eP99Ms > e2eP99Cap ||
-        (ciTimingTolerance && run1.e2eP50Ms > ARENA_LIMITS.MAX_E2E_STEP_P99_MS))
+      run1.e2eP99Ms > e2eP99Cap ||
+      (ciTimingTolerance && run1.e2eP50Ms > ARENA_LIMITS.MAX_E2E_STEP_P99_MS)
     ) {
       errors.push({
         code: "E2E_STEP_P99_EXCEEDED",
-        message: `e2e P99 ${run1.e2eP99Ms.toFixed(3)} ms exceeds limit ${ARENA_LIMITS.MAX_E2E_STEP_P99_MS} ms`,
+        message: `e2e P99 ${run1.e2eP99Ms.toFixed(3)} ms (samplerP99=${run1.samplerP99Ms.toFixed(3)} ms, modelP99=${run1.modelP99Ms !== null ? run1.modelP99Ms.toFixed(3) : "N/A"} ms) exceeds unified limit ${ARENA_LIMITS.MAX_E2E_STEP_P99_MS} ms`,
       });
     }
 
@@ -1656,18 +1871,21 @@ export async function verifySubmission(targetPath, opts = {}) {
       kartId: engineBundle.kartId,
       kartFromPack: engineBundle.kartFromPack,
       trackFromPack: engineBundle.trackFromPack,
+      samplerFormat: norm.samplerFormat,
+      runnerMode,
       stepDtMs: ARENA_STEP_DT_MS,
       stepsExecuted: run1.trace.length,
       precomputeMs: Number(run1.precomputeMs.toFixed(3)),
+      precomputeModelInvoked: run1.precomputeModelInvoked,
       samplerP50Ms: Number(run1.samplerP50Ms.toFixed(4)),
       samplerP99Ms: Number(run1.samplerP99Ms.toFixed(4)),
       samplerMaxMs: Number(run1.samplerMaxMs.toFixed(4)),
       modelP50Ms: run1.modelP50Ms !== null ? Number(run1.modelP50Ms.toFixed(4)) : null,
       modelP99Ms: run1.modelP99Ms !== null ? Number(run1.modelP99Ms.toFixed(4)) : null,
       modelMaxMs: run1.modelMaxMs !== null ? Number(run1.modelMaxMs.toFixed(4)) : null,
-      e2eP50Ms: run1.e2eP50Ms !== null ? Number(run1.e2eP50Ms.toFixed(4)) : null,
-      e2eP99Ms: run1.e2eP99Ms !== null ? Number(run1.e2eP99Ms.toFixed(4)) : null,
-      e2eMaxMs: run1.e2eMaxMs !== null ? Number(run1.e2eMaxMs.toFixed(4)) : null,
+      e2eP50Ms: Number(run1.e2eP50Ms.toFixed(4)),
+      e2eP99Ms: Number(run1.e2eP99Ms.toFixed(4)),
+      e2eMaxMs: Number(run1.e2eMaxMs.toFixed(4)),
       obsBytesObserved: run1.maxObsBytes,
       hiddenStateBytesObserved: Math.max(run1.maxHiddenBytes, onnxAudit.summary.hiddenStateBytes),
       totalMacs: onnxAudit.summary.totalMacs,
@@ -1680,6 +1898,7 @@ export async function verifySubmission(targetPath, opts = {}) {
       ok: liveRolloutErrorsBeforeDet === 0,
       status: activeModelRunner ? "live-verified" : "static-model-fallback",
       runnerMode,
+      samplerFormat: norm.samplerFormat,
       samplerIsolatedProcess: true,
     };
 
@@ -1716,9 +1935,16 @@ export async function verifySubmission(targetPath, opts = {}) {
   } catch (err) {
     errors.push({ code: err.code || "LIVE_ROLLOUT_ERROR", message: err.message });
   } finally {
-    if (pyOrtHandle && typeof pyOrtHandle.dispose === "function") {
+    if (typeof precomputeModelDispose === "function") {
       try {
-        await pyOrtHandle.dispose();
+        await precomputeModelDispose();
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof activeModelDispose === "function") {
+      try {
+        await activeModelDispose();
       } catch {
         // ignore
       }
@@ -1762,6 +1988,7 @@ function parseCliArgs(argv) {
     noDefaultByoa: false,
     staticOnly: false,
     allowStaticModelFallback: false,
+    preferPureJsOnnx: false,
     engineId: null,
     kartsimPath: null,
     json: false,
@@ -1774,6 +2001,7 @@ function parseCliArgs(argv) {
     else if (a === "--no-default-byoa") args.noDefaultByoa = true;
     else if (a === "--static-only") args.staticOnly = true;
     else if (a === "--allow-static-model-fallback") args.allowStaticModelFallback = true;
+    else if (a === "--pure-js") args.preferPureJsOnnx = true;
     else if (a === "--steps" && argv[i + 1]) args.steps = Number(argv[++i]);
     else if (a === "--pack" && argv[i + 1]) args.packDir = argv[++i];
     else if (a === "--track" && argv[i + 1]) args.trackId = argv[++i];
@@ -1849,6 +2077,7 @@ async function runCli() {
     noDefaultByoa: args.noDefaultByoa,
     staticOnly: args.staticOnly,
     allowStaticModelFallback: args.allowStaticModelFallback,
+    preferPureJsOnnx: args.preferPureJsOnnx,
     engineId: args.engineId,
     kartsimPath: args.kartsimPath,
   });
@@ -1882,7 +2111,7 @@ async function runCli() {
       const modelP99Label = mt.modelP99Ms !== null ? `${mt.modelP99Ms}ms` : "N/A(static-fallback)";
       const e2eP99Label = mt.e2eP99Ms !== null ? `${mt.e2eP99Ms}ms` : "N/A(static-fallback)";
       console.log(
-        `  liveRollout : ${p.liveRollout.ok ? "OK" : "FAIL"} (${mt.stepsExecuted} steps @ ${mt.stepDtMs}ms, track=${mt.trackId}, pre=${mt.precomputeMs}ms, samplerP99=${mt.samplerP99Ms}ms, modelP99=${modelP99Label}, e2eP99=${e2eP99Label}, obs=${mt.obsBytesObserved} B, finalSpeed=${mt.finalSpeedKmh} km/h)`
+        `  liveRollout : ${p.liveRollout.ok ? "OK" : "FAIL"} (${mt.stepsExecuted} steps @ ${mt.stepDtMs}ms, runtime=${mt.runnerMode}, sampler=${mt.samplerFormat}, track=${mt.trackId}, pre=${mt.precomputeMs}ms, samplerP99=${mt.samplerP99Ms}ms, modelP99=${modelP99Label}, e2eP99=${e2eP99Label}, obs=${mt.obsBytesObserved} B, finalSpeed=${mt.finalSpeedKmh} km/h)`
       );
     } else if (p.liveRollout.status) {
       console.log(`  liveRollout : ${p.liveRollout.ok ? "SKIPPED" : "FAIL"} (${p.liveRollout.status})`);

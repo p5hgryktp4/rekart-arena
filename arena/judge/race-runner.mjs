@@ -26,6 +26,7 @@ import {
   ARENA_STEP_DT_MS,
   assertSameEngineLeaderboard,
   assertSupportedArenaEngineId,
+  buildReadOnlyVehicleSpec,
   createArenaEngine,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
@@ -464,7 +465,8 @@ async function createConfiguredCarEngine({
     });
     await engine.init();
     await engine.loadTrack(track);
-    await engine.loadKart(kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart });
+    const resolvedKart = kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart };
+    await engine.loadKart(resolvedKart);
     const initialFrame = engine.reset(resolvedStartPose);
     return {
       engine,
@@ -473,6 +475,7 @@ async function createConfiguredCarEngine({
       engineSha256: engine.engineSha256,
       mp: null,
       kartMeta: null,
+      vehicleSpec: buildReadOnlyVehicleSpec(resolvedKart.id || "demo_kart", resolvedKart, null),
       resolvedStartPose,
     };
   }
@@ -568,6 +571,9 @@ async function createConfiguredCarEngine({
     resetDraftState(mp);
   }
   const rawSnapshot = backend && typeof backend.snapshot === "function" ? backend.snapshot() : null;
+  const vehicleSpec =
+    engine.vehicleSpec ||
+    buildReadOnlyVehicleSpec(String(kartSpec.id || "demo_kart"), kartSpec, kartMeta);
   return {
     engine,
     initialFrame,
@@ -575,6 +581,7 @@ async function createConfiguredCarEngine({
     engineSha256: initInfo.engineSha256 || assets.wasmSha256,
     mp,
     kartMeta,
+    vehicleSpec,
     resolvedStartPose: activeStartPose,
   };
 }
@@ -715,6 +722,7 @@ export async function runBattleMatch({
         engineSha256,
         mp,
         kartMeta,
+        vehicleSpec,
         resolvedStartPose,
       } = await createConfiguredCarEngine({
         engineId,
@@ -747,6 +755,7 @@ export async function runBattleMatch({
         slotIndex,
         botSpec: r.botSpec || { kind: "builtin", policy: "straight" },
         kartMeta: { id: String(r.kartId || "demo_kart") },
+        vehicleSpec,
         trackSummary: { trackId: activeTrack.id || activeTrack.trackId, laps: activeTrack.laps || 1 },
         queryProvider,
         stepTimeoutMs: r.stepTimeoutMs !== undefined ? r.stepTimeoutMs : stepTimeoutMs,
@@ -760,6 +769,13 @@ export async function runBattleMatch({
         timeMs: 0,
       };
 
+      const halfExtents =
+        vehicleSpec && Array.isArray(vehicleSpec.halfExtents)
+          ? vehicleSpec.halfExtents.slice(0, 3)
+          : kartMeta && Array.isArray(kartMeta.halfExtents)
+            ? kartMeta.halfExtents.slice(0, 3)
+            : [0.754264, 1.095991, 0.42];
+
       carStates.push({
         index: i,
         slotIndex,
@@ -770,6 +786,8 @@ export async function runBattleMatch({
         engine,
         mp,
         kartMeta,
+        vehicleSpec,
+        halfExtents,
         draftState,
         overlapLatches: new Uint32Array(racers.length),
         frameHitIntensity: 0,
@@ -813,6 +831,7 @@ export async function runBattleMatch({
         lap: c.currentFrame.lap,
         lapProgress: c.currentFrame.lapProgress,
         finished: c.finished,
+        halfExtents: c.halfExtents,
       }));
 
       // Step all active car OS sandboxes concurrently (1-Car-1-Sandbox).
@@ -1244,11 +1263,12 @@ export async function runTimeTrialEvent({
   tracks = [],
   racer = { racerId: "solo_bot", teamId: "solo_team", botSpec: { kind: "builtin", policy: "straight" } },
   attemptsPerTrack = 1,
+  concurrency = 1,
   maxSteps = 90,
   stepDtMs = ARENA_STEP_DT_MS,
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
-  firstStepTimeoutMs = 40,
-  initTimeoutMs = 8000,
+  firstStepTimeoutMs = 80,
+  initTimeoutMs = 12000,
   kartsimPath = null,
   kartsimModule = null,
   kart = null,
@@ -1261,6 +1281,14 @@ export async function runTimeTrialEvent({
     throw new Error("race-runner: runTimeTrialEvent requires at least one track");
   }
   const cleanAttempts = Math.max(1, Math.trunc(Number(attemptsPerTrack) || 1));
+  const cleanConcurrency = Math.max(1, Math.trunc(Number(concurrency) || 1));
+  // Split total concurrency cleanly across tracks and per-track attempts:
+  // single-track 10x runs fan out across attempts; multi-track pools fan out across tracks & attempts.
+  const trackConcurrency = Math.min(tracks.length, cleanConcurrency);
+  const attemptConcurrency = Math.max(
+    1,
+    Math.min(cleanAttempts, Math.floor(cleanConcurrency / Math.max(1, trackConcurrency)))
+  );
 
   const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
   const declaredTas = resolveRacerDeclaredTas(racer);
@@ -1274,43 +1302,67 @@ export async function runTimeTrialEvent({
 
   const scheduleResult = await runFailFastTimeTrial({
     tracks,
-    async evaluateTrack(track, orderIdx) {
+    concurrency: trackConcurrency,
+    async evaluateTrack(track, orderIdx, schedCtx = null) {
       const effectiveMaxSteps = track.maxSteps || maxSteps;
       const trackId = String(track.trackId || track.id || `track_${orderIdx}`);
+      const attemptOutcomes = new Array(cleanAttempts);
+      const isAborted = () => Boolean(schedCtx && typeof schedCtx.isAborted === "function" && schedCtx.isAborted());
+      // Phase A hardest-track probe (orderIdx === 0) runs alone before Phase B fan-out,
+      // so give it the full cleanConcurrency budget across its attempts!
+      const effectiveAttemptConcurrency = orderIdx === 0
+        ? Math.min(cleanAttempts, cleanConcurrency)
+        : Math.min(cleanAttempts, attemptConcurrency);
+
+      let nextAttempt = 0;
+      async function runAttemptWorker() {
+        while (!isAborted()) {
+          const attemptIdx = nextAttempt;
+          if (attemptIdx >= cleanAttempts) return;
+          nextAttempt += 1;
+          const subRunId = cleanAttempts > 1 ? `${runId}_t${orderIdx}_a${attemptIdx}` : `${runId}_t${orderIdx}`;
+          const match = await runBattleMatch({
+            runId: subRunId,
+            engineId,
+            boardKey,
+            track,
+            racers: [racer],
+            maxSteps: effectiveMaxSteps,
+            stepDtMs,
+            stepTimeoutMs,
+            firstStepTimeoutMs,
+            initTimeoutMs,
+            kartsimPath,
+            kartsimModule,
+            kart,
+            exportKsv,
+            includeTraceDiagnostics: orderIdx === 0 && attemptIdx === 0,
+          });
+          attemptOutcomes[attemptIdx] = match;
+        }
+      }
+
+      const workers = Array.from({ length: Math.max(1, effectiveAttemptConcurrency) }, () => runAttemptWorker());
+      await Promise.all(workers);
+
       let bestFinishMs = null;
       let bestRow = null;
       let bestDiag = null;
       let bestKsv = null;
+      let trackEngineSha256 = "";
+      let nominalDiag = null;
       const attemptResultsMs = [];
 
       for (let attemptIdx = 0; attemptIdx < cleanAttempts; attemptIdx += 1) {
-        const subRunId = cleanAttempts > 1 ? `${runId}_t${orderIdx}_a${attemptIdx}` : `${runId}_t${orderIdx}`;
-        const match = await runBattleMatch({
-          runId: subRunId,
-          engineId,
-          boardKey,
-          track,
-          racers: [racer],
-          maxSteps: effectiveMaxSteps,
-          stepDtMs,
-          stepTimeoutMs,
-          firstStepTimeoutMs,
-          initTimeoutMs,
-          kartsimPath,
-          kartsimModule,
-          kart,
-          exportKsv,
-          includeTraceDiagnostics: orderIdx === 0 && attemptIdx === 0,
-        });
+        const match = attemptOutcomes[attemptIdx];
+        if (!match) continue;
         if (match.egress.engineSha256) {
-          lastEngineSha256 = match.egress.engineSha256;
+          trackEngineSha256 = match.egress.engineSha256;
         }
         const row = match.egress.standings[0];
         const diag = match.diagnostics.sandboxes[0];
         if (orderIdx === 0 && attemptIdx === 0) {
-          firstTrack = track;
-          firstTrackMaxSteps = effectiveMaxSteps;
-          firstNominalDiag = diag || null;
+          nominalDiag = diag || null;
         }
         const finished = Boolean(row && !row.dnf && Number.isFinite(row.finishTimeMs));
         attemptResultsMs.push(finished ? row.finishTimeMs : null);
@@ -1326,16 +1378,6 @@ export async function runTimeTrialEvent({
         }
       }
 
-      if (bestKsv) {
-        lastKsvBytes = bestKsv;
-      }
-      finishTimesMs[trackId] = bestFinishMs;
-      attemptSummaries[trackId] = {
-        attempts: cleanAttempts,
-        completedAttempts: attemptResultsMs.filter((v) => v !== null).length,
-        bestFinishTimeMs: bestFinishMs,
-      };
-
       return {
         finished: bestFinishMs !== null,
         dnf: bestFinishMs === null,
@@ -1343,9 +1385,42 @@ export async function runTimeTrialEvent({
         attempts: cleanAttempts,
         reason: bestDiag && bestDiag.violation ? bestDiag.violation.code : (bestFinishMs === null ? "DNF" : null),
         distanceMeters: bestRow ? bestRow.distanceMeters : 0,
+        _meta: {
+          trackId,
+          track,
+          effectiveMaxSteps,
+          engineSha256: trackEngineSha256,
+          bestKsv,
+          nominalDiag,
+          attemptSummary: {
+            attempts: cleanAttempts,
+            completedAttempts: attemptResultsMs.filter((v) => v !== null).length,
+            bestFinishTimeMs: bestFinishMs,
+          },
+        },
       };
     },
   });
+
+  // Assemble finishTimesMs, attemptSummaries, and lastKsvBytes strictly in deterministic
+  // schedule order so concurrency > 1 produces bit-identical egress to concurrency === 1.
+  for (let i = 0; i < scheduleResult.trackResults.length; i += 1) {
+    const tr = scheduleResult.trackResults[i];
+    const meta = tr && tr.rawResult && tr.rawResult._meta;
+    const tid = (meta && meta.trackId) || tr.trackId;
+    finishTimesMs[tid] = tr.finishTimeMs;
+    if (meta) {
+      attemptSummaries[tid] = meta.attemptSummary;
+      if (meta.engineSha256) lastEngineSha256 = meta.engineSha256;
+      if (meta.bestKsv) lastKsvBytes = meta.bestKsv;
+      if (i === 0) {
+        firstTrack = meta.track;
+        firstTrackMaxSteps = meta.effectiveMaxSteps;
+        firstNominalDiag = meta.nominalDiag;
+      }
+      delete tr.rawResult._meta;
+    }
+  }
 
   if (!lastEngineSha256 && engineId === ARENA_ENGINE_IDS.PRIMARY) {
     lastEngineSha256 = loadDefaultRekartPhysAssets().wasmSha256;
