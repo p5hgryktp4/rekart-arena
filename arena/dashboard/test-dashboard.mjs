@@ -277,7 +277,12 @@ async function main() {
     );
     assert.equal(battleKsvx.status, 200);
     const parsedBattleKsvx = JSON.parse(battleKsvx.buf.toString("utf8"));
+    assert.equal(parsedBattleKsvx.format, "ksvx");
+    assert.equal(parsedBattleKsvx.version, "1.0.0");
     assert.equal(parsedBattleKsvx.schema, "ksvx/v1");
+    assert.equal(parsedBattleKsvx.timingMode, "fixed");
+    assert.equal(parsedBattleKsvx.stepDtMs, 32);
+    assert.equal(parsedBattleKsvx.sampleRateHz, 31.25);
     assert.equal(parsedBattleKsvx.cars.length, 2);
 
     // Import exported .ksvx back via POST /api/replays/import-ksvx
@@ -289,6 +294,37 @@ async function main() {
     assert.equal(importedKsvx.status, 201, `KSVX import failed: ${importedKsvx.text}`);
     assert.equal(importedKsvx.json.schema, "ksvx/v1");
     assert.equal(importedKsvx.json.carCount, 2);
+
+    // Arbitrary-frequency (60 Hz) & variable-dt .ksvx files import cleanly without being locked to 32 ms
+    const ksvx60 = structuredClone(parsedBattleKsvx);
+    ksvx60.timingMode = "fixed";
+    ksvx60.stepDtMs = 16.6667;
+    ksvx60.sampleRateHz = 60;
+    const imported60 = await fetchJson(baseUrl, "/api/replays/import-ksvx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: "capture_60hz.ksvx", ksvx: ksvx60 }),
+    });
+    assert.equal(imported60.status, 201, `60 Hz KSVX import failed: ${imported60.text}`);
+    const loaded60 = await fetchJson(baseUrl, `/api/replays/${encodeURIComponent(imported60.json.replayId)}`);
+    assert.equal(loaded60.status, 200);
+    assert.equal(loaded60.json.version, "1.0.0");
+    assert.equal(loaded60.json.sampleRateHz, 60);
+
+    const ksvxVar = structuredClone(parsedBattleKsvx);
+    ksvxVar.timingMode = "variable";
+    ksvxVar.stepDtMs = null;
+    ksvxVar.sampleRateHz = null;
+    const importedVar = await fetchJson(baseUrl, "/api/replays/import-ksvx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: "capture_var.ksvx", ksvx: ksvxVar }),
+    });
+    assert.equal(importedVar.status, 201, `Variable-dt KSVX import failed: ${importedVar.text}`);
+    const loadedVar = await fetchJson(baseUrl, `/api/replays/${encodeURIComponent(importedVar.json.replayId)}`);
+    assert.equal(loadedVar.status, 200);
+    assert.equal(loadedVar.json.timingMode, "variable");
+    assert.equal(loadedVar.json.stepDtMs, null);
 
     // Legacy rekart-arena-replay/v1 JSON imports cleanly and upgrades to ksvx/v1
     const legacyPayload = { ...parsedBattleKsvx, schema: "rekart-arena-replay/v1" };

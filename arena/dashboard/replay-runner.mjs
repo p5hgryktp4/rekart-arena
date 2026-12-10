@@ -67,11 +67,13 @@ import {
   KSVX_FRAME_FIELDS,
   KSVX_MIME_TYPE,
   KSVX_SCHEMA,
+  KSVX_VERSION,
   parseKsvxText,
   serializeKsvxDoc,
 } from "../verify-physics/ksvx-codec.mjs";
 
 export const REPLAY_SCHEMA = KSVX_SCHEMA;
+export const REPLAY_VERSION = KSVX_VERSION;
 
 export const REPLAY_FRAME_FIELDS = KSVX_FRAME_FIELDS;
 
@@ -1251,8 +1253,9 @@ export async function recordReplay({
     });
 
     const replay = {
-      schema: REPLAY_SCHEMA,
       format: KSVX_FORMAT,
+      version: KSVX_VERSION,
+      schema: REPLAY_SCHEMA,
       replayId: resolvedReplayId,
       mode: cleanMode,
       source: "recorded",
@@ -1261,7 +1264,9 @@ export async function recordReplay({
       engineSha256,
       trackId: track.trackId,
       laps: Number(track.laps) || 2,
+      timingMode: "fixed",
       stepDtMs: ARENA_STEP_DT_MS,
+      sampleRateHz: Number((1000 / ARENA_STEP_DT_MS).toFixed(4)),
       durationMs,
       coordinateSpace: track.transform ? "web-track" : "raw-ksv",
       coordinateFrame: track.transform && track.transform.mirrorX ? "web-mirrored" : "native",
@@ -1487,8 +1492,9 @@ export function importKsvToReplay({
   });
 
   const replay = {
-    schema: REPLAY_SCHEMA,
     format: KSVX_FORMAT,
+    version: KSVX_VERSION,
+    schema: REPLAY_SCHEMA,
     replayId: resolvedReplayId,
     mode,
     source: "ksv",
@@ -1497,7 +1503,9 @@ export function importKsvToReplay({
     engineSha256: "",
     trackId,
     laps: 1,
+    timingMode: "fixed",
     stepDtMs: 100,
+    sampleRateHz: 10,
     durationMs,
     coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
     coordinateFrame: trackTransform && trackTransform.mirrorX ? "web-mirrored" : "native",
@@ -1578,8 +1586,9 @@ export function importKsvxToReplay({
 
   const normalized = {
     ...parsed.doc,
-    schema: KSVX_SCHEMA,
     format: KSVX_FORMAT,
+    version: parsed.doc.version || KSVX_VERSION,
+    schema: KSVX_SCHEMA,
     replayId: candidateId,
     meta: {
       ...(parsed.doc.meta || {}),
@@ -1624,9 +1633,18 @@ function summarizeReplayDoc(doc, { replayId, hasKsv, runId = null }) {
 
   const summary = {
     replayId,
+    version: String(doc.version || KSVX_VERSION),
     mode: String(doc.mode || (cars.length > 1 ? "battle" : "tt")),
     trackId: String(doc.trackId || "unknown_track"),
     createdAt: doc.createdAt || null,
+    timingMode: doc.timingMode || (doc.stepDtMs === null ? "variable" : "fixed"),
+    stepDtMs: doc.stepDtMs === null ? null : (Number.isFinite(Number(doc.stepDtMs)) ? Number(doc.stepDtMs) : ARENA_STEP_DT_MS),
+    sampleRateHz:
+      doc.sampleRateHz !== undefined && doc.sampleRateHz !== null && Number.isFinite(Number(doc.sampleRateHz))
+        ? Number(doc.sampleRateHz)
+        : doc.stepDtMs && Number(doc.stepDtMs) > 0
+          ? Number((1000 / Number(doc.stepDtMs)).toFixed(4))
+          : null,
     durationMs: Number(doc.durationMs) || 0,
     cars,
     hasKsv: Boolean(hasKsv),

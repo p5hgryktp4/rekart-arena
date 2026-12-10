@@ -64,6 +64,7 @@ import {
   KSVX_FORMAT,
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  KSVX_VERSION,
   serializeKsvxDoc,
 } from "./ksvx-codec.mjs";
 
@@ -1049,8 +1050,9 @@ export async function runVerifyVectors({
       return Math.max(mx, t);
     }, 0);
     const ksvxDoc = {
-      schema: KSVX_SCHEMA,
       format: KSVX_FORMAT,
+      version: KSVX_VERSION,
+      schema: KSVX_SCHEMA,
       replayId: primary.caseId || "verify-vector",
       mode: ksvxCars.length > 1 ? "ghost" : "tt",
       source: "verify-physics",
@@ -1059,7 +1061,9 @@ export async function runVerifyVectors({
       engineSha256: primary.engineSha256 || "",
       trackId: primary.trackId || "verify_flat_arena",
       laps: 1,
+      timingMode: "fixed",
       stepDtMs: stepDt,
+      sampleRateHz: Number((1000 / stepDt).toFixed(4)),
       durationMs: lastT,
       coordinateSpace: "native",
       coordinateFrame: "native",

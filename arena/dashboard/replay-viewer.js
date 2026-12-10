@@ -1505,9 +1505,14 @@ export class ArenaReplayViewer {
 
     const pack = loadOptions.packDir || loadOptions.pack || replay.packDir || replay.pack || this._packDir || "";
     this._replay = replay;
-    this._stepDtMs = finiteOr(replay.stepDtMs, DEFAULT_STEP_DT_MS) > 0
-      ? finiteOr(replay.stepDtMs, DEFAULT_STEP_DT_MS)
-      : DEFAULT_STEP_DT_MS;
+    const rawStep = replay.stepDtMs === null ? null : finiteOr(replay.stepDtMs, 0);
+    this._stepDtMs = rawStep && rawStep > 0 ? rawStep : DEFAULT_STEP_DT_MS;
+    this._timingMode = replay.timingMode === "variable" || replay.stepDtMs === null ? "variable" : "fixed";
+    this._sampleRateHz =
+      this._timingMode === "fixed"
+        ? (finiteOr(replay.sampleRateHz, 0) > 0 ? finiteOr(replay.sampleRateHz, 0) : Number((1000 / this._stepDtMs).toFixed(4)))
+        : null;
+    this._ksvxVersion = typeof replay.version === "string" && replay.version ? replay.version : "1.0.0";
 
     const trackId = String(replay.trackId || "demo_track");
     const mode = String(replay.mode || "tt");
@@ -3283,19 +3288,31 @@ export class ArenaReplayViewer {
     return { leaderboard: entries, splitDeltaMs };
   }
 
+  _resolveCurrentFrameIndex(focused) {
+    if (this._exactFrameIndex !== null) return this._exactFrameIndex;
+    const frames = focused && Array.isArray(focused.frames) ? focused.frames : null;
+    if (frames && frames.length > 0) {
+      const br = findFrameBracket(frames, this._tMs);
+      if (br) return br.alpha >= 0.5 ? br.i1 : br.i0;
+    }
+    return clamp(Math.floor(this._tMs / this._stepDtMs), 0, Math.max(0, this._totalFrames - 1));
+  }
+
   _emitUpdate() {
     if (!this._onUpdate || this._disposed) return;
     const focused = this._getFocusedActor();
     const { leaderboard, splitDeltaMs } = this._buildLeaderboardAndSplit();
-    const frameIndex = this._exactFrameIndex !== null
-      ? this._exactFrameIndex
-      : clamp(Math.floor(this._tMs / this._stepDtMs), 0, Math.max(0, this._totalFrames - 1));
+    const frameIndex = this._resolveCurrentFrameIndex(focused);
 
     this._onUpdate({
       tMs: this._tMs,
       durationMs: this._durationMs,
       frameIndex,
       totalFrames: this._totalFrames,
+      stepDtMs: this._timingMode === "variable" ? null : this._stepDtMs,
+      sampleRateHz: this._sampleRateHz,
+      timingMode: this._timingMode,
+      ksvxVersion: this._ksvxVersion,
       playing: this._playing,
       speed: this._speed,
       cameraMode: this._cameraMode,
@@ -3403,9 +3420,8 @@ export class ArenaReplayViewer {
   stepFrames(delta = 1) {
     if (this._disposed || this._totalFrames === 0) return;
     this._playing = false;
-    const baseIdx = this._exactFrameIndex !== null
-      ? this._exactFrameIndex
-      : clamp(Math.round(this._tMs / this._stepDtMs), 0, this._totalFrames - 1);
+    const focused = this._getFocusedActor();
+    const baseIdx = this._resolveCurrentFrameIndex(focused);
     const nextIdx = clamp(baseIdx + Math.trunc(finiteOr(delta, 1)), 0, this._totalFrames - 1);
     this.seekFrame(nextIdx);
   }
@@ -3511,13 +3527,16 @@ export class ArenaReplayViewer {
   }
 
   getState() {
+    const focused = this._getFocusedActor();
     return {
       tMs: this._tMs,
       durationMs: this._durationMs,
-      frameIndex: this._exactFrameIndex !== null
-        ? this._exactFrameIndex
-        : clamp(Math.floor(this._tMs / this._stepDtMs), 0, Math.max(0, this._totalFrames - 1)),
+      frameIndex: this._resolveCurrentFrameIndex(focused),
       totalFrames: this._totalFrames,
+      stepDtMs: this._timingMode === "variable" ? null : this._stepDtMs,
+      sampleRateHz: this._sampleRateHz,
+      timingMode: this._timingMode,
+      ksvxVersion: this._ksvxVersion,
       playing: this._playing,
       speed: this._speed,
       cameraMode: this._cameraMode,

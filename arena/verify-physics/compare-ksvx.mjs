@@ -46,6 +46,7 @@ import {
   KSVX_CONTROL_BITS,
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  KSVX_VERSION,
   buildGhostComparisonKsvx,
   compareKsvxCars,
   extractInputTimelineFromKsvxCar,
@@ -74,8 +75,9 @@ function frameObjectToKsvxTuple(frame, mask7Bit, tMs) {
   const pos = frame.position || [0, 0, 0];
   const ori = frame.orientation || [1, 0, 0, 0];
   const vel = frame.velocity || [0, 0, 0];
+  const cleanTMs = Number.isFinite(Number(tMs)) ? Math.round(Number(tMs) * 1e4) / 1e4 : 0;
   return [
-    Math.round(tMs),
+    cleanTMs === 0 ? 0 : cleanTMs,
     Number(pos[0]) || 0,
     Number(pos[1]) || 0,
     Number(pos[2]) || 0,
@@ -149,7 +151,8 @@ async function rolloutEngineFromKsvx({
   const defaultAssets = loadDefaultRekartPhysRuntimeAssets();
   const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir);
   const kart = loadKartSpecForCompare(referenceCar.kartId, byoaPackDir, defaultAssets);
-  const timeline = extractInputTimelineFromKsvxCar(referenceCar, referenceDoc.stepDtMs || ARENA_STEP_DT_MS);
+  const timeline = extractInputTimelineFromKsvxCar(referenceCar, referenceDoc.stepDtMs);
+  const initStepDtMs = timeline.nominalStepDtMs || ARENA_STEP_DT_MS;
   const rawStart = startPoseFromKsvxFrame0(referenceCar.frames[0]);
   const startPose = {
     ...(track.startPose || {}),
@@ -233,22 +236,38 @@ async function rolloutEngineFromKsvx({
   }
 
   try {
-    await engine.init({ stepDtMs: timeline.stepDtMs });
+    await engine.init({ stepDtMs: initStepDtMs });
     if (engineId !== ARENA_ENGINE_IDS.PRIMARY) {
       await engine.loadTrack(track);
       await engine.loadKart({ id: String(kart.id || referenceCar.kartId || "demo_kart"), ...kart });
     }
+    const startTMs = referenceCar.frames[0] ? referenceCar.frames[0][0] : 0;
     const frame0 = engine.reset(startPose);
-    const frames = [frameObjectToKsvxTuple(frame0, referenceCar.frames[0] ? referenceCar.frames[0][12] : 0, 0)];
+    const frames = [frameObjectToKsvxTuple(frame0, referenceCar.frames[0] ? referenceCar.frames[0][12] : 0, startTMs)];
+    let lastFrame = frame0;
     let maxSpeed = Number(frame0.speedKmh) || 0;
     let speedSum = maxSpeed;
     let finished = Boolean(frame0.finished);
-    let finishMs = finished ? 0 : null;
+    let finishMs = finished ? startTMs : null;
 
+    // `rekart_phys` steps in integer ms; accumulate sub-ms remainders so arbitrary
+    // frequencies (e.g. 60 Hz = 16.6667 ms or variable-dt logs) stay time-locked without drift.
+    let subMsRemainder = 0;
     const tStart = performance.now();
     for (let i = 0; i < timeline.steps.length; i += 1) {
       const st = timeline.steps[i];
-      const nextFrame = engine.step(timeline.stepDtMs, st.mask7Bit);
+      let nextFrame = lastFrame;
+      if (engineId === ARENA_ENGINE_IDS.PRIMARY) {
+        const targetMs = st.dtMs + subMsRemainder;
+        const intDt = Math.round(targetMs);
+        subMsRemainder = targetMs - intDt;
+        if (intDt >= 1) {
+          nextFrame = engine.step(intDt, st.mask7Bit);
+        }
+      } else {
+        nextFrame = engine.step(st.dtMs, st.mask7Bit);
+      }
+      lastFrame = nextFrame;
       const tMs = st.tMs;
       frames.push(frameObjectToKsvxTuple(nextFrame, st.mask7Bit, tMs));
       const spd = Number(nextFrame.speedKmh) || 0;
@@ -422,6 +441,7 @@ export async function compareKsvx({
   const report = {
     schema: KSVX_COMPARISON_SCHEMA,
     ksvxSchema: KSVX_SCHEMA,
+    ksvxVersion: KSVX_VERSION,
     createdAt: new Date().toISOString(),
     ok: comparisons.length > 0 && comparisons.every((c) => c.deltas.ok),
     reference: {
@@ -447,16 +467,22 @@ export async function compareKsvx({
 }
 
 export function formatKsvxComparisonSummary(report) {
+  const ref = report.reference || {};
+  const rateLabel =
+    ref.timingMode === "variable"
+      ? `variable${ref.effectiveSampleRateHz ? `(~${ref.effectiveSampleRateHz}Hz)` : ""}`
+      : `${ref.sampleRateHz || "?"}Hz(${ref.stepDtMs}ms)`;
   const lines = [
-    `${report.ok ? "PASS" : "DIFF"} compare-ksvx track=${report.reference.trackId} refEngine=${report.reference.engineId} frames=${report.reference.totalFrames}`,
+    `${report.ok ? "PASS" : "DIFF"} compare-ksvx ksvx=v${ref.version || KSVX_VERSION} track=${ref.trackId} refEngine=${ref.engineId} rate=${rateLabel} frames=${ref.totalFrames}`,
   ];
   for (const c of report.comparisons) {
     const d = c.deltas;
     const thr = c.throughput
       ? ` | ${c.throughput.stepsPerSec.toFixed(0)} steps/s (${c.throughput.msPerStep.toFixed(4)} ms/step)`
       : "";
+    const alignTag = d.alignmentMode ? ` align=${d.alignmentMode}` : "";
     lines.push(
-      `  [${d.ok ? "MATCH" : "DIFF"}] ${c.label} (engine=${c.engineId}): posRMS=${d.positionRmsM.toFixed(4)}m posMax=${d.positionMaxDeltaM.toFixed(4)}m velMax=${d.velocityMaxDeltaMps.toFixed(4)}m/s oriMax=${d.orientationMaxAngleDeg.toFixed(3)}deg speedMax=${d.speedMaxDeltaKmh.toFixed(3)}km/h driftMax=${d.driftGaugeMaxDelta.toFixed(3)} flagsDiff=${d.totalFlagMismatches}${thr}`
+      `  [${d.ok ? "MATCH" : "DIFF"}] ${c.label} (engine=${c.engineId}${alignTag}): posRMS=${d.positionRmsM.toFixed(4)}m posMax=${d.positionMaxDeltaM.toFixed(4)}m velMax=${d.velocityMaxDeltaMps.toFixed(4)}m/s oriMax=${d.orientationMaxAngleDeg.toFixed(3)}deg speedMax=${d.speedMaxDeltaKmh.toFixed(3)}km/h driftMax=${d.driftGaugeMaxDelta.toFixed(3)} flagsDiff=${d.totalFlagMismatches}${thr}`
     );
   }
   if (report.emittedGhostKsvxPath) {

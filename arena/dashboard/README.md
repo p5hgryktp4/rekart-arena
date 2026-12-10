@@ -32,7 +32,7 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
 
 ### 3D Replay Studio Tab (On-Demand Local Official Art)
 - **Zero Commercial Assets in Repo**: when you configure your own locally unpacked directory (either automatically via `<packDir>/.local-art-source.json`, `--art-dir`, `REKART_ARENA_ART_DIR`, or the UI form), the local server streams track `.dds`/`.png`/`.tga` textures, `skydome.1s`, and kart `model.1s` + PNG textures on demand in memory—strictly refusing encrypted archive directories. Without local art, it falls back cleanly per layer to procedural white-box geometry and surfaces exact fallback status in the UI.
-- **Modes**: 1-car Time Trial (`tt`), 2–8 AI real-collision/draft Battle (`battle`), 2–8 AI synchronized Ghost comparison (`ghost`), and drag-and-drop **`.ksvx` import / export** (full 32 ms open telemetry, see [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)) plus auxiliary `.ksv` viewer import/export.
+- **Modes**: 1-car Time Trial (`tt`), 2–8 AI real-collision/draft Battle (`battle`), 2–8 AI synchronized Ghost comparison (`ghost`), and drag-and-drop **`.ksvx` import / export** (versioned `v1.0.0`, arbitrary fixed or variable sampling frequency, see [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)) plus auxiliary `.ksv` viewer import/export.
 - **3D Playback & Inspection**:
   - Cameras: **Chase** (`1`), **Top-Down** (`2`), **Free Orbit** (`3` + drag/scroll/pan), Reset (`R`), Cycle Car (`C`).
   - Transport: Play/Pause (`Space`), exact ±32 ms single-frame stepping (`←` / `→`), timeline scrubber, `0.25×`–`4×` speed.

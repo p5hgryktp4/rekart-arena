@@ -9,11 +9,12 @@
 ## 1. 为什么采用开放 `.ksvx` 格式（而不是传统 `.ksv`）？
 
 - 传统 `.ksv` 仅以 `100 ms`（`10 Hz`）粗量化记录位姿，**不包含按键输入、3D 速度、漂移集气、氮气槽、小喷/双喷窗口与 V1 超载值**，信息过于有限，**不作为可靠物理一致性的评判依据**，仅作辅助格式供观众在原版客户端自行回放研究。
-- **`.ksvx` (`ksvx/v1`)** 是项目正式公开的全精度 JSON 回放与物理评估格式（完整规格见 [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)）：
-  1. 完整 `32 ms` 步长、IEEE-754 浮点位姿/速度与全部 24 列物理状态字段；
-  2. 完整保留每步 7-bit 按键掩码（`mask`），可将同一份 `.ksvx` 的操作序列直接重放到 ReKart 或任意外接引擎；
-  3. 原生支持 `ghost` 多车无碰撞叠放，导出后可直接拖入本地 3D 回放工坊（`arena/dashboard`）逐帧肉眼复盘误差分叉点；
-  4. 纯数值与按键掩码，**零官方程序、零美术资源、零解密密钥、零商业车辆参数**，完全合规。
+- **`.ksvx` (`v1.0.0` / `ksvx/v1`)** 是项目正式公开的全精度 JSON 回放与物理评估格式（完整规格见 [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)）：
+  1. **内置语义化版本号**（`version: "1.0.0"` + `schema: "ksvx/v1"`），明确区分向后兼容小版本与破坏性主版本演进；
+  2. **支持任意采样频率与变步长**（赛场默认 32 ms / 31.25 Hz，但 `.ksvx` 本身不锁定 32 ms——原生支持 16 ms / 60 Hz / 100 Hz / 1000 Hz 及变步长浮点 `tMs`，`compare-ksvx.mjs` 可自动按时间戳跨频率对齐对比）；
+  3. 完整 IEEE-754 浮点位姿/速度与全部 24 列物理状态字段，完整保留每步 7-bit 按键掩码（`mask`），可将同一份 `.ksvx` 的操作序列直接重放到 ReKart 或任意外接引擎；
+  4. 原生支持 `ghost` 多车无碰撞叠放，导出后可直接拖入本地 3D 回放工坊（`arena/dashboard`）逐帧肉眼复盘误差分叉点；
+  5. 纯数值与按键掩码，**零官方程序、零美术资源、零解密密钥、零商业车辆参数**，完全合规。
 
 ---
 
@@ -57,7 +58,7 @@ node arena/verify-physics/run-verify-vectors.mjs --case demo_drift_steer_miniboo
      --emit-ghost-ksvx ./visual-diff.ksvx \
      --out ./ksvx-diff-report.json
    ```
-2. **用同一份 `.ksvx` 的 32 ms 按键序列驱动 ReKart 与你的外接引擎（`--compare-engine`）**：
+2. **用同一份 `.ksvx` 的按键时间轴（支持任意频率或变步长）驱动 ReKart 与你的外接引擎（`--compare-engine`）**：
    ```sh
    node arena/verify-physics/compare-ksvx.mjs \
      --ref ./reference.ksvx \

@@ -38,10 +38,12 @@ import {
 import {
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  KSVX_VERSION,
   buildSampleDemoKsvx,
   compareKsvxCars,
   extractInputTimelineFromKsvxCar,
   parseKsvxText,
+  parseKsvxVersion,
   serializeKsvxDoc,
   summarizeKsvxDoc,
 } from "./ksvx-codec.mjs";
@@ -428,11 +430,19 @@ async function testKsvxCodecAndComparisonPipeline() {
     const serialized = serializeKsvxDoc(sample, { pretty: true });
     const parsed = parseKsvxText(serialized);
     assert.strictEqual(parsed.ok, true, `Sample .ksvx must validate: ${parsed.errors.join("; ")}`);
+    assert.strictEqual(parsed.doc.format, "ksvx");
+    assert.strictEqual(parsed.doc.version, KSVX_VERSION);
     assert.strictEqual(parsed.doc.schema, KSVX_SCHEMA);
+    assert.strictEqual(parsed.doc.timingMode, "fixed");
+    assert.strictEqual(parsed.doc.stepDtMs, 32);
+    assert.strictEqual(parsed.doc.sampleRateHz, 31.25);
     assert.strictEqual(parsed.doc.frameFields.length, 24);
     assert.deepStrictEqual(parsed.doc.frameFields, [...KSVX_FRAME_FIELDS]);
 
     const summary = summarizeKsvxDoc(parsed.doc);
+    assert.strictEqual(summary.version, KSVX_VERSION);
+    assert.strictEqual(summary.timingMode, "fixed");
+    assert.strictEqual(summary.sampleRateHz, 31.25);
     assert.strictEqual(summary.carCount, 1);
     assert.strictEqual(summary.cars[0].hasInputs, true);
 
@@ -440,6 +450,82 @@ async function testKsvxCodecAndComparisonPipeline() {
     assert.strictEqual(timeline.stepCount, 20);
     assert.strictEqual(timeline.hasNonZeroInput, true);
     assert.ok(timeline.inputScript.length >= 2);
+
+    // 1b. Built-in SemVer versioning rules (forward-compat minor 1.2.0, reject major 2.0.0 & malformed)
+    assert.deepStrictEqual(parseKsvxVersion("1.2.3"), { raw: "1.2.3", major: 1, minor: 2, patch: 3 });
+    assert.strictEqual(parseKsvxVersion("v1"), null);
+
+    const minorFuture = { ...parsed.doc, version: "1.2.0" };
+    const minorParsed = parseKsvxText(JSON.stringify(minorFuture));
+    assert.strictEqual(minorParsed.ok, true, "Higher minor v1.2.0 must load forward-compatibly");
+    assert.strictEqual(minorParsed.doc.version, "1.2.0");
+    assert.ok(minorParsed.warnings.some((w) => w.includes("Forward-compatible")));
+
+    const majorFuture = { ...parsed.doc, version: "2.0.0", schema: "ksvx/v2" };
+    assert.strictEqual(parseKsvxText(JSON.stringify(majorFuture)).ok, false, "Major v2.0.0 must be rejected");
+
+    const mismatchMajor = { ...parsed.doc, version: "2.0.0", schema: "ksvx/v1" };
+    assert.strictEqual(parseKsvxText(JSON.stringify(mismatchMajor)).ok, false, "Schema/version major mismatch must be rejected");
+
+    const badVerSyntax = { ...parsed.doc, version: "v1.0" };
+    assert.strictEqual(parseKsvxText(JSON.stringify(badVerSyntax)).ok, false, "Non-SemVer version must be rejected");
+
+    // 1c. Arbitrary fixed frequencies (60 Hz, 120 Hz via sampleRateHz-only, 62.5 Hz / 16 ms) & variable-rate timing
+    const sample60 = buildSampleDemoKsvx({ sampleRateHz: 60 });
+    const parsed60 = parseKsvxText(serializeKsvxDoc(sample60));
+    assert.strictEqual(parsed60.ok, true, `60 Hz .ksvx must validate: ${parsed60.errors.join("; ")}`);
+    assert.strictEqual(parsed60.doc.timingMode, "fixed");
+    assert.ok(Math.abs(parsed60.doc.stepDtMs - 1000 / 60) < 1e-4);
+    assert.ok(Math.abs(parsed60.doc.sampleRateHz - 60) < 1e-2);
+
+    const rateOnly120 = structuredClone(parsed60.doc);
+    delete rateOnly120.stepDtMs;
+    rateOnly120.sampleRateHz = 120;
+    const parsed120 = parseKsvxText(JSON.stringify(rateOnly120));
+    assert.strictEqual(parsed120.ok, true);
+    assert.ok(Math.abs(parsed120.doc.stepDtMs - 1000 / 120) < 1e-4);
+
+    const variableDoc = structuredClone(parsed.doc);
+    variableDoc.timingMode = "variable";
+    variableDoc.stepDtMs = null;
+    variableDoc.sampleRateHz = null;
+    const varTs = [0, 11.5, 29.2, 51.8, 66.1, 94.7];
+    variableDoc.cars[0].frames = variableDoc.cars[0].frames.slice(0, varTs.length).map((f, idx) => {
+      const next = [...f];
+      next[0] = varTs[idx];
+      return next;
+    });
+    variableDoc.durationMs = varTs[varTs.length - 1];
+    const parsedVar = parseKsvxText(JSON.stringify(variableDoc));
+    assert.strictEqual(parsedVar.ok, true, `Variable-dt .ksvx must validate: ${parsedVar.errors.join("; ")}`);
+    assert.strictEqual(parsedVar.doc.timingMode, "variable");
+    assert.strictEqual(parsedVar.doc.stepDtMs, null);
+    assert.strictEqual(parsedVar.doc.sampleRateHz, null);
+    const varSummary = summarizeKsvxDoc(parsedVar.doc);
+    assert.strictEqual(varSummary.timingMode, "variable");
+    assert.ok(varSummary.effectiveSampleRateHz > 40 && varSummary.effectiveSampleRateHz < 70);
+    const varTimeline = extractInputTimelineFromKsvxCar(parsedVar.doc.cars[0], null);
+    assert.strictEqual(varTimeline.timingMode, "variable");
+    assert.ok(Math.abs(varTimeline.steps[0].dtMs - 11.5) < 1e-4);
+    assert.ok(Math.abs(varTimeline.steps[1].dtMs - 17.7) < 1e-4);
+
+    // 1d. Cross-frequency time-aligned comparison (60 Hz vs 31.25 Hz same motion) + ReKart rollout at 16 ms (62.5 Hz)
+    const crossFreqCmp = compareKsvxCars(parsed.doc.cars[0], parsed60.doc.cars[0], { tolerance: 0.5 });
+    assert.strictEqual(crossFreqCmp.alignmentMode, "time-aligned");
+    assert.ok(crossFreqCmp.matchedFrames >= 30);
+    assert.ok(crossFreqCmp.positionMaxDeltaM < 0.25, `Cross-frequency position diff too large: ${crossFreqCmp.positionMaxDeltaM}`);
+
+    const sample16 = buildSampleDemoKsvx({ stepDtMs: 16 });
+    const rollout16 = await compareKsvx({
+      referenceDoc: sample16,
+      runRekart: true,
+    });
+    assert.strictEqual(rollout16.ksvxVersion, KSVX_VERSION);
+    assert.strictEqual(rollout16.reference.stepDtMs, 16);
+    assert.strictEqual(rollout16.reference.sampleRateHz, 62.5);
+    assert.strictEqual(rollout16.comparisons.length, 1);
+    assert.strictEqual(rollout16.comparisons[0].deltas.referenceFrames, sample16.cars[0].frames.length);
+    assert.strictEqual(rollout16.comparisons[0].deltas.observedFrames, sample16.cars[0].frames.length);
 
     // 2. Legacy `rekart-arena-replay/v1` upgrades cleanly; malformed mask/NaN/non-monotonic rejected
     const legacy = { ...parsed.doc, schema: "rekart-arena-replay/v1" };

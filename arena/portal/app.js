@@ -1888,6 +1888,16 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
   const status = state && state.ksvxStatus ? state.ksvxStatus : null;
   const summary = loaded && loaded.summary ? loaded.summary : null;
   const fmtSec = (ms) => (Number.isFinite(Number(ms)) ? `${(Number(ms) / 1000).toFixed(2)}s` : t.common.dash);
+  const fmtRate = (s) => {
+    if (s.timingMode === "variable" || s.stepDtMs === null) {
+      return kx.variableRateLabel
+        ? kx.variableRateLabel(s.effectiveSampleRateHz)
+        : `Variable${s.effectiveSampleRateHz ? ` (~${s.effectiveSampleRateHz} Hz)` : ""}`;
+    }
+    const hz = s.sampleRateHz || Number((1000 / s.stepDtMs).toFixed(2));
+    return kx.fixedRateLabel ? kx.fixedRateLabel(hz, s.stepDtMs) : `${hz} Hz (${s.stepDtMs} ms)`;
+  };
+  const fmtVersion = (s) => `v${s.version || "1.0.0"} (${s.schema || "ksvx/v1"})`;
 
   return `
     <section class="card ksvx-workbench" id="replaysKsvxWorkbench">
@@ -1920,11 +1930,11 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
       ${summary ? `
         <div class="ksvx-summary" id="portalKsvxSummary">
           <div class="ksvx-meta-grid">
-            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.schema)}</span><code>${esc(summary.schema)}</code></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.schema)}</span><code>${esc(fmtVersion(summary))}</code></div>
             <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.track)}</span><code>${esc(summary.trackId)}</code></div>
             <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.engine)}</span><code>${esc(summary.engineId)}</code></div>
             <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.mode)}</span><strong>${esc(String(summary.mode || "tt").toUpperCase())}</strong></div>
-            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.step)}</span><strong>${esc(summary.stepDtMs)} ms</strong></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.step)}</span><strong>${esc(fmtRate(summary))}</strong></div>
             <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.duration)}</span><strong>${esc(fmtSec(summary.durationMs))}</strong></div>
             <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.cars)}</span><strong>${esc(summary.carCount)}</strong></div>
           </div>
@@ -3291,9 +3301,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           summary: codec.summarizeKsvxDoc(parsed.doc),
           fileName: file.name || "imported.ksvx",
         };
+        const warnSuffix =
+          Array.isArray(parsed.warnings) && parsed.warnings.length > 0
+            ? ` · ${kx.warningNote ? kx.warningNote(parsed.warnings) : parsed.warnings.join("; ")}`
+            : "";
         state.ksvxStatus = {
           kind: "ok",
-          text: kx.loadedOk(file.name || "imported.ksvx"),
+          text: `${kx.loadedOk(file.name || "imported.ksvx")}${warnSuffix}`,
         };
       }
     } catch (err) {

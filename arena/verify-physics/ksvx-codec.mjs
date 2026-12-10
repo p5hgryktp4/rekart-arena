@@ -8,20 +8,35 @@
  *   - Public Physics Evaluation CLI (`arena/verify-physics/compare-ksvx.mjs`)
  *   - Static Portal Browser Inspector (`arena/portal/`)
  *
- * Backward compatibility:
- *   - Emits canonical `schema: "ksvx/v1"` (`format: "ksvx"`).
- *   - Transparently accepts legacy `schema: "rekart-arena-replay/v1"` (`.replay.json`)
- *     and normalizes it to `ksvx/v1` on read/export.
+ * Versioning & Timing Guarantees:
+ *   - Built-in SemVer `version` inside every `.ksvx` file (currently `"1.0.0"`,
+ *     paired with major wire identifier `schema: "ksvx/v1"` and `format: "ksvx"`).
+ *     Higher minor versions within v1 (e.g. `"1.2.0"`) load forward-compatibly
+ *     with a warning; unsupported major versions (e.g. `"2.0.0"`) fail cleanly.
+ *   - Frequency-agnostic: while ReKart Arena competition runs at 32 ms (31.25 Hz),
+ *     `.ksvx` itself supports ANY positive fixed frequency (`stepDtMs` / `sampleRateHz`,
+ *     e.g. 16 ms / 62.5 Hz, 16.6667 ms / 60 Hz, 10 ms / 100 Hz, 1 ms / 1000 Hz)
+ *     as well as variable-interval timestamps (`timingMode: "variable"`, `stepDtMs: null`,
+ *     per-frame floating-point `tMs`).
+ *   - Backward compatible with legacy `schema: "rekart-arena-replay/v1"` (`.replay.json`).
  */
 
-export const KSVX_SCHEMA = "ksvx/v1";
+export const KSVX_VERSION_MAJOR = 1;
+export const KSVX_VERSION_MINOR = 0;
+export const KSVX_VERSION_PATCH = 0;
+export const KSVX_VERSION = `${KSVX_VERSION_MAJOR}.${KSVX_VERSION_MINOR}.${KSVX_VERSION_PATCH}`;
+
+export const KSVX_SCHEMA = `ksvx/v${KSVX_VERSION_MAJOR}`;
 export const KSVX_FORMAT = "ksvx";
 export const KSVX_FILE_EXTENSION = ".ksvx";
 export const KSVX_MIME_TYPE = "application/vnd.rekart.ksvx+json";
 export const LEGACY_REPLAY_SCHEMAS = Object.freeze(["rekart-arena-replay/v1"]);
 
+const SEMVER_RX = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const KSVX_SCHEMA_MAJOR_RX = /^ksvx\/v([1-9]\d*)$/;
+
 export const KSVX_FRAME_FIELDS = Object.freeze([
-  "tMs",            //  0: elapsed race time in milliseconds (e.g. 0, 32, 64, ...)
+  "tMs",            //  0: elapsed race time in milliseconds (arbitrary / fractional or variable >= 0)
   "x",              //  1: world/track X position (meters, right-handed Z-up)
   "y",              //  2: world/track Y position (meters)
   "z",              //  3: world/track Z elevation (meters, +Z up)
@@ -65,8 +80,11 @@ export const KSVX_CONTROL_BITS = Object.freeze({
 export const KSVX_LIMITS = Object.freeze({
   maxFileBytes: 32 * 1024 * 1024,
   maxCars: 8,
-  maxFramesPerCar: 120_000,
+  maxFramesPerCar: 300_000,
+  minStepDtMs: 1e-4,
+  maxStepDtMs: 60_000,
   validModes: Object.freeze(["tt", "battle", "ghost"]),
+  validTimingModes: Object.freeze(["fixed", "variable"]),
   validCoordinateSpaces: Object.freeze(["web-track", "raw-ksv", "native"]),
   validCoordinateFrames: Object.freeze(["native", "web-mirrored"]),
 });
@@ -91,6 +109,25 @@ function finiteOr(v, fallback = 0) {
   return Number.isFinite(n) ? (n === 0 ? 0 : n) : fallback;
 }
 
+function roundTo(val, digits) {
+  const factor = 10 ** digits;
+  const r = Math.round(val * factor) / factor;
+  return r === 0 ? 0 : r;
+}
+
+export function parseKsvxVersion(versionStr) {
+  if (typeof versionStr !== "string") return null;
+  const trimmed = versionStr.trim();
+  const m = SEMVER_RX.exec(trimmed);
+  if (!m) return null;
+  return {
+    raw: trimmed,
+    major: Number.parseInt(m[1], 10),
+    minor: Number.parseInt(m[2], 10),
+    patch: Number.parseInt(m[3], 10),
+  };
+}
+
 export function isSupportedKsvxSchema(schema) {
   return schema === KSVX_SCHEMA || LEGACY_REPLAY_SCHEMAS.includes(schema);
 }
@@ -109,6 +146,53 @@ export function maskToKeyNames(mask7Bit) {
 }
 
 /**
+ * Measure actual timestamp intervals across cars to support arbitrary fixed
+ * frequencies and variable-rate captures.
+ */
+export function inspectFrameTiming(cars) {
+  const list = Array.isArray(cars) ? cars : [];
+  let minDtMs = Infinity;
+  let maxDtMs = 0;
+  let sumDtMs = 0;
+  let intervalCount = 0;
+
+  for (const car of list) {
+    const frames = Array.isArray(car && car.frames) ? car.frames : [];
+    for (let i = 1; i < frames.length; i += 1) {
+      const dt = frames[i][0] - frames[i - 1][0];
+      if (Number.isFinite(dt) && dt > 0) {
+        if (dt < minDtMs) minDtMs = dt;
+        if (dt > maxDtMs) maxDtMs = dt;
+        sumDtMs += dt;
+        intervalCount += 1;
+      }
+    }
+  }
+
+  if (intervalCount === 0) {
+    return {
+      intervalCount: 0,
+      uniform: false,
+      minStepDtMs: null,
+      maxStepDtMs: null,
+      meanStepDtMs: null,
+      effectiveSampleRateHz: null,
+    };
+  }
+
+  const meanStepDtMs = sumDtMs / intervalCount;
+  const uniform = (maxDtMs - minDtMs) <= Math.max(1e-3, meanStepDtMs * 1e-3);
+  return {
+    intervalCount,
+    uniform,
+    minStepDtMs: roundTo(minDtMs, 6),
+    maxStepDtMs: roundTo(maxDtMs, 6),
+    meanStepDtMs: roundTo(meanStepDtMs, 6),
+    effectiveSampleRateHz: meanStepDtMs > 0 ? roundTo(1000 / meanStepDtMs, 4) : null,
+  };
+}
+
+/**
  * Strictly validate and normalize a `.ksvx` (or legacy `rekart-arena-replay/v1`)
  * JSON document.
  *
@@ -122,13 +206,59 @@ export function validateKsvxDoc(raw) {
     return { ok: false, errors: ["Top-level .ksvx payload must be a JSON object"], warnings, normalized: null };
   }
 
+  // 1. Validate format, built-in SemVer `version`, and major `schema`
   const rawSchema = typeof raw.schema === "string" ? raw.schema.trim() : "";
-  if (!isSupportedKsvxSchema(rawSchema)) {
-    errors.push(
-      `Unsupported schema "${rawSchema || "(missing)"}" (expected "${KSVX_SCHEMA}" or legacy "${LEGACY_REPLAY_SCHEMAS[0]}")`
-    );
-  } else if (rawSchema !== KSVX_SCHEMA) {
-    warnings.push(`Upgraded legacy schema "${rawSchema}" to "${KSVX_SCHEMA}"`);
+  const isLegacySchema = LEGACY_REPLAY_SCHEMAS.includes(rawSchema);
+  const rawVersionInput = raw.version !== undefined ? raw.version : raw.ksvxVersion;
+  let normalizedVersion = KSVX_VERSION;
+
+  const schemaMajorMatch = KSVX_SCHEMA_MAJOR_RX.exec(rawSchema);
+  if (rawSchema && !isSupportedKsvxSchema(rawSchema)) {
+    if (schemaMajorMatch) {
+      errors.push(
+        `Unsupported .ksvx schema major version "${rawSchema}" (this codec supports "${KSVX_SCHEMA}" / v${KSVX_VERSION_MAJOR}.x.y)`
+      );
+    } else {
+      errors.push(
+        `Unsupported schema "${rawSchema}" (expected "${KSVX_SCHEMA}" or legacy "${LEGACY_REPLAY_SCHEMAS[0]}")`
+      );
+    }
+  } else if (!rawSchema) {
+    // Allow format: "ksvx" + valid version even if schema omitted, otherwise fail
+    if (raw.format !== KSVX_FORMAT || rawVersionInput === undefined) {
+      errors.push(
+        `Missing schema (expected "${KSVX_SCHEMA}" with SemVer "version": "${KSVX_VERSION}")`
+      );
+    } else {
+      warnings.push(`Missing "schema" field; inferred "${KSVX_SCHEMA}" from format + version`);
+    }
+  } else if (isLegacySchema) {
+    warnings.push(`Upgraded legacy schema "${rawSchema}" to "${KSVX_SCHEMA}" (version "${KSVX_VERSION}")`);
+  }
+
+  if (rawVersionInput !== undefined && rawVersionInput !== null) {
+    const parsedVer = parseKsvxVersion(rawVersionInput);
+    if (!parsedVer) {
+      errors.push(
+        `Invalid .ksvx version "${String(rawVersionInput)}" (must be SemVer "MAJOR.MINOR.PATCH", e.g. "${KSVX_VERSION}")`
+      );
+    } else if (parsedVer.major !== KSVX_VERSION_MAJOR) {
+      errors.push(
+        `Unsupported .ksvx major version "${parsedVer.raw}" (this codec supports v${KSVX_VERSION_MAJOR}.x.y)`
+      );
+    } else {
+      if (schemaMajorMatch && Number.parseInt(schemaMajorMatch[1], 10) !== parsedVer.major) {
+        errors.push(`Mismatch between schema "${rawSchema}" and version "${parsedVer.raw}"`);
+      }
+      normalizedVersion = parsedVer.raw;
+      if (parsedVer.minor > KSVX_VERSION_MINOR) {
+        warnings.push(
+          `Forward-compatible .ksvx version "${parsedVer.raw}" loaded by v${KSVX_VERSION} codec; unknown extension fields are preserved in meta/ignored safely`
+        );
+      }
+    }
+  } else if (!isLegacySchema && errors.length === 0) {
+    warnings.push(`Missing built-in "version" field; defaulted to "${KSVX_VERSION}"`);
   }
 
   const mode = typeof raw.mode === "string" ? raw.mode.trim().toLowerCase() : "tt";
@@ -141,9 +271,66 @@ export function validateKsvxDoc(raw) {
     errors.push("Missing or invalid trackId (1..128 chars required)");
   }
 
-  const stepDtMs = Number(raw.stepDtMs ?? 32);
-  if (!Number.isFinite(stepDtMs) || stepDtMs <= 0 || stepDtMs > 1000) {
-    errors.push(`Invalid stepDtMs "${raw.stepDtMs}" (must be a finite number in (0, 1000])`);
+  // 2. Validate arbitrary-frequency / variable-rate timing parameters
+  const rawTimingMode =
+    typeof raw.timingMode === "string" ? raw.timingMode.trim().toLowerCase() : "";
+  if (rawTimingMode && !KSVX_LIMITS.validTimingModes.includes(rawTimingMode)) {
+    errors.push(
+      `Invalid timingMode "${raw.timingMode}" (expected one of: ${KSVX_LIMITS.validTimingModes.join(", ")})`
+    );
+  }
+
+  const hasStepDtProp = raw.stepDtMs !== undefined;
+  const hasRateProp = raw.sampleRateHz !== undefined;
+  let explicitStepDtMs = undefined;
+  let explicitRateHz = undefined;
+
+  if (hasStepDtProp) {
+    if (raw.stepDtMs === null) {
+      explicitStepDtMs = null;
+    } else {
+      const n = Number(raw.stepDtMs);
+      if (!Number.isFinite(n) || n < KSVX_LIMITS.minStepDtMs || n > KSVX_LIMITS.maxStepDtMs) {
+        errors.push(
+          `Invalid stepDtMs "${raw.stepDtMs}" (must be null for variable-rate or a finite number in [${KSVX_LIMITS.minStepDtMs}, ${KSVX_LIMITS.maxStepDtMs}])`
+        );
+      } else {
+        explicitStepDtMs = roundTo(n, 6);
+      }
+    }
+  }
+
+  if (hasRateProp) {
+    if (raw.sampleRateHz === null) {
+      explicitRateHz = null;
+    } else {
+      const hz = Number(raw.sampleRateHz);
+      const minHz = 1000 / KSVX_LIMITS.maxStepDtMs;
+      const maxHz = 1000 / KSVX_LIMITS.minStepDtMs;
+      if (!Number.isFinite(hz) || hz < minHz || hz > maxHz) {
+        errors.push(
+          `Invalid sampleRateHz "${raw.sampleRateHz}" (must be null for variable-rate or a finite number in [${roundTo(minHz, 4)}, ${maxHz}])`
+        );
+      } else {
+        explicitRateHz = roundTo(hz, 4);
+      }
+    }
+  }
+
+  if (typeof explicitStepDtMs === "number" && typeof explicitRateHz === "number") {
+    const product = explicitStepDtMs * explicitRateHz;
+    if (Math.abs(product - 1000) > 2.5) {
+      errors.push(
+        `Inconsistent stepDtMs (${explicitStepDtMs} ms) and sampleRateHz (${explicitRateHz} Hz); expected stepDtMs * sampleRateHz ≈ 1000`
+      );
+    }
+  }
+
+  if (rawTimingMode === "fixed" && explicitStepDtMs === null && explicitRateHz === null) {
+    errors.push(`timingMode "fixed" requires a positive stepDtMs or sampleRateHz (or uniform frame timestamps)`);
+  }
+  if (rawTimingMode === "variable" && (typeof explicitStepDtMs === "number" || typeof explicitRateHz === "number")) {
+    errors.push(`timingMode "variable" must set stepDtMs and sampleRateHz to null (or omit them)`);
   }
 
   // Validate frameFields ordering (defaulting to canonical 24 fields when omitted only if frames have length 24)
@@ -313,9 +500,46 @@ export function validateKsvxDoc(raw) {
     return { ok: false, errors, warnings, normalized: null };
   }
 
+  // Resolve final timingMode / stepDtMs / sampleRateHz without locking to 32 ms
+  const measured = inspectFrameTiming(normalizedCars);
+  let timingMode = rawTimingMode || "";
+  let stepDtMs = null;
+  let sampleRateHz = null;
+
+  if (timingMode === "variable" || explicitStepDtMs === null || explicitRateHz === null) {
+    timingMode = "variable";
+    stepDtMs = null;
+    sampleRateHz = null;
+  } else if (typeof explicitStepDtMs === "number") {
+    timingMode = "fixed";
+    stepDtMs = explicitStepDtMs;
+    sampleRateHz = typeof explicitRateHz === "number" ? explicitRateHz : roundTo(1000 / stepDtMs, 4);
+  } else if (typeof explicitRateHz === "number") {
+    timingMode = "fixed";
+    sampleRateHz = explicitRateHz;
+    stepDtMs = roundTo(1000 / sampleRateHz, 6);
+  } else if (measured.intervalCount > 0 && measured.uniform && measured.meanStepDtMs > 0) {
+    timingMode = "fixed";
+    stepDtMs = measured.meanStepDtMs;
+    sampleRateHz = roundTo(1000 / stepDtMs, 4);
+  } else if (measured.intervalCount > 0) {
+    timingMode = "variable";
+    stepDtMs = null;
+    sampleRateHz = null;
+  } else if (isLegacySchema) {
+    timingMode = "fixed";
+    stepDtMs = 32;
+    sampleRateHz = 31.25;
+  } else {
+    timingMode = "variable";
+    stepDtMs = null;
+    sampleRateHz = null;
+  }
+
   const normalized = {
-    schema: KSVX_SCHEMA,
     format: KSVX_FORMAT,
+    version: normalizedVersion,
+    schema: KSVX_SCHEMA,
     replayId:
       typeof raw.replayId === "string" && raw.replayId.trim()
         ? raw.replayId.trim().slice(0, 120)
@@ -333,7 +557,9 @@ export function validateKsvxDoc(raw) {
     engineSha256: typeof raw.engineSha256 === "string" ? raw.engineSha256.trim().slice(0, 96) : "",
     trackId,
     laps: Number.isInteger(raw.laps) && raw.laps > 0 ? raw.laps : 2,
+    timingMode,
     stepDtMs,
+    sampleRateHz,
     durationMs: isFiniteNum(raw.durationMs) && raw.durationMs >= durationMs ? raw.durationMs : durationMs,
     coordinateSpace: coordSpace,
     coordinateFrame: coordFrame,
@@ -392,21 +618,45 @@ export function serializeKsvxDoc(doc, { pretty = false } = {}) {
 
 export function summarizeKsvxDoc(doc) {
   const cars = Array.isArray(doc && doc.cars) ? doc.cars : [];
+  const measured = inspectFrameTiming(cars);
+  const stepDtMs =
+    doc && doc.stepDtMs !== null && Number.isFinite(Number(doc.stepDtMs)) && Number(doc.stepDtMs) > 0
+      ? Number(doc.stepDtMs)
+      : null;
+  const sampleRateHz =
+    doc && doc.sampleRateHz !== null && Number.isFinite(Number(doc.sampleRateHz)) && Number(doc.sampleRateHz) > 0
+      ? Number(doc.sampleRateHz)
+      : stepDtMs !== null
+        ? roundTo(1000 / stepDtMs, 4)
+        : null;
+  const timingMode =
+    doc && (doc.timingMode === "variable" || doc.timingMode === "fixed")
+      ? doc.timingMode
+      : stepDtMs !== null
+        ? "fixed"
+        : "variable";
+
   return {
-    schema: doc.schema || KSVX_SCHEMA,
     format: KSVX_FORMAT,
-    replayId: doc.replayId || "",
-    mode: doc.mode || "tt",
-    source: doc.source || "ksvx",
-    createdAt: doc.createdAt || null,
-    engineId: doc.engineId || "unknown",
-    engineSha256: doc.engineSha256 || "",
-    trackId: doc.trackId || "",
-    laps: Number(doc.laps) || 2,
-    stepDtMs: Number(doc.stepDtMs) || 32,
-    durationMs: Number(doc.durationMs) || 0,
-    coordinateSpace: doc.coordinateSpace || "native",
-    coordinateFrame: doc.coordinateFrame || "native",
+    version: (doc && typeof doc.version === "string" && doc.version) || KSVX_VERSION,
+    schema: (doc && doc.schema) || KSVX_SCHEMA,
+    replayId: (doc && doc.replayId) || "",
+    mode: (doc && doc.mode) || "tt",
+    source: (doc && doc.source) || "ksvx",
+    createdAt: (doc && doc.createdAt) || null,
+    engineId: (doc && doc.engineId) || "unknown",
+    engineSha256: (doc && doc.engineSha256) || "",
+    trackId: (doc && doc.trackId) || "",
+    laps: Number(doc && doc.laps) || 2,
+    timingMode,
+    stepDtMs,
+    sampleRateHz,
+    effectiveSampleRateHz: sampleRateHz ?? measured.effectiveSampleRateHz,
+    minStepDtMs: measured.minStepDtMs,
+    maxStepDtMs: measured.maxStepDtMs,
+    durationMs: Number(doc && doc.durationMs) || 0,
+    coordinateSpace: (doc && doc.coordinateSpace) || "native",
+    coordinateFrame: (doc && doc.coordinateFrame) || "native",
     carCount: cars.length,
     totalFrames: cars.reduce((sum, c) => sum + (Array.isArray(c.frames) ? c.frames.length : 0), 0),
     cars: cars.map((c, idx) => {
@@ -436,47 +686,78 @@ export function summarizeKsvxDoc(doc) {
 
 /**
  * Extract exact per-step 7-bit input masks and RLE `inputScript` segments from a `.ksvx` car.
+ * Supports ANY fixed frequency as well as variable-dt per-frame timestamps.
  */
-export function extractInputTimelineFromKsvxCar(car, stepDtMs = 32) {
+export function extractInputTimelineFromKsvxCar(car, nominalStepDtMs = null) {
   const frames = Array.isArray(car && car.frames) ? car.frames : [];
-  const dt = Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0 ? Number(stepDtMs) : 32;
+  const measured = inspectFrameTiming([{ frames }]);
+  const fallbackDt =
+    Number.isFinite(Number(nominalStepDtMs)) && Number(nominalStepDtMs) > 0
+      ? Number(nominalStepDtMs)
+      : measured.meanStepDtMs || 32;
+
   const steps = [];
   let hasNonZeroInput = false;
 
   // Frame 0 is the initial pose; each subsequent frame f[i] (i >= 1) records the mask
-  // applied during step i-1 -> i (and for single-frame or 0-indexed logs we preserve f[i][12]).
+  // applied over interval [f[i-1].tMs, f[i].tMs].
   for (let i = 1; i < frames.length; i += 1) {
+    const tStartMs = frames[i - 1][0];
+    const tMs = frames[i][0];
+    const rawDt = tMs - tStartMs;
+    const dtMs = Number.isFinite(rawDt) && rawDt > 0 ? roundTo(rawDt, 6) : fallbackDt;
     const mask7Bit = Number(frames[i][12]) & KSVX_CONTROL_BITS.MASK;
     if (mask7Bit !== 0) hasNonZeroInput = true;
     steps.push({
       step: i - 1,
-      tMs: frames[i][0],
+      tStartMs,
+      tMs,
+      dtMs,
       mask7Bit,
     });
   }
 
   const inputScript = [];
   for (let i = 0; i < steps.length; i += 1) {
-    const segStart = i * dt;
-    const segEnd = (i + 1) * dt;
-    const m = steps[i].mask7Bit;
+    const st = steps[i];
+    const m = st.mask7Bit;
     const prev = inputScript[inputScript.length - 1];
-    if (prev && prev.mask7Bit === m && Math.abs(prev.endMs - segStart) < 1e-6) {
-      prev.endMs = segEnd;
+    if (prev && prev.mask7Bit === m && Math.abs(prev.endMs - st.tStartMs) < 1e-4) {
+      prev.endMs = st.tMs;
     } else {
       inputScript.push({
-        startMs: segStart,
-        endMs: segEnd,
+        startMs: st.tStartMs,
+        endMs: st.tMs,
         mask7Bit: m,
         keys: maskToKeyNames(m),
       });
     }
   }
 
+  const isUniform =
+    nominalStepDtMs !== null && Number.isFinite(Number(nominalStepDtMs)) && Number(nominalStepDtMs) > 0
+      ? measured.intervalCount === 0 || measured.uniform
+      : measured.uniform;
+  const resolvedStepDtMs = isUniform
+    ? (Number.isFinite(Number(nominalStepDtMs)) && Number(nominalStepDtMs) > 0
+        ? roundTo(Number(nominalStepDtMs), 6)
+        : measured.meanStepDtMs)
+    : null;
+  const timingMode = resolvedStepDtMs !== null ? "fixed" : "variable";
+  const totalDurationMs =
+    frames.length >= 2
+      ? Math.max(0, frames[frames.length - 1][0] - frames[0][0])
+      : 0;
+
   return {
-    stepDtMs: dt,
+    timingMode,
+    stepDtMs: resolvedStepDtMs,
+    nominalStepDtMs: resolvedStepDtMs ?? measured.meanStepDtMs ?? fallbackDt,
+    sampleRateHz: resolvedStepDtMs !== null ? roundTo(1000 / resolvedStepDtMs, 4) : null,
+    effectiveSampleRateHz:
+      resolvedStepDtMs !== null ? roundTo(1000 / resolvedStepDtMs, 4) : measured.effectiveSampleRateHz,
     stepCount: steps.length,
-    totalDurationMs: steps.length * dt,
+    totalDurationMs: roundTo(totalDurationMs, 6),
     hasNonZeroInput,
     steps,
     inputScript,
@@ -498,20 +779,120 @@ function quatAngleDeg(a, b) {
   return (2 * Math.acos(dot) * 180) / Math.PI;
 }
 
+function sampleFrameAtTime(frames, tMs) {
+  const n = frames.length;
+  if (n === 0) return null;
+  if (tMs <= frames[0][0] + 1e-6) return frames[0];
+  if (tMs >= frames[n - 1][0] - 1e-6) return frames[n - 1];
+
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid][0] <= tMs) lo = mid;
+    else hi = mid;
+  }
+
+  const f0 = frames[lo];
+  const f1 = frames[hi];
+  const span = f1[0] - f0[0];
+  if (span <= 1e-9) return f0;
+  const alpha = Math.max(0, Math.min(1, (tMs - f0[0]) / span));
+  if (alpha <= 1e-6) return f0;
+  if (alpha >= 1 - 1e-6) return f1;
+
+  // Continuous linear interpolation + shortest-path normalized quaternion blend
+  const lerp = (a, b) => a + (b - a) * alpha;
+  let bw = f1[4], bx = f1[5], by = f1[6], bz = f1[7];
+  const dot = f0[4] * bw + f0[5] * bx + f0[6] * by + f0[7] * bz;
+  if (dot < 0) {
+    bw = -bw;
+    bx = -bx;
+    by = -by;
+    bz = -bz;
+  }
+  let qw = lerp(f0[4], bw);
+  let qx = lerp(f0[5], bx);
+  let qy = lerp(f0[6], by);
+  let qz = lerp(f0[7], bz);
+  const qLen = Math.hypot(qw, qx, qy, qz) || 1;
+  qw /= qLen;
+  qx /= qLen;
+  qy /= qLen;
+  qz /= qLen;
+
+  // Discrete flags/inputs take nearest frame
+  const nearest = alpha < 0.5 ? f0 : f1;
+  return [
+    tMs,
+    lerp(f0[1], f1[1]),
+    lerp(f0[2], f1[2]),
+    lerp(f0[3], f1[3]),
+    qw,
+    qx,
+    qy,
+    qz,
+    lerp(f0[8], f1[8]),
+    lerp(f0[9], f1[9]),
+    lerp(f0[10], f1[10]),
+    lerp(f0[11], f1[11]),
+    nearest[12],
+    lerp(f0[13], f1[13]),
+    nearest[14],
+    nearest[15],
+    nearest[16],
+    nearest[17],
+    lerp(f0[18], f1[18]),
+    nearest[19],
+    nearest[20],
+    nearest[21],
+    nearest[22],
+    lerp(f0[23], f1[23]),
+  ];
+}
+
+function shouldUseTimeAlignment(obsFrames, refFrames) {
+  const n = Math.min(obsFrames.length, refFrames.length);
+  if (n < 2) return false;
+  // If overlapping frame timestamps diverge by > 0.5 ms, streams have different
+  // sampling frequencies or variable timesteps -> align by timestamp `tMs`.
+  for (let i = 0; i < n; i += 1) {
+    if (Math.abs(obsFrames[i][0] - refFrames[i][0]) > 0.5) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Compute comprehensive 24-field physics parity metrics between two `.ksvx` car trajectories.
  *
- * Aligns frames by index (or matching `tMs` when frame counts match step-for-step).
- * Works neutrally for ANY pair of engines (e.g., Official Client `.ksvx` vs ReKart vs Competitor Engine).
+ * Automatically chooses:
+ *   - `"exact-step"`: step-for-step lockstep comparison when timestamps match.
+ *   - `"time-aligned"`: continuous-time interpolation + quaternion NLERP comparison
+ *     when the two `.ksvx` files were captured at different frequencies or variable dt
+ *     (e.g. Official Client 60 Hz `.ksvx` vs ReKart 31.25 Hz `.ksvx`).
  */
 export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {}) {
   const obsFrames = Array.isArray(observedCar && observedCar.frames) ? observedCar.frames : [];
   const refFrames = Array.isArray(referenceCar && referenceCar.frames) ? referenceCar.frames : [];
   const tol = Number.isFinite(Number(tolerance)) && Number(tolerance) >= 0 ? Number(tolerance) : 0;
 
-  const matchedFrames = Math.min(obsFrames.length, refFrames.length);
-  const frameCountDiff = Math.abs(obsFrames.length - refFrames.length);
+  const obsTiming = inspectFrameTiming([{ frames: obsFrames }]);
+  const refTiming = inspectFrameTiming([{ frames: refFrames }]);
+  const useTimeAlign = shouldUseTimeAlignment(obsFrames, refFrames);
+  const alignmentMode = useTimeAlign ? "time-aligned" : "exact-step";
 
+  const frameCountDiff = Math.abs(obsFrames.length - refFrames.length);
+  const obsStart = obsFrames.length > 0 ? obsFrames[0][0] : 0;
+  const obsEnd = obsFrames.length > 0 ? obsFrames[obsFrames.length - 1][0] : 0;
+  const refStart = refFrames.length > 0 ? refFrames[0][0] : 0;
+  const refEnd = refFrames.length > 0 ? refFrames[refFrames.length - 1][0] : 0;
+  const overlapStart = Math.max(obsStart, refStart);
+  const overlapEnd = Math.min(obsEnd, refEnd);
+  const timeOverlapMs = obsFrames.length > 0 && refFrames.length > 0 ? Math.max(0, overlapEnd - overlapStart) : 0;
+
+  let matchedFrames = 0;
   let posSqSum = 0;
   let positionMaxDeltaM = 0;
   let positionMaxDeltaAtMs = 0;
@@ -536,9 +917,8 @@ export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {
   let groundedMismatchCount = 0;
   let lapMismatchCount = 0;
 
-  for (let i = 0; i < matchedFrames; i += 1) {
-    const o = obsFrames[i];
-    const r = refFrames[i];
+  const evalPair = (o, r) => {
+    matchedFrames += 1;
     const tMs = r[0];
 
     const dx = o[1] - r[1];
@@ -593,6 +973,21 @@ export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {
     if (Boolean(o[20]) !== Boolean(r[20])) driftingMismatchCount += 1;
     if (Boolean(o[21]) !== Boolean(r[21])) groundedMismatchCount += 1;
     if (Math.trunc(o[22]) !== Math.trunc(r[22])) lapMismatchCount += 1;
+  };
+
+  if (!useTimeAlign) {
+    const count = Math.min(obsFrames.length, refFrames.length);
+    for (let i = 0; i < count; i += 1) {
+      evalPair(obsFrames[i], refFrames[i]);
+    }
+  } else if (obsFrames.length > 0 && refFrames.length > 0) {
+    for (let i = 0; i < refFrames.length; i += 1) {
+      const r = refFrames[i];
+      const tMs = r[0];
+      if (tMs < overlapStart - 1e-6 || tMs > overlapEnd + 1e-6) continue;
+      const o = sampleFrameAtTime(obsFrames, tMs);
+      if (o) evalPair(o, r);
+    }
   }
 
   const positionRmsM = matchedFrames > 0 ? Math.sqrt(posSqSum / matchedFrames) : 0;
@@ -610,20 +1005,25 @@ export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {
   const finishDeltaMs =
     isFiniteNum(refFinishMs) && isFiniteNum(obsFinishMs) ? obsFinishMs - refFinishMs : null;
 
+  const frameGateOk = useTimeAlign ? matchedFrames > 0 : frameCountDiff === 0;
   const ok =
     matchedFrames > 0 &&
-    frameCountDiff === 0 &&
+    frameGateOk &&
     maxAbsDelta <= tol &&
     orientationMaxAngleDeg <= (tol > 0 ? tol * 10 : 1e-3) &&
     totalFlagMismatches === 0;
 
   return {
     ok,
+    alignmentMode,
     tolerance: tol,
     matchedFrames,
     referenceFrames: refFrames.length,
     observedFrames: obsFrames.length,
     frameCountDiff,
+    timeOverlapMs: roundTo(timeOverlapMs, 4),
+    referenceEffectiveHz: refTiming.effectiveSampleRateHz,
+    observedEffectiveHz: obsTiming.effectiveSampleRateHz,
     maxAbsDelta,
     positionRmsM,
     positionMaxDeltaM,
@@ -653,6 +1053,7 @@ export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {
 /**
  * Combine a reference `.ksvx` car + 1..7 candidate engine cars into a single
  * synchronized multi-car `ghost` `.ksvx` ready to inspect visually in the 3D Replay Studio.
+ * Supports combining cars recorded at different sampling frequencies into one ghost replay.
  */
 export function buildGhostComparisonKsvx({
   referenceDoc,
@@ -689,9 +1090,17 @@ export function buildGhostComparisonKsvx({
     if (lastT > durationMs) durationMs = lastT;
   }
 
+  const combinedTiming = inspectFrameTiming(mergedCars);
+  const allUniformAtRef =
+    refDoc.timingMode === "fixed" &&
+    refDoc.stepDtMs !== null &&
+    (combinedTiming.intervalCount === 0 ||
+      (combinedTiming.uniform && Math.abs(combinedTiming.meanStepDtMs - refDoc.stepDtMs) <= 1e-2));
+
   return {
-    schema: KSVX_SCHEMA,
     format: KSVX_FORMAT,
+    version: KSVX_VERSION,
+    schema: KSVX_SCHEMA,
     replayId: replayId || `${refDoc.trackId}-ghost-compare`,
     mode: "ghost",
     source: "ksvx-compare",
@@ -700,7 +1109,9 @@ export function buildGhostComparisonKsvx({
     engineSha256: refDoc.engineSha256 || "",
     trackId: refDoc.trackId,
     laps: refDoc.laps,
-    stepDtMs: refDoc.stepDtMs,
+    timingMode: allUniformAtRef ? "fixed" : "variable",
+    stepDtMs: allUniformAtRef ? refDoc.stepDtMs : null,
+    sampleRateHz: allUniformAtRef ? refDoc.sampleRateHz : null,
     durationMs,
     coordinateSpace: refDoc.coordinateSpace,
     coordinateFrame: refDoc.coordinateFrame,
@@ -716,25 +1127,37 @@ export function buildGhostComparisonKsvx({
 
 /**
  * Generate a compact, zero-IP synthetic `.ksvx` sample file for schema inspection
- * and parser/tool integration testing.
+ * and parser/tool integration testing. Supports any positive `stepDtMs` / `sampleRateHz`.
  */
-export function buildSampleDemoKsvx() {
-  const stepDtMs = 32;
-  const totalSteps = 20;
+export function buildSampleDemoKsvx({ stepDtMs = 32, sampleRateHz = null } = {}) {
+  const resolvedStep =
+    Number.isFinite(Number(sampleRateHz)) && Number(sampleRateHz) > 0
+      ? roundTo(1000 / Number(sampleRateHz), 6)
+      : Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0
+        ? roundTo(Number(stepDtMs), 6)
+        : 32;
+  const resolvedRate = roundTo(1000 / resolvedStep, 4);
+  const totalDurationMs = 640;
+  const totalSteps = Math.max(4, Math.round(totalDurationMs / resolvedStep));
   const frames = [];
   let y = 0;
   let vy = 0;
   for (let i = 0; i <= totalSteps; i += 1) {
-    const tMs = i * stepDtMs;
-    const mask = i === 0 ? 0 : i >= 12 ? KSVX_CONTROL_BITS.UP | KSVX_CONTROL_BITS.SHIFT | KSVX_CONTROL_BITS.RIGHT : KSVX_CONTROL_BITS.UP;
-    const drifting = i >= 12 ? 1 : 0;
+    const tMs = roundTo(i * resolvedStep, 4);
+    const drifting = tMs >= 384 ? 1 : 0;
+    const mask =
+      i === 0
+        ? 0
+        : drifting
+          ? KSVX_CONTROL_BITS.UP | KSVX_CONTROL_BITS.SHIFT | KSVX_CONTROL_BITS.RIGHT
+          : KSVX_CONTROL_BITS.UP;
     const accel = i === 0 ? 0 : 18.5;
     if (i > 0) {
-      vy -= accel * (stepDtMs / 1000);
-      y += vy * (stepDtMs / 1000);
+      vy -= accel * (resolvedStep / 1000);
+      y += vy * (resolvedStep / 1000);
     }
     const speedKmh = Math.abs(vy) * 3.6;
-    const driftGauge = drifting ? Number(((i - 11) * 42.5).toFixed(2)) : 0;
+    const driftGauge = drifting ? Number((((tMs - 352) / 32) * 42.5).toFixed(2)) : 0;
     frames.push([
       tMs,
       0,
@@ -759,12 +1182,13 @@ export function buildSampleDemoKsvx() {
       drifting,
       1,
       0,
-      Number((i / 400).toFixed(5)),
+      Number((tMs / 12800).toFixed(5)),
     ]);
   }
   return {
-    schema: KSVX_SCHEMA,
     format: KSVX_FORMAT,
+    version: KSVX_VERSION,
+    schema: KSVX_SCHEMA,
     replayId: "sample-demo-launch-v1",
     mode: "tt",
     source: "sample",
@@ -773,8 +1197,10 @@ export function buildSampleDemoKsvx() {
     engineSha256: "",
     trackId: "demo_oval",
     laps: 2,
-    stepDtMs,
-    durationMs: totalSteps * stepDtMs,
+    timingMode: "fixed",
+    stepDtMs: resolvedStep,
+    sampleRateHz: resolvedRate,
+    durationMs: frames[frames.length - 1][0],
     coordinateSpace: "native",
     coordinateFrame: "native",
     transform: null,

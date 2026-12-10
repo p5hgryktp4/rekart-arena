@@ -1090,8 +1090,8 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
 
           <div class="transport-bar">
             <button id="replayPlayBtn" type="button" class="btn btn-sm btn-accent" data-ri18n="play">Play</button>
-            <button id="replayStepBackBtn" type="button" class="btn btn-sm" title="-32ms">-32ms</button>
-            <button id="replayStepFwdBtn" type="button" class="btn btn-sm" title="+32ms">+32ms</button>
+            <button id="replayStepBackBtn" type="button" class="btn btn-sm" title="-1 frame">-1f</button>
+            <button id="replayStepFwdBtn" type="button" class="btn btn-sm" title="+1 frame">+1f</button>
             <button id="replayRestartBtn" type="button" class="btn btn-sm" data-ri18n="restart">Restart</button>
             <div class="scrubber-wrap">
               <input id="replayScrubber" type="range" min="0" max="1000" value="0" step="1" />

@@ -776,8 +776,23 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
 
       const titleEl = $("replayStageTitle");
       if (titleEl) {
-        titleEl.textContent = `${doc.replayId || replayId} · ${doc.trackId || ""} (${String(doc.mode || "tt").toUpperCase()})`;
+        const verTag = doc.version ? ` v${doc.version}` : "";
+        const rateTag =
+          doc.timingMode === "variable" || doc.stepDtMs === null
+            ? " · VAR Hz"
+            : doc.stepDtMs
+              ? ` · ${Number((1000 / Number(doc.stepDtMs)).toFixed(2))}Hz`
+              : "";
+        titleEl.textContent = `${doc.replayId || replayId} · ${doc.trackId || ""} (${String(doc.mode || "tt").toUpperCase()}${verTag}${rateTag})`;
       }
+      const stepHint =
+        doc.timingMode === "variable" || doc.stepDtMs === null
+          ? "variable"
+          : `${doc.stepDtMs}ms / ${Number((1000 / Number(doc.stepDtMs)).toFixed(2))}Hz`;
+      const stepBackBtn = $("replayStepBackBtn");
+      const stepFwdBtn = $("replayStepFwdBtn");
+      if (stepBackBtn) stepBackBtn.title = `-1 frame (${stepHint})`;
+      if (stepFwdBtn) stepFwdBtn.title = `+1 frame (${stepHint})`;
       const dlKsvxBtn = $("replayDownloadKsvxBtn");
       if (dlKsvxBtn) {
         dlKsvxBtn.style.display = "inline-flex";

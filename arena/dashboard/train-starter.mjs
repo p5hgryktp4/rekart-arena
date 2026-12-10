@@ -45,6 +45,7 @@ import {
   KSVX_FORMAT,
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  KSVX_VERSION,
 } from "../verify-physics/ksvx-codec.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -339,8 +340,9 @@ function recordDeterministicReplay({
   const trackTransform = replayHandle && replayHandle.transform ? { ...replayHandle.transform } : null;
   const durationMs = compactFrames.length > 0 ? compactFrames[compactFrames.length - 1][0] : 0;
   const baseReplay = {
-    schema: ARENA_REPLAY_SCHEMA,
     format: KSVX_FORMAT,
+    version: KSVX_VERSION,
+    schema: ARENA_REPLAY_SCHEMA,
     runId,
     mode: "tt",
     source: "training",
@@ -349,7 +351,9 @@ function recordDeterministicReplay({
     trackId,
     laps: 2,
     kartId,
+    timingMode: "fixed",
     stepDtMs: ARENA_STEP_DT_MS,
+    sampleRateHz: Number((1000 / ARENA_STEP_DT_MS).toFixed(4)),
     durationMs,
     createdAt,
     coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
