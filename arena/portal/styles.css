@@ -920,13 +920,6 @@ a:hover code {
   gap: 9px;
 }
 
-.card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px;
-  margin-top: 6px;
-}
-
 /* Step & Number Accents */
 
 .step-head {
@@ -1317,30 +1310,6 @@ a:hover code {
   color: #ffffff;
 }
 
-.seg-btn.is-active.is-kartsim {
-  background: var(--vermilion);
-  color: #ffffff;
-}
-
-.engine-note {
-  margin: 0 0 22px;
-  padding: 14px 18px;
-  background: var(--studio);
-  border-left: 3px solid var(--cobalt);
-  font-size: 0.92rem;
-  color: var(--ink-body);
-  line-height: 1.7;
-}
-
-.engine-note.is-kartsim {
-  border-left-color: var(--vermilion);
-  background: var(--vermilion-soft);
-}
-
-.engine-note strong {
-  color: var(--ink);
-}
-
 .lb-board-nav {
   display: flex;
   flex-direction: column;
@@ -1416,10 +1385,6 @@ a:hover code {
   border-top: 2px solid var(--ink);
 }
 
-.lb-stage.is-kartsim {
-  border-top-color: var(--vermilion);
-}
-
 .lb-stage-head {
   display: flex;
   align-items: flex-start;
@@ -1459,6 +1424,12 @@ a:hover code {
   background: var(--cobalt-soft);
   color: var(--cobalt);
   border-color: var(--cobalt-border);
+}
+
+.lb-stage-badge.is-live {
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+  border-color: var(--emerald-border);
 }
 
 .lb-stage-context {
@@ -2130,14 +2101,6 @@ a:hover code {
   white-space: nowrap;
 }
 
-.engine-card {
-  justify-content: space-between;
-}
-
-.engine-card.is-featured {
-  border-top: 3px solid var(--cobalt);
-}
-
 /* Architectural Tables */
 
 .table-card {
@@ -2189,14 +2152,6 @@ a:hover code {
   background: rgba(246, 248, 252, 0.72);
 }
 
-.compare-table .col-rekart {
-  color: var(--cobalt);
-}
-
-.compare-table .col-kartsim {
-  color: var(--vermilion);
-}
-
 /* 12 Classic Tracks Roster Grid */
 
 .track-grid {
@@ -2239,6 +2194,13 @@ a:hover code {
   font-family: var(--font-mono);
   font-size: 0.78rem;
   color: var(--ink-muted);
+}
+
+.track-pool-note {
+  margin: 10px 0 0;
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+  line-height: 1.6;
 }
 
 /* =========================================================================
@@ -3265,180 +3227,6 @@ a:hover code {
 }
 
 /* =========================================================================
-   MINIMALIST 50× TRAINING TIME BAR CHART (QUICKSTART & ENGINE)
-   ========================================================================= */
-
-.callout-card-stacked {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 22px;
-}
-
-.callout-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  flex-wrap: wrap;
-}
-
-.speed-chart {
-  padding: 16px 18px 18px;
-  border-radius: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.speed-chart.is-dark {
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-}
-
-.speed-chart.is-light {
-  margin-top: 14px;
-  background: var(--studio);
-  border: 1px solid var(--rule);
-}
-
-.speed-chart-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.speed-chart-title {
-  font-size: 0.82rem;
-  font-weight: 800;
-  letter-spacing: 0.01em;
-}
-
-.speed-chart.is-dark .speed-chart-title {
-  color: #cbd5e1;
-}
-
-.speed-chart.is-light .speed-chart-title {
-  color: var(--ink-body);
-}
-
-.speed-chart-badge {
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 800;
-  padding: 2px 9px;
-  border-radius: 999px;
-}
-
-.speed-chart.is-dark .speed-chart-badge {
-  background: rgba(56, 189, 248, 0.18);
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  color: #7dd3fc;
-}
-
-.speed-chart.is-light .speed-chart-badge {
-  background: var(--cobalt-soft);
-  border: 1px solid var(--cobalt-border);
-  color: var(--cobalt);
-}
-
-.speed-chart-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.speed-chart-row {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.speed-chart-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 0.82rem;
-}
-
-.speed-chart-engine {
-  font-weight: 800;
-}
-
-.speed-chart.is-dark .speed-chart-engine.is-rekart {
-  color: #7dd3fc;
-}
-
-.speed-chart.is-light .speed-chart-engine.is-rekart {
-  color: var(--cobalt);
-}
-
-.speed-chart.is-dark .speed-chart-engine.is-kartsim {
-  color: #94a3b8;
-}
-
-.speed-chart.is-light .speed-chart-engine.is-kartsim {
-  color: var(--ink-muted);
-}
-
-.speed-chart-val {
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  font-weight: 700;
-}
-
-.speed-chart.is-dark .speed-chart-val.is-rekart {
-  color: #ffffff;
-}
-
-.speed-chart.is-light .speed-chart-val.is-rekart {
-  color: var(--ink);
-}
-
-.speed-chart.is-dark .speed-chart-val.is-kartsim {
-  color: #fda4af;
-}
-
-.speed-chart.is-light .speed-chart-val.is-kartsim {
-  color: var(--vermilion);
-}
-
-.speed-chart-track {
-  height: 10px;
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.speed-chart.is-dark .speed-chart-track {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.speed-chart.is-light .speed-chart-track {
-  background: rgba(15, 23, 42, 0.08);
-}
-
-.speed-chart-bar {
-  height: 100%;
-  border-radius: 999px;
-}
-
-.speed-chart-bar.is-rekart {
-  min-width: 10px;
-  background: linear-gradient(90deg, var(--cobalt), #38bdf8);
-}
-
-.speed-chart.is-dark .speed-chart-bar.is-rekart {
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.65);
-}
-
-.speed-chart-bar.is-kartsim {
-  background: linear-gradient(90deg, #ff6b57, var(--vermilion));
-  opacity: 0.85;
-}
-
-/* =========================================================================
    QUICKSTART LOCAL WORKBENCH PREVIEW (DASHBOARD + 3D REPLAY STUDIO)
    ========================================================================= */
 
@@ -3682,6 +3470,7 @@ a:hover code {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  scroll-margin-top: 84px;
 }
 
 .ksvx-actions {
@@ -4170,19 +3959,59 @@ a:hover code {
   color: var(--ink-muted);
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1160px) {
+  .topbar-inner {
+    gap: 16px;
+  }
+
   .nav {
     gap: 2px;
   }
 
   .nav a {
-    padding: 7px 11px;
-    font-size: 0.86rem;
+    padding: 7px 10px;
+    font-size: 0.85rem;
   }
 
   .nav a.nav-cta {
-    margin-left: 6px;
+    margin-left: 4px;
     padding: 7px 14px;
+  }
+}
+
+@media (max-width: 1040px) {
+  .nav-toggle {
+    display: inline-flex;
+  }
+
+  .nav {
+    display: none;
+    position: absolute;
+    top: 68px;
+    left: 0;
+    right: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 14px 20px 18px;
+    background: var(--ceramic);
+    border-bottom: 1px solid var(--rule-strong);
+    box-shadow: 0 18px 36px rgba(5, 9, 20, 0.12);
+  }
+
+  .nav a.nav-cta {
+    margin-left: 0;
+    margin-top: 4px;
+    text-align: center;
+  }
+
+  .topbar.on-dark .nav {
+    background: var(--obsidian);
+    border-bottom-color: var(--rule-dark-strong);
+  }
+
+  .nav.is-open {
+    display: flex;
   }
 }
 
@@ -4247,40 +4076,6 @@ a:hover code {
 
   .section {
     margin-top: 36px;
-  }
-
-  .nav-toggle {
-    display: inline-flex;
-  }
-
-  .nav {
-    display: none;
-    position: absolute;
-    top: 68px;
-    left: 0;
-    right: 0;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-    padding: 14px 20px 18px;
-    background: var(--ceramic);
-    border-bottom: 1px solid var(--rule-strong);
-    box-shadow: 0 18px 36px rgba(5, 9, 20, 0.12);
-  }
-
-  .nav a.nav-cta {
-    margin-left: 0;
-    margin-top: 4px;
-    text-align: center;
-  }
-
-  .topbar.on-dark .nav {
-    background: var(--obsidian);
-    border-bottom-color: var(--rule-dark-strong);
-  }
-
-  .nav.is-open {
-    display: flex;
   }
 
   .hero {

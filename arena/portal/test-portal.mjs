@@ -447,13 +447,12 @@ async function run() {
       "emailOtpStartForm",
       "emailOtpInput",
       "emailOtpSendBtn",
-      "常用邮箱（免 GitHub 账号）",
+      "常用邮箱",
       "发送 6 位验证码",
       "auth-or-divider",
       'class="btn" id="githubOAuthLoginBtn"',
       "使用 GitHub 登录（可选）→",
       "/v1/auth/github/start",
-      "不设账号注册时长限制",
       "支持随时覆盖更新模型",
       "leaderboardSection",
       "activeLeaderboardStage",
@@ -479,7 +478,7 @@ async function run() {
       "<code>.ksvx</code>",
       "<code>.ksv</code>",
       "leaderboardSubmitGuide",
-      "如何提交成绩？直接交给本地 AI Agent 代劳",
+      "如何提交成绩？直接交给本地 AI 助手代劳",
       `href="${defaultCfg.repoBlob("arena/SUBMISSION-GUIDE.md")}"`,
       'data-board-tab="tt_single"',
       'data-board-tab="tt_weekly_3"',
@@ -730,15 +729,15 @@ async function run() {
       "rulesScheduleSection",
       "什么时候比 · 两阶段常驻赛程 + 月度定榜",
       "12/11 – 12/21 (UTC+8)",
-      "12/21 起常驻开放 (UTC+8)",
+      "12/21 起长期常驻 (UTC+8) · 月度定榜",
       "剩余 9 天 9 小时",
       "rulesEventsSection",
       "比什么 · 两大模式共 8 个常驻赛项",
       "rulesEventsTable",
-      "提交消耗（每人每天 100 点限制）",
+      "提交消耗（每队每日 100 点限制）",
       "2 点 / 次",
       "20 点 / 次",
-      "更新模型 5 点",
+      "5 点 / 次",
       "每周随机 3 图最速",
       "困难图随机最速",
       "困难 19 图 8 车对抗",
@@ -827,7 +826,7 @@ async function run() {
       "model.onnx",
       "manifest.json",
       "quickstartSubmitGuide",
-      "如何提交成绩？直接让本地 AI Agent 代劳",
+      "如何提交成绩？直接让本地 AI 助手代劳",
       "workbenchPreviewSection",
       "discordTechniquesSection",
       "想让 AI 学会漂移、连喷与氮气衔接",
@@ -839,7 +838,7 @@ async function run() {
       "lidar_1d",
       "waypoints_ego",
       "grid_2d",
-      "一键复制 Prompt",
+      "一键复制提示词",
       "data-copy-code",
       "https://github.com/p5hgryktp4/rekart-arena",
       "init / prepare / verify / pack / upload",
@@ -871,7 +870,7 @@ async function run() {
       "3600 万次乘加",
       "2 毫秒",
       "32 MB",
-      "离线示范学习",
+      "模板 02 · 行为克隆入门",
       "01_rule_bot",
       "02_bc_colab",
       "03_rl_vecenv",
@@ -881,7 +880,17 @@ async function run() {
       assert.ok(quickstart.includes(token), `quickstart missing: ${token}`);
     }
     assert.equal(quickstart.includes("quickstartSpeedChart"), false, "quickstart must not render removed KartSim speed chart");
-    assert.equal(quickstart.includes("KARTSIM-BYOE.md"), false, "quickstart must not link KARTSIM-BYOE.md");
+    const qsMigrationMatch = quickstart.match(/<section[^>]*id="quickstartMigrationSection"[\s\S]*?<\/section>/);
+    assert.ok(qsMigrationMatch, "quickstartMigrationSection missing");
+    assert.ok(
+      qsMigrationMatch[0].includes(`href="${defaultCfg.repoBlob("arena/starter-kit/KARTSIM-BYOE.md")}"`),
+      "quickstartMigrationSection must link to arena/starter-kit/KARTSIM-BYOE.md"
+    );
+    assert.equal(
+      qsMigrationMatch[0].includes('href="#/engine"'),
+      false,
+      "quickstartMigrationSection must not duplicate #/engine CTA beneath engineSpeedCallout"
+    );
     assert.equal(
       quickstart.includes("popkart.tiancity.com"),
       false,
@@ -1077,8 +1086,32 @@ async function run() {
       "regEngineChoice",
       "REGISTRATION_ENGINE_OPTIONS",
       "账号注册满 30 天",
+      "不设账号注册时长限制",
       "满 30 天",
       "一人一队",
+      "赛后销毁",
+      "赛后自动清空",
+      "purged after evaluation",
+      "Automatic post-season wipe",
+      "종료 후 완전 삭제",
+      "시즌 종료 시 자동 삭제",
+      "顶多给观众",
+      "V1 超载",
+      "V1 Exceed",
+      "V1 익시드",
+      "按 tMs",
+      "tMs time alignment",
+      "tMs 기준",
+      "更新模型 5 点",
+      "5 pts / update",
+      "모델 갱신 5포인트",
+      "每人每天 100 点",
+      "月度榜首",
+      "14-core",
+      "14 核",
+      "14코어",
+      "AI Agent",
+      "AI agent",
       "4 步命令行上手",
       "steps-grid",
       "step-card",
@@ -1434,10 +1467,10 @@ async function run() {
         "en",
         {
           overview: ["ReKart Arena AI Racing Open", "Start Training", "Get Started in 10 Minutes", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "leaderboardSubmitGuide", "How to Submit Scores? Let Your Local AI Agent Handle It", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "leaderboardSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
-          rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "Point Cost (100 pts/day limit)", "2 pts / run", "20 pts / run", "5 pts / update", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
-          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "quickstartSubmitGuide", "How to Submit Scores? Hand It to Your Local AI Agent", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "High-Speed Headless Core", "Already Have a KartSim Model?"],
+          rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "Point Cost (100 pts/team/day)", "2 pts / run", "20 pts / run", "5 pts / submit", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
+          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "quickstartSubmitGuide", "How to Submit Scores? Hand It to Your Local AI Assistant", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "High-Speed Headless Core", "Already Have a KartSim Model?"],
           security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles", ".ksvx / .ksv"],
           engine: ["Physics Engine", "engineRekartSection", "ReKart High-Speed Training Engine", "High-Speed Compiled Headless Core", "~3,632×", "~27,348×", "engineKsvxVerifySection", "Open .ksvx Format &amp; Compliant Official Comparison Mechanism", ".ksvx", "compare-ksvx", "Already Have a KartSim Model?"],
         },
@@ -1446,10 +1479,10 @@ async function run() {
         "ko",
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "10분 만에 시작하기", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작"],
-          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "leaderboardSubmitGuide", "로컬 AI Agent에게 맡기세요", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "leaderboardSubmitGuide", "로컬 AI 도우미에게 맡기세요", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
-          rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "포인트 소모 (1일 100포인트 제한)", "2포인트 / 회", "20포인트 / 회", "모델 갱신 5포인트", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx 및 .ksv 다운로드 동시 제공", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
-          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "quickstartSubmitGuide", "로컬 AI Agent에게 바로 맡기세요", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "고속 컴파일형 헤드리스 코어", "기존 KartSim 모델이 있나요?"],
+          rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "포인트 소모 (팀당 1일 100포인트 제한)", "2포인트 / 회", "20포인트 / 회", "5포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx 및 .ksv 다운로드 동시 제공", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
+          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "quickstartSubmitGuide", "로컬 AI 도우미에게 바로 맡기세요", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "고속 컴파일형 헤드리스 코어", "기존 KartSim 모델이 있나요?"],
           security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결", ".ksvx / .ksv"],
           engine: ["물리 엔진", "engineRekartSection", "ReKart 초고속 훈련 엔진", "고속 컴파일형 헤드리스 훈련 코어", "~3,632×", "~27,348×", "engineKsvxVerifySection", "개방형 .ksvx 규격 및 합법적 공식 비교 메커니즘", ".ksvx", "compare-ksvx", "기존 KartSim 모델이 있나요?"],
         },
@@ -1481,6 +1514,198 @@ async function run() {
         }
       }
     }
+  });
+
+  await test("8. P0/P1/P2 audit regressions: 3-stage state machine, schedule grammar, gauntlet math, a11y, parity & dead code", () => {
+    const cfg = resolveSiteConfig({});
+    const trackPools = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8")
+    );
+    const weeklyTracks = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "registry", "weekly-tracks.json"), "utf8")
+    );
+    const beforeAll9h = Date.parse("2026-12-10T15:00:00+08:00");
+    const beforeAllLt1h = Date.parse("2026-12-10T23:30:00+08:00");
+    const phase0Ms = Date.parse("2026-12-11T15:00:00+08:00");
+    const phase1Ms = Date.parse("2026-12-22T10:00:00+08:00");
+
+    // P0.1: overview beforeAll grammar & non-dangling community links across zh/en/ko
+    for (const [locale, exp9h, expLt1h, expCommunity] of [
+      ["zh", "距阶段 0 开启还有 9 小时（按 UTC+8 计算）。", "距阶段 0 开启还有不足 1 小时（按 UTC+8 计算）。", "欢迎前往 "],
+      ["en", "Stage 0 begins in 9h (UTC+8).", "Stage 0 begins in &lt; 1h (UTC+8).", "Join the conversation in "],
+      ["ko", "단계 0 시작까지 9시간 남았습니다 (UTC+8 기준).", "단계 0 시작까지 1시간 미만 남았습니다 (UTC+8 기준).", "에서 의견을 나눠보세요."],
+    ]) {
+      const ov9 = renderViewHtml("overview", { locale, nowMs: beforeAll9h, siteConfig: cfg });
+      const ovLt = renderViewHtml("overview", { locale, nowMs: beforeAllLt1h, siteConfig: cfg });
+      const ovP1 = renderViewHtml("overview", { locale, nowMs: phase1Ms, siteConfig: cfg });
+      assert.ok(ov9.includes(exp9h), `[${locale}] beforeAll 9h mismatch`);
+      assert.ok(ovLt.includes(expLt1h), `[${locale}] beforeAll <1h mismatch`);
+      assert.ok(ov9.includes(expCommunity), `[${locale}] beforeAll missing complete community sentence`);
+      assert.ok(ovP1.includes(expCommunity), `[${locale}] phase1 missing complete community sentence`);
+      assert.equal(ov9.includes("小时后开始（"), false, `[${locale}] must never duplicate 后开始`);
+      assert.equal(ovLt.includes("还有 即将开始"), false, `[${locale}] must never render 还有 即将开始`);
+      assert.equal(ov9.includes("Stage 0 Starts in"), false, `[${locale}] must never capitalize mid-sentence Starts`);
+    }
+
+    // P0.2: leaderboard 3-state machine (beforeAll / phase0 / phase1) across all 8 boards & 3 locales
+    for (const [locale, expectBeforeAllBadge, expectWarmupBadge, expectLiveBadge, expectWaitBadge, expectLiveEmptyTitle] of [
+      ["zh", "阶段 0 即将开启 · 赛前预览", "讨论期热身打榜中 · 仅显示匿名排名", "常驻打榜中 · 月度定榜", "阶段 1 正式开赛后开启", "常驻赛季开放报名中 · 暂未有公开报名队伍"],
+      ["en", "Stage 0 Opening Soon · Preview", "Stage 0 Warmup Open · Rank Only", "Live · Monthly Snapshots", "Opens at Stage 1 launch", "Ongoing Season Open · No Public Teams Yet"],
+      ["ko", "단계 0 개막 예정 · 사전 미리보기", "토론 기간 워밍업 진행 중 · 익명 순위만 공개", "상시 운영 중 · 월간 확정", "단계 1 정식 개막 후 오픈", "상시 시즌 참가 접수 중 · 등록된 팀이 아직 없습니다"],
+    ]) {
+      // beforeAll: TT shows upcoming preview, NEVER claims Stage 0 warmup is already open
+      const lbPre = renderViewHtml("leaderboard", { locale, nowMs: beforeAll9h, trackPools, weeklyTracks, siteConfig: cfg });
+      assert.ok(lbPre.includes(expectBeforeAllBadge), `[${locale}] beforeAll TT badge missing`);
+      assert.equal(lbPre.includes(expectWarmupBadge), false, `[${locale}] beforeAll must not claim Stage 0 warmup is open`);
+
+      // phase0: TT shows warmup, Battle shows waitingPrefix
+      const lbP0Tt = renderViewHtml("leaderboard", { locale, nowMs: phase0Ms, activeBoardId: "tt_single", trackPools, weeklyTracks, siteConfig: cfg });
+      const lbP0Bat = renderViewHtml("leaderboard", { locale, nowMs: phase0Ms, activeBoardId: "battle_single", trackPools, weeklyTracks, siteConfig: cfg });
+      assert.ok(lbP0Tt.includes(expectWarmupBadge), `[${locale}] phase0 TT badge missing`);
+      assert.ok(lbP0Bat.includes(expectWaitBadge), `[${locale}] phase0 Battle badge missing`);
+
+      // phase1: ALL 8 boards show live badge (NEVER waitingPrefix!) + Stage 1 empty teams title
+      for (const boardId of [
+        "tt_single",
+        "tt_weekly_3",
+        "tt_classic_12",
+        "tt_hard_19",
+        "tt_all_141",
+        "battle_single",
+        "battle_classic_12",
+        "battle_hard_19",
+      ]) {
+        const lbP1 = renderViewHtml("leaderboard", { locale, nowMs: phase1Ms, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
+        assert.ok(lbP1.includes(expectLiveBadge), `[${locale}/${boardId}] phase1 live badge missing`);
+        assert.ok(lbP1.includes('lb-stage-badge is-live'), `[${locale}/${boardId}] phase1 is-live badge class missing`);
+        assert.equal(lbP1.includes(expectWaitBadge), false, `[${locale}/${boardId}] phase1 must never show waitingPrefix`);
+        assert.ok(lbP1.includes(expectLiveEmptyTitle), `[${locale}/${boardId}] phase1 empty teams title missing`);
+      }
+
+      // Explicit competitionStarted override still works
+      const lbOverride = renderViewHtml("leaderboard", {
+        locale,
+        nowMs: beforeAll9h,
+        competitionStarted: true,
+        activeBoardId: "battle_classic_12",
+        siteConfig: cfg,
+      });
+      assert.ok(lbOverride.includes(expectLiveBadge), `[${locale}] explicit competitionStarted=true override failed`);
+    }
+
+    // P0.6 + P0.7 + P1 + P2 on #/rules across locales
+    for (const locale of SUPPORTED_LOCALES) {
+      const rulesP0 = renderViewHtml("rules", { locale, nowMs: phase0Ms, trackPools, weeklyTracks, siteConfig: cfg });
+      const rulesP1 = renderViewHtml("rules", { locale, nowMs: phase1Ms, trackPools, weeklyTracks, siteConfig: cfg });
+      assert.ok(rulesP0.includes("8−K"), `[${locale}] rules gauntlet missing exact 8−K arithmetic`);
+      assert.ok(rulesP0.includes("13–16"), `[${locale}] rules gauntlet missing exact 13–16 range`);
+      assert.ok(rulesP0.includes(`href="${cfg.repoBlob("arena/registry/weekly-tracks.json")}"`), `[${locale}] rules doc banner missing weekly-tracks.json`);
+      assert.ok(rulesP0.includes('id="classicTracksCatalogNote"'), `[${locale}] rules missing classic 12 vs 141 note`);
+      assert.ok(rulesP0.includes("desert_I02") && rulesP0.includes("ice_I01") && rulesP0.includes("village_I02"));
+      assert.equal(rulesP0.includes("16 进 8") || rulesP0.includes("16-to-8") || rulesP0.includes("16강→8강"), false);
+      assert.equal((rulesP0.match(/class="card core-rule-card"/g) || []).length, 4, `[${locale}] coreRules must have 4 deduplicated cards`);
+      assert.ok(rulesP0.includes('id="catalogSearchInput"') && rulesP0.includes('aria-label="'), `[${locale}] catalogSearchInput missing aria-label`);
+      if (locale === "zh") {
+        assert.equal(rulesP1.includes("剩余时间自动延至至少 3 天"), false, "phase1 rules must hide Stage 0 extension notice");
+        assert.ok(rulesP0.includes("每日按 8 车分桌混打 6 轮（满 32 席时 4 桌同步）"));
+      }
+      if (locale !== "en") {
+        assert.equal(rulesP0.includes('aria-label="difficulty '), false, `[${locale}] difficulty aria-label must be localized`);
+      }
+    }
+
+    // P1 + P2: quickstart clean template 2 headline, engine scroll target & trimmed banner, replays localized mode & dynamic notices
+    const qsZh = renderViewHtml("quickstart", { locale: "zh", siteConfig: cfg });
+    assert.equal(/<h3>[^<]*02_bc_colab/.test(qsZh), false, "template 2 heading must not expose raw 02_bc_colab directory name");
+    assert.ok(qsZh.includes(`href="${cfg.repoTree("arena/starter-kit/02_bc_colab")}"`), "template 2 must still link real 02_bc_colab path");
+
+    const engZh = renderViewHtml("engine", { locale: "zh", siteConfig: cfg });
+    assert.ok(engZh.includes('href="#/replays" data-scroll-target="replaysKsvxWorkbench"'), "engine sample link must scroll to replaysKsvxWorkbench");
+    const engDocBanner = engZh.match(/<div class="doc-banner">[\s\S]*?<\/div>/);
+    assert.ok(engDocBanner && engDocBanner[0].includes("arena/verify-physics/README.md"));
+    assert.equal(engDocBanner[0].includes("KSVX-SPEC.md"), false, "engine bottom doc-banner must not duplicate KSVX-SPEC.md");
+
+    for (const [locale, expectedMode, expectedStatus, expectedAuth] of [
+      ["zh", "计时赛", "已加载并导出零版权示例 sample-demo.ksvx", "报名成功！"],
+      ["en", "Time Trial", "Loaded and downloaded zero-IP sample-demo.ksvx", "Registered!"],
+      ["ko", "타임어택", "저작권 요소 없는 sample-demo.ksvx를 로드하고 다운로드했습니다", "등록 완료!"],
+    ]) {
+      const rp = renderViewHtml("replays", {
+        locale,
+        siteConfig: cfg,
+        ksvxStatus: { kind: "ok", key: "sampleLoaded" },
+        loadedKsvx: {
+          summary: {
+            schema: "ksvx/v1.0",
+            trackId: "village_R01",
+            engineId: "rekart",
+            mode: "tt",
+            timingMode: "fixed",
+            stepDtMs: 32,
+            sampleRateHz: 31.25,
+            durationMs: 12000,
+            carCount: 1,
+            cars: [{ label: "demo", kartId: "demo_kart", frameCount: 375, maxSpeedKmh: 240, hasInputs: true, nonZeroMaskFrames: 300, finished: true, finishMs: 12000 }],
+          },
+        },
+      });
+      assert.ok(rp.includes(`<strong>${expectedMode}</strong>`), `[${locale}] replays mode must be localized`);
+      assert.ok(rp.includes(expectedStatus), `[${locale}] ksvxStatus key must translate on locale switch`);
+
+      const lb = renderViewHtml("leaderboard", {
+        locale,
+        nowMs: phase0Ms,
+        oauthSession: "sess",
+        issuedToken: { team: "t1", apiToken: "tok" },
+        authNotice: { kind: "ok", key: "registerSuccessMsg" },
+        siteConfig: cfg,
+      });
+      assert.ok(lb.includes(expectedAuth), `[${locale}] authNotice key must translate on locale switch`);
+      assert.ok(lb.includes('class="token-shell-tabs" role="tablist" aria-label='), `[${locale}] token-shell-tabs missing aria-label`);
+      assert.equal((lb.match(/role="tab" class="token-shell-tab/g) || []).length, 3, `[${locale}] token-shell-tab missing role=tab`);
+    }
+
+    // P2: Weekly 3 includes 6 tiers across all locales
+    for (const [locale, tierTok] of [["zh", "6 档段位"], ["en", "6 Tiers"], ["ko", "6단계 티어"]]) {
+      const w3 = getLocaleBundle(locale).timeTrialBoards.find((b) => b.id === "tt_weekly_3");
+      assert.ok(w3 && w3.scope.includes(tierTok), `[${locale}] tt_weekly_3 scope missing ${tierTok}`);
+    }
+
+    // P2: Inline SVG favicon & dead code removal guards
+    const indexSrc = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    const appSrc = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
+    assert.ok(indexSrc.includes('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,'), "index.html missing inline SVG favicon");
+    assert.equal(appSrc.includes("is-pulsing"), false, "dead .is-pulsing RAF toggle must be removed");
+    assert.equal(appSrc.includes("data-engine"), false, "dead [data-engine] handler must be removed");
+    for (const deadCss of [".speed-chart", ".is-kartsim", ".engine-note", ".engine-card", ".card-actions", ".col-kartsim", ".col-rekart", ".callout-card-stacked"]) {
+      assert.equal(cssSrc.includes(deadCss), false, `styles.css must remove dead selector ${deadCss}`);
+    }
+    // P2.7: en buildAiPrompt no backticks around (white-box) & meta.description parity
+    const enPrompt = getLocaleBundle("en").quickstart.buildAiPrompt(cfg);
+    assert.equal(enPrompt.includes("`(white-box)`"), false, "en buildAiPrompt must not wrap (white-box) in backticks");
+    assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));
+    assert.ok(getLocaleBundle("ko").meta.description.includes("8인 대결"));
+
+    // Recursive tri-locale key/type/array-length parity check
+    const zhBundle = getLocaleBundle("zh");
+    const enBundle = getLocaleBundle("en");
+    const koBundle = getLocaleBundle("ko");
+    function assertParity(a, b, loc, p = "") {
+      assert.equal(typeof a, typeof b, `${loc} ${p} type mismatch`);
+      if (Array.isArray(a) || Array.isArray(b)) {
+        assert.ok(Array.isArray(a) && Array.isArray(b), `${loc} ${p} array mismatch`);
+        assert.equal(a.length, b.length, `${loc} ${p} length mismatch`);
+        for (let i = 0; i < a.length; i += 1) assertParity(a[i], b[i], loc, `${p}[${i}]`);
+        return;
+      }
+      if (a && typeof a === "object") {
+        assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), `${loc} ${p} keys mismatch`);
+        for (const k of Object.keys(a)) assertParity(a[k], b[k], loc, p ? `${p}.${k}` : k);
+      }
+    }
+    assertParity(zhBundle, enBundle, "en");
+    assertParity(zhBundle, koBundle, "ko");
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);
