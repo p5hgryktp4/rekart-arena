@@ -66,7 +66,7 @@ node arena/cli/rekart-arena.mjs prepare \
 # 1. 128 步（~2 秒）格式 / 预算 / 确定性预检
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
 
-# 2. 完整跑圈完赛校验（可更换多条正式赛道测试）
+# 2. 完整跑圈完赛校验（默认专注先钻研城镇高速公路 village_R01，精通后再按需延伸至其他赛道）
 node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json
 ```
 

@@ -868,6 +868,7 @@ async function run() {
       "不要替我默认选择",
       "初始化我自己的初始采样函数",
       "城镇高速公路 `village_R01`",
+      "不需要主动向我推荐跑多个赛道",
       "--track village_R01",
       "具体可执行的改进建议",
       "node arena/cli/rekart-arena.mjs init --demo",
@@ -1706,8 +1707,8 @@ async function run() {
     const enPrompt = getLocaleBundle("en").quickstart.buildAiPrompt(cfg);
     const koPrompt = getLocaleBundle("ko").quickstart.buildAiPrompt(cfg);
     assert.equal(enPrompt.includes("`(white-box)`"), false, "en buildAiPrompt must not wrap (white-box) in backticks");
-    assert.ok(enPrompt.includes("initialize my own starter sampler") && enPrompt.includes("Village Expressway `village_R01`") && enPrompt.includes("--track village_R01") && enPrompt.includes("actionable improvement suggestions"));
-    assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("빌리지 고가의 질주 `village_R01`") && koPrompt.includes("--track village_R01") && koPrompt.includes("개선 제안"));
+    assert.ok(enPrompt.includes("initialize my own starter sampler") && enPrompt.includes("Village Expressway `village_R01`") && enPrompt.includes("do not proactively push me onto multiple tracks") && enPrompt.includes("--track village_R01") && enPrompt.includes("actionable improvement suggestions"));
+    assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("빌리지 고가의 질주 `village_R01`") && koPrompt.includes("여러 트랙 주행을 먼저 권하지") && koPrompt.includes("--track village_R01") && koPrompt.includes("개선 제안"));
     assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));
     assert.ok(getLocaleBundle("ko").meta.description.includes("8인 대결"));
 

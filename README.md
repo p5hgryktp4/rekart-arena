@@ -32,7 +32,7 @@ node arena/cli/rekart-arena.mjs dashboard --port 4180
 
 # 3. Pre-flight compliance verify (128-step / ~2s smoke check) & full-lap completion test
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
-#    Before submitting a trained/custom bot, validate full-lap completion (`finished: true`) on official tracks:
+#    Before submitting a trained/custom bot, master and validate full-lap completion (`finished: true`) on Village Expressway (`village_R01`) first:
 #    node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
 ```
