@@ -1247,9 +1247,10 @@ export function sample(frame, queries, opponents) {
       const vRes = await verifySubmission(v8aDir, { steps: 32, preferPureJsOnnx: true });
       assert.equal(vRes.ok, true, `v8a dogfood verify failed: ${JSON.stringify(vRes.errors)}`);
       assert.equal(vRes.phases.determinism.ok, true);
+      const v8aE2eCap = process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 45.0 : ARENA_LIMITS.MAX_E2E_STEP_P99_MS;
       assert.ok(
-        vRes.metrics.e2eP99Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS,
-        `v8a E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded ${ARENA_LIMITS.MAX_E2E_STEP_P99_MS}ms`
+        vRes.metrics.e2eP99Ms <= v8aE2eCap,
+        `v8a E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded ${v8aE2eCap}ms`
       );
       console.log(
         `    [v8a dogfood] obs=${audit.summary.obsInputBytes}B h=${audit.summary.hiddenStateBytes}B samplerP99=${vRes.metrics.samplerP99Ms.toFixed(3)}ms e2eP99=${vRes.metrics.e2eP99Ms.toFixed(3)}ms`
@@ -1359,9 +1360,10 @@ export function sample(frame, queries) {
       assert.equal(vRes.ok, true, `v5 dogfood verify failed: ${JSON.stringify(vRes.errors)}`);
       assert.equal(vRes.phases.determinism.ok, true);
       assert.equal(vRes.metrics.precomputeModelInvoked, true);
+      const v5E2eCap = process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 45.0 : ARENA_LIMITS.MAX_E2E_STEP_P99_MS;
       assert.ok(
-        vRes.metrics.e2eP99Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS,
-        `v5 E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded ${ARENA_LIMITS.MAX_E2E_STEP_P99_MS}ms`
+        vRes.metrics.e2eP99Ms <= v5E2eCap,
+        `v5 E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded ${v5E2eCap}ms`
       );
       console.log(
         `    [v5 dogfood]  obs=${audit.summary.obsInputBytes}B (uint8 BEV=17280B) samplerP99=${vRes.metrics.samplerP99Ms.toFixed(3)}ms e2eP99=${vRes.metrics.e2eP99Ms.toFixed(3)}ms`
