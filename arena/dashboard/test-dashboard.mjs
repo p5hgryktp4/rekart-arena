@@ -45,8 +45,19 @@ import {
   transformNormalInverseTranspose,
 } from "./geometry-normals.js";
 import { DEFAULT_MAX_STEPS, runReplayCli } from "./replay-cli.mjs";
-import { DEFAULT_REPLAY_MAX_STEPS, HARD_REPLAY_MAX_STEPS } from "./replay-runner.mjs";
+import {
+  DEFAULT_REPLAY_MAX_STEPS,
+  HARD_REPLAY_MAX_STEPS,
+  importKsvToReplay,
+} from "./replay-runner.mjs";
 import { createDashboardServer } from "./serve-dashboard.mjs";
+import {
+  computeKsvDataHash,
+  computeKsvHeaderHash,
+  decryptKsvEnvelope,
+  parseKsvFile,
+} from "../../WebClient/public/play/ksv-codec.js";
+import { buildGhostRecordFromFrames, exportRaceToKsv } from "../judge/race-runner.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
@@ -251,6 +262,46 @@ async function main() {
     );
     assert.equal(autoKsvRes.status, 200);
     assert.ok(autoKsvRes.buf.byteLength > 64, "Auto-saved KSV must be non-empty");
+    const parsedAutoKsv = parseKsvFile(autoKsvRes.buf);
+    assert.equal(parsedAutoKsv.version, 12);
+    assert.equal(parsedAutoKsv.regionCode, 0x002f);
+    assert.equal(parsedAutoKsv.headerPlayerHash, computeKsvHeaderHash(parsedAutoKsv.players));
+    assert.equal(parsedAutoKsv.dataIntegrityHash, computeKsvDataHash(parsedAutoKsv.racers));
+    assert.ok(parsedAutoKsv.players[0].characterItemId >= 1);
+    assert.ok(parsedAutoKsv.players[0].paintItemId >= 1);
+    assert.ok(parsedAutoKsv.players[0].kartItemId >= 1);
+    assert.ok(parsedAutoKsv.racers[0].stamps.length >= 72, "Auto-saved training KSV must include 7000ms pre-GO countdown");
+    assert.equal(parsedAutoKsv.racers[0].stamps[69].tick, 69);
+    assert.equal(parsedAutoKsv.racers[0].stamps[69].status, 0);
+    assert.equal(parsedAutoKsv.racers[0].stamps[69].xRaw, parsedAutoKsv.racers[0].stamps[0].xRaw);
+    assert.equal(parsedAutoKsv.racers[0].stamps[70].tick, 70);
+    assert.ok(parsedAutoKsv.description.includes("sampler=lidar_1d"), "Auto-saved KSV must preserve non-empty description");
+    // Independent raw-byte check: description precedes trackId and contestImg follows bestTimeMs
+    // (guards against the swapped-header bug that triggers out-of-bounds reads in external loaders)
+    {
+      const raw = decryptKsvEnvelope(autoKsvRes.buf).raw;
+      const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      let off = 0;
+      const u8 = () => raw[off++];
+      const u16 = () => { const v = dv.getUint16(off, true); off += 2; return v; };
+      const u32 = () => { const v = dv.getUint32(off, true); off += 4; return v; };
+      const wstr = () => {
+        const len = u32();
+        let s = "";
+        for (let k = 0; k < len; k += 1) s += String.fromCharCode(u16());
+        return s;
+      };
+      assert.equal(u32(), 0x3f1c069d); // headerHash
+      wstr(); u16(); u8(); u8(); u32(); u32(); // title..recordId
+      wstr(); wstr(); u32(); u32(); // accountId..dataIntegrityHash
+      assert.equal(u8(), 0); // isOfficial
+      assert.equal(wstr(), parsedAutoKsv.description);
+      assert.equal(wstr(), parsedAutoKsv.trackId);
+      assert.equal(u32(), 0); // headerFlags
+      assert.equal(u32(), parsedAutoKsv.bestTimeMs);
+      assert.equal(wstr(), ""); // contestImg
+      assert.equal(u32(), 4); // blobLen
+    }
 
     // Verify GET /api/runs lists the completed run accurately
     const listRes = await fetchJson(baseUrl, "/api/runs");
@@ -423,6 +474,77 @@ async function main() {
       `/api/replays/${encodeURIComponent(recBattle.json.replayId)}/ksv`
     );
     assert.equal(battleKsv.status, 200);
+    const parsedBattleKsv = parseKsvFile(battleKsv.buf);
+    assert.equal(parsedBattleKsv.racers.length, 2);
+    assert.equal(parsedBattleKsv.regionCode, 0x002f);
+    assert.equal(parsedBattleKsv.racers[0].stamps[69].tick, 69);
+    assert.equal(parsedBattleKsv.racers[0].stamps[69].status, 0);
+    assert.equal(parsedBattleKsv.racers[0].stamps[70].tick, 70);
+
+    // Export Web-mirrored BYOA frames -> native KTRK .ksv -> importKsvToReplay round-trip
+    // verifies both official-client native world coordinates AND countdown trim restoration.
+    const synthPackDir = path.join(tmpDir, "ksv-transform-pack");
+    fs.mkdirSync(synthPackDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(synthPackDir, "tracks.json"),
+      JSON.stringify({
+        tracks: {
+          forest_R02: {
+            ktkz: "tracks/forest_R02.ktkz",
+            cMin: [-7.913147, -134.8193, -0.718708],
+            cMax: [1084.896, 1392.051, 172.8659],
+            cGroundZ: 60.39529,
+            mirrorX: true,
+          },
+        },
+      }),
+      "utf8"
+    );
+    const forestTransform = {
+      centerX: (-7.913147 + 1084.896) * 0.5,
+      centerY: (-134.8193 + 1392.051) * 0.5,
+      groundZ: 60.39529,
+      mirrorX: true,
+    };
+    const webGhost = buildGhostRecordFromFrames({
+      trackId: "forest_R02",
+      kartId: "demo_kart",
+      frames: [
+        { timeMs: 0, position: [-200.36, -289.93, 0], orientation: [0.0166, 0, 0, 0.9999], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+        { timeMs: 200, position: [-199.5, -285.0, 0.2], orientation: [0.04, 0, 0, 0.9992], velocity: [4, 24, 1], speedKmh: 87, grounded: true },
+        { timeMs: 500, position: [-197.0, -275.0, 0.6], orientation: [0.06, 0, 0, 0.9982], velocity: [8, 33, 1.3], speedKmh: 122, grounded: true },
+      ],
+      masks: [0, 1, 1],
+      trackTransform: forestTransform,
+      riderName: "roundtrip-team",
+    });
+    const nativeForestKsv = exportRaceToKsv([webGhost], {
+      trackId: "forest_R02",
+      trackTransform: forestTransform,
+      playerNames: ["roundtrip-team"],
+    });
+    const nativeForestParsed = parseKsvFile(nativeForestKsv.bytes);
+    assert.ok(Math.abs(nativeForestParsed.racers[0].stamps[0].position[0] - 738.85) < 0.2);
+    assert.ok(Math.abs(nativeForestParsed.racers[0].stamps[0].position[1] - 338.69) < 0.2);
+    assert.ok(Math.abs(nativeForestParsed.racers[0].stamps[0].position[2] - 60.40) < 0.2);
+    const reimportedForest = importKsvToReplay({
+      ksvBytes: nativeForestKsv.bytes,
+      fileName: "forest_R02_compat.ksv",
+      packDir: synthPackDir,
+    });
+    const reimportedF0 = reimportedForest.replay.cars[0].frames[0];
+    assert.equal(reimportedF0[0], 0, "importKsvToReplay must trim 7000ms countdown back to tMs=0");
+    assert.ok(Math.abs(reimportedF0[1] - (-200.36)) < 0.2, `reimported web X=${reimportedF0[1]}`);
+    assert.ok(Math.abs(reimportedF0[2] - (-289.93)) < 0.2, `reimported web Y=${reimportedF0[2]}`);
+    assert.ok(Math.abs(reimportedF0[3] - 0) < 0.2, `reimported web Z=${reimportedF0[3]}`);
+    // Quaternion double-cover parity (q or -q matches input [0.0166, 0, 0, 0.9999])
+    const qDot = Math.abs(
+      reimportedF0[4] * 0.0166 +
+      reimportedF0[5] * 0 +
+      reimportedF0[6] * 0 +
+      reimportedF0[7] * 0.9999
+    );
+    assert.ok(qDot > 0.999, `reimported orientation must match original web quat (|dot|=${qDot})`);
 
     // Import raw binary .ksv back via POST /api/replays/import-ksv
     const importedBin = await fetchJson(baseUrl, "/api/replays/import-ksv?fileName=roundtrip_battle.ksv", {

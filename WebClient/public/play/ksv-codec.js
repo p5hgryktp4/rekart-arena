@@ -683,12 +683,14 @@ export function parseKsvRaw(rawBytes) {
   const recorderName = r.wstr();
   const tsLo = r.u32();
   const tsHi = r.u32();
-  const unknownU32 = r.u32();
-  const unknownU8 = r.u8();
-  const trackId = r.wstr();
+  // Proven official KsvFormat9..12Header order:
+  //   u8 isOfficial -> wstr description -> wstr trackId -> u32 headerFlags -> u32 bestTimeMs -> wstr contestImg
+  const isOfficial = r.u8();
   const description = r.wstr();
-  const bestTimeMs = r.u32();
+  const trackId = r.wstr();
   const headerFlags = r.u32();
+  const bestTimeMs = r.u32();
+  const contestImg = r.wstr();
   const blobLen = r.u32();
   const blob = r.bytesSlice(blobLen);
   const extraBytes = [];
@@ -778,12 +780,14 @@ export function parseKsvRaw(rawBytes) {
     recorderName,
     timestampRaw: [tsLo, tsHi],
     dataIntegrityHash: tsHi,
-    unknownU32,
-    unknownU8,
-    trackId,
+    isOfficial,
+    unknownU8: isOfficial,
     description,
-    bestTimeMs,
+    trackId,
+    unknownU32: headerFlags,
     headerFlags,
+    bestTimeMs,
+    contestImg,
     blob: new Uint8Array(blob),
     blobLength: blob.length,
     extraBytes,
@@ -1222,11 +1226,13 @@ export function ksvToGhostTapes(input, options = {}) {
           accountId: parsed.accountId,
           recorderName: parsed.recorderName,
           timestampSec: parsed.timestampRaw[0] >>> 0,
-          unknownU32: parsed.unknownU32 >>> 0,
-          unknownU8: parsed.unknownU8 & 0xff,
+          isOfficial: parsed.isOfficial & 0xff,
+          unknownU8: parsed.isOfficial & 0xff,
           description: parsed.description,
-          bestTimeMs: parsed.bestTimeMs >>> 0,
+          unknownU32: parsed.headerFlags >>> 0,
           headerFlags: parsed.headerFlags >>> 0,
+          bestTimeMs: parsed.bestTimeMs >>> 0,
+          contestImg: parsed.contestImg,
           blobBase64: bytesToBase64(parsed.blob),
           extraBytes: parsed.extraBytes.slice(),
         },
@@ -1449,12 +1455,20 @@ export function serializeKsvRaw(parsed) {
   w.wstr(typeof parsed.recorderName === "string" ? parsed.recorderName : (players[0] && players[0].name ? players[0].name : ""));
   w.u32(tsLo);
   w.u32(dataIntegrityHash);
-  w.u32(Number.isInteger(parsed.unknownU32) ? (parsed.unknownU32 >>> 0) : 0);
-  w.u8(Number.isInteger(parsed.unknownU8) ? (parsed.unknownU8 & 0xff) : 0);
-  w.wstr(typeof parsed.trackId === "string" ? parsed.trackId : "unknown_track");
+  const isOfficialByte = Number.isInteger(parsed.isOfficial)
+    ? (parsed.isOfficial & 0xff)
+    : (typeof parsed.isOfficial === "boolean"
+      ? (parsed.isOfficial ? 1 : 0)
+      : (Number.isInteger(parsed.unknownU8) ? (parsed.unknownU8 & 0xff) : 0));
+  const headerFlagsU32 = Number.isInteger(parsed.headerFlags)
+    ? (parsed.headerFlags >>> 0)
+    : (Number.isInteger(parsed.unknownU32) ? (parsed.unknownU32 >>> 0) : 0);
+  w.u8(isOfficialByte);
   w.wstr(typeof parsed.description === "string" ? parsed.description : "");
+  w.wstr(typeof parsed.trackId === "string" ? parsed.trackId : "unknown_track");
+  w.u32(headerFlagsU32);
   w.u32(Number.isInteger(parsed.bestTimeMs) ? (parsed.bestTimeMs >>> 0) : 0);
-  w.u32(Number.isInteger(parsed.headerFlags) ? (parsed.headerFlags >>> 0) : 0);
+  w.wstr(typeof parsed.contestImg === "string" ? parsed.contestImg : "");
   w.u32(blobBytes.length);
   if (blobBytes.length > 0) w.bytes(blobBytes);
   for (let k = 0; k < verInfo.extraBytes; k += 1) {
@@ -1576,6 +1590,8 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
     trackTransform = null,
     title,
     description,
+    contestImg,
+    isOfficial,
     accountId,
     regionCode,
     key = KSV_DEFAULT_KEY,
@@ -1798,6 +1814,16 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
   const resolvedDescription = description !== undefined
     ? String(description)
     : (firstHeader && typeof firstHeader.description === "string" ? firstHeader.description : "");
+  const resolvedContestImg = contestImg !== undefined
+    ? String(contestImg)
+    : (firstHeader && typeof firstHeader.contestImg === "string" ? firstHeader.contestImg : "");
+  const resolvedIsOfficial = (isOfficial !== undefined && isOfficial !== null)
+    ? (typeof isOfficial === "boolean" ? (isOfficial ? 1 : 0) : (Number(isOfficial) & 0xff))
+    : (firstHeader && typeof firstHeader.isOfficial === "boolean"
+      ? (firstHeader.isOfficial ? 1 : 0)
+      : (firstHeader && Number.isInteger(firstHeader.isOfficial)
+        ? (firstHeader.isOfficial & 0xff)
+        : (firstHeader && Number.isInteger(firstHeader.unknownU8) ? (firstHeader.unknownU8 & 0xff) : 0)));
   const recorderName = (firstHeader && typeof firstHeader.recorderName === "string" && list.length === 1 && !playerNames)
     ? firstHeader.recorderName
     : players[0].name;
@@ -1820,12 +1846,14 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
     recorderName,
     timestampRaw: [timestampSec, dataIntegrityHash],
     dataIntegrityHash,
-    unknownU32: firstHeader && Number.isInteger(firstHeader.unknownU32) ? firstHeader.unknownU32 : 0,
-    unknownU8: firstHeader && Number.isInteger(firstHeader.unknownU8) ? firstHeader.unknownU8 : 0,
-    trackId,
+    isOfficial: resolvedIsOfficial,
     description: resolvedDescription,
+    trackId,
+    headerFlags: firstHeader && Number.isInteger(firstHeader.headerFlags)
+      ? firstHeader.headerFlags
+      : (firstHeader && Number.isInteger(firstHeader.unknownU32) ? firstHeader.unknownU32 : 0),
     bestTimeMs: finalBestTimeMs,
-    headerFlags: firstHeader && Number.isInteger(firstHeader.headerFlags) ? firstHeader.headerFlags : 0,
+    contestImg: resolvedContestImg,
     blob: firstHeader && typeof firstHeader.blobBase64 === "string"
       ? base64ToBytes(firstHeader.blobBase64)
       : new Uint8Array([0, 0, 0, 0]),

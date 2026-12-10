@@ -32,7 +32,6 @@ import {
   createSandboxWorldQueryEngine,
   normalizePrecomputeResult,
 } from "../../WebClient/public/engine/arena-world-geometry.js";
-import { encodeGhostTapesToKsv } from "../../WebClient/public/play/ksv-codec.js";
 import { buildMinimalValidOnnxLinearModel } from "../cli/onnx-static-audit.mjs";
 import { createLiveArenaTestEngine } from "../cli/rekart-arena-verify.mjs";
 import { ARENA_SUBMISSION_SCHEMA } from "../cli/submission-spec.mjs";
@@ -40,7 +39,11 @@ import {
   formatResolvedPathsLog,
   resolveLocalEnvironment,
 } from "../cli/local-config.mjs";
-import { buildGhostRecordFromFrames } from "../judge/race-runner.mjs";
+import {
+  buildGhostRecordFromFrames,
+  exportRaceToKsv,
+  hasNonIdentityTrackTransform,
+} from "../judge/race-runner.mjs";
 import {
   createArenaVecEnv,
   loadSamplerModule,
@@ -325,6 +328,7 @@ function recordDeterministicReplay({
     curFrame = stamped;
   }
 
+  const trackTransform = replayHandle && replayHandle.transform ? { ...replayHandle.transform } : null;
   const ghostRecord = buildGhostRecordFromFrames({
     trackId,
     kartId,
@@ -334,17 +338,19 @@ function recordDeterministicReplay({
     masks: rawMasks,
     stepDtMs: ARENA_STEP_DT_MS,
     riderName: team,
+    trackTransform,
   });
-  const ksvEncoded = encodeGhostTapesToKsv([ghostRecord], {
+  const ksvEncoded = exportRaceToKsv([ghostRecord], {
     trackId,
+    trackTransform,
     title: `ReKart Arena ${runId}`,
     description: `team=${team} sampler=${samplerPreset}`,
     playerNames: [team],
   });
 
   const createdAt = new Date().toISOString();
-  const trackTransform = replayHandle && replayHandle.transform ? { ...replayHandle.transform } : null;
   const durationMs = compactFrames.length > 0 ? compactFrames[compactFrames.length - 1][0] : 0;
+  const isWebTrack = hasNonIdentityTrackTransform(trackTransform);
   const baseReplay = {
     schema: ARENA_REPLAY_SCHEMA,
     runId,
@@ -360,8 +366,8 @@ function recordDeterministicReplay({
     sampleRateHz: Number((1000 / ARENA_STEP_DT_MS).toFixed(4)),
     durationMs,
     createdAt,
-    coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
-    coordinateFrame: trackTransform && trackTransform.mirrorX ? "web-mirrored" : "native",
+    coordinateSpace: isWebTrack ? "web-track" : "raw-ksv",
+    coordinateFrame: isWebTrack && trackTransform.mirrorX ? "web-mirrored" : "native",
     transform: trackTransform,
     frameFields: [...KSVX_FRAME_FIELDS],
     cars: [

@@ -108,6 +108,8 @@ import {
   buildGhostRecordFromFrames,
   buildSymmetricGridRotations,
   buildSyntheticArenaTrack,
+  exportRaceToKsv,
+  hasNonIdentityTrackTransform,
   runBattleMatch,
   runTimeTrialEvent,
   sortTracksHardestFirst,
@@ -595,11 +597,22 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
     assert.strictEqual(parsedKsv.dataIntegrityHash, computeKsvDataHash(parsedKsv.racers));
     for (let i = 0; i < 4; i += 1) {
       const stamps = parsedKsv.racers[i].stamps;
-      assert.ok(stamps.length >= 10, `racer ${i} expected >= 10 KSV stamps, got ${stamps.length}`);
+      assert.ok(stamps.length >= 80, `racer ${i} expected >= 80 KSV stamps (incl. 70-tick countdown), got ${stamps.length}`);
+      assert.strictEqual(stamps[0].tick, 0, "first KSV stamp must start at tick 0");
+      assert.strictEqual(stamps[69].tick, 69, "KSV export must pad 7000ms (70-tick) pre-GO countdown");
+      assert.strictEqual(stamps[69].status, 0, "pre-GO countdown ticks must stay idle (status=0)");
+      assert.strictEqual(stamps[69].xRaw, stamps[0].xRaw, "kart must stay stationary throughout pre-GO countdown");
+      assert.strictEqual(stamps[70].tick, 70, "tick 70 (7000ms) is exact GO");
       const pStart = stamps[0].position;
       const pEnd = stamps[stamps.length - 1].position;
       const travel = Math.hypot(pEnd[0] - pStart[0], pEnd[1] - pStart[1], pEnd[2] - pStart[2]);
       assert.ok(travel >= 20, `racer ${i} KSV trajectory must reflect live physics motion (got ${travel.toFixed(2)}m)`);
+    }
+    assert.strictEqual(parsedKsv.regionCode, 0x002f, "KSV export must use allowed regionCode 0x002f");
+    for (const p of parsedKsv.players) {
+      assert.ok(p.characterItemId >= 1, `characterItemId must be >= 1, got ${p.characterItemId}`);
+      assert.ok(p.paintItemId >= 1, `paintItemId must be >= 1, got ${p.paintItemId}`);
+      assert.ok(p.kartItemId >= 1, `kartItemId must be >= 1, got ${p.kartItemId}`);
     }
 
     // Hostile worker isolation tests inside a live match (must kill ONLY hostile car; healthy car finishes!)
@@ -1140,6 +1153,106 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     masks: [0, 1],
   });
   assert.strictEqual(sampleGhost.driverId, "demo_driver");
+  assert.strictEqual(sampleGhost.officialColorId, 1, "default officialColorId should be 1 for KSV compatibility");
+  assert.strictEqual(sampleGhost.ksvMeta.coordinateSpace, "raw-ksv");
+
+  // Web-mirrored BYOA trackTransform MUST be inverted back to native KTRK world coordinates on KSV export
+  // (regression for smoke-forest-r02 writing Web [-200.4, -289.9, 0] instead of native [738.85, 338.69, 60.40]).
+  const forestTf = {
+    centerX: 538.4914265,
+    centerY: 628.61585,
+    groundZ: 60.39529,
+    mirrorX: true,
+  };
+  assert.strictEqual(hasNonIdentityTrackTransform(forestTf), true);
+  assert.strictEqual(hasNonIdentityTrackTransform({ centerX: 0, centerY: 0, groundZ: 0, mirrorX: false }), false);
+  const forestWebGhost = buildGhostRecordFromFrames({
+    trackId: "forest_R02",
+    kartId: "unmapped_custom_kart",
+    frames: [
+      { timeMs: 0, position: [-200.3616, -289.93, 0], orientation: [0.016574, 0, 0, 0.999863], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+      { timeMs: 200, position: [-199.5, -285.0, 0.2], orientation: [0.04, 0, 0, 0.9992], velocity: [4, 24, 1], speedKmh: 87, grounded: true },
+      { timeMs: 400, position: [-198.0, -278.0, 0.5], orientation: [0.06, 0, 0, 0.9982], velocity: [7, 35, 1.5], speedKmh: 128, grounded: true },
+    ],
+    masks: [0, 1, 1],
+    trackTransform: forestTf,
+    riderName: "forest-compat-test",
+  });
+  assert.strictEqual(forestWebGhost.ksvMeta.coordinateSpace, "web-track");
+  const forestKsv = exportRaceToKsv([forestWebGhost], {
+    trackId: "forest_R02",
+    trackTransform: forestTf,
+    playerNames: ["forest-compat-test"],
+  });
+  assert.strictEqual(forestKsv.countdownMs, 7000, "exportRaceToKsv must default to 7000ms pre-GO countdown");
+  const forestParsed = parseKsvFile(forestKsv.bytes);
+  assert.strictEqual(forestParsed.regionCode, 0x002f);
+  assert.strictEqual(forestParsed.bestTimeMs, 400, "bestTimeMs must reflect race duration excluding countdown");
+  assert.strictEqual(forestParsed.players[0].characterItemId, 1);
+  assert.strictEqual(forestParsed.players[0].paintItemId, 1);
+  assert.strictEqual(forestParsed.players[0].characterColorItemId, 1);
+  assert.strictEqual(forestParsed.players[0].kartItemId, 1336, "unknown kartId must fall back to valid non-zero kartItemId (1336)");
+  const fStamps = forestParsed.racers[0].stamps;
+  assert.strictEqual(fStamps[0].tick, 0);
+  assert.strictEqual(fStamps[69].tick, 69);
+  assert.strictEqual(fStamps[69].status, 0);
+  assert.strictEqual(fStamps[70].tick, 70);
+  // Native forest_R02 start grid is [738.85, 338.69, 60.40], orientation qz < -0.99 (mirrorX conjugated)
+  assert.ok(Math.abs(fStamps[0].position[0] - 738.85) < 0.2, `expected native X ~738.85, got ${fStamps[0].position[0]}`);
+  assert.ok(Math.abs(fStamps[0].position[1] - 338.69) < 0.2, `expected native Y ~338.69, got ${fStamps[0].position[1]}`);
+  assert.ok(Math.abs(fStamps[0].position[2] - 60.40) < 0.2, `expected native Z ~60.40, got ${fStamps[0].position[2]}`);
+  assert.ok(fStamps[0].orientation[3] < -0.99, `mirrorX orientation must conjugate qz to negative, got ${fStamps[0].orientation}`);
+  assert.strictEqual(fStamps[69].xRaw, fStamps[0].xRaw);
+  assert.strictEqual(fStamps[69].yRaw, fStamps[0].yRaw);
+  assert.strictEqual(fStamps[69].zRaw, fStamps[0].zRaw);
+  assert.ok(fStamps[72].position[1] > fStamps[70].position[1] + 2.0, "post-GO frames must advance along native track");
+
+  // Identity/native trackTransform and non-finite transforms must keep coordinates untouched
+  assert.strictEqual(hasNonIdentityTrackTransform({ centerX: Infinity, centerY: 0, groundZ: 0, mirrorX: false }), false);
+  const nativeIdentityGhost = buildGhostRecordFromFrames({
+    trackId: "forest_R02",
+    frames: [
+      { timeMs: 0, position: [738.85, 338.69, 60.4], orientation: [-0.0166, 0, 0, 0.9999], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+      { timeMs: 200, position: [738.0, 343.6, 60.6], orientation: [-0.02, 0, 0, 0.9998], velocity: [-4, 24, 1], speedKmh: 87, grounded: true },
+    ],
+    masks: [0, 1],
+    trackTransform: { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
+  });
+  assert.strictEqual(nativeIdentityGhost.ksvMeta.coordinateSpace, "raw-ksv");
+  const nativeKsv = parseKsvFile(exportRaceToKsv([nativeIdentityGhost], { trackId: "forest_R02" }).bytes);
+  assert.ok(Math.abs(nativeKsv.racers[0].stamps[0].position[0] - 738.85) < 0.2);
+  assert.ok(Math.abs(nativeKsv.racers[0].stamps[0].position[2] - 60.40) < 0.2);
+
+  // Non-mirrored shifted trackTransform (explicit mirrorX:false AND omitted mirrorX) must translate +centerX
+  // without flipping X sign or conjugating quaternion!
+  for (const tfVariant of [
+    { centerX: 500, centerY: 600, groundZ: 60, mirrorX: false },
+    { centerX: 500, centerY: 600, groundZ: 60 },
+  ]) {
+    const noMirrorGhost = buildGhostRecordFromFrames({
+      trackId: "forest_R02",
+      frames: [
+        { timeMs: 0, position: [200.0, -250.0, 0.4], orientation: [0.02, 0, 0, 0.9998], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+        { timeMs: 200, position: [204.0, -245.0, 0.6], orientation: [0.05, 0, 0, 0.9987], velocity: [20, 25, 1], speedKmh: 115, grounded: true },
+      ],
+      masks: [0, 1],
+      trackTransform: tfVariant,
+    });
+    const nmKsv = parseKsvFile(exportRaceToKsv([noMirrorGhost], { trackId: "forest_R02", trackTransform: tfVariant }).bytes);
+    const nmSt0 = nmKsv.racers[0].stamps[0];
+    assert.ok(Math.abs(nmSt0.position[0] - 700.0) < 0.2, `non-mirrored X must add +centerX (got ${nmSt0.position[0]})`);
+    assert.ok(Math.abs(nmSt0.position[1] - 350.0) < 0.2, `non-mirrored Y must add +centerY (got ${nmSt0.position[1]})`);
+    assert.ok(Math.abs(nmSt0.position[2] - 60.4) < 0.2, `non-mirrored Z must add +groundZ (got ${nmSt0.position[2]})`);
+    assert.ok(nmSt0.orientation[3] > 0.99, `non-mirrored orientation must keep positive qz (got ${nmSt0.orientation})`);
+  }
+
+  // Untrimmed KSV tape (`countdownTrimmedMs === 0`) must NOT be double-padded by exportRaceToKsv
+  const untrimmedGhost = {
+    ...forestWebGhost,
+    ksvMeta: { ...forestWebGhost.ksvMeta, countdownTrimmedMs: 0 },
+  };
+  const untrimmedRes = exportRaceToKsv([untrimmedGhost], { trackId: "forest_R02", trackTransform: forestTf });
+  assert.strictEqual(untrimmedRes.countdownMs, 0, "exportRaceToKsv must not double-pad untrimmed KSVs");
 
   // 1. Live 2-car converging side-swipe collision vs isolated solo run
   const collideTrack = buildSyntheticArenaTrack({

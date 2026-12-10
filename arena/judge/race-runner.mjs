@@ -302,6 +302,35 @@ function normalizeUnitQuat(q) {
   return [w / len, x / len, y / len, z / len];
 }
 
+function finiteOrZero(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function normalizeTrackTransformOption(tf) {
+  if (!tf || typeof tf !== "object") return null;
+  const cx = Number(tf.centerX);
+  const cy = Number(tf.centerY);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+  return {
+    centerX: cx,
+    centerY: cy,
+    groundZ: finiteOrZero(tf.groundZ),
+    mirrorX: Boolean(tf.mirrorX),
+  };
+}
+
+export function hasNonIdentityTrackTransform(tf) {
+  const norm = normalizeTrackTransformOption(tf);
+  if (!norm) return false;
+  return (
+    Math.abs(norm.centerX) > 1e-6 ||
+    Math.abs(norm.centerY) > 1e-6 ||
+    Math.abs(norm.groundZ) > 1e-6 ||
+    norm.mirrorX
+  );
+}
+
 /**
  * Convert recorded `PublicFrameState v2` samples into a validated `rekart-ghost-lap` v1 record.
  */
@@ -309,11 +338,13 @@ export function buildGhostRecordFromFrames({
   trackId,
   kartId = "demo_kart",
   driverId = "demo_driver",
+  officialColorId = 1,
   physicsBackend = ARENA_ENGINE_IDS.PRIMARY,
   frames = [],
   masks = [],
   stepDtMs = ARENA_STEP_DT_MS,
   riderName = "ReKart_AI",
+  trackTransform = null,
 } = {}) {
   if (!Array.isArray(frames) || frames.length < 2) {
     throw new Error("race-runner: at least 2 recorded frames are required to build a ghost record");
@@ -370,12 +401,26 @@ export function buildGhostRecordFromFrames({
     samples[samples.length - 1].tMs = lapTimeMs;
   }
 
+  const resolvedColorId =
+    Number.isInteger(officialColorId) && officialColorId >= 0 ? officialColorId : 1;
+  const normalizedTransform = hasNonIdentityTrackTransform(trackTransform)
+    ? normalizeTrackTransformOption(trackTransform)
+    : null;
+  const isWebTrack = Boolean(normalizedTransform);
+  const ksvMeta = {
+    format: "rekart-phys-ksv",
+    riderName: String(riderName),
+    club: "ReKartArena",
+    coordinateSpace: isWebTrack ? "web-track" : "raw-ksv",
+    ...(normalizedTransform ? { trackTransform: normalizedTransform } : {}),
+  };
+
   return createGhostRecord(
     {
       trackId: String(trackId || "arena_floor"),
       kartId: String(kartId || "demo_kart"),
       driverId: String(driverId || "demo_driver"),
-      officialColorId: 0,
+      officialColorId: resolvedColorId,
       physicsBackend: String(physicsBackend),
       lapTimeMs,
       sampleIntervalMs: stepDtMs,
@@ -385,21 +430,33 @@ export function buildGhostRecordFromFrames({
     {
       source: "ai",
       label: String(riderName),
-      ksvMeta: {
-        format: "rekart-phys-ksv",
-        riderName: String(riderName),
-        club: "ReKartArena",
-        coordinateSpace: "raw-ksv",
-      },
+      ksvMeta,
     }
   );
 }
 
 /**
  * Encode 1..8 validated `rekart-ghost-lap` records into authentic `.ksv` binary bytes.
+ *
+ * Defaults `ensureRekartPhysCompatible: true` so Arena exports align with official
+ * client & third-party KSV viewers (7000 ms pre-GO countdown, allowed `regionCode`,
+ * non-zero `kartItemId` fallback, and native KTRK coordinates when `trackTransform`
+ * is present).
  */
 export function exportRaceToKsv(records, options = {}) {
-  return encodeGhostTapesToKsv(records, options);
+  const ensureRekartPhysCompatible =
+    options && options.ensureRekartPhysCompatible !== undefined
+      ? Boolean(options.ensureRekartPhysCompatible)
+      : true;
+  const normalizedTrackTransform =
+    options && options.trackTransform !== undefined && options.trackTransform !== null
+      ? normalizeTrackTransformOption(options.trackTransform)
+      : undefined;
+  return encodeGhostTapesToKsv(records, {
+    ...options,
+    ...(normalizedTrackTransform !== undefined ? { trackTransform: normalizedTrackTransform } : {}),
+    ensureRekartPhysCompatible,
+  });
 }
 
 const BOOST_FLAG_DRAFT_BIT = 1 << 7;
@@ -1145,12 +1202,13 @@ export async function runBattleMatch({
       );
     }
 
-    // Export real `.ksv` replay via `encodeGhostTapesToKsv`.
+    // Export official-client-compatible `.ksv` replay via single-source `exportRaceToKsv`.
     let ksvBytes = null;
     let ksvInfo = null;
     if (exportKsv) {
       const playableCars = carStates.filter((c) => c.frames.length >= 2);
       if (playableCars.length > 0) {
+        const activeTransform = activeTrack && activeTrack.transform ? { ...activeTrack.transform } : null;
         const ghostRecords = playableCars.map((c) =>
           buildGhostRecordFromFrames({
             trackId: activeTrack.id || activeTrack.trackId,
@@ -1161,10 +1219,12 @@ export async function runBattleMatch({
             masks: c.masks,
             stepDtMs,
             riderName: c.racerId,
+            trackTransform: activeTransform,
           })
         );
         const encoded = exportRaceToKsv(ghostRecords, {
           trackId: activeTrack.id || activeTrack.trackId,
+          trackTransform: activeTransform,
           title: `ReKart Arena ${runId}`,
           description: `engine=${engineId} sha=${resolvedEngineSha256.slice(0, 12)}`,
           playerNames: playableCars.map((c) => c.racerId),
@@ -1178,6 +1238,7 @@ export async function runBattleMatch({
           headerPlayerHash: encoded.headerPlayerHash,
           dataIntegrityHash: encoded.dataIntegrityHash,
           bestTimeMs: encoded.bestTimeMs,
+          countdownMs: encoded.countdownMs,
         };
       }
     }

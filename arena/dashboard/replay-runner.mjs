@@ -6,7 +6,7 @@
  *        - `"tt"`     : 1 car solo time-trial rollout with optional debug primitives
  *        - `"battle"` : 2..8 cars simultaneous race with native collision & slipstream
  *        - `"ghost"`  : 2..8 cars independent zero-collision runs merged onto one timeline
- *   2. Lossless `.ksv` export via `buildGhostRecordFromFrames` + `encodeGhostTapesToKsv`
+ *   2. Lossless `.ksv` export via `buildGhostRecordFromFrames` + `exportRaceToKsv`
  *      and `.ksv` import via `parseKsvFile` + `ksvToGhostTapes` (single & multi-car).
  *   3. Replay discovery & safe ID-validated loading across `<replaysDir>/` and
  *      `<runsDir>/<runId>/replays/` (supporting both `.replay.json` and standalone `.ksv`).
@@ -53,7 +53,6 @@ import {
   readFrame,
 } from "../../WebClient/public/play/ghost-schema.js";
 import {
-  encodeGhostTapesToKsv,
   ksvToGhostTapes,
   parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
@@ -69,7 +68,9 @@ import { createWasiSamplerHandle } from "../cli/wasi-sampler-runtime.mjs";
 import { buildSyntheticArenaTrack } from "../cli/rekart-arena-verify.mjs";
 import {
   buildGhostRecordFromFrames,
+  exportRaceToKsv,
   generateBattleStartGrid,
+  hasNonIdentityTrackTransform,
   loadDefaultRekartPhysAssets,
 } from "../judge/race-runner.mjs";
 import {
@@ -830,8 +831,9 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
   const playable = carsWithPublicFrames.filter((c) => c.publicFrames.length >= 2);
   if (playable.length === 0) return null;
 
-  const ghostRecords = playable.map((c) => {
-    const rec = buildGhostRecordFromFrames({
+  const trackTransform = track && track.transform ? { ...track.transform } : null;
+  const ghostRecords = playable.map((c) =>
+    buildGhostRecordFromFrames({
       trackId: track.trackId,
       kartId: c.kartId,
       driverId: c.driverId,
@@ -840,17 +842,13 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
       masks: c.masks,
       stepDtMs: ARENA_STEP_DT_MS,
       riderName: c.label,
-    });
-    if (track.transform && rec.ksvMeta) {
-      rec.ksvMeta.coordinateSpace = "web-track";
-      rec.ksvMeta.trackTransform = { ...track.transform };
-    }
-    return rec;
-  });
+      trackTransform,
+    })
+  );
 
-  return encodeGhostTapesToKsv(ghostRecords, {
+  return exportRaceToKsv(ghostRecords, {
     trackId: track.trackId,
-    trackTransform: track.transform || null,
+    trackTransform,
     title: `ReKart Arena ${replayId}`,
     description: `mode=${playable.length > 1 ? "multi" : "tt"}`,
     playerNames: playable.map((c) => c.label),
@@ -1284,8 +1282,8 @@ export async function recordReplay({
       stepDtMs: ARENA_STEP_DT_MS,
       sampleRateHz: Number((1000 / ARENA_STEP_DT_MS).toFixed(4)),
       durationMs,
-      coordinateSpace: track.transform ? "web-track" : "raw-ksv",
-      coordinateFrame: track.transform && track.transform.mirrorX ? "web-mirrored" : "native",
+      coordinateSpace: hasNonIdentityTrackTransform(track.transform) ? "web-track" : "raw-ksv",
+      coordinateFrame: hasNonIdentityTrackTransform(track.transform) && track.transform.mirrorX ? "web-mirrored" : "native",
       transform: track.transform ? { ...track.transform } : null,
       frameFields: [...REPLAY_FRAME_FIELDS],
       cars: finalizedCars,
@@ -1521,8 +1519,8 @@ export function importKsvToReplay({
     stepDtMs: 100,
     sampleRateHz: 10,
     durationMs,
-    coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
-    coordinateFrame: trackTransform && trackTransform.mirrorX ? "web-mirrored" : "native",
+    coordinateSpace: hasNonIdentityTrackTransform(trackTransform) ? "web-track" : "raw-ksv",
+    coordinateFrame: hasNonIdentityTrackTransform(trackTransform) && trackTransform.mirrorX ? "web-mirrored" : "native",
     transform: trackTransform ? { ...trackTransform } : null,
     frameFields: [...REPLAY_FRAME_FIELDS],
     cars,
