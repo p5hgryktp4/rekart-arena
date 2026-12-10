@@ -63,17 +63,14 @@ import {
   loadDefaultRekartPhysAssets,
 } from "../judge/race-runner.mjs";
 import {
-  KSVX_FORMAT,
   KSVX_FRAME_FIELDS,
   KSVX_MIME_TYPE,
   KSVX_SCHEMA,
-  KSVX_VERSION,
   parseKsvxText,
   serializeKsvxDoc,
 } from "../verify-physics/ksvx-codec.mjs";
 
 export const REPLAY_SCHEMA = KSVX_SCHEMA;
-export const REPLAY_VERSION = KSVX_VERSION;
 
 export const REPLAY_FRAME_FIELDS = KSVX_FRAME_FIELDS;
 
@@ -1253,8 +1250,6 @@ export async function recordReplay({
     });
 
     const replay = {
-      format: KSVX_FORMAT,
-      version: KSVX_VERSION,
       schema: REPLAY_SCHEMA,
       replayId: resolvedReplayId,
       mode: cleanMode,
@@ -1492,8 +1487,6 @@ export function importKsvToReplay({
   });
 
   const replay = {
-    format: KSVX_FORMAT,
-    version: KSVX_VERSION,
     schema: REPLAY_SCHEMA,
     replayId: resolvedReplayId,
     mode,
@@ -1586,9 +1579,7 @@ export function importKsvxToReplay({
 
   const normalized = {
     ...parsed.doc,
-    format: KSVX_FORMAT,
-    version: parsed.doc.version || KSVX_VERSION,
-    schema: KSVX_SCHEMA,
+    schema: parsed.doc.schema || KSVX_SCHEMA,
     replayId: candidateId,
     meta: {
       ...(parsed.doc.meta || {}),
@@ -1633,7 +1624,7 @@ function summarizeReplayDoc(doc, { replayId, hasKsv, runId = null }) {
 
   const summary = {
     replayId,
-    version: String(doc.version || KSVX_VERSION),
+    schema: String(doc.schema || KSVX_SCHEMA),
     mode: String(doc.mode || (cars.length > 1 ? "battle" : "tt")),
     trackId: String(doc.trackId || "unknown_track"),
     createdAt: doc.createdAt || null,
@@ -1893,7 +1884,7 @@ export function loadReplayById({ replayId, replaysDir = null, runsDir = null, pa
 }
 
 /**
- * Load canonical `.ksvx` (`ksvx/v1`) UTF-8 JSON bytes by safe `replayId`
+ * Load canonical `.ksvx` (`ksvx/v1.0`) UTF-8 JSON bytes by safe `replayId`
  * (automatically normalizing legacy `.replay.json` or `.ksv` replays).
  */
 export function loadReplayKsvxById({ replayId, replaysDir = null, runsDir = null, packDir = null } = {}) {

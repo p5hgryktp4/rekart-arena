@@ -61,10 +61,8 @@ import {
   loadDefaultRekartPhysRuntimeAssets,
 } from "./generate-vectors.mjs";
 import {
-  KSVX_FORMAT,
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
-  KSVX_VERSION,
   serializeKsvxDoc,
 } from "./ksvx-codec.mjs";
 
@@ -1050,8 +1048,6 @@ export async function runVerifyVectors({
       return Math.max(mx, t);
     }, 0);
     const ksvxDoc = {
-      format: KSVX_FORMAT,
-      version: KSVX_VERSION,
       schema: KSVX_SCHEMA,
       replayId: primary.caseId || "verify-vector",
       mode: ksvxCars.length > 1 ? "ghost" : "tt",

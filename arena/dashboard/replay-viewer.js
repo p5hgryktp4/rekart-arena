@@ -1480,7 +1480,7 @@ export class ArenaReplayViewer {
   }
 
   /**
-   * Load a `.ksvx` replay JSON object (schema `ksvx/v1` or legacy `rekart-arena-replay/v1`) or URL.
+   * Load a `.ksvx` replay JSON object (schema `ksvx/v1.0` or legacy `rekart-arena-replay/v1`) or URL.
    */
   async loadReplay(replayInput, loadOptions = {}) {
     if (this._disposed) return { ok: false, reason: "disposed" };
@@ -1498,7 +1498,7 @@ export class ArenaReplayViewer {
       }
     }
     if (!replay || typeof replay !== "object" || !Array.isArray(replay.cars)) {
-      throw new Error("Invalid replay payload: expected ksvx/v1 object with cars[]");
+      throw new Error("Invalid replay payload: expected ksvx/v1.0 object with cars[]");
     }
 
     this._clearLoadedScene();
@@ -1512,7 +1512,7 @@ export class ArenaReplayViewer {
       this._timingMode === "fixed"
         ? (finiteOr(replay.sampleRateHz, 0) > 0 ? finiteOr(replay.sampleRateHz, 0) : Number((1000 / this._stepDtMs).toFixed(4)))
         : null;
-    this._ksvxVersion = typeof replay.version === "string" && replay.version ? replay.version : "1.0.0";
+    this._schema = typeof replay.schema === "string" && replay.schema ? replay.schema : "ksvx/v1.0";
 
     const trackId = String(replay.trackId || "demo_track");
     const mode = String(replay.mode || "tt");
@@ -3312,7 +3312,7 @@ export class ArenaReplayViewer {
       stepDtMs: this._timingMode === "variable" ? null : this._stepDtMs,
       sampleRateHz: this._sampleRateHz,
       timingMode: this._timingMode,
-      ksvxVersion: this._ksvxVersion,
+      schema: this._schema,
       playing: this._playing,
       speed: this._speed,
       cameraMode: this._cameraMode,
@@ -3536,7 +3536,7 @@ export class ArenaReplayViewer {
       stepDtMs: this._timingMode === "variable" ? null : this._stepDtMs,
       sampleRateHz: this._sampleRateHz,
       timingMode: this._timingMode,
-      ksvxVersion: this._ksvxVersion,
+      schema: this._schema,
       playing: this._playing,
       speed: this._speed,
       cameraMode: this._cameraMode,

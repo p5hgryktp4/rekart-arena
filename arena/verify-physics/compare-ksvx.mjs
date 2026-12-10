@@ -46,7 +46,6 @@ import {
   KSVX_CONTROL_BITS,
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
-  KSVX_VERSION,
   buildGhostComparisonKsvx,
   compareKsvxCars,
   extractInputTimelineFromKsvxCar,
@@ -441,7 +440,6 @@ export async function compareKsvx({
   const report = {
     schema: KSVX_COMPARISON_SCHEMA,
     ksvxSchema: KSVX_SCHEMA,
-    ksvxVersion: KSVX_VERSION,
     createdAt: new Date().toISOString(),
     ok: comparisons.length > 0 && comparisons.every((c) => c.deltas.ok),
     reference: {
@@ -473,7 +471,7 @@ export function formatKsvxComparisonSummary(report) {
       ? `variable${ref.effectiveSampleRateHz ? `(~${ref.effectiveSampleRateHz}Hz)` : ""}`
       : `${ref.sampleRateHz || "?"}Hz(${ref.stepDtMs}ms)`;
   const lines = [
-    `${report.ok ? "PASS" : "DIFF"} compare-ksvx ksvx=v${ref.version || KSVX_VERSION} track=${ref.trackId} refEngine=${ref.engineId} rate=${rateLabel} frames=${ref.totalFrames}`,
+    `${report.ok ? "PASS" : "DIFF"} compare-ksvx schema=${ref.schema || KSVX_SCHEMA} track=${ref.trackId} refEngine=${ref.engineId} rate=${rateLabel} frames=${ref.totalFrames}`,
   ];
   for (const c of report.comparisons) {
     const d = c.deltas;

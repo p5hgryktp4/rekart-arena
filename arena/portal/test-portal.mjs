@@ -376,7 +376,7 @@ async function run() {
       "portalKsvxExportBtn",
       "portalKsvxSampleBtn",
       ".ksvx",
-      "v1.0.0",
+      "ksvx/v1.0",
       "任意采样频率",
       `href="${defaultCfg.repoBlob("arena/KSVX-SPEC.md")}"`,
       "不作为可靠的物理评估依据",
@@ -1387,7 +1387,7 @@ async function run() {
         {
           overview: ["ReKart Arena AI Racing Open", "Start Training", "Watch Races Online", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "Warmup Time Trial Ranking"],
           leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote"],
-          replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Import .ksvx", "Export Sample .ksvx", "v1.0.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
+          replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Import .ksvx", "Export Sample .ksvx", "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
           quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster &amp; Continuously Calibrated", "Already Have a KartSim Model?"],
           security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles"],
@@ -1399,7 +1399,7 @@ async function run() {
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "온라인 경기 관전", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "워밍업 타임어택"],
           leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
-          replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", ".ksvx 가져오기", "샘플 .ksvx 내보내기", "v1.0.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
+          replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", ".ksvx 가져오기", "샘플 .ksvx 내보내기", "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
           quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 지속 보정되는 엔진", "기존 KartSim 모델이 있나요?"],
           security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결"],

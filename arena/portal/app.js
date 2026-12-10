@@ -1897,7 +1897,7 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
     const hz = s.sampleRateHz || Number((1000 / s.stepDtMs).toFixed(2));
     return kx.fixedRateLabel ? kx.fixedRateLabel(hz, s.stepDtMs) : `${hz} Hz (${s.stepDtMs} ms)`;
   };
-  const fmtVersion = (s) => `v${s.version || "1.0.0"} (${s.schema || "ksvx/v1"})`;
+  const fmtVersion = (s) => s.schema || "ksvx/v1.0";
 
   return `
     <section class="card ksvx-workbench" id="replaysKsvxWorkbench">

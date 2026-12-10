@@ -1,6 +1,6 @@
-# `.ksvx` 开放回放与物理评估格式规范 (`v1.0.0` / `ksvx/v1`)
+# `.ksvx` 开放回放与物理评估格式规范 (`ksvx/v1.0`)
 
-**`.ksvx`**（Extended Kart Replay JSON）是 ReKart Arena 面向参赛者、引擎作者与观赛回放开放的**全精度、内置版本号、支持任意采样频率的 UTF-8 JSON 回放与物理对比标准格式**（当前规范版本：`1.0.0`，主协议标识：`ksvx/v1`）。
+**`.ksvx`**（Extended Kart Replay JSON）是 ReKart Arena 面向参赛者、引擎作者与观赛回放开放的**全精度、单字段内置版本号、支持任意采样频率的 UTF-8 JSON 回放与物理对比标准格式**（当前规范版本：`"schema": "ksvx/v1.0"`）。
 
 > **赛场步长 vs 格式频率**：ReKart Arena 官方比赛评测统一以 `32 ms`（`31.25 Hz`）运行，但 **`.ksvx` 格式本身不锁定 `32 ms`**——它原生支持任意固定频率（如 `16 ms / 62.5 Hz`、`16.6667 ms / 60 Hz`、`10 ms / 100 Hz`、`1 ms / 1000 Hz`、`100 ms / 10 Hz` 等）以及**变步长/不规则时间戳**（`timingMode: "variable"`、`stepDtMs: null`，以每帧浮点 `tMs` 为准），方便直接承载原版客户端采样、高帧率自研引擎或不同步长的跨引擎对比。
 
@@ -12,7 +12,7 @@
 
 | 维度 | `.ksvx`（开放标准 · 推荐） | `.ksv`（辅助观赛复播） |
 |---|---|---|
-| 文件封装与版本控制 | 纯 UTF-8 JSON，内置 SemVer `version`（当前 `"1.0.0"`）与 `schema`（`"ksvx/v1"`） | 专有压缩二进制容器 |
+| 文件封装与版本控制 | 纯 UTF-8 JSON，顶层单字段内置版本号 `"schema": "ksvx/v1.0"`（`MAJOR.MINOR`） | 专有压缩二进制容器 |
 | 采样频率与时间分辨率 | **任意采样频率**：支持任意正定步长（`stepDtMs` / `sampleRateHz`）及变步长浮点 `tMs`（`timingMode: "variable"`）；赛场默认输出 `32 ms`（`31.25 Hz`） | 固定粗采样 `100 ms`（`10 Hz`） |
 | 坐标与姿态精度 | 完整 IEEE-754 浮点数 | 量化截断（XY `0.1 m`、Z `0.02 m`、四元数 `1e-4`） |
 | **每步按键输入 (`mask`)** | **完整记录 7-bit 按键掩码**（可直接重放驱动任意物理引擎） | **无按键输入** |
@@ -25,20 +25,15 @@
 
 ## 2. 内置版本号与演进兼容规则
 
-由于 `.ksvx` 后续可能随社区需求迭代，每个 `.ksvx` 文件顶层必须内置规范版本号：
-
-- **`format`**: 固定 `"ksvx"`。
-- **`version`**: 必填 SemVer 字符串 `"MAJOR.MINOR.PATCH"`（当前规范为 `"1.0.0"`）。
-- **`schema`**: 主协议标识 `"ksvx/v<MAJOR>"`（当前为 `"ksvx/v1"`，其主版本数字必须与 `version` 的 `MAJOR` 一致）。
+由于 `.ksvx` 后续可能随社区需求迭代，每个 `.ksvx` 文件顶层采用**单字段** `"schema": "ksvx/v<MAJOR>.<MINOR>"`（当前规范为 `"ksvx/v1.0"`）统一承担格式标识与版本控制，不再额外冗余拆出 `format` 或 `version` 字段。
 
 ### 兼容性策略
 
 | 版本变化 | 含义 | 解析器行为 |
 |---|---|---|
-| **`PATCH` 递增**（如 `1.0.0` → `1.0.1`） | 文档澄清或无结构变化的修正 | 完全双向兼容，无警告。 |
-| **`MINOR` 递增**（如 `1.0.0` → `1.1.0`） | 向后兼容的增量扩展（如新增可选顶层/元信息字段，不改变现有 24 列语义） | **前向兼容**：`1.0.0` 解析器可正常加载 `1.x.y` 文件，保留其原 `version` 值并输出非阻断提示；旧版本文件可无损被新解析器读取。 |
-| **`MAJOR` 递增**（如 `1.x.y` → `2.0.0` / `ksvx/v2`） | 不兼容的破坏性变更 | **严格拒绝（fail-closed）**：`v1` 解析器直接报错并提示升级工具链，绝不静默误读。 |
-| **历史遗留格式** (`rekart-arena-replay/v1`) | 早期 `.replay.json` | 解析器自动升级规范化为 `version: "1.0.0"` / `schema: "ksvx/v1"` 并附升级提示。 |
+| **`MINOR` 递增**（如 `ksvx/v1.0` → `ksvx/v1.1`） | 向后兼容的增量扩展（如新增可选顶层/元信息字段，不改变现有 24 列语义） | **前向兼容**：`ksvx/v1.0` 解析器可正常加载 `ksvx/v1.x` 文件，保留其原 `schema` 值并输出非阻断提示；旧版本文件可无损被新解析器读取。 |
+| **`MAJOR` 递增**（如 `ksvx/v1.x` → `ksvx/v2.0`） | 不兼容的破坏性变更 | **严格拒绝（fail-closed）**：`v1.x` 解析器直接报错并提示升级工具链，绝不静默误读。 |
+| **简写 / 遗留格式** (`ksvx/v1` / `rekart-arena-replay/v1`) | 早期草案与 `.replay.json` | 解析器自动升级规范化为 `"ksvx/v1.0"` 并附升级提示。 |
 
 ---
 
@@ -62,13 +57,11 @@
 
 ---
 
-## 4. 顶层 JSON 结构 (`version: "1.0.0"` / `schema: "ksvx/v1"`)
+## 4. 顶层 JSON 结构 (`"schema": "ksvx/v1.0"`)
 
 ```json
 {
-  "format": "ksvx",
-  "version": "1.0.0",
-  "schema": "ksvx/v1",
+  "schema": "ksvx/v1.0",
   "replayId": "village_R01-tt-20261210-120000-ab12",
   "mode": "tt",
   "source": "recorded",
@@ -129,9 +122,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `format` | `string` | 是 | 固定 `"ksvx"`。 |
-| `version` | `string` | 是 | 内置规范语义化版本号 `"MAJOR.MINOR.PATCH"`（当前 `"1.0.0"`）。 |
-| `schema` | `string` | 是 | 主协议标识 `"ksvx/v1"`（须与 `version` 主版本匹配；向后兼容升级旧版 `"rekart-arena-replay/v1"`）。 |
+| `schema` | `string` | 是 | 格式与内置版本单字段标识 `"ksvx/v1.0"`（格式 `ksvx/v<MAJOR>.<MINOR>`；前向兼容 `ksvx/v1.x`，并向后兼容升级 `ksvx/v1` 与旧版 `rekart-arena-replay/v1`）。 |
 | `replayId` | `string` | 是 | 1–120 位安全标识符（`[A-Za-z0-9._-]`，不可含 `..` 或路径分隔符）。 |
 | `mode` | `string` | 是 | `"tt"`（单车计时）、`"battle"`（2–8 车碰撞对抗）或 `"ghost"`（2–8 车无碰撞同轴叠影，支持跨引擎/跨频率对比）。 |
 | `source` | `string` | 推荐 | 录制来源标签，如 `"recorded"`、`"ksvx-compare"`、`"external-engine"`、`"official-client"`、`"ksv"`。 |

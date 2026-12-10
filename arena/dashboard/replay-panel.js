@@ -776,14 +776,14 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
 
       const titleEl = $("replayStageTitle");
       if (titleEl) {
-        const verTag = doc.version ? ` v${doc.version}` : "";
+        const schemaTag = doc.schema ? ` ${doc.schema}` : "";
         const rateTag =
           doc.timingMode === "variable" || doc.stepDtMs === null
             ? " · VAR Hz"
             : doc.stepDtMs
               ? ` · ${Number((1000 / Number(doc.stepDtMs)).toFixed(2))}Hz`
               : "";
-        titleEl.textContent = `${doc.replayId || replayId} · ${doc.trackId || ""} (${String(doc.mode || "tt").toUpperCase()}${verTag}${rateTag})`;
+        titleEl.textContent = `${doc.replayId || replayId} · ${doc.trackId || ""} (${String(doc.mode || "tt").toUpperCase()}${schemaTag}${rateTag})`;
       }
       const stepHint =
         doc.timingMode === "variable" || doc.stepDtMs === null

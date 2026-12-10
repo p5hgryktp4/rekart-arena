@@ -42,10 +42,8 @@ import {
   resolveSamplerSpec,
 } from "../starter-kit/03_rl_vecenv/vec_env.mjs";
 import {
-  KSVX_FORMAT,
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
-  KSVX_VERSION,
 } from "../verify-physics/ksvx-codec.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -340,8 +338,6 @@ function recordDeterministicReplay({
   const trackTransform = replayHandle && replayHandle.transform ? { ...replayHandle.transform } : null;
   const durationMs = compactFrames.length > 0 ? compactFrames[compactFrames.length - 1][0] : 0;
   const baseReplay = {
-    format: KSVX_FORMAT,
-    version: KSVX_VERSION,
     schema: ARENA_REPLAY_SCHEMA,
     runId,
     mode: "tt",

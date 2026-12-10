@@ -1,5 +1,5 @@
 /*
- * ReKart Arena — Open `.ksvx` Replay & Physics-Evaluation Format Codec (`ksvx/v1`).
+ * ReKart Arena — Open `.ksvx` Replay & Physics-Evaluation Format Codec (`ksvx/v1.0`).
  *
  * Pure ES module with ZERO Node-only or browser-only dependencies so the exact
  * same validator, parser, serializer, input-timeline extractor, and 24-field
@@ -9,31 +9,25 @@
  *   - Static Portal Browser Inspector (`arena/portal/`)
  *
  * Versioning & Timing Guarantees:
- *   - Built-in SemVer `version` inside every `.ksvx` file (currently `"1.0.0"`,
- *     paired with major wire identifier `schema: "ksvx/v1"` and `format: "ksvx"`).
- *     Higher minor versions within v1 (e.g. `"1.2.0"`) load forward-compatibly
- *     with a warning; unsupported major versions (e.g. `"2.0.0"`) fail cleanly.
+ *   - Single built-in versioned identifier `schema: "ksvx/v1.0"` (`MAJOR.MINOR`):
+ *     higher minor revisions within v1 (e.g. `"ksvx/v1.2"`) load forward-compatibly
+ *     with a warning; unsupported major revisions (e.g. `"ksvx/v2.0"`) fail closed.
  *   - Frequency-agnostic: while ReKart Arena competition runs at 32 ms (31.25 Hz),
  *     `.ksvx` itself supports ANY positive fixed frequency (`stepDtMs` / `sampleRateHz`,
  *     e.g. 16 ms / 62.5 Hz, 16.6667 ms / 60 Hz, 10 ms / 100 Hz, 1 ms / 1000 Hz)
  *     as well as variable-interval timestamps (`timingMode: "variable"`, `stepDtMs: null`,
  *     per-frame floating-point `tMs`).
- *   - Backward compatible with legacy `schema: "rekart-arena-replay/v1"` (`.replay.json`).
+ *   - Backward compatible with early `"ksvx/v1"` and legacy `"rekart-arena-replay/v1"`.
  */
 
-export const KSVX_VERSION_MAJOR = 1;
-export const KSVX_VERSION_MINOR = 0;
-export const KSVX_VERSION_PATCH = 0;
-export const KSVX_VERSION = `${KSVX_VERSION_MAJOR}.${KSVX_VERSION_MINOR}.${KSVX_VERSION_PATCH}`;
-
-export const KSVX_SCHEMA = `ksvx/v${KSVX_VERSION_MAJOR}`;
-export const KSVX_FORMAT = "ksvx";
+export const KSVX_SCHEMA_MAJOR = 1;
+export const KSVX_SCHEMA_MINOR = 0;
+export const KSVX_SCHEMA = `ksvx/v${KSVX_SCHEMA_MAJOR}.${KSVX_SCHEMA_MINOR}`;
 export const KSVX_FILE_EXTENSION = ".ksvx";
 export const KSVX_MIME_TYPE = "application/vnd.rekart.ksvx+json";
 export const LEGACY_REPLAY_SCHEMAS = Object.freeze(["rekart-arena-replay/v1"]);
 
-const SEMVER_RX = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const KSVX_SCHEMA_MAJOR_RX = /^ksvx\/v([1-9]\d*)$/;
+const KSVX_SCHEMA_RX = /^ksvx\/v([1-9]\d*)(?:\.(0|[1-9]\d*))?$/;
 
 export const KSVX_FRAME_FIELDS = Object.freeze([
   "tMs",            //  0: elapsed race time in milliseconds (arbitrary / fractional or variable >= 0)
@@ -115,21 +109,27 @@ function roundTo(val, digits) {
   return r === 0 ? 0 : r;
 }
 
-export function parseKsvxVersion(versionStr) {
-  if (typeof versionStr !== "string") return null;
-  const trimmed = versionStr.trim();
-  const m = SEMVER_RX.exec(trimmed);
+export function parseKsvxSchema(schemaStr) {
+  if (typeof schemaStr !== "string") return null;
+  const trimmed = schemaStr.trim();
+  const m = KSVX_SCHEMA_RX.exec(trimmed);
   if (!m) return null;
+  const major = Number.parseInt(m[1], 10);
+  const hasMinor = m[2] !== undefined;
+  const minor = hasMinor ? Number.parseInt(m[2], 10) : 0;
   return {
     raw: trimmed,
-    major: Number.parseInt(m[1], 10),
-    minor: Number.parseInt(m[2], 10),
-    patch: Number.parseInt(m[3], 10),
+    major,
+    minor,
+    hasMinor,
+    canonical: `ksvx/v${major}.${minor}`,
   };
 }
 
 export function isSupportedKsvxSchema(schema) {
-  return schema === KSVX_SCHEMA || LEGACY_REPLAY_SCHEMAS.includes(schema);
+  if (LEGACY_REPLAY_SCHEMAS.includes(schema)) return true;
+  const parsed = parseKsvxSchema(schema);
+  return Boolean(parsed && parsed.major === KSVX_SCHEMA_MAJOR);
 }
 
 export function maskToKeyNames(mask7Bit) {
@@ -206,59 +206,35 @@ export function validateKsvxDoc(raw) {
     return { ok: false, errors: ["Top-level .ksvx payload must be a JSON object"], warnings, normalized: null };
   }
 
-  // 1. Validate format, built-in SemVer `version`, and major `schema`
+  // 1. Validate single built-in versioned `schema` (e.g. `"ksvx/v1.0"`)
   const rawSchema = typeof raw.schema === "string" ? raw.schema.trim() : "";
   const isLegacySchema = LEGACY_REPLAY_SCHEMAS.includes(rawSchema);
-  const rawVersionInput = raw.version !== undefined ? raw.version : raw.ksvxVersion;
-  let normalizedVersion = KSVX_VERSION;
+  let normalizedSchema = KSVX_SCHEMA;
 
-  const schemaMajorMatch = KSVX_SCHEMA_MAJOR_RX.exec(rawSchema);
-  if (rawSchema && !isSupportedKsvxSchema(rawSchema)) {
-    if (schemaMajorMatch) {
-      errors.push(
-        `Unsupported .ksvx schema major version "${rawSchema}" (this codec supports "${KSVX_SCHEMA}" / v${KSVX_VERSION_MAJOR}.x.y)`
-      );
-    } else {
-      errors.push(
-        `Unsupported schema "${rawSchema}" (expected "${KSVX_SCHEMA}" or legacy "${LEGACY_REPLAY_SCHEMAS[0]}")`
-      );
-    }
-  } else if (!rawSchema) {
-    // Allow format: "ksvx" + valid version even if schema omitted, otherwise fail
-    if (raw.format !== KSVX_FORMAT || rawVersionInput === undefined) {
-      errors.push(
-        `Missing schema (expected "${KSVX_SCHEMA}" with SemVer "version": "${KSVX_VERSION}")`
-      );
-    } else {
-      warnings.push(`Missing "schema" field; inferred "${KSVX_SCHEMA}" from format + version`);
-    }
+  if (!rawSchema) {
+    errors.push(`Missing schema (expected "${KSVX_SCHEMA}")`);
   } else if (isLegacySchema) {
-    warnings.push(`Upgraded legacy schema "${rawSchema}" to "${KSVX_SCHEMA}" (version "${KSVX_VERSION}")`);
-  }
-
-  if (rawVersionInput !== undefined && rawVersionInput !== null) {
-    const parsedVer = parseKsvxVersion(rawVersionInput);
-    if (!parsedVer) {
+    warnings.push(`Upgraded legacy schema "${rawSchema}" to "${KSVX_SCHEMA}"`);
+  } else {
+    const parsedSchema = parseKsvxSchema(rawSchema);
+    if (!parsedSchema) {
       errors.push(
-        `Invalid .ksvx version "${String(rawVersionInput)}" (must be SemVer "MAJOR.MINOR.PATCH", e.g. "${KSVX_VERSION}")`
+        `Unsupported schema "${rawSchema}" (expected "${KSVX_SCHEMA}" or compatible "ksvx/v${KSVX_SCHEMA_MAJOR}.<minor>")`
       );
-    } else if (parsedVer.major !== KSVX_VERSION_MAJOR) {
+    } else if (parsedSchema.major !== KSVX_SCHEMA_MAJOR) {
       errors.push(
-        `Unsupported .ksvx major version "${parsedVer.raw}" (this codec supports v${KSVX_VERSION_MAJOR}.x.y)`
+        `Unsupported .ksvx major version "${parsedSchema.raw}" (this codec supports "ksvx/v${KSVX_SCHEMA_MAJOR}.x")`
       );
     } else {
-      if (schemaMajorMatch && Number.parseInt(schemaMajorMatch[1], 10) !== parsedVer.major) {
-        errors.push(`Mismatch between schema "${rawSchema}" and version "${parsedVer.raw}"`);
-      }
-      normalizedVersion = parsedVer.raw;
-      if (parsedVer.minor > KSVX_VERSION_MINOR) {
+      normalizedSchema = parsedSchema.canonical;
+      if (!parsedSchema.hasMinor) {
+        warnings.push(`Normalized shorthand schema "${parsedSchema.raw}" to "${normalizedSchema}"`);
+      } else if (parsedSchema.minor > KSVX_SCHEMA_MINOR) {
         warnings.push(
-          `Forward-compatible .ksvx version "${parsedVer.raw}" loaded by v${KSVX_VERSION} codec; unknown extension fields are preserved in meta/ignored safely`
+          `Forward-compatible schema "${normalizedSchema}" loaded by "${KSVX_SCHEMA}" codec; unknown optional fields are ignored safely`
         );
       }
     }
-  } else if (!isLegacySchema && errors.length === 0) {
-    warnings.push(`Missing built-in "version" field; defaulted to "${KSVX_VERSION}"`);
   }
 
   const mode = typeof raw.mode === "string" ? raw.mode.trim().toLowerCase() : "tt";
@@ -537,9 +513,7 @@ export function validateKsvxDoc(raw) {
   }
 
   const normalized = {
-    format: KSVX_FORMAT,
-    version: normalizedVersion,
-    schema: KSVX_SCHEMA,
+    schema: normalizedSchema,
     replayId:
       typeof raw.replayId === "string" && raw.replayId.trim()
         ? raw.replayId.trim().slice(0, 120)
@@ -637,8 +611,6 @@ export function summarizeKsvxDoc(doc) {
         : "variable";
 
   return {
-    format: KSVX_FORMAT,
-    version: (doc && typeof doc.version === "string" && doc.version) || KSVX_VERSION,
     schema: (doc && doc.schema) || KSVX_SCHEMA,
     replayId: (doc && doc.replayId) || "",
     mode: (doc && doc.mode) || "tt",
@@ -1098,8 +1070,6 @@ export function buildGhostComparisonKsvx({
       (combinedTiming.uniform && Math.abs(combinedTiming.meanStepDtMs - refDoc.stepDtMs) <= 1e-2));
 
   return {
-    format: KSVX_FORMAT,
-    version: KSVX_VERSION,
     schema: KSVX_SCHEMA,
     replayId: replayId || `${refDoc.trackId}-ghost-compare`,
     mode: "ghost",
@@ -1186,8 +1156,6 @@ export function buildSampleDemoKsvx({ stepDtMs = 32, sampleRateHz = null } = {})
     ]);
   }
   return {
-    format: KSVX_FORMAT,
-    version: KSVX_VERSION,
     schema: KSVX_SCHEMA,
     replayId: "sample-demo-launch-v1",
     mode: "tt",

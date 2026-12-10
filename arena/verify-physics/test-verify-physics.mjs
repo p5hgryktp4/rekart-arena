@@ -38,12 +38,11 @@ import {
 import {
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
-  KSVX_VERSION,
   buildSampleDemoKsvx,
   compareKsvxCars,
   extractInputTimelineFromKsvxCar,
+  parseKsvxSchema,
   parseKsvxText,
-  parseKsvxVersion,
   serializeKsvxDoc,
   summarizeKsvxDoc,
 } from "./ksvx-codec.mjs";
@@ -430,9 +429,10 @@ async function testKsvxCodecAndComparisonPipeline() {
     const serialized = serializeKsvxDoc(sample, { pretty: true });
     const parsed = parseKsvxText(serialized);
     assert.strictEqual(parsed.ok, true, `Sample .ksvx must validate: ${parsed.errors.join("; ")}`);
-    assert.strictEqual(parsed.doc.format, "ksvx");
-    assert.strictEqual(parsed.doc.version, KSVX_VERSION);
     assert.strictEqual(parsed.doc.schema, KSVX_SCHEMA);
+    assert.strictEqual(parsed.doc.schema, "ksvx/v1.0");
+    assert.strictEqual("format" in parsed.doc, false, "Top-level .ksvx must not emit redundant format field");
+    assert.strictEqual("version" in parsed.doc, false, "Top-level .ksvx must not emit redundant version field");
     assert.strictEqual(parsed.doc.timingMode, "fixed");
     assert.strictEqual(parsed.doc.stepDtMs, 32);
     assert.strictEqual(parsed.doc.sampleRateHz, 31.25);
@@ -440,7 +440,7 @@ async function testKsvxCodecAndComparisonPipeline() {
     assert.deepStrictEqual(parsed.doc.frameFields, [...KSVX_FRAME_FIELDS]);
 
     const summary = summarizeKsvxDoc(parsed.doc);
-    assert.strictEqual(summary.version, KSVX_VERSION);
+    assert.strictEqual(summary.schema, "ksvx/v1.0");
     assert.strictEqual(summary.timingMode, "fixed");
     assert.strictEqual(summary.sampleRateHz, 31.25);
     assert.strictEqual(summary.carCount, 1);
@@ -451,24 +451,32 @@ async function testKsvxCodecAndComparisonPipeline() {
     assert.strictEqual(timeline.hasNonZeroInput, true);
     assert.ok(timeline.inputScript.length >= 2);
 
-    // 1b. Built-in SemVer versioning rules (forward-compat minor 1.2.0, reject major 2.0.0 & malformed)
-    assert.deepStrictEqual(parseKsvxVersion("1.2.3"), { raw: "1.2.3", major: 1, minor: 2, patch: 3 });
-    assert.strictEqual(parseKsvxVersion("v1"), null);
+    // 1b. Single-field `schema` versioning rules (forward-compat ksvx/v1.2, shorthand ksvx/v1, reject ksvx/v2.0 & malformed)
+    assert.deepStrictEqual(parseKsvxSchema("ksvx/v1.2"), {
+      raw: "ksvx/v1.2",
+      major: 1,
+      minor: 2,
+      hasMinor: true,
+      canonical: "ksvx/v1.2",
+    });
+    assert.strictEqual(parseKsvxSchema("ksvx/v0.1"), null);
 
-    const minorFuture = { ...parsed.doc, version: "1.2.0" };
+    const minorFuture = { ...parsed.doc, schema: "ksvx/v1.2" };
     const minorParsed = parseKsvxText(JSON.stringify(minorFuture));
-    assert.strictEqual(minorParsed.ok, true, "Higher minor v1.2.0 must load forward-compatibly");
-    assert.strictEqual(minorParsed.doc.version, "1.2.0");
+    assert.strictEqual(minorParsed.ok, true, "Higher minor ksvx/v1.2 must load forward-compatibly");
+    assert.strictEqual(minorParsed.doc.schema, "ksvx/v1.2");
     assert.ok(minorParsed.warnings.some((w) => w.includes("Forward-compatible")));
 
-    const majorFuture = { ...parsed.doc, version: "2.0.0", schema: "ksvx/v2" };
-    assert.strictEqual(parseKsvxText(JSON.stringify(majorFuture)).ok, false, "Major v2.0.0 must be rejected");
+    const shorthand = { ...parsed.doc, schema: "ksvx/v1" };
+    const shorthandParsed = parseKsvxText(JSON.stringify(shorthand));
+    assert.strictEqual(shorthandParsed.ok, true, "Shorthand ksvx/v1 must normalize cleanly");
+    assert.strictEqual(shorthandParsed.doc.schema, "ksvx/v1.0");
 
-    const mismatchMajor = { ...parsed.doc, version: "2.0.0", schema: "ksvx/v1" };
-    assert.strictEqual(parseKsvxText(JSON.stringify(mismatchMajor)).ok, false, "Schema/version major mismatch must be rejected");
+    const majorFuture = { ...parsed.doc, schema: "ksvx/v2.0" };
+    assert.strictEqual(parseKsvxText(JSON.stringify(majorFuture)).ok, false, "Major ksvx/v2.0 must be rejected");
 
-    const badVerSyntax = { ...parsed.doc, version: "v1.0" };
-    assert.strictEqual(parseKsvxText(JSON.stringify(badVerSyntax)).ok, false, "Non-SemVer version must be rejected");
+    const badSchemaSyntax = { ...parsed.doc, schema: "ksvx/v1.beta" };
+    assert.strictEqual(parseKsvxText(JSON.stringify(badSchemaSyntax)).ok, false, "Malformed schema must be rejected");
 
     // 1c. Arbitrary fixed frequencies (60 Hz, 120 Hz via sampleRateHz-only, 62.5 Hz / 16 ms) & variable-rate timing
     const sample60 = buildSampleDemoKsvx({ sampleRateHz: 60 });
@@ -520,7 +528,7 @@ async function testKsvxCodecAndComparisonPipeline() {
       referenceDoc: sample16,
       runRekart: true,
     });
-    assert.strictEqual(rollout16.ksvxVersion, KSVX_VERSION);
+    assert.strictEqual(rollout16.ksvxSchema, KSVX_SCHEMA);
     assert.strictEqual(rollout16.reference.stepDtMs, 16);
     assert.strictEqual(rollout16.reference.sampleRateHz, 62.5);
     assert.strictEqual(rollout16.comparisons.length, 1);

@@ -430,7 +430,7 @@ const ZH_BUNDLE = Object.freeze({
     ctaTrain: "开始训练",
     ksvx: {
       title: "开放录像格式 .ksvx · 浏览器导入与导出",
-      sub: "传统 .ksv 数据过于有限（仅 100 毫秒粗采样且缺少按键输入、速度与集气等关键状态），不作为可靠的物理评估依据，顶多给观众自行回放研究。本项目正式发布内置语义化版本号（v1.0.0）、支持任意采样频率与变步长的开放 .ksvx 格式（比赛统一 32 毫秒，但格式本身不锁定频率，含完整 24 列物理遥测与 7 键按键掩码），与物理引擎一起开放给所有参赛者评估与跨引擎比对。",
+      sub: "传统 .ksv 数据过于有限（仅 100 毫秒粗采样且缺少按键输入、速度与集气等关键状态），不作为可靠的物理评估依据，顶多给观众自行回放研究。本项目正式发布内置版本标识（ksvx/v1.0）、支持任意采样频率与变步长的开放 .ksvx 格式（比赛统一 32 毫秒，但格式本身不锁定频率，含完整 24 列物理遥测与 7 键按键掩码），与物理引擎一起开放给所有参赛者评估与跨引擎比对。",
       specLinkLabel: "阅读 .ksvx 完整规格 (KSVX-SPEC.md) →",
       engineLinkLabel: "查看物理引擎与对比机制 →",
       dropText: "拖放本地 .ksvx 文件到此处，或点击导入（纯浏览器本地校验，不上传任何文件）",
@@ -872,7 +872,7 @@ const ZH_BUNDLE = Object.freeze({
       {
         id: "verify",
         title: "开放 .ksvx 格式与合规官方对比机制",
-        body: "传统 .ksv 数据过于有限（仅作观众辅助复播，不作可靠物理依据）。项目正式发布内置版本号（v1.0.0）、支持任意频率与变步长的开放 JSON 格式 .ksvx（比赛按 32 毫秒运行，但格式不锁定频率，含 7 键输入、位姿、速度、集气、小喷/双喷与超载 24 列状态）及对比工具，不公开源码也不触碰游戏内存，任何人均可基于 .ksvx 对比官方客户端、ReKart 与自研引擎：",
+        body: "传统 .ksv 数据过于有限（仅作观众辅助复播，不作可靠物理依据）。项目正式发布内置版本标识（ksvx/v1.0）、支持任意频率与变步长的开放 JSON 格式 .ksvx（比赛按 32 毫秒运行，但格式不锁定频率，含 7 键输入、位姿、速度、集气、小喷/双喷与超载 24 列状态）及对比工具，不公开源码也不触碰游戏内存，任何人均可基于 .ksvx 对比官方客户端、ReKart 与自研引擎：",
         command: "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
       },
       {
@@ -1297,7 +1297,7 @@ const EN_BUNDLE = Object.freeze({
     ctaTrain: "Start Training",
     ksvx: {
       title: "Open Replay Format .ksvx · Browser Import & Export",
-      sub: "Legacy .ksv contains too little telemetry (100 ms coarse poses with no key inputs, velocities, or drift/boost gauges) to serve as reliable physics evidence—it is kept strictly for casual classic-client viewing. We publish the open .ksvx JSON format with built-in SemVer versioning (v1.0.0) and arbitrary-frequency / variable-dt timing (competition runs at 32 ms, while .ksvx supports any fixed or variable rate with full 24-field telemetry + 7-key inputs) alongside the engine for competitor evaluation and cross-engine diffing.",
+      sub: "Legacy .ksv contains too little telemetry (100 ms coarse poses with no key inputs, velocities, or drift/boost gauges) to serve as reliable physics evidence—it is kept strictly for casual classic-client viewing. We publish the open .ksvx JSON format with built-in schema versioning (ksvx/v1.0) and arbitrary-frequency / variable-dt timing (competition runs at 32 ms, while .ksvx supports any fixed or variable rate with full 24-field telemetry + 7-key inputs) alongside the engine for competitor evaluation and cross-engine diffing.",
       specLinkLabel: "Read Full .ksvx Spec (KSVX-SPEC.md) →",
       engineLinkLabel: "Physics Engine & Comparison →",
       dropText: "Drop a local .ksvx file here or click to import (validated 100% locally in your browser, never uploaded)",
@@ -1739,7 +1739,7 @@ const EN_BUNDLE = Object.freeze({
       {
         id: "verify",
         title: "Open .ksvx Format & Compliant Engine Evaluation",
-        body: "Legacy .ksv carries too little data for reliable physics judging (kept strictly for casual classic-client viewing). We publish the open .ksvx JSON format with built-in SemVer versioning (v1.0.0) and arbitrary-frequency / variable-dt support (competition runs at 32 ms, while .ksvx is frequency-agnostic with full 24-field state + 7-key inputs) plus zero-hook comparison tools so anyone can evaluate ReKart against the original client or their own engine without engine source code:",
+        body: "Legacy .ksv carries too little data for reliable physics judging (kept strictly for casual classic-client viewing). We publish the open .ksvx JSON format with built-in schema versioning (ksvx/v1.0) and arbitrary-frequency / variable-dt support (competition runs at 32 ms, while .ksvx is frequency-agnostic with full 24-field state + 7-key inputs) plus zero-hook comparison tools so anyone can evaluate ReKart against the original client or their own engine without engine source code:",
         command: "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
       },
       {
@@ -2164,7 +2164,7 @@ const KO_BUNDLE = Object.freeze({
     ctaTrain: "훈련 시작",
     ksvx: {
       title: "개방형 리플레이 규격 .ksvx · 브라우저 가져오기 / 내보내기",
-      sub: "기존 .ksv는 100ms 저빈도 위치만 담아 키 입력·속도·게이지가 빠져 있어 신뢰할 수 있는 물리 검증 자료로 삼기 어렵고 관전 보조 용도에 한합니다. 본 프로젝트는 내장 SemVer 버전(v1.0.0)과 임의 샘플링 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx(대회는 32ms 기준이지만 규격 자체는 주파수를 고정하지 않으며 24개 전체 물리 필드와 7키 입력 수록)를 엔진과 함께 공개합니다.",
+      sub: "기존 .ksv는 100ms 저빈도 위치만 담아 키 입력·속도·게이지가 빠져 있어 신뢰할 수 있는 물리 검증 자료로 삼기 어렵고 관전 보조 용도에 한합니다. 본 프로젝트는 내장 버전 식별자(ksvx/v1.0)와 임의 샘플링 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx(대회는 32ms 기준이지만 규격 자체는 주파수를 고정하지 않으며 24개 전체 물리 필드와 7키 입력 수록)를 엔진과 함께 공개합니다.",
       specLinkLabel: ".ksvx 전체 규격 문서 (KSVX-SPEC.md) →",
       engineLinkLabel: "물리 엔진 및 비교 메커니즘 →",
       dropText: "로컬 .ksvx 파일을 여기에 놓거나 클릭하여 가져오기 (브라우저 로컬 검증, 서버 업로드 없음)",
@@ -2606,7 +2606,7 @@ const KO_BUNDLE = Object.freeze({
       {
         id: "verify",
         title: "개방형 .ksvx 규격 및 합법적 교차 평가 메커니즘",
-        body: "기존 .ksv는 정보가 지나치게 제한적이어서 물리 검증 근거로 삼지 않으며 관전 보조 용도로만 제공합니다. 대신 내장 버전(v1.0.0)과 임의 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx(대회는 32ms 기준이나 포맷 자체는 주파수 비고정, 24개 전체 물리 필드 + 7키 입력)와 비교 도구를 공개해 소스 공개나 메모리 후킹 없이도 원본 클라이언트·ReKart·자체 엔진을 정량 평가할 수 있습니다:",
+        body: "기존 .ksv는 정보가 지나치게 제한적이어서 물리 검증 근거로 삼지 않으며 관전 보조 용도로만 제공합니다. 대신 내장 버전(ksvx/v1.0)과 임의 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx(대회는 32ms 기준이나 포맷 자체는 주파수 비고정, 24개 전체 물리 필드 + 7키 입력)와 비교 도구를 공개해 소스 공개나 메모리 후킹 없이도 원본 클라이언트·ReKart·자체 엔진을 정량 평가할 수 있습니다:",
         command: "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
       },
       {

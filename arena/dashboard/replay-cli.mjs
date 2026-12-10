@@ -106,7 +106,7 @@ Options:
   --track <id>              Track ID from --pack (defaults to pack default or synthetic track)
   --kart <id>               Override kart ID for recorded submissions
   --steps <n>               Max 32 ms simulation steps (default: ${DEFAULT_MAX_STEPS})
-  --ksvx <file>             Import an open .ksvx (ksvx/v1) full-telemetry replay file
+  --ksvx <file>             Import an open .ksvx (ksvx/v1.0) full-telemetry replay file
   --ksv <file>              Import an auxiliary single-car or multi-car .ksv replay file
   --pack <dir>              Local BYOA physics pack directory
   --art-dir <dir>           Local already-unpacked art directory (overrides pack hint / env)

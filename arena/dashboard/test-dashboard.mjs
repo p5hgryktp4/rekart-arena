@@ -183,8 +183,9 @@ async function main() {
       `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}`
     );
     assert.equal(autoReplayRes.status, 200);
-    assert.equal(autoReplayRes.json.schema, "ksvx/v1");
-    assert.equal(autoReplayRes.json.format, "ksvx");
+    assert.equal(autoReplayRes.json.schema, "ksvx/v1.0");
+    assert.equal("format" in autoReplayRes.json, false);
+    assert.equal("version" in autoReplayRes.json, false);
     assert.ok(Array.isArray(autoReplayRes.json.cars) && autoReplayRes.json.cars.length === 1);
     assert.ok(autoReplayRes.json.cars[0].frames.length > 10);
 
@@ -194,7 +195,7 @@ async function main() {
     );
     assert.equal(autoKsvxRes.status, 200);
     const autoKsvxDoc = JSON.parse(autoKsvxRes.buf.toString("utf8"));
-    assert.equal(autoKsvxDoc.schema, "ksvx/v1");
+    assert.equal(autoKsvxDoc.schema, "ksvx/v1.0");
     assert.equal(autoKsvxDoc.cars[0].frames.length, autoReplayRes.json.cars[0].frames.length);
 
     const autoKsvRes = await fetchBytes(
@@ -277,9 +278,9 @@ async function main() {
     );
     assert.equal(battleKsvx.status, 200);
     const parsedBattleKsvx = JSON.parse(battleKsvx.buf.toString("utf8"));
-    assert.equal(parsedBattleKsvx.format, "ksvx");
-    assert.equal(parsedBattleKsvx.version, "1.0.0");
-    assert.equal(parsedBattleKsvx.schema, "ksvx/v1");
+    assert.equal(parsedBattleKsvx.schema, "ksvx/v1.0");
+    assert.equal("format" in parsedBattleKsvx, false);
+    assert.equal("version" in parsedBattleKsvx, false);
     assert.equal(parsedBattleKsvx.timingMode, "fixed");
     assert.equal(parsedBattleKsvx.stepDtMs, 32);
     assert.equal(parsedBattleKsvx.sampleRateHz, 31.25);
@@ -292,7 +293,7 @@ async function main() {
       body: battleKsvx.buf,
     });
     assert.equal(importedKsvx.status, 201, `KSVX import failed: ${importedKsvx.text}`);
-    assert.equal(importedKsvx.json.schema, "ksvx/v1");
+    assert.equal(importedKsvx.json.schema, "ksvx/v1.0");
     assert.equal(importedKsvx.json.carCount, 2);
 
     // Arbitrary-frequency (60 Hz) & variable-dt .ksvx files import cleanly without being locked to 32 ms
@@ -308,7 +309,7 @@ async function main() {
     assert.equal(imported60.status, 201, `60 Hz KSVX import failed: ${imported60.text}`);
     const loaded60 = await fetchJson(baseUrl, `/api/replays/${encodeURIComponent(imported60.json.replayId)}`);
     assert.equal(loaded60.status, 200);
-    assert.equal(loaded60.json.version, "1.0.0");
+    assert.equal(loaded60.json.schema, "ksvx/v1.0");
     assert.equal(loaded60.json.sampleRateHz, 60);
 
     const ksvxVar = structuredClone(parsedBattleKsvx);
@@ -326,7 +327,7 @@ async function main() {
     assert.equal(loadedVar.json.timingMode, "variable");
     assert.equal(loadedVar.json.stepDtMs, null);
 
-    // Legacy rekart-arena-replay/v1 JSON imports cleanly and upgrades to ksvx/v1
+    // Legacy rekart-arena-replay/v1 JSON imports cleanly and upgrades to ksvx/v1.0
     const legacyPayload = { ...parsedBattleKsvx, schema: "rekart-arena-replay/v1" };
     const importedLegacy = await fetchJson(baseUrl, "/api/replays/import-ksvx", {
       method: "POST",
@@ -334,13 +335,13 @@ async function main() {
       body: JSON.stringify({ fileName: "legacy_demo.replay.json", ksvx: legacyPayload }),
     });
     assert.equal(importedLegacy.status, 201, `Legacy replay import failed: ${importedLegacy.text}`);
-    assert.equal(importedLegacy.json.schema, "ksvx/v1");
+    assert.equal(importedLegacy.json.schema, "ksvx/v1.0");
 
     // Malformed .ksvx must be rejected with 400
     const badKsvx = await fetchJson(baseUrl, "/api/replays/import-ksvx?fileName=bad.ksvx", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ schema: "ksvx/v1", trackId: "demo", cars: [] }),
+      body: JSON.stringify({ schema: "ksvx/v1.0", trackId: "demo", cars: [] }),
     });
     assert.equal(badKsvx.status, 400, "Malformed .ksvx with empty cars[] must return 400");
 
