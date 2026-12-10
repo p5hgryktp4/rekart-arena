@@ -2,7 +2,7 @@
  * ReKart Arena — Unified Replay Recorder, `.ksv` Importer & Catalog Manager
  *
  * Supports:
- *   1. Recording 32 ms physics replays in 3 modes:
+ *   1. Recording 16 ms (62.5 Hz) physics replays in 3 modes:
  *        - `"tt"`     : 1 car solo time-trial rollout with optional debug primitives
  *        - `"battle"` : 2..8 cars simultaneous race with native collision & slipstream
  *        - `"ghost"`  : 2..8 cars independent zero-collision runs merged onto one timeline
@@ -24,9 +24,15 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
   buildReadOnlyVehicleSpec,
   createArenaEngine,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+
+export const DEFAULT_REPLAY_DURATION_MS = 19_200; // 19.2 s (1200 steps @ 16 ms)
+export const MAX_REPLAY_DURATION_MS = 960_000; // 16 min hard cap (60000 steps @ 16 ms)
+export const DEFAULT_REPLAY_MAX_STEPS = arenaDurationMsToSteps(DEFAULT_REPLAY_DURATION_MS, ARENA_STEP_DT_MS);
+export const HARD_REPLAY_MAX_STEPS = arenaDurationMsToSteps(MAX_REPLAY_DURATION_MS, ARENA_STEP_DT_MS);
 import {
   createSandboxWorldQueryEngine,
   normalizePrecomputeResult,
@@ -856,7 +862,7 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
 // ---------------------------------------------------------------------------
 
 /**
- * Record a deterministic 32 ms replay across `"tt"` (1 car), `"battle"` (2..8 cars
+ * Record a deterministic 16 ms (62.5 Hz) replay across `"tt"` (1 car), `"battle"` (2..8 cars
  * with collision & slipstream), or `"ghost"` (2..8 independent cars merged onto one
  * synchronized timeline). Writes `<outDir>/<replayId>.replay.json` + `.ksv` atomically
  * when `outDir` is provided.
@@ -867,7 +873,8 @@ export async function recordReplay({
   trackId = null,
   kartId = null,
   packDir = null,
-  maxSteps = 600,
+  maxSteps = null,
+  maxDurationMs = null,
   outDir = null,
   replayId = null,
 } = {}) {
@@ -885,7 +892,19 @@ export async function recordReplay({
     throw new Error(`${cleanMode} mode requires 2..${MAX_CARS} entries (got ${entries.length})`);
   }
 
-  const stepsLimit = Math.max(1, Math.min(30000, Math.trunc(Number(maxSteps) || 600)));
+  const parsedMaxSteps =
+    maxSteps !== undefined && maxSteps !== null && maxSteps !== "" ? Number(maxSteps) : NaN;
+  const parsedMaxDurationMs =
+    maxDurationMs !== undefined && maxDurationMs !== null && maxDurationMs !== ""
+      ? Number(maxDurationMs)
+      : NaN;
+  const rawSteps =
+    Number.isFinite(parsedMaxSteps) && parsedMaxSteps > 0
+      ? Math.trunc(parsedMaxSteps)
+      : Number.isFinite(parsedMaxDurationMs) && parsedMaxDurationMs > 0
+        ? arenaDurationMsToSteps(parsedMaxDurationMs, ARENA_STEP_DT_MS)
+        : DEFAULT_REPLAY_MAX_STEPS;
+  const stepsLimit = Math.max(1, Math.min(HARD_REPLAY_MAX_STEPS, rawSteps));
   const track = loadTrackBundleForReplay({ packDir, trackId });
   const resolvedReplayId = replayId ? sanitizeSlug(replayId, "replay") : generateReplayId(track.trackId, cleanMode);
   if (!isValidReplayId(resolvedReplayId)) {

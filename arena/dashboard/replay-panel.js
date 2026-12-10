@@ -36,7 +36,7 @@ const REPLAY_I18N = {
     modeGhost: "多车幽灵对比 (2–8 AI)",
     trackLabel: "赛道",
     kartLabel: "默认车型",
-    stepsLabel: "最大步数 (32ms/步)",
+    stepsLabel: "最大步数 (16ms/步)",
     racersLabel: "参赛模型（目录或 .zip）",
     addRacerBtn: "+ 添加 AI 车手",
     recordBtn: "录制并播放",
@@ -121,7 +121,7 @@ const REPLAY_I18N = {
     modeGhost: "Ghost Compare (2–8 AI)",
     trackLabel: "Track",
     kartLabel: "Default Kart",
-    stepsLabel: "Max Steps (32ms/step)",
+    stepsLabel: "Max Steps (16ms/step)",
     racersLabel: "AI Submissions (dir or .zip)",
     addRacerBtn: "+ Add AI Racer",
     recordBtn: "Record & Watch",
@@ -206,7 +206,7 @@ const REPLAY_I18N = {
     modeGhost: "고스트 비교 (2–8 AI)",
     trackLabel: "트랙",
     kartLabel: "기본 카트",
-    stepsLabel: "최대 스텝 (32ms/스텝)",
+    stepsLabel: "최대 스텝 (16ms/스텝)",
     racersLabel: "AI 제출물 (폴더 또는 .zip)",
     addRacerBtn: "+ AI 레이서 추가",
     recordBtn: "녹화 및 재생",
@@ -975,7 +975,7 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       const mode = ($("replayModeSelect") && $("replayModeSelect").value) || "tt";
       const trackId = ($("replayTrackSelect") && $("replayTrackSelect").value) || "";
       const kartId = ($("replayKartSelect") && $("replayKartSelect").value) || "demo_kart";
-      const maxSteps = Math.max(32, Math.min(4000, Number($("replayStepsInput") && $("replayStepsInput").value) || 400));
+      const maxSteps = Math.max(64, Math.min(18750, Number($("replayStepsInput") && $("replayStepsInput").value) || 800));
 
       const entries = racerRows.map((row, idx) => {
         if (row.choice === "__builtin_straight__") {

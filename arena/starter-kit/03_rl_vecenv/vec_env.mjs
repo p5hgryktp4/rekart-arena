@@ -3,7 +3,7 @@
  * ReKart Arena Starter Template 03 — Parallel Node.js Vectorized Environment
  *
  * Drives N concurrent `createArenaEngine("rekart_phys")` (or BYOE `"kartsim"`)
- * instances at 32 ms with the official 7-bit Exceed control mask (0x7F) and any
+ * instances at 16 ms (62.5 Hz) with the official 7-bit Exceed control mask (0x7F) and any
  * pluggable sampler (`--sampler <preset-or-path>`).
  *
  * Built-in sampler presets:
@@ -37,6 +37,7 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
 } from "../../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   createSandboxWorldQueryEngine,
@@ -132,7 +133,8 @@ function computeStepReward(frame, near, outOfBounds = false) {
   const dtSec = ARENA_STEP_DT_MS / 1000.0;
   const alongCourse = near && near.tangent ? dot3(frame.velocity, near.tangent) : frame.forwardSpeed;
   const progressReward = alongCourse * dtSec * 0.1;
-  const stallPenalty = (Number(frame.speedKmh) || 0) < 1.0 ? -0.02 : 0.0;
+  // Scale stall penalty by dtSec (-0.625/s -> -0.01/step @ 16 ms) so per-second shaping is dt-invariant.
+  const stallPenalty = (Number(frame.speedKmh) || 0) < 1.0 ? -0.625 * dtSec : 0.0;
   const offTrackPenalty = outOfBounds ? -1.0 : 0.0;
   return progressReward + stallPenalty + offTrackPenalty;
 }
@@ -145,7 +147,7 @@ export async function createArenaVecEnv({
   trackId = null,
   kartsimPath = null,
   samplerPath = null,
-  maxSteps = 512,
+  maxSteps = arenaDurationMsToSteps(16_384, ARENA_STEP_DT_MS),
 } = {}) {
   const count = Math.max(1, Math.trunc(Number(numEnvs) || 4));
   const samplerSpec = resolveSamplerSpec(samplerPath, "lidar_1d");
@@ -312,8 +314,8 @@ export async function createArenaVecEnv({
 function parseCliArgs(argv) {
   const args = {
     envs: 4,
-    steps: 64,
-    maxSteps: 512,
+    steps: arenaDurationMsToSteps(2048, ARENA_STEP_DT_MS),
+    maxSteps: arenaDurationMsToSteps(16_384, ARENA_STEP_DT_MS),
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     kartId: "demo_kart",
     packDir: null,

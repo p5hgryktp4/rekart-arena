@@ -66,7 +66,7 @@ Examples:
   node arena/cli/rekart-arena.mjs init --demo
   node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-tracks --out ./my-byoa-pack
   node arena/cli/rekart-arena.mjs dashboard --port 4180
-  node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 300 --no-serve
+  node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 600 --no-serve
   node arena/cli/rekart-arena.mjs replay --ksvx ./race.ksvx
   node arena/cli/rekart-arena.mjs compare-ksvx --ref ./official.ksvx --candidate ./rekart.ksvx --emit-ghost-ksvx ./diff.ksvx
   node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4

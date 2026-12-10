@@ -8,7 +8,7 @@
  *     `console.log` cannot corrupt framing)
  *   - Data-First in-sandbox pure-physics TrackWorld (`RKW3`) + DynamicWorld (`RKD1`)
  *     and optional zero-IPC lazy-BVH geometry helpers (all-hits, non-ray, branching graph)
- *   - Output constrained to a single 7-bit control mask (0..127) per 32ms step
+ *   - Output constrained to a single 7-bit control mask (0..127) per 16ms step
  *
  * Zero external dependencies; Node.js built-ins only.
  */
@@ -490,7 +490,7 @@ async function initializeSubmissionBot(spec, staticGeometry, vehicleSpec = null)
 
   // Mandatory fail-closed ONNX static security & compute audit INSIDE the TEE sandbox
   // BEFORE creating any ONNX Runtime session (blocks data_location=1 external-data file reads,
-  // custom domains, Loop/Scan/Einsum/FunctionProto, dynamic shapes, >150M MACs, >256KB obs, >64KB state).
+  // custom domains, Loop/Scan/Einsum/FunctionProto, dynamic shapes, >100M MACs, >256KB obs, >64KB state).
   const ioHints = spec._normalizedIoHints || extractManifestIoHints(manifestObj);
   const policyAudit = auditOnnxModel(modelBytes, { mode: "policy", ioHints });
   if (!policyAudit.ok) {

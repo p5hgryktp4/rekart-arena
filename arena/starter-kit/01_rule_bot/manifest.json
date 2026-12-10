@@ -3,7 +3,7 @@
   "team": "starter-rule-bot",
   "engineId": "rekart_phys",
   "kartId": "demo_kart",
-  "stepDtMs": 32,
+  "stepDtMs": 16,
   "speedTier": "official_default",
   "sampler": {
     "path": "sampler.mjs",

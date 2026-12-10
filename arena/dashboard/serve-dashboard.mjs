@@ -21,6 +21,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
+} from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
   DEFAULT_TRAINING_DEFAULTS,
   formatResolvedPathsLog,
   getLocalConfigPath,
@@ -30,7 +34,7 @@ import {
   resolveLocalEnvironment,
   writeLocalConfig,
 } from "../cli/local-config.mjs";
-import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
+import { DEFAULT_VERIFY_STEPS, verifySubmission } from "../cli/rekart-arena-verify.mjs";
 import {
   clearArtBridgeCaches,
   getTrackArtBundle,
@@ -896,7 +900,7 @@ function renderDashboardHtml(runsDir) {
             <div class="row-2">
               <div class="field">
                 <label for="evalStepsInput" data-i18n="labelEvalSteps">Eval Steps</label>
-                <input id="evalStepsInput" name="evalSteps" type="number" min="16" max="512" value="64" />
+                <input id="evalStepsInput" name="evalSteps" type="number" min="16" max="1024" value="128" />
               </div>
               <div class="field">
                 <label for="kartInput" data-i18n="labelKart">Kart ID</label>
@@ -1077,8 +1081,8 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
               </div>
             </div>
             <div class="field">
-              <label for="replayStepsInput" data-ri18n="stepsLabel">Max Steps (32ms/step)</label>
-              <input id="replayStepsInput" type="number" min="32" max="4000" step="32" value="400" />
+              <label for="replayStepsInput" data-ri18n="stepsLabel">Max Steps (16ms/step)</label>
+              <input id="replayStepsInput" type="number" min="64" max="18750" step="64" value="800" />
             </div>
             <div class="field">
               <label data-ri18n="racersLabel">AI Submissions (dir or .zip)</label>
@@ -1908,7 +1912,8 @@ export function createDashboardServer({
     const sampler = String(body.sampler || "minimal_state").trim() || "minimal_state";
     const steps = Math.max(64, Math.min(2_000_000, Math.trunc(Number(body.steps) || 4096)));
     const envs = Math.max(2, Math.min(32, Math.trunc(Number(body.envs) || 4)));
-    const evalSteps = Math.max(16, Math.min(512, Math.trunc(Number(body.evalSteps) || 64)));
+    const defaultEvalSteps = arenaDurationMsToSteps(2048, ARENA_STEP_DT_MS);
+    const evalSteps = Math.max(16, Math.min(1024, Math.trunc(Number(body.evalSteps) || defaultEvalSteps)));
     const seed = Number.isFinite(Number(body.seed)) ? Math.trunc(Number(body.seed)) : 42;
     const stepDelayMs = Math.max(0, Math.min(5000, Math.trunc(Number(body.stepDelayMs) || 0)));
     const kartId = String(body.kartId || "demo_kart").trim() || "demo_kart";
@@ -2264,7 +2269,27 @@ export function createDashboardServer({
         }
         const mode = String(body.mode || (rawEntries.length >= 2 ? "battle" : "tt")).trim().toLowerCase();
         const effPack = body.packDir ? path.resolve(String(body.packDir)) : config.packDir;
-        const maxSteps = Math.max(16, Math.min(4000, Math.trunc(Number(body.maxSteps || body.steps) || 400)));
+        const defaultDashboardSteps = arenaDurationMsToSteps(12_800, ARENA_STEP_DT_MS);
+        const maxDashboardSteps = arenaDurationMsToSteps(300_000, ARENA_STEP_DT_MS); // 5 min (~18750 steps @ 16 ms)
+        const rawStepsInput =
+          body.maxSteps !== undefined && body.maxSteps !== null && body.maxSteps !== ""
+            ? body.maxSteps
+            : body.steps;
+        const parsedSteps =
+          rawStepsInput !== undefined && rawStepsInput !== null && rawStepsInput !== ""
+            ? Number(rawStepsInput)
+            : NaN;
+        const rawDurInput =
+          body.maxDurationMs !== undefined && body.maxDurationMs !== null && body.maxDurationMs !== ""
+            ? Number(body.maxDurationMs)
+            : NaN;
+        const requestedSteps =
+          Number.isFinite(parsedSteps) && parsedSteps > 0
+            ? Math.trunc(parsedSteps)
+            : Number.isFinite(rawDurInput) && rawDurInput > 0
+              ? arenaDurationMsToSteps(rawDurInput, ARENA_STEP_DT_MS)
+              : defaultDashboardSteps;
+        const maxSteps = Math.max(16, Math.min(maxDashboardSteps, requestedSteps));
         const recorded = await recordReplay({
           mode,
           entries: rawEntries,
@@ -2501,7 +2526,7 @@ export function createDashboardServer({
             return;
           }
           const verifyRes = await verifySubmission(detail.run.submissionDir, {
-            steps: 64,
+            steps: DEFAULT_VERIFY_STEPS,
             blacklist: loadBannedKarts(),
             packDir: detail.run.packDir || null,
             trackId: detail.run.trackId && detail.run.packDir ? detail.run.trackId : null,

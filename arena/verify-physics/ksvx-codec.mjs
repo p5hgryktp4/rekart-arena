@@ -12,9 +12,9 @@
  *   - Single built-in versioned identifier `schema: "ksvx/v1.0"` (`MAJOR.MINOR`):
  *     higher minor revisions within v1 (e.g. `"ksvx/v1.2"`) load forward-compatibly
  *     with a warning; unsupported major revisions (e.g. `"ksvx/v2.0"`) fail closed.
- *   - Frequency-agnostic: while ReKart Arena competition runs at 32 ms (31.25 Hz),
+ *   - Frequency-agnostic: while ReKart Arena competition runs at 16 ms (62.5 Hz),
  *     `.ksvx` itself supports ANY positive fixed frequency (`stepDtMs` / `sampleRateHz`,
- *     e.g. 16 ms / 62.5 Hz, 16.6667 ms / 60 Hz, 10 ms / 100 Hz, 1 ms / 1000 Hz)
+ *     e.g. 16 ms / 62.5 Hz, 16.6667 ms / 60 Hz, 32 ms / 31.25 Hz, 10 ms / 100 Hz, 1 ms / 1000 Hz)
  *     as well as variable-interval timestamps (`timingMode: "variable"`, `stepDtMs: null`,
  *     per-frame floating-point `tMs`).
  *   - Backward compatible with early `"ksvx/v1"` and legacy `"rekart-arena-replay/v1"`.
@@ -476,7 +476,7 @@ export function validateKsvxDoc(raw) {
     return { ok: false, errors, warnings, normalized: null };
   }
 
-  // Resolve final timingMode / stepDtMs / sampleRateHz without locking to 32 ms
+  // Resolve final timingMode / stepDtMs / sampleRateHz without locking to 16 ms
   const measured = inspectFrameTiming(normalizedCars);
   let timingMode = rawTimingMode || "";
   let stepDtMs = null;
@@ -843,7 +843,7 @@ function shouldUseTimeAlignment(obsFrames, refFrames) {
  *   - `"exact-step"`: step-for-step lockstep comparison when timestamps match.
  *   - `"time-aligned"`: continuous-time interpolation + quaternion NLERP comparison
  *     when the two `.ksvx` files were captured at different frequencies or variable dt
- *     (e.g. Official Client 60 Hz `.ksvx` vs ReKart 31.25 Hz `.ksvx`).
+ *     (e.g. Official Client 60 Hz `.ksvx` vs ReKart 62.5 Hz `.ksvx`).
  */
 export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {}) {
   const obsFrames = Array.isArray(observedCar && observedCar.frames) ? observedCar.frames : [];
@@ -1099,13 +1099,13 @@ export function buildGhostComparisonKsvx({
  * Generate a compact, zero-IP synthetic `.ksvx` sample file for schema inspection
  * and parser/tool integration testing. Supports any positive `stepDtMs` / `sampleRateHz`.
  */
-export function buildSampleDemoKsvx({ stepDtMs = 32, sampleRateHz = null } = {}) {
+export function buildSampleDemoKsvx({ stepDtMs = 16, sampleRateHz = null } = {}) {
   const resolvedStep =
     Number.isFinite(Number(sampleRateHz)) && Number(sampleRateHz) > 0
       ? roundTo(1000 / Number(sampleRateHz), 6)
       : Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0
         ? roundTo(Number(stepDtMs), 6)
-        : 32;
+        : 16;
   const resolvedRate = roundTo(1000 / resolvedStep, 4);
   const totalDurationMs = 640;
   const totalSteps = Math.max(4, Math.round(totalDurationMs / resolvedStep));

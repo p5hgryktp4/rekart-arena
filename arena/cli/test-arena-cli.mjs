@@ -88,7 +88,7 @@ const VALID_MANIFEST_BASE = Object.freeze({
   team: "test-team-01",
   engineId: "rekart_phys",
   kartId: "demo_kart",
-  stepDtMs: 32,
+  stepDtMs: 16,
   speedTier: "official_default",
   sampler: { path: "sampler.mjs", format: "mjs" },
   model: { path: "model.onnx", opset: 17 },
@@ -128,17 +128,17 @@ async function main() {
 
     // 1. Starter Kit 01_rule_bot passes end-to-end as a directory on live rekart_phys.wasm
     await runTest("01_rule_bot directory passes live rekart_phys.wasm verification + determinism", async () => {
-      const res = await verifySubmission(RULE_BOT_DIR, { steps: 64 });
+      const res = await verifySubmission(RULE_BOT_DIR, { steps: 128 });
       assert.strictEqual(res.ok, true, `Expected PASS, errors: ${JSON.stringify(res.errors)}`);
       assert.strictEqual(res.phases.packageScan.ok, true);
       assert.strictEqual(res.phases.manifest.ok, true);
       assert.strictEqual(res.phases.onnxAudit.ok, true);
       assert.strictEqual(res.phases.liveRollout.ok, true);
       assert.strictEqual(res.phases.determinism.ok, true);
-      assert.strictEqual(res.phases.determinism.stepsMatched, 64);
+      assert.strictEqual(res.phases.determinism.stepsMatched, 128);
       assert.strictEqual(res.metrics.engineId, "rekart_phys");
       assert.strictEqual(res.metrics.leaderboardId, "rekart_phys:verify");
-      assert.strictEqual(res.metrics.stepDtMs, 32);
+      assert.strictEqual(res.metrics.stepDtMs, 16);
       assert.ok(res.metrics.finalSpeedKmh > 50, `Expected kart speed > 50 km/h, got ${res.metrics.finalSpeedKmh}`);
       if (process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1") {
         assert.ok(res.metrics.e2eP50Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS);
@@ -304,11 +304,11 @@ async function main() {
       assert.ok(hasErrorCode(audit22, "ONNX_UNSUPPORTED_OPSET"), JSON.stringify(audit22.errors));
     });
 
-    // 10. Rejection: ONNX graph exceeding 150M MACs (and passes legal Conv under 150M MACs)
-    await runTest("Rejects > 150M MACs ONNX Conv graph and accepts legal Conv under cap", async () => {
-      // 1 * 64 * 64 * 64 * 64 * 9 = 150,994,944 (+ 448 Gemm head = 150,995,392 MACs), < 180 KB on disk
+    // 10. Rejection: ONNX graph exceeding 100M MACs (and passes legal Conv under 100M MACs)
+    await runTest("Rejects > 100M MACs ONNX Conv graph and accepts legal Conv under cap", async () => {
+      // 1 * 48 * 64 * 64 * 64 * 9 = 113,246,208 (+ 448 Gemm head = 113,246,656 MACs > 100M), < 180 KB on disk
       const heavyConv = buildMinimalValidOnnxConvModel({
-        inChannels: 64,
+        inChannels: 48,
         height: 64,
         width: 64,
         outChannels: 64,
@@ -321,7 +321,7 @@ async function main() {
       assert.ok(heavyConv.byteLength < 250_000, "heavyConv test binary should be compact on disk");
       const heavyAudit = auditOnnxModel(heavyConv);
       assert.strictEqual(heavyAudit.ok, false);
-      assert.strictEqual(heavyAudit.summary.totalMacs, 150_995_392);
+      assert.strictEqual(heavyAudit.summary.totalMacs, 113_246_656);
       assert.ok(hasErrorCode(heavyAudit, "MACS_BUDGET_EXCEEDED"), JSON.stringify(heavyAudit.errors));
 
       const dirHeavy = makeTempSubmission(tmpRoot, "heavy_macs", {
@@ -396,13 +396,13 @@ export function sample() {
       assert.ok(hasErrorCode(res, "OBS_BYTES_EXCEEDED"), JSON.stringify(res.errors));
     });
 
-    // 13. Rejection: slow sampler exceeding unified E2E latency cap (10 ms P99 / 30 ms hard kill)
-    await runTest("Rejects slow sampler exceeding unified E2E step latency cap", async () => {
+    // 13. Rejection: slow sampler exceeding unified E2E latency cap (5 ms P99 / 15 ms hard kill)
+    await runTest("Rejects slow sampler exceeding unified E2E step latency cap (5ms P99 & 15ms hard kill)", async () => {
       const slowSampler = `
 export function precompute() {}
 export function sample() {
   const start = performance.now();
-  while (performance.now() - start < 12.5) {}
+  while (performance.now() - start < 7.5) {}
   const obs = new Float32Array(16);
   obs[0] = 1.0;
   return obs;
@@ -419,6 +419,36 @@ export function sample() {
         hasErrorCode(res, "E2E_STEP_HARD_KILL") || hasErrorCode(res, "E2E_STEP_P99_EXCEEDED"),
         JSON.stringify(res.errors)
       );
+
+      // ~20 ms sampler must explicitly trigger strict 15.0 ms E2E_STEP_HARD_KILL
+      const hardKillSampler = `
+export function precompute() {}
+export function sample() {
+  const start = performance.now();
+  while (performance.now() - start < 20.0) {}
+  const obs = new Float32Array(16);
+  obs[0] = 1.0;
+  return obs;
+}
+`;
+      const dirKill = makeTempSubmission(tmpRoot, "hard_kill_sampler", {
+        manifest: VALID_MANIFEST_BASE,
+        samplerCode: hardKillSampler,
+        modelBytes: validLinearOnnx,
+      });
+      const resKill = await verifySubmission(dirKill, { steps: 6, ciTimingTolerance: false });
+      assert.strictEqual(resKill.ok, false);
+      assert.ok(hasErrorCode(resKill, "E2E_STEP_HARD_KILL"), JSON.stringify(resKill.errors));
+
+      // Legacy stepDtMs: 32 manifest must fail closed with INVALID_STEP_DT
+      const legacyStepDir = makeTempSubmission(tmpRoot, "legacy_32ms_manifest", {
+        manifest: { ...VALID_MANIFEST_BASE, stepDtMs: 32 },
+        samplerCode: FAST_DETERMINISTIC_SAMPLER,
+        modelBytes: validLinearOnnx,
+      });
+      const resLegacy = await verifySubmission(legacyStepDir, { steps: 4 });
+      assert.strictEqual(resLegacy.ok, false);
+      assert.ok(hasErrorCode(resLegacy, "INVALID_STEP_DT"), JSON.stringify(resLegacy.errors));
     });
 
     // 14. Rejection: non-deterministic sampler caught by 2-run replay check
@@ -617,7 +647,7 @@ export function sample() {
       assert.strictEqual(localFnAudit.ok, false);
       assert.ok(hasErrorCode(localFnAudit, "ONNX_LOCAL_FUNCTIONS_FORBIDDEN"), JSON.stringify(localFnAudit.errors));
 
-      // ConvTranspose > 150M MACs: 1 * 64 * 32 * 32 * 160 * 16 = 167,772,160
+      // ConvTranspose > 100M MACs: 1 * 64 * 32 * 32 * 160 * 16 = 167,772,160
       const heavyDeconv = buildMinimalOnnxConvTransposeModel({
         inChannels: 64,
         height: 32,

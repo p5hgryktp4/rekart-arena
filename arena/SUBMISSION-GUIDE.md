@@ -50,17 +50,17 @@ node arena/cli/rekart-arena.mjs verify ./my_submission
 1. 清单字段、禁用车型黑名单（`arena/byoa/banned-karts.json`）与车型哈希存在性检查；
 2. 文件后缀与二进制魔数安全扫描（拦截 `.pt`/`.pth`/`.pkl`/`.py`/`.so`/`.dll` 等）；
 3. 采样函数静态导入审计（禁止网络/文件系统/子进程/动态代码执行等危险模块）；
-4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、多输入与原生 dtype 识别、MACs `<= 150,000,000`、`obsBytes <= 256 KB`、`hiddenStateBytes <= 64 KB`，可选 `precompute.onnx` `<= 5B MACs`）；
-5. 真实 `rekart_phys.wasm` 实跑 64 步（约 2 秒）验证统一端到端单步延迟（`E2E P99 <= 10.0 ms`、单步硬杀 `30.0 ms`，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
+4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、多输入与原生 dtype 识别、MACs `<= 100,000,000`、`obsBytes <= 256 KB`、`hiddenStateBytes <= 64 KB`，可选 `precompute.onnx` `<= 5B MACs`）；
+5. 真实 `rekart_phys.wasm` 实跑 128 步（约 2 秒 @ 16 ms）验证统一端到端单步延迟（`E2E P99 <= 5.0 ms`、单步硬杀 `15.0 ms`，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
 
-> **注意：`verify` 仅做 64 步合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
+> **注意：`verify` 仅做 128 步（~2 秒）合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
 >
 > ```sh
 > node arena/cli/rekart-arena.mjs replay \
 >   --submission ./my_submission \
 >   --pack ./.rekart-arena-cache \
 >   --track village_R01 \
->   --steps 9000 \
+>   --steps 18000 \
 >   --no-serve \
 >   --json
 > ```
@@ -143,7 +143,7 @@ my_submission/
   "team": "my-team",
   "engineId": "rekart_phys",
   "kartId": "demo_kart",
-  "stepDtMs": 32,
+  "stepDtMs": 16,
   "speedTier": "official_default",
   "sampler": {
     "path": "sampler.mjs",
@@ -164,7 +164,7 @@ my_submission/
 | `team` | 1–64 字符，须以字母或数字开头，仅允许 `[a-zA-Z0-9._-]` 且不可含 `..` |
 | `engineId` | `"rekart_phys"`（主榜）或 `"kartsim"`（独立分榜，严禁混排） |
 | `kartId` | 官方合法车型编号（字符串）；严禁内联任何自定义车辆物理参数对象 |
-| `stepDtMs` | 固定 `32`（`31.25 Hz`） |
+| `stepDtMs` | 固定 `16`（`62.5 Hz`） |
 | `speedTier` | 固定 `"official_default"` |
 | `sampler` | `{ "path": "sampler.mjs" \| "sampler.wasm", "format": "mjs" \| "wasi" \| "wasm" }` |
 | `model` | `{ "path": "model.onnx", "opset": 17..21, "obsInputs"?: [...], "statePairs"?: [...], "precomputePath"?: "precompute.onnx" }` |
@@ -179,7 +179,7 @@ my_submission/
 
 `sampler.mjs` 与 `sampler.wasm`（Node 内置 `node:wasi` preview1 沙箱，零目录挂载 `preopens: {}`、零环境变量、256 MB 线性内存上限）均在物理断网、无文件系统访问权限的独立子进程中运行，必须导出纯确定性函数（不得使用非确定性随机数或外部 I/O）。
 
-赛事采用 **Data-First（数据优先）+ WASM SIMD128 加速零 IPC 几何引擎** 架构：保持无头纯物理（不提供原始像素画面），取消采样/推理独立死预算，合并为**统一单步端到端预算 `E2E P99 <= 10.0 ms`（单步硬杀 `30.0 ms`）**——选手可自由权衡复杂几何特征工程（如 2,048 射线 / 多层 BEV / `precompute.onnx`）与网络深度。
+赛事采用 **Data-First（数据优先）+ WASM SIMD128 加速零 IPC 几何引擎** 架构：保持无头纯物理（不提供原始像素画面），取消采样/推理独立死预算，合并为**统一单步端到端预算 `E2E P99 <= 5.0 ms`（单步硬杀 `15.0 ms`）**——选手可自由权衡复杂几何特征工程（如 2,048 射线 / 多层 BEV / `precompute.onnx`）与网络深度。
 
 ```js
 /**
@@ -214,10 +214,10 @@ export async function precompute(trackWorld, vehicleSpec, precomputeCtx) {
 }
 
 /**
- * 每 32 ms 物理步调用一次（必选）：
+ * 每 16 ms（62.5 Hz）物理步调用一次（必选）：
  * 返回单个 TypedArray（向后兼容）或命名张量字典 `{ img: Uint8Array, ego: Float32Array, ... }`，
  * 原生 dtype 字节总和须与 manifest.obsBytes 一致（<= 256 KB），支持 float32 / uint8 / float16(Uint16Array) / int32 / int64(BigInt64Array)。
- * 采样 + 推理合并计入统一 E2E P99 <= 10.0 ms（单步硬杀 30.0 ms）。
+ * 采样 + 推理合并计入统一 E2E P99 <= 5.0 ms（单步硬杀 15.0 ms）。
  */
 export function sample(frameState, queries, opponents = [], dynamicWorld = null) {
   const obs = new Float32Array(16);
@@ -271,7 +271,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
   - `0`: `UP`（前进 / 小喷） · `1`: `DOWN`（刹车 / 倒车） · `2`: `LEFT`（左转） · `3`: `RIGHT`（右转） · `4`: `SHIFT`（漂移） · `5`: `CTRL`（氮气） · `6`: `EXCEED_X`（V1 氮气超载）。
 - **多张量循环隐状态**：支持 3D GRU（如 `[1, 1, 256]`）与 LSTM 双隐状态（`h_in/h_out` + `c_in/c_out`），第 0 步由评测机自动按模型真实 shape/dtype 零初始化并绑定；全部隐状态张量总大小 **`<= 64 KB`**（`65,536` 字节）。
 - **可选 `precompute.onnx`**：每条赛道开赛前仅运行 1 次（如 GNN / Transformer / `GlobalTrackEncoder` 赛道先验编码），计入 **`5,000 ms / 128 MB`** 预计算预算（单次算力上限 `5B MACs`），输出静态张量直接传回 `sampler` 供每步 `O(1)` 查询。
-- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT）**：单步乘加 **`<= 150,000,000 MACs`**、**统一端到端 `E2E P99 <= 10.0 ms`**（单步硬杀 **`30.0 ms`**，取消 0.5/2.0 ms 独立卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
+- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT，16 ms / 62.5 Hz）**：单步乘加 **`<= 100,000,000 MACs`**、**统一端到端 `E2E P99 <= 5.0 ms`**（单步硬杀 **`15.0 ms`**，取消独立分项卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
 
 ---
 
@@ -304,9 +304,9 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 |---|---|---|
 | `ONNX_DISALLOWED_OP` / `ONNX_CUSTOM_DOMAIN_FORBIDDEN` | 模型含自定义算子或非白名单算子（如 `Einsum`/`Loop`） | 导出标准 Opset 17–21 图并改用标准 `MatMul`/`Gemm`/`Conv` 等算子 |
 | `DYNAMIC_SHAPE_FORBIDDEN` | ONNX 输入或中间张量含动态维度 | 导出时固定 `batch_size = 1` 且关闭 `dynamic_axes` |
-| `MACS_BUDGET_EXCEEDED` | 单步计算量超过 `150,000,000 MACs` | 裁剪网络宽度/通道数或改用更轻量的特征表示 |
+| `MACS_BUDGET_EXCEEDED` | 单步计算量超过 `100,000,000 MACs` | 裁剪网络宽度/通道数或改用更轻量的特征表示 |
 | `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS/WASI 数学运算、传入的纯物理赛道数据与沙箱内只读 `queries` 工具 |
-| `E2E_STEP_P99_EXCEEDED` / `E2E_STEP_HARD_KILL` | 采样 + 推理统一端到端 P99 超过 `10.0 ms`（或单步超时 `30.0 ms`） | 使用 `packed: true` WASM SIMD BVH 批量查询、复用预分配 TypedArray、或将重计算移至 `precompute` / `sampler.wasm` / `precompute.onnx` |
+| `E2E_STEP_P99_EXCEEDED` / `E2E_STEP_HARD_KILL` | 采样 + 推理统一端到端 P99 超过 `5.0 ms`（或单步超时 `15.0 ms`） | 使用 `packed: true` WASM SIMD BVH 批量查询、复用预分配 TypedArray、或将重计算移至 `precompute` / `sampler.wasm` / `precompute.onnx` |
 | `BANNED_KART_ID` / `UNKNOWN_KART_ID` | 使用了禁用车型或未登记车型编号 | 更换为 `official-hashes.json` 中的合法车型编号（试跑用 `demo_kart`） |
 | `PRIVACY_MODE_REQUIRED` | 在线上传未显式传入 `--privacy` | 确认是否需要硬件加密后，显式传入 `--privacy standard`（不加密即跑）或 `--privacy confidential`（硬件加密每 8 小时批处理）；AI 助手不得自行代选 |
 | `STANDARD_PRIVACY_ACK_REQUIRED` | 直接调用网关 API 走 `standard` 但未传 `standardPrivacyAcknowledged: true` | 使用官方 CLI `--privacy standard` 或在请求体显式传 `standardPrivacyAcknowledged: true` |

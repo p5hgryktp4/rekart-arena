@@ -3,13 +3,13 @@
 ReKart Arena Starter Template 03 — Clean PPO Baseline Training Loop
 
 Drives N concurrent `rekart_phys.wasm` (or external BYOE `kartsim`) environments
-via `node vec_env.mjs --stdio` (32 ms step, 7-bit V1 Exceed mask, pluggable
+via `node vec_env.mjs --stdio` (16 ms / 62.5 Hz step, 7-bit V1 Exceed mask, pluggable
 `--sampler <preset|path>` defaulting to 36D pure 1D lidar), trains a compact
-clipped-PPO actor-critic baseline (<= 150M MACs, h_state <= 64 KB), and saves a
+clipped-PPO actor-critic baseline (<= 100M MACs, h_state <= 64 KB), and saves a
 checkpoint compatible with `export_onnx.py`.
 
 Usage:
-  python3 train_ppo.py --envs 4 --updates 10 --rollout-steps 64 --sampler lidar_1d --save-ckpt ./ppo_ckpt.pt
+  python3 train_ppo.py --envs 4 --updates 10 --rollout-steps 128 --sampler lidar_1d --save-ckpt ./ppo_ckpt.pt
   python3 train_ppo.py --pack ./.rekart-arena-cache --track village_R01 --kart-id demo_kart --sampler minimal_state
   python3 train_ppo.py --engine kartsim --kartsim-path ./my-kartsim.mjs --envs 2 --updates 5
   python3 train_ppo.py --mock-env --updates 5 --save-ckpt ./ppo_ckpt.pt
@@ -203,7 +203,7 @@ def compute_gae(
     dones: torch.Tensor,
     values: torch.Tensor,
     last_value: torch.Tensor,
-    gamma: float = 0.99,
+    gamma: float = 0.995,
     gae_lambda: float = 0.95,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     steps, num_envs = rewards.shape
@@ -223,8 +223,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ReKart Arena clean PPO baseline trainer on Node ArenaVecEnv")
     parser.add_argument("--envs", type=int, default=4)
     parser.add_argument("--updates", type=int, default=10)
-    parser.add_argument("--rollout-steps", type=int, default=64)
+    parser.add_argument("--rollout-steps", type=int, default=128)
     parser.add_argument("--ppo-epochs", type=int, default=4)
+    parser.add_argument("--gamma", type=float, default=0.995, help="Discount factor (0.995 ≈ 3.2s horizon @ 16 ms)")
     parser.add_argument("--hidden-dim", type=int, default=128)
     parser.add_argument("--state-dim", type=int, default=0, help="Recurrent h_state dims (<= 4096 floats)")
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -239,7 +240,7 @@ def main() -> None:
         default=None,
         help="Sampler preset (lidar_1d, minimal_state, grid_2d, waypoints_ego) or custom .mjs path",
     )
-    parser.add_argument("--max-steps", type=int, default=512)
+    parser.add_argument("--max-steps", type=int, default=1024)
     parser.add_argument("--mock-env", action="store_true")
     parser.add_argument("--save-ckpt", type=Path, default=Path("./rl_policy_ckpt.pt"))
     parser.add_argument("--seed", type=int, default=42)
@@ -328,7 +329,7 @@ def main() -> None:
                 _, last_vals, _ = policy(torch.from_numpy(obs_np).to(device), h_state)
                 last_value = last_vals.mean(dim=-1)
 
-            adv, ret = compute_gae(buf_rew, buf_done, buf_val, last_value)
+            adv, ret = compute_gae(buf_rew, buf_done, buf_val, last_value, gamma=args.gamma)
             b_obs = buf_obs.reshape(-1, obs_dim)
             b_h = buf_h.reshape(-1, args.state_dim) if buf_h is not None else None
             b_act = buf_act.reshape(-1, ACTION_BITS)

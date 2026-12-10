@@ -44,7 +44,8 @@ import {
   parseDebugQueryParams,
   transformNormalInverseTranspose,
 } from "./geometry-normals.js";
-import { runReplayCli } from "./replay-cli.mjs";
+import { DEFAULT_MAX_STEPS, runReplayCli } from "./replay-cli.mjs";
+import { DEFAULT_REPLAY_MAX_STEPS, HARD_REPLAY_MAX_STEPS } from "./replay-runner.mjs";
 import { createDashboardServer } from "./serve-dashboard.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -302,12 +303,18 @@ async function main() {
       `Expected coordinateFrame on recorded replay, got ${battleDocRes.json.coordinateFrame}`
     );
 
+    // Duration-derived step caps must stay scaled for 16 ms (19.2 s default / 16 min hard cap)
+    assert.equal(DEFAULT_REPLAY_MAX_STEPS, 1200);
+    assert.equal(DEFAULT_MAX_STEPS, 1200);
+    assert.equal(HARD_REPLAY_MAX_STEPS, 60000);
+
     const recGhost = await fetchJson(baseUrl, "/api/replays/record", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         mode: "ghost",
-        maxSteps: 64,
+        maxSteps: null,
+        maxDurationMs: 1024,
         entries: [
           { submissionDir: RULE_BOT_DIR, label: "Ghost A" },
           { botSpec: { kind: "builtin", policy: "straight" }, label: "Ghost B" },
@@ -317,6 +324,26 @@ async function main() {
     assert.equal(recGhost.status, 201, `Ghost record failed: ${recGhost.text}`);
     assert.equal(recGhost.json.mode, "ghost");
     assert.equal(recGhost.json.carCount, 2);
+    assert.equal(recGhost.json.durationMs, 1024);
+
+    // Invalid / non-finite step/duration payloads must fall back to default (800 steps = 12800ms), never collapse to 16 steps
+    const recFallback = await fetchJson(baseUrl, "/api/replays/record", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "tt",
+        maxSteps: -5,
+        maxDurationMs: "Infinity",
+        entries: [{ botSpec: { kind: "builtin", policy: "straight" }, label: "Fallback Car" }],
+      }),
+    });
+    assert.equal(recFallback.status, 201, `Fallback record failed: ${recFallback.text}`);
+    assert.ok(recFallback.json.durationMs > 1000, `Expected default fallback duration, got ${recFallback.json.durationMs}`);
+
+    // Confirm replay-panel.js browser script matches 18750-step / 5-min server cap (no stale 4000 truncation)
+    const panelSrc = fs.readFileSync(path.join(__dirname, "replay-panel.js"), "utf8");
+    assert.equal(panelSrc.includes("Math.min(18750"), true, "replay-panel.js must allow up to 18750 steps");
+    assert.equal(panelSrc.includes("Math.min(4000"), false, "replay-panel.js must not retain stale 4000-step cap");
 
     const battleKsvx = await fetchBytes(
       baseUrl,
@@ -328,8 +355,8 @@ async function main() {
     assert.equal("format" in parsedBattleKsvx, false);
     assert.equal("version" in parsedBattleKsvx, false);
     assert.equal(parsedBattleKsvx.timingMode, "fixed");
-    assert.equal(parsedBattleKsvx.stepDtMs, 32);
-    assert.equal(parsedBattleKsvx.sampleRateHz, 31.25);
+    assert.equal(parsedBattleKsvx.stepDtMs, 16);
+    assert.equal(parsedBattleKsvx.sampleRateHz, 62.5);
     assert.equal(parsedBattleKsvx.cars.length, 2);
 
     // Import exported .ksvx back via POST /api/replays/import-ksvx
@@ -342,7 +369,7 @@ async function main() {
     assert.equal(importedKsvx.json.schema, "ksvx/v1.0");
     assert.equal(importedKsvx.json.carCount, 2);
 
-    // Arbitrary-frequency (60 Hz) & variable-dt .ksvx files import cleanly without being locked to 32 ms
+    // Arbitrary-frequency (60 Hz) & variable-dt .ksvx files import cleanly without being locked to 16 ms
     const ksvx60 = structuredClone(parsedBattleKsvx);
     ksvx60.timingMode = "fixed";
     ksvx60.stepDtMs = 16.6667;

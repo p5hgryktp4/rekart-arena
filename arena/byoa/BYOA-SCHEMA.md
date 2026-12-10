@@ -396,7 +396,7 @@ Schema: `rekart-arena-pack/v1`. Written to `<outDir>/arena-pack.json` (default `
 - `mode`: `"demo"` or `"official"`
 - `engineTargets`: `["rekart_phys", "kartsim"]`
 - `coordSystem`: `"z-up"`
-- `stepDtMs`: `32`
+- `stepDtMs`: `16`
 - `verified`: `true`
 - `counts`: `{ tracks, karts, bannedKartsExcluded, crossoverTracksExcluded? }`
 - `files`: relative paths to emitted physics-only JSON/asset tables

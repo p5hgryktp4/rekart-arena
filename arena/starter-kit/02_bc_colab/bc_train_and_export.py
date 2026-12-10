@@ -5,7 +5,7 @@ ReKart Arena Starter Template 02 — Behavioral Cloning Trainer & ONNX Exporter
 Trains a compact 7-bit multi-label racing policy (UP, DOWN, LEFT, RIGHT, SHIFT,
 CTRL, EXCEED_X) on 32-dim observations matching `02_bc_colab/sampler.mjs`,
 exports standard ONNX Opset 17 (optional INT8 dynamic quantization), verifies
-Arena v2 Route A hard caps (<= 150M MACs, <= 64 MB package, h_state <= 64 KB), and emits
+Arena v2 Route A hard caps (<= 100M MACs, <= 64 MB package, h_state <= 64 KB), and emits
 a complete `manifest.json` + `sampler.mjs` + `model.onnx` submission directory.
 
 Usage:
@@ -28,7 +28,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 OBS_DIM = 32
 ACTION_BITS = 7
-MAX_MACS = 150_000_000
+MAX_MACS = 100_000_000
 MAX_PACKAGE_BYTES = 67_108_864
 MAX_HIDDEN_STATE_BYTES = 65_536
 MAX_OBS_BYTES = 262_144
@@ -299,7 +299,7 @@ def export_submission(
         "team": team,
         "engineId": engine_id,
         "kartId": kart_id,
-        "stepDtMs": 32,
+        "stepDtMs": 16,
         "speedTier": "official_default",
         "sampler": {
             "path": "sampler.mjs",

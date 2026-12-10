@@ -26,6 +26,7 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   createSandboxWorldQueryEngine,
@@ -58,7 +59,10 @@ export const POLICY_HIDDEN_DIM = 16;
 export const POLICY_OUT_DIM = 7;
 
 const REPLAY_THROTTLE_MS = 2500;
-const REPLAY_MAX_STEPS_CAP = 320;
+const REPLAY_MAX_DURATION_MS = 10_240; // ~10.2 s preview replay (640 steps @ 16 ms)
+const REPLAY_MAX_STEPS_CAP = arenaDurationMsToSteps(REPLAY_MAX_DURATION_MS, ARENA_STEP_DT_MS);
+const DEFAULT_EVAL_DURATION_MS = 2048; // ~2.0 s per eval episode (128 steps @ 16 ms)
+const DEFAULT_TRAIN_EPISODE_DURATION_MS = 8192; // ~8.2 s cap (512 steps @ 16 ms)
 
 let atomicWriteSeq = 0;
 
@@ -265,7 +269,7 @@ function recordDeterministicReplay({
 }) {
   const { engine, staticGeometry } = replayHandle;
   const queries = makeReplayQueries(engine, staticGeometry);
-  const stepLimit = Math.max(2, Math.min(Number(maxSteps) || 256, REPLAY_MAX_STEPS_CAP));
+  const stepLimit = Math.max(2, Math.min(Number(maxSteps) || arenaDurationMsToSteps(DEFAULT_TRAIN_EPISODE_DURATION_MS, ARENA_STEP_DT_MS), REPLAY_MAX_STEPS_CAP));
 
   const initFrame = engine.reset({ immediateRelease: true });
   let curFrame = { ...initFrame, timeMs: 0 };
@@ -453,12 +457,13 @@ function sleepMs(ms) {
 export async function runStarterTraining(options = {}) {
   const team = sanitizeSlug(options.team || "starter-team");
   const numEnvs = Math.max(2, Math.min(32, Math.trunc(Number(options.envs) || 4)));
-  const evalSteps = Math.max(16, Math.min(512, Math.trunc(Number(options.evalSteps) || 64)));
+  const defaultEvalSteps = arenaDurationMsToSteps(DEFAULT_EVAL_DURATION_MS, ARENA_STEP_DT_MS);
+  const evalSteps = Math.max(16, Math.min(1024, Math.trunc(Number(options.evalSteps) || defaultEvalSteps)));
   const stepsPerIter = numEnvs * evalSteps;
   const rawTargetSteps = Math.max(stepsPerIter, Math.trunc(Number(options.steps) || 4096));
   const totalIterations = Math.max(1, Math.ceil(rawTargetSteps / stepsPerIter));
   const targetSteps = totalIterations * stepsPerIter;
-  const maxSteps = Math.max(evalSteps + 16, 256);
+  const maxSteps = Math.max(evalSteps + 32, arenaDurationMsToSteps(DEFAULT_TRAIN_EPISODE_DURATION_MS, ARENA_STEP_DT_MS));
   const seed = Number.isFinite(Number(options.seed)) ? Math.trunc(Number(options.seed)) : 42;
   const stepDelayMs = Math.max(0, Math.min(5000, Math.trunc(Number(options.stepDelayMs) || 0)));
   const kartId = String(options.kartId || "demo_kart").trim() || "demo_kart";
@@ -774,7 +779,7 @@ function parseCliArgs(argv) {
     team: null,
     steps: null,
     envs: null,
-    evalSteps: 64,
+    evalSteps: null,
     seed: 42,
     packDir: null,
     trackId: null,
@@ -820,7 +825,7 @@ Options:
                           or custom .mjs sampler path (default: config or minimal_state)
   --steps <N>             Target total environment steps (default: config or 4096)
   --envs <N>              Parallel rekart_phys.wasm environments (default: config or 4)
-  --eval-steps <N>        Steps per evaluation rollout per iteration (default: 64; minimal workflow scaffold)
+  --eval-steps <N>        Steps per evaluation rollout per iteration (default: ${arenaDurationMsToSteps(DEFAULT_EVAL_DURATION_MS, ARENA_STEP_DT_MS)}; minimal workflow scaffold)
   --pack <dir>            Optional verified BYOA AssetPack cache directory
   --track <id>            Optional track ID inside BYOA pack
   --kart-id <id>          Kart ID (default: config or demo_kart)

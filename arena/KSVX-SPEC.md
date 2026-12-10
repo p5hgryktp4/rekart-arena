@@ -2,7 +2,7 @@
 
 **`.ksvx`**（Extended Kart Replay JSON）是 ReKart Arena 面向参赛者、引擎作者与观赛回放开放的**全精度、单字段内置版本号、支持任意采样频率的 UTF-8 JSON 回放与物理对比标准格式**（当前规范版本：`"schema": "ksvx/v1.0"`）。
 
-> **赛场步长 vs 格式频率**：ReKart Arena 官方比赛评测统一以 `32 ms`（`31.25 Hz`）运行，但 **`.ksvx` 格式本身不锁定 `32 ms`**——它原生支持任意固定频率（如 `16 ms / 62.5 Hz`、`16.6667 ms / 60 Hz`、`10 ms / 100 Hz`、`1 ms / 1000 Hz`、`100 ms / 10 Hz` 等）以及**变步长/不规则时间戳**（`timingMode: "variable"`、`stepDtMs: null`，以每帧浮点 `tMs` 为准），方便直接承载原版客户端采样、高帧率自研引擎或不同步长的跨引擎对比。
+> **赛场步长 vs 格式频率**：ReKart Arena 官方比赛评测统一以 `16 ms`（`62.5 Hz`）运行，但 **`.ksvx` 格式本身不锁定 `16 ms`**——它原生支持任意固定频率（如 `16 ms / 62.5 Hz`、`16.6667 ms / 60 Hz`、`32 ms / 31.25 Hz`、`10 ms / 100 Hz`、`1 ms / 1000 Hz`、`100 ms / 10 Hz` 等）以及**变步长/不规则时间戳**（`timingMode: "variable"`、`stepDtMs: null`，以每帧浮点 `tMs` 为准），方便直接承载原版客户端采样、高帧率自研引擎或不同步长的跨引擎对比。
 
 ---
 
@@ -13,7 +13,7 @@
 | 维度 | `.ksvx`（开放标准 · 推荐） | `.ksv`（辅助观赛复播） |
 |---|---|---|
 | 文件封装与版本控制 | 纯 UTF-8 JSON，顶层单字段内置版本号 `"schema": "ksvx/v1.0"`（`MAJOR.MINOR`） | 专有压缩二进制容器 |
-| 采样频率与时间分辨率 | **任意采样频率**：支持任意正定步长（`stepDtMs` / `sampleRateHz`）及变步长浮点 `tMs`（`timingMode: "variable"`）；赛场默认输出 `32 ms`（`31.25 Hz`） | 固定粗采样 `100 ms`（`10 Hz`） |
+| 采样频率与时间分辨率 | **任意采样频率**：支持任意正定步长（`stepDtMs` / `sampleRateHz`）及变步长浮点 `tMs`（`timingMode: "variable"`）；赛场默认输出 `16 ms`（`62.5 Hz`） | 固定粗采样 `100 ms`（`10 Hz`） |
 | 坐标与姿态精度 | 完整 IEEE-754 浮点数 | 量化截断（XY `0.1 m`、Z `0.02 m`、四元数 `1e-4`） |
 | **每步按键输入 (`mask`)** | **完整记录 7-bit 按键掩码**（可直接重放驱动任意物理引擎） | **无按键输入** |
 | **3D 速度向量 (`vx/vy/vz`)** | **完整记录** | **无** |
@@ -42,7 +42,7 @@
 `.ksvx` 每一帧的第 `0` 列 `tMs` 都是精确的浮点毫秒时间戳（单调非递减，`>= 0`），因此可以无损表达两类时间轴：
 
 1. **固定频率 (`timingMode: "fixed"`)**：
-   - 适用于固定物理步长引擎（如赛场 `32 ms / 31.25 Hz`、`16 ms / 62.5 Hz`、`16.6667 ms / 60 Hz`、`10 ms / 100 Hz`、`8.3333 ms / 120 Hz`、`1 ms / 1000 Hz` 等）。
+   - 适用于固定物理步长引擎（如赛场 `16 ms / 62.5 Hz`、`16.6667 ms / 60 Hz`、`32 ms / 31.25 Hz`、`10 ms / 100 Hz`、`8.3333 ms / 120 Hz`、`1 ms / 1000 Hz` 等）。
    - 生成器可以只提供 `stepDtMs`（合法范围 `[0.0001, 60000]` ms）或只提供 `sampleRateHz`，也可以两者同时提供（编解码器自动互相推导并校验 `stepDtMs * sampleRateHz ≈ 1000`）。
 2. **可变频率 / 变步长 (`timingMode: "variable"`)**：
    - 适用于带帧率抖动的原版客户端实采轨迹、变帧率仿真器或事件触发日志。
@@ -51,7 +51,7 @@
 
 ### 跨频率自动对齐比对
 
-当 `compare-ksvx.mjs` 比对两份不同采样频率的 `.ksvx`（例如原版客户端 `60 Hz` 轨迹 vs ReKart `31.25 Hz` 轨迹，或 `16 ms` vs `32 ms`）时：
+当 `compare-ksvx.mjs` 比对两份不同采样频率的 `.ksvx`（例如原版客户端 `60 Hz` 轨迹 vs ReKart `62.5 Hz` 轨迹，或 `16 ms` vs `32 ms`）时：
 - 时间戳逐帧一致时自动启用 **`exact-step`**（逐帧锁步零容差比对）；
 - 频率不同或变步长时自动启用 **`time-aligned`**（在时间重叠区间内按 `tMs` 对连续物理量线性插值、对四元数执行最短路径归一化插值、对离散标志取最近帧），输出真实的物理轨迹误差而非错位帧对比。
 
@@ -71,8 +71,8 @@
   "trackId": "village_R01",
   "laps": 2,
   "timingMode": "fixed",
-  "stepDtMs": 32,
-  "sampleRateHz": 31.25,
+  "stepDtMs": 16,
+  "sampleRateHz": 62.5,
   "durationMs": 12800,
   "coordinateSpace": "web-track",
   "coordinateFrame": "native",
@@ -132,7 +132,7 @@
 | `trackId` | `string` | 是 | 赛道 ID（如 `"village_R01"`、`"demo_oval"`）。 |
 | `laps` | `integer` | 是 | 赛道总圈数（正整数）。 |
 | `timingMode` | `string` | 推荐 | `"fixed"`（固定频率）或 `"variable"`（变步长，以每帧 `tMs` 为准）；省略时自动按 `stepDtMs`/`sampleRateHz` 或帧间 `tMs` 推断。 |
-| `stepDtMs` | `number \| null` | 条件 | 固定频率时的名义帧间隔（ms，任意正数 `[0.0001, 60000]`，赛场默认 `32`）；变步长时为 `null`。 |
+| `stepDtMs` | `number \| null` | 条件 | 固定频率时的名义帧间隔（ms，任意正数 `[0.0001, 60000]`，赛场默认 `16`）；变步长时为 `null`。 |
 | `sampleRateHz` | `number \| null` | 选填 | 固定频率时的名义采样率（Hz，`1000 / stepDtMs`，如 `31.25`、`60`、`62.5`、`100`）；变步长时为 `null`。 |
 | `durationMs` | `number` | 是 | 录像总时长（毫秒，可为浮点数）。 |
 | `coordinateSpace` | `string` | 是 | `"native"`（原始赛道世界坐标）、`"web-track"`（经 `transform` 居中偏移）或 `"raw-ksv"`。 |
@@ -202,7 +202,7 @@ node arena/cli/rekart-arena.mjs replay --ksvx ./my-run.ksvx --pack ./.rekart-are
 # 2. 直接对比任意两份 .ksvx（支持同频 exact-step 或跨频 time-aligned 自动对齐）
 node arena/cli/rekart-arena.mjs compare-ksvx \
   --ref ./official-60hz.ksvx \
-  --candidate ./rekart-32ms.ksvx \
+  --candidate ./rekart-16ms.ksvx \
   --emit-ghost-ksvx ./visual-diff.ksvx \
   --out ./ksvx-diff-report.json
 

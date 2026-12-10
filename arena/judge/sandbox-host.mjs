@@ -31,7 +31,7 @@ import { ARENA_LIMITS } from "../cli/submission-spec.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_ENTRY_PATH = path.join(__dirname, "sandbox-worker.mjs");
 
-export const DEFAULT_STEP_TIMEOUT_MS = ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS; // 30 ms
+export const DEFAULT_STEP_TIMEOUT_MS = ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS; // 15 ms
 export const DEFAULT_INIT_TIMEOUT_MS = 12000;
 export const DEFAULT_MAX_IPC_BYTES = 65536;
 export const DEFAULT_MAX_ACTION_BYTES = 256;

@@ -97,6 +97,7 @@ import {
 } from "./tiers.mjs";
 import {
   DEFAULT_TAS_PROBE_CONFIG,
+  DEFAULT_TAS_THRESHOLDS,
   TAS_CLASSIFICATION_SCHEMA,
   analyzeActionTraceForTas,
   classifySubmissionTas,
@@ -523,8 +524,8 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       boardKey: "battle_classic_pool",
       track,
-      maxSteps: 70,
-      stepDtMs: 32,
+      maxSteps: 140,
+      stepDtMs: 16,
       stepTimeoutMs: 120,
       firstStepTimeoutMs: 300,
       exportKsv: true,
@@ -609,8 +610,8 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
         engineId: ARENA_ENGINE_IDS.PRIMARY,
         boardKey: "battle_security_check",
         track: buildSyntheticArenaTrack({ trackId: `sec_${h.attack}`, targetDistanceMeters: 15 }),
-        maxSteps: 50,
-        stepDtMs: 32,
+        maxSteps: 100,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 300,
         exportKsv: true,
@@ -662,8 +663,8 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       boardKey: "battle_highway_8ai",
       track: buildSyntheticArenaTrack({ trackId: "arena_8ai_demo", targetDistanceMeters: 15 }),
-      maxSteps: 50,
-      stepDtMs: 32,
+      maxSteps: 100,
+      stepDtMs: 16,
       stepTimeoutMs: 150,
       firstStepTimeoutMs: 400,
       exportKsv: true,
@@ -705,7 +706,7 @@ async function testHardestFirstFailFastTimeTrial() {
     buildSyntheticArenaTrack({
       trackId: "track_hardest",
       historicalDnfRate: 0.89,
-      targetDistanceMeters: 250, // unreachable in maxSteps=15 -> guaranteed DNF
+      targetDistanceMeters: 250, // unreachable in maxSteps=30 -> guaranteed DNF
     }),
   ];
 
@@ -718,7 +719,7 @@ async function testHardestFirstFailFastTimeTrial() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks,
-    maxSteps: 15,
+    maxSteps: 30,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
@@ -744,7 +745,7 @@ async function testHardestFirstFailFastTimeTrial() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: passTracks,
-    maxSteps: 50,
+    maxSteps: 100,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
@@ -1089,7 +1090,7 @@ async function testQuotaGovernanceRotationAndEngineIsolation() {
     engineId: ARENA_ENGINE_IDS.SECONDARY,
     boardKey: "single_tt_highway",
     track: buildSyntheticArenaTrack({ trackId: "highway_demo", targetDistanceMeters: 10 }),
-    maxSteps: 20,
+    maxSteps: 40,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     kartsimModule: mockKartSimModule,
@@ -1126,7 +1127,7 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     trackId: "arena_floor",
     frames: [
       { timeMs: 0, position: [0, 120, 0.25], orientation: [1, 0, 0, 0], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
-      { timeMs: 32, position: [0, 119, 0.25], orientation: [1, 0, 0, 0], velocity: [0, -10, 0], speedKmh: 36, grounded: true },
+      { timeMs: 16, position: [0, 119, 0.25], orientation: [1, 0, 0, 0], velocity: [0, -10, 0], speedKmh: 36, grounded: true },
     ],
     masks: [0, 1],
   });
@@ -1143,8 +1144,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "collision_verify",
     track: collideTrack,
-    maxSteps: 36,
-    stepDtMs: 32,
+    maxSteps: 72,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1163,8 +1164,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "collision_verify",
     track: collideTrack,
-    maxSteps: 36,
-    stepDtMs: 32,
+    maxSteps: 72,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: true,
@@ -1233,8 +1234,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "draft_verify",
     track: draftTrack,
-    maxSteps: 165,
-    stepDtMs: 32,
+    maxSteps: 330,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1254,8 +1255,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "draft_verify",
     track: draftTrack,
-    maxSteps: 165,
-    stepDtMs: 32,
+    maxSteps: 330,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1314,8 +1315,8 @@ async function testRealDualComponentSubmissionBattle() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "battle_submission_e2e",
     track,
-    maxSteps: 75,
-    stepDtMs: 32,
+    maxSteps: 150,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     initTimeoutMs: 8000,
@@ -1396,8 +1397,8 @@ async function testRealDualComponentSubmissionBattle() {
         engineId: ARENA_ENGINE_IDS.PRIMARY,
         boardKey: "battle_submission_e2e",
         track,
-        maxSteps: 75,
-        stepDtMs: 32,
+        maxSteps: 150,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 300,
         initTimeoutMs: 8000,
@@ -1456,9 +1457,9 @@ async function testTasAutoTaggingAndEgressSanitization() {
   //    while its Time Trial result stays VALID & SCORED (never rejected/disqualified!).
   const openLoopScriptCode = `
     function step(_frame, _opponents, _ctx, stepIndex) {
-      if (stepIndex < 8) return BITS.UP;
-      if (stepIndex < 16) return BITS.UP | BITS.LEFT | BITS.SHIFT;
-      if (stepIndex < 24) return BITS.UP | BITS.RIGHT;
+      if (stepIndex < 16) return BITS.UP;
+      if (stepIndex < 32) return BITS.UP | BITS.LEFT | BITS.SHIFT;
+      if (stepIndex < 48) return BITS.UP | BITS.RIGHT;
       return BITS.UP | BITS.CTRL;
     }
   `;
@@ -1467,7 +1468,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 60,
+    maxSteps: 120,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1491,13 +1492,14 @@ async function testTasAutoTaggingAndEgressSanitization() {
   assert.ok(openLoopTt.tasAnalysis.metrics.perturbationMatchRate >= 0.98);
   assert.ok(openLoopTt.tasAnalysis.metrics.stateDivergenceM >= 0.35);
 
-  // Verify default probe budget covers full race tracks (not truncated at 60 steps / 1.92 s)
+  // Verify default probe budget covers full race tracks via duration-derived steps (384 s = 24000 steps @ 16 ms)
+  assert.strictEqual(DEFAULT_TAS_PROBE_CONFIG.maxProbeDurationMs, 384_000);
   assert.ok(
-    DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps >= 9000,
-    `expected full-race probe step cap >= 9000, got ${DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps}`
+    DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps >= 24000,
+    `expected full-race probe step cap >= 24000 @ 16ms, got ${DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps}`
   );
 
-  // 2a. Closed-loop RL-style bot with rapid single-step (32ms) micro-adjustments MUST NOT
+  // 2a. Closed-loop RL-style bot with rapid single-step (16ms) micro-adjustments MUST NOT
   //     be falsely flagged as TAS (no frame-chirping penalty against genuine closed-loop RL).
   const closedLoopChirperCode = `
     async function step(frame, _opponents, ctx, stepIndex) {
@@ -1517,7 +1519,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 60,
+    maxSteps: 120,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1538,9 +1540,9 @@ async function testTasAutoTaggingAndEgressSanitization() {
 
   // 2b. Straight-ahead full-throttle start (UP only, no steering/drift) under +0.45m/+2.5deg
   //     start offset MUST NOT false-positive as OPEN_LOOP_ZERO_FEEDBACK.
-  const straightUpOnly = Array.from({ length: 60 }, () => 1);
+  const straightUpOnly = Array.from({ length: 120 }, () => 1);
   const straightAnalysis = analyzeActionTraceForTas(straightUpOnly, straightUpOnly.slice(), {
-    stepDtMs: 32,
+    stepDtMs: 16,
     stateDivergenceM: 0.45,
   });
   assert.strictEqual(straightAnalysis.isTas, false);
@@ -1550,16 +1552,52 @@ async function testTasAutoTaggingAndEgressSanitization() {
 
   // 2c. Open-loop steering sequence with zero divergence (identical unperturbed start pose)
   //     must NOT trigger OPEN_LOOP_ZERO_FEEDBACK, while genuine divergence (>= 0.35m) DOES.
-  const steerTape = Array.from({ length: 24 }, (_, i) => (i % 2 === 0 ? 1 | 4 : 1 | 8));
-  const zeroDivAnalysis = analyzeActionTraceForTas(steerTape, steerTape.slice(), {
+  //     Also verifies duration-derived minSteps (512ms = 32 steps @ 16ms, 16 steps @ 32ms).
+  const shortSteerTape24 = Array.from({ length: 24 }, (_, i) => (i % 2 === 0 ? 1 | 4 : 1 | 8));
+  const tooShort16ms = analyzeActionTraceForTas(shortSteerTape24, shortSteerTape24.slice(), {
+    stepDtMs: 16,
+    stateDivergenceM: 0.65,
+  });
+  assert.strictEqual(tooShort16ms.isTas, false, "24 steps @ 16ms (384ms < 512ms) must not trigger open-loop TAS");
+
+  // Invalid / non-positive minSteps or Infinity stepDtMs must NEVER weaken the 512ms guard or leak Infinity
+  const invalidMinStepsRes = analyzeActionTraceForTas(shortSteerTape24, shortSteerTape24.slice(), {
+    stepDtMs: Infinity,
+    stateDivergenceM: 0.65,
+    thresholds: { minSteps: 0, minDurationMs: -10 },
+  });
+  assert.strictEqual(invalidMinStepsRes.isTas, false, "minSteps:0 / minDurationMs:-10 must fall back to 512ms guard");
+  assert.strictEqual(invalidMinStepsRes.metrics.stepDtMs, 16, "Infinity stepDtMs must fall back to default 16ms");
+
+  // Spreading DEFAULT_TAS_THRESHOLDS while overriding stepDtMs=32 must derive minSteps=16 (512ms @ 32ms)
+  const spread32Res = analyzeActionTraceForTas(shortSteerTape24, shortSteerTape24.slice(), {
     stepDtMs: 32,
+    stateDivergenceM: 0.65,
+    thresholds: { ...DEFAULT_TAS_THRESHOLDS, openLoopMatchRate: 0.95 },
+  });
+  assert.strictEqual(spread32Res.isTas, true, "24 steps @ 32ms (768ms >= 512ms) must trigger even when spreading DEFAULT_TAS_THRESHOLDS");
+  assert.strictEqual(spread32Res.metrics.stepDtMs, 32);
+
+  // classifySubmissionTas without nominalRun.stepDtMs must inherit thresholds.stepDtMs consistently
+  const inheritDtRes = classifySubmissionTas({
+    declaredTas: false,
+    nominalRun: { masks: shortSteerTape24, stateDivergenceM: 0.65 },
+    perturbedRun: { masks: shortSteerTape24.slice() },
+    thresholds: { stepDtMs: 32 },
+  });
+  assert.strictEqual(inheritDtRes.isTas, true);
+  assert.strictEqual(inheritDtRes.metrics.stepDtMs, 32);
+
+  const steerTape = Array.from({ length: 48 }, (_, i) => (i % 2 === 0 ? 1 | 4 : 1 | 8));
+  const zeroDivAnalysis = analyzeActionTraceForTas(steerTape, steerTape.slice(), {
+    stepDtMs: 16,
     stateDivergenceM: 0,
   });
   assert.strictEqual(zeroDivAnalysis.isTas, false);
   assert.strictEqual(zeroDivAnalysis.tag, "AI");
 
   const openLoopSteerAnalysis = analyzeActionTraceForTas(steerTape, steerTape.slice(), {
-    stepDtMs: 32,
+    stepDtMs: 16,
     stateDivergenceM: 0.65,
   });
   assert.strictEqual(openLoopSteerAnalysis.isTas, true);
@@ -1568,13 +1606,14 @@ async function testTasAutoTaggingAndEgressSanitization() {
   assert.deepStrictEqual(openLoopSteerAnalysis.reasons, ["OPEN_LOOP_ZERO_FEEDBACK"]);
 
   // Verify fragile memorization collapse (`PERTURBATION_MEMORIZATION_COLLAPSE`)
-  const nomTape = Array.from({ length: 20 }, () => 1 | 4);
+  const nomTape = Array.from({ length: 40 }, () => 1 | 4);
   const pertTape = nomTape.slice();
-  pertTape[19] = 1; // 19/20 = 0.95 (>= 0.90, < 0.98)
+  pertTape[38] = 1;
+  pertTape[39] = 1; // 38/40 = 0.95 (>= 0.90, < 0.98)
   const collapseRes = classifySubmissionTas({
     declaredTas: false,
-    nominalRun: { masks: nomTape, finished: true, stepDtMs: 32 },
-    perturbedRun: { masks: pertTape, finished: false, probeTruncated: false, stepDtMs: 32 },
+    nominalRun: { masks: nomTape, finished: true, stepDtMs: 16 },
+    perturbedRun: { masks: pertTape, finished: false, probeTruncated: false, stepDtMs: 16 },
   });
   assert.strictEqual(collapseRes.isTas, true);
   assert.strictEqual(collapseRes.tag, "TAS");
@@ -1584,8 +1623,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
   // Truncated probe must NOT falsely trigger PERTURBATION_MEMORIZATION_COLLAPSE
   const truncatedRes = classifySubmissionTas({
     declaredTas: false,
-    nominalRun: { masks: nomTape, finished: true, stepDtMs: 32 },
-    perturbedRun: { masks: pertTape, finished: false, probeTruncated: true, stepDtMs: 32 },
+    nominalRun: { masks: nomTape, finished: true, stepDtMs: 16 },
+    perturbedRun: { masks: pertTape, finished: false, probeTruncated: true, stepDtMs: 16 },
   });
   assert.strictEqual(truncatedRes.isTas, false);
   assert.strictEqual(truncatedRes.tag, "AI");
@@ -1597,7 +1636,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 60,
+    maxSteps: 120,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1628,7 +1667,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 60,
+    maxSteps: 120,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1667,7 +1706,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       boardKey: "classic_tt",
       tracks: [track],
-      maxSteps: 65,
+      maxSteps: 130,
       stepTimeoutMs: 120,
       firstStepTimeoutMs: 300,
       initTimeoutMs: 8000,
@@ -1696,7 +1735,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       boardKey: "classic_tt",
       tracks: [track],
-      maxSteps: 65,
+      maxSteps: 130,
       stepTimeoutMs: 120,
       firstStepTimeoutMs: 300,
       initTimeoutMs: 8000,
@@ -2268,7 +2307,7 @@ async function testTenAttemptTimeTrialAndEliminationBrackets() {
     boardKey: "single_tt",
     tracks: [track],
     attemptsPerTrack: 3,
-    maxSteps: 60,
+    maxSteps: 120,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: true,

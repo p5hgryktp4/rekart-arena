@@ -5,7 +5,7 @@
  * Publishes zero source code, zero disassembly, and zero commercial asset/parameter dumps.
  * Instead, generates two cleanly separated verification vector sections:
  *   1. `offlineDemoVectors`: 3 real executable scenarios on the CC0 `demo_kart` + deterministic
- *      synthetic flat arena track at `32 ms` with V1 Exceed 7-bit control masks, populated with
+ *      synthetic flat arena track at `16 ms` (`62.5 Hz`) with V1 Exceed 7-bit control masks, populated with
  *      exact `expectedCheckpoints` produced by running the live `rekart_phys.wasm` engine through
  *      `createArenaEngine("rekart_phys")`.
  *   2. `crossClientProtocolCases`: 3 official-track cross-client verification recipes
@@ -338,10 +338,10 @@ const { UP, LEFT, RIGHT, SHIFT, CTRL, EXCEED_X } = ARENA_CONTROL_BITS;
 
 export const OFFLINE_DEMO_CASE_SPECS = Object.freeze([
   Object.freeze({
-    caseId: "demo_straight_launch_32ms",
-    title: "直线全油门起步加速 (32 ms, demo_kart)",
+    caseId: "demo_straight_launch_16ms",
+    title: "直线全油门起步加速 (16 ms, demo_kart)",
     description:
-      "Standing launch with sustained full throttle (UP) over 0..2560 ms (80 steps at 32 ms) on a flat Z-up arena floor, verifying baseline acceleration curve, air drag, and forward integration.",
+      "Standing launch with sustained full throttle (UP) over 0..2560 ms (160 steps at 16 ms) on a flat Z-up arena floor, verifying baseline acceleration curve, air drag, and forward integration.",
     trackId: DEFAULT_SYNTHETIC_TRACK_SPEC.trackId,
     kartId: "demo_kart",
     stepDtMs: ARENA_STEP_DT_MS,
@@ -353,8 +353,8 @@ export const OFFLINE_DEMO_CASE_SPECS = Object.freeze([
     ]),
   }),
   Object.freeze({
-    caseId: "demo_drift_steer_miniboost_32ms",
-    title: "直线起步 + 右漂移 + 反打拉正 + 小喷 (32 ms, demo_kart)",
+    caseId: "demo_drift_steer_miniboost_16ms",
+    title: "直线起步 + 右漂移 + 反打拉正 + 小喷 (16 ms, demo_kart)",
     description:
       "Accelerates straight, enters a right drift (UP+RIGHT+SHIFT), counter-steers left (UP+LEFT) to arm mini-boost, releases throttle briefly inside the opportunity window, and re-applies throttle to trigger mini-boost and Exceed gauge charging over 0..3200 ms.",
     trackId: DEFAULT_SYNTHETIC_TRACK_SPEC.trackId,
@@ -372,8 +372,8 @@ export const OFFLINE_DEMO_CASE_SPECS = Object.freeze([
     ]),
   }),
   Object.freeze({
-    caseId: "demo_nitro_exceed_32ms",
-    title: "直线 + 漂移集气 + 氮气 (CTRL) + V1 迅捷 (X) 按键序列 (32 ms, demo_kart)",
+    caseId: "demo_nitro_exceed_16ms",
+    title: "直线 + 漂移集气 + 氮气 (CTRL) + V1 迅捷 (X) 按键序列 (16 ms, demo_kart)",
     description:
       "Drives straight acceleration, drift gauge charging, counter-steer recovery, mini-boost trigger combined with CTRL nitro gating, V1 Exceed X-key gating while Exceed gauge charges above auto-charge speed, and a follow-up left drift entry over 0..3200 ms.",
     trackId: DEFAULT_SYNTHETIC_TRACK_SPEC.trackId,
@@ -479,7 +479,7 @@ export const CROSS_CLIENT_PROTOCOL_CASE_SPECS = Object.freeze([
 ]);
 
 /**
- * Execute a verification case against `createArenaEngine("rekart_phys")` using exact 32 ms lockstep.
+ * Execute a verification case against `createArenaEngine("rekart_phys")` using exact 16 ms lockstep.
  */
 export async function executeVectorOnRekartPhys({
   vector,
@@ -657,7 +657,7 @@ export async function generateVectorsDocument({
         compareKartSimCmd: `node arena/verify-physics/run-verify-vectors.mjs --case ${spec.caseId} --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-${spec.caseId}-vs-kartsim.json`,
         originalClientSteps: [
           `1. Select track "${spec.trackId}" (${spec.trackDisplay}) and the exact same verified kart ID in your local original client under Speed mode (${spec.speedTier}).`,
-          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "2. Drive the exact 16 ms inputScript sequence from race GO release (or inspect the corresponding `.ksvx` / `.ksv` replay timestamps at `checkpointTimesMs`).",
           "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
           "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets).",
         ],

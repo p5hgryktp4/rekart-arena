@@ -83,15 +83,15 @@ async function testOfflineDemoVectorsExactZeroDelta() {
   assert.ok(fs.existsSync(DEFAULT_VECTORS_PATH), "vectors.json must exist");
   const vectorsDoc = JSON.parse(fs.readFileSync(DEFAULT_VECTORS_PATH, "utf8"));
   assert.strictEqual(vectorsDoc.schema, VECTORS_SCHEMA);
-  assert.strictEqual(vectorsDoc.stepDtMs, 32);
+  assert.strictEqual(vectorsDoc.stepDtMs, 16);
   assert.strictEqual(vectorsDoc.speedTier, "official_default");
   assert.match(vectorsDoc.engineProvenance.engineSha256, HEX64_RX);
   assert.strictEqual(vectorsDoc.offlineDemoVectors.length, 3);
 
   const expectedIds = [
-    "demo_straight_launch_32ms",
-    "demo_drift_steer_miniboost_32ms",
-    "demo_nitro_exceed_32ms",
+    "demo_straight_launch_16ms",
+    "demo_drift_steer_miniboost_16ms",
+    "demo_nitro_exceed_16ms",
   ];
   assert.deepStrictEqual(
     vectorsDoc.offlineDemoVectors.map((v) => v.caseId),
@@ -184,7 +184,7 @@ async function testFlipExpectedValueTriggersMismatch() {
     const cp = boolFlipDoc.offlineDemoVectors[1].expectedCheckpoints[4];
     cp.exceedActive = !cp.exceedActive;
     cp.miniBoostReady = !cp.miniBoostReady;
-    const apiBool = await runVerifyVectors({ vectorsDoc: boolFlipDoc, caseId: "demo_drift_steer_miniboost_32ms" });
+    const apiBool = await runVerifyVectors({ vectorsDoc: boolFlipDoc, caseId: "demo_drift_steer_miniboost_16ms" });
     assert.strictEqual(apiBool.ok, false, "boolean flag flip must set ok === false");
     assert.strictEqual(apiBool.cases[0].deltas.exceedMismatchCount, 1);
     assert.strictEqual(apiBool.cases[0].deltas.miniBoostMismatchCount, 1);
@@ -214,7 +214,7 @@ async function testCompareKartSimAndDiffReport() {
 export const engineSha256 = "${"b".repeat(64)}";
 
 export async function createSession(opts = {}) {
-  const defaultDt = Number(opts.stepDtMs) || 32;
+  const defaultDt = Number(opts.stepDtMs) || 16;
   let vehicle = null;
   let state = {
     timeMs: 0,
@@ -344,7 +344,7 @@ export async function createSession(opts = {}) {
       "--kartsim-path",
       mockKartSimPath,
       "--case",
-      "demo_nitro_exceed_32ms",
+      "demo_nitro_exceed_16ms",
       "--json",
     ]);
     assert.notStrictEqual(cliKsOnly.status, 0, "--engine kartsim with divergent mock must exit non-zero");
@@ -386,7 +386,7 @@ async function testCrossClientProtocolCasesIntegrity() {
     const hashEntry = officialHashes.tracks[c.trackId];
     assert.ok(hashEntry, `crossClientProtocolCase track "${c.trackId}" must exist in official-hashes.json`);
     assert.strictEqual(c.trackPhysicsSha256, hashEntry.sha256, `trackPhysicsSha256 mismatch for ${c.trackId}`);
-    assert.strictEqual(c.stepDtMs, 32);
+    assert.strictEqual(c.stepDtMs, 16);
     assert.strictEqual(c.durationMs, 6400);
     assert.strictEqual(c.speedTier, "official_default");
     assert.strictEqual(c.kartIdHint, "any_byoa_verified_kart");
@@ -434,20 +434,20 @@ async function testKsvxCodecAndComparisonPipeline() {
     assert.strictEqual("format" in parsed.doc, false, "Top-level .ksvx must not emit redundant format field");
     assert.strictEqual("version" in parsed.doc, false, "Top-level .ksvx must not emit redundant version field");
     assert.strictEqual(parsed.doc.timingMode, "fixed");
-    assert.strictEqual(parsed.doc.stepDtMs, 32);
-    assert.strictEqual(parsed.doc.sampleRateHz, 31.25);
+    assert.strictEqual(parsed.doc.stepDtMs, 16);
+    assert.strictEqual(parsed.doc.sampleRateHz, 62.5);
     assert.strictEqual(parsed.doc.frameFields.length, 24);
     assert.deepStrictEqual(parsed.doc.frameFields, [...KSVX_FRAME_FIELDS]);
 
     const summary = summarizeKsvxDoc(parsed.doc);
     assert.strictEqual(summary.schema, "ksvx/v1.0");
     assert.strictEqual(summary.timingMode, "fixed");
-    assert.strictEqual(summary.sampleRateHz, 31.25);
+    assert.strictEqual(summary.sampleRateHz, 62.5);
     assert.strictEqual(summary.carCount, 1);
     assert.strictEqual(summary.cars[0].hasInputs, true);
 
     const timeline = extractInputTimelineFromKsvxCar(parsed.doc.cars[0], parsed.doc.stepDtMs);
-    assert.strictEqual(timeline.stepCount, 20);
+    assert.strictEqual(timeline.stepCount, 40);
     assert.strictEqual(timeline.hasNonZeroInput, true);
     assert.ok(timeline.inputScript.length >= 2);
 
@@ -517,7 +517,7 @@ async function testKsvxCodecAndComparisonPipeline() {
     assert.ok(Math.abs(varTimeline.steps[0].dtMs - 11.5) < 1e-4);
     assert.ok(Math.abs(varTimeline.steps[1].dtMs - 17.7) < 1e-4);
 
-    // 1d. Cross-frequency time-aligned comparison (60 Hz vs 31.25 Hz same motion) + ReKart rollout at 16 ms (62.5 Hz)
+    // 1d. Cross-frequency time-aligned comparison (60 Hz vs 62.5 Hz same motion) + ReKart rollout at 32 ms (31.25 Hz) & 16 ms (62.5 Hz)
     const crossFreqCmp = compareKsvxCars(parsed.doc.cars[0], parsed60.doc.cars[0], { tolerance: 0.5 });
     assert.strictEqual(crossFreqCmp.alignmentMode, "time-aligned");
     assert.ok(crossFreqCmp.matchedFrames >= 30);
@@ -553,7 +553,7 @@ async function testKsvxCodecAndComparisonPipeline() {
     // 3. `run-verify-vectors --emit-ksvx` writes valid `.ksvx`
     const vecKsvxPath = path.join(tmpRoot, "vector-drift.ksvx");
     const vecCli = runNodeCli(RUN_CLI, [
-      "--case", "demo_drift_steer_miniboost_32ms",
+      "--case", "demo_drift_steer_miniboost_16ms",
       "--emit-ksvx", vecKsvxPath,
       "--json",
     ]);

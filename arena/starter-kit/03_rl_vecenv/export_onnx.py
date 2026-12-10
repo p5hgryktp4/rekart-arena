@@ -23,7 +23,7 @@ import torch.nn as nn
 
 from train_ppo import ACTION_BITS, OBS_DIM, ActorCriticPolicy
 
-MAX_MACS = 150_000_000
+MAX_MACS = 100_000_000
 MAX_PACKAGE_BYTES = 67_108_864
 MAX_HIDDEN_STATE_BYTES = 65_536
 SUPPORTED_ENGINES = ("rekart_phys", "kartsim")
@@ -131,7 +131,7 @@ def main() -> None:
         "team": args.team,
         "engineId": args.engine,
         "kartId": args.kart_id,
-        "stepDtMs": 32,
+        "stepDtMs": 16,
         "speedTier": "official_default",
         "sampler": {
             "path": "sampler.mjs",

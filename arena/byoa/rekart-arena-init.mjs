@@ -29,6 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ARENA_STEP_DT_MS } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   extractCanonicalTrackBinary,
   extractPhysicsOnlyKart,
@@ -220,7 +221,7 @@ export function initDemoPack({
     license: "CC0-1.0",
     engineTargets: ["rekart_phys", "kartsim"],
     coordSystem: "z-up",
-    stepDtMs: 32,
+    stepDtMs: ARENA_STEP_DT_MS,
     hashesManifestSchema: manifest.schema,
     hashesManifestSha256: hashesManifestSha,
     verified: true,
@@ -792,7 +793,7 @@ export function initFromExtractedPack({
       verificationMode: strict ? "strict" : "tolerant",
       engineTargets: ["rekart_phys", "kartsim"],
       coordSystem: "z-up",
-      stepDtMs: 32,
+      stepDtMs: ARENA_STEP_DT_MS,
       hashesManifestSchema: manifest.schema,
       hashesManifestSha256: hashesPath && fs.existsSync(hashesPath) ? sha256File(hashesPath) : null,
       blacklistSha256: blacklistPath && fs.existsSync(blacklistPath) ? sha256File(blacklistPath) : null,

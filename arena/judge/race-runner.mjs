@@ -3,7 +3,7 @@
  *
  * Orchestrates:
  *   1. Single-track & multi-track Offline Time Trial with Hardest-First Fail-Fast
- *      (`scheduler.mjs`), unified `32 ms` physics step & V1 Exceed 7-bit control mask.
+ *      (`scheduler.mjs`), unified `16 ms` (`62.5 Hz`) physics step & V1 Exceed 7-bit control mask.
  *   2. Multi-AI Battle (up to 8 isolated 1-Car-1-Sandbox OS processes stepping in
  *      lockstep via `createArenaEngine`), symmetric grid-slot rotation, and
  *      Plackett-Luce / Elo rating updates (`matchmaker.mjs`).
@@ -24,6 +24,7 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
   assertSameEngineLeaderboard,
   assertSupportedArenaEngineId,
   buildReadOnlyVehicleSpec,
@@ -666,7 +667,7 @@ function resolveRacerDeclaredTas(racer) {
 
 /**
  * Execute a multi-car (1..8) lockstep race with 1-Car-1-Sandbox process isolation,
- * real `createArenaEngine` physics (`32 ms`), optional Plackett-Luce rating update,
+ * real `createArenaEngine` physics (`16 ms`), optional Plackett-Luce rating update,
  * real `.ksv` export, and hardcoded `whitelistEgress` filtering.
  */
 export async function runBattleMatch({
@@ -675,8 +676,8 @@ export async function runBattleMatch({
   boardKey = "battle_pool",
   track = null,
   racers = [],
-  maxSteps = 90,
   stepDtMs = ARENA_STEP_DT_MS,
+  maxSteps = arenaDurationMsToSteps(2880, stepDtMs),
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 40,
   initTimeoutMs = 8000,
@@ -817,7 +818,7 @@ export async function runBattleMatch({
       engineId === ARENA_ENGINE_IDS.PRIMARY && primaryMp && carStates.length > 1
     );
 
-    // Lockstep simulation loop at unified 32 ms step.
+    // Lockstep simulation loop at unified 16 ms step.
     for (let stepIdx = 0; stepIdx < maxSteps; stepIdx += 1) {
       const activeCars = carStates.filter((c) => !c.finished && !c.disqualified);
       if (activeCars.length === 0) break;
@@ -1250,7 +1251,8 @@ export async function runBattleMatch({
  * Any single track DNF / sandbox violation immediately aborts remaining tracks.
  *
  * Also executes a lightweight perturbation probe on the first evaluated track
- * (`+0.45 m` lateral offset, `+2.5 deg` yaw, capped to `min(maxSteps, 60)` steps)
+ * (`+0.45 m` lateral offset, `+2.5 deg` yaw, capped to `min(maxSteps, probeCap)`
+ * from the full-track duration-derived probe budget)
  * to emit an objective `tasClassification` tag without ever rejecting or altering
  * the official Time Trial score.
  */
@@ -1264,8 +1266,8 @@ export async function runTimeTrialEvent({
   racer = { racerId: "solo_bot", teamId: "solo_team", botSpec: { kind: "builtin", policy: "straight" } },
   attemptsPerTrack = 1,
   concurrency = 1,
-  maxSteps = 90,
   stepDtMs = ARENA_STEP_DT_MS,
+  maxSteps = arenaDurationMsToSteps(2880, stepDtMs),
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 80,
   initTimeoutMs = 12000,
@@ -1463,10 +1465,34 @@ export async function runTimeTrialEvent({
       lateralOffsetM: probeCfg.lateralOffsetM,
       yawOffsetDeg: probeCfg.yawOffsetDeg,
     });
-    const probeCap = Math.max(
-      1,
-      Math.floor(Number(probeCfg.maxProbeSteps) || DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps)
-    );
+    const rawProbeSteps =
+      probeCfg.maxProbeSteps !== undefined && probeCfg.maxProbeSteps !== null && probeCfg.maxProbeSteps !== ""
+        ? Number(probeCfg.maxProbeSteps)
+        : NaN;
+    const rawProbeDur =
+      probeCfg.maxProbeDurationMs !== undefined &&
+      probeCfg.maxProbeDurationMs !== null &&
+      probeCfg.maxProbeDurationMs !== ""
+        ? Number(probeCfg.maxProbeDurationMs)
+        : NaN;
+    const spreadDefaultProbeSteps =
+      rawProbeSteps === DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps &&
+      (stepDtMs !== ARENA_STEP_DT_MS ||
+        (Number.isFinite(rawProbeDur) &&
+          rawProbeDur > 0 &&
+          rawProbeDur !== DEFAULT_TAS_PROBE_CONFIG.maxProbeDurationMs));
+    const hasExplicitProbeSteps =
+      probeCfg !== DEFAULT_TAS_PROBE_CONFIG &&
+      !spreadDefaultProbeSteps &&
+      Number.isFinite(rawProbeSteps) &&
+      rawProbeSteps > 0;
+    const effectiveProbeDurationMs =
+      Number.isFinite(rawProbeDur) && rawProbeDur > 0
+        ? rawProbeDur
+        : DEFAULT_TAS_PROBE_CONFIG.maxProbeDurationMs;
+    const probeCap = hasExplicitProbeSteps
+      ? Math.max(1, Math.floor(rawProbeSteps))
+      : arenaDurationMsToSteps(effectiveProbeDurationMs, stepDtMs);
     const probeMaxSteps = Math.min(firstTrackMaxSteps, probeCap);
 
     const probeMatch = await runBattleMatch({
@@ -1575,8 +1601,8 @@ export async function runBattleRotationSeries({
   track = null,
   racers = [],
   roundCount = null,
-  maxSteps = 80,
   stepDtMs = ARENA_STEP_DT_MS,
+  maxSteps = arenaDurationMsToSteps(2560, stepDtMs),
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 40,
   kartsimPath = null,

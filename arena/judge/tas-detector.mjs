@@ -13,9 +13,9 @@
  *   2. `OPEN_LOOP_REPLAY_PROBE`
  *      Compare the nominal action mask trace against a full-track lightly
  *      perturbed start-pose probe (`+0.45 m` lateral shift and `+2.5 deg` yaw
- *      around Z, up to `12000` steps / full track budget so corners and finish
+ *      around Z, up to `384 s` / `24000` steps at `16 ms` so corners and finish
  *      are covered):
- *        - `OPEN_LOOP_ZERO_FEEDBACK`: `>= 16` active steps, actual steering or
+ *        - `OPEN_LOOP_ZERO_FEEDBACK`: `>= 512 ms` (`32` active steps @ `16 ms`), actual steering or
  *          drift commands (`hasSteeringOrDrift === true`, preventing false
  *          positives on straight-ahead starts), state divergence `>= 0.35 m`
  *          when positions are provided, and `perturbationMatchRate >= 0.98`
@@ -34,6 +34,7 @@
 import {
   ARENA_CONTROL_BITS,
   ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 
 export const TAS_CLASSIFICATION_SCHEMA = "rekart-arena-tas-tag/v1";
@@ -50,14 +51,19 @@ const ALLOWED_TAG_SET = new Set(TAS_ALLOWED_TAGS);
 const ALLOWED_CONFIDENCE_SET = new Set(TAS_ALLOWED_CONFIDENCES);
 const ALLOWED_REASON_SET = new Set(TAS_REASON_CODES);
 
+export const DEFAULT_TAS_PROBE_DURATION_MS = 384_000; // 384 s (~6.4 min, covers all 3-lap tracks)
+export const DEFAULT_TAS_MIN_DURATION_MS = 512; // 512 ms (32 steps @ 16 ms, 16 steps @ 32 ms)
+
 export const DEFAULT_TAS_PROBE_CONFIG = Object.freeze({
   lateralOffsetM: 0.45,
   yawOffsetDeg: 2.5,
-  maxProbeSteps: 12000,
+  maxProbeDurationMs: DEFAULT_TAS_PROBE_DURATION_MS,
+  maxProbeSteps: arenaDurationMsToSteps(DEFAULT_TAS_PROBE_DURATION_MS, ARENA_STEP_DT_MS),
 });
 
 export const DEFAULT_TAS_THRESHOLDS = Object.freeze({
-  minSteps: 16,
+  minDurationMs: DEFAULT_TAS_MIN_DURATION_MS,
+  minSteps: arenaDurationMsToSteps(DEFAULT_TAS_MIN_DURATION_MS, ARENA_STEP_DT_MS),
   openLoopMatchRate: 0.98,
   minStateDivergenceM: 0.35,
   collapseMatchRate: 0.9,
@@ -211,15 +217,42 @@ function extractPositions(input) {
   return out;
 }
 
-function resolveThresholds(custom = {}) {
+function posFinite(v) {
+  if (v === undefined || v === null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function resolveThresholds(custom = {}, overrideStepDtMs = null) {
   const cfg = custom && typeof custom === "object" ? custom : {};
-  const num = (v, fallback) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : fallback);
+  const num = (v, fallback) =>
+    v !== undefined && v !== null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : fallback;
+  const overrideDt = posFinite(overrideStepDtMs);
+  const rawCfgDt = cfg === DEFAULT_TAS_THRESHOLDS ? null : posFinite(cfg.stepDtMs);
+  const spreadDefaultStepDt =
+    overrideDt !== null &&
+    rawCfgDt === DEFAULT_TAS_THRESHOLDS.stepDtMs &&
+    overrideDt !== DEFAULT_TAS_THRESHOLDS.stepDtMs;
+  const stepDtMs =
+    (spreadDefaultStepDt ? overrideDt : (rawCfgDt ?? overrideDt)) ?? DEFAULT_TAS_THRESHOLDS.stepDtMs;
+  const minDurationMs = posFinite(cfg.minDurationMs) ?? DEFAULT_TAS_THRESHOLDS.minDurationMs;
+  const spreadDefaultMinSteps =
+    cfg.minSteps === DEFAULT_TAS_THRESHOLDS.minSteps &&
+    (stepDtMs !== DEFAULT_TAS_THRESHOLDS.stepDtMs ||
+      minDurationMs !== DEFAULT_TAS_THRESHOLDS.minDurationMs);
+  const explicitMinSteps =
+    cfg !== DEFAULT_TAS_THRESHOLDS && !spreadDefaultMinSteps ? posFinite(cfg.minSteps) : null;
+  const minSteps =
+    explicitMinSteps !== null
+      ? Math.max(1, Math.floor(explicitMinSteps))
+      : arenaDurationMsToSteps(minDurationMs, stepDtMs);
   return {
-    minSteps: Math.max(1, Math.floor(num(cfg.minSteps, DEFAULT_TAS_THRESHOLDS.minSteps))),
+    minDurationMs,
+    minSteps,
     openLoopMatchRate: num(cfg.openLoopMatchRate, DEFAULT_TAS_THRESHOLDS.openLoopMatchRate),
     minStateDivergenceM: num(cfg.minStateDivergenceM, DEFAULT_TAS_THRESHOLDS.minStateDivergenceM),
     collapseMatchRate: num(cfg.collapseMatchRate, DEFAULT_TAS_THRESHOLDS.collapseMatchRate),
-    stepDtMs: Math.max(1, num(cfg.stepDtMs, DEFAULT_TAS_THRESHOLDS.stepDtMs)),
+    stepDtMs,
   };
 }
 
@@ -229,11 +262,9 @@ function resolveThresholds(custom = {}) {
  */
 export function analyzeActionTraceForTas(nominalMasks, perturbedMasks = null, opts = {}) {
   const options = opts && typeof opts === "object" ? opts : {};
-  const thresholds = resolveThresholds(options.thresholds);
-  const stepDtMs =
-    options.stepDtMs !== undefined && options.stepDtMs !== null && Number(options.stepDtMs) > 0
-      ? Number(options.stepDtMs)
-      : thresholds.stepDtMs;
+  const optStepDt = posFinite(options.stepDtMs);
+  const thresholds = resolveThresholds(options.thresholds, optStepDt);
+  const stepDtMs = optStepDt ?? thresholds.stepDtMs;
 
   const nom = normalizeMaskArray(nominalMasks);
   const pert = normalizeMaskArray(perturbedMasks);
@@ -372,9 +403,9 @@ export function classifySubmissionTas({
   const nomMasks = nom.masks || nom.actionMasks || [];
   const pertMasks = pert ? pert.masks || pert.actionMasks || [] : null;
   const stepDtMs =
-    nom.stepDtMs !== undefined && nom.stepDtMs !== null && Number(nom.stepDtMs) > 0
-      ? Number(nom.stepDtMs)
-      : DEFAULT_TAS_THRESHOLDS.stepDtMs;
+    posFinite(nom.stepDtMs) ??
+    posFinite(thresholds && thresholds.stepDtMs) ??
+    DEFAULT_TAS_THRESHOLDS.stepDtMs;
 
   // Rule 1: Explicit TAS self-declaration from manifest.json
   if (declaredTas === true) {

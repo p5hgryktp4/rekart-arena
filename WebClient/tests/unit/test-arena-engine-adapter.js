@@ -648,6 +648,25 @@ export async function createSession() {
     engFast.backend.health().config.callerDataComplete,
     engSlow.backend.health().config.callerDataComplete,
   );
+  // Verify 16 ms (62.5 Hz) default competition step & duration-derived step helper
+  assert.strictEqual(arenaMod.ARENA_STEP_DT_MS, 16);
+  assert.strictEqual(arenaMod.arenaDurationMsToSteps(2048), 128);
+  assert.strictEqual(arenaMod.arenaDurationMsToSteps(384_000), 24000);
+  assert.strictEqual(arenaMod.arenaDurationMsToSteps(512, 32), 16);
+  assert.strictEqual(arenaMod.arenaDurationMsToSteps(512, 16), 32);
+  assert.strictEqual(arenaMod.arenaDurationMsToSteps(512, Infinity), 32);
+  assert.strictEqual(arenaMod.arenaDurationMsToSteps(1e308, 1e-300), Number.MAX_SAFE_INTEGER);
+
+  // Also confirm 16 ms fast-step vs forceFullStep bit-exact parity
+  engFast.reset({ standingGoTemplate: true, seedStartLine: true });
+  engSlow.reset({ standingGoTemplate: true, seedStartLine: true });
+  for (let i = 0; i < 64; i += 1) {
+    const mask = i < 20 ? bits.UP : i < 40 ? (bits.UP | bits.RIGHT | bits.SHIFT) : (bits.UP | bits.LEFT);
+    const ff16 = engFast.step(16, mask);
+    const fs16 = engSlow.step(16, mask, { forceFullStep: true });
+    assert.deepStrictEqual(ff16, fs16, `16ms fast vs forceFullStep mismatch at step ${i}`);
+  }
+
   engFast.dispose();
   engSlow.dispose();
 

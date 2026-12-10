@@ -3,7 +3,7 @@
   "purpose": "Public black-box physics verification vectors enabling zero-source, zero-IP 3-way validation across ReKart (rekart_phys.wasm), external BYOE KartSim, and competitors' own local original clients.",
   "coordSystem": "z-up",
   "quaternionOrder": "wxyz",
-  "stepDtMs": 32,
+  "stepDtMs": 16,
   "speedTier": "official_default",
   "controlMaskBits": {
     "UP": 1,
@@ -24,18 +24,18 @@
   },
   "offlineDemoVectors": [
     {
-      "caseId": "demo_straight_launch_32ms",
-      "title": "直线全油门起步加速 (32 ms, demo_kart)",
-      "description": "Standing launch with sustained full throttle (UP) over 0..2560 ms (80 steps at 32 ms) on a flat Z-up arena floor, verifying baseline acceleration curve, air drag, and forward integration.",
+      "caseId": "demo_straight_launch_16ms",
+      "title": "直线全油门起步加速 (16 ms, demo_kart)",
+      "description": "Standing launch with sustained full throttle (UP) over 0..2560 ms (160 steps at 16 ms) on a flat Z-up arena floor, verifying baseline acceleration curve, air drag, and forward integration.",
       "trackId": "verify_flat_arena",
       "kartId": "demo_kart",
       "kartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371",
       "engineId": "rekart_phys",
       "engineSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
-      "stepDtMs": 32,
+      "stepDtMs": 16,
       "speedTier": "official_default",
       "durationMs": 2560,
-      "totalSteps": 80,
+      "totalSteps": 160,
       "syntheticTrackSpec": {
         "trackId": "verify_flat_arena",
         "widthM": 1200,
@@ -290,18 +290,18 @@
       ]
     },
     {
-      "caseId": "demo_drift_steer_miniboost_32ms",
-      "title": "直线起步 + 右漂移 + 反打拉正 + 小喷 (32 ms, demo_kart)",
+      "caseId": "demo_drift_steer_miniboost_16ms",
+      "title": "直线起步 + 右漂移 + 反打拉正 + 小喷 (16 ms, demo_kart)",
       "description": "Accelerates straight, enters a right drift (UP+RIGHT+SHIFT), counter-steers left (UP+LEFT) to arm mini-boost, releases throttle briefly inside the opportunity window, and re-applies throttle to trigger mini-boost and Exceed gauge charging over 0..3200 ms.",
       "trackId": "verify_flat_arena",
       "kartId": "demo_kart",
       "kartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371",
       "engineId": "rekart_phys",
       "engineSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
-      "stepDtMs": 32,
+      "stepDtMs": 16,
       "speedTier": "official_default",
       "durationMs": 3200,
-      "totalSteps": 100,
+      "totalSteps": 200,
       "syntheticTrackSpec": {
         "trackId": "verify_flat_arena",
         "widthM": 1200,
@@ -620,18 +620,18 @@
       ]
     },
     {
-      "caseId": "demo_nitro_exceed_32ms",
-      "title": "直线 + 漂移集气 + 氮气 (CTRL) + V1 迅捷 (X) 按键序列 (32 ms, demo_kart)",
+      "caseId": "demo_nitro_exceed_16ms",
+      "title": "直线 + 漂移集气 + 氮气 (CTRL) + V1 迅捷 (X) 按键序列 (16 ms, demo_kart)",
       "description": "Drives straight acceleration, drift gauge charging, counter-steer recovery, mini-boost trigger combined with CTRL nitro gating, V1 Exceed X-key gating while Exceed gauge charges above auto-charge speed, and a follow-up left drift entry over 0..3200 ms.",
       "trackId": "verify_flat_arena",
       "kartId": "demo_kart",
       "kartPhysicsSha256": "d584d9801b1c9a471196eb1df9224d518736bcacb5842fb6eb0f97d81cb2d371",
       "engineId": "rekart_phys",
       "engineSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
-      "stepDtMs": 32,
+      "stepDtMs": 16,
       "speedTier": "official_default",
       "durationMs": 3200,
-      "totalSteps": 100,
+      "totalSteps": 200,
       "syntheticTrackSpec": {
         "trackId": "verify_flat_arena",
         "widthM": 1200,
@@ -1010,10 +1010,10 @@
       "trackPhysicsSha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774",
       "trackMode": "speed",
       "kartIdHint": "any_byoa_verified_kart",
-      "stepDtMs": 32,
+      "stepDtMs": 16,
       "speedTier": "official_default",
       "durationMs": 6400,
-      "totalSteps": 200,
+      "totalSteps": 400,
       "inputScript": [
         {
           "startMs": 0,
@@ -1107,7 +1107,7 @@
         "compareKartSimCmd": "node arena/verify-physics/run-verify-vectors.mjs --case village_R01_launch_and_drift --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-village_R01_launch_and_drift-vs-kartsim.json",
         "originalClientSteps": [
           "1. Select track \"village_R01\" (城镇 高速公路) and the exact same verified kart ID in your local original client under Speed mode (official_default).",
-          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "2. Drive the exact 16 ms inputScript sequence from race GO release (or inspect the corresponding `.ksvx` / `.ksv` replay timestamps at `checkpointTimesMs`).",
           "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
           "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets)."
         ]
@@ -1121,10 +1121,10 @@
       "trackPhysicsSha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496",
       "trackMode": "speed",
       "kartIdHint": "any_byoa_verified_kart",
-      "stepDtMs": 32,
+      "stepDtMs": 16,
       "speedTier": "official_default",
       "durationMs": 6400,
-      "totalSteps": 200,
+      "totalSteps": 400,
       "inputScript": [
         {
           "startMs": 0,
@@ -1234,7 +1234,7 @@
         "compareKartSimCmd": "node arena/verify-physics/run-verify-vectors.mjs --case forest_R02_hairpin_drift_chain --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-forest_R02_hairpin_drift_chain-vs-kartsim.json",
         "originalClientSteps": [
           "1. Select track \"forest_R02\" (森林 发夹) and the exact same verified kart ID in your local original client under Speed mode (official_default).",
-          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "2. Drive the exact 16 ms inputScript sequence from race GO release (or inspect the corresponding `.ksvx` / `.ksv` replay timestamps at `checkpointTimesMs`).",
           "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
           "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets)."
         ]
@@ -1248,10 +1248,10 @@
       "trackPhysicsSha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c",
       "trackMode": "speed",
       "kartIdHint": "any_byoa_verified_kart",
-      "stepDtMs": 32,
+      "stepDtMs": 16,
       "speedTier": "official_default",
       "durationMs": 6400,
-      "totalSteps": 200,
+      "totalSteps": 400,
       "inputScript": [
         {
           "startMs": 0,
@@ -1346,7 +1346,7 @@
         "compareKartSimCmd": "node arena/verify-physics/run-verify-vectors.mjs --case ice_R01_low_friction_slide --byoa-pack ./.rekart-arena-cache --kart <your_kart_id> --compare-kartsim /path/to/headless-kartsim.mjs --emit-diff-report ./diff-ice_R01_low_friction_slide-vs-kartsim.json",
         "originalClientSteps": [
           "1. Select track \"ice_R01\" (冰河 滑雪场) and the exact same verified kart ID in your local original client under Speed mode (official_default).",
-          "2. Drive the exact 32 ms inputScript sequence from race GO release (or inspect the corresponding `.ksv` replay / per-step state timestamps at `checkpointTimesMs`).",
+          "2. Drive the exact 16 ms inputScript sequence from race GO release (or inspect the corresponding `.ksvx` / `.ksv` replay timestamps at `checkpointTimesMs`).",
           "3. Record observed original-client checkpoint speeds, positions, driftGauge, mini-boost timing, and V1 Exceed activation into `clientNotes.observedOriginalClientCheckpoints` inside the emitted `diff-report.json`.",
           "4. Open a public issue attaching ONLY the plain JSON `diff-report.json` (never upload copyrighted client files, binaries, or extracted assets)."
         ]

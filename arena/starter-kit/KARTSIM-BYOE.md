@@ -39,7 +39,7 @@ export const quatOrder = "xyzw"; // Set "xyzw" if your KartSim build uses [x,y,z
 export const engineSha256 = "";  // Optional 64-hex build digest for provenance stamping
 
 export async function createSession(opts = {}) {
-  const stepDtMs = Number(opts.stepDtMs) || 32;
+  const stepDtMs = Number(opts.stepDtMs) || 16;
   let track = null;
   let vehicle = null;
   let state = {
@@ -168,7 +168,7 @@ export async function createSession(opts = {}) {
 | Gravity | `[0, 0, -58.8]` | `[0, -58.8, 0]` | Set in `translateByoaTrackToKartSim` |
 | Quaternion Layout | `[w, x, y, z]` (identity `[1, 0, 0, 0]`) | `"wxyz"` (default) or `"xyzw"` (`export const quatOrder = "xyzw"`) | `wxyzToXyzw` / `xyzwToWxyz` + basis conjugation `zUpToYUpQuat` / `yUpToZUpQuat` |
 | Control Mask | 7-bit `0x7F` (`UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, EXCEED_X`) | `{ up, down, left, right, steer, drift, item, exceed }` | `decodeArenaInputMaskToKartSim` (`LEFT -> +1`, `RIGHT -> -1`) |
-| Step Size | `32 ms` (`31.25 Hz`) | `32 ms` passed to `step(dtMs, controls)` | Exact 32 ms lockstep |
+| Step Size | `16 ms` (`62.5 Hz`) | `16 ms` passed to `step(dtMs, controls)` | Exact 16 ms lockstep |
 
 ---
 

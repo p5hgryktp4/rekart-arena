@@ -740,7 +740,7 @@ function testDemoInitEndToEnd() {
     assert.strictEqual(arenaPack.schema, ARENA_PACK_SCHEMA);
     assert.strictEqual(arenaPack.verified, true);
     assert.deepStrictEqual(arenaPack.engineTargets, ["rekart_phys", "kartsim"]);
-    assert.strictEqual(arenaPack.stepDtMs, 32);
+    assert.strictEqual(arenaPack.stepDtMs, 16);
 
     // Programmatic API sanity + tamper detection on demo_kart.json
     const verifyOk = verifyByoaPack(outCli);

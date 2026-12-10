@@ -8,13 +8,13 @@ Build, verify, package, and encrypt a compliant ReKart Arena v2 AI submission in
 
 | Parameter | Official Requirement |
 |---|---|
-| Physics step & controls | `32 ms` (`31.25 Hz`), 7-bit mask (`0x7F`: `UP`, `DOWN`, `LEFT`, `RIGHT`, `SHIFT`, `CTRL`, `EXCEED_X`), official default speed tier |
+| Physics step & controls | `16 ms` (`62.5 Hz`), 7-bit mask (`0x7F`: `UP`, `DOWN`, `LEFT`, `RIGHT`, `SHIFT`, `CTRL`, `EXCEED_X`), official default speed tier |
 | Supported engines | `"rekart_phys"` (primary), `"kartsim"` (secondary BYOE, strictly separate `kartsim:*` leaderboard — see [KARTSIM-BYOE.md](./KARTSIM-BYOE.md)) |
 | Submission format | `submission.zip` with `manifest.json` (`rekart-arena-submission/v2`), `sampler` (`.mjs` or `.wasm` WASI), `model.onnx` (Opset `17..21`, standard official ops, concrete static shapes, multi-input & native dtypes), and optional `precompute.onnx` (no local `FunctionProto`, no `Einsum`, no `.pt`/`.pth`/`.pkl`, no inline kart physics overrides) |
 | Package size | `<= 64 MB` (`67_108_864` bytes) |
 | Precompute budget | `<= 5000 ms`, static cache `<= 128 MB` (includes optional one-shot `precompute.onnx` per track) |
 | Observation & State | `obsBytes <= 256 KB` (native dtype bytes across all inputs: `float32`, `uint8`, `float16`, `int32`, `int64`, ...), total recurrent hidden state `<= 64 KB` (supports 3D GRU & multi-tensor LSTM `h+c`) |
-| Unified Step Budget | `<= 150_000_000 MACs/step`, unified `E2E P99 <= 10.0 ms` (single-step hard kill `30.0 ms`, no split sampler/model gates), sandbox RAM `1 GB` (1-core CPU ORT + WASM SIMD128 BVH) |
+| Unified Step Budget | `<= 100_000_000 MACs/step`, unified `E2E P99 <= 5.0 ms` (single-step hard kill `15.0 ms`, no split sampler/model gates), sandbox RAM `1 GB` (1-core CPU ORT + WASM SIMD128 BVH) |
 
 ## Distinct Minimal Baseline Sampling Paradigms
 
@@ -33,7 +33,7 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 
 1. **`01_rule_bot/`** — Minimal deterministic rule-following smoke test (`sampler.mjs` + valid 112-MAC `model.onnx`). Passes `rekart-arena verify` out of the box.
 2. **`02_bc_colab/`** — Behavioral cloning pipeline (`sampler.mjs` ego-frame future waypoints + `bc_train_and_export.py` + `colab_quickstart.ipynb` + `requirements.txt`) exporting ONNX Opset 17 + optional INT8 quantization.
-3. **`03_rl_vecenv/`** — Sampler-pluggable parallel Node.js `vec_env.mjs` driving `N` concurrent live `rekart_phys.wasm` (or BYOE `kartsim`) instances at `32 ms` with a minimal progress-only baseline reward, clean PPO baseline `train_ppo.py`, `export_onnx.py`, plus `sampler.mjs` (`lidar_1d`), `sampler_2d_grid.mjs` (`grid_2d`), and `sampler_minimal_state.mjs` (`minimal_state`).
+3. **`03_rl_vecenv/`** — Sampler-pluggable parallel Node.js `vec_env.mjs` driving `N` concurrent live `rekart_phys.wasm` (or BYOE `kartsim`) instances at `16 ms` (`62.5 Hz`) with a minimal progress-only baseline reward, clean PPO baseline `train_ppo.py`, `export_onnx.py`, plus `sampler.mjs` (`lidar_1d`), `sampler_2d_grid.mjs` (`grid_2d`), and `sampler_minimal_state.mjs` (`minimal_state`).
 4. **[KARTSIM-BYOE.md](./KARTSIM-BYOE.md)** — Copyable external KartSim secondary engine wrapper contract & `kartsim:*` separate leaderboard guide.
 5. **[../byoa/BYOA-SCHEMA.md](../byoa/BYOA-SCHEMA.md)** — Complete intermediate BYOA AssetPack schema, canonical SHA-256 verification algorithm, and `--extractor` hook contract.
 6. **[../SUBMISSION-GUIDE.md](../SUBMISSION-GUIDE.md)** — Complete sampler + ONNX model submission contract, one-command `prepare` / `upload` CLI workflow, board keys & error codes.
@@ -45,11 +45,11 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 node arena/cli/rekart-arena.mjs init --demo
 
 # 2. Verify the ready-to-run starter smoke test against live rekart_phys.wasm
-#    (64-step compliance, budget & determinism check only — NOT a full-lap completion test)
+#    (128-step / ~2s compliance, budget & determinism check only — NOT a full-lap completion test)
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
 
 # 2b. Validate full-lap completion (`finished: true`, `lapsCompleted`, `finishTimeMs`) on local BYOA tracks
-node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 9000 --no-serve --json
+node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json
 
 # 3. Pack submission.zip and verify the archive
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out /tmp/submission.zip

@@ -11,9 +11,11 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_STEP_DT_MS,
   ARENA_SUPPORTED_ENGINE_IDS,
+  arenaDurationMsToSteps,
   isSupportedArenaEngineId,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+export { arenaDurationMsToSteps };
 import { hashKartId } from "../byoa/canonical-hash.mjs";
 
 export const ARENA_SUBMISSION_SCHEMA = "rekart-arena-submission/v2";
@@ -26,7 +28,7 @@ export function isValidTeamSlug(slug) {
 }
 
 export const ARENA_LIMITS = Object.freeze({
-  STEP_DT_MS: ARENA_STEP_DT_MS, // 32 ms
+  STEP_DT_MS: ARENA_STEP_DT_MS, // 16 ms (62.5 Hz)
   CONTROL_MASK_BITS: 7,
   CONTROL_MASK: ARENA_CONTROL_BITS.MASK, // 0x7F (V1 Exceed enabled)
   SPEED_TIER: "official_default",
@@ -39,12 +41,12 @@ export const ARENA_LIMITS = Object.freeze({
   MAX_SANDBOX_MEMORY_BYTES: 1_073_741_824, // 1 GB per car sandbox
   MAX_SANDBOX_MEMORY_MB: 1024,
 
-  // Compute & unified end-to-end latency budgets (single-core CPU deterministic)
+  // Compute & unified end-to-end latency budgets (single-core CPU deterministic @ 16 ms / 62.5 Hz)
   MAX_SAMPLER_PRECOMPUTE_MS: 5000, // 5 s (includes optional precompute.onnx)
-  MAX_MODEL_MACS: 150_000_000, // 150M MACs/step anti-DoS static guardrail
+  MAX_MODEL_MACS: 100_000_000, // 100M MACs/step anti-DoS static guardrail
   MAX_PRECOMPUTE_MODEL_MACS: 5_000_000_000, // 5B MACs one-shot per track (bounded by 5 s timer)
-  MAX_E2E_STEP_P99_MS: 10.0, // Unified E2E P99 gate (sampler + model)
-  MAX_E2E_STEP_HARD_KILL_MS: 30.0, // Unified single-step hard kill
+  MAX_E2E_STEP_P99_MS: 5.0, // Unified E2E P99 gate (sampler + model)
+  MAX_E2E_STEP_HARD_KILL_MS: 15.0, // Unified single-step hard kill
 
   // ONNX bounds
   ONNX_OPSET_MIN: 17,

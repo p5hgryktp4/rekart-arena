@@ -59,7 +59,7 @@ function makeManifest(overrides = {}) {
     team: "dogfood-team",
     engineId: "rekart_phys",
     kartId: "demo_kart",
-    stepDtMs: 32,
+    stepDtMs: 16,
     speedTier: "official_default",
     sampler: { path: "sampler.mjs", format: "mjs" },
     model: { path: "model.onnx", opset: 17 },
@@ -694,7 +694,7 @@ export function sample(frame) {
   const idx = new Int32Array(8);
   idx[0] = frame.grounded ? 2 : -1;
   const stepId = new BigInt64Array(4);
-  stepId[0] = BigInt(Math.round(frame.timeMs / 32));
+  stepId[0] = BigInt(Math.round(frame.timeMs / 16));
   return { bev, fp16_feat: fp16, idx, step_id: stepId };
 }
 `;
@@ -845,7 +845,7 @@ export function sample(frame) {
         engineId: "rekart_phys",
         boardKey: "battle_classic_pool",
         maxSteps: 30,
-        stepDtMs: 32,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 300,
         racers: [
@@ -914,7 +914,7 @@ export function sample(frame, _queries, opponents) {
         engineId: "rekart_phys",
         boardKey: "battle_classic_pool",
         maxSteps: 20,
-        stepDtMs: 32,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 300,
         racers: [
@@ -960,7 +960,7 @@ export function sample(frame, _queries, opponents) {
         engineId: "rekart_phys",
         boardKey: "battle_classic_pool",
         maxSteps: 25,
-        stepDtMs: 32,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 300,
         racers: [
@@ -1065,7 +1065,7 @@ export function sample(frame) {
         engineId: "rekart_phys",
         boardKey: "battle_classic_pool",
         maxSteps: 25,
-        stepDtMs: 32,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 300,
         racers: [
@@ -1125,8 +1125,8 @@ export function sample(frame) {
         tracks: [synthTrack],
         attemptsPerTrack: 4,
         concurrency: 1,
-        maxSteps: 60,
-        stepDtMs: 32,
+        maxSteps: 120,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 250,
         racer,
@@ -1138,8 +1138,8 @@ export function sample(frame) {
         tracks: [synthTrack],
         attemptsPerTrack: 4,
         concurrency: 4,
-        maxSteps: 60,
-        stepDtMs: 32,
+        maxSteps: 120,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 250,
         racer,
@@ -1152,7 +1152,7 @@ export function sample(frame) {
     });
 
     // 8. Dogfood v8a minimal adapter (9x32x64=73,728B + ego[47] + opp[7,6] + 3D GRU[1,1,256] + 2048 rays WASM SIMD BVH)
-    await runTest("Dogfood v8a adapter (9x32x64=73.7KB + ego + opp + 3D GRU + 2048 WASM-SIMD rays @ 32ms)", async () => {
+    await runTest("Dogfood v8a adapter (9x32x64=73.7KB + ego + opp + 3D GRU + 2048 WASM-SIMD rays @ 16ms)", async () => {
       const v8aModel = buildV8aDogfoodModel();
       const audit = auditOnnxModel(v8aModel);
       assert.equal(audit.ok, true, `v8a audit failed: ${JSON.stringify(audit.errors)}`);
@@ -1249,7 +1249,7 @@ export function sample(frame, queries, opponents) {
       assert.equal(vRes.phases.determinism.ok, true);
       assert.ok(
         vRes.metrics.e2eP99Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS,
-        `v8a E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded 10ms`
+        `v8a E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded ${ARENA_LIMITS.MAX_E2E_STEP_P99_MS}ms`
       );
       console.log(
         `    [v8a dogfood] obs=${audit.summary.obsInputBytes}B h=${audit.summary.hiddenStateBytes}B samplerP99=${vRes.metrics.samplerP99Ms.toFixed(3)}ms e2eP99=${vRes.metrics.e2eP99Ms.toFixed(3)}ms`
@@ -1260,7 +1260,7 @@ export function sample(frame, queries, opponents) {
         engineId: "rekart_phys",
         boardKey: "battle_classic_pool",
         maxSteps: 20,
-        stepDtMs: 32,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 350,
         racers: [
@@ -1361,7 +1361,7 @@ export function sample(frame, queries) {
       assert.equal(vRes.metrics.precomputeModelInvoked, true);
       assert.ok(
         vRes.metrics.e2eP99Ms <= ARENA_LIMITS.MAX_E2E_STEP_P99_MS,
-        `v5 E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded 10ms`
+        `v5 E2E P99 ${vRes.metrics.e2eP99Ms}ms exceeded ${ARENA_LIMITS.MAX_E2E_STEP_P99_MS}ms`
       );
       console.log(
         `    [v5 dogfood]  obs=${audit.summary.obsInputBytes}B (uint8 BEV=17280B) samplerP99=${vRes.metrics.samplerP99Ms.toFixed(3)}ms e2eP99=${vRes.metrics.e2eP99Ms.toFixed(3)}ms`
@@ -1372,7 +1372,7 @@ export function sample(frame, queries) {
         engineId: "rekart_phys",
         boardKey: "battle_classic_pool",
         maxSteps: 20,
-        stepDtMs: 32,
+        stepDtMs: 16,
         stepTimeoutMs: 120,
         firstStepTimeoutMs: 350,
         racers: [
@@ -1428,7 +1428,7 @@ export function sample(frame, queries) {
             engineId: "rekart_phys",
             boardKey: "battle_classic_pool",
             maxSteps: 5,
-            stepDtMs: 32,
+            stepDtMs: 16,
             stepTimeoutMs: 120,
             firstStepTimeoutMs: 250,
             racers: [
@@ -1454,7 +1454,7 @@ export function sample(frame, queries) {
             engineId: "rekart_phys",
             boardKey: "battle_classic_pool",
             maxSteps: 5,
-            stepDtMs: 32,
+            stepDtMs: 16,
             stepTimeoutMs: 120,
             firstStepTimeoutMs: 250,
             racers: [
@@ -1660,7 +1660,7 @@ export function sample(frame, queries) {
             engineId: "rekart_phys",
             boardKey: "battle_classic_pool",
             maxSteps: 5,
-            stepDtMs: 32,
+            stepDtMs: 16,
             stepTimeoutMs: 120,
             firstStepTimeoutMs: 250,
             racers: [

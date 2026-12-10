@@ -20,7 +20,7 @@
 #   3. Unified Route A Compute Budgets (single-core deterministic per sandbox, 32-64 vCPU host fan-out):
 #      - Package <= 64 MB, Obs <= 256 KB (native dtype), Hidden state <= 64 KB (multi-tensor),
 #        Static cache <= 128 MB, Precompute <= 5 s (incl. optional precompute.onnx),
-#        MACs <= 150M/step, Unified E2E P99 <= 10.0 ms, Hard-Kill 30.0 ms, Sandbox RAM 1 GB.
+#        MACs <= 100M/step, Unified E2E P99 <= 5.0 ms, Hard-Kill 15.0 ms, Sandbox RAM 1 GB.
 #
 # Hardened 1-Car-1-Sandbox execution (zero network, read-only rootfs, no core dumps):
 #   docker run --rm --interactive \

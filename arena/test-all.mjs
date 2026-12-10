@@ -49,7 +49,7 @@ async function testCrossModuleByoaBlacklist() {
   // 1. Legal starter bot passes verifySubmission with real BYOA blacklist
   const ruleBotDir = path.join(__dirname, "starter-kit", "01_rule_bot");
   const verifyRes = await verifySubmission(ruleBotDir, {
-    steps: 64,
+    steps: 128,
     blacklist: bannedJson,
   });
   assert.equal(verifyRes.ok, true, `01_rule_bot failed verify with BYOA blacklist: ${JSON.stringify(verifyRes.errors)}`);
@@ -155,8 +155,8 @@ async function testCrossModuleJudgeKsvAndTasEgress() {
     runId: "e2e-judge-ksv-roundtrip",
     engineId: "rekart_phys",
     boardKey: "battle_classic_pool",
-    maxSteps: 60,
-    stepDtMs: 32,
+    maxSteps: 120,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 250,
     exportKsv: true,
@@ -180,8 +180,8 @@ async function testCrossModuleJudgeKsvAndTasEgress() {
     engineId: "rekart_phys",
     boardKey: "tt_single",
     tracks: [buildSyntheticArenaTrack({ id: "e2e_tt_track", lengthMeters: 60 })],
-    maxSteps: 60,
-    stepDtMs: 32,
+    maxSteps: 120,
+    stepDtMs: 16,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     racer: {

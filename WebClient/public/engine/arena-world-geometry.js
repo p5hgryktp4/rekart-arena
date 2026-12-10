@@ -4,7 +4,7 @@
  * Single source of truth shared across:
  *   - `arena/byoa/track-runtime.mjs` (static collision + event mesh & branching course graph extraction)
  *   - `WebClient/public/engine/arena-engine-adapter.js` (per-step dynamic world snapshots)
- *   - `arena/cli/verify-sampler-worker.mjs` (isolated local verification under 10 ms unified E2E budget)
+ *   - `arena/cli/verify-sampler-worker.mjs` (isolated local verification under 5 ms unified E2E budget @ 16 ms)
  *   - `arena/judge/sandbox-worker.mjs` (1-Car-1-Sandbox Open Judge worker, zero per-step IPC)
  *   - `arena/dashboard/replay-runner.mjs` & `arena/starter-kit/03_rl_vecenv/vec_env.mjs`
  *

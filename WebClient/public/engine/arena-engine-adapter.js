@@ -10,7 +10,7 @@
  *                         `right = [1, 0, 0]`, `forward = [0, -1, 0]`, `up = [0, 0, 1]`, columns `[right, -forward, up]`)
  *   - Quaternion layout : `[w, x, y, z]` (identity `[1, 0, 0, 0]`, aligned with `rekart_phys`)
  *   - Control mask      : 7-bit mask (`0x7F`, `UP/DOWN/LEFT/RIGHT/SHIFT/CTRL/EXCEED_X`)
- *   - Unified step      : `32 ms` (`31.25 Hz`)
+ *   - Unified step      : `16 ms` (`62.5 Hz`)
  *
  * Zero external dependencies; runs identically in Node.js (headless CLI / TEE judge)
  * and browsers.
@@ -24,7 +24,24 @@ import {
 export const ARENA_ENGINE_CONTRACT_VERSION = 1;
 export const ARENA_PUBLIC_FRAME_SCHEMA = "rekart-arena-public-frame/v2";
 export const ARENA_VEHICLE_SPEC_SCHEMA = "rekart-arena-vehicle-spec/v1";
-export const ARENA_STEP_DT_MS = 32;
+export const ARENA_STEP_DT_MS = 16;
+
+/**
+ * Convert a wall/simulation duration in milliseconds to an integer step count
+ * at the given step interval (default: `ARENA_STEP_DT_MS`), so step caps never
+ * silently halve or double when `stepDtMs` changes.
+ */
+export function arenaDurationMsToSteps(durationMs, stepDtMs = ARENA_STEP_DT_MS) {
+  const rawDt = Number(stepDtMs);
+  const dt = Number.isFinite(rawDt) && rawDt > 0 ? rawDt : ARENA_STEP_DT_MS;
+  const dur = Number(durationMs);
+  if (!Number.isFinite(dur) || dur <= 0) return 1;
+  const ratio = dur / dt;
+  if (!Number.isFinite(ratio) || ratio > Number.MAX_SAFE_INTEGER) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  return Math.max(1, Math.ceil(ratio));
+}
 
 function freezePlainRecord(obj) {
   if (!obj || typeof obj !== "object") return Object.freeze({});

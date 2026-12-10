@@ -74,7 +74,7 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
 - **Modes**: 1-car Time Trial (`tt`), 2–8 AI real-collision/draft Battle (`battle`), 2–8 AI synchronized Ghost comparison (`ghost`), and drag-and-drop **`.ksvx` import / export** (`schema: "ksvx/v1.0"`, arbitrary fixed or variable sampling frequency, see [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)) plus auxiliary `.ksv` viewer import/export.
 - **3D Playback & Inspection**:
   - Cameras: **Chase** (`1`), **Top-Down** (`2`), **Free Orbit** (`3` + drag/scroll/pan), Reset (`R`), Cycle Car (`C`).
-  - Transport: Play/Pause (`Space`), exact ±32 ms single-frame stepping (`←` / `→`), timeline scrubber, `0.25×`–`4×` speed.
+  - Transport: Play/Pause (`Space`), exact ±16 ms single-frame stepping (`←` / `→`), timeline scrubber, `0.25×`–`4×` speed.
   - Live HUD: speedometer, lap progress, drift/nitro/exceed gauges, `MINI`/`DUAL` boost window lights, live 7-key input matrix (`↑↓←→ SHIFT CTRL X`), and standings / ghost time delta.
   - Overlays: Official Art toggle, Skydome, live animated dynamic obstacles (`obs_*.obsz`), speed-colored 3D trajectory ribbon, centerline & checkpoint gates (`graph_*.json`), collision wireframe, and **sampler-agnostic `debugPrimitives`**.
   - **Normal / Winding / Lighting Diagnostics**:
@@ -191,7 +191,7 @@ Any external training script (PyTorch PPO, behavioral cloning, evolutionary sear
 | `/api/runs/:id/stop` | `POST` | Gracefully stop an active managed training run |
 | `/api/runs/:id/verify` | `POST` | Run real `rekart-arena verify` pre-flight check on `<runDir>/submission` |
 | `/api/replays` | `GET` | List all recorded, training auto-saved, and imported `.ksvx` / `.ksv` replays |
-| `/api/replays/record` | `POST` | Record a deterministic 32 ms `tt` / `battle` / `ghost` `.ksvx` replay from 1–8 submissions |
+| `/api/replays/record` | `POST` | Record a deterministic 16 ms `tt` / `battle` / `ghost` `.ksvx` replay from 1–8 submissions |
 | `/api/replays/import-ksvx` | `POST` | Validate and import an open `.ksvx` (`ksvx/v1.0` or legacy `.replay.json`) file into the studio |
 | `/api/replays/import-ksv` | `POST` | Import raw binary or base64 JSON auxiliary `.ksv` replay into the studio |
 | `/api/replays/:id` | `GET` | Full `.ksvx` (`ksvx/v1.0`) JSON frame payload |

@@ -8,7 +8,7 @@
  *        - Enforces IR version & Opset 17..21 on standard domain ("" / "ai.onnx") only
  *        - Enforces official standard operator whitelist (ONNX_ALLOWED_OPS)
  *        - Rejects external tensor data_location references
- *        - Computes static MACs across Gemm / MatMul / Conv / GRU / LSTM / RNN (<= 150M)
+ *        - Computes static MACs across Gemm / MatMul / Conv / GRU / LSTM / RNN (<= 100M)
  *        - Computes recurrent hidden state h_state byte budget (<= 64 KB)
  *   3. Minimal pure-JS ONNX forward runner for live verification rollouts
  *   4. Minimal spec-compliant ONNX binary builders for starter kits & automated tests
@@ -3790,7 +3790,7 @@ export function buildMinimalOnnxConvTransposeModel({
 
 /**
  * Build a compact Conv2d -> GlobalAveragePool -> Flatten -> Gemm ONNX model.
- * Useful for testing exact Conv2d MAC accounting (including >150M MACs with tiny disk size).
+ * Useful for testing exact Conv2d MAC accounting (including >100M MACs with tiny disk size).
  */
 export function buildMinimalValidOnnxConvModel({
   inChannels = 8,

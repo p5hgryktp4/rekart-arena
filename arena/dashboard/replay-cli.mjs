@@ -2,7 +2,7 @@
 /*
  * ReKart Arena — Local Replay Recorder, `.ksv` Importer & Viewer Launcher (`rekart-arena replay`)
  *
- * Records a deterministic 32 ms AI replay (`tt`, `battle`, or `ghost`) from one or more
+ * Records a deterministic 16 ms (62.5 Hz) AI replay (`tt`, `battle`, or `ghost`) from one or more
  * local submissions, or imports an existing `.ksv` replay file into the Local Replay Studio,
  * and optionally launches `serve-dashboard.mjs` pointed directly at the recorded replay.
  *
@@ -15,11 +15,20 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
+  ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
+} from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
   formatResolvedPathsLog,
   resolveLocalEnvironment,
 } from "../cli/local-config.mjs";
 import { resolveArtSource } from "./art-bridge.mjs";
-import { importKsvToReplay, importKsvxToReplay, recordReplay } from "./replay-runner.mjs";
+import {
+  DEFAULT_REPLAY_MAX_STEPS,
+  importKsvToReplay,
+  importKsvxToReplay,
+  recordReplay,
+} from "./replay-runner.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +36,7 @@ const SERVE_DASHBOARD_PATH = path.resolve(__dirname, "serve-dashboard.mjs");
 
 export const DEFAULT_REPLAYS_DIR = ".rekart-arena-replays";
 export const DEFAULT_DASHBOARD_PORT = 4180;
-export const DEFAULT_MAX_STEPS = 600;
+export const DEFAULT_MAX_STEPS = DEFAULT_REPLAY_MAX_STEPS;
 
 export function parseReplayCliArgs(argv) {
   const opts = {
@@ -36,6 +45,7 @@ export function parseReplayCliArgs(argv) {
     track: null,
     kart: null,
     steps: DEFAULT_MAX_STEPS,
+    durationSec: null,
     ksv: "",
     ksvx: "",
     pack: "",
@@ -66,6 +76,14 @@ export function parseReplayCliArgs(argv) {
         throw new Error(`Invalid --steps value: ${argv[i]}`);
       }
       opts.steps = n;
+      opts.durationSec = null;
+    } else if (a === "--duration-sec" && argv[i + 1]) {
+      const s = Number(argv[++i]);
+      if (!Number.isFinite(s) || s <= 0 || !Number.isFinite(s * 1000)) {
+        throw new Error(`Invalid --duration-sec value: ${argv[i]}`);
+      }
+      opts.durationSec = s;
+      opts.steps = arenaDurationMsToSteps(s * 1000, ARENA_STEP_DT_MS);
     } else if (a === "--ksv" && argv[i + 1]) {
       opts.ksv = argv[++i];
     } else if (a === "--ksvx" && argv[i + 1]) {
@@ -109,7 +127,8 @@ Options:
   --mode <tt|battle|ghost>  Replay mode (default: tt for 1 submission, battle for 2+)
   --track <id>              Track ID from --pack (defaults to pack default or synthetic track)
   --kart <id>               Override kart ID for recorded submissions
-  --steps <n>               Max 32 ms simulation steps (default: ${DEFAULT_MAX_STEPS})
+  --steps <n>               Max ${ARENA_STEP_DT_MS} ms simulation steps (default: ${DEFAULT_MAX_STEPS}, ~${((DEFAULT_MAX_STEPS * ARENA_STEP_DT_MS) / 1000).toFixed(1)}s)
+  --duration-sec <sec>      Alternative to --steps: max simulated duration in seconds
   --ksvx <file>             Import an open .ksvx (ksvx/v1.0) full-telemetry replay file
   --ksv <file>              Import an auxiliary single-car or multi-car .ksv replay file
   --pack <dir>              Local BYOA physics pack directory
@@ -127,7 +146,7 @@ Environment & Local Config (CLI > Env > .rekart-arena.local.json > Auto):
   .rekart-arena.local.json  Persisted packDir, artDir, replaysDir & defaults.{trackId,kartId}
 
 Examples:
-  node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 300 --no-serve
+  node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 600 --no-serve
   node arena/cli/rekart-arena.mjs replay --mode battle --submission ./bot_a --submission ./bot_b --pack ./.rekart-arena-cache --track village_R01
   node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-arena-cache`;
 }

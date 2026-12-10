@@ -38,10 +38,16 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  arenaDurationMsToSteps,
   buildReadOnlyVehicleSpec,
   createArenaEngine,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+
+export const DEFAULT_VERIFY_DURATION_MS = 2048; // ~2.0 s smoke rollout (128 steps @ 16 ms)
+export const DEFAULT_VERIFY_STEPS = arenaDurationMsToSteps(DEFAULT_VERIFY_DURATION_MS, ARENA_STEP_DT_MS);
+export const RECOMMENDED_FULL_LAP_DURATION_MS = 288_000; // 4.8 min (18000 steps @ 16 ms)
+export const RECOMMENDED_FULL_LAP_STEPS = arenaDurationMsToSteps(RECOMMENDED_FULL_LAP_DURATION_MS, ARENA_STEP_DT_MS);
 import {
   encodeDynamicWorldBinary,
   encodeTrackWorldBinary,
@@ -1283,7 +1289,17 @@ function mergeBlacklists(defaultBl, customBl) {
 // ---------------------------------------------------------------------------
 
 export async function verifySubmission(targetPath, opts = {}) {
-  const steps = Math.max(1, Math.trunc(Number(opts.steps) || 64));
+  const rawSteps = opts.steps !== undefined && opts.steps !== null && opts.steps !== "" ? Number(opts.steps) : NaN;
+  const rawDur =
+    opts.durationMs !== undefined && opts.durationMs !== null && opts.durationMs !== ""
+      ? Number(opts.durationMs)
+      : NaN;
+  const steps =
+    Number.isFinite(rawSteps) && rawSteps > 0
+      ? Math.max(1, Math.trunc(rawSteps))
+      : Number.isFinite(rawDur) && rawDur > 0
+        ? arenaDurationMsToSteps(rawDur, ARENA_STEP_DT_MS)
+        : DEFAULT_VERIFY_STEPS;
   const noDefaultByoa = Boolean(opts.noDefaultByoa);
   const staticOnly = Boolean(opts.staticOnly);
   const allowStaticModelFallback = Boolean(opts.allowStaticModelFallback);
@@ -1650,9 +1666,9 @@ export async function verifySubmission(targetPath, opts = {}) {
     engineHandle = engine;
 
     const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 100;
-    const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 60;
+    const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 45;
     const effectiveE2eHardKillMs = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS, 80)
+      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS, 50)
       : ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS;
     const policyIo = onnxAudit.summary;
 
@@ -1791,7 +1807,7 @@ export async function verifySubmission(targetPath, opts = {}) {
           if (activeModelRunner) modelTimesMs.push(modelMs);
           e2eTimesMs.push(e2eMs);
 
-          // Unified E2E single-step hard kill (Route A: 30 ms)
+          // Unified E2E single-step hard kill (Route A: 15 ms @ 16 ms step)
           if (checkLatency && e2eMs > effectiveE2eHardKillMs) {
             e2eHardKillHits += 1;
             if (
@@ -1848,9 +1864,9 @@ export async function verifySubmission(targetPath, opts = {}) {
       return report;
     }
 
-    // Unified Route A E2E P99 gate (10.0 ms). Component timings remain reported for diagnostics.
+    // Unified Route A E2E P99 gate (5.0 ms @ 16 ms step). Component timings remain reported for diagnostics.
     const e2eP99Cap = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_P99_MS, 20.0)
+      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_P99_MS, 12.0)
       : ARENA_LIMITS.MAX_E2E_STEP_P99_MS;
 
     if (
@@ -1982,7 +1998,7 @@ function parseCliArgs(argv) {
     outPath: null,
     packDir: null,
     trackId: null,
-    steps: 64,
+    steps: DEFAULT_VERIFY_STEPS,
     blacklistPath: null,
     officialHashesPath: null,
     noDefaultByoa: false,
@@ -2025,7 +2041,7 @@ Usage:
   node arena/cli/rekart-arena-verify.mjs --pack-zip <dir> --out <submission.zip>
 
 Options:
-  --steps <N>                     Live rollout steps at 32ms (default: 64)
+  --steps <N>                     Live rollout steps at ${ARENA_STEP_DT_MS}ms (default: ${DEFAULT_VERIFY_STEPS}, ~${(DEFAULT_VERIFY_DURATION_MS / 1000).toFixed(1)}s)
   --pack <dir>                    Optional BYOA cache dir to load real kart/track physics
   --track <trackId>               Track ID inside --pack (default: pack default)
   --blacklist <json>              Additional/override banned kartId JSON blacklist
@@ -2119,9 +2135,9 @@ async function runCli() {
     console.log(
       `  determinism : ${p.determinism.ok ? (p.determinism.status === "static-only-skipped" ? "SKIPPED" : "OK") : "FAIL"}${p.determinism.stepsMatched ? ` (${p.determinism.stepsMatched}/${report.steps} bit-exact)` : ""}`
     );
-    if (report.ok && report.metrics && report.metrics.stepsExecuted <= 128) {
+    if (report.ok && report.metrics && report.metrics.stepsExecuted <= DEFAULT_VERIFY_STEPS * 2) {
       console.log(
-        `  note        : verify is a ${report.metrics.stepsExecuted}-step (~${((report.metrics.stepsExecuted * report.metrics.stepDtMs) / 1000).toFixed(1)}s) compliance & budget smoke check only; to test full-lap completion, run \`rekart-arena replay --submission ${report.target} --pack ./.rekart-arena-cache --track village_R01 --steps 9000 --no-serve --json\`.`
+        `  note        : verify is a ${report.metrics.stepsExecuted}-step (~${((report.metrics.stepsExecuted * report.metrics.stepDtMs) / 1000).toFixed(1)}s) compliance & budget smoke check only; to test full-lap completion, run \`rekart-arena replay --submission ${report.target} --pack ./.rekart-arena-cache --track village_R01 --steps ${RECOMMENDED_FULL_LAP_STEPS} --no-serve --json\`.`
       );
     }
     for (const w of report.warnings) {

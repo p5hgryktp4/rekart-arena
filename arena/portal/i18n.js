@@ -553,7 +553,7 @@ const ZH_BUNDLE = Object.freeze({
     coreRules: [
       {
         title: "物理、速度档位与合法车型",
-        body: "统一 32 毫秒帧步长，开启氮气超载，固定官方默认速度档位；车型不限（仅禁用少数异常占位车；提交清单仅填官方 kartId，禁止自定义车辆参数）。",
+        body: "统一 16 毫秒帧步长（62.5 Hz），开启氮气超载，固定官方默认速度档位；车型不限（仅禁用少数异常占位车；提交清单仅填官方 kartId，禁止自定义车辆参数）。",
       },
       {
         title: "32 强对抗池 · 免费计时准入 + 升降级赛",
@@ -674,7 +674,7 @@ const ZH_BUNDLE = Object.freeze({
         "请帮我快速搭建 ReKart Arena 本地参赛环境并跑通评测闭环：",
         `1. 克隆仓库 ${cfg.githubUrl} 到本地目录，阅读根目录 README.md、arena/README.md 与 arena/SUBMISSION-GUIDE.md（内含目标客户端兼容说明与完整的 init / prepare / verify / pack / upload 命令行流程）；`,
         "2. 检查本机 Node.js 环境，先执行 `node arena/cli/rekart-arena.mjs init --demo` 跑通内置演示包；然后主动询问我本机是否已安装兼容的原版经典 PC 客户端——若尚未安装，请严格按根目录 README.md 顶部的兼容与免责声明，明确告知我对应的免费经典 PC 端游戏名称并引导我自行前往官方正版网站下载安装（注意区分经典 PC 端与其他衍生/手游版本），同时说明安装后如何按 `arena/byoa/BYOA-SCHEMA.md` 准备本地纯物理赛道数据（以及可在 Discord / GitHub Discussions 求助）；",
-        "3. 执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 验证格式、算力预算与确定性闭环（注意：`verify` 仅跑 64 步预检，不代表能跑完全程；在我做出自定义/训练好的提交后，请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track <赛道ID> --steps 9000 --no-serve --json` 在多条正式赛道验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
+        "3. 执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 验证格式、算力预算与确定性闭环（注意：`verify` 仅跑 128 步约 2 秒预检，不代表能跑完全程；在我做出自定义/训练好的提交后，请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track <赛道ID> --steps 18000 --no-serve --json` 在多条正式赛道验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
         "4. 如需直观查看本地训练进度与 3D 回放，可启动控制面板 `node arena/cli/rekart-arena.mjs dashboard`（浏览器打开 http://127.0.0.1:4180/ ；内置 `train` 为极简流程脚手架而非强基线，控制面板也兼容自定义 PyTorch 脚本写入 `metrics.jsonl`，并在配置本地已解包目录后支持官方美术 3D 回放，缺失 `model.1s` 的车型会在下拉框自动标注白模）；",
         `5. 跑通后，向我简明说明采样函数的输入与模型的输出边界（不预设算法路线），引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取），协助我完成模型训练、\`prepare\` 组装与多图完赛校验；在帮我上传提交前，请先询问并让我选择「标准提交（不加密，立即出分）」还是「硬件加密提交（主办方看不到明文，每 8 小时统一批处理出分）」，不要替我默认选择。`,
       ].join("\n"),
@@ -724,7 +724,7 @@ const ZH_BUNDLE = Object.freeze({
       linkToTrain: "复制提示词快速起步 →",
     },
     limitsTitle: "最终提交什么？采样、模型接口边界与算力上限",
-    limitsSub: "不管你在本地用 PyTorch、JAX、强化学习、模仿学习还是纯规则，最终提交的都不是训练脚本，而是打包好的一个压缩包（含以下 3 个核心文件）。比赛时云端每 32 毫秒按「读取车态/赛道 → 采样程序 → 决策模型 → 7 个按键」循环驱动赛车：",
+    limitsSub: "不管你在本地用 PyTorch、JAX、强化学习、模仿学习还是纯规则，最终提交的都不是训练脚本，而是打包好的一个压缩包（含以下 3 个核心文件）。比赛时云端每 16 毫秒（62.5 Hz）按「读取车态/赛道 → 采样程序 → 决策模型 → 7 个按键」循环驱动赛车：",
     deliverableFiles: [
       {
         file: "sampler.mjs / .wasm",
@@ -757,7 +757,7 @@ const ZH_BUNDLE = Object.freeze({
       },
       {
         item: "算力与体积上限",
-        limit: "采样 + 推理合并计入每步统一不超过 10 毫秒（单步超时 30 毫秒硬杀，不拆死分项配额）；赛道预计算 ≤ 5 秒 / 缓存 ≤ 128 MB（含可选 precompute.onnx）；模型单步不超过 1.5 亿次乘加；单沙箱内存 1 GB，整包压缩不超过 64 MB，不提交 .py/.pt 脚本或自定义车辆参数",
+        limit: "采样 + 推理合并计入每步统一不超过 5 毫秒（单步超时 15 毫秒硬杀，不拆死分项配额）；赛道预计算 ≤ 5 秒 / 缓存 ≤ 128 MB（含可选 precompute.onnx）；模型单步不超过 1 亿次乘加；单沙箱内存 1 GB，整包压缩不超过 64 MB，不提交 .py/.pt 脚本或自定义车辆参数",
       },
     ],
     submitGuide: {
@@ -856,31 +856,31 @@ const ZH_BUNDLE = Object.freeze({
       sub: "专为强化学习与大规模评估打造的编译型无头物理核心，免除渲染与帧率上限",
     },
     speedBench: {
-      title: "实机模拟吞吐对比 · 32 ms 固定步长",
+      title: "实机模拟吞吐对比 · 16 ms 固定步长",
       rows: [
         {
           label: "原版客户端实时运行",
           multiple: "1×",
-          rate: "31.25 步/秒",
+          rate: "62.5 步/秒",
           equiv: "1 分钟跑 1 分钟",
           tone: "muted",
         },
         {
           label: "ReKart 单核实测",
-          multiple: "~3,632×",
-          rate: "113,490 步/秒",
-          equiv: "1 分钟 ≈ 60.5 小时驾驶",
+          multiple: "~2,702×",
+          rate: "168,901 步/秒",
+          equiv: "1 分钟 ≈ 45.0 小时驾驶",
           tone: "blue",
         },
         {
           label: "ReKart 8 核并行实测",
-          multiple: "~27,348×",
-          rate: "854,639 步/秒",
-          equiv: "1 分钟 ≈ 19 天驾驶",
+          multiple: "~20,812×",
+          rate: "1,300,766 步/秒",
+          equiv: "1 分钟 ≈ 14.5 天驾驶",
           tone: "emerald",
         },
       ],
-      footnote: "实测环境：Apple M4 Pro · Node.js + rekart_phys.wasm · 城镇高速公路 (village_R01) 完整碰撞与动态障碍 · 32 ms 纯物理步进（不含模型推理）。",
+      footnote: "实测环境：Apple M4 Pro · Node.js + rekart_phys.wasm · 城镇高速公路 (village_R01) 完整碰撞与动态障碍 · 16 ms 纯物理步进（不含模型推理）。",
     },
     ksvxHero: {
       badge: "核心机制 · ksvx/v1.0 · 官方客户端为唯一权威基准",
@@ -890,7 +890,7 @@ const ZH_BUNDLE = Object.freeze({
         {
           num: "01",
           title: "24 列全量遥测 · 任意频率",
-          body: "完整记录浮点位姿/四元数/3D 速度、7 键按键掩码、漂移集气、氮气槽、小喷/双喷窗口与氮气超载；支持 32 ms 赛场步长及 60 Hz / 100 Hz / 变步长轨迹，跨频率对比按毫秒时间戳自动对齐。",
+          body: "完整记录浮点位姿/四元数/3D 速度、7 键按键掩码、漂移集气、氮气槽、小喷/双喷窗口与氮气超载；支持 16 ms 赛场步长及 60 Hz / 100 Hz / 变步长轨迹，跨频率对比按毫秒时间戳自动对齐。",
         },
         {
           num: "02",
@@ -919,9 +919,9 @@ const ZH_BUNDLE = Object.freeze({
       {
         id: "speed",
         title: "高速编译型无头训练核心",
-        body: "彻底剥离图形渲染与实时帧率锁定，以零依赖 WebAssembly 核心直接执行确定性 32 ms 物理步进，普通家用电脑即可多核并行拉满训练采样吞吐；内置单车计时与 8 车碰撞对抗赛场，开箱即用。",
+        body: "彻底剥离图形渲染与实时帧率锁定，以零依赖 WebAssembly 核心直接执行确定性 16 ms 物理步进，普通家用电脑即可多核并行拉满训练采样吞吐；内置单车计时与 8 车碰撞对抗赛场，开箱即用。",
         specs: [
-          { k: "固定步长", v: "32 ms (31.25 Hz)" },
+          { k: "固定步长", v: "16 ms (62.5 Hz)" },
           { k: "运行核心", v: "rekart_phys.wasm" },
           { k: "内置赛场", v: "单车计时 / 8 车对抗" },
         ],
@@ -1420,7 +1420,7 @@ const EN_BUNDLE = Object.freeze({
     coreRules: [
       {
         title: "Physics, Speed Tier & Eligible Karts",
-        body: "Fixed 32 ms physics step, Nitro Exceed enabled, and official default speed tier. Any regular racing kart is allowed except a small list of invalid placeholder karts (official kartId only; no custom kart params).",
+        body: "Fixed 16 ms (62.5 Hz) physics step, Nitro Exceed enabled, and official default speed tier. Any regular racing kart is allowed except a small list of invalid placeholder karts (official kartId only; no custom kart params).",
       },
       {
         title: "32-Slot Battle Pool · Free TT Qualifier + Gauntlet",
@@ -1541,7 +1541,7 @@ const EN_BUNDLE = Object.freeze({
         "Please help me set up my local ReKart Arena environment and verify the end-to-end submission loop:",
         `1. Clone ${cfg.githubUrl} locally and read root README.md, arena/README.md, and arena/SUBMISSION-GUIDE.md (covers client compatibility and the full init / prepare / verify / pack / upload CLI flow);`,
         "2. Check local Node.js and run `node arena/cli/rekart-arena.mjs init --demo` first. Then proactively ask whether I already have the compatible classic PC client installed—if I do not, follow the Compatibility Notice at the top of root README.md to clearly tell me the exact free classic PC game edition and guide me to download and install it from its official publisher website (distinguishing the classic PC edition from newer spin-offs/mobile), explain the local official-track physics conversion flow (`arena/byoa/BYOA-SCHEMA.md`), and note that community setup help is available on Discord and GitHub Discussions;",
-        "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to verify format, compute-budget, and determinism checks (note: `verify` is a 64-step smoke check only, not a full-lap finish test; once we build or train a real submission, validate full-race completion across multiple official tracks via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track <trackId> --steps 9000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
+        "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to verify format, compute-budget, and determinism checks (note: `verify` is a 128-step / ~2s smoke check only, not a full-lap finish test; once we build or train a real submission, validate full-race completion across multiple official tracks via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track <trackId> --steps 18000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
         "4. Optionally launch the Local Training Control Panel & 3D Replay Studio via `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/ — note built-in `train` is a minimal workflow scaffold rather than a competitive baseline; the dashboard also auto-discovers custom PyTorch `metrics.jsonl` runs and marks karts missing `model.1s` as (white-box) when local art is configured);",
         `5. Briefly explain the sampler inputs and model outputs (without prescribing a model architecture), guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux), and help me train a model, run \`prepare\`, and verify full-lap completion. Before uploading any submission, ALWAYS ask me to choose between "Standard upload (unencrypted, scored immediately)" and "Hardware-encrypted upload (plaintext stays hidden even from organizers, scored in scheduled 8-hour batches)"—do not choose a default for me.`,
       ].join("\n"),
@@ -1591,7 +1591,7 @@ const EN_BUNDLE = Object.freeze({
       linkToTrain: "Copy Prompt to Start →",
     },
     limitsTitle: "What Do You Actually Submit? Sampler, Model I/O & Compute Caps",
-    limitsSub: "No matter how you train locally (PyTorch, JAX, RL, imitation learning, or rules), you never upload training scripts—only one compact zip containing 3 core files. During evaluation, the judge runs \"track/kart state → sampler → ONNX model → 7 keys\" every 32 ms:",
+    limitsSub: "No matter how you train locally (PyTorch, JAX, RL, imitation learning, or rules), you never upload training scripts—only one compact zip containing 3 core files. During evaluation, the judge runs \"track/kart state → sampler → ONNX model → 7 keys\" every 16 ms (62.5 Hz):",
     deliverableFiles: [
       {
         file: "sampler.mjs / .wasm",
@@ -1624,7 +1624,7 @@ const EN_BUNDLE = Object.freeze({
       },
       {
         item: "Compute & Size Caps",
-        limit: "Unified sampler + inference budget ≤ 10 ms/step (hard kill 30 ms, no split sampler/model caps); track precompute ≤ 5 s / static cache ≤ 128 MB (including optional precompute.onnx); standard ONNX model ≤ 150M multiply-adds; 1 GB sandbox RAM, compressed package ≤ 64 MB, no .py/.pt scripts or custom kart parameters",
+        limit: "Unified sampler + inference budget ≤ 5 ms/step (hard kill 15 ms, no split sampler/model caps); track precompute ≤ 5 s / static cache ≤ 128 MB (including optional precompute.onnx); standard ONNX model ≤ 100M multiply-adds; 1 GB sandbox RAM, compressed package ≤ 64 MB, no .py/.pt scripts or custom kart parameters",
       },
     ],
     submitGuide: {
@@ -1723,31 +1723,31 @@ const EN_BUNDLE = Object.freeze({
       sub: "Compiled headless physics built for parallel RL rollouts and large-scale evaluation—free of rendering overhead and real-time frame locks",
     },
     speedBench: {
-      title: "Measured Simulation Throughput · Fixed 32 ms Step",
+      title: "Measured Simulation Throughput · Fixed 16 ms Step",
       rows: [
         {
           label: "Official Client (Real-Time)",
           multiple: "1×",
-          rate: "31.25 steps/s",
+          rate: "62.5 steps/s",
           equiv: "1 min = 1 min of driving",
           tone: "muted",
         },
         {
           label: "ReKart Single-Core",
-          multiple: "~3,632×",
-          rate: "113,490 steps/s",
-          equiv: "1 min ≈ 60.5 hrs of driving",
+          multiple: "~2,702×",
+          rate: "168,901 steps/s",
+          equiv: "1 min ≈ 45.0 hrs of driving",
           tone: "blue",
         },
         {
           label: "ReKart 8-Core Parallel",
-          multiple: "~27,348×",
-          rate: "854,639 steps/s",
-          equiv: "1 min ≈ 19 days of driving",
+          multiple: "~20,812×",
+          rate: "1,300,766 steps/s",
+          equiv: "1 min ≈ 14.5 days of driving",
           tone: "emerald",
         },
       ],
-      footnote: "Measured on Apple M4 Pro · Node.js + rekart_phys.wasm · Village Expressway (village_R01) full collision & dynamic obstacles · 32 ms pure physics stepping (excluding model inference).",
+      footnote: "Measured on Apple M4 Pro · Node.js + rekart_phys.wasm · Village Expressway (village_R01) full collision & dynamic obstacles · 16 ms pure physics stepping (excluding model inference).",
     },
     ksvxHero: {
       badge: "Core Mechanism · ksvx/v1.0 · Official Client Ground Truth",
@@ -1757,7 +1757,7 @@ const EN_BUNDLE = Object.freeze({
         {
           num: "01",
           title: "24-Field Telemetry · Any Frequency",
-          body: "Records full float pose/quaternion/3D velocity, 7-key input mask, drift gauge, nitro slots, mini/double-boost windows, and Nitro Exceed; supports 32 ms competition ticks as well as 60 Hz, 100 Hz, or variable-dt captures auto-aligned by timestamp.",
+          body: "Records full float pose/quaternion/3D velocity, 7-key input mask, drift gauge, nitro slots, mini/double-boost windows, and Nitro Exceed; supports 16 ms competition ticks as well as 60 Hz, 100 Hz, or variable-dt captures auto-aligned by timestamp.",
         },
         {
           num: "02",
@@ -1786,9 +1786,9 @@ const EN_BUNDLE = Object.freeze({
       {
         id: "speed",
         title: "High-Speed Compiled Headless Core",
-        body: "Strips away graphics rendering and real-time frame locks to execute deterministic 32 ms lockstep physics directly in a zero-dependency WebAssembly core—scaling effortlessly across desktop CPU cores with built-in solo time-trial and 8-car collision battle runners.",
+        body: "Strips away graphics rendering and real-time frame locks to execute deterministic 16 ms lockstep physics directly in a zero-dependency WebAssembly core—scaling effortlessly across desktop CPU cores with built-in solo time-trial and 8-car collision battle runners.",
         specs: [
-          { k: "Fixed Step", v: "32 ms (31.25 Hz)" },
+          { k: "Fixed Step", v: "16 ms (62.5 Hz)" },
           { k: "Runtime Core", v: "rekart_phys.wasm" },
           { k: "Built-In Modes", v: "Solo TT / 8-Car Battle" },
         ],
@@ -2287,7 +2287,7 @@ const KO_BUNDLE = Object.freeze({
     coreRules: [
       {
         title: "물리·속도 채널 및 허용 카트",
-        body: "32밀리초 고정 물리 스텝, 니트로 익시드 활성화, 공식 기본 속도 채널 고정. 소수의 비정상 더미 카트를 제외한 모든 일반 스피드 카트를 허용합니다(공식 kartId만 기재, 임의 차량 파라미터 불가).",
+        body: "16밀리초(62.5 Hz) 고정 물리 스텝, 니트로 익시드 활성화, 공식 기본 속도 채널 고정. 소수의 비정상 더미 카트를 제외한 모든 일반 스피드 카트를 허용합니다(공식 kartId만 기재, 임의 차량 파라미터 불가).",
       },
       {
         title: "32강 활성 풀 · 무료 타임어택 예선 + 8인 승강전",
@@ -2408,7 +2408,7 @@ const KO_BUNDLE = Object.freeze({
         "ReKart Arena 로컬 훈련 환경을 빠르게 구축하고 평가 루프를 끝까지 검증해 주세요:",
         `1. 저장소 ${cfg.githubUrl} 를 로컬에 클론하고 루트 README.md, arena/README.md, arena/SUBMISSION-GUIDE.md(클라이언트 호환 안내 및 전체 init / prepare / verify / pack / upload 명령 흐름 포함)를 확인해 주세요.`,
         "2. 로컬 Node.js 환경을 점검하고 먼저 `node arena/cli/rekart-arena.mjs init --demo` 로 데모 데이터를 초기화한 뒤, 호환되는 클래식 PC 클라이언트가 설치되어 있는지 물어봐 주세요. 아직 없다면 루트 README.md 상단의 호환 안내에 따라 정확한 무료 클래식 PC 버전 게임명을 알려주고 공식 배급사 웹사이트에서 직접 다운로드·설치하도록 안내해 주세요(신작/모바일 버전과 구분). 설치 후 `arena/byoa/BYOA-SCHEMA.md` 절차 및 Discord/GitHub Discussions 도움 채널도 함께 안내해 주세요.",
-        "3. `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 를 실행해 형식·예산·결정성 사전 검증을 확인해 주세요(참고: `verify`는 64스텝 스모크 테스트이며 완주 검증이 아닙니다. 직접 모델을 훈련하거나 구성한 뒤에는 `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track <트랙ID> --steps 9000 --no-serve --json` 으로 여러 공식 트랙 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
+        "3. `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 를 실행해 형식·예산·결정성 사전 검증을 확인해 주세요(참고: `verify`는 128스텝·약 2초 스모크 테스트이며 완주 검증이 아닙니다. 직접 모델을 훈련하거나 구성한 뒤에는 `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track <트랙ID> --steps 18000 --no-serve --json` 으로 여러 공식 트랙 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
         "4. 훈련 진행률과 3D 리플레이를 보려면 `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/) 로컬 훈련 제어판을 실행할 수 있습니다(내장 `train`은 경쟁용 기준선이 아닌 최소 워크플로우 스캐폴드이며, 커스텀 PyTorch `metrics.jsonl`과 로컬 언팩 아트 기반 3D 리플레이를 지원하고 `model.1s`가 없는 카트는 드롭다운에 화이트박스로 표시됩니다).",
         `5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고(알고리즘/모델 구조는 제한하지 않음), 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내한 뒤(Windows/macOS/Linux 자동 인식), 모델 훈련, \`prepare\` 패키징, 다중 트랙 완주 검증을 도와주세요. 업로드를 실행하기 전에는 반드시 저에게 「표준 제출(암호화 없음, 즉시 채점)」과 「하드웨어 암호화 제출(주최측도 평문 열람 불가, 8시간 주기 일괄 채점)」 중 어떤 방식을 쓸지 먼저 물어보고 확인을 받아 주세요(임의로 기본값을 선택하지 마세요).`,
       ].join("\n"),
@@ -2458,7 +2458,7 @@ const KO_BUNDLE = Object.freeze({
       linkToTrain: "프롬프트 복사해 바로 시작 →",
     },
     limitsTitle: "무엇을 제출하나요? 샘플러·모델 입출력 경계 및 연산 상한",
-    limitsSub: "로컬에서 PyTorch, JAX, 강화학습, 모방 학습 등 무엇으로 훈련하든 훈련 스크립트를 올리는 것이 아니라 아래 3개 핵심 파일이 담긴 압축 파일 1개만 제출합니다. 경기 중 심판기가 32밀리초마다 「트랙/차량 상태 → 샘플러 → ONNX 모델 → 7키 조작」 순으로 실행합니다:",
+    limitsSub: "로컬에서 PyTorch, JAX, 강화학습, 모방 학습 등 무엇으로 훈련하든 훈련 스크립트를 올리는 것이 아니라 아래 3개 핵심 파일이 담긴 압축 파일 1개만 제출합니다. 경기 중 심판기가 16밀리초(62.5 Hz)마다 「트랙/차량 상태 → 샘플러 → ONNX 모델 → 7키 조작」 순으로 실행합니다:",
     deliverableFiles: [
       {
         file: "sampler.mjs / .wasm",
@@ -2491,7 +2491,7 @@ const KO_BUNDLE = Object.freeze({
       },
       {
         item: "연산 · 용량 상한",
-        limit: "샘플링 + 추론 통합 스텝당 10 ms 이하(단일 스텝 강제 종료 30 ms, 개별 분할 상한 폐지); 트랙 사전 계산 ≤ 5초 / 정적 캐시 ≤ 128 MB(선택 precompute.onnx 포함); 표준 ONNX 모델 스텝당 1.5억 곱셈-덧셈 이하; 샌드박스 메모리 1 GB, 전체 패키지 64 MB 이하, .py/.pt 스크립트 및 임의 차량 파라미터 제출 불가",
+        limit: "샘플링 + 추론 통합 스텝당 5 ms 이하(단일 스텝 강제 종료 15 ms, 개별 분할 상한 폐지); 트랙 사전 계산 ≤ 5초 / 정적 캐시 ≤ 128 MB(선택 precompute.onnx 포함); 표준 ONNX 모델 스텝당 1억 곱셈-덧셈 이하; 샌드박스 메모리 1 GB, 전체 패키지 64 MB 이하, .py/.pt 스크립트 및 임의 차량 파라미터 제출 불가",
       },
     ],
     submitGuide: {
@@ -2590,31 +2590,31 @@ const KO_BUNDLE = Object.freeze({
       sub: "강화학습 병렬 롤아웃과 대규모 평가에 특화된 컴파일형 헤드리스 물리 코어—렌더링 부하와 실시간 프레임 제한을 완전히 제거했습니다",
     },
     speedBench: {
-      title: "실측 시뮬레이션 처리량 비교 · 고정 32 ms 스텝",
+      title: "실측 시뮬레이션 처리량 비교 · 고정 16 ms 스텝",
       rows: [
         {
           label: "원본 클라이언트 실시간 주행",
           multiple: "1×",
-          rate: "31.25 스텝/초",
+          rate: "62.5 스텝/초",
           equiv: "1분 = 1분 주행",
           tone: "muted",
         },
         {
           label: "ReKart 단일 코어 실측",
-          multiple: "~3,632×",
-          rate: "113,490 스텝/초",
-          equiv: "1분 ≈ 60.5시간 주행",
+          multiple: "~2,702×",
+          rate: "168,901 스텝/초",
+          equiv: "1분 ≈ 45.0시간 주행",
           tone: "blue",
         },
         {
           label: "ReKart 8코어 병렬 실측",
-          multiple: "~27,348×",
-          rate: "854,639 스텝/초",
-          equiv: "1분 ≈ 19일 주행",
+          multiple: "~20,812×",
+          rate: "1,300,766 스텝/초",
+          equiv: "1분 ≈ 14.5일 주행",
           tone: "emerald",
         },
       ],
-      footnote: "실측 환경: Apple M4 Pro · Node.js + rekart_phys.wasm · 빌리지 고가의 질주(village_R01) 전체 충돌 및 동적 장애물 · 32 ms 순수 물리 스텝 기준(모델 추론 제외).",
+      footnote: "실측 환경: Apple M4 Pro · Node.js + rekart_phys.wasm · 빌리지 고가의 질주(village_R01) 전체 충돌 및 동적 장애물 · 16 ms 순수 물리 스텝 기준(모델 추론 제외).",
     },
     ksvxHero: {
       badge: "핵심 메커니즘 · ksvx/v1.0 · 공식 클라이언트 유일 권위",
@@ -2624,7 +2624,7 @@ const KO_BUNDLE = Object.freeze({
         {
           num: "01",
           title: "24개 전체 물리 필드 · 임의 주파수",
-          body: "부동소수점 위치·사원수·3D 속도, 7키 입력 마스크, 드리프트 게이지, 부스터 슬롯, 순부/더블부스터 창 및 니트로 익시드를 기록하며 32ms뿐 아니라 60Hz·100Hz·가변 스텝도 타임스탬프 기준 자동 정렬 비교합니다.",
+          body: "부동소수점 위치·사원수·3D 속도, 7키 입력 마스크, 드리프트 게이지, 부스터 슬롯, 순부/더블부스터 창 및 니트로 익시드를 기록하며 16ms뿐 아니라 60Hz·100Hz·가변 스텝도 타임스탬프 기준 자동 정렬 비교합니다.",
         },
         {
           num: "02",
@@ -2653,9 +2653,9 @@ const KO_BUNDLE = Object.freeze({
       {
         id: "speed",
         title: "고속 컴파일형 헤드리스 훈련 코어",
-        body: "그래픽 렌더링과 실시간 프레임 고정을 제거하고 무의존성 WebAssembly 코어에서 결정론적 32 ms 물리 스텝을 직접 실행합니다. 일반 PC 멀티코어로 훈련 샘플링 처리량을 극대화하며 단독 타임어택과 8인 충돌 대결 환경을 기본 내장합니다.",
+        body: "그래픽 렌더링과 실시간 프레임 고정을 제거하고 무의존성 WebAssembly 코어에서 결정론적 16 ms 물리 스텝을 직접 실행합니다. 일반 PC 멀티코어로 훈련 샘플링 처리량을 극대화하며 단독 타임어택과 8인 충돌 대결 환경을 기본 내장합니다.",
         specs: [
-          { k: "고정 스텝", v: "32 ms (31.25 Hz)" },
+          { k: "고정 스텝", v: "16 ms (62.5 Hz)" },
           { k: "실행 코어", v: "rekart_phys.wasm" },
           { k: "내장 모드", v: "단독 타임어택 / 8인 대결" },
         ],
