@@ -435,7 +435,7 @@ async function run() {
     );
     for (const token of [
       "榜单总览与队伍报名",
-      "正式开赛前默认折叠",
+      "开赛前默认折叠",
       "展开榜单",
       "registeredTeamsSection",
       "registeredTeamsEmpty",
@@ -469,11 +469,10 @@ async function run() {
       "village_R01",
       "1 点/次",
       "阶段 0 匿名热身计时榜已开放",
-      "默认清零",
+      "阶段 1 清零",
       "讨论期热身打榜中 · 仅显示匿名排名",
       "leaderboardWarmupNote",
-      "讨论期内即可匿名上传模型打热身计时榜",
-      "阶段 1 正式开赛时热身排名默认清零重计",
+      "讨论期热身计时榜已开放（仅显排名，阶段 1 清零）。",
       "leaderboardKsvFootnote",
       "<code>.ksvx</code>",
       "<code>.ksv</code>",
@@ -504,6 +503,10 @@ async function run() {
       assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
     }
     assert.equal(leaderboardEmpty.includes("warmupRankingNotice"), false, "compact workbench must NOT render separate warmupRankingNotice banner");
+    assert.ok(
+      leaderboardEmpty.indexOf('id="registeredTeamsSection"') < leaderboardEmpty.indexOf('id="leaderboardSubmitGuide"'),
+      "leaderboardSubmitGuide must appear AFTER registeredTeamsSection"
+    );
     assert.equal(leaderboardEmpty.includes("leaderboardWeeklySpotlight"), false, "weekly 3 strip should only appear when tt_weekly_3 board is active");
 
     // Switching to `tt_weekly_3` displays inline weekly 3-track strip & hides single-track selector
@@ -1467,7 +1470,7 @@ async function run() {
         "en",
         {
           overview: ["ReKart Arena AI Racing Open", "Start Training", "Get Started in 10 Minutes", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "leaderboardSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets at Stage 1", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "leaderboardSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "Point Cost (100 pts/team/day)", "2 pts / run", "20 pts / run", "5 pts / submit", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
           quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "quickstartSubmitGuide", "How to Submit Scores? Hand It to Your Local AI Assistant", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "High-Speed Headless Core", "Already Have a KartSim Model?"],

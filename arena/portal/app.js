@@ -768,6 +768,8 @@ function renderLeaderboardView(state, siteConfig, t) {
         scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       })}
 
+      ${renderRegisteredTeamsSection(state, siteConfig, t)}
+
       ${lb.submitGuide ? `
         <section class="section" id="leaderboardSubmitGuide">
           <div class="card submit-guide-card" role="note">
@@ -780,8 +782,6 @@ function renderLeaderboardView(state, siteConfig, t) {
           </div>
         </section>
       ` : ""}
-
-      ${renderRegisteredTeamsSection(state, siteConfig, t)}
 
       <div class="doc-banner">
         ${esc(lb.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/api/worker.mjs"), "<code>arena/api/worker.mjs</code>")}${esc(lb.docBannerAnd)}${extLink(siteConfig.repoBlob("arena/cli/rekart-arena-register.mjs"), "<code>arena/cli/rekart-arena-register.mjs</code>")}${esc(lb.docBannerEnd)}
@@ -1993,20 +1993,14 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
 
   return `
     <section class="card ksvx-workbench" id="replaysKsvxWorkbench">
-      <div class="section-header" style="margin-bottom: 12px;">
-        <div>
+      <div class="ksvx-workbench-head">
+        <div class="ksvx-workbench-copy">
           <h2 class="section-title">${esc(kx.title)}</h2>
           <p class="section-sub">${esc(kx.sub)}</p>
         </div>
-      </div>
-
-      <div class="ksvx-actions">
-        <button type="button" class="btn btn-primary" id="portalKsvxSampleBtn">${esc(kx.sampleBtn)}</button>
-      </div>
-
-      <div class="ksvx-links">
-        ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(kx.specLinkLabel), "card-link")}
-        <a class="card-link" href="#/engine">${esc(kx.engineLinkLabel)}</a>
+        <div class="ksvx-actions">
+          <button type="button" class="btn btn-primary" id="portalKsvxSampleBtn">${esc(kx.sampleBtn)}</button>
+        </div>
       </div>
 
       ${statusText ? `
@@ -2055,6 +2049,11 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
           </div>
         </div>
       ` : ""}
+
+      <div class="ksvx-links">
+        ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(kx.specLinkLabel), "card-link")}
+        <a class="card-link" href="#/engine">${esc(kx.engineLinkLabel)}</a>
+      </div>
     </section>
   `;
 }
@@ -2073,25 +2072,29 @@ function renderReplaysView(state, siteConfig, t) {
     </section>
 
     <div class="container page-body">
-      <section class="card replays-wip-card" id="replaysWipCard">
-        <span class="replays-wip-badge">${esc(rp.wipBadge)}</span>
-        <h2 class="replays-wip-title">${esc(rp.wipTitle)}</h2>
-        <p class="replays-wip-body">${esc(rp.wipBody)}</p>
-        <div class="replays-wip-actions">
-          <a class="btn btn-primary" href="#/quickstart">${esc(rp.ctaTrain)}</a>
-          <a class="btn" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
-        </div>
-      </section>
+      <div class="replays-stack">
+        <section class="card replays-wip-card" id="replaysWipCard">
+          <div class="replays-wip-main">
+            <span class="replays-wip-badge">${esc(rp.wipBadge)}</span>
+            <h2 class="replays-wip-title">${esc(rp.wipTitle)}</h2>
+            <p class="replays-wip-body">${esc(rp.wipBody)}</p>
+          </div>
+          <div class="replays-wip-actions">
+            <a class="btn btn-primary" href="#/quickstart">${esc(rp.ctaTrain)}</a>
+            <a class="btn" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
+          </div>
+        </section>
 
-      ${renderReplaysKsvxWorkbench(state, siteConfig, t)}
+        ${renderReplaysKsvxWorkbench(state, siteConfig, t)}
 
-      <section class="card original-game-notice" id="replaysOriginalGameNotice">
-        <h3>${esc(rp.originalGameTitle)}</h3>
-        <p class="original-game-body">
-          ${esc(rp.originalGameBeforeCode)}<code>.ksv</code>${esc(rp.originalGameBetweenCodeAndLink)}${extLink(officialHref, esc(rp.originalGameLinkLabel), "", { nofollow: true })}${esc(rp.originalGameAfterLink)}
-        </p>
-        <p class="original-game-disclaimer">${esc(rp.originalGameDisclaimer)}</p>
-      </section>
+        <section class="card original-game-notice" id="replaysOriginalGameNotice">
+          <h3>${esc(rp.originalGameTitle)}</h3>
+          <p class="original-game-body">
+            ${esc(rp.originalGameBeforeCode)}<code>.ksv</code>${esc(rp.originalGameBetweenCodeAndLink)}${extLink(officialHref, esc(rp.originalGameLinkLabel), "", { nofollow: true })}${esc(rp.originalGameAfterLink)}
+          </p>
+          <p class="original-game-disclaimer">${esc(rp.originalGameDisclaimer)}</p>
+        </section>
+      </div>
     </div>
   `;
 }
