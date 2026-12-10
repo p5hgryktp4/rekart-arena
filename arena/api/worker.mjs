@@ -1656,6 +1656,12 @@ export function isConfidentialChannelOpen(env = {}) {
   return String(env.ALLOW_PREP_CONFIDENTIAL || "").trim() === "1";
 }
 
+export function isBattleBoardsOpen(env = {}) {
+  const phase = String(env.SEASON_PHASE || "phase0_prep").trim();
+  if (phase === "phase1_live") return true;
+  return String(env.ALLOW_PREP_BATTLE || "").trim() === "1";
+}
+
 export function normalizeBoardId(raw) {
   const clean = String(raw || "").trim();
   if (!clean) return null;
@@ -2026,6 +2032,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       binaryUploadMode: uploadCaps.mode,
       privacyModes: PRIVACY_MODES,
       confidentialChannelOpen: isConfidentialChannelOpen(env),
+      battleBoardsOpen: isBattleBoardsOpen(env),
       confidentialBatchSchedule: CONFIDENTIAL_BATCH_SCHEDULE,
       zeroKnowledge: true,
       authRequired: true,
@@ -2968,6 +2975,16 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         400
       );
     }
+    if (BATTLE_BOARD_IDS.has(board) && !isBattleBoardsOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+        },
+        503
+      );
+    }
 
     let trackId = null;
     if (board === "single_tt") {
@@ -3367,6 +3384,16 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         400
       );
     }
+    if (BATTLE_BOARD_IDS.has(board) && !isBattleBoardsOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+        },
+        503
+      );
+    }
 
     let trackId = null;
     if (board === "single_tt") {
@@ -3699,6 +3726,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       await cleanupUploadSession(store, r2Bucket, session);
       return jsonResponse({ ok: false, code: "UPLOAD_EXPIRED", error: "Upload session has expired" }, 410);
     }
+    if (BATTLE_BOARD_IDS.has(session.board) && !isBattleBoardsOpen(env)) {
+      await cleanupUploadSession(store, r2Bucket, session);
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: `Battle board "${session.board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+        },
+        503
+      );
+    }
     if (session.uploadMode === "r2_presigned_put") {
       return jsonResponse(
         {
@@ -3864,6 +3902,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (Number(session.expiresAtMs) <= nowMs) {
       await cleanupUploadSession(store, r2Bucket, session);
       return jsonResponse({ ok: false, code: "UPLOAD_EXPIRED", error: "Upload session has expired" }, 410);
+    }
+    if (BATTLE_BOARD_IDS.has(session.board) && !isBattleBoardsOpen(env)) {
+      await cleanupUploadSession(store, r2Bucket, session);
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: `Battle board "${session.board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+        },
+        503
+      );
     }
 
     // Re-check UTC+8 daily quota before verification & promotion

@@ -864,7 +864,7 @@ async function run() {
       "本地一键检查",
       "自选加密提交评测",
       "标准提交（不加密，立即出分）",
-      "硬件加密提交（主办方看不到明文，每 24 小时于每日 20:00 UTC+8 统一批处理出分）",
+      "硬件加密提交（主办方看不到明文，每 24 小时于每日 20:00 UTC+8 统一批处理出分；注：阶段 0 热身期仅开放标准提交，硬件加密通道待阶段 1 开放）",
       "不要替我默认选择",
       "初始化我自己的初始采样函数",
       "城镇高速公路 `village_R01`",
@@ -1704,9 +1704,13 @@ async function run() {
       assert.equal(cssSrc.includes(deadCss), false, `styles.css must remove dead selector ${deadCss}`);
     }
     // P2.7: en buildAiPrompt no backticks around (white-box) & meta.description parity
+    const zhPrompt = getLocaleBundle("zh").quickstart.buildAiPrompt(cfg);
     const enPrompt = getLocaleBundle("en").quickstart.buildAiPrompt(cfg);
     const koPrompt = getLocaleBundle("ko").quickstart.buildAiPrompt(cfg);
     assert.equal(enPrompt.includes("`(white-box)`"), false, "en buildAiPrompt must not wrap (white-box) in backticks");
+    assert.ok(zhPrompt.includes("阶段 0 热身期仅开放标准提交") && zhPrompt.includes("待阶段 1 开放"), "zh prompt must clarify Stage 0 standard-only channel");
+    assert.ok(enPrompt.includes("Stage 0 warmup accepts Standard uploads only") && enPrompt.includes("opens in Stage 1"), "en prompt must clarify Stage 0 standard-only channel");
+    assert.ok(koPrompt.includes("단계 0 워밍업 기간에는 표준 제출만 열려 있으며") && koPrompt.includes("단계 1에 개방됩니다"), "ko prompt must clarify Stage 0 standard-only channel");
     assert.ok(enPrompt.includes("initialize my own starter sampler") && enPrompt.includes("Village Expressway `village_R01`") && enPrompt.includes("do not proactively push me onto multiple tracks") && enPrompt.includes("--track village_R01") && enPrompt.includes("actionable improvement suggestions"));
     assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("빌리지 고가의 질주 `village_R01`") && koPrompt.includes("여러 트랙 주행을 먼저 권하지") && koPrompt.includes("--track village_R01") && koPrompt.includes("개선 제안"));
     assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));

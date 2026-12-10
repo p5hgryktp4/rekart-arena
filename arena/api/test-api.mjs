@@ -200,6 +200,7 @@ function makeMockEnv(kv) {
     SEASON_PHASE: "phase0_prep",
     ENCLAVE_MODE: "gateway_prep",
     ALLOW_PREP_CONFIDENTIAL: "1",
+    ALLOW_PREP_BATTLE: "1",
     JUDGE_RUNNER_SECRET: "test-judge-runner-secret-0123456789",
     TEE_PUBLIC_KEY_PEM: rsa.publicKey,
     TEE_MEASUREMENT_SHA256: "a".repeat(64),
@@ -2370,6 +2371,7 @@ async function main() {
     const warmEnv = {
       ...makeMockEnv(warmKv),
       ALLOW_PREP_CONFIDENTIAL: "0",
+      ALLOW_PREP_BATTLE: "0",
       JUDGE_DISPATCH_REPO: "p5hgryktp4/rekart-arena-ops",
       GITHUB_DISPATCH_TOKEN: "ghp_test_dispatch_token_1234567890",
     };
@@ -2389,6 +2391,7 @@ async function main() {
     const warmHealth = await (await warmFetch("https://api.arena.rekart.racing/v1/health")).json();
     assert.equal(warmHealth.version, "1.3.0");
     assert.equal(warmHealth.confidentialChannelOpen, false);
+    assert.equal(warmHealth.battleBoardsOpen, false);
     assert.equal(warmHealth.endpoints.leaderboard, "/v1/leaderboard");
 
     const warmExp = Math.floor(warmNow / 1000) + 7200;
@@ -2430,6 +2433,82 @@ async function main() {
     });
     assert.equal(confBlockedBin.status, 503);
     assert.equal((await confBlockedBin.json()).code, "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET");
+
+    // 21a2. Battle boards fail closed with 503 BATTLE_BOARD_NOT_OPEN_YET in Stage 0 (zero quota charge),
+    //       and open automatically when SEASON_PHASE === "phase1_live"
+    for (const blockedBattleBoard of ["battle_single", "battle_classic", "battle_hard"]) {
+      const batBlockedSmall = await warmFetch("https://api.arena.rekart.racing/v1/submissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+        body: JSON.stringify({
+          schema: UPLOAD_REQUEST_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board: blockedBattleBoard,
+          team: "apex-zero",
+          packageBase64: Buffer.from("PK\x03\x04battle").toString("base64"),
+          packageSha256: crypto.createHash("sha256").update(Buffer.from("PK\x03\x04battle")).digest("hex"),
+        }),
+      });
+      assert.equal(batBlockedSmall.status, 503, `Stage 0 must block ${blockedBattleBoard} on /v1/submissions`);
+      assert.equal((await batBlockedSmall.json()).code, "BATTLE_BOARD_NOT_OPEN_YET");
+    }
+    const batBlockedBin = await warmFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "battle_single",
+        team: "apex-zero",
+        packageBytes: 1024,
+        packageSha256: "0".repeat(64),
+      }),
+    });
+    assert.equal(batBlockedBin.status, 503, "Stage 0 must block battle_single on /v1/submissions/uploads");
+    assert.equal((await batBlockedBin.json()).code, "BATTLE_BOARD_NOT_OPEN_YET");
+    const quotaAfterBlockedBattle = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/quota/apex-zero", {
+        headers: { Authorization: `Bearer ${alphaTok}` },
+      })
+    ).json();
+    assert.equal(quotaAfterBlockedBattle.used, 0, "Blocked Stage 0 battle upload must not deduct quota");
+    assert.equal(quotaAfterBlockedBattle.remaining, DAILY_COMPUTE_POINTS_LIMIT);
+    assert.equal(warmKv._map.size, 0, "Blocked Stage 0 battle uploads must not write any KV keys");
+    assert.equal(dispatchCalls.length, 0, "Blocked Stage 0 battle uploads must not trigger repository_dispatch");
+
+    const aliasBlocked = await warmFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "battle_classic_12",
+        team: "apex-zero",
+        packageBase64: Buffer.from("PK\x03\x04alias").toString("base64"),
+        packageSha256: crypto.createHash("sha256").update(Buffer.from("PK\x03\x04alias")).digest("hex"),
+      }),
+    });
+    assert.equal(aliasBlocked.status, 400, "Alias battle board ID must be rejected as INVALID_BOARD");
+    assert.equal((await aliasBlocked.json()).code, "INVALID_BOARD");
+
+    const defaultProdEnv = { ...warmEnv };
+    delete defaultProdEnv.ALLOW_PREP_BATTLE;
+    const defaultProdHealth = await (
+      await handleArenaApiRequest(new Request("https://api.arena.rekart.racing/v1/health"), defaultProdEnv, warmNow)
+    ).json();
+    assert.equal(defaultProdHealth.battleBoardsOpen, false, "Production default without ALLOW_PREP_BATTLE must close battle boards");
+
+    const p1Health = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/health"),
+        { ...warmEnv, SEASON_PHASE: "phase1_live" },
+        warmNow
+      )
+    ).json();
+    assert.equal(p1Health.battleBoardsOpen, true, "Stage 1 phase1_live must automatically open battle boards");
 
     // 21b. POST /v1/admin/teams/seed (auth required, idempotent, preserves existing real teams)
     const unauthSeed = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
