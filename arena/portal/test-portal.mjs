@@ -866,6 +866,8 @@ async function run() {
       "标准提交（不加密，立即出分）",
       "硬件加密提交（主办方看不到明文，每 24 小时于每日 20:00 UTC+8 统一批处理出分）",
       "不要替我默认选择",
+      "初始化我自己的初始采样函数",
+      "具体可执行的改进建议",
       "node arena/cli/rekart-arena.mjs init --demo",
       "node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot",
       "采样函数输入",
@@ -1700,7 +1702,10 @@ async function run() {
     }
     // P2.7: en buildAiPrompt no backticks around (white-box) & meta.description parity
     const enPrompt = getLocaleBundle("en").quickstart.buildAiPrompt(cfg);
+    const koPrompt = getLocaleBundle("ko").quickstart.buildAiPrompt(cfg);
     assert.equal(enPrompt.includes("`(white-box)`"), false, "en buildAiPrompt must not wrap (white-box) in backticks");
+    assert.ok(enPrompt.includes("initialize my own starter sampler") && enPrompt.includes("actionable improvement suggestions"));
+    assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("개선 제안"));
     assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));
     assert.ok(getLocaleBundle("ko").meta.description.includes("8인 대결"));
 
