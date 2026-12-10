@@ -16,6 +16,11 @@
  * and browsers.
  */
 
+import {
+  createSandboxWorldQueryEngine,
+  extractDynamicWorldSnapshot,
+} from "./arena-world-geometry.js";
+
 export const ARENA_ENGINE_CONTRACT_VERSION = 1;
 export const ARENA_PUBLIC_FRAME_SCHEMA = "rekart-arena-public-frame/v2";
 export const ARENA_STEP_DT_MS = 32;
@@ -192,7 +197,17 @@ export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } =
     driftGauge: Number(src.driftGauge) || 0,
     nitroSlots: Number(src.nitroSlots) || 0,
     boostActive: Boolean(src.boostActive),
+    boostRemainingMs: Number(src.boostRemainingMs) || 0,
     miniBoostReady: Boolean(src.miniBoostReady),
+    miniBoostWindowMs: Number(src.miniBoostWindowMs) || 0,
+    miniBoostActiveMs: Number(src.miniBoostActiveMs) || 0,
+    dualBoostActive: Boolean(src.dualBoostActive),
+    wallContact: Boolean(src.wallContact),
+    wallContactCount: Number(src.wallContactCount) || 0,
+    groundSurfaceCode: Number(src.groundSurfaceCode) || 0,
+    groundEventKind: Number(src.groundEventKind) || 0,
+    courseElementId: Number.isInteger(Number(src.courseElementId)) ? Number(src.courseElementId) : -1,
+    steerAngleRad: Number(src.steerAngleRad) || 0,
     exceedGauge: Number(src.exceedGauge) || 0,
     exceedActive: Boolean(src.exceedActive),
     lap: Number(src.lap) || 0,
@@ -270,10 +285,19 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
     nitroSlots = Number(s.boosterCount);
   }
 
-  const miniBoostReady = Boolean(
-    (telem && Number(telem.instantBoostOpportunityS) > 0) ||
-    Number(s.instantBoostOpportunityTimer) > 0
-  );
+  const miniBoostWindowS = telem
+    ? (Number(telem.instantBoostOpportunityS) || 0)
+    : (Number(s.instantBoostOpportunityTimer) || 0);
+  const miniBoostReady = miniBoostWindowS > 0;
+  const miniBoostActiveS = telem ? (Number(telem.instantBoostActiveS) || 0) : 0;
+  const boostRemainingMs = telem ? (Number(telem.boostRemainingMs) || 0) : 0;
+  const dualBoostActive = Boolean(telem && telem.dualActive);
+  const wallContactCount = telem ? (Number(telem.wallContacts) || 0) : 0;
+  const wallContact = Boolean((telem && telem.wallEventFired) || wallContactCount > 0);
+  const groundSurfaceCode = telem ? (Number(telem.surfaceLastCode) || 0) : 0;
+  const groundEventKind = telem ? (Number(telem.surfaceLastKind) || 0) : 0;
+  const steerAngleRad = telem && Number.isFinite(Number(telem.steerAngleRad)) ? Number(telem.steerAngleRad) : 0;
+  let courseElementId = telem && Number.isInteger(telem.railCurrentElement) ? telem.railCurrentElement : -1;
 
   const resolvedSha = engineSha256 || (health && typeof health.sha256 === "string" ? health.sha256 : "");
 
@@ -291,6 +315,9 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
     lapProgress = s.finished
       ? 1.0
       : Math.max(0, Math.min(0.9999, railHealth.graphCurrentElement / railHealth.graphElementCount));
+    if (courseElementId < 0) {
+      courseElementId = railHealth.graphCurrentElement;
+    }
   }
 
   return normalizePublicFrameState(
@@ -312,7 +339,17 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
       driftGauge,
       nitroSlots,
       boostActive: Boolean(telem ? telem.boostActive : s.boostActive),
+      boostRemainingMs,
       miniBoostReady,
+      miniBoostWindowMs: miniBoostWindowS > 0 ? miniBoostWindowS * 1000 : 0,
+      miniBoostActiveMs: miniBoostActiveS > 0 ? miniBoostActiveS * 1000 : 0,
+      dualBoostActive,
+      wallContact,
+      wallContactCount,
+      groundSurfaceCode,
+      groundEventKind,
+      courseElementId,
+      steerAngleRad,
       exceedGauge: Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0,
       exceedActive: Boolean(s.exceedActive),
       lap: Number.isFinite(Number(s.lap)) ? Number(s.lap) : 0,
@@ -401,11 +438,41 @@ export async function createArenaEngine(options = {}) {
   let backend = options.backend || null;
   let initialized = Boolean(backend && typeof backend.health === "function" && backend.health().ok);
   let staticGeometry = options.staticGeometry || options.trackTopology || null;
+  let localQueryEngine = null;
+  let localQueryEngineWorld = null;
   let engineSha256 = String(options.engineSha256 || "");
   let startLineSeeded = false;
   let hasOfficialCourseGraph = false;
   let obstacleRuntime = null;
   let obstacleTimeMs = 0;
+
+  function ensureLocalQueryEngine() {
+    if (!staticGeometry) return null;
+    if (localQueryEngine === null || localQueryEngineWorld !== staticGeometry) {
+      localQueryEngineWorld = staticGeometry;
+      localQueryEngine = createSandboxWorldQueryEngine(staticGeometry);
+    }
+    return localQueryEngine;
+  }
+
+  function hasExtractedMeshWorld() {
+    return Boolean(
+      staticGeometry &&
+      staticGeometry.positions instanceof Float32Array &&
+      staticGeometry.indices instanceof Uint32Array &&
+      staticGeometry.indices.length >= 3
+    );
+  }
+
+  function getDynamicWorld(opts = {}) {
+    return extractDynamicWorldSnapshot(obstacleRuntime, {
+      timeMs: obstacleTimeMs,
+      includeObstacleTriangles: Boolean(opts && opts.includeObstacleTriangles === true),
+      includeMovableSurfaces: !(opts && opts.includeMovableSurfaces === false),
+      includeEventZones: !(opts && opts.includeEventZones === false),
+      opponents: Array.isArray(opts && opts.opponents) ? opts.opponents : [],
+    });
+  }
 
   const requireBackend = () => {
     if (!backend) {
@@ -620,12 +687,26 @@ export async function createArenaEngine(options = {}) {
       const b = requireBackend();
       return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: ARENA_STEP_DT_MS });
     },
-    // Arena v2 read-only geometry query primitives (native Z-up, zero duplication)
-    queryRaysBatch(originsZUp, dirsZUp, maxDist, flags = 0) {
+    // Arena v3 read-only geometry query primitives (native Z-up; supports all-hits, multi-layer, non-ray, dynamic obstacles & semantics)
+    getDynamicWorld,
+    getQueryEngine() {
+      const qe = ensureLocalQueryEngine();
+      if (qe && obstacleRuntime) {
+        qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+      }
+      return qe;
+    },
+    queryRaysBatch(originsZUp, dirsZUp, maxDist, optsOrFlags = 0) {
+      if (hasExtractedMeshWorld()) {
+        const qe = ensureLocalQueryEngine();
+        if (obstacleRuntime) qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+        return qe.queryRaysBatch(originsZUp, dirsZUp, maxDist, optsOrFlags);
+      }
       const b = requireBackend();
       if (typeof b.queryTrackRay !== "function") {
         throw new Error("rekart_phys backend does not expose queryTrackRay");
       }
+      const flags = optsOrFlags && typeof optsOrFlags === "object" ? (Number(optsOrFlags.flags) || 0) : (Number(optsOrFlags) || 0);
       const n = Math.min(originsZUp.length, dirsZUp.length);
       const out = new Array(n);
       for (let i = 0; i < n; i += 1) {
@@ -634,7 +715,19 @@ export async function createArenaEngine(options = {}) {
       }
       return out;
     },
-    queryHeightfieldBatch(pointsZUp, { zRefOffset = 50, maxDrop = 200, flags = 0 } = {}) {
+    queryRaysAllBatch(originsZUp, dirsZUp, maxDist, opts = {}) {
+      const qe = ensureLocalQueryEngine();
+      if (!qe) return [];
+      if (obstacleRuntime) qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+      return qe.queryRaysAllBatch(originsZUp, dirsZUp, maxDist, opts);
+    },
+    queryHeightfieldBatch(pointsZUp, opts = {}) {
+      if (hasExtractedMeshWorld()) {
+        const qe = ensureLocalQueryEngine();
+        if (obstacleRuntime) qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+        return qe.queryHeightfieldBatch(pointsZUp, opts);
+      }
+      const { zRefOffset = 50, maxDrop = 200, flags = 0 } = opts || {};
       const b = requireBackend();
       if (typeof b.queryTrackRay !== "function") {
         throw new Error("rekart_phys backend does not expose queryTrackRay");
@@ -661,11 +754,37 @@ export async function createArenaEngine(options = {}) {
       }
       return out;
     },
-    queryCourseNearest(pointZUp) {
+    queryAabbTriangles(min, max, opts = {}) {
+      const qe = ensureLocalQueryEngine();
+      if (!qe) return [];
+      if (obstacleRuntime) qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+      return qe.queryAabbTriangles(min, max, opts);
+    },
+    querySphereOverlap(center, radius, opts = {}) {
+      const qe = ensureLocalQueryEngine();
+      if (!qe) return [];
+      if (obstacleRuntime) qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+      return qe.querySphereOverlap(center, radius, opts);
+    },
+    queryNearestPoint(point, opts = {}) {
+      const qe = ensureLocalQueryEngine();
+      if (!qe) return { hit: false, distance: null, point: null, normal: null };
+      if (obstacleRuntime) qe.setDynamicWorld(getDynamicWorld({ includeObstacleTriangles: true }));
+      return qe.queryNearestPoint(point, opts);
+    },
+    queryCourseNearest(pointZUp, opts = {}) {
+      const qe = ensureLocalQueryEngine();
+      if (qe) return qe.queryCourseNearest(pointZUp, opts);
       const sections = staticGeometry && staticGeometry.routeSections;
       return projectPointOnRouteSectionsZUp(pointZUp, sections);
     },
+    queryCourseGraph() {
+      return staticGeometry && staticGeometry.courseGraph ? staticGeometry.courseGraph : null;
+    },
     getStaticGeometry() {
+      return staticGeometry;
+    },
+    getTrackWorld() {
       return staticGeometry;
     },
     dispose() {
@@ -674,6 +793,8 @@ export async function createArenaEngine(options = {}) {
       }
       initialized = false;
       staticGeometry = null;
+      localQueryEngine = null;
+      localQueryEngineWorld = null;
     },
   };
 }

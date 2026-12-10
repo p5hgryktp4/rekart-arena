@@ -247,6 +247,7 @@ const ZH_BUNDLE = Object.freeze({
   timeTrialBoards: [
     {
       id: "tt_single",
+      shortLabel: "单图最速",
       name: "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
       scope: "任意单图 10 次取最快 · 6 档段位",
       cost: "1 点/次",
@@ -254,6 +255,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     {
       id: "tt_weekly_3",
+      shortLabel: "每周随机 3 图",
       name: "每周随机 3 图最速（每周一 00:00 UTC+8 自动换图）",
       scope: "本周随机 3 图总用时 · 周榜归档",
       cost: "2 点/次",
@@ -261,6 +263,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     {
       id: "tt_classic_12",
+      shortLabel: "经典 12 图",
       name: "经典竞速随机最速（12 图总时）",
       scope: "12 张经典赛道总用时 · 6 档段位",
       cost: "5 点/次",
@@ -268,6 +271,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     {
       id: "tt_hard_19",
+      shortLabel: "困难 19 图",
       name: "困难图随机最速（19 图总时）",
       scope: "19 张困难竞速图总用时 · 6 档段位",
       cost: "5 点/次",
@@ -275,6 +279,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     {
       id: "tt_all_141",
+      shortLabel: "全 141 图",
       name: "全竞速图最速（141 图总时）",
       scope: "141 张竞速赛道总用时 · 6 档段位",
       cost: "20 点/次",
@@ -284,6 +289,7 @@ const ZH_BUNDLE = Object.freeze({
   battleBoards: [
     {
       id: "battle_single",
+      shortLabel: "单图对抗",
       name: "单图 8 车对抗（城镇高速公路）",
       scope: "32 强活跃池 · 每日 6 轮 · 6 档段位",
       cost: "更新模型 5 点",
@@ -291,6 +297,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     {
       id: "battle_classic_12",
+      shortLabel: "经典 12 图",
       name: "经典竞速随机 8 车对抗（12 图轮换）",
       scope: "32 强活跃池 · 12 图轮换 · 6 档段位",
       cost: "更新模型 5 点",
@@ -298,6 +305,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     {
       id: "battle_hard_19",
+      shortLabel: "困难 19 图",
       name: "困难图随机 8 车对抗（19 图轮换）",
       scope: "32 强活跃池 · 19 图轮换 · 6 档段位",
       cost: "更新模型 5 点",
@@ -379,8 +387,25 @@ const ZH_BUNDLE = Object.freeze({
     registerAuthErrorGeneric: "验证未完成或网关尚未配置对应登录服务，请稍后重试。",
     registerEmailErrorGeneric: "验证码发送或校验失败，请确认邮箱格式与验证码后重试。",
     boardsTitle: "榜单总览",
-    boardsSub: "共 8 个常驻公开榜单（青铜→王者 6 档分组），正式赛期间每日开放高光对局在线观赛与复盘",
+    boardsSub: "选择下方赛项查看对应榜单（ReKart 主榜与 KartSim 独立分榜严格隔离）",
     engineSwitchAria: "切换物理引擎榜单",
+    boardSwitchAria: "切换竞赛榜单",
+    groupLabelTt: "计时赛",
+    groupLabelBattle: "8 车对抗",
+    colRank: "排名",
+    colTier: "段位",
+    colTeam: "队伍标识",
+    colTime: "最快用时",
+    colTimeWarmup: "用时（热身隐藏）",
+    colRating: "战力分",
+    colTag: "标记",
+    colPoolStatus: "状态",
+    emptyWarmupTt: "阶段 0 匿名热身计时榜已开放（仅显示排名、隐藏用时与回放，阶段 1 开赛默认清零）· 暂无上榜记录",
+    emptyStage0Battle: "阶段 1 正式开赛后开启（32 强活跃池 · 每日自动打榜 6 轮）",
+    emptyOfficial: "暂无上榜记录 · 完成下方报名并上传模型后即刻入榜",
+    rulesLinkText: "完整赛制与升降级规则 →",
+    ksvShortBefore: "阶段 1 提供网页回放及 ",
+    ksvShortAfter: " 下载",
     ttGroupTitle: "离线计时赛榜单（5 项 · 讨论期热身仅显排名，阶段 1 正式计分）",
     tasFilterAria: "计时赛成绩筛选",
     ttGroupNote1: "每次提交立即开跑，每张赛道跑 10 次取最快成绩（多图计时任一赛道 10 次均未完赛即失败）；单图支持主推城镇高速公路及全部 141 张竞速图，每周一自动轮换 3 张随机图；不禁止辅助脚本（TAS），系统自动识别并打上 ",
@@ -684,7 +709,7 @@ const ZH_BUNDLE = Object.freeze({
       {
         file: "sampler.mjs",
         role: "前置采样程序（也可编译为 .wasm）",
-        summary: "每步读取赛车状态（对抗赛含对手公开位姿与速度）及 4 个只读赛道几何查询，整理成你自定义的数值特征传给模型。",
+        summary: "每步读取赛车状态（对抗赛含对手公开位姿与速度）与完整脱敏纯物理赛道世界（含岔路拓扑、路面/加速带语义与动态障碍），可零射线自建采样或调内置多命中几何库。",
       },
       {
         file: "model.onnx",
@@ -700,7 +725,7 @@ const ZH_BUNDLE = Object.freeze({
     modelLimitRows: [
       {
         item: "采样函数输入",
-        limit: "当前帧公开赛车状态（位姿、速度、漂移/氮气/超载与小喷窗口；对抗赛含对手公开位姿速度）及 4 个只读赛道几何查询接口（批量射线、批量高度场、最近中心线、静态几何）",
+        limit: "当前帧公开赛车状态（位姿、速度、接触/路面材质、漂移/氮气/超载与小喷窗口；对抗赛含对手公开位姿速度）+ 完整脱敏纯物理赛道世界（静态碰撞与触发三角网格、全岔路近道拓扑、动态障碍与活动路面；不提供像素画面）；做不做射线完全自由，内置可选多命中射线、多层高度场与局部球体/包围盒/最近点几何工具，统一计入单步 0.5 毫秒预算",
       },
       {
         item: "采样函数输出",
@@ -1053,6 +1078,7 @@ const EN_BUNDLE = Object.freeze({
   timeTrialBoards: [
     {
       id: "tt_single",
+      shortLabel: "Single Track",
       name: "Single Track Best (Featured Village Expressway · All 141 Speed Tracks)",
       scope: "Best of 10 runs on any speed track · 6 Tiers",
       cost: "1 pt / run",
@@ -1060,6 +1086,7 @@ const EN_BUNDLE = Object.freeze({
     },
     {
       id: "tt_weekly_3",
+      shortLabel: "Weekly 3",
       name: "Weekly Random 3 Tracks (Rotates Mon 00:00 UTC+8)",
       scope: "3-track weekly total time · Weekly archive",
       cost: "2 pts / run",
@@ -1067,6 +1094,7 @@ const EN_BUNDLE = Object.freeze({
     },
     {
       id: "tt_classic_12",
+      shortLabel: "Classic 12",
       name: "Classic Speed Random (12-Track Total)",
       scope: "Total time across 12 classic tracks · 6 Tiers",
       cost: "5 pts / run",
@@ -1074,6 +1102,7 @@ const EN_BUNDLE = Object.freeze({
     },
     {
       id: "tt_hard_19",
+      shortLabel: "Hard 19",
       name: "Hard Speed Random (19-Track Total)",
       scope: "Total time across 19 hard speed tracks · 6 Tiers",
       cost: "5 pts / run",
@@ -1081,6 +1110,7 @@ const EN_BUNDLE = Object.freeze({
     },
     {
       id: "tt_all_141",
+      shortLabel: "All 141",
       name: "All Speed Tracks (141-Track Total)",
       scope: "Total time across all 141 speed tracks · 6 Tiers",
       cost: "20 pts / run",
@@ -1090,6 +1120,7 @@ const EN_BUNDLE = Object.freeze({
   battleBoards: [
     {
       id: "battle_single",
+      shortLabel: "Single Battle",
       name: "Single Track 8-Car Battle (Village Expressway)",
       scope: "32-slot active pool · 6 daily rounds · 6 Tiers",
       cost: "5 pts / model update",
@@ -1097,6 +1128,7 @@ const EN_BUNDLE = Object.freeze({
     },
     {
       id: "battle_classic_12",
+      shortLabel: "Classic 12",
       name: "Classic Speed 8-Car Battle (12-Track Rotation)",
       scope: "32-slot active pool · 12-track rotation · 6 Tiers",
       cost: "5 pts / model update",
@@ -1104,6 +1136,7 @@ const EN_BUNDLE = Object.freeze({
     },
     {
       id: "battle_hard_19",
+      shortLabel: "Hard 19",
       name: "Hard Speed 8-Car Battle (19-Track Rotation)",
       scope: "32-slot active pool · 19-track rotation · 6 Tiers",
       cost: "5 pts / model update",
@@ -1185,8 +1218,25 @@ const EN_BUNDLE = Object.freeze({
     registerAuthErrorGeneric: "Verification was cancelled or the selected auth provider is not yet configured on the gateway.",
     registerEmailErrorGeneric: "Could not send or verify the email code—please check your address and code and try again.",
     boardsTitle: "Leaderboard Overview",
-    boardsSub: "8 permanent public boards (Bronze → Challenger 6 tiers) with daily online match replays in Stage 1",
+    boardsSub: "Select an event below to view its standings (ReKart primary and KartSim separate boards never mix)",
     engineSwitchAria: "Switch physics engine leaderboard",
+    boardSwitchAria: "Switch competition leaderboard",
+    groupLabelTt: "Time Trial",
+    groupLabelBattle: "8-Car Battle",
+    colRank: "#",
+    colTier: "Tier",
+    colTeam: "Team",
+    colTime: "Best Time",
+    colTimeWarmup: "Time (Hidden)",
+    colRating: "Rating",
+    colTag: "Tag",
+    colPoolStatus: "Pool",
+    emptyWarmupTt: "Stage 0 Anonymous Warmup Time Trial Ranking is open (rank only, times & replays hidden, resets to zero at Stage 1 launch) · No entries yet",
+    emptyStage0Battle: "Opens at Stage 1 launch (32-slot active pool · 6 automated daily rounds)",
+    emptyOfficial: "No entries yet · Register below and upload a model to appear here",
+    rulesLinkText: "Full rules & tiers →",
+    ksvShortBefore: "Stage 1 includes browser replays & ",
+    ksvShortAfter: " downloads",
     ttGroupTitle: "Offline Time Trial Boards (5 Boards · Stage 0 Rank-Only Warmup, Stage 1 Official)",
     tasFilterAria: "Filter time trial entries",
     ttGroupNote1: "Every submission runs immediately with 10 attempts per track (fastest finish counts; 0/10 finishes on any track fails multi-track runs). Single Track supports featured Village Expressway plus all 141 speed tracks, and Weekly Random draws 3 fresh tracks every Monday. Tool-assisted runs (TAS) are allowed and auto-labeled ",
@@ -1490,7 +1540,7 @@ const EN_BUNDLE = Object.freeze({
       {
         file: "sampler.mjs",
         role: "Feature Sampler (or .wasm)",
-        summary: "Reads public vehicle state (plus opponent pose & velocity in battles) and 4 read-only track geometry queries each step, packing your custom numeric tensor for the model.",
+        summary: "Reads public vehicle state (plus opponent pose & velocity in battles) and the full anonymized pure-physics track world (branching topology, surface/event tags & dynamic obstacles)—use zero-ray custom math or built-in multi-hit geometry helpers freely.",
       },
       {
         file: "model.onnx",
@@ -1506,7 +1556,7 @@ const EN_BUNDLE = Object.freeze({
     modelLimitRows: [
       {
         item: "Sampler Inputs",
-        limit: "Public per-step vehicle state (pose, velocity, drift/nitro/Exceed and mini-boost windows; plus public opponent pose & velocity in battles) and 4 read-only track geometry queries (batch rays, batch heightfield, nearest centerline, static mesh)",
+        limit: "Public per-step vehicle state (pose, velocity, contact/surface tags, drift/nitro/Exceed and mini-boost windows; plus public opponent pose & velocity in battles) + full anonymized pure-physics track world (collidable & trigger meshes, full branching shortcut topology, dynamic obstacles & movable surfaces; no RGB camera pixels). Rays are completely optional—build zero-ray custom features or use built-in multi-hit ray, multi-layer heightfield, sphere/box/nearest-point helpers under the unified 0.5 ms per-step budget",
       },
       {
         item: "Sampler Output",
@@ -1859,6 +1909,7 @@ const KO_BUNDLE = Object.freeze({
   timeTrialBoards: [
     {
       id: "tt_single",
+      shortLabel: "단일 트랙",
       name: "단일 트랙 최속 (추천 빌리지 고가의 질주 · 전체 141 스피드 트랙)",
       scope: "임의 스피드 트랙 10회 중 최고 기록 · 6단계 티어",
       cost: "회당 1포인트",
@@ -1866,6 +1917,7 @@ const KO_BUNDLE = Object.freeze({
     },
     {
       id: "tt_weekly_3",
+      shortLabel: "주간 3트랙",
       name: "주간 랜덤 3트랙 최속 (매주 월요일 00:00 UTC+8 자동 교체)",
       scope: "금주 랜덤 3트랙 총 주행 시간 · 주간 아카이브",
       cost: "회당 2포인트",
@@ -1873,6 +1925,7 @@ const KO_BUNDLE = Object.freeze({
     },
     {
       id: "tt_classic_12",
+      shortLabel: "클래식 12",
       name: "클래식 스피드 랜덤 최속 (12트랙 합산)",
       scope: "12개 클래식 트랙 총 주행 시간 · 6단계 티어",
       cost: "회당 5포인트",
@@ -1880,6 +1933,7 @@ const KO_BUNDLE = Object.freeze({
     },
     {
       id: "tt_hard_19",
+      shortLabel: "어려움 19",
       name: "어려움 랜덤 최속 (19트랙 합산)",
       scope: "19개 어려움 스피드 트랙 총 주행 시간 · 6단계 티어",
       cost: "회당 5포인트",
@@ -1887,6 +1941,7 @@ const KO_BUNDLE = Object.freeze({
     },
     {
       id: "tt_all_141",
+      shortLabel: "전체 141",
       name: "전체 스피드 트랙 최속 (141트랙 합산)",
       scope: "141개 스피드 트랙 총 주행 시간 · 6단계 티어",
       cost: "회당 20포인트",
@@ -1896,6 +1951,7 @@ const KO_BUNDLE = Object.freeze({
   battleBoards: [
     {
       id: "battle_single",
+      shortLabel: "단일 대결",
       name: "단일 트랙 8인 대결 (빌리지 고가의 질주)",
       scope: "32강 활성 풀 · 매일 6라운드 · 6단계 티어",
       cost: "모델 갱신 5포인트",
@@ -1903,6 +1959,7 @@ const KO_BUNDLE = Object.freeze({
     },
     {
       id: "battle_classic_12",
+      shortLabel: "클래식 12",
       name: "클래식 스피드 8인 대결 (12트랙 순환)",
       scope: "32강 활성 풀 · 12트랙 순환 · 6단계 티어",
       cost: "모델 갱신 5포인트",
@@ -1910,6 +1967,7 @@ const KO_BUNDLE = Object.freeze({
     },
     {
       id: "battle_hard_19",
+      shortLabel: "어려움 19",
       name: "어려움 랜덤 8인 대결 (19트랙 순환)",
       scope: "32강 활성 풀 · 19트랙 순환 · 6단계 티어",
       cost: "모델 갱신 5포인트",
@@ -1991,8 +2049,25 @@ const KO_BUNDLE = Object.freeze({
     registerAuthErrorGeneric: "인증이 취소되었거나 게이트웨이에 해당 로그인 설정이 아직 완료되지 않았습니다.",
     registerEmailErrorGeneric: "이메일 인증 코드 전송 또는 확인에 실패했습니다. 주소와 코드를 확인 후 다시 시도해 주세요.",
     boardsTitle: "순위표 개요",
-    boardsSub: "총 8개 상시 공개 순위표(브론즈→챌린저 6단계 티어) · 단계 1 개막 후 매일 하이라이트 온라인 리플레이 제공",
+    boardsSub: "아래에서 종목을 선택해 해당 순위표를 확인하세요 (ReKart와 KartSim은 엄격 분리)",
     engineSwitchAria: "물리 엔진 순위표 전환",
+    boardSwitchAria: "대회 순위표 전환",
+    groupLabelTt: "타임어택",
+    groupLabelBattle: "8인 대결",
+    colRank: "순위",
+    colTier: "티어",
+    colTeam: "팀 식별자",
+    colTime: "최고 기록",
+    colTimeWarmup: "기록 (비공개)",
+    colRating: "레이팅",
+    colTag: "태그",
+    colPoolStatus: "상태",
+    emptyWarmupTt: "단계 0 익명 워밍업 타임어택 순위표 개방 중 (순위만 표시 · 기록/리플레이 비공개 · 단계 1 개막 시 초기화) · 등록 기록 없음",
+    emptyStage0Battle: "단계 1 정식 개막 후 오픈 (32강 활성 풀 · 매일 6라운드 자동 대결)",
+    emptyOfficial: "등록된 기록이 없습니다 · 아래에서 팀 신청 후 모델을 업로드하면 즉시 반영됩니다",
+    rulesLinkText: "전체 규정 · 티어 보기 →",
+    ksvShortBefore: "단계 1 웹 리플레이 및 ",
+    ksvShortAfter: " 다운로드 제공",
     ttGroupTitle: "오프라인 타임어택 순위표 (5종 · 단계 0 익명 워밍업 / 단계 1 정식 집계)",
     tasFilterAria: "타임어택 기록 필터",
     ttGroupNote1: "제출 즉시 실행되며 트랙당 10회 주행 중 최고 기록을 채택합니다(다중 트랙 중 한 트랙이라도 10회 모두 미완주 시 실패). 단일 트랙은 추천 빌리지 고가의 질주 외 141개 전체 스피드 트랙을 지원하며, 매주 월요일 3개 랜덤 트랙이 자동 교체됩니다. 보조 스크립트(TAS)는 허용되며 자동 감지 후 ",
@@ -2296,7 +2371,7 @@ const KO_BUNDLE = Object.freeze({
       {
         file: "sampler.mjs",
         role: "전처리 샘플러 (.wasm 지원)",
-        summary: "매 스텝 공개 차량 상태(대결 시 상대 위치·속도 포함)와 트랙 기하 조회 4종을 읽어 모델에 전달할 사용자 정의 수치 텐서를 구성합니다.",
+        summary: "매 스텝 공개 차량 상태(대결 시 상대 위치·속도 포함)와 비식별 순수 물리 트랙 월드(분기·지름길 토폴로지, 노면·가속대 태그, 동적 장애물 포함)를 읽어 무레이 커스텀 특징이나 내장 다중 히트 기하 도구로 자유롭게 텐서를 구성합니다.",
       },
       {
         file: "model.onnx",
@@ -2312,7 +2387,7 @@ const KO_BUNDLE = Object.freeze({
     modelLimitRows: [
       {
         item: "샘플러 입력",
-        limit: "현재 프레임 공개 차량 상태(위치·자세·속도·드리프트/부스터/익시드·순부 타이밍, 대결 시 상대 공개 위치·속도 포함) 및 읽기 전용 트랙 기하 조회 4종(배치 레이캐스트, 배치 높이맵, 최근접 중심선, 정적 지오메트리)",
+        limit: "현재 프레임 공개 차량 상태(위치·자세·속도·접촉/노면 속성·드리프트/부스터/익시드·순부 타이밍, 대결 시 상대 공개 위치·속도 포함) + 비식별 순수 물리 트랙 월드(충돌·트리거 삼각 메시, 전체 분기·지름길 토폴로지, 동적 장애물 및 이동 노면 포함, RGB 화면 픽셀 미제공). 레이캐스트 사용 여부는 완전 자유이며, 무레이 자체 연산이나 내장 다중 히트 레이·다층 높이맵·구/박스/최근접점 도구를 모두 단일 0.5ms 스텝 예산 안에서 자유롭게 사용할 수 있습니다",
       },
       {
         item: "샘플러 출력",

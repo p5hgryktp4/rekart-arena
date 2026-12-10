@@ -29,6 +29,7 @@ import {
   trackSceneTransform,
 } from "../../WebClient/public/engine/rekart-phys-track.js";
 import { surfaceCodeFromName } from "../../WebClient/public/engine/rekart-phys-rules.js";
+import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
 import { extractCanonicalTrackBinary } from "./canonical-hash.mjs";
 
 function safeStat(filePath) {
@@ -77,7 +78,7 @@ function scanKtrkMeshNames(ktkzBytes) {
   try {
     rawKtrk = extractCanonicalTrackBinary("ktkz", ktkzBytes);
   } catch {
-    return { meshNames, meshIndexByName };
+    return { meshNames, meshIndexByName, rawKtrk: null };
   }
   if (
     !Buffer.isBuffer(rawKtrk) ||
@@ -87,7 +88,7 @@ function scanKtrkMeshNames(ktkzBytes) {
     rawKtrk[2] !== 0x52 ||
     rawKtrk[3] !== 0x4b
   ) {
-    return { meshNames, meshIndexByName };
+    return { meshNames, meshIndexByName, rawKtrk: null };
   }
   const meshCount = rawKtrk.readUInt32LE(8);
   let off = 44;
@@ -105,7 +106,7 @@ function scanKtrkMeshNames(ktkzBytes) {
     const indexCount = rawKtrk.readUInt32LE(off + 200);
     off += 204 + vertCount * 20 + indexCount * 4;
   }
-  return { meshNames, meshIndexByName };
+  return { meshNames, meshIndexByName, rawKtrk };
 }
 
 /**
@@ -380,7 +381,7 @@ export function loadByoaTrackRuntime({
     throw new Error(`Track "${selectedId}" missing geometry file: ${ktkzPath}`);
   }
   const ktkzBytes = new Uint8Array(fs.readFileSync(ktkzPath));
-  const { meshNames, meshIndexByName } = scanKtrkMeshNames(ktkzBytes);
+  const { meshNames, meshIndexByName, rawKtrk } = scanKtrkMeshNames(ktkzBytes);
 
   const trackStartDoc = readJsonIfExists(path.join(resolvedPack, "track-start.json"));
   const trackPropsDoc = readJsonIfExists(path.join(resolvedPack, "track-properties.json"));
@@ -479,13 +480,16 @@ export function loadByoaTrackRuntime({
     propsRec && Number.isInteger(propsRec.lapCount) && propsRec.lapCount > 0
       ? propsRec.lapCount
       : rawEntry.laps || 2;
-  const staticGeometry = {
-    id: selectedId,
-    laps,
-    coordSystem: "z-up",
+  const staticGeometry = extractStaticTrackWorld({
+    trackId: selectedId,
+    ktkzRawBytes: rawKtrk,
+    transform,
+    meshProperties,
+    graphJson: graphJson || railGraph,
     routeSections,
     startPose,
-  };
+    laps,
+  });
 
   return {
     id: selectedId,

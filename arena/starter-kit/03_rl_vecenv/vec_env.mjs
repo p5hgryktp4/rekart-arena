@@ -38,6 +38,10 @@ import {
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
 } from "../../../WebClient/public/engine/arena-engine-adapter.js";
+import {
+  createSandboxWorldQueryEngine,
+  normalizePrecomputeResult,
+} from "../../../WebClient/public/engine/arena-world-geometry.js";
 import { createLiveArenaTestEngine } from "../../cli/rekart-arena-verify.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -80,15 +84,17 @@ export async function loadSamplerModule(samplerPath) {
     }
     return {
       precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-      sample: (frame, queries, opponents = []) => inst.sample(frame, queries, opponents),
+      sample: (frame, queries, opponents = [], dynamicWorld = null) =>
+        inst.sample(frame, queries, opponents, dynamicWorld),
     };
   }
   if (typeof mod.sample !== "function") {
-    throw new Error(`Sampler "${samplerPath}" must export function sample(frameState, queries, opponents)`);
+    throw new Error(`Sampler "${samplerPath}" must export function sample(frameState, queries, opponents, dynamicWorld)`);
   }
   return {
     precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
-    sample: (frame, queries, opponents = []) => mod.sample(frame, queries, opponents),
+    sample: (frame, queries, opponents = [], dynamicWorld = null) =>
+      mod.sample(frame, queries, opponents, dynamicWorld),
   };
 }
 
@@ -113,14 +119,8 @@ function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function makeQueries(engine, staticGeometry) {
-  return {
-    queryRaysBatch: (origins, dirs, maxDist, flags = 0) =>
-      engine.queryRaysBatch(origins, dirs, maxDist, flags),
-    queryHeightfieldBatch: (points, opts) => engine.queryHeightfieldBatch(points, opts),
-    queryCourseNearest: (pt) => engine.queryCourseNearest(pt),
-    getStaticGeometry: () => staticGeometry,
-  };
+function makeQueries(_engine, staticGeometry) {
+  return createSandboxWorldQueryEngine(staticGeometry);
 }
 
 /**
@@ -179,10 +179,23 @@ export async function createArenaVecEnv({
     });
   }
 
-  samplerMod.precompute(staticGeometry);
+  const preRes = samplerMod.precompute(staticGeometry);
+  const { subscribe } = normalizePrecomputeResult(preRes);
 
-  function sampleObs(frame, queries, opponents = []) {
-    return extractObsTypedArray(samplerMod.sample(frame, queries, opponents));
+  function sampleObs(env, frame, opponents = []) {
+    const dyn =
+      typeof env.engine.getDynamicWorld === "function"
+        ? env.engine.getDynamicWorld({
+            includeObstacleTriangles: Boolean(subscribe.dynamicObstacleTriangles),
+            includeMovableSurfaces: subscribe.movableSurfaces !== false,
+            includeEventZones: subscribe.eventZones !== false,
+            opponents,
+          })
+        : null;
+    if (dyn && typeof env.queries.setDynamicWorld === "function") {
+      env.queries.setDynamicWorld(dyn);
+    }
+    return extractObsTypedArray(samplerMod.sample(frame, env.queries, opponents, dyn));
   }
 
   function resetOne(env) {
@@ -190,7 +203,7 @@ export async function createArenaVecEnv({
     env.episodeReturn = 0;
     const frame = env.engine.reset({ immediateRelease: true });
     env.lastFrame = frame;
-    return { obs: sampleObs(frame, env.queries), frame };
+    return { obs: sampleObs(env, frame), frame };
   }
 
   // Auto-detect observation dimensions directly from the first live sample() output.
@@ -278,7 +291,7 @@ export async function createArenaVecEnv({
           obsList[i] = resetRes.obs;
           frames[i] = resetRes.frame;
         } else {
-          obsList[i] = sampleObs(frame, env.queries);
+          obsList[i] = sampleObs(env, frame);
           frames[i] = frame;
         }
       }

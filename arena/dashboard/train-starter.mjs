@@ -27,6 +27,10 @@ import {
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
+  createSandboxWorldQueryEngine,
+  normalizePrecomputeResult,
+} from "../../WebClient/public/engine/arena-world-geometry.js";
 import { encodeGhostTapesToKsv } from "../../WebClient/public/play/ksv-codec.js";
 import { buildMinimalValidOnnxLinearModel } from "../cli/onnx-static-audit.mjs";
 import { createLiveArenaTestEngine } from "../cli/rekart-arena-verify.mjs";
@@ -201,14 +205,8 @@ function extractObsArray(raw) {
   return arr;
 }
 
-function makeReplayQueries(engine, staticGeometry) {
-  return {
-    queryRaysBatch: (origins, dirs, maxDist, flags = 0) =>
-      engine.queryRaysBatch(origins, dirs, maxDist, flags),
-    queryHeightfieldBatch: (points, opts) => engine.queryHeightfieldBatch(points, opts),
-    queryCourseNearest: (pt) => engine.queryCourseNearest(pt),
-    getStaticGeometry: () => staticGeometry,
-  };
+function makeReplayQueries(_engine, staticGeometry) {
+  return createSandboxWorldQueryEngine(staticGeometry);
 }
 
 function packCompactReplayFrame(frame, mask) {
@@ -246,6 +244,7 @@ function packCompactReplayFrame(frame, mask) {
 function recordDeterministicReplay({
   replayHandle,
   replaySampler,
+  replaySubscribe,
   policy,
   hBuf,
   maxSteps,
@@ -270,8 +269,18 @@ function recordDeterministicReplay({
   let finished = Boolean(curFrame.finished);
   let finishTimeMs = finished ? 0 : null;
 
+  const sub = replaySubscribe || {};
   for (let s = 0; s < stepLimit; s += 1) {
-    const obs = extractObsArray(replaySampler.sample(curFrame, queries, []));
+    const dyn = typeof engine.getDynamicWorld === "function"
+      ? engine.getDynamicWorld({
+          includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+          includeMovableSurfaces: sub.movableSurfaces !== false,
+          includeEventZones: sub.eventZones !== false,
+          opponents: [],
+        })
+      : null;
+    if (dyn && typeof queries.setDynamicWorld === "function") queries.setDynamicWorld(dyn);
+    const obs = extractObsArray(replaySampler.sample(curFrame, queries, [], dyn));
     const mask = forwardPolicyMask(policy, obs, hBuf);
     const nextFrame = engine.step(ARENA_STEP_DT_MS, mask);
     const simTimeMs = (s + 1) * ARENA_STEP_DT_MS;
@@ -499,6 +508,7 @@ export async function runStarterTraining(options = {}) {
   let vec = null;
   let replayHandle = null;
   let replaySampler = null;
+  let replaySubscribe = null;
   const rand = createRng(seed);
   const hBuf = new Float32Array(POLICY_HIDDEN_DIM);
 
@@ -511,7 +521,9 @@ export async function runStarterTraining(options = {}) {
         trackId,
       });
       replaySampler = await loadSamplerModule(samplerSpec.samplerPath);
-      replaySampler.precompute(replayHandle.staticGeometry);
+      replaySubscribe = normalizePrecomputeResult(
+        replaySampler.precompute(replayHandle.staticGeometry)
+      ).subscribe;
     }
   }
 
@@ -601,6 +613,7 @@ export async function runStarterTraining(options = {}) {
           lastReplayInfo = recordDeterministicReplay({
             replayHandle,
             replaySampler,
+            replaySubscribe,
             policy: bestPolicy,
             hBuf,
             maxSteps,
@@ -670,6 +683,7 @@ export async function runStarterTraining(options = {}) {
       lastReplayInfo = recordDeterministicReplay({
         replayHandle,
         replaySampler,
+        replaySubscribe,
         policy: bestPolicy,
         hBuf,
         maxSteps,

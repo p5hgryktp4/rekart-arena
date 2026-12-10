@@ -6,8 +6,8 @@
  *   - Stripped environment variables and isolated empty working directory
  *   - Narrow length-prefixed JSON IPC over stdin/stdout (stdout hijacked so bot
  *     `console.log` cannot corrupt framing)
- *   - Strictly 4 read-only geometry query RPCs:
- *       queryRaysBatch / queryHeightfieldBatch / queryCourseNearest / getStaticGeometry
+ *   - Data-First in-sandbox pure-physics TrackWorld (`RKW3`) + DynamicWorld (`RKD1`)
+ *     and optional zero-IPC lazy-BVH geometry helpers (all-hits, non-ray, branching graph)
  *   - Output constrained to a single 7-bit control mask (0..127) per 32ms step
  *
  * Zero external dependencies; Node.js built-ins only.
@@ -16,6 +16,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  createSandboxWorldQueryEngine,
+  decodeDynamicWorldBinary,
+  decodeTrackWorldBinary,
+  normalizePrecomputeResult,
+} from "../../WebClient/public/engine/arena-world-geometry.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BITS = Object.freeze({
@@ -57,6 +64,13 @@ const pendingQueries = new Map();
 let botStepFn = null;
 let botInitMeta = null;
 let hostileSpec = null;
+let loadedTrackWorld = null;
+let localWorldEngine = createSandboxWorldQueryEngine(null);
+let workerSubscribe = {
+  dynamicObstacleTriangles: false,
+  movableSurfaces: true,
+  eventZones: true,
+};
 
 function sendGeometryQuery(method, args = {}) {
   const reqId = nextReqId++;
@@ -66,18 +80,53 @@ function sendGeometryQuery(method, args = {}) {
   });
 }
 
+function hasLocalWorld() {
+  return loadedTrackWorld !== null;
+}
+
 const queryContext = Object.freeze({
-  queryRaysBatch(origins, dirs, maxDist, flags = 0) {
-    return sendGeometryQuery("queryRaysBatch", { origins, dirs, maxDist, flags });
+  LAYER: localWorldEngine.LAYER,
+  SURFACE_CODE: localWorldEngine.SURFACE_CODE,
+  SPECIAL_SURFACE: localWorldEngine.SPECIAL_SURFACE,
+  SURFACE_EVENT: localWorldEngine.SURFACE_EVENT,
+  RAIL_SURFACE: localWorldEngine.RAIL_SURFACE,
+  RAY_FLAGS: localWorldEngine.RAY_FLAGS,
+  queryRaysBatch(origins, dirs, maxDist, optsOrFlags = 0) {
+    if (hasLocalWorld()) return localWorldEngine.queryRaysBatch(origins, dirs, maxDist, optsOrFlags);
+    return sendGeometryQuery("queryRaysBatch", { origins, dirs, maxDist, flags: optsOrFlags });
+  },
+  queryRaysAllBatch(origins, dirs, maxDist, opts = {}) {
+    return localWorldEngine.queryRaysAllBatch(origins, dirs, maxDist, opts);
   },
   queryHeightfieldBatch(points, options = {}) {
+    if (hasLocalWorld()) return localWorldEngine.queryHeightfieldBatch(points, options);
     return sendGeometryQuery("queryHeightfieldBatch", { points, options });
   },
-  queryCourseNearest(point) {
+  queryAabbTriangles(min, max, opts = {}) {
+    return localWorldEngine.queryAabbTriangles(min, max, opts);
+  },
+  querySphereOverlap(center, radius, opts = {}) {
+    return localWorldEngine.querySphereOverlap(center, radius, opts);
+  },
+  queryNearestPoint(point, opts = {}) {
+    return localWorldEngine.queryNearestPoint(point, opts);
+  },
+  queryCourseNearest(point, opts = {}) {
+    if (hasLocalWorld()) return localWorldEngine.queryCourseNearest(point, opts);
     return sendGeometryQuery("queryCourseNearest", { point });
   },
+  queryCourseGraph() {
+    return localWorldEngine.queryCourseGraph();
+  },
   getStaticGeometry() {
+    if (hasLocalWorld()) return localWorldEngine.getStaticGeometry();
     return sendGeometryQuery("getStaticGeometry", {});
+  },
+  getTrackWorld() {
+    return localWorldEngine.getTrackWorld();
+  },
+  getDynamicWorld() {
+    return localWorldEngine.getDynamicWorld();
   },
 });
 
@@ -322,19 +371,19 @@ function unwrapSubmissionSamplerModule(mod) {
   if (typeof mod.createSampler === "function") {
     const inst = mod.createSampler();
     if (!inst || typeof inst.sample !== "function") {
-      throw new Error("createSampler() must return an object with sample(frameState, queries)");
+      throw new Error("createSampler() must return an object with sample(frameState, queries, opponents, dynamicWorld)");
     }
     return {
       precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-      sample: (frame, queries, opponents) => inst.sample(frame, queries, opponents),
+      sample: (frame, queries, opponents, dyn) => inst.sample(frame, queries, opponents, dyn),
     };
   }
   if (typeof mod.sample !== "function") {
-    throw new Error('sampler.mjs must export function "sample(frameState, queries)"');
+    throw new Error('sampler.mjs must export function "sample(frameState, queries, opponents, dynamicWorld)"');
   }
   return {
     precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
-    sample: (frame, queries, opponents) => mod.sample(frame, queries, opponents),
+    sample: (frame, queries, opponents, dyn) => mod.sample(frame, queries, opponents, dyn),
   };
 }
 
@@ -438,22 +487,36 @@ async function initializeSubmissionBot(spec, staticGeometry) {
   }
 
   const sampler = unwrapSubmissionSamplerModule(samplerMod);
-  const preRes = await sampler.precompute(staticGeometry || null);
-  if (preRes && typeof preRes === "object") {
-    let cacheBytes = 0;
-    if (ArrayBuffer.isView(preRes)) cacheBytes = preRes.byteLength;
-    else if (preRes instanceof ArrayBuffer) cacheBytes = preRes.byteLength;
-    else if (Number.isFinite(preRes.cacheBytes)) cacheBytes = preRes.cacheBytes;
-    if (cacheBytes > MAX_STATIC_CACHE_BYTES) {
-      throw new Error(`sampler static cache ${cacheBytes}B exceeded ${MAX_STATIC_CACHE_BYTES}B limit`);
-    }
+  const activeWorld = loadedTrackWorld || staticGeometry || null;
+  if (!hasLocalWorld() && activeWorld) {
+    loadedTrackWorld = activeWorld;
+    localWorldEngine = createSandboxWorldQueryEngine(activeWorld);
   }
+  const preRes = await sampler.precompute(activeWorld);
+  const { cacheBytes, subscribe } = normalizePrecomputeResult(preRes);
+  if (cacheBytes > MAX_STATIC_CACHE_BYTES) {
+    throw new Error(`sampler static cache ${cacheBytes}B exceeded ${MAX_STATIC_CACHE_BYTES}B limit`);
+  }
+  workerSubscribe = subscribe;
 
   const modelRunner = await createSubmissionOnnxRunner(modelBytes, spec);
   let hiddenState = null;
 
-  return async function stepSubmission(frame, opponents) {
-    const rawSample = await sampler.sample(frame, syncQueryContext, opponents);
+  return async function stepSubmission(frame, opponents, _ctx, _stepIndex, dynamicWorld) {
+    const safeOpps = Array.isArray(opponents) ? opponents : [];
+    const dyn = dynamicWorld || {
+      schema: "rekart-arena-dynamic-world/v1",
+      timeMs: Number(frame && frame.timeMs) || 0,
+      opponents: safeOpps,
+      dynamicObstacles: { count: 0, items: [], hasTriangles: false, triangles: null, velocities: null, obstacleIds: null },
+      movableSurfaces: null,
+      eventZones: null,
+    };
+    dyn.opponents = safeOpps;
+    localWorldEngine.setDynamicWorld(dyn);
+
+    const activeQueries = hasLocalWorld() ? localWorldEngine : syncQueryContext;
+    const rawSample = await sampler.sample(frame, activeQueries, safeOpps, dyn);
     const obs = extractObsTypedArray(rawSample);
     assertValidObs(obs);
 
@@ -668,7 +731,7 @@ async function handleMessage(msg) {
       await initializeBot(msg);
       // Warm up JSON serializer before signaling ready to minimize first-step latency.
       JSON.stringify({ type: "action", stepIndex: 0, mask: 0 });
-      writeFrame({ type: "ready" });
+      writeFrame({ type: "ready", subscribe: workerSubscribe });
     } catch {
       writeFrame({ type: "error", code: "INIT_FAILED" });
       process.exit(1);
@@ -682,11 +745,18 @@ async function handleMessage(msg) {
         await handleHostileStep(msg);
         return;
       }
+      const opps = Array.isArray(msg.opponents) ? msg.opponents : [];
+      const dyn = msg.dynamicWorld || null;
+      if (dyn) {
+        dyn.opponents = opps;
+        localWorldEngine.setDynamicWorld(dyn);
+      }
       const rawMask = await botStepFn(
         msg.frame,
-        Array.isArray(msg.opponents) ? msg.opponents : [],
+        opps,
         queryContext,
-        msg.stepIndex
+        msg.stepIndex,
+        dyn
       );
       const mask = typeof rawMask === "number" ? rawMask : 0;
       writeFrame({ type: "action", stepIndex: msg.stepIndex, mask });
@@ -698,8 +768,76 @@ async function handleMessage(msg) {
   }
 
   if (msg.type === "shutdown") {
+    try {
+      writeFrame({
+        type: "stats",
+        localQueries: typeof localWorldEngine.getQueryCount === "function" ? localWorldEngine.getQueryCount() : 0,
+        hasSpatialIndex: typeof localWorldEngine.hasSpatialIndex === "function" ? localWorldEngine.hasSpatialIndex() : false,
+      });
+    } catch {
+      // Ignore pipe write errors on shutdown.
+    }
     process.exit(0);
   }
+}
+
+function handleIncomingFrame(payloadBuf) {
+  // Binary TrackWorld ("RKW3") sent once prior to init.
+  if (
+    payloadBuf.length >= 8 &&
+    payloadBuf[0] === 0x52 &&
+    payloadBuf[1] === 0x4b &&
+    payloadBuf[2] === 0x57 &&
+    payloadBuf[3] === 0x33
+  ) {
+    try {
+      loadedTrackWorld = decodeTrackWorldBinary(payloadBuf);
+      localWorldEngine = createSandboxWorldQueryEngine(loadedTrackWorld);
+    } catch {
+      process.exit(2);
+    }
+    return;
+  }
+
+  // Binary Step frame ("RKS1"): [4B "RKS1"][u32LE metaJsonLen][metaJson][aligned RKD1 dynamicWorld]
+  if (
+    payloadBuf.length >= 8 &&
+    payloadBuf[0] === 0x52 &&
+    payloadBuf[1] === 0x4b &&
+    payloadBuf[2] === 0x53 &&
+    payloadBuf[3] === 0x31
+  ) {
+    let meta;
+    let dyn = null;
+    try {
+      const jsonLen = payloadBuf.readUInt32LE(4);
+      meta = JSON.parse(payloadBuf.subarray(8, 8 + jsonLen).toString("utf8"));
+      const dynOff = (8 + jsonLen + 3) & ~3;
+      if (dynOff + 8 <= payloadBuf.length) {
+        dyn = decodeDynamicWorldBinary(payloadBuf.subarray(dynOff));
+      }
+    } catch {
+      process.exit(2);
+      return;
+    }
+    void handleMessage({
+      type: "step",
+      stepIndex: meta.stepIndex,
+      frame: meta.frame,
+      opponents: meta.opponents,
+      dynamicWorld: dyn,
+    });
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(payloadBuf.toString("utf8"));
+  } catch {
+    process.exit(2);
+    return;
+  }
+  void handleMessage(parsed);
 }
 
 process.stdin.on("data", (chunk) => {
@@ -712,13 +850,7 @@ process.stdin.on("data", (chunk) => {
     if (rxBuffer.length < 4 + frameLen) break;
     const payloadBuf = rxBuffer.subarray(4, 4 + frameLen);
     rxBuffer = rxBuffer.subarray(4 + frameLen);
-    let parsed;
-    try {
-      parsed = JSON.parse(payloadBuf.toString("utf8"));
-    } catch {
-      process.exit(2);
-    }
-    void handleMessage(parsed);
+    handleIncomingFrame(payloadBuf);
   }
 });
 

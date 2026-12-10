@@ -38,7 +38,11 @@ import {
   stepDraftState,
   stepKartPairCollision,
 } from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
-import { buildTrackSidecar } from "../../WebClient/public/engine/rekart-phys-track.js";
+import {
+  buildTrackSidecar,
+  trackSceneTransform,
+} from "../../WebClient/public/engine/rekart-phys-track.js";
+import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
 import {
   createGhostRecord,
   flagsFromSnapshot,
@@ -254,6 +258,17 @@ export function buildSyntheticArenaTrack({
     -100, 200, 0,
   ];
 
+  const staticGeometry = extractStaticTrackWorld({
+    trackId: entry.id,
+    ktkzRawBytes: raw,
+    transform: trackSceneTransform(entry),
+    meshProperties: [],
+    graphJson: null,
+    routeSections,
+    startPose,
+    laps,
+  });
+
   return {
     id: String(trackId),
     trackId: String(trackId),
@@ -262,6 +277,7 @@ export function buildSyntheticArenaTrack({
     ktkzBytes: wrapKtkz(raw),
     sidecarBytes,
     startPose,
+    staticGeometry,
     routeSections,
     vertices: flatVertices,
     indices,
@@ -469,7 +485,7 @@ async function createConfiguredCarEngine({
   const engine = await createArenaEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     engineSha256: assets.wasmSha256,
-    staticGeometry: {
+    staticGeometry: track.staticGeometry || {
       id: track.id || track.trackId,
       routeSections: track.routeSections || [],
     },
@@ -803,7 +819,17 @@ export async function runBattleMatch({
       const results = await Promise.allSettled(
         activeCars.map((c) => {
           const opponents = publicFramesByCar.filter((p) => p.slotIndex !== c.slotIndex);
-          return c.sandbox.step(c.currentFrame, opponents);
+          const sub = (c.sandbox && c.sandbox.subscribe) || {};
+          const dynamicWorld =
+            typeof c.engine.getDynamicWorld === "function"
+              ? c.engine.getDynamicWorld({
+                  includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+                  includeMovableSurfaces: sub.movableSurfaces !== false,
+                  includeEventZones: sub.eventZones !== false,
+                  opponents,
+                })
+              : null;
+          return c.sandbox.step(c.currentFrame, opponents, dynamicWorld);
         })
       );
 
@@ -1151,6 +1177,9 @@ export async function runBattleMatch({
     };
 
     const egress = whitelistEgress(rawEgressCandidate);
+
+    // Close sandboxes cleanly before snapshotting diagnostics so in-sandbox query stats flush.
+    await Promise.allSettled(carStates.map((c) => c.sandbox.close()));
 
     const diagnostics = {
       trackId: activeTrack.id || activeTrack.trackId,

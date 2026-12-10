@@ -197,28 +197,77 @@ function renderSingleTrackPicker(trackPools, selectedTrackId, t) {
   `;
 }
 
+function renderCompactWeeklyStrip(weeklyTracks, t) {
+  const cur = weeklyTracks && weeklyTracks.currentWeek ? weeklyTracks.currentWeek : null;
+  const details = cur && Array.isArray(cur.details) ? cur.details : [];
+  const dateRange =
+    cur && cur.startsAt && cur.endsAt
+      ? formatUtc8DateRange(Date.parse(cur.startsAt), Date.parse(cur.endsAt))
+      : "";
+  const r = t.rules;
+
+  return `
+    <div class="weekly-inline-strip" id="leaderboardWeeklySpotlight">
+      <div class="weekly-inline-head">
+        ${cur && cur.weekId ? `<span class="weekly-week-badge">${esc(cur.weekId)}${dateRange ? ` · ${esc(dateRange)} (UTC+8)` : ""}</span>` : ""}
+      </div>
+      ${details.length > 0 ? `
+        <div class="weekly-track-grid" role="list">
+          ${details.map((tr, idx) => `
+            <div class="weekly-track-pill" role="listitem" data-weekly-track-id="${esc(tr.id)}">
+              <span class="weekly-track-num">${idx + 1}</span>
+              <div class="weekly-track-info">
+                <div class="weekly-track-name">${esc(getLocalizedTrackName(tr, t.locale))}</div>
+                <div class="weekly-track-meta">
+                  <code>${esc(tr.id)}</code>
+                  <span class="track-stars" aria-label="difficulty ${Number(tr.difficulty) || 1}">${esc(renderDifficultyStars(tr.difficulty))}</span>
+                  ${tr.laps ? `<span>${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
+                </div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
 function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = {}) {
   const engine = t.engines[activeEngineId] || t.engines.rekart;
   const tasFilterObj = t.tasFilters.find((f) => f.id === activeTasFilter) || t.tasFilters[0];
   const filterSuffix = tasFilterObj.id === "all" ? "" : `${t.common.filterPrefix}${tasFilterObj.label}`;
   const lb = t.leaderboard;
+  const tiers = Array.isArray(t.tiers) ? t.tiers : [];
   const collapsible = Boolean(options.collapsible);
   const expanded = collapsible ? Boolean(options.expanded) : true;
   const competitionStarted = options.competitionStarted !== undefined ? Boolean(options.competitionStarted) : !collapsible;
   const trackPools = options.trackPools || null;
   const weeklyTracks = options.weeklyTracks || null;
   const selectedSingleTrackId = options.selectedSingleTrackId || "village_R01";
-  const ttStatusText = competitionStarted ? t.common.waitingPrefix : t.common.warmupRankOnlyTag;
+
+  const ttBoards = Array.isArray(t.timeTrialBoards) ? t.timeTrialBoards : [];
+  const battleBoards = Array.isArray(t.battleBoards) ? t.battleBoards : [];
+  const allBoards = [
+    ...ttBoards.map((b) => ({ ...b, kind: "tt" })),
+    ...battleBoards.map((b) => ({ ...b, kind: "battle" })),
+  ];
+  const requestedBoardId = String(options.activeBoardId || "tt_single");
+  const activeBoard = allBoards.find((b) => b.id === requestedBoardId) || allBoards[0];
+  const isTimeTrial = activeBoard.kind === "tt";
+  const isWarmupTt = isTimeTrial && !competitionStarted;
+  const stageBadgeText = isWarmupTt
+    ? `${t.common.warmupRankOnlyTag}${filterSuffix}`
+    : isTimeTrial
+      ? `${t.common.waitingPrefix}${filterSuffix}`
+      : t.common.waitingPrefix;
+  const emptyText = isWarmupTt
+    ? lb.emptyWarmupTt
+    : !competitionStarted
+      ? lb.emptyStage0Battle
+      : lb.emptyOfficial;
 
   const boardBodyHtml = `
-      ${!competitionStarted && lb.warmupBannerTitle ? `
-        <div class="warmup-ranking-banner" id="warmupRankingNotice" role="note">
-          <div class="warmup-ranking-title">${esc(lb.warmupBannerTitle)}</div>
-          <p class="warmup-ranking-body">${esc(lb.warmupBannerBody)}</p>
-        </div>
-      ` : ""}
-
-      <div class="leaderboard-controls">
+      <div class="lb-toolbar">
         <div class="segmented" role="tablist" aria-label="${esc(lb.engineSwitchAria)}">
           <button
             type="button"
@@ -230,24 +279,12 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           <button
             type="button"
             role="tab"
-            class="seg-btn ${engine.id === "kartsim" ? "is-active" : ""}"
+            class="seg-btn ${engine.id === "kartsim" ? "is-active is-kartsim" : ""}"
             data-engine="kartsim"
             aria-selected="${engine.id === "kartsim" ? "true" : "false"}"
           >${esc(t.engines.kartsim.buttonLabel)}</button>
         </div>
-      </div>
-
-      <p class="engine-note ${engine.id === "kartsim" ? "is-kartsim" : ""}">
-        <strong>${esc(engine.shortName)}${t.locale === "zh" ? "：" : ": "}</strong>${esc(engine.note)}
-      </p>
-
-      ${renderTierLadderStrip(t, "leaderboardTierLadder")}
-
-      ${renderWeeklySpotlightCard(weeklyTracks, t, "leaderboardWeeklySpotlight")}
-
-      <div class="board-group">
-        <div class="board-group-head">
-          <h3 class="board-group-title">${esc(lb.ttGroupTitle)}</h3>
+        ${isTimeTrial ? `
           <div class="segmented" role="tablist" aria-label="${esc(lb.tasFilterAria)}">
             ${t.tasFilters.map((f) => `
               <button
@@ -259,60 +296,105 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
               >${esc(f.label)}</button>
             `).join("")}
           </div>
+        ` : ""}
+      </div>
+
+      <div class="lb-board-nav" role="tablist" aria-label="${esc(lb.boardSwitchAria)}">
+        <div class="lb-board-row">
+          <span class="lb-board-group-label">${esc(lb.groupLabelTt)}</span>
+          <div class="lb-board-tabs">
+            ${ttBoards.map((b) => {
+              const selected = b.id === activeBoard.id;
+              return `
+                <button
+                  type="button"
+                  role="tab"
+                  class="lb-board-tab${selected ? " is-active" : ""}"
+                  data-board-tab="${esc(b.id)}"
+                  aria-selected="${selected ? "true" : "false"}"
+                >${esc(b.shortLabel || b.name)}</button>
+              `;
+            }).join("")}
+          </div>
         </div>
-        <div class="board-group-note">
-          ${esc(lb.ttGroupNote1)}<code>TAS</code>${esc(lb.ttGroupNote2)}
+        <div class="lb-board-row">
+          <span class="lb-board-group-label is-battle">${esc(lb.groupLabelBattle)}</span>
+          <div class="lb-board-tabs">
+            ${battleBoards.map((b) => {
+              const selected = b.id === activeBoard.id;
+              return `
+                <button
+                  type="button"
+                  role="tab"
+                  class="lb-board-tab is-battle${selected ? " is-active" : ""}"
+                  data-board-tab="${esc(b.id)}"
+                  aria-selected="${selected ? "true" : "false"}"
+                >${esc(b.shortLabel || b.name)}</button>
+              `;
+            }).join("")}
+          </div>
         </div>
-        ${lb.tasRuleTitle ? `
-          <div class="tas-rule-note" id="tasRuleNote" role="note">
-            <strong>${esc(lb.tasRuleTitle)}${t.locale === "zh" ? "：" : ": "}</strong>${esc(lb.tasRuleBody)}
+      </div>
+
+      <div class="lb-stage${engine.id === "kartsim" ? " is-kartsim" : ""}" id="activeLeaderboardStage" data-active-board="${esc(activeBoard.id)}">
+        <div class="lb-stage-head">
+          <div>
+            <h3 class="lb-stage-title">${esc(activeBoard.name)}</h3>
+            <div class="lb-stage-meta">${esc(activeBoard.scope)} · ${esc(activeBoard.cost)}</div>
+          </div>
+          <span class="lb-stage-badge${isWarmupTt ? " is-warmup" : ""}">${esc(stageBadgeText)}</span>
+        </div>
+
+        ${activeBoard.id === "tt_single" ? `
+          <div class="lb-stage-context">
+            ${renderSingleTrackPicker(trackPools, selectedSingleTrackId, t)}
+          </div>
+        ` : activeBoard.id === "tt_weekly_3" ? `
+          <div class="lb-stage-context">
+            ${renderCompactWeeklyStrip(weeklyTracks, t)}
           </div>
         ` : ""}
-        <ul class="board-list">
-          ${t.timeTrialBoards.map((b) => `
-            <li class="board-row" data-board-id="${esc(b.id)}">
-              <div class="board-main">
-                <div class="board-name">${esc(b.name)}</div>
-                <div class="board-meta">${esc(b.scope)} · ${esc(b.cost)}</div>
-                ${b.id === "tt_single" ? renderSingleTrackPicker(trackPools, selectedSingleTrackId, t) : ""}
-              </div>
-              <div class="board-status">
-                <span class="status-waiting${!competitionStarted ? " is-warmup" : ""}">${esc(ttStatusText)}${esc(filterSuffix)}</span>
-                <div class="board-replay-hint">${esc(b.replayNote)}</div>
-              </div>
-            </li>
-          `).join("")}
-        </ul>
+
+        ${isTimeTrial && lb.tasRuleTitle ? `
+          <details class="tas-rule-disclosure" id="tasRuleNote">
+            <summary>${esc(lb.tasRuleTitle)}</summary>
+            <p>${esc(lb.tasRuleBody)}</p>
+          </details>
+        ` : ""}
+
+        <div class="lb-table-wrap">
+          <table class="lb-table" id="activeLeaderboardTable">
+            <thead>
+              <tr>
+                <th scope="col">${esc(lb.colRank)}</th>
+                <th scope="col">${esc(lb.colTier)}</th>
+                <th scope="col">${esc(lb.colTeam)}</th>
+                <th scope="col">${esc(isTimeTrial ? (isWarmupTt ? lb.colTimeWarmup : lb.colTime) : lb.colRating)}</th>
+                <th scope="col">${esc(isTimeTrial ? lb.colTag : lb.colPoolStatus)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="lb-empty-cell" id="leaderboardEmptyState" colspan="5">${esc(emptyText)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      <div class="board-group">
-        <div class="board-group-head">
-          <h3 class="board-group-title">${esc(lb.battleGroupTitle)}</h3>
-        </div>
-        <div class="board-group-note">
-          ${esc(lb.battleGroupNote)}
-        </div>
-        <ul class="board-list">
-          ${t.battleBoards.map((b) => `
-            <li class="board-row" data-board-id="${esc(b.id)}">
-              <div class="board-main">
-                <div class="board-name">${esc(b.name)}</div>
-                <div class="board-meta">${esc(b.scope)} · ${esc(b.cost)}</div>
-              </div>
-              <div class="board-status">
-                <span class="status-waiting">${esc(t.common.waitingPrefix)}</span>
-                <div class="board-replay-hint">${esc(b.replayNote)}</div>
-              </div>
-            </li>
+      <div class="lb-stage-foot">
+        <div class="lb-tier-legend" id="leaderboardTierLadder" role="list">
+          ${tiers.map((tier) => `
+            <span class="lb-tier-item" role="listitem" data-tier-id="${esc(tier.id)}" style="--tier-color: ${esc(tier.color)};">
+              <span class="tier-dot" aria-hidden="true"></span>${esc(tier.label)}
+            </span>
           `).join("")}
-        </ul>
+        </div>
+        <div class="lb-foot-links">
+          ${lb.ksvShortBefore ? `<span id="leaderboardKsvFootnote">${esc(lb.ksvShortBefore)}<code>.ksv</code>${esc(lb.ksvShortAfter)}</span>` : ""}
+          <a href="#/rules">${esc(lb.rulesLinkText)}</a>
+        </div>
       </div>
-
-      ${lb.ksvFootnoteBefore ? `
-        <p class="ksv-footnote" id="leaderboardKsvFootnote">
-          ${esc(lb.ksvFootnoteBefore)}<code>.ksv</code>${esc(lb.ksvFootnoteAfter)}
-        </p>
-      ` : ""}
   `;
 
   if (collapsible) {
@@ -612,6 +694,7 @@ function renderLeaderboardView(state, siteConfig, t) {
         collapsible: !started,
         expanded,
         competitionStarted: started,
+        activeBoardId: state.activeBoardId || "tt_single",
         trackPools: state.trackPools,
         weeklyTracks: state.weeklyTracks,
         selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
@@ -956,6 +1039,7 @@ function renderOverviewView(state, siteConfig, t) {
 
     ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
       competitionStarted: true,
+      activeBoardId: state.activeBoardId || "tt_single",
       trackPools: state.trackPools,
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
@@ -1885,6 +1969,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     locale: readInitialLocale(),
     routeId: "overview",
     activeEngine: "rekart",
+    activeBoardId: "tt_single",
     tasFilter: "all",
     leaderboardExpanded: undefined,
     selectedSingleTrackId: "village_R01",
@@ -2621,6 +2706,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
+    for (const btn of rootEl.querySelectorAll("[data-board-tab]")) {
+      btn.addEventListener("click", () => {
+        const next = btn.getAttribute("data-board-tab");
+        if (next && next !== state.activeBoardId) {
+          state.activeBoardId = next;
+          rerenderLeaderboard();
+        }
+      });
+    }
+
     for (const btn of rootEl.querySelectorAll("[data-toggle-leaderboard]")) {
       btn.addEventListener("click", () => {
         const started = isCompetitionStarted(state);
@@ -2986,11 +3081,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function rerenderWeeklySpotlights() {
     const t = getLocaleBundle(state.locale);
-    for (const id of ["leaderboardWeeklySpotlight", "rulesWeeklySpotlight"]) {
-      const existing = document.getElementById(id);
-      if (existing) {
-        existing.outerHTML = renderWeeklySpotlightCard(state.weeklyTracks, t, id);
-      }
+    const rulesSpot = document.getElementById("rulesWeeklySpotlight");
+    if (rulesSpot) {
+      rulesSpot.outerHTML = renderWeeklySpotlightCard(state.weeklyTracks, t, "rulesWeeklySpotlight");
+    }
+    const lbSpot = document.getElementById("leaderboardWeeklySpotlight");
+    if (lbSpot) {
+      lbSpot.outerHTML = renderCompactWeeklyStrip(state.weeklyTracks, t);
     }
   }
 
@@ -3053,6 +3150,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       collapsible,
       expanded,
       competitionStarted: started,
+      activeBoardId: state.activeBoardId || "tt_single",
       trackPools: state.trackPools,
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",

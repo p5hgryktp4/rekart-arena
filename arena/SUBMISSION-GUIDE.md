@@ -162,27 +162,45 @@ my_submission/
 
 ## 3. 采样函数契约 (`sampler.mjs`)
 
-`sampler.mjs` 在物理断网、无文件系统访问权限的独立子进程中运行，必须导出纯确定性函数（不得使用非确定性随机数或外部 I/O）：
+`sampler.mjs` 在物理断网、无文件系统访问权限的独立子进程中运行，必须导出纯确定性函数（不得使用非确定性随机数或外部 I/O）。
+
+赛事采用 **Data-First（数据优先）+ 沙箱内零 IPC 可选查询库** 架构：保持无头纯物理（不提供原始像素画面）与单步 `0.5 ms` 预算，同时把**完整脱敏纯物理赛道世界**直接送入沙箱——**做不做射线、打多少层、自建空间索引还是离线烘焙查找表，全部由参赛者自由决定**。
 
 ```js
 /**
  * 赛道载入时调用一次（可选）：
- * 可基于静态几何做一次性预处理，耗时 <= 2000 ms，缓存 <= 64 MB。
+ * 接收完整脱敏静态物理赛道世界 `trackWorld`，可离线构建 BVH / SDF / 最优线 / 局部查找表。
+ * 耗时 <= 2000 ms，缓存 <= 64 MB。
+ * 可选返回 `subscribe` 声明是否需要每步接收完整动态障碍三角形（默认仅传轻量 AABB + 速度）。
  */
-export function precompute(staticGeometry) {
-  // staticGeometry: { vertices, indices, routeSections, bounds, ... }
-  return { cacheBytes: 0 };
+export function precompute(trackWorld) {
+  // trackWorld: {
+  //   positions: Float32Array,    // 静态可碰撞面 + 事件触发面世界坐标顶点 (Z-up)
+  //   indices: Uint32Array,       // 三角索引（已对齐右手世界法向，已剔除纯装饰模型与全部美术信息）
+  //   triMeshIds: Uint16Array,    // 每个三角形对应的 meshes[] 索引
+  //   meshes: [...],              // 每组纯物理元数据：layer, surfaceCode, specialSurface, railSurfaceId, eventKind, eventParams, bounds, collidable, movable
+  //   courseGraph: {              // 完整赛道拓扑图（含全部岔路/近道分支 next[]/prev[]、过门左右边界与宽度 gate.width、复位面）
+  //     startElementId, finishElementId, elements, resetTriangles
+  //   },
+  //   routeSections, bounds, startPose, laps
+  // }
+  return {
+    cacheBytes: 0,
+    subscribe: {
+      dynamicObstacleTriangles: false, // 设为 true 时，每步额外传入完整动态障碍三角形 Float32Array
+    },
+  };
 }
 
 /**
  * 每 32 ms 物理步调用一次（必选）：
  * 返回固定大小的 Float32Array / TypedArray（字节数须与 manifest.obsBytes 一致，<= 64 KB）。
- * P99 耗时 <= 0.5 ms（单步超时 3.0 ms 硬杀）。
- * 对抗赛会通过第 3 个参数 `opponents` 传入其他车辆的公开状态数组（单车计时赛为 `[]`）。
+ * P99 耗时 <= 0.5 ms（单步超时 3.0 ms 硬杀）；自定义代码与内置查询库均在沙箱内统一计入该 0.5 ms 预算。
+ * 可完全不调用 `queries`（零射线模式，懒加载 BVH 零开销）。
  */
-export function sample(frameState, queries, opponents = []) {
+export function sample(frameState, queries, opponents = [], dynamicWorld = null) {
   const obs = new Float32Array(16);
-  // ... 自由构造任意特征向量或局部网格张量 ...
+  // ... 自由构造任意特征向量、2D/3D 栅格、局部点云或无射线查表特征 ...
   return obs;
 }
 ```
@@ -190,17 +208,23 @@ export function sample(frameState, queries, opponents = []) {
 ### 可用输入边界
 
 1. **`frameState`（`rekart-arena-public-frame/v2`，Z-up 右手坐标系）**：
-   - `timeMs`、`position [x,y,z]`、`velocity [vx,vy,vz]`、`angularVelocity [wx,wy,wz]`
-   - `orientation [w,x,y,z]`、`forward [x,y,z]`、`right [x,y,z]`、`up [x,y,z]`
-   - `speedKmh`、`forwardSpeed`、`lateralSpeed`
-   - `grounded`、`drifting`、`driftGauge`、`nitroSlots`、`boostActive`、`miniBoostReady`
-   - `exceedGauge`、`exceedActive`、`lap`、`lapProgress`、`finished`
-2. **`queries`（4 个只读赛道几何查询接口）**：
-   - `queries.queryRaysBatch(origins, dirs, maxDist)`：批量射线检测，返回 `{ hit, distance, normal, point }` 数组；
-   - `queries.queryHeightfieldBatch(points)`：批量高度场采样，返回地面高度、法线与距离；
-   - `queries.queryCourseNearest(point)`：查询最近赛道中心线投影点、切向与路面标签；
-   - `precompute(staticGeometry)`：开赛前读取静态赛道网格与中心线路段拓扑。
-3. **`opponents`（可选第 3 参数，公开对手状态数组）**：
+   - 位姿与运动学：`timeMs`、`position [x,y,z]`、`velocity [vx,vy,vz]`、`angularVelocity [wx,wy,wz]`、`orientation [w,x,y,z]`、`forward`、`right`、`up`、`speedKmh`、`forwardSpeed`、`lateralSpeed`、`steerAngleRad`
+   - 漂移、氮气与超载：`grounded`、`drifting`、`driftGauge`、`nitroSlots`、`boostActive`、`boostRemainingMs`、`miniBoostReady`、`miniBoostWindowMs`、`miniBoostActiveMs`、`dualBoostActive`、`exceedGauge`、`exceedActive`
+   - 接触与进度：`wallContact`、`wallContactCount`、`groundSurfaceCode`、`groundEventKind`、`courseElementId`、`lap`、`lapProgress`、`finished`
+2. **`trackWorld`（静态，开赛前传入 `precompute`）与 `dynamicWorld`（动态，每步第 4 参数）**：
+   - 静态：仅含参与物理碰撞的赛道三角网格 + 事件触发面（加速带、跳板、特殊路面、重置区等，已剥离装饰模型、贴图、UV 与原版名称），外加完整含近道岔路的 `courseGraph`；
+   - 动态：`dynamicWorld.dynamicObstacles`（默认每步提供全部动态障碍物的紧凑 `min/max/center/velocity` AABB 列表；在 `precompute` 声明 `subscribe: { dynamicObstacleTriangles: true }` 后额外提供精确世界坐标三角形 `triangles` 与 `velocities`）、`movableSurfaces`（活动桥/移动路面实时三角形与速度）、`eventZones`（动态事件触发面）。
+3. **`queries`（可选沙箱内零 IPC 几何库，无“单次最近命中”和“调用次数”硬卡）**：
+   - **完全可选**：不调用任何方法时，内置空间索引（BVH）不会构建，零额外耗时与内存；
+   - **多命中射线 & 高度场**：
+     - `queries.queryRaysBatch(origins, dirs, maxDist, optsOrFlags)`（支持 `allHits: true`、`layerMask`、`maxHitsPerRay`）与快捷方式 `queries.queryRaysAllBatch(origins, dirs, maxDist, opts)`——按距离返回沿途全部命中（天然穿透立交桥多层与事件面），每条命中均携带 `layer`、`surfaceCode`、`specialSurface`、`railSurfaceId`、`eventKind`、`velocity`；
+     - `queries.queryHeightfieldBatch(points, { zRefOffset, maxDrop, allHits, zMin, zMax, layerMask })`——支持单层或 `allHits: true` 多层高度切片；
+   - **非射线几何原语**：
+     - `queries.queryAabbTriangles(min, max, opts)`：返回局部包围盒内所有静态/动态三角形及语义；
+     - `queries.querySphereOverlap(center, radius, opts)`：返回球体半径内按距离排序的所有表面接触点；
+     - `queries.queryNearestPoint(point, { maxDist, layerMask })`：查询任意点到赛道/障碍的精确最近表面点与法向；
+     - `queries.queryCourseNearest(point, { allBranches })` & `queries.queryCourseGraph()`：支持主线或全岔路近道拓扑投影。
+4. **`opponents`（第 3 参数，公开对手状态数组，亦同步于 `dynamicWorld.opponents`）**：
    - 单车计时赛（Time Trial）和本地单车预检固定为空数组 `[]`；
    - 8 车对抗赛传入除己方外其余车辆的公开状态对象数组，每辆车包含：`slotIndex`、`position [x,y,z]`、`orientation [w,x,y,z]`、`velocity [vx,vy,vz]`、`speedKmh`、`lap`、`lapProgress`、`finished`（绝不包含对手按键、集气、氮气槽或模型内部状态）。
 
@@ -250,7 +274,7 @@ export function sample(frameState, queries, opponents = []) {
 | `ONNX_DISALLOWED_OP` / `ONNX_CUSTOM_DOMAIN_FORBIDDEN` | 模型含自定义算子或非白名单算子（如 `Einsum`/`Loop`） | 导出标准 Opset 17–21 图并改用标准 `MatMul`/`Gemm`/`Conv` 等算子 |
 | `DYNAMIC_SHAPE_FORBIDDEN` | ONNX 输入或中间张量含动态维度 | 导出时固定 `batch_size = 1` 且关闭 `dynamic_axes` |
 | `MACS_BUDGET_EXCEEDED` | 单步计算量超过 `36,000,000 MACs` | 裁剪网络宽度/通道数或改用更轻量的特征表示 |
-| `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS 数学运算与 `queries` 提供的 4 个只读接口 |
+| `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS/WASM 数学运算、传入的纯物理赛道数据与沙箱内只读 `queries` 工具 |
 | `SAMPLER_LATENCY_EXCEEDED` | 采样单步 P99 超过 `0.5 ms` | 复用预分配 `Float32Array`、减少冗余射线并将静几何索引移至 `precompute` |
 | `BANNED_KART_ID` / `UNKNOWN_KART_ID` | 使用了禁用车型或未登记车型编号 | 更换为 `official-hashes.json` 中的合法车型编号（试跑用 `demo_kart`） |
 | `TEE_MEASUREMENT_MISMATCH` | 云端证明指纹与 `--expected-measurement` 不一致 | **立即停止上传**；核对开源评测机版本与 `arena/judge/SECURITY-PROOF.md` |

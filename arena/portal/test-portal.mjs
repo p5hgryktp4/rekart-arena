@@ -438,6 +438,9 @@ async function run() {
       "不设账号注册时长限制",
       "报名时无需选定物理引擎",
       "leaderboardSection",
+      "activeLeaderboardStage",
+      "activeLeaderboardTable",
+      "leaderboardEmptyState",
       "leaderboardTierLadder",
       "王者",
       "钻石",
@@ -445,52 +448,91 @@ async function run() {
       "黄金",
       "白银",
       "青铜",
-      "leaderboardWeeklySpotlight",
-      weeklyTracks.currentWeek.weekId,
-      weeklyTracks.currentWeek.tracks[0],
       "singleTrackSelect",
       "maple_R03",
       "mabi_R02",
       "wkc_R01",
-      "2 点/次",
-      "20 点/次",
-      "warmupRankingNotice",
+      "1 点/次",
       "阶段 0 匿名热身计时榜已开放",
-      "默认清零重计",
+      "默认清零",
       "讨论期热身打榜中 · 仅显示匿名排名",
-      "正式赛每日提供前列在线回放",
-      "正式赛每日提供高光在线回放",
       "leaderboardKsvFootnote",
       ".ksv",
       "ReKart 引擎（主榜）",
       "KartSim 引擎（独立分榜，不混排）",
+      'data-board-tab="tt_single"',
+      'data-board-tab="tt_weekly_3"',
+      'data-board-tab="tt_classic_12"',
+      'data-board-tab="tt_hard_19"',
+      'data-board-tab="tt_all_141"',
+      'data-board-tab="battle_single"',
+      'data-board-tab="battle_classic_12"',
+      'data-board-tab="battle_hard_19"',
       "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
-      "每周随机 3 图最速",
-      "经典竞速随机最速（12 图总时）",
-      "困难图随机最速（19 图总时）",
-      "全竞速图最速（141 图总时）",
-      "单图 8 车对抗（城镇高速公路）",
-      "经典竞速随机 8 车对抗（12 图轮换）",
-      "困难图随机 8 车对抗（19 图轮换）",
       "全部",
       "仅 AI",
       "仅 TAS",
-      "每次提交立即开跑，每张赛道跑 10 次取最快成绩",
-      "不禁止辅助脚本（TAS）",
       "tasRuleNote",
       "TAS 判定标准（仅标注不扣分）",
       "右移 0.45 米、偏转 2.5°",
       "≥98% 一致",
       "高频微调的强化学习模型",
-      "32 个活跃模型",
-      "升降级附加赛",
-      "每日自动全池混打 6 轮",
-      "阶段 1 正式开赛后开启",
+      "完整赛制与升降级规则 →",
       `href="${defaultCfg.repoBlob("arena/api/worker.mjs")}"`,
       `href="${defaultCfg.repoBlob("arena/cli/rekart-arena-register.mjs")}"`,
     ]) {
       assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
     }
+    assert.equal(leaderboardEmpty.includes("warmupRankingNotice"), false, "compact workbench must NOT render separate warmupRankingNotice banner");
+    assert.equal(leaderboardEmpty.includes("leaderboardWeeklySpotlight"), false, "weekly 3 strip should only appear when tt_weekly_3 board is active");
+
+    // Switching to `tt_weekly_3` displays inline weekly 3-track strip & hides single-track selector
+    const leaderboardWeekly = renderViewHtml("leaderboard", {
+      activeEngine: "rekart",
+      activeBoardId: "tt_weekly_3",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      registeredTeams: [],
+      trackPools,
+      weeklyTracks,
+      siteConfig: defaultCfg,
+    });
+    for (const token of [
+      'data-active-board="tt_weekly_3"',
+      "每周随机 3 图最速",
+      "2 点/次",
+      "leaderboardWeeklySpotlight",
+      weeklyTracks.currentWeek.weekId,
+      weeklyTracks.currentWeek.tracks[0],
+      "tasRuleNote",
+    ]) {
+      assert.ok(leaderboardWeekly.includes(token), `weekly board missing: ${token}`);
+    }
+    assert.equal(leaderboardWeekly.includes("singleTrackSelect"), false, "singleTrackSelect must stay hidden on tt_weekly_3");
+
+    // Switching to `battle_single` shows 8-car battle columns & hides TAS filter/note
+    const leaderboardBattle = renderViewHtml("leaderboard", {
+      activeEngine: "kartsim",
+      activeBoardId: "battle_single",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      registeredTeams: [],
+      trackPools,
+      weeklyTracks,
+      siteConfig: defaultCfg,
+    });
+    for (const token of [
+      'data-active-board="battle_single"',
+      "lb-stage is-kartsim",
+      "单图 8 车对抗（城镇高速公路）",
+      "32 强活跃池",
+      "战力分",
+      "阶段 1 正式开赛后开启",
+    ]) {
+      assert.ok(leaderboardBattle.includes(token), `battle board missing: ${token}`);
+    }
+    assert.equal(leaderboardBattle.includes("tasRuleNote"), false, "battle board must NOT show Time Trial TAS rule disclosure");
+    assert.equal(leaderboardBattle.includes("data-tas-filter"), false, "battle board must NOT show Time Trial TAS filter");
     assert.equal(leaderboardEmpty.includes("前往 GitHub 提交报名表单"), false, "emptySub must not reference old GitHub form flow");
     assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
     assert.equal(leaderboardEmpty.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
@@ -908,8 +950,8 @@ async function run() {
       "rekart-arena.mjs prepare",
       "rekart-arena.mjs upload",
       "rekart-arena-submission/v2",
-      "precompute(staticGeometry)",
-      "sample(frameState, queries, opponents = [])",
+      "precompute(trackWorld)",
+      "sample(frameState, queries, opponents = [], dynamicWorld = null)",
     ]) {
       assert.ok(subGuide.includes(guideToken), `arena/SUBMISSION-GUIDE.md missing: ${guideToken}`);
     }
@@ -1319,7 +1361,7 @@ async function run() {
         "en",
         {
           overview: ["ReKart Arena AI Racing Open", "Start Training", "Watch Races Online", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "Warmup Time Trial Ranking"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Warmup Time Trial Ranking Open", "reset to zero when Stage 1 launches", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "6-Tier Division Ladder", "Challenger", "Weekly Random 3 Tracks", "2 pts / run", "20 pts / run", "Hard Speed Random (19-Track Total)", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote"],
           replays: ["Match Replays", "Under Construction", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
           quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
@@ -1331,7 +1373,7 @@ async function run() {
         "ko",
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "온라인 경기 관전", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "워밍업 타임어택"],
-          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "6단계 티어 구분", "챌린저", "금주 랜덤 3트랙", "회당 2포인트", "회당 20포인트", "어려움 랜덤 최속 (19트랙 합산)", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
+          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
           quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],

@@ -22,6 +22,11 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
+import {
+  encodeDynamicWorldBinary,
+  encodeTrackWorldBinary,
+} from "../../WebClient/public/engine/arena-world-geometry.js";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_ENTRY_PATH = path.join(__dirname, "sandbox-worker.mjs");
 
@@ -35,9 +40,15 @@ export const DEFAULT_MAX_HEIGHTFIELD_BATCH = 1024;
 
 export const ALLOWED_GEOMETRY_QUERIES = Object.freeze([
   "queryRaysBatch",
+  "queryRaysAllBatch",
   "queryHeightfieldBatch",
+  "queryAabbTriangles",
+  "querySphereOverlap",
+  "queryNearestPoint",
   "queryCourseNearest",
+  "queryCourseGraph",
   "getStaticGeometry",
+  "getTrackWorld",
 ]);
 
 const ALLOWED_QUERY_SET = new Set(ALLOWED_GEOMETRY_QUERIES);
@@ -57,6 +68,35 @@ function encodeFrame(obj) {
   const header = Buffer.allocUnsafe(4);
   header.writeUInt32BE(payload.length, 0);
   return Buffer.concat([header, payload]);
+}
+
+function encodeRawFrame(rawBytes) {
+  const buf = Buffer.isBuffer(rawBytes)
+    ? rawBytes
+    : Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+  const header = Buffer.allocUnsafe(4);
+  header.writeUInt32BE(buf.length, 0);
+  return Buffer.concat([header, buf]);
+}
+
+function encodeStepBinaryPayload(stepIndex, frame, opponents, dynamicWorld) {
+  const metaJson = Buffer.from(
+    JSON.stringify({ stepIndex, frame, opponents: sanitizePublicOpponents(opponents) }),
+    "utf8"
+  );
+  const dynBytes = dynamicWorld ? encodeDynamicWorldBinary(dynamicWorld) : new Uint8Array(0);
+  const alignedDynOff = (8 + metaJson.length + 3) & ~3;
+  const out = Buffer.alloc(alignedDynOff + dynBytes.byteLength);
+  out[0] = 0x52; // R
+  out[1] = 0x4b; // K
+  out[2] = 0x53; // S
+  out[3] = 0x31; // 1
+  out.writeUInt32LE(metaJson.length, 4);
+  metaJson.copy(out, 8);
+  if (dynBytes.byteLength > 0) {
+    Buffer.from(dynBytes.buffer, dynBytes.byteOffset, dynBytes.byteLength).copy(out, alignedDynOff);
+  }
+  return out;
 }
 
 function computePercentile(values, pct) {
@@ -203,6 +243,13 @@ export async function createCarSandbox({
   let pendingReady = null;
   let pendingStep = null;
   let totalQueries = 0;
+  let localQueries = 0;
+  let hasSpatialIndex = false;
+  let workerSubscribe = {
+    dynamicObstacleTriangles: false,
+    movableSurfaces: true,
+    eventZones: true,
+  };
   const stepDurationsMs = [];
 
   const childClosePromise = new Promise((resolve) => {
@@ -259,6 +306,16 @@ export async function createCarSandbox({
     if (!alive || !child.stdin.writable) return false;
     try {
       child.stdin.write(encodeFrame(obj));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function sendRawToWorker(rawBytes) {
+    if (!alive || !child.stdin.writable) return false;
+    try {
+      child.stdin.write(encodeRawFrame(rawBytes));
       return true;
     } catch {
       return false;
@@ -342,6 +399,13 @@ export async function createCarSandbox({
         terminateWithViolation("UNSOLICITED_IPC", "Unexpected ready message from worker");
         return;
       }
+      if (msg.subscribe && typeof msg.subscribe === "object") {
+        workerSubscribe = {
+          dynamicObstacleTriangles: Boolean(msg.subscribe.dynamicObstacleTriangles),
+          movableSurfaces: msg.subscribe.movableSurfaces !== false,
+          eventZones: msg.subscribe.eventZones !== false,
+        };
+      }
       const p = pendingReady;
       pendingReady = null;
       clearTimeout(p.timer);
@@ -397,6 +461,16 @@ export async function createCarSandbox({
       const elapsedMs = performance.now() - p.startedAt;
       stepDurationsMs.push(elapsedMs);
       p.resolve({ mask: msg.mask, elapsedMs, queryCount: p.queryCount });
+      return;
+    }
+
+    if (msg.type === "stats" && closed && frameLen <= maxActionBytes) {
+      if (Number.isInteger(msg.localQueries) && msg.localQueries >= 0) {
+        localQueries = msg.localQueries;
+      }
+      if (typeof msg.hasSpatialIndex === "boolean") {
+        hasSpatialIndex = msg.hasSpatialIndex;
+      }
       return;
     }
 
@@ -502,12 +576,19 @@ export async function createCarSandbox({
     }
   }
 
-  // Perform init handshake.
+  // Perform init handshake (send full binary TrackWorld once if present so workers never need per-step IPC).
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       terminateWithViolation("INIT_TIMEOUT", `Worker failed to initialize within ${initTimeoutMs}ms`);
     }, initTimeoutMs);
     pendingReady = { resolve, reject, timer };
+    if (staticGeometry) {
+      const binWorld = encodeTrackWorldBinary(staticGeometry);
+      if (binWorld.byteLength > 0 && !sendRawToWorker(binWorld)) {
+        terminateWithViolation("INIT_SEND_FAILED", "Failed to send binary track world to worker");
+        return;
+      }
+    }
     const sent = sendToWorker({
       type: "init",
       carId: String(carId),
@@ -515,7 +596,7 @@ export async function createCarSandbox({
       botSpec: preparedBotSpec,
       kartMeta,
       trackSummary,
-      staticGeometry,
+      staticGeometry: null,
     });
     if (!sent) {
       terminateWithViolation("INIT_SEND_FAILED", "Failed to send init payload to worker");
@@ -524,7 +605,7 @@ export async function createCarSandbox({
 
   let stepCounter = 0;
 
-  async function step(publicFrameState, opponents = []) {
+  async function step(publicFrameState, opponents = [], dynamicWorld = null) {
     if (!alive || closed) {
       throw new SandboxViolationError(
         violation ? violation.code : "SANDBOX_CLOSED",
@@ -560,12 +641,14 @@ export async function createCarSandbox({
         timer,
       };
 
-      const sent = sendToWorker({
-        type: "step",
-        stepIndex: currentStepIndex,
-        frame: publicFrameState,
-        opponents: sanitizePublicOpponents(opponents),
-      });
+      const sent = dynamicWorld
+        ? sendRawToWorker(encodeStepBinaryPayload(currentStepIndex, publicFrameState, opponents, dynamicWorld))
+        : sendToWorker({
+            type: "step",
+            stepIndex: currentStepIndex,
+            frame: publicFrameState,
+            opponents: sanitizePublicOpponents(opponents),
+          });
       if (!sent) {
         terminateWithViolation("IPC_WRITE_FAILED", "Failed to write step frame to worker");
       }
@@ -626,11 +709,17 @@ export async function createCarSandbox({
     get sandboxDir() {
       return sandboxDir;
     },
+    get subscribe() {
+      return workerSubscribe;
+    },
     get stats() {
       return {
         pid: child.pid,
         stepsCompleted: stepDurationsMs.length,
-        totalQueries,
+        totalQueries: totalQueries + localQueries,
+        hostIpcQueries: totalQueries,
+        localQueries,
+        hasSpatialIndex,
         p99StepMs: computePercentile(stepDurationsMs, 99),
         maxStepMs: stepDurationsMs.length ? Number(Math.max(...stepDurationsMs).toFixed(4)) : 0,
         violation,

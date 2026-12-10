@@ -26,6 +26,10 @@ import {
   ARENA_STEP_DT_MS,
   createArenaEngine,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
+  createSandboxWorldQueryEngine,
+  normalizePrecomputeResult,
+} from "../../WebClient/public/engine/arena-world-geometry.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
 import {
   computeStartGridPose,
@@ -536,12 +540,12 @@ async function loadSubmissionController(entrySpec, staticGeometry) {
       }
       sampler = {
         precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-        sample: (frame, queries, opps) => inst.sample(frame, queries, opps),
+        sample: (frame, queries, opps, dyn) => inst.sample(frame, queries, opps, dyn),
       };
     } else if (typeof samplerMod.sample === "function") {
       sampler = {
         precompute: (geo) => (typeof samplerMod.precompute === "function" ? samplerMod.precompute(geo) : undefined),
-        sample: (frame, queries, opps) => samplerMod.sample(frame, queries, opps),
+        sample: (frame, queries, opps, dyn) => samplerMod.sample(frame, queries, opps, dyn),
       };
     } else {
       throw new Error(`Submission sampler ${samplerPath} must export sample() or createSampler()`);
@@ -552,7 +556,8 @@ async function loadSubmissionController(entrySpec, staticGeometry) {
     const hiddenFloats = Math.max(0, Math.floor((Number(manifest.hiddenStateBytes) || 0) / 4));
     let hiddenState = hiddenFloats > 0 ? new Float32Array(hiddenFloats) : null;
 
-    await sampler.precompute(staticGeometry);
+    const preRes = await sampler.precompute(staticGeometry);
+    const { subscribe } = normalizePrecomputeResult(preRes);
 
     const team = String(entrySpec.team || manifest.team || path.basename(entrySpec.sourcePath));
     const label = String(entrySpec.label || team);
@@ -563,8 +568,9 @@ async function loadSubmissionController(entrySpec, staticGeometry) {
       team,
       kartId,
       driverId: entrySpec.driverId || "demo_driver",
-      async step(frameState, queries, opponents) {
-        const rawSample = await sampler.sample(frameState, queries, opponents);
+      subscribe,
+      async step(frameState, queries, opponents, dynamicWorld) {
+        const rawSample = await sampler.sample(frameState, queries, opponents, dynamicWorld);
         const { obs, debugPrimitives } = extractSampleOutput(rawSample);
         const out = await onnxRunner.run(obs, hiddenState);
         if (hiddenFloats > 0 && out && out.hiddenState) {
@@ -779,14 +785,7 @@ async function createReplayCarInstance({
   const rawSnapshot = backend && typeof backend.snapshot === "function" ? backend.snapshot() : null;
   const aiTelem = backend && typeof backend.aiTelemetry === "function" ? backend.aiTelemetry() : null;
 
-  const queries = Object.freeze({
-    queryRaysBatch: (origins, dirs, maxDist, flags = 0) =>
-      engine.queryRaysBatch(origins, dirs, maxDist, flags),
-    queryHeightfieldBatch: (points, opts = {}) =>
-      engine.queryHeightfieldBatch(points, opts),
-    queryCourseNearest: (pt) => engine.queryCourseNearest(pt),
-    getStaticGeometry: () => engine.getStaticGeometry(),
-  });
+  const queries = createSandboxWorldQueryEngine(engine.getStaticGeometry());
 
   return {
     engine,
@@ -1110,7 +1109,20 @@ export async function recordReplay({
         for (let k = 0; k < activeCars.length; k += 1) {
           const c = activeCars[k];
           const opponents = isBattle ? publicRoster.filter((p) => p.slotIndex !== c.slot) : [];
-          const stepRes = await c.controller.step(c.currentFrame, c.queries, opponents);
+          const sub = (c.controller && c.controller.subscribe) || {};
+          const dynamicWorld =
+            typeof c.engine.getDynamicWorld === "function"
+              ? c.engine.getDynamicWorld({
+                  includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+                  includeMovableSurfaces: sub.movableSurfaces !== false,
+                  includeEventZones: sub.eventZones !== false,
+                  opponents,
+                })
+              : null;
+          if (c.queries && typeof c.queries.setDynamicWorld === "function") {
+            c.queries.setDynamicWorld(dynamicWorld);
+          }
+          const stepRes = await c.controller.step(c.currentFrame, c.queries, opponents, dynamicWorld);
           const mask = stepRes.mask & ARENA_CONTROL_BITS.MASK;
 
           const nextFrame = c.engine.step(ARENA_STEP_DT_MS, mask);

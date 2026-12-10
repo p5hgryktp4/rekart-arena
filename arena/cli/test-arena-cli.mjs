@@ -1410,6 +1410,98 @@ export function sample(frameState, queries, opponents) {
       assert.ok(blocked.error.includes("https://arena.rekart.racing/#/leaderboard"));
     });
 
+    // 36. Zero-ray Data-First sampler reads static collision mesh directly (no queries.* calls at all!)
+    await runTest("verify accepts zero-ray Data-First sampler reading trackWorld mesh directly without BVH/rays", async () => {
+      const zeroRaySampler = `
+let meshVertCount = 0;
+let meshTriCount = 0;
+let firstZ = 0;
+export function precompute(trackWorld) {
+  if (!trackWorld || !(trackWorld.positions instanceof Float32Array) || trackWorld.positions.length < 9) {
+    throw new Error("Expected Float32Array trackWorld.positions in precompute");
+  }
+  if (!(trackWorld.indices instanceof Uint32Array) || trackWorld.indices.length < 3) {
+    throw new Error("Expected Uint32Array trackWorld.indices in precompute");
+  }
+  if (!Array.isArray(trackWorld.meshes) || trackWorld.meshes.length < 1) {
+    throw new Error("Expected trackWorld.meshes metadata in precompute");
+  }
+  meshVertCount = trackWorld.vertexCount;
+  meshTriCount = trackWorld.triangleCount;
+  firstZ = trackWorld.positions[2];
+  return { cacheBytes: 64 };
+}
+export function sample(frameState, _queries, opponents, dynamicWorld) {
+  if (!Array.isArray(opponents)) throw new Error("opponents must be Array");
+  if (!dynamicWorld || typeof dynamicWorld !== "object" || !dynamicWorld.dynamicObstacles) {
+    throw new Error("dynamicWorld must be provided as 4th argument");
+  }
+  if (typeof frameState.boostRemainingMs !== "number" || typeof frameState.wallContact !== "boolean") {
+    throw new Error("enriched PublicFrameState fields missing");
+  }
+  // Zero calls to queries.* — completely custom math over precomputed mesh summary
+  const out = new Float32Array(16);
+  out[0] = (frameState.speedKmh || 0) / 300;
+  out[1] = Math.min(1, meshVertCount / 10000);
+  out[2] = Math.min(1, meshTriCount / 10000);
+  out[3] = firstZ;
+  out[4] = frameState.miniBoostWindowMs / 1000;
+  out[5] = frameState.groundSurfaceCode;
+  return out;
+}
+`;
+      const dirZeroRay = makeTempSubmission(tmpRoot, "zero_ray_data_first", {
+        manifest: VALID_MANIFEST_BASE,
+        samplerCode: zeroRaySampler,
+        modelBytes: validLinearOnnx,
+      });
+      const verRes = await verifySubmission(dirZeroRay, { steps: 12 });
+      assert.strictEqual(verRes.ok, true, JSON.stringify(verRes.errors));
+    });
+
+    // 37. All-hits raycast + non-ray primitives (sphere/nearest-point) + opt-in dynamic obstacle subscribe
+    await runTest("verify supports all-hits rays, non-ray spatial queries & opt-in dynamic obstacle triangles in-sandbox", async () => {
+      const multiPrimSampler = `
+export function precompute(trackWorld) {
+  if (!trackWorld || !(trackWorld.positions instanceof Float32Array)) {
+    throw new Error("missing trackWorld");
+  }
+  return {
+    cacheBytes: 128,
+    subscribe: { dynamicObstacleTriangles: true },
+  };
+}
+export function sample(frameState, queries, _opponents, dynamicWorld) {
+  const p = frameState.position;
+  const allHits = queries.queryRaysAllBatch([[p[0], p[1], p[2] + 4]], [[0, 0, -1]], 30);
+  if (!Array.isArray(allHits) || !Array.isArray(allHits[0]) || allHits[0].length < 1) {
+    throw new Error("queryRaysAllBatch must return array of hit lists");
+  }
+  const nearPt = queries.queryNearestPoint(p, { maxDist: 20 });
+  if (!nearPt || !nearPt.hit) {
+    throw new Error("queryNearestPoint must find road surface");
+  }
+  const sphere = queries.querySphereOverlap(p, 5.0, { maxHits: 16 });
+  if (!Array.isArray(sphere) || sphere.length < 1) {
+    throw new Error("querySphereOverlap must return nearby triangles");
+  }
+  const out = new Float32Array(16);
+  out[0] = allHits[0][0].distance / 30;
+  out[1] = nearPt.distance / 20;
+  out[2] = sphere.length / 16;
+  out[3] = dynamicWorld && dynamicWorld.dynamicObstacles ? dynamicWorld.dynamicObstacles.count : 0;
+  return out;
+}
+`;
+      const dirMulti = makeTempSubmission(tmpRoot, "all_hits_non_ray_sub", {
+        manifest: VALID_MANIFEST_BASE,
+        samplerCode: multiPrimSampler,
+        modelBytes: validLinearOnnx,
+      });
+      const verRes = await verifySubmission(dirMulti, { steps: 12 });
+      assert.strictEqual(verRes.ok, true, JSON.stringify(verRes.errors));
+    });
+
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

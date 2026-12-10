@@ -5,7 +5,7 @@
   "license": "ISC",
   "scripts": {
     "test": "npm run test:unit && npm run test:wasm",
-    "test:unit": "node tests/unit/test-arena-engine-adapter.js && node tests/unit/test-asset-pack-demo.js && node tests/unit/test-ksv-interpolation.js && node tests/unit/test-rekart-phys-booster.js && node tests/unit/test-rekart-phys-start.js",
+    "test:unit": "node tests/unit/test-arena-engine-adapter.js && node tests/unit/test-arena-world-geometry.js && node tests/unit/test-asset-pack-demo.js && node tests/unit/test-ksv-interpolation.js && node tests/unit/test-rekart-phys-booster.js && node tests/unit/test-rekart-phys-start.js",
     "test:wasm": "node -e \"const cp=require('child_process'),p=require('path');process.env.REKART_PHYS_MODERN_WASM_PATH=p.resolve('public/assets/rekart_phys.wasm');for(const f of ['tests/modern/test-rekart-phys-modern-exceed.js','tests/modern/test-rekart-phys-modern-multiplayer.js','tests/modern/test-rekart-phys-modern-speed-modes.js','tests/modern/test-rekart-phys-modern-step-wiring.js','tests/modern/test-rekart-phys-modern-action-state.js','tests/modern/test-rekart-phys-modern-rail-official.js','tests/modern/test-rekart-phys-modern-r2-audit-fixes.js','tests/modern/test-rekart-phys-modern-r3-audit-fixes.js']){cp.execFileSync(process.execPath,[f],{stdio:'inherit'});}\""
   }
 }

@@ -1344,7 +1344,12 @@ async function testRealDualComponentSubmissionBattle() {
     assert.strictEqual(sb.finished, true, `expected ${sb.racerId} to finish`);
     assert.ok(
       sb.stats.totalQueries >= 20,
-      `expected ${sb.racerId} sampler.mjs to invoke live sync geometry queries (got ${sb.stats.totalQueries})`
+      `expected ${sb.racerId} sampler.mjs to invoke live in-sandbox geometry queries (got ${sb.stats.totalQueries})`
+    );
+    assert.strictEqual(
+      sb.stats.hostIpcQueries,
+      0,
+      `expected ${sb.racerId} to execute geometry queries with zero per-step host IPC (got ${sb.stats.hostIpcQueries})`
     );
   }
   const parsedDirKsv = parseKsvFile(dirBattle.egress.ksvBytes);

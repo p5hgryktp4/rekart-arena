@@ -12,7 +12,7 @@
  *     fail closed automatically.
  *   - Executes user `sampler.mjs` inside a dedicated child OS process
  *     (`verify-sampler-worker.mjs`) with stripped `env`, isolated empty `cwd`,
- *     and narrow 4-primitive read-only geometry IPC.
+ *     and zero-IPC in-sandbox Data-First track world + optional geometry helpers.
  *   - Fails closed on `sampler.wasm` (`WASM_SAMPLER_RUNTIME_REQUIRED`) unless
  *     `--static-only` is explicitly requested (labeled `PASS (STATIC-ONLY)`).
  *   - Fails closed on ONNX ops unsupported by the pure-JS runner
@@ -40,6 +40,11 @@ import {
   createArenaEngine,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import {
+  encodeDynamicWorldBinary,
+  encodeTrackWorldBinary,
+  extractStaticTrackWorld,
+} from "../../WebClient/public/engine/arena-world-geometry.js";
 import * as trackCodec from "../../WebClient/public/engine/rekart-phys-track.js";
 import { unzipSync, zipSync } from "../../WebClient/public/vendor/fflate.js";
 
@@ -70,13 +75,7 @@ const DEFAULT_DEMO_KART_PATH = path.join(
   "demo_kart.json"
 );
 const SAMPLER_WORKER_PATH = path.join(__dirname, "verify-sampler-worker.mjs");
-const MAX_IPC_FRAME_BYTES = 16 * 1024 * 1024;
-const ALLOWED_WORKER_QUERIES = new Set([
-  "queryRaysBatch",
-  "queryHeightfieldBatch",
-  "queryCourseNearest",
-  "getStaticGeometry",
-]);
+const MAX_IPC_FRAME_BYTES = 64 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Synthetic Verification Track Builder (Straight + Sweeping Turn + Corridor Walls)
@@ -220,22 +219,26 @@ export function buildSyntheticArenaTrack() {
     bodyToWorld: [1, 0, 0, 0, 1, 0, 0, 0, 1],
   };
 
-  const staticGeometry = {
-    id: "arena_verify_track",
-    laps: 2,
-    coordSystem: "z-up",
-    corridorHalfWidth: halfWidth,
-    routeSections: [
-      {
-        id: 0,
-        points: routePoints,
-        next: [],
-        prev: [],
-        surfaceTag: "normal",
-      },
-    ],
+  const routeSections = [
+    {
+      id: 0,
+      points: routePoints,
+      next: [],
+      prev: [],
+      surfaceTag: "normal",
+    },
+  ];
+  const staticGeometry = extractStaticTrackWorld({
+    trackId: "arena_verify_track",
+    ktkzRawBytes: raw,
+    transform: trackCodec.trackSceneTransform(entry),
+    meshProperties: [],
+    graphJson: null,
+    routeSections,
     startPose,
-  };
+    laps: 2,
+    corridorHalfWidth: halfWidth,
+  });
 
   return {
     ktkzBytes: wrapKtkz(raw),
@@ -524,59 +527,8 @@ export function packSubmissionZip(dirPath, outZipPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Process-Isolated Sampler Worker Host (Child Process + fd3/fd4 Read-Only IPC)
+// Process-Isolated Sampler Worker Host (Zero-IPC In-Sandbox World Geometry)
 // ---------------------------------------------------------------------------
-
-function packRayHits(hits) {
-  if (!Array.isArray(hits)) return [];
-  const out = new Array(hits.length);
-  for (let i = 0; i < hits.length; i += 1) {
-    const h = hits[i];
-    if (!h || !h.hit) {
-      out[i] = [0];
-    } else {
-      const n = Array.isArray(h.normal) ? h.normal : null;
-      const p = Array.isArray(h.point) ? h.point : null;
-      out[i] = [
-        1,
-        Number.isFinite(h.distance) ? h.distance : null,
-        n ? n[0] : null,
-        n ? n[1] : null,
-        n ? n[2] : null,
-        p ? p[0] : null,
-        p ? p[1] : null,
-        p ? p[2] : null,
-      ];
-    }
-  }
-  return out;
-}
-
-function packHeightfieldHits(hits) {
-  if (!Array.isArray(hits)) return [];
-  const out = new Array(hits.length);
-  for (let i = 0; i < hits.length; i += 1) {
-    const h = hits[i];
-    if (!h || !h.hit) {
-      out[i] = [0];
-    } else {
-      const n = Array.isArray(h.normal) ? h.normal : null;
-      const p = Array.isArray(h.point) ? h.point : null;
-      out[i] = [
-        1,
-        Number.isFinite(h.z) ? h.z : null,
-        Number.isFinite(h.distance) ? h.distance : null,
-        n ? n[0] : null,
-        n ? n[1] : null,
-        n ? n[2] : null,
-        p ? p[0] : null,
-        p ? p[1] : null,
-        p ? p[2] : null,
-      ];
-    }
-  }
-  return out;
-}
 
 function writeLengthPrefixedFrame(stream, obj) {
   const payload = Buffer.from(JSON.stringify(obj), "utf8");
@@ -585,11 +537,38 @@ function writeLengthPrefixedFrame(stream, obj) {
   stream.write(Buffer.concat([hdr, payload]));
 }
 
-function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
+function writeLengthPrefixedRaw(stream, rawBytes) {
+  const buf = Buffer.isBuffer(rawBytes)
+    ? rawBytes
+    : Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
+  const hdr = Buffer.allocUnsafe(4);
+  hdr.writeUInt32BE(buf.length, 0);
+  stream.write(Buffer.concat([hdr, buf]));
+}
+
+function encodeSampleFrameBinary(frame, opponents, dynamicWorld) {
+  const metaJson = Buffer.from(JSON.stringify({ frame, opponents: opponents || [] }), "utf8");
+  const dynBytes = dynamicWorld ? encodeDynamicWorldBinary(dynamicWorld) : new Uint8Array(0);
+  const alignedDynOff = (8 + metaJson.length + 3) & ~3;
+  const totalLen = alignedDynOff + dynBytes.byteLength;
+  const out = Buffer.alloc(totalLen);
+  out[0] = 0x52; // R
+  out[1] = 0x4b; // K
+  out[2] = 0x53; // S
+  out[3] = 0x31; // 1
+  out.writeUInt32LE(metaJson.length, 4);
+  metaJson.copy(out, 8);
+  if (dynBytes.byteLength > 0) {
+    Buffer.from(dynBytes.buffer, dynBytes.byteOffset, dynBytes.byteLength).copy(out, alignedDynOff);
+  }
+  return out;
+}
+
+function createIsolatedSamplerClient({ samplerPath, cwd, runTag }) {
   const child = spawn(process.execPath, [SAMPLER_WORKER_PATH], {
     cwd,
     env: {}, // Stripped environment variables
-    stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
 
   let closed = false;
@@ -617,8 +596,6 @@ function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
   child.stdin.on("error", () => {});
   child.stdout.on("error", () => {});
   child.stderr.on("error", () => {});
-  if (child.stdio[3]) child.stdio[3].on("error", () => {});
-  if (child.stdio[4]) child.stdio[4].on("error", () => {});
 
   const clearPending = () => {
     if (pendingTimer) {
@@ -671,213 +648,6 @@ function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
     }
   });
 
-  // Synchronous read-only geometry query server on fd 3 -> fd 4 (JSON tag 1 + binary fast-paths 2/3/4)
-  let queryRx = Buffer.alloc(0);
-  let stepQueryComputeMs = 0;
-  child.stdio[3].on("data", (chunk) => {
-    queryRx = queryRx.length === 0 ? chunk : Buffer.concat([queryRx, chunk]);
-    while (queryRx.length >= 4) {
-      const len = queryRx.readUInt32BE(0);
-      if (len === 0 || len > MAX_IPC_FRAME_BYTES) {
-        dispose();
-        return;
-      }
-      if (queryRx.length < 4 + len) break;
-      const body = queryRx.subarray(4, 4 + len);
-      queryRx = queryRx.subarray(4 + len);
-      const tag = body[0];
-
-      if (tag === 2) {
-        // Binary queryHeightfieldBatch (Float32 compact wire < 8.5 KB for 256 pts -> single atomic pipe write)
-        try {
-          const n = body.readUInt32LE(1);
-          const zRefOffset = body.readFloatLE(5);
-          const maxDrop = body.readFloatLE(9);
-          const flags = body.readInt32LE(13);
-          const pts = new Array(n);
-          let off = 17;
-          for (let i = 0; i < n; i += 1) {
-            pts[i] = [body.readFloatLE(off), body.readFloatLE(off + 4), body.readFloatLE(off + 8)];
-            off += 12;
-          }
-          const tq0 = performance.now();
-          const hits = queries.queryHeightfieldBatch(pts, { zRefOffset, maxDrop, flags });
-          stepQueryComputeMs += performance.now() - tq0;
-          let hitCount = 0;
-          for (let i = 0; i < hits.length; i += 1) if (hits[i] && hits[i].hit) hitCount += 1;
-          const respBodyLen = 1 + 4 + hits.length + hitCount * 32;
-          const out = Buffer.allocUnsafe(4 + respBodyLen);
-          out.writeUInt32BE(respBodyLen, 0);
-          out[4] = 2;
-          out.writeUInt32LE(hits.length, 5);
-          let roff = 9;
-          for (let i = 0; i < hits.length; i += 1) {
-            const h = hits[i];
-            if (!h || !h.hit) {
-              out[roff++] = 0;
-            } else {
-              out[roff++] = 1;
-              out.writeFloatLE(Number.isFinite(h.z) ? h.z : Number.NaN, roff);
-              out.writeFloatLE(Number.isFinite(h.distance) ? h.distance : Number.NaN, roff + 4);
-              const nr = Array.isArray(h.normal) ? h.normal : null;
-              const pt = Array.isArray(h.point) ? h.point : null;
-              out.writeFloatLE(nr ? nr[0] : Number.NaN, roff + 8);
-              out.writeFloatLE(nr ? nr[1] : Number.NaN, roff + 12);
-              out.writeFloatLE(nr ? nr[2] : Number.NaN, roff + 16);
-              out.writeFloatLE(pt ? pt[0] : Number.NaN, roff + 20);
-              out.writeFloatLE(pt ? pt[1] : Number.NaN, roff + 24);
-              out.writeFloatLE(pt ? pt[2] : Number.NaN, roff + 28);
-              roff += 32;
-            }
-          }
-          child.stdio[4].write(out);
-        } catch (err) {
-          const errPayload = Buffer.from(JSON.stringify({ ok: false, error: err.message }), "utf8");
-          const hdr = Buffer.allocUnsafe(5);
-          hdr.writeUInt32BE(errPayload.length + 1, 0);
-          hdr[4] = 0;
-          child.stdio[4].write(Buffer.concat([hdr, errPayload]));
-        }
-        continue;
-      }
-
-      if (tag === 3) {
-        // Binary queryRaysBatch (Float32 compact wire)
-        try {
-          const n = body.readUInt32LE(1);
-          const flags = body.readInt32LE(5);
-          const origins = new Array(n);
-          const dirs = new Array(n);
-          const maxDists = new Array(n);
-          let off = 9;
-          for (let i = 0; i < n; i += 1) {
-            origins[i] = [body.readFloatLE(off), body.readFloatLE(off + 4), body.readFloatLE(off + 8)];
-            dirs[i] = [body.readFloatLE(off + 12), body.readFloatLE(off + 16), body.readFloatLE(off + 20)];
-            maxDists[i] = body.readFloatLE(off + 24);
-            off += 28;
-          }
-          const tq0 = performance.now();
-          const hits = queries.queryRaysBatch(origins, dirs, maxDists, flags);
-          stepQueryComputeMs += performance.now() - tq0;
-          let hitCount = 0;
-          for (let i = 0; i < hits.length; i += 1) if (hits[i] && hits[i].hit) hitCount += 1;
-          const respBodyLen = 1 + 4 + hits.length + hitCount * 28;
-          const out = Buffer.allocUnsafe(4 + respBodyLen);
-          out.writeUInt32BE(respBodyLen, 0);
-          out[4] = 3;
-          out.writeUInt32LE(hits.length, 5);
-          let roff = 9;
-          for (let i = 0; i < hits.length; i += 1) {
-            const h = hits[i];
-            if (!h || !h.hit) {
-              out[roff++] = 0;
-            } else {
-              out[roff++] = 1;
-              out.writeFloatLE(Number.isFinite(h.distance) ? h.distance : Number.NaN, roff);
-              const nr = Array.isArray(h.normal) ? h.normal : null;
-              const pt = Array.isArray(h.point) ? h.point : null;
-              out.writeFloatLE(nr ? nr[0] : Number.NaN, roff + 4);
-              out.writeFloatLE(nr ? nr[1] : Number.NaN, roff + 8);
-              out.writeFloatLE(nr ? nr[2] : Number.NaN, roff + 12);
-              out.writeFloatLE(pt ? pt[0] : Number.NaN, roff + 16);
-              out.writeFloatLE(pt ? pt[1] : Number.NaN, roff + 20);
-              out.writeFloatLE(pt ? pt[2] : Number.NaN, roff + 24);
-              roff += 28;
-            }
-          }
-          child.stdio[4].write(out);
-        } catch (err) {
-          const errPayload = Buffer.from(JSON.stringify({ ok: false, error: err.message }), "utf8");
-          const hdr = Buffer.allocUnsafe(5);
-          hdr.writeUInt32BE(errPayload.length + 1, 0);
-          hdr[4] = 0;
-          child.stdio[4].write(Buffer.concat([hdr, errPayload]));
-        }
-        continue;
-      }
-
-      if (tag === 4) {
-        // Binary queryCourseNearest (tag=4, 12B float32 point in -> compact float64 struct out)
-        try {
-          const pt = [body.readFloatLE(1), body.readFloatLE(5), body.readFloatLE(9)];
-          const tq0 = performance.now();
-          const res = queries.queryCourseNearest(pt);
-          stepQueryComputeMs += performance.now() - tq0;
-          if (!res) {
-            const out = Buffer.allocUnsafe(6);
-            out.writeUInt32BE(2, 0);
-            out[4] = 4;
-            out[5] = 0;
-            child.stdio[4].write(out);
-          } else {
-            const secIdBuf = Buffer.from(String(res.sectionId ?? ""), "utf8");
-            const tagBuf = Buffer.from(String(res.surfaceTag ?? ""), "utf8");
-            const respBodyLen = 74 + secIdBuf.length + tagBuf.length;
-            const out = Buffer.allocUnsafe(4 + respBodyLen);
-            out.writeUInt32BE(respBodyLen, 0);
-            out[4] = 4;
-            out[5] = 1;
-            out.writeInt32LE(res.segmentIndex | 0, 6);
-            out.writeDoubleLE(Number(res.segmentT) || 0, 10);
-            out.writeDoubleLE(Number(res.distance) || 0, 18);
-            out.writeDoubleLE(Number(res.point?.[0]) || 0, 26);
-            out.writeDoubleLE(Number(res.point?.[1]) || 0, 34);
-            out.writeDoubleLE(Number(res.point?.[2]) || 0, 42);
-            out.writeDoubleLE(Number(res.tangent?.[0]) || 0, 50);
-            out.writeDoubleLE(Number(res.tangent?.[1]) || 0, 58);
-            out.writeDoubleLE(Number(res.tangent?.[2]) || 0, 66);
-            out.writeUInt16LE(secIdBuf.length, 74);
-            out.writeUInt16LE(tagBuf.length, 76);
-            secIdBuf.copy(out, 78);
-            tagBuf.copy(out, 78 + secIdBuf.length);
-            child.stdio[4].write(out);
-          }
-        } catch (err) {
-          const errPayload = Buffer.from(JSON.stringify({ ok: false, error: err.message }), "utf8");
-          const hdr = Buffer.allocUnsafe(5);
-          hdr.writeUInt32BE(errPayload.length + 1, 0);
-          hdr[4] = 0;
-          child.stdio[4].write(Buffer.concat([hdr, errPayload]));
-        }
-        continue;
-      }
-
-      let req;
-      try {
-        req = JSON.parse(body.subarray(1).toString("utf8"));
-      } catch {
-        writeLengthPrefixedFrame(child.stdio[4], { ok: false, error: "Malformed geometry RPC" });
-        continue;
-      }
-      const method = req && typeof req.method === "string" ? req.method : "";
-      if (!ALLOWED_WORKER_QUERIES.has(method)) {
-        writeLengthPrefixedFrame(child.stdio[4], {
-          ok: false,
-          error: `Forbidden geometry RPC method "${method}"`,
-        });
-        continue;
-      }
-      try {
-        const args = req.args || {};
-        let result;
-        const tq0 = performance.now();
-        if (method === "queryRaysBatch") {
-          result = packRayHits(queries.queryRaysBatch(args.origins, args.dirs, args.maxDist, args.flags || 0));
-        } else if (method === "queryHeightfieldBatch") {
-          result = packHeightfieldHits(queries.queryHeightfieldBatch(args.points, args.opts || {}));
-        } else if (method === "queryCourseNearest") {
-          result = queries.queryCourseNearest(args.point);
-        } else if (method === "getStaticGeometry") {
-          result = queries.getStaticGeometry();
-        }
-        stepQueryComputeMs += performance.now() - tq0;
-        writeLengthPrefixedFrame(child.stdio[4], { ok: true, result });
-      } catch (err) {
-        writeLengthPrefixedFrame(child.stdio[4], { ok: false, error: err.message });
-      }
-    }
-  });
-
   child.on("exit", (code, signal) => {
     closed = true;
     failPending(
@@ -899,6 +669,21 @@ function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
         reject(err);
       }, timeoutMs);
       writeLengthPrefixedFrame(child.stdin, msg);
+    });
+  }
+
+  function sendRawAndWait(rawBytes, timeoutMs) {
+    if (closed) return Promise.reject(new Error("Sampler worker is closed"));
+    return new Promise((resolve, reject) => {
+      pendingResolve = resolve;
+      pendingReject = reject;
+      pendingTimer = setTimeout(() => {
+        const err = new Error(`Sampler worker timed out after ${timeoutMs} ms`);
+        err.code = "SAMPLER_WORKER_TIMEOUT";
+        dispose();
+        reject(err);
+      }, timeoutMs);
+      writeLengthPrefixedRaw(child.stdin, rawBytes);
     });
   }
 
@@ -949,10 +734,15 @@ function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
     },
     async precompute(staticGeometry) {
       const t0 = performance.now();
-      const resp = await sendAndWait(
-        { type: "precompute", staticGeometry },
-        ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 1000
-      );
+      const resp = staticGeometry
+        ? await sendRawAndWait(
+            encodeTrackWorldBinary(staticGeometry),
+            ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 1000
+          )
+        : await sendAndWait(
+            { type: "precompute", staticGeometry: null },
+            ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS + 1000
+          );
       const hostPreMs = performance.now() - t0;
       if (resp.type !== "precompute_done") {
         throw new Error(resp.message || "sampler.precompute() failed in isolated worker");
@@ -960,12 +750,19 @@ function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
       return {
         precomputeMs: Math.max(Number(resp.precomputeMs) || 0, hostPreMs),
         cacheBytes: Number(resp.cacheBytes) || 0,
+        subscribe: resp.subscribe || {
+          dynamicObstacleTriangles: false,
+          movableSurfaces: true,
+          eventZones: true,
+        },
+        hasSpatialIndex: Boolean(resp.hasSpatialIndex),
       };
     },
-    async sample(frame) {
-      stepQueryComputeMs = 0;
+    async sample(frame, opponents = [], dynamicWorld = null) {
       const t0 = performance.now();
-      const resp = await sendAndWait({ type: "sample", frame }, 500);
+      const resp = dynamicWorld
+        ? await sendRawAndWait(encodeSampleFrameBinary(frame, opponents, dynamicWorld), 500)
+        : await sendAndWait({ type: "sample", frame, opponents }, 500);
       const hostSampleMs = performance.now() - t0;
       if (resp.type === "sample_invalid") {
         return {
@@ -987,11 +784,9 @@ function createIsolatedSamplerClient({ samplerPath, cwd, queries, runTag }) {
         copy.set(rawBuf);
         obs = new Float32Array(copy.buffer);
       }
-      const pureComputeMs = Number.isFinite(resp.workerComputeMs)
-        ? resp.workerComputeMs + stepQueryComputeMs
-        : Number.isFinite(resp.workerSampleMs)
-          ? resp.workerSampleMs
-          : hostSampleMs;
+      const pureComputeMs = Number.isFinite(resp.workerSampleMs)
+        ? resp.workerSampleMs
+        : hostSampleMs;
       return {
         ok: true,
         obs,
@@ -1237,16 +1032,6 @@ function validateObsValues(obs) {
     }
   }
   return null;
-}
-
-function buildReadOnlyQueries(engine, staticGeometry) {
-  return Object.freeze({
-    queryRaysBatch: (origins, dirs, maxDist, flags = 0) =>
-      engine.queryRaysBatch(origins, dirs, maxDist, flags),
-    queryHeightfieldBatch: (points, opts) => engine.queryHeightfieldBatch(points, opts),
-    queryCourseNearest: (point) => engine.queryCourseNearest(point),
-    getStaticGeometry: () => staticGeometry,
-  });
 }
 
 async function validateWasmSamplerBinary(wasmBytes) {
@@ -1612,7 +1397,6 @@ export async function verifySubmission(targetPath, opts = {}) {
     });
     const { engine, staticGeometry } = engineBundle;
     engineHandle = engine;
-    const queries = buildReadOnlyQueries(engine, staticGeometry);
 
     const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 50;
     const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 25;
@@ -1627,13 +1411,26 @@ export async function verifySubmission(targetPath, opts = {}) {
       const worker = createIsolatedSamplerClient({
         samplerPath: samplerFilePath,
         cwd: workerEmptyCwd,
-        queries,
         runTag: runLabel,
       });
 
       try {
         await worker.init();
         const pre = await worker.precompute(staticGeometry);
+        const sub = pre.subscribe || {
+          dynamicObstacleTriangles: false,
+          movableSurfaces: true,
+          eventZones: true,
+        };
+        const readDyn = () =>
+          typeof engine.getDynamicWorld === "function"
+            ? engine.getDynamicWorld({
+                includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+                includeMovableSurfaces: sub.movableSurfaces !== false,
+                includeEventZones: sub.eventZones !== false,
+                opponents: [],
+              })
+            : null;
         if (checkLatency && pre.precomputeMs > ARENA_LIMITS.MAX_SAMPLER_PRECOMPUTE_MS) {
           errors.push({
             code: "SAMPLER_PRECOMPUTE_TIMEOUT",
@@ -1647,12 +1444,13 @@ export async function verifySubmission(targetPath, opts = {}) {
           });
         }
 
-        // Brief warmup (32 calls) before timing so V8 JIT + IPC pipes stabilize.
-        // Never abort on cold w=0..2 JIT spikes; abort early once a persistently slow sampler is obvious.
+        // Brief warmup (32 calls) before timing so V8 JIT + lazy BVH stabilize.
+        // Never abort on cold w=0..2 JIT/BVH spikes; abort early once a persistently slow sampler is obvious.
         if (doWarmup) {
           const wFrame = engine.reset({ immediateRelease: true });
+          const wDyn = readDyn();
           for (let w = 0; w < 32; w += 1) {
-            const wRes = await worker.sample(wFrame);
+            const wRes = await worker.sample(wFrame, [], wDyn);
             if (!wRes.ok) {
               errors.push({ code: wRes.code, message: wRes.message });
               return null;
@@ -1677,7 +1475,8 @@ export async function verifySubmission(targetPath, opts = {}) {
         const requiredHardKillHits = ciTimingTolerance ? Math.min(steps, 3) : steps <= 2 ? 1 : 2;
 
         for (let stepIdx = 0; stepIdx < steps; stepIdx += 1) {
-          const sRes = await worker.sample(frame);
+          const dynWorld = readDyn();
+          const sRes = await worker.sample(frame, [], dynWorld);
           if (!sRes.ok) {
             errors.push({
               code: sRes.code || "SAMPLER_INVALID_RETURN",

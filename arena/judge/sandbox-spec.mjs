@@ -129,7 +129,7 @@ export function buildGVisorRuntimeSpec(options = {}) {
     vcpuLimit: 1,
     gpuAccess: false,
     ipcContract: {
-      inbound: ["PublicFrameState/v2", "queryRaysBatch", "queryHeightfieldBatch", "queryCourseNearest", "getStaticGeometry"],
+      inbound: ["PublicFrameState/v2", "TrackWorld/v3(RKW3)", "DynamicWorld/v1(RKD1)", "in-sandbox zero-IPC optional geometry helpers"],
       outbound: ["mask7Bit(0..127)"],
       maxOutboundActionBytes: 256,
       stepHardTimeoutMs: ARENA_SANDBOX_LIMITS.totalStepHardTimeoutMs,
