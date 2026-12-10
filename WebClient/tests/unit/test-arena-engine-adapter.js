@@ -551,10 +551,72 @@ export async function createSession() {
   const rReset1 = withRailAndObs.step(32, bits.UP);
   assert.strictEqual(rReset1.lap, 1, "reset() must re-arm 1-shot GO startLineAdvance seed");
 
+  // 7. Fast-step zero-copy RKST v3 path must match forceFullStep:true bit-for-bit across
+  //    all PublicFrameState fields and lazily materialize snapshot/lastStep/aiTelemetry/health.
+  const makeParityEngine = async () => {
+    const e = await arenaMod.createArenaEngine({
+      engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: wasmSha,
+      backendContext: {
+        purpose: "product",
+        wasmBytes,
+        sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+        expected: { sha256: wasmSha },
+        kart: {
+          id: "demo_kart",
+          core: demoKart.core,
+          runtime: demoKart.runtime,
+          geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+        },
+        track: {
+          id: "arena_floor_rail",
+          ktkzBytes: floor.ktkzBytes,
+          sidecarBytes: floor.sidecarBytes,
+          railBlobBytes,
+          obsData: syntheticObs,
+          transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+          startPose,
+        },
+        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        ground: { enabled: true },
+        race: { lapCount: 2 },
+      },
+    });
+    await e.init();
+    return e;
+  };
+  const engFast = await makeParityEngine();
+  const engSlow = await makeParityEngine();
+  engFast.reset({ immediateRelease: true });
+  engSlow.reset({ immediateRelease: true });
+  assert.strictEqual(engFast.backend.canStepFast(), true, "canStepFast() must be true after immediateRelease reset");
+  for (let i = 1; i <= 120; i += 1) {
+    let mask = bits.UP;
+    if (i >= 30 && i < 60) mask = bits.UP | bits.RIGHT | bits.SHIFT;
+    else if (i >= 60 && i < 75) mask = bits.UP | bits.LEFT;
+    else if (i >= 75 && i < 78) mask = 0;
+    else if (i >= 85 && i < 95) mask = bits.UP | bits.CTRL;
+    else if (i >= 100 && i < 112) mask = bits.UP | bits.EXCEED_X;
+    engFast.backend.grantGaugeItem();
+    engSlow.backend.grantGaugeItem();
+    const ff = engFast.step(32, mask);
+    const fs_ = engSlow.step(32, mask, { forceFullStep: true });
+    assert.deepStrictEqual(ff, fs_, `fast vs forceFullStep bit-exact mismatch at step ${i}`);
+  }
+  assert.deepStrictEqual(engFast.backend.snapshot().position, engSlow.backend.snapshot().position);
+  assert.deepStrictEqual(engFast.backend.lastStep().kart.velocity, engSlow.backend.lastStep().kart.velocity);
+  assert.deepStrictEqual(engFast.backend.aiTelemetry(), engSlow.backend.aiTelemetry());
+  assert.strictEqual(
+    engFast.backend.health().config.callerDataComplete,
+    engSlow.backend.health().config.callerDataComplete,
+  );
+  engFast.dispose();
+  engSlow.dispose();
+
   withRailAndObs.dispose();
 
   console.log(
-    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + queries + rail/obstacles, separate leaderboards)"
+    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + queries + rail/obstacles, separate leaderboards)"
   );
 }
 

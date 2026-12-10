@@ -249,6 +249,48 @@ function dot3(a, b) {
   return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
 }
 
+function formatFastPublicFrame(raw, resolvedSha) {
+  return {
+    schema: ARENA_PUBLIC_FRAME_SCHEMA,
+    contractVersion: ARENA_ENGINE_CONTRACT_VERSION,
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: resolvedSha,
+    stepDtMs: raw.stepDtMs,
+    timeMs: raw.timeMs,
+    position: raw.position,
+    orientation: quatNormalizeWxyz(raw.orientation),
+    velocity: raw.velocity,
+    angularVelocity: raw.angularVelocity,
+    forward: raw.forward,
+    right: raw.right,
+    up: raw.up,
+    forwardSpeed: raw.forwardSpeed,
+    lateralSpeed: raw.lateralSpeed,
+    speedKmh: raw.speedKmh,
+    grounded: raw.grounded,
+    drifting: raw.drifting,
+    driftGauge: raw.driftGauge,
+    nitroSlots: raw.nitroSlots,
+    boostActive: raw.boostActive,
+    boostRemainingMs: raw.boostRemainingMs,
+    miniBoostReady: raw.miniBoostReady,
+    miniBoostWindowMs: raw.miniBoostWindowMs,
+    miniBoostActiveMs: raw.miniBoostActiveMs,
+    dualBoostActive: raw.dualBoostActive,
+    wallContact: raw.wallContact,
+    wallContactCount: raw.wallContactCount,
+    groundSurfaceCode: raw.groundSurfaceCode,
+    groundEventKind: raw.groundEventKind,
+    courseElementId: raw.courseElementId,
+    steerAngleRad: raw.steerAngleRad,
+    exceedGauge: raw.exceedGauge,
+    exceedActive: raw.exceedActive,
+    lap: raw.lap,
+    lapProgress: raw.lapProgress,
+    finished: raw.finished,
+  };
+}
+
 function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs }) {
   const snap = backend && typeof backend.snapshot === "function" ? backend.snapshot() : null;
   const telem = backend && typeof backend.aiTelemetry === "function" ? backend.aiTelemetry() : null;
@@ -443,8 +485,13 @@ export async function createArenaEngine(options = {}) {
   let engineSha256 = String(options.engineSha256 || "");
   let startLineSeeded = false;
   let hasOfficialCourseGraph = false;
+  let hasCustomCallerProvider = Boolean(options.backend);
+  let hasCustomExtrasProvider = Boolean(options.backend);
   let obstacleRuntime = null;
+  let hasPhysicsObstacles = false;
+  let hasMovableSurfaces = false;
   let obstacleTimeMs = 0;
+  let lastObstacleVisualEvalMs = -1;
 
   function ensureLocalQueryEngine() {
     if (!staticGeometry) return null;
@@ -465,6 +512,10 @@ export async function createArenaEngine(options = {}) {
   }
 
   function getDynamicWorld(opts = {}) {
+    if (obstacleRuntime && lastObstacleVisualEvalMs !== obstacleTimeMs) {
+      evaluateTrackObstacles(obstacleRuntime, obstacleTimeMs, { only: "all" });
+      lastObstacleVisualEvalMs = obstacleTimeMs;
+    }
     return extractDynamicWorldSnapshot(obstacleRuntime, {
       timeMs: obstacleTimeMs,
       includeObstacleTriangles: Boolean(opts && opts.includeObstacleTriangles === true),
@@ -483,10 +534,19 @@ export async function createArenaEngine(options = {}) {
 
   const syncObstaclesToBackend = (b, timeMs, evalOpts = undefined) => {
     if (!obstacleRuntime || !b) return;
+    const forceAll = Boolean(evalOpts && evalOpts.forceAll);
     const only = (evalOpts && evalOpts.only) || "all";
     const doObstacles = only === "all" || only === "obstacles";
     const doMovable = only === "all" || only === "movable";
+    if (!forceAll) {
+      if (only === "movable" && !hasMovableSurfaces) return;
+      if (only === "obstacles" && !hasPhysicsObstacles) return;
+      if (only === "all" && !hasMovableSurfaces && !hasPhysicsObstacles) return;
+    }
     evaluateTrackObstacles(obstacleRuntime, timeMs, evalOpts);
+    if (forceAll || only === "all") {
+      lastObstacleVisualEvalMs = timeMs;
+    }
     if (doObstacles && typeof b.setGroundObstacles === "function") {
       b.setGroundObstacles(
         obstacleRuntime.collidableTriangles,
@@ -533,6 +593,8 @@ export async function createArenaEngine(options = {}) {
       if (!backend) {
         const rawCtx = options.backendContext || initOpts || options;
         const ctx = { ...rawCtx };
+        hasCustomCallerProvider = Boolean(ctx.callerDataProvider || ctx.callerData);
+        hasCustomExtrasProvider = Boolean(ctx.extrasProvider);
         if (!ctx.callerDataProvider && !ctx.callerData) {
           const sp = ctx.track && ctx.track.startPose ? ctx.track.startPose : {};
           const fallbackSnap = {
@@ -595,6 +657,9 @@ export async function createArenaEngine(options = {}) {
             obsSpec.transform || { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
             obsSpec.movableTrackMeshes ? { movableTrackMeshes: obsSpec.movableTrackMeshes } : undefined,
           );
+          hasPhysicsObstacles =
+            obstacleRuntime.collidableTriangleCount > 0 || obstacleRuntime.eventObjectCount > 0;
+          hasMovableSurfaces = obstacleRuntime.movableTrackTriCount > 0;
         }
 
         backend = new rekart_physBackend(ctx);
@@ -660,25 +725,59 @@ export async function createArenaEngine(options = {}) {
     step(dtMs = ARENA_STEP_DT_MS, inputMask7Bit = 0, stepOpts = {}) {
       const b = requireBackend();
       const stepDt = Number(dtMs) > 0 ? Math.trunc(Number(dtMs)) : ARENA_STEP_DT_MS;
-      if (typeof b.setInput === "function") {
-        let resolvedOpts = stepOpts;
-        if (!stepOpts || stepOpts.mirrorX === undefined) {
-          const snap = typeof b.snapshot === "function" ? b.snapshot() : null;
-          if (snap && snap.coordinateFrame === "web-mirrored") {
-            resolvedOpts = { ...(stepOpts || {}), mirrorX: true };
-          }
+      const explicitMirror = stepOpts && stepOpts.mirrorX !== undefined;
+      let mirrorX = explicitMirror ? Boolean(stepOpts.mirrorX) : false;
+      if (!explicitMirror) {
+        if (typeof b.isTrackMirrored === "function") {
+          mirrorX = b.isTrackMirrored();
+        } else if (typeof b.snapshot === "function") {
+          const snap = b.snapshot();
+          if (snap && snap.coordinateFrame === "web-mirrored") mirrorX = true;
         }
-        b.setInput(decodeArenaInputMaskToRekartPhys(inputMask7Bit, resolvedOpts));
       }
+      const useFast =
+        !hasCustomCallerProvider &&
+        !hasCustomExtrasProvider &&
+        (!hasOfficialCourseGraph || startLineSeeded) &&
+        !(stepOpts && stepOpts.forceFullStep === true) &&
+        typeof b.canStepFast === "function" &&
+        b.canStepFast();
+
+      const decodedInput = decodeArenaInputMaskToRekartPhys(
+        inputMask7Bit,
+        stepOpts && stepOpts.finished !== undefined
+          ? { finished: stepOpts.finished, mirrorX }
+          : (mirrorX ? { mirrorX: true } : undefined),
+      );
       const obsEvalTimeMs = obstacleTimeMs + stepDt;
-      if (obstacleRuntime) {
+
+      if (useFast) {
+        if (obstacleRuntime && hasMovableSurfaces) {
+          syncObstaclesToBackend(b, obsEvalTimeMs, { only: "movable" });
+        }
+        const raw = b.stepFast(stepDt, decodedInput);
+        if (obstacleRuntime) {
+          if (hasPhysicsObstacles) {
+            syncObstaclesToBackend(b, obsEvalTimeMs, { only: "obstacles" });
+          }
+          obstacleTimeMs = obsEvalTimeMs;
+        }
+        return formatFastPublicFrame(raw, engineSha256);
+      }
+
+      if (typeof b.setInput === "function") {
+        b.setInput(decodedInput);
+      }
+      if (obstacleRuntime && hasMovableSurfaces) {
         syncObstaclesToBackend(b, obsEvalTimeMs, { only: "movable" });
       }
       if (typeof b.step === "function") {
         b.step(stepDt);
       }
       if (obstacleRuntime) {
-        syncObstaclesToBackend(b, obsEvalTimeMs, { only: "obstacles" });
+        if (hasPhysicsObstacles) {
+          syncObstaclesToBackend(b, obsEvalTimeMs, { only: "obstacles" });
+        }
         obstacleTimeMs = obsEvalTimeMs;
       }
       return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });

@@ -251,6 +251,35 @@ export const REKART_PHYS_STEP_SNAPSHOT_FIELD_INDEX = Object.freeze(
   ])),
 );
 
+/*
+ * Single-source-of-truth RKST v3 wire word layout derived directly from
+ * `REKART_PHYS_STEP_SNAPSHOT_FIELDS`. `presenceHeaderWord` is the 32-bit word
+ * offset inside the 40-byte RKST header (bytes 16, 20, 28, 32, 36 -> words
+ * 4, 5, 7, 8, 9); `payloadWordOffset` is the 32-bit float32 word offset from
+ * the start of the wire (header 10 words + component offset).
+ */
+const RKST_PRESENCE_HEADER_WORDS = Object.freeze([4, 5, 7, 8, 9]);
+export const REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT = Object.freeze((() => {
+  const layout = Object.create(null);
+  let componentCursor = 0;
+  const headerWords = REKART_PHYS_STEP_SNAPSHOT_HEADER_BYTES >>> 2;
+  for (let index = 0; index < REKART_PHYS_STEP_SNAPSHOT_FIELDS.length; index++) {
+    const entry = REKART_PHYS_STEP_SNAPSHOT_FIELDS[index];
+    const components = KIND_COMPONENTS[entry.kind];
+    const wordIdx = index >>> 5;
+    layout[entry.id] = Object.freeze({
+      index,
+      presenceHeaderWord: RKST_PRESENCE_HEADER_WORDS[wordIdx],
+      presenceMask: (1 << (index & 31)) >>> 0,
+      payloadWordOffset: headerWords + componentCursor,
+      kind: entry.kind,
+      components,
+    });
+    componentCursor += components;
+  }
+  return layout;
+})());
+
 export const REKART_PHYS_STEP_SNAPSHOT_FIELD_COUNT = REKART_PHYS_STEP_SNAPSHOT_FIELDS.length;
 export const REKART_PHYS_STEP_SNAPSHOT_COMPONENT_COUNT =
   REKART_PHYS_STEP_SNAPSHOT_FIELDS.reduce(

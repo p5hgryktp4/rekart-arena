@@ -177,23 +177,6 @@ async function rolloutEngineFromKsvx({
         wasmModule: defaultAssets.wasmModule,
         sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
         expected: { sha256: engineSha256 },
-        callerDataProvider: (frame) => {
-          const sp = startPose || {};
-          const fallbackSnap = {
-            right: Array.isArray(sp.right) ? sp.right : [1, 0, 0],
-            up: Array.isArray(sp.up) ? sp.up : [0, 0, 1],
-            forward: Array.isArray(sp.forward) ? sp.forward : [0, -1, 0],
-            velocity: Array.isArray(sp.velocity) ? sp.velocity : [0, 0, 0],
-            speed: 0,
-            grounded: true,
-          };
-          const snap = frame && frame.previousSnapshot ? frame.previousSnapshot : fallbackSnap;
-          const mapped = legacySnapshotToCallerData(snap);
-          if (!mapped || mapped.ok === false) {
-            return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
-          }
-          return { ok: true, data: mapped };
-        },
         kart: {
           id: String(kart.id || referenceCar.kartId || "demo_kart"),
           core: kart.core,

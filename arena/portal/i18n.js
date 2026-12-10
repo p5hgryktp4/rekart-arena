@@ -852,7 +852,7 @@ const ZH_BUNDLE = Object.freeze({
     pageSub: "官方原版客户端是唯一的物理权威基准；ReKart 是面向高速无头训练优化、持续校准的赛事物理核心，而非绝对权威——参赛选手可能拥有更准的物理引擎。我们同步开放 .ksvx 录像格式与合规对比机制，欢迎所有人公开评估与纠偏。",
     rekartSection: {
       title: "ReKart 极速训练引擎",
-      sub: "编译型无头物理核心提供数百至数千倍于原版客户端实时运行的模拟吞吐，同时保持开放定位，接受社区对照官方客户端持续校准",
+      sub: "编译型无头物理核心提供数千至数万倍于原版客户端实时运行的模拟吞吐，同时保持开放定位，接受社区对照官方客户端持续校准",
     },
     speedBench: {
       title: "实机模拟速度 vs 原版客户端实时运行（32 ms / 步）",
@@ -865,14 +865,14 @@ const ZH_BUNDLE = Object.freeze({
         },
         {
           label: "ReKart 单核实测",
-          multiple: "~363×",
-          detail: "11,351 步/秒 · 1 分钟 ≈ 6.1 小时驾驶",
+          multiple: "~3,632×",
+          detail: "113,490 步/秒 · 1 分钟 ≈ 60.5 小时驾驶",
           tone: "blue",
         },
         {
           label: "ReKart 8 核并行实测",
-          multiple: "~2,603×",
-          detail: "81,344 步/秒 · 1 分钟 ≈ 43.4 小时驾驶",
+          multiple: "~27,348×",
+          detail: "854,639 步/秒 · 1 分钟 ≈ 19 天驾驶",
           tone: "emerald",
         },
       ],
@@ -915,7 +915,7 @@ const ZH_BUNDLE = Object.freeze({
       {
         id: "speed",
         title: "高速编译型无头训练核心",
-        body: "ReKart 物理引擎专为无头并行训练优化，免除图形渲染与实时帧率上限，在普通家用电脑上即可单核跑出约 363× 实时、8 核并行约 2,603× 实时的仿真吞吐，并内置单车计时与 8 车碰撞对抗环境，开箱即用。",
+        body: "ReKart 物理引擎专为无头并行训练优化，免除图形渲染与实时帧率上限，在普通家用电脑上即可单核跑出约 3,632× 实时、8 核并行约 27,348× 实时的仿真吞吐，并内置单车计时与 8 车碰撞对抗环境，开箱即用。",
       },
       {
         id: "parity",
@@ -1720,7 +1720,7 @@ const EN_BUNDLE = Object.freeze({
     pageSub: "The Official Client is the sole authoritative physics ground truth. ReKart is a high-speed, continuously calibrated headless physics core—not an infallible authority—and competitors may own engines even closer to the original game. We spotlight our open .ksvx format and compliant official comparison tools for transparent evaluation.",
     rekartSection: {
       title: "ReKart High-Speed Training Engine",
-      sub: "Compiled headless physics delivering hundreds to thousands of times real-time client simulation speed, while staying open to community calibration against the Official Client",
+      sub: "Compiled headless physics delivering thousands to tens of thousands of times real-time client simulation speed, while staying open to community calibration against the Official Client",
     },
     speedBench: {
       title: "Measured Simulation Speed vs Real-Time Official Client (32 ms/step)",
@@ -1733,14 +1733,14 @@ const EN_BUNDLE = Object.freeze({
         },
         {
           label: "ReKart Single-Core",
-          multiple: "~363×",
-          detail: "11,351 steps/s · 1 min ≈ 6.1 hrs of driving",
+          multiple: "~3,632×",
+          detail: "113,490 steps/s · 1 min ≈ 60.5 hrs of driving",
           tone: "blue",
         },
         {
           label: "ReKart 8-Core Parallel",
-          multiple: "~2,603×",
-          detail: "81,344 steps/s · 1 min ≈ 43.4 hrs of driving",
+          multiple: "~27,348×",
+          detail: "854,639 steps/s · 1 min ≈ 19 days of driving",
           tone: "emerald",
         },
       ],
@@ -1783,7 +1783,7 @@ const EN_BUNDLE = Object.freeze({
       {
         id: "speed",
         title: "High-Speed Compiled Headless Core",
-        body: "ReKart strips away rendering overhead and real-time frame locks, delivering ~363× real-time speed on a single CPU core and ~2,603× across 8 parallel cores on everyday desktop hardware—with solo time-trial and 8-car collision battle runners built in.",
+        body: "ReKart strips away rendering overhead and real-time frame locks, delivering ~3,632× real-time speed on a single CPU core and ~27,348× across 8 parallel cores on everyday desktop hardware—with solo time-trial and 8-car collision battle runners built in.",
       },
       {
         id: "parity",
@@ -2588,7 +2588,7 @@ const KO_BUNDLE = Object.freeze({
     pageSub: "공식 원본 클라이언트가 유일한 권위 물리 기준입니다. ReKart는 고속 헤드리스 훈련과 지속 보정에 초점을 맞춘 대회 물리 코어이며 절대적 권위가 아닙니다—참가자가 더 정확한 엔진을 보유할 수도 있습니다. 개방형 .ksvx 규격과 합법적 공식 비교 메커니즘을 전면 공개합니다.",
     rekartSection: {
       title: "ReKart 초고속 훈련 엔진",
-      sub: "컴파일형 헤드리스 물리 코어가 원본 클라이언트 실시간 주행 대비 수백~수천 배의 시뮬레이션 처리량을 제공하며, 공식 클라이언트 기준 지속 보정에 열려 있습니다",
+      sub: "컴파일형 헤드리스 물리 코어가 원본 클라이언트 실시간 주행 대비 수천~수만 배의 시뮬레이션 처리량을 제공하며, 공식 클라이언트 기준 지속 보정에 열려 있습니다",
     },
     speedBench: {
       title: "실측 시뮬레이션 속도 vs 원본 클라이언트 실시간 주행 (32 ms/스텝)",
@@ -2601,14 +2601,14 @@ const KO_BUNDLE = Object.freeze({
         },
         {
           label: "ReKart 단일 코어 실측",
-          multiple: "~363×",
-          detail: "11,351 스텝/초 · 1분 ≈ 6.1시간 주행",
+          multiple: "~3,632×",
+          detail: "113,490 스텝/초 · 1분 ≈ 60.5시간 주행",
           tone: "blue",
         },
         {
           label: "ReKart 8코어 병렬 실측",
-          multiple: "~2,603×",
-          detail: "81,344 스텝/초 · 1분 ≈ 43.4시간 주행",
+          multiple: "~27,348×",
+          detail: "854,639 스텝/초 · 1분 ≈ 19일 주행",
           tone: "emerald",
         },
       ],
@@ -2651,7 +2651,7 @@ const KO_BUNDLE = Object.freeze({
       {
         id: "speed",
         title: "고속 컴파일형 헤드리스 훈련 코어",
-        body: "ReKart 물리 엔진은 렌더링 오버헤드와 실시간 프레임 제한을 제거해 일반 PC에서도 단일 코어 약 363배, 8코어 병렬 약 2,603배 실시간 속도로 주행을 시뮬레이션하며 단일 타임어택과 8인 충돌 대결 환경을 기본 내장합니다.",
+        body: "ReKart 물리 엔진은 렌더링 오버헤드와 실시간 프레임 제한을 제거해 일반 PC에서도 단일 코어 약 3,632배, 8코어 병렬 약 27,348배 실시간 속도로 주행을 시뮬레이션하며 단일 타임어택과 8인 충돌 대결 환경을 기본 내장합니다.",
       },
       {
         id: "parity",

@@ -65,8 +65,11 @@ import {
   REKART_PHYS_STEP_SCENE_FLAG_BOUNDS,
   REKART_PHYS_STEP_SCENE_FLAG_GROUND,
   REKART_PHYS_STEP_SCENE_FLAG_RAIL,
+  REKART_PHYS_STEP_SNAPSHOT_MAGIC_U32,
+  REKART_PHYS_STEP_SNAPSHOT_VERSION,
   REKART_PHYS_STEP_SNAPSHOT_V3_COMPONENT_COUNT,
   REKART_PHYS_STEP_SNAPSHOT_V3_FIELD_COUNT,
+  REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT,
   REKART_PHYS_STEP_SNAPSHOT_V3_WIRE_BYTES,
   REKART_PHYS_STEP_SURFACE_EVENT_LIMIT,
   REKART_PHYS_U32_WIRE_MAX,
@@ -804,6 +807,50 @@ const INPUT_FIELD_IDS = Object.freeze(
   ])),
 );
 
+/* Precomputed numeric field/word indices from single-source schema tables for
+ * zero-lookup headless fast-step execution (`stepFast`). */
+const FAST_INPUT_THROTTLE = INPUT_FIELD_IDS.REKART_PHYS_INPUT_PRESENT_THROTTLE;
+const FAST_INPUT_REVERSE = INPUT_FIELD_IDS.REKART_PHYS_INPUT_PRESENT_REVERSE;
+const FAST_INPUT_DRIFT = INPUT_FIELD_IDS.REKART_PHYS_INPUT_PRESENT_DRIFT;
+const FAST_INPUT_BOOST = INPUT_FIELD_IDS.REKART_PHYS_INPUT_PRESENT_BOOST;
+const FAST_INPUT_STEER = INPUT_FIELD_IDS.REKART_PHYS_INPUT_PRESENT_STEER;
+
+const CFG_W_DRIVE_X = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.DRIVE_AXIS_X.word;
+const CFG_W_DRIVE_Y = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.DRIVE_AXIS_Y.word;
+const CFG_W_DRIVE_Z = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.DRIVE_AXIS_Z.word;
+const CFG_W_CONTACT_X = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.CONTACT_AXIS_X.word;
+const CFG_W_CONTACT_Y = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.CONTACT_AXIS_Y.word;
+const CFG_W_CONTACT_Z = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.CONTACT_AXIS_Z.word;
+const CFG_W_SPEED_KMH = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.SPEED_KMH.word;
+const CFG_W_B2W_00 = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.BODY_TO_WORLD_00.word;
+const CFG_W_GROUNDED = REKART_PHYS_STEP_CONFIG_STRUCT_INDEX.GROUNDED.word;
+
+const RKST_L_TIME_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.TIME_MS;
+const RKST_L_POSITION = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.POSITION;
+const RKST_L_ORIENTATION = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.ORIENTATION;
+const RKST_L_VELOCITY = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.VELOCITY;
+const RKST_L_ANGULAR_VELOCITY = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.ANGULAR_VELOCITY;
+const RKST_L_FORWARD = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.FORWARD;
+const RKST_L_RIGHT = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.RIGHT;
+const RKST_L_UP = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.UP;
+const RKST_L_SPEED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SPEED;
+const RKST_L_STEER_ANGLE_RAD = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.STEER_ANGLE_RAD;
+const RKST_L_GROUNDED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.GROUNDED;
+const RKST_L_WALL_CONTACTS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.WALL_CONTACTS;
+const RKST_L_GAUGE_COMMITTED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.GAUGE_COMMITTED;
+const RKST_L_GAUGE_PENDING = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.GAUGE_PENDING;
+const RKST_L_DRIFT_STATE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.DRIFT_STATE;
+const RKST_L_WALL_EVENT_FIRED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COLLISION_WALL_EVENT_FIRED;
+const RKST_L_COURSE_LAP = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_LAP;
+const RKST_L_COURSE_ADVANCE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_ADVANCE;
+const RKST_L_COURSE_RACE_TIME_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_RACE_TIME_MS;
+const RKST_L_COURSE_FINISHED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_FINISHED;
+const RKST_L_SURFACE_LAST_KIND = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_KIND;
+const RKST_L_SURFACE_LAST_CODE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_CODE;
+const RKST_L_BOOST_REMAINING_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTION_REMAINING_MS;
+const RKST_L_BOOST_ACTIVE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTIVE;
+const FAST_F32_3P6 = Math.fround(3.6);
+
 function inputFieldId(name) {
   const value = INPUT_FIELD_IDS[name];
   if (value === undefined) {
@@ -1404,6 +1451,17 @@ export class rekart_physBackend {
     this._lastV1 = null;
     this._lastPhysicsDev = null;
     this._lastWire = null;
+    this._stepFrameMaterialized = true;
+    this._hasLiveRkstFrame = false;
+    this._fastCallerActive = false;
+    this._queryWrittenGen = -1;
+    this._cachedMemBuf = null;
+    this._cachedF32 = null;
+    this._cachedU32 = null;
+    this._fastPtrs = null;
+    this._trackMirrorCached = false;
+    this._railGraphAvailCached = false;
+    this._railGraphCountCached = 0;
     this._disposed = false;
     this._chargerDurationScale = 1.0;
     this._health = rekartPhysHealth(this._ctx);
@@ -2862,6 +2920,8 @@ export class rekart_physBackend {
       this._lastV1 = null;
       this._lastPhysicsDev = null;
       this._lastWire = null;
+      this._invalidateFastCache();
+      this._refreshTrackFastMeta();
       this._health.query.enabled = false;
       return;
     } catch (error) {
@@ -2970,6 +3030,10 @@ export class rekart_physBackend {
       this._lastV1 = null;
       this._lastPhysicsDev = null;
       this._lastWire = null;
+      this._stepFrameMaterialized = true;
+      this._hasLiveRkstFrame = false;
+      this._fastCallerActive = false;
+      this._refreshTrackFastMeta();
       this._health.lastStepStatus = null;
       this._health.lastEncodeStatus = null;
       this._health.query = {
@@ -3051,6 +3115,9 @@ export class rekart_physBackend {
     }
     const commit = toU32(ex.rekart_phys_input_commit_frame());
     if (commit !== 0) fail("input-commit", `rekart_phys_input_commit_frame status ${commit}`);
+    if (useLastSnapshot) {
+      this._ensurePublishedFrame();
+    }
     if (useLastSnapshot && this._lastLegacy !== null) {
       this._resetFramePresent();
       const data = this._invokeCallerProvider(0);
@@ -4019,6 +4086,418 @@ export class rekart_physBackend {
     if (toU32(ex.rekart_phys_step_query_active()) !== 1) {
       fail("query-inactive", "rekart_phys_step_query_active() != 1");
     }
+    this._queryWrittenGen = this._sceneGeneration;
+  }
+
+  /* ----------------------- fast headless stepping ---------------------- */
+
+  _invalidateFastCache() {
+    this._stepFrameMaterialized = true;
+    this._hasLiveRkstFrame = false;
+    this._fastCallerActive = false;
+    this._queryWrittenGen = -1;
+    this._cachedMemBuf = null;
+    this._cachedF32 = null;
+    this._cachedU32 = null;
+    this._fastPtrs = null;
+  }
+
+  _refreshTrackFastMeta() {
+    const ex = this._ex;
+    if (!ex) {
+      this._trackMirrorCached = false;
+      this._railGraphAvailCached = false;
+      this._railGraphCountCached = 0;
+      return;
+    }
+    this._trackMirrorCached =
+      typeof ex.rekart_phys_track_transform_mirror === "function" &&
+      toU32(ex.rekart_phys_track_transform_mirror()) === 1;
+    const graphAvail =
+      typeof ex.rekart_phys_rail_graph_available === "function" &&
+      toU32(ex.rekart_phys_rail_graph_available()) === 1;
+    this._railGraphAvailCached = graphAvail;
+    this._railGraphCountCached =
+      graphAvail && typeof ex.rekart_phys_rail_element_count === "function"
+        ? toU32(ex.rekart_phys_rail_element_count())
+        : 0;
+  }
+
+  _ensureFastViews() {
+    const ex = this._ex;
+    if (!this._fastPtrs) {
+      const hasPlayFx =
+        typeof ex.rekart_phys_step_play_fx_ptr === "function" &&
+        typeof ex.rekart_phys_step_play_fx_floats === "function" &&
+        toU32(ex.rekart_phys_step_play_fx_floats()) >= 8;
+      const hasExceed =
+        typeof ex.rekart_phys_step_exceed_ptr === "function" &&
+        typeof ex.rekart_phys_step_exceed_floats === "function" &&
+        toU32(ex.rekart_phys_step_exceed_floats()) >= 10;
+      this._fastPtrs = {
+        scenePtr: toU32(ex.rekart_phys_step_scene_ptr()),
+        inputPtr: toU32(ex.rekart_phys_input_active_frame_ptr()),
+        statePtr: toU32(ex.rekart_phys_step_state_ptr()),
+        configPtr: toU32(ex.rekart_phys_step_config_ptr()),
+        configWord: toU32(ex.rekart_phys_step_config_ptr()) >>> 2,
+        queryPtr: toU32(ex.rekart_phys_step_query_ptr()),
+        snapPtr: toU32(ex.rekart_phys_step_snapshot_ptr()),
+        wirePtr: toU32(ex.rekart_phys_step_wire_ptr()),
+        wireWord: toU32(ex.rekart_phys_step_wire_ptr()) >>> 2,
+        wireBytes: toU32(ex.rekart_phys_step_wire_bytes()),
+        hasPlayFx,
+        hasExceed,
+        hasSteerKeys: typeof ex.rekart_phys_step_set_steer_keys === "function",
+        hasExceedInput: typeof ex.rekart_phys_step_set_exceed_input === "function",
+        hasGaugeItems: typeof ex.rekart_phys_step_gauge_items === "function",
+        hasRailCurElem: typeof ex.rekart_phys_rail_current_element === "function",
+      };
+    }
+    if (this._cachedMemBuf !== ex.memory.buffer) {
+      const buf = ex.memory.buffer;
+      this._cachedMemBuf = buf;
+      this._cachedF32 = new Float32Array(buf);
+      this._cachedU32 = new Uint32Array(buf);
+    }
+  }
+
+  _ensurePublishedFrame() {
+    if (!this._stepFrameMaterialized && this._hasLiveRkstFrame && !this._disposed && this._ex) {
+      this._stepFrameMaterialized = true;
+      this._publishStepFrame();
+    }
+  }
+
+  isTrackMirrored() {
+    return this._trackMirrorCached;
+  }
+
+  canStepFast() {
+    return (
+      !this._disposed &&
+      this._ex !== null &&
+      this._health.ok &&
+      this._fail === null &&
+      this._hasLiveRkstFrame
+    );
+  }
+
+  /**
+   * Zero-allocation headless physics step reading/writing the versioned RKST v3
+   * wire and typed config struct directly in WASM linear memory. Preserves exact
+   * 0-ULP parity with `step()` and lazily materializes full legacy/RKST objects
+   * if any caller later invokes `snapshot()`, `lastStep()`, `aiTelemetry()`,
+   * `health()`, `respawn()`, or `diagnostics()`.
+   */
+  stepFast(wholeMs, input, { extras = null } = {}) {
+    if (this._disposed) throw new PhysicsBackendError("disposed", "backend disposed");
+    const ex = this._ex;
+    if (!ex) throw new PhysicsBackendError("not-initialized", "backend has no wasm instance");
+    if (!this._health.ok) {
+      throw new PhysicsBackendError(
+        "backend-unhealthy",
+        `rekart_phys backend is not healthy: ${this._health.fallbackReason || "unknown"}`,
+      );
+    }
+    if (!Number.isInteger(wholeMs) || wholeMs < 0 || wholeMs > 500) {
+      throw new PhysicsBackendError(
+        "dt-invalid",
+        "step(wholeMs): integer 0..500 required (already accumulated whole)",
+      );
+    }
+    if (wholeMs === 0) return null;
+    if (!this._hasLiveRkstFrame || this._fail !== null) {
+      throw new PhysicsBackendError("fast-step-unavailable", "stepFast requires a live RKST frame without fault injection");
+    }
+
+    try {
+      this._input = input;
+      this._ensureFastViews();
+      const ptrs = this._fastPtrs;
+      let f32 = this._cachedF32;
+      let u32 = this._cachedU32;
+      const cfgW = ptrs.configWord;
+      const wireW = ptrs.wireWord;
+
+      if (u32[cfgW] !== CONFIG_MAGIC) {
+        fail("config-magic", "rekart_phys_step_config magic is not RKCF");
+      }
+
+      /* 1. Commit input using precomputed numeric field IDs (zero string lookup). */
+      const begin = ex.rekart_phys_input_begin_frame(wholeMs, input.finished ? 1 : 0) >>> 0;
+      if (begin !== 0) fail("input-begin", `rekart_phys_input_begin_frame status ${begin}`);
+      if ((ex.rekart_phys_input_set_flag(FAST_INPUT_THROTTLE, input.throttle ? 1 : 0) >>> 0) !== 0) {
+        fail("input-set", "rekart_phys_input_set_flag THROTTLE failed");
+      }
+      if ((ex.rekart_phys_input_set_flag(FAST_INPUT_REVERSE, input.reverse ? 1 : 0) >>> 0) !== 0) {
+        fail("input-set", "rekart_phys_input_set_flag REVERSE failed");
+      }
+      if ((ex.rekart_phys_input_set_flag(FAST_INPUT_DRIFT, input.drift ? 1 : 0) >>> 0) !== 0) {
+        fail("input-set", "rekart_phys_input_set_flag DRIFT failed");
+      }
+      if (input.boost !== null && input.boost !== undefined) {
+        if ((ex.rekart_phys_input_set_flag(FAST_INPUT_BOOST, input.boost ? 1 : 0) >>> 0) !== 0) {
+          fail("input-set", "rekart_phys_input_set_flag BOOST failed");
+        }
+      }
+      if ((ex.rekart_phys_input_set_number(FAST_INPUT_STEER, input.steer) >>> 0) !== 0) {
+        fail("input-set", "rekart_phys_input_set_number STEER failed");
+      }
+      if (ptrs.hasSteerKeys) {
+        if (input.leftDown !== null && input.leftDown !== undefined ||
+            input.rightDown !== null && input.rightDown !== undefined) {
+          ex.rekart_phys_step_set_steer_keys(1, input.leftDown ? 1 : 0, input.rightDown ? 1 : 0);
+        } else {
+          ex.rekart_phys_step_set_steer_keys(0, 0, 0);
+        }
+      }
+      if (ptrs.hasExceedInput) {
+        ex.rekart_phys_step_set_exceed_input(input.exceed ? 1 : 0);
+      }
+      const commit = ex.rekart_phys_input_commit_frame() >>> 0;
+      if (commit !== 0) fail("input-commit", `rekart_phys_input_commit_frame status ${commit}`);
+
+      /* 2. Sync live caller config directly from previous RKST v3 wire (0-ULP match to legacySnapshotToCallerData). */
+      const prx = f32[wireW + RKST_L_RIGHT.payloadWordOffset];
+      const pry = f32[wireW + RKST_L_RIGHT.payloadWordOffset + 1];
+      const prz = f32[wireW + RKST_L_RIGHT.payloadWordOffset + 2];
+      const pux = f32[wireW + RKST_L_UP.payloadWordOffset];
+      const puy = f32[wireW + RKST_L_UP.payloadWordOffset + 1];
+      const puz = f32[wireW + RKST_L_UP.payloadWordOffset + 2];
+      const pfx = f32[wireW + RKST_L_FORWARD.payloadWordOffset];
+      const pfy = f32[wireW + RKST_L_FORWARD.payloadWordOffset + 1];
+      const pfz = f32[wireW + RKST_L_FORWARD.payloadWordOffset + 2];
+      const pvx = f32[wireW + RKST_L_VELOCITY.payloadWordOffset];
+      const pvy = f32[wireW + RKST_L_VELOCITY.payloadWordOffset + 1];
+      const pvz = f32[wireW + RKST_L_VELOCITY.payloadWordOffset + 2];
+      const pGrounded = f32[wireW + RKST_L_GROUNDED.payloadWordOffset] !== 0 ? 1 : 0;
+
+      const len2 = Math.fround(
+        Math.fround(Math.fround(pvx * pvx) + Math.fround(pvy * pvy)) +
+        Math.fround(pvz * pvz),
+      );
+      const speedKmhPrev = Math.fround(Math.fround(Math.sqrt(len2)) * FAST_F32_3P6);
+
+      f32[cfgW + CFG_W_SPEED_KMH] = speedKmhPrev;
+      f32[cfgW + CFG_W_DRIVE_X] = pry * puz - prz * puy;
+      f32[cfgW + CFG_W_DRIVE_Y] = prz * pux - prx * puz;
+      f32[cfgW + CFG_W_DRIVE_Z] = prx * puy - pry * pux;
+      f32[cfgW + CFG_W_CONTACT_X] = pux;
+      f32[cfgW + CFG_W_CONTACT_Y] = puy;
+      f32[cfgW + CFG_W_CONTACT_Z] = puz;
+      f32[cfgW + CFG_W_B2W_00] = prx;
+      f32[cfgW + CFG_W_B2W_00 + 1] = -pfx;
+      f32[cfgW + CFG_W_B2W_00 + 2] = pux;
+      f32[cfgW + CFG_W_B2W_00 + 3] = pry;
+      f32[cfgW + CFG_W_B2W_00 + 4] = -pfy;
+      f32[cfgW + CFG_W_B2W_00 + 5] = puy;
+      f32[cfgW + CFG_W_B2W_00 + 6] = prz;
+      f32[cfgW + CFG_W_B2W_00 + 7] = -pfz;
+      f32[cfgW + CFG_W_B2W_00 + 8] = puz;
+      u32[cfgW + CFG_W_GROUNDED] = pGrounded;
+
+      if (!this._fastCallerActive) {
+        this._fastCallerActive = true;
+        for (let i = 0; i < REKART_PHYS_BACKEND_LIVE_CALLER_FIELDS.length; i++) {
+          this._present.add(REKART_PHYS_BACKEND_LIVE_CALLER_FIELDS[i]);
+        }
+        this._present.add("GROUNDED");
+      }
+
+      /* 3. Optional extras & query generation guard. */
+      const extrasPointer = extras !== null ? this._writeExtrasObject(extras) : 0;
+      const currentGen = ex.rekart_phys_track_scene_generation() >>> 0;
+      if (currentGen !== this._sceneGeneration) {
+        fail("query-scene-stale", `scene generation ${currentGen} != ${this._sceneGeneration}`);
+      }
+      if (this._queryWrittenGen !== this._sceneGeneration) {
+        this._writeQuery();
+      }
+
+      /* 4. Step WASM physics + encode versioned RKST v3 wire in WASM linear memory. */
+      const status = ex.rekart_phys_step_frame_query(
+        ptrs.scenePtr,
+        ptrs.inputPtr,
+        wholeMs,
+        ptrs.statePtr,
+        ptrs.configPtr,
+        ptrs.queryPtr,
+        extrasPointer,
+        ptrs.snapPtr,
+      ) >>> 0;
+      this._health.lastStepStatus = status;
+      if (status !== 0) {
+        throw new PhysicsBackendError(
+          `step-status-${status}`,
+          `rekart_phys_step_frame_query status ${status}`,
+        );
+      }
+      const encode = ex.rekart_phys_step_encode(
+        ptrs.snapPtr,
+        ptrs.wirePtr,
+        ptrs.wireBytes,
+      ) >>> 0;
+      this._health.lastEncodeStatus = encode;
+      if (encode !== 0) {
+        throw new PhysicsBackendError(
+          `encode-status-${encode}`,
+          `rekart_phys_step_encode status ${encode}`,
+        );
+      }
+
+      if (this._cachedMemBuf !== ex.memory.buffer) {
+        this._ensureFastViews();
+        f32 = this._cachedF32;
+        u32 = this._cachedU32;
+      }
+
+      /* 5. Validate RKST v3 wire header (4 integer checks) and extract fields directly. */
+      if (u32[wireW] !== REKART_PHYS_STEP_SNAPSHOT_MAGIC_U32 ||
+          (u32[wireW + 1] >>> 16) !== REKART_PHYS_STEP_SNAPSHOT_VERSION ||
+          u32[wireW + 2] !== REKART_PHYS_STEP_SNAPSHOT_V3_FIELD_COUNT ||
+          u32[wireW + 3] !== REKART_PHYS_STEP_SNAPSHOT_V3_COMPONENT_COUNT) {
+        throw new PhysicsBackendError("decode", "RKST v3 wire header mismatch in stepFast");
+      }
+
+      this._stepFrameMaterialized = false;
+      this._hasLiveRkstFrame = true;
+      this._health.query.enabled = true;
+      this._health.query.reason = "stepped";
+
+      const pRaceTime = (u32[wireW + RKST_L_COURSE_RACE_TIME_MS.presenceHeaderWord] & RKST_L_COURSE_RACE_TIME_MS.presenceMask) !== 0;
+      const timeMs = pRaceTime
+        ? f32[wireW + RKST_L_COURSE_RACE_TIME_MS.payloadWordOffset]
+        : f32[wireW + RKST_L_TIME_MS.payloadWordOffset];
+
+      const posBase = wireW + RKST_L_POSITION.payloadWordOffset;
+      const oriBase = wireW + RKST_L_ORIENTATION.payloadWordOffset;
+      const velBase = wireW + RKST_L_VELOCITY.payloadWordOffset;
+      const angBase = wireW + RKST_L_ANGULAR_VELOCITY.payloadWordOffset;
+      const fwdBase = wireW + RKST_L_FORWARD.payloadWordOffset;
+      const rgtBase = wireW + RKST_L_RIGHT.payloadWordOffset;
+      const upBase = wireW + RKST_L_UP.payloadWordOffset;
+
+      const vx = f32[velBase], vy = f32[velBase + 1], vz = f32[velBase + 2];
+      const fx = f32[fwdBase], fy = f32[fwdBase + 1], fz = f32[fwdBase + 2];
+      const rx = f32[rgtBase], ry = f32[rgtBase + 1], rz = f32[rgtBase + 2];
+      const ux = f32[upBase], uy = f32[upBase + 1], uz = f32[upBase + 2];
+      const speedMps = f32[wireW + RKST_L_SPEED.payloadWordOffset];
+
+      const pGaugeComm = (u32[wireW + RKST_L_GAUGE_COMMITTED.presenceHeaderWord] & RKST_L_GAUGE_COMMITTED.presenceMask) !== 0;
+      const pGaugePend = (u32[wireW + RKST_L_GAUGE_PENDING.presenceHeaderWord] & RKST_L_GAUGE_PENDING.presenceMask) !== 0;
+      let driftGauge = 0;
+      if (pGaugeComm && pGaugePend) {
+        const cap = this._kart ? this._kart.driftMaxGauge : 3710;
+        const sum = f32[wireW + RKST_L_GAUGE_COMMITTED.payloadWordOffset] +
+          f32[wireW + RKST_L_GAUGE_PENDING.payloadWordOffset];
+        driftGauge = sum < cap ? sum : cap;
+      }
+
+      const nitroSlots = ptrs.hasGaugeItems ? (ex.rekart_phys_step_gauge_items() >>> 0) : 0;
+
+      const pBoostActive = (u32[wireW + RKST_L_BOOST_ACTIVE.presenceHeaderWord] & RKST_L_BOOST_ACTIVE.presenceMask) !== 0;
+      const boostActive = pBoostActive && f32[wireW + RKST_L_BOOST_ACTIVE.payloadWordOffset] !== 0;
+      const pBoostRem = (u32[wireW + RKST_L_BOOST_REMAINING_MS.presenceHeaderWord] & RKST_L_BOOST_REMAINING_MS.presenceMask) !== 0;
+      const boostRemainingMs = pBoostRem ? f32[wireW + RKST_L_BOOST_REMAINING_MS.payloadWordOffset] : 0;
+
+      const pfxW = ptrs.hasPlayFx ? ((ex.rekart_phys_step_play_fx_ptr() >>> 0) >>> 2) : -1;
+      let drifting = false;
+      let miniBoostWindowS = 0;
+      let miniBoostActiveS = 0;
+      let dualBoostActive = false;
+      if (pfxW > 0) {
+        drifting = f32[pfxW] !== 0;
+        miniBoostActiveS = f32[pfxW + 2] || 0;
+        miniBoostWindowS = f32[pfxW + 3] || 0;
+        dualBoostActive = f32[pfxW + 7] !== 0;
+      } else if ((u32[wireW + RKST_L_DRIFT_STATE.presenceHeaderWord] & RKST_L_DRIFT_STATE.presenceMask) !== 0) {
+        const ds = f32[wireW + RKST_L_DRIFT_STATE.payloadWordOffset];
+        drifting = ds === 2 || ds === 3;
+      }
+
+      const pWallCnt = (u32[wireW + RKST_L_WALL_CONTACTS.presenceHeaderWord] & RKST_L_WALL_CONTACTS.presenceMask) !== 0;
+      const wallContactCount = pWallCnt ? f32[wireW + RKST_L_WALL_CONTACTS.payloadWordOffset] : 0;
+      const pWallEvt = (u32[wireW + RKST_L_WALL_EVENT_FIRED.presenceHeaderWord] & RKST_L_WALL_EVENT_FIRED.presenceMask) !== 0;
+      const wallContact = (pWallEvt && f32[wireW + RKST_L_WALL_EVENT_FIRED.payloadWordOffset] !== 0) || wallContactCount > 0;
+
+      const pSurfCode = (u32[wireW + RKST_L_SURFACE_LAST_CODE.presenceHeaderWord] & RKST_L_SURFACE_LAST_CODE.presenceMask) !== 0;
+      const groundSurfaceCode = pSurfCode ? f32[wireW + RKST_L_SURFACE_LAST_CODE.payloadWordOffset] : 0;
+      const pSurfKind = (u32[wireW + RKST_L_SURFACE_LAST_KIND.presenceHeaderWord] & RKST_L_SURFACE_LAST_KIND.presenceMask) !== 0;
+      const groundEventKind = pSurfKind ? f32[wireW + RKST_L_SURFACE_LAST_KIND.payloadWordOffset] : 0;
+      const pSteer = (u32[wireW + RKST_L_STEER_ANGLE_RAD.presenceHeaderWord] & RKST_L_STEER_ANGLE_RAD.presenceMask) !== 0;
+      const steerAngleRad = pSteer ? f32[wireW + RKST_L_STEER_ANGLE_RAD.payloadWordOffset] : 0;
+
+      let exceedActive = false;
+      let exceedGauge = 0;
+      const exW = ptrs.hasExceed ? ((ex.rekart_phys_step_exceed_ptr() >>> 0) >>> 2) : -1;
+      if (exW > 0) {
+        exceedActive = f32[exW] !== 0;
+        const eg = f32[exW + 1];
+        exceedGauge = Number.isFinite(eg) ? eg : 0;
+      }
+
+      const pLap = (u32[wireW + RKST_L_COURSE_LAP.presenceHeaderWord] & RKST_L_COURSE_LAP.presenceMask) !== 0;
+      const lap = pLap ? f32[wireW + RKST_L_COURSE_LAP.payloadWordOffset] : 0;
+      const pFin = (u32[wireW + RKST_L_COURSE_FINISHED.presenceHeaderWord] & RKST_L_COURSE_FINISHED.presenceMask) !== 0;
+      const finished = pFin && f32[wireW + RKST_L_COURSE_FINISHED.payloadWordOffset] !== 0;
+
+      let courseElementId = -1;
+      if (ptrs.hasRailCurElem) {
+        const cur = ex.rekart_phys_rail_current_element() >>> 0;
+        if (cur !== 0xFFFFFFFF) courseElementId = cur;
+      }
+
+      let lapProgress = 0;
+      if (this._railGraphAvailCached && this._railGraphCountCached > 0 && courseElementId >= 0) {
+        lapProgress = finished
+          ? 1.0
+          : Math.max(0, Math.min(0.9999, courseElementId / this._railGraphCountCached));
+      } else if ((u32[wireW + RKST_L_COURSE_ADVANCE.presenceHeaderWord] & RKST_L_COURSE_ADVANCE.presenceMask) !== 0) {
+        lapProgress = f32[wireW + RKST_L_COURSE_ADVANCE.payloadWordOffset];
+      }
+
+      return {
+        stepDtMs: wholeMs,
+        timeMs: timeMs || 0,
+        position: [f32[posBase] || 0, f32[posBase + 1] || 0, f32[posBase + 2] || 0],
+        orientation: [f32[oriBase] || 0, f32[oriBase + 1] || 0, f32[oriBase + 2] || 0, f32[oriBase + 3] || 0],
+        velocity: [vx || 0, vy || 0, vz || 0],
+        angularVelocity: [f32[angBase] || 0, f32[angBase + 1] || 0, f32[angBase + 2] || 0],
+        forward: [fx || 0, fy || 0, fz || 0],
+        right: [rx || 0, ry || 0, rz || 0],
+        up: [ux || 0, uy || 0, uz || 0],
+        forwardSpeed: (vx * fx + vy * fy + vz * fz) || 0,
+        lateralSpeed: (vx * rx + vy * ry + vz * rz) || 0,
+        speedKmh: (speedMps * 3.6) || 0,
+        grounded: f32[wireW + RKST_L_GROUNDED.payloadWordOffset] !== 0,
+        drifting,
+        driftGauge: driftGauge || 0,
+        nitroSlots,
+        boostActive,
+        boostRemainingMs: boostRemainingMs || 0,
+        miniBoostReady: miniBoostWindowS > 0,
+        miniBoostWindowMs: miniBoostWindowS > 0 ? miniBoostWindowS * 1000 : 0,
+        miniBoostActiveMs: miniBoostActiveS > 0 ? miniBoostActiveS * 1000 : 0,
+        dualBoostActive,
+        wallContact,
+        wallContactCount: wallContactCount || 0,
+        groundSurfaceCode: groundSurfaceCode || 0,
+        groundEventKind: groundEventKind || 0,
+        courseElementId,
+        steerAngleRad: steerAngleRad || 0,
+        exceedGauge: exceedGauge || 0,
+        exceedActive,
+        lap: lap || 0,
+        lapProgress: lapProgress || 0,
+        finished,
+      };
+    } catch (error) {
+      const wrapped = error instanceof PhysicsBackendError
+        ? error
+        : new PhysicsBackendError("step-failed", String(error && error.message || error));
+      this._markFailure(wrapped);
+      throw wrapped;
+    }
   }
 
   /* ------------------------------ input -------------------------------- */
@@ -4331,6 +4810,7 @@ export class rekart_physBackend {
     if (wholeMs === 0) return; /* no tick, no input commit, no provider */
     const started = nowMs();
     try {
+      this._ensurePublishedFrame();
       if (this._fail === "step") {
         throw new PhysicsBackendError("injected-step", "physicsFail=step");
       }
@@ -4428,6 +4908,8 @@ export class rekart_physBackend {
     this._lastV1 = mapped.v1;
     this._lastPhysicsDev = mapped.physicsDev;
     this._lastWire = wire;
+    this._stepFrameMaterialized = true;
+    this._hasLiveRkstFrame = true;
   }
 
   _markFailure(error) {
@@ -4452,12 +4934,14 @@ export class rekart_physBackend {
     this._railScene = null;
     this._autoRailRegistration = null;
     this._railRegistrationSource = null;
+    this._invalidateFastCache();
     this._health.track.loaded = false;
     this._health.query.enabled = false;
   }
 
   snapshot() {
     if (this._disposed) return null;
+    this._ensurePublishedFrame();
     return this._lastLegacy;
   }
 
@@ -4475,6 +4959,7 @@ export class rekart_physBackend {
     if (this._disposed) return { ok: false, status: "disposed" };
     if (!this._ex) return { ok: false, status: "not-initialized" };
     if (!this._startPose) return { ok: false, status: "no-start-pose" };
+    this._ensurePublishedFrame();
     const live = this._lastStep;
     if (!isPlainObject(live) || !isPlainObject(live.frame)) {
       return {
@@ -4532,6 +5017,8 @@ export class rekart_physBackend {
     this._lastStep = null;
     this._lastV1 = null;
     this._lastPhysicsDev = null;
+    this._hasLiveRkstFrame = false;
+    this._stepFrameMaterialized = true;
     return {
       ok: true,
       status: "applied",
@@ -5126,6 +5613,7 @@ export class rekart_physBackend {
    */
   netStateFields() {
     const ex = !this._disposed ? this._ex : null;
+    this._ensurePublishedFrame();
     const step = this._lastStep;
     const surfaceMode = step && step.drift && Number.isInteger(step.drift.state)
       ? step.drift.state
@@ -5158,6 +5646,7 @@ export class rekart_physBackend {
    */
   aiTelemetry() {
     if (this._disposed || !this._ex) return null;
+    this._ensurePublishedFrame();
     const step = this._lastStep;
     const fx = this._readPlayFx();
     const item = this.gaugeItem();
@@ -5269,6 +5758,7 @@ export class rekart_physBackend {
     this._lastV1 = null;
     this._lastPhysicsDev = null;
     this._lastWire = null;
+    this._invalidateFastCache();
     this._health.ok = false;
     this._health.fallbackReason = "disposed";
     this._health.track.loaded = false;
@@ -5298,10 +5788,12 @@ export class rekart_physBackend {
   }
 
   lastStep() {
+    this._ensurePublishedFrame();
     return this._lastStep;
   }
 
   diagnostics() {
+    this._ensurePublishedFrame();
     const health = this.health();
     return {
       id: "rekart_phys",
