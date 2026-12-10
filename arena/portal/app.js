@@ -1,5 +1,5 @@
 /**
- * ReKart Arena — Friendly 6-View Static Portal SPA Controller (`zh` / `en` / `ko`).
+ * ReKart Arena — Friendly 7-View Static Portal SPA Controller (`zh` / `en` / `ko`).
  *
  * Zero external dependencies. Exports pure route & HTML renderers
  * (`resolveRouteFromHash`, `renderViewHtml`) for Node verification tests.
@@ -23,6 +23,12 @@ import {
   formatUtc8MonthDay,
 } from "./portal-data.js";
 import { SITE_CONFIG } from "./site-config.js";
+import {
+  createDrivingDemo3DRenderer,
+  evaluateDrivingDemoFrame,
+} from "./driving-demo-3d.js";
+
+export { evaluateDrivingDemoFrame };
 
 function esc(str) {
   return String(str ?? "")
@@ -198,11 +204,20 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   const lb = t.leaderboard;
   const collapsible = Boolean(options.collapsible);
   const expanded = collapsible ? Boolean(options.expanded) : true;
+  const competitionStarted = options.competitionStarted !== undefined ? Boolean(options.competitionStarted) : !collapsible;
   const trackPools = options.trackPools || null;
   const weeklyTracks = options.weeklyTracks || null;
   const selectedSingleTrackId = options.selectedSingleTrackId || "village_R01";
+  const ttStatusText = competitionStarted ? t.common.waitingPrefix : t.common.warmupRankOnlyTag;
 
   const boardBodyHtml = `
+      ${!competitionStarted && lb.warmupBannerTitle ? `
+        <div class="warmup-ranking-banner" id="warmupRankingNotice" role="note">
+          <div class="warmup-ranking-title">${esc(lb.warmupBannerTitle)}</div>
+          <p class="warmup-ranking-body">${esc(lb.warmupBannerBody)}</p>
+        </div>
+      ` : ""}
+
       <div class="leaderboard-controls">
         <div class="segmented" role="tablist" aria-label="${esc(lb.engineSwitchAria)}">
           <button
@@ -246,7 +261,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           </div>
         </div>
         <div class="board-group-note">
-          ${esc(lb.ttGroupNote1)}<code>TAS</code>${esc(lb.ttGroupNote2)}<code>.ksv</code>${esc(lb.ttGroupNote3)}
+          ${esc(lb.ttGroupNote1)}<code>TAS</code>${esc(lb.ttGroupNote2)}
         </div>
         <ul class="board-list">
           ${t.timeTrialBoards.map((b) => `
@@ -257,7 +272,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 ${b.id === "tt_single" ? renderSingleTrackPicker(trackPools, selectedSingleTrackId, t) : ""}
               </div>
               <div class="board-status">
-                <span class="status-waiting">${esc(t.common.waitingPrefix)}${esc(filterSuffix)}</span>
+                <span class="status-waiting${!competitionStarted ? " is-warmup" : ""}">${esc(ttStatusText)}${esc(filterSuffix)}</span>
                 <div class="board-replay-hint">${esc(b.replayNote)}</div>
               </div>
             </li>
@@ -270,7 +285,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           <h3 class="board-group-title">${esc(lb.battleGroupTitle)}</h3>
         </div>
         <div class="board-group-note">
-          ${esc(lb.battleGroupNoteBeforeCode)}<code>.ksv</code>${esc(lb.battleGroupNoteAfterCode)}
+          ${esc(lb.battleGroupNote)}
         </div>
         <ul class="board-list">
           ${t.battleBoards.map((b) => `
@@ -287,6 +302,12 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           `).join("")}
         </ul>
       </div>
+
+      ${lb.ksvFootnoteBefore ? `
+        <p class="ksv-footnote" id="leaderboardKsvFootnote">
+          ${esc(lb.ksvFootnoteBefore)}<code>.ksv</code>${esc(lb.ksvFootnoteAfter)}
+        </p>
+      ` : ""}
   `;
 
   if (collapsible) {
@@ -295,7 +316,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         <div class="leaderboard-collapse-bar">
           <div>
             <h2 class="section-title">${esc(lb.boardsTitle)}</h2>
-            <p class="section-sub">${expanded ? `${esc(lb.boardsSubBeforeCode)}<code>.ksv</code>${esc(lb.boardsSubAfterCode)}` : esc(lb.boardsCollapsedHint)}</p>
+            <p class="section-sub">${expanded ? esc(lb.boardsSub) : esc(lb.boardsCollapsedHint)}</p>
           </div>
           <button
             type="button"
@@ -318,7 +339,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
       <div class="section-header">
         <div>
           <h2 class="section-title">${esc(lb.boardsTitle)}</h2>
-          <p class="section-sub">${esc(lb.boardsSubBeforeCode)}<code>.ksv</code>${esc(lb.boardsSubAfterCode)}</p>
+          <p class="section-sub">${esc(lb.boardsSub)}</p>
         </div>
       </div>
       ${boardBodyHtml}
@@ -484,7 +505,7 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             </div>
             <div class="code-box" id="tokenShellCodeBox">
               <code id="tokenShellCmd">${esc(renderTokenShellCommand(tokenShell, issuedToken.apiToken))}</code>
-              <button class="btn-copy" type="button" data-copy-code>${esc(t.common.copy)}</button>
+              <button class="copy-btn" type="button" data-copy-code>${esc(t.common.copy)}</button>
             </div>
           </div>
         ` : ""}
@@ -515,6 +536,7 @@ function renderLeaderboardView(state, siteConfig, t) {
       ${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
         collapsible: !started,
         expanded,
+        competitionStarted: started,
         trackPools: state.trackPools,
         weeklyTracks: state.weeklyTracks,
         selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
@@ -615,11 +637,193 @@ function renderScheduleSection(state, siteConfig, t) {
           <p class="schedule-rule-note" id="scheduleLiveSummary">
             <strong>${esc(summaryLine)}</strong>${ruleSuffix}
           </p>
+          ${snap.activePhase && snap.activePhase.id === "phase0" && h.scheduleWarmupNote ? `
+            <p class="schedule-rule-note schedule-warmup-note" id="scheduleWarmupNote">
+              ${esc(h.scheduleWarmupNote)}
+            </p>
+          ` : ""}
           ${!showLeaderboard ? `
             <p class="schedule-rule-note" id="homeLeaderboardLinkNote">
               ${esc(h.homeLeaderboardPrefix)}<a class="card-link" href="#/leaderboard">${esc(h.homeLeaderboardLink)}</a>
             </p>
           ` : ""}
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderDemoKeyboardHtml(keysCopy, d) {
+  return `
+    <div class="demo-kbd-card" data-demo-kbd="shared">
+      <div class="demo-kbd-head">
+        <span class="demo-kbd-title">${esc(d.keyboardLabel)}</span>
+        <span class="demo-kbd-sub">${esc(d.keyboardSub)}</span>
+      </div>
+      <div class="demo-kbd-deck" aria-hidden="true">
+        <div class="demo-kbd-mods">
+          <div class="demo-key key-shift" data-key="shift">
+            <span class="demo-key-cap">SHIFT</span>
+            <span class="demo-key-hint">${esc(keysCopy.shift)}</span>
+          </div>
+          <div class="demo-kbd-mods-row">
+            <div class="demo-key key-ctrl" data-key="ctrl">
+              <span class="demo-key-cap">CTRL</span>
+              <span class="demo-key-hint">${esc(keysCopy.ctrl)}</span>
+            </div>
+            <div class="demo-key key-x" data-key="exceed">
+              <span class="demo-key-cap">X</span>
+              <span class="demo-key-hint">${esc(keysCopy.exceed)}</span>
+            </div>
+          </div>
+        </div>
+        <div class="demo-kbd-arrows">
+          <div class="demo-kbd-arrow-top">
+            <div class="demo-key key-dir" data-key="up">
+              <span class="demo-key-cap">↑</span>
+            </div>
+          </div>
+          <div class="demo-kbd-arrow-bottom">
+            <div class="demo-key key-dir" data-key="left">
+              <span class="demo-key-cap">←</span>
+            </div>
+            <div class="demo-key key-dir" data-key="down">
+              <span class="demo-key-cap">↓</span>
+            </div>
+            <div class="demo-key key-dir" data-key="right">
+              <span class="demo-key-cap">→</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderYForkSvg(side) {
+  if (side === "left") {
+    return `
+      <div class="demo-yfork is-left" aria-hidden="true">
+        <svg class="demo-yfork-svg" viewBox="0 0 84 220" preserveAspectRatio="none" fill="none">
+          <path d="M 0 110 C 34 110, 36 52, 74 52" class="yfork-track arm-human" />
+          <path d="M 0 110 C 34 110, 36 168, 74 168" class="yfork-track arm-ai" />
+          <path d="M 0 110 C 34 110, 36 52, 74 52" class="yfork-flow arm-human" />
+          <path d="M 0 110 C 34 110, 36 168, 74 168" class="yfork-flow arm-ai" />
+          <path d="M 67 46 L 76 52 L 67 58" class="yfork-head arm-human" />
+          <path d="M 67 162 L 76 168 L 67 174" class="yfork-head arm-ai" />
+          <circle cx="4" cy="110" r="3.5" class="yfork-node" />
+        </svg>
+      </div>
+    `;
+  }
+  return `
+    <div class="demo-yfork is-right" aria-hidden="true">
+      <svg class="demo-yfork-svg" viewBox="0 0 84 220" preserveAspectRatio="none" fill="none">
+        <path d="M 8 52 C 46 52, 48 110, 74 110" class="yfork-track arm-human" />
+        <path d="M 8 168 C 46 168, 48 110, 74 110" class="yfork-track arm-ai" />
+        <path d="M 8 52 C 46 52, 48 110, 74 110" class="yfork-flow arm-human" />
+        <path d="M 8 168 C 46 168, 48 110, 74 110" class="yfork-flow arm-ai" />
+        <path d="M 68 104 L 77 110 L 68 116" class="yfork-head is-merge" />
+      </svg>
+    </div>
+  `;
+}
+
+function renderHumanActorIcon() {
+  return `
+    <svg class="demo-actor-svg" viewBox="0 0 40 40" width="38" height="38" fill="none" aria-hidden="true">
+      <circle cx="20" cy="13" r="5.8" stroke="currentColor" stroke-width="2.1" />
+      <path d="M9.5 31.5c1.7-5.8 5.6-8.6 10.5-8.6s8.8 2.8 10.5 8.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" />
+      <path d="M15 12.6c1.5-1.3 8.5-1.3 10 0" stroke="#FF2612" stroke-width="2.3" stroke-linecap="round" />
+    </svg>
+  `;
+}
+
+function renderAiActorIcon() {
+  return `
+    <svg class="demo-actor-svg" viewBox="0 0 40 40" width="38" height="38" fill="none" aria-hidden="true">
+      <line x1="10" y1="12" x2="20" y2="9" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5" />
+      <line x1="10" y1="12" x2="20" y2="20" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5" />
+      <line x1="10" y1="28" x2="20" y2="20" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5" />
+      <line x1="10" y1="28" x2="20" y2="31" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5" />
+      <line x1="20" y1="9" x2="31" y2="20" stroke="#0044FF" stroke-opacity="0.72" stroke-width="1.7" />
+      <line x1="20" y1="20" x2="31" y2="20" stroke="#0044FF" stroke-opacity="0.9" stroke-width="1.7" />
+      <line x1="20" y1="31" x2="31" y2="20" stroke="#0044FF" stroke-opacity="0.72" stroke-width="1.7" />
+      <circle cx="10" cy="12" r="2.8" fill="#FFFFFF" stroke="currentColor" stroke-width="1.9" />
+      <circle cx="10" cy="28" r="2.8" fill="#FFFFFF" stroke="currentColor" stroke-width="1.9" />
+      <circle cx="20" cy="9" r="2.8" fill="#0044FF" />
+      <circle cx="20" cy="20" r="3.2" fill="#00C47A" />
+      <circle cx="20" cy="31" r="2.8" fill="#0044FF" />
+      <circle cx="31" cy="20" r="3.4" fill="#0044FF" stroke="#FFFFFF" stroke-width="1.4" />
+    </svg>
+  `;
+}
+
+function renderDrivingDemoSection(t) {
+  const d = t.home.drivingDemo;
+  if (!d) return "";
+  return `
+    <section class="band-ceramic driving-demo-band" id="howItWorksSection">
+      <div class="container">
+        <div
+          class="driving-demo-shell"
+          id="howItWorksDemo"
+          role="region"
+          aria-label="${esc(d.ariaLabel)}"
+          data-active-driver="human"
+          data-demo-phase="drift"
+          data-demo-tick="0"
+        >
+          <div class="driving-demo-header">
+            <div>
+              <h2 class="section-title">${esc(d.title)}</h2>
+              <p class="section-sub">${esc(d.subtitle)}</p>
+            </div>
+            <div class="driving-demo-controls">
+              <span class="demo-phase-pill" id="drivingDemoPhasePill" data-phase="drift">
+                <span class="demo-phase-dot" aria-hidden="true"></span>
+                <span id="drivingDemoPhaseLabel">${esc(d.phases.drift)}</span>
+              </span>
+              <button type="button" class="demo-toggle-btn" id="drivingDemoToggleBtn" aria-pressed="false">${esc(d.pauseBtn)}</button>
+            </div>
+          </div>
+
+          <div class="driving-stage" id="drivingDemoStage" data-driver="human">
+            <div class="demo-screen-card">
+              <span class="demo-screen-badge" id="drivingDemoScreenBadge">${esc(d.screenTagHuman)}</span>
+              <canvas class="demo-track-canvas" data-demo-canvas="main" width="960" height="576"></canvas>
+            </div>
+
+            ${renderYForkSvg("left")}
+
+            <div class="demo-driver-stack" role="group" aria-label="${esc(d.title)}">
+              <button type="button" class="demo-actor-card is-human is-selected" data-driver-btn="human" aria-pressed="true">
+                <div class="demo-actor-icon">${renderHumanActorIcon()}</div>
+                <div class="demo-actor-text">
+                  <div class="demo-actor-top">
+                    <span class="demo-actor-name">${esc(d.humanActor.label)}</span>
+                    <span class="demo-actor-state" data-driver-state="human">${esc(d.activeTag)}</span>
+                  </div>
+                  <div class="demo-actor-sub">${esc(d.humanActor.sub)}</div>
+                </div>
+              </button>
+
+              <button type="button" class="demo-actor-card is-ai" data-driver-btn="ai" aria-pressed="false">
+                <div class="demo-actor-icon">${renderAiActorIcon()}</div>
+                <div class="demo-actor-text">
+                  <div class="demo-actor-top">
+                    <span class="demo-actor-name">${esc(d.aiActor.label)}</span>
+                    <span class="demo-actor-state" data-driver-state="ai">${esc(d.standbyTag)}</span>
+                  </div>
+                  <div class="demo-actor-sub">${esc(d.aiActor.sub)}</div>
+                </div>
+              </button>
+            </div>
+
+            ${renderYForkSvg("right")}
+
+            ${renderDemoKeyboardHtml(d.keys, d)}
+          </div>
         </div>
       </div>
     </section>
@@ -642,9 +846,7 @@ function renderOverviewView(state, siteConfig, t) {
       <div class="container">
         <div class="hero">
           <h1><span class="hero-title-line">${esc(h.heroTitle)}</span></h1>
-          <p class="hero-lead">
-            ${esc(h.heroLeadBeforeCode)}<code>.ksv</code>${esc(h.heroLeadAfterCode)}
-          </p>
+          <p class="hero-lead">${esc(h.heroLead)}</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#/quickstart" data-magnetic><span>${esc(h.ctaTrain)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
             <a class="btn" href="#/leaderboard" data-magnetic>${esc(h.ctaLeaderboard)}</a>
@@ -656,6 +858,8 @@ function renderOverviewView(state, siteConfig, t) {
         </div>
       </div>
     </section>
+
+    ${renderDrivingDemoSection(t)}
 
     <section class="band-obsidian spotlight-section" id="homeHighlights" data-dark-section>
       <div class="container">
@@ -676,6 +880,7 @@ function renderOverviewView(state, siteConfig, t) {
     ${renderScheduleSection(state, siteConfig, t)}
 
     ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
+      competitionStarted: true,
       trackPools: state.trackPools,
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
@@ -1027,6 +1232,180 @@ function renderKartsimMigrationSection(id, actionHtml, t) {
   `;
 }
 
+function renderSpeedBarChartHtml(t, variant = "dark", id = "speedTimeChart") {
+  const sc = t.quickstart && t.quickstart.speedChart;
+  if (!sc) return "";
+  return `
+    <div class="speed-chart is-${esc(variant)}" id="${esc(id)}" role="img" aria-label="${esc(sc.title)}: ${esc(sc.rekartLabel)} ${esc(sc.rekartValue)}, ${esc(sc.kartsimLabel)} ${esc(sc.kartsimValue)}">
+      <div class="speed-chart-head">
+        <span class="speed-chart-title">${esc(sc.title)}</span>
+        <span class="speed-chart-badge">${esc(sc.badge)}</span>
+      </div>
+      <div class="speed-chart-rows">
+        <div class="speed-chart-row">
+          <div class="speed-chart-meta">
+            <span class="speed-chart-engine is-rekart">${esc(sc.rekartLabel)}</span>
+            <span class="speed-chart-val is-rekart">${esc(sc.rekartValue)}</span>
+          </div>
+          <div class="speed-chart-track">
+            <div class="speed-chart-bar is-rekart" data-bar-engine="rekart" style="width: 2%;"></div>
+          </div>
+        </div>
+        <div class="speed-chart-row">
+          <div class="speed-chart-meta">
+            <span class="speed-chart-engine is-kartsim">${esc(sc.kartsimLabel)}</span>
+            <span class="speed-chart-val is-kartsim">${esc(sc.kartsimValue)}</span>
+          </div>
+          <div class="speed-chart-track">
+            <div class="speed-chart-bar is-kartsim" data-bar-engine="kartsim" style="width: 100%;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderWorkbenchPreviewSection(t) {
+  const wb = t.quickstart && t.quickstart.workbench;
+  if (!wb) return "";
+  return `
+    <section class="section" id="workbenchPreviewSection">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">${esc(wb.title)}</h2>
+          <p class="section-sub">${esc(wb.subtitle)}</p>
+        </div>
+      </div>
+
+      <div class="workbench-shell">
+        <div class="workbench-topbar">
+          <div class="workbench-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div class="workbench-url">http://127.0.0.1:4180/</div>
+          <code class="workbench-cmd">${esc(wb.cmdBadge)}</code>
+        </div>
+
+        <div class="workbench-panels">
+          <article class="workbench-panel">
+            <div class="workbench-panel-head">
+              <span class="wb-badge is-cobalt">${esc(wb.panelLeftBadge)}</span>
+              <h3>${esc(wb.panelLeftTitle)}</h3>
+            </div>
+
+            <div class="wb-metrics-row" aria-hidden="true">
+              <div class="wb-metric">
+                <span class="wb-metric-label">${esc(wb.metricStep)}</span>
+                <strong class="wb-metric-val">68%</strong>
+              </div>
+              <div class="wb-metric">
+                <span class="wb-metric-label">${esc(wb.metricReward)}</span>
+                <strong class="wb-metric-val is-emerald">+412.6</strong>
+              </div>
+              <div class="wb-metric">
+                <span class="wb-metric-label">${esc(wb.metricSpeed)}</span>
+                <strong class="wb-metric-val is-sky">238 km/h</strong>
+              </div>
+              <div class="wb-metric">
+                <span class="wb-metric-label">${esc(wb.metricVerify)}</span>
+                <strong class="wb-metric-val is-emerald">${esc(wb.verifyPassed)}</strong>
+              </div>
+            </div>
+
+            <div class="wb-visual-frame" aria-hidden="true">
+              <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none">
+                <line x1="20" y1="30" x2="400" y2="30" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+                <line x1="20" y1="74" x2="400" y2="74" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+                <line x1="20" y1="118" x2="400" y2="118" stroke="rgba(255,255,255,0.12)" />
+                <defs>
+                  <linearGradient id="wbRewardFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#00C47A" stop-opacity="0.34" />
+                    <stop offset="100%" stop-color="#00C47A" stop-opacity="0.01" />
+                  </linearGradient>
+                </defs>
+                <path d="M20 116 C65 110, 95 96, 140 82 C185 68, 225 56, 270 43 C315 32, 355 24, 398 18 L398 118 L20 118 Z" fill="url(#wbRewardFill)" />
+                <path d="M20 116 C65 110, 95 96, 140 82 C185 68, 225 56, 270 43 C315 32, 355 24, 398 18" stroke="#00C47A" stroke-width="2.6" stroke-linecap="round" />
+                <path d="M20 108 C75 103, 120 92, 165 86 C215 78, 260 66, 310 56 C348 48, 376 42, 398 37" stroke="#38BDF8" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="6 4" />
+                <circle cx="398" cy="18" r="4.5" fill="#00C47A" stroke="#050914" stroke-width="2" />
+                <circle cx="398" cy="37" r="4" fill="#38BDF8" stroke="#050914" stroke-width="2" />
+                <rect x="20" y="132" width="378" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
+                <rect x="20" y="132" width="257" height="8" rx="4" fill="#0044FF" />
+              </svg>
+              <div class="wb-sampler-chips">
+                <span class="is-on">minimal_state</span>
+                <span>lidar_1d</span>
+                <span>waypoints_ego</span>
+                <span>grid_2d</span>
+              </div>
+            </div>
+
+            <p class="workbench-caption">${esc(wb.panelLeftCaption)}</p>
+          </article>
+
+          <article class="workbench-panel">
+            <div class="workbench-panel-head">
+              <span class="wb-badge is-emerald">${esc(wb.panelRightBadge)}</span>
+              <h3>${esc(wb.panelRightTitle)}</h3>
+            </div>
+
+            <div class="wb-cam-bar" aria-hidden="true">
+              <span class="is-on">${esc(wb.camChase)}</span>
+              <span>${esc(wb.camTop)}</span>
+              <span>${esc(wb.camFree)}</span>
+              <span class="wb-cam-tag">${esc(wb.overlayTag)}</span>
+            </div>
+
+            <div class="wb-visual-frame is-viewport" aria-hidden="true">
+              <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none">
+                <defs>
+                  <linearGradient id="wbSky" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#0B1633" />
+                    <stop offset="55%" stop-color="#142347" />
+                    <stop offset="100%" stop-color="#0A101E" />
+                  </linearGradient>
+                </defs>
+                <rect x="0" y="0" width="420" height="156" fill="url(#wbSky)" />
+                <line x1="0" y1="54" x2="420" y2="54" stroke="rgba(56,189,248,0.22)" />
+                <path d="M54 156 L176 54 L268 54 L388 156 Z" fill="#1C263B" />
+                <path d="M54 156 L176 54" stroke="#FF2612" stroke-width="4" stroke-dasharray="12 10" />
+                <path d="M388 156 L268 54" stroke="#FF2612" stroke-width="4" stroke-dasharray="12 10" />
+                <path d="M214 156 Q220 96 226 54" stroke="rgba(255,255,255,0.24)" stroke-width="2" stroke-dasharray="8 8" />
+                <path d="M188 118 Q210 82 238 56" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round" />
+                <line x1="188" y1="114" x2="112" y2="96" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
+                <line x1="188" y1="114" x2="148" y2="74" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
+                <line x1="188" y1="114" x2="215" y2="62" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
+                <line x1="188" y1="114" x2="275" y2="76" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
+                <circle cx="112" cy="96" r="2.6" fill="#38BDF8" />
+                <circle cx="148" cy="74" r="2.6" fill="#38BDF8" />
+                <circle cx="215" cy="62" r="2.6" fill="#38BDF8" />
+                <circle cx="275" cy="76" r="2.6" fill="#38BDF8" />
+                <g transform="translate(242,74) scale(0.58)">
+                  <rect x="-18" y="-8" width="36" height="16" rx="4" fill="#FF2612" />
+                  <rect x="-12" y="-12" width="24" height="6" rx="2" fill="#F8FAFC" />
+                </g>
+                <g transform="translate(188,118) rotate(-10)">
+                  <ellipse cx="0" cy="12" rx="28" ry="8" fill="rgba(0,0,0,0.45)" />
+                  <rect x="-24" y="-8" width="48" height="20" rx="6" fill="#0044FF" />
+                  <rect x="-16" y="-15" width="32" height="9" rx="3" fill="#F8FAFC" />
+                  <rect x="-28" y="-3" width="8" height="14" rx="2" fill="#0B1220" />
+                  <rect x="20" y="-3" width="8" height="14" rx="2" fill="#0B1220" />
+                  <polygon points="-11,12 -6,12 -8.5,24" fill="#38BDF8" />
+                  <polygon points="6,12 11,12 8.5,24" fill="#38BDF8" />
+                </g>
+                <rect x="14" y="12" width="94" height="22" rx="4" fill="rgba(5,9,20,0.72)" stroke="rgba(56,189,248,0.4)" />
+                <text x="24" y="27" fill="#E2E8F0" font-size="11" font-family="monospace" font-weight="700">254 km/h</text>
+                <rect x="14" y="138" width="392" height="5" rx="2.5" fill="rgba(255,255,255,0.16)" />
+                <rect x="14" y="138" width="234" height="5" rx="2.5" fill="#00C47A" />
+                <circle cx="248" cy="140.5" r="5" fill="#FFFFFF" />
+              </svg>
+            </div>
+
+            <p class="workbench-caption">${esc(wb.panelRightCaption)}</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 function renderQuickstartView(siteConfig, t) {
   const q = t.quickstart;
   const aiPrompt = q.buildAiPrompt(siteConfig);
@@ -1069,28 +1448,33 @@ function renderQuickstartView(siteConfig, t) {
         </div>
       </section>
 
-      <section class="section" id="engineSpeedCallout">
-        <div class="callout-card tone-blue">
-          <div>
-            <h2>${esc(q.engineSpeedCallout.title)}</h2>
-            <p>${esc(q.engineSpeedCallout.body)}</p>
-          </div>
-          <a class="card-link" href="#/engine">${esc(q.engineSpeedCallout.linkText)}</a>
-        </div>
-      </section>
-
-      ${renderKartsimMigrationSection("quickstartMigrationSection", `<a class="card-link" href="#/engine">${esc(q.migration.linkToEngine)}</a>`, t)}
-
-      <section class="section">
+      <section class="section" id="submissionContractSection">
         <div class="section-header">
-          <h2 class="section-title">${esc(q.limitsTitle)}</h2>
+          <div>
+            <h2 class="section-title">${esc(q.limitsTitle)}</h2>
+            ${q.limitsSub ? `<p class="section-sub">${esc(q.limitsSub)}</p>` : ""}
+          </div>
         </div>
+        ${Array.isArray(q.deliverableFiles) && q.deliverableFiles.length > 0 ? `
+          <div class="grid-3 deliverable-grid" id="deliverableFilesGrid">
+            ${q.deliverableFiles.map((item, idx) => `
+              <article class="card deliverable-card">
+                <div class="step-head">
+                  <span class="step-num">${idx + 1}</span>
+                  <h3><code>${esc(item.file)}</code></h3>
+                </div>
+                <div class="deliverable-role">${esc(item.role)}</div>
+                <p>${esc(item.summary)}</p>
+              </article>
+            `).join("")}
+          </div>
+        ` : ""}
         <div class="table-card">
           <table class="simple-table">
             <tbody>
               ${q.modelLimitRows.map((row) => `
                 <tr>
-                  <th>${esc(row.item)}</th>
+                  <th scope="row">${esc(row.item)}</th>
                   <td>${esc(row.limit)}</td>
                 </tr>
               `).join("")}
@@ -1099,7 +1483,36 @@ function renderQuickstartView(siteConfig, t) {
         </div>
       </section>
 
-      <section class="section">
+      ${renderWorkbenchPreviewSection(t)}
+
+      ${siteConfig.discordUrl && q.discordTechniques ? `
+        <section class="section" id="discordTechniquesSection">
+          <div class="callout-card tone-emerald discord-tech-callout">
+            <div>
+              <h2>${esc(q.discordTechniques.title)}</h2>
+              <p>${esc(q.discordTechniques.body)}</p>
+            </div>
+            ${extLink(siteConfig.discordUrl, esc(q.discordTechniques.cta), "card-link")}
+          </div>
+        </section>
+      ` : ""}
+
+      <section class="section" id="engineSpeedCallout">
+        <div class="callout-card callout-card-stacked tone-blue">
+          <div class="callout-card-top">
+            <div>
+              <h2>${esc(q.engineSpeedCallout.title)}</h2>
+              <p>${esc(q.engineSpeedCallout.body)}</p>
+            </div>
+            <a class="card-link" href="#/engine">${esc(q.engineSpeedCallout.linkText)}</a>
+          </div>
+          ${renderSpeedBarChartHtml(t, "dark", "quickstartSpeedChart")}
+        </div>
+      </section>
+
+      ${renderKartsimMigrationSection("quickstartMigrationSection", `<a class="card-link" href="#/engine">${esc(q.migration.linkToEngine)}</a>`, t)}
+
+      <section class="section" id="starterTemplatesSection">
         <div class="section-header">
           <h2 class="section-title">${esc(q.templatesTitle)}</h2>
         </div>
@@ -1209,6 +1622,7 @@ function renderEngineView(siteConfig, t) {
               <h2>${esc(card.title)}</h2>
               <p>${esc(card.body)}</p>
             </div>
+            ${card.id === "speed" ? renderSpeedBarChartHtml(t, "light", "engineSpeedChart") : ""}
             ${card.command ? renderCodeBox(card.command, t.common.verifyCommandLabel, t.common.copy) : ""}
             ${card.id === "verify" ? `
               <div class="card-actions">
@@ -1281,9 +1695,7 @@ function renderReplaysView(siteConfig, t) {
       <section class="card replays-wip-card" id="replaysWipCard">
         <span class="replays-wip-badge">${esc(rp.wipBadge)}</span>
         <h2 class="replays-wip-title">${esc(rp.wipTitle)}</h2>
-        <p class="replays-wip-body">
-          ${esc(rp.wipBodyBeforeCode)}<code>.ksv</code>${esc(rp.wipBodyAfterCode)}
-        </p>
+        <p class="replays-wip-body">${esc(rp.wipBody)}</p>
         <div class="replays-wip-actions">
           <a class="btn btn-primary" href="#/quickstart">${esc(rp.ctaTrain)}</a>
           <a class="btn" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
@@ -1407,6 +1819,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const brandLink = document.getElementById("brandLink");
   const footerTagline = document.getElementById("footerTagline");
   let stopLightfield = null;
+  let stopDrivingDemo = null;
 
   function prefersReducedMotion() {
     return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -1538,6 +1951,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     `;
 
     let prog;
+    let vs = null;
+    let fs = null;
     try {
       const compile = (type, src) => {
         const s = gl.createShader(type);
@@ -1546,12 +1961,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error("shader compile");
         return s;
       };
+      vs = compile(gl.VERTEX_SHADER, vsSrc);
+      fs = compile(gl.FRAGMENT_SHADER, fsSrc);
       prog = gl.createProgram();
-      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error("program link");
     } catch {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      if (prog) gl.deleteProgram(prog);
       return;
     }
 
@@ -1574,7 +1994,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
     const start = performance.now();
     const render = (now) => {
-      if (disposed) return;
+      if (disposed || document.hidden) {
+        rafId = 0;
+        return;
+      }
       ptr.x += (ptr.tx - ptr.x) * 0.045;
       ptr.y += (ptr.ty - ptr.y) * 0.045;
       const t = reduced ? 1.8 : (now - start) * 0.001;
@@ -1584,14 +2007,271 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       gl.uniform1f(uScroll, Math.min(1, (window.scrollY || 0) / Math.max(1, hero.clientHeight || 600)));
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       if (!reduced) rafId = window.requestAnimationFrame(render);
+      else rafId = 0;
     };
-    rafId = window.requestAnimationFrame(render);
+    const onVisibility = () => {
+      if (disposed || reduced) return;
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        rafId = window.requestAnimationFrame(render);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(render);
+    }
 
     stopLightfield = () => {
       disposed = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       hero.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("resize", resize);
+      document.removeEventListener("visibilitychange", onVisibility);
+      try {
+        gl.deleteBuffer(buf);
+        gl.deleteProgram(prog);
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        const loseCtx = gl.getExtension("WEBGL_lose_context");
+        if (loseCtx) loseCtx.loseContext();
+      } catch {
+        // ignore WebGL cleanup failures
+      }
+    };
+  }
+
+  function mountDrivingDemo() {
+    if (stopDrivingDemo) {
+      stopDrivingDemo();
+      stopDrivingDemo = null;
+    }
+    const demoRoot = document.getElementById("howItWorksDemo");
+    const stageEl = document.getElementById("drivingDemoStage");
+    if (!demoRoot || !stageEl) return;
+
+    const mainCanvas = demoRoot.querySelector('canvas[data-demo-canvas="main"]');
+    const ctx = mainCanvas && mainCanvas.getContext("2d");
+    if (!ctx) return;
+
+    const phasePill = document.getElementById("drivingDemoPhasePill");
+    const phaseLabelEl = document.getElementById("drivingDemoPhaseLabel");
+    const screenBadgeEl = document.getElementById("drivingDemoScreenBadge");
+    const toggleBtn = document.getElementById("drivingDemoToggleBtn");
+    const driverBtns = {
+      human: demoRoot.querySelector('[data-driver-btn="human"]'),
+      ai: demoRoot.querySelector('[data-driver-btn="ai"]'),
+    };
+    const driverStateEls = {
+      human: demoRoot.querySelector('[data-driver-state="human"]'),
+      ai: demoRoot.querySelector('[data-driver-state="ai"]'),
+    };
+    const keyEls = {};
+    for (const el of demoRoot.querySelectorAll('[data-demo-kbd="shared"] [data-key]')) {
+      keyEls[el.getAttribute("data-key")] = el;
+    }
+
+    const demoCopy = getLocaleBundle(state.locale).home.drivingDemo;
+    const renderer3D = createDrivingDemo3DRenderer();
+    const reduced = prefersReducedMotion();
+    const LOOP_DURATION_SEC = 14.4;
+
+    let paused = reduced;
+    let disposed = false;
+    let rafId = 0;
+    let simTimeSec = reduced ? LOOP_DURATION_SEC * 0.65 : LOOP_DURATION_SEC * 0.05;
+    let lastNow = performance.now();
+    let tickCount = 0;
+    let logicalW = 480;
+    let logicalH = 300;
+    let manualDriver = null;
+    let manualLockSec = 0;
+    let scanWipe = reduced ? 1.0 : 0.0;
+
+    const resizeCanvas = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = mainCanvas.getBoundingClientRect();
+      logicalW = Math.max(260, Math.round(rect.width || 480));
+      logicalH = Math.max(165, Math.round(rect.height || 300));
+      mainCanvas.width = Math.round(logicalW * dpr);
+      mainCanvas.height = Math.round(logicalH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    const syncDomState = (frame, activeDriver) => {
+      const phaseName = (demoCopy.phases && demoCopy.phases[frame.phase]) || frame.phase;
+      if (phaseLabelEl && phaseLabelEl.textContent !== phaseName) {
+        phaseLabelEl.textContent = phaseName;
+      }
+      if (phasePill) phasePill.setAttribute("data-phase", frame.phase);
+
+      if (stageEl.getAttribute("data-driver") !== activeDriver) {
+        stageEl.setAttribute("data-driver", activeDriver);
+      }
+      if (demoRoot.getAttribute("data-active-driver") !== activeDriver) {
+        demoRoot.setAttribute("data-active-driver", activeDriver);
+      }
+
+      const expectedBadge = activeDriver === "ai" ? demoCopy.screenTagAi : demoCopy.screenTagHuman;
+      if (screenBadgeEl && screenBadgeEl.textContent !== expectedBadge) {
+        screenBadgeEl.textContent = expectedBadge;
+      }
+
+      const isActionPeak = frame.phase === "drift" || frame.phase === "mini" || frame.phase === "nitro";
+      for (const drv of ["human", "ai"]) {
+        const isSel = drv === activeDriver;
+        const btn = driverBtns[drv];
+        if (btn) {
+          btn.classList.toggle("is-selected", isSel);
+          btn.classList.toggle("is-pulsing", isSel && isActionPeak);
+          btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+        }
+        const stEl = driverStateEls[drv];
+        const stText = isSel ? demoCopy.activeTag : demoCopy.standbyTag;
+        if (stEl && stEl.textContent !== stText) {
+          stEl.textContent = stText;
+        }
+      }
+
+      const activeKeyNames = [];
+      for (const keyName of ["up", "down", "left", "right", "shift", "ctrl", "exceed"]) {
+        const on = Boolean(frame.keys[keyName]);
+        if (on) activeKeyNames.push(keyName);
+        const el = keyEls[keyName];
+        if (!el) continue;
+        el.classList.toggle("is-pressed", on);
+        el.setAttribute("data-active", on ? "true" : "false");
+        if (keyName === "up") {
+          el.classList.toggle("is-mini-boost", frame.phase === "mini");
+        }
+      }
+
+      tickCount += 1;
+      demoRoot.setAttribute("data-demo-phase", frame.phase);
+      demoRoot.setAttribute("data-demo-keys", activeKeyNames.join(","));
+      demoRoot.setAttribute("data-demo-tick", String(tickCount));
+    };
+
+    const renderFrame = (now) => {
+      if (disposed) return;
+      if (document.hidden && !paused) {
+        rafId = 0;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0, (now - lastNow) * 0.001));
+      lastNow = now;
+      if (!paused) {
+        simTimeSec = (simTimeSec + dt) % LOOP_DURATION_SEC;
+        if (manualLockSec > 0) {
+          manualLockSec = Math.max(0, manualLockSec - dt);
+          if (manualLockSec === 0) manualDriver = null;
+        }
+      }
+      const frame = evaluateDrivingDemoFrame(simTimeSec / LOOP_DURATION_SEC);
+      const activeDriver = manualDriver || frame.autoDriver;
+      const targetWipe = activeDriver === "ai" ? 1.0 : 0.0;
+
+      if (!paused) {
+        const step = dt * 2.4;
+        if (scanWipe < targetWipe) scanWipe = Math.min(targetWipe, scanWipe + step);
+        else if (scanWipe > targetWipe) scanWipe = Math.max(targetWipe, scanWipe - step);
+      } else {
+        scanWipe = targetWipe;
+      }
+
+      renderer3D.render(ctx, logicalW, logicalH, frame, paused ? 0 : dt, scanWipe, demoCopy);
+      syncDomState(frame, activeDriver);
+
+      if (!paused && !document.hidden) {
+        rafId = window.requestAnimationFrame(renderFrame);
+      } else {
+        rafId = 0;
+      }
+    };
+
+    const onVisibility = () => {
+      if (disposed || paused) return;
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastNow = performance.now();
+        rafId = window.requestAnimationFrame(renderFrame);
+      }
+    };
+
+    const selectDriver = (drv) => {
+      manualDriver = drv;
+      manualLockSec = 8.0;
+      if (paused) {
+        scanWipe = drv === "ai" ? 1.0 : 0.0;
+        const frame = evaluateDrivingDemoFrame(simTimeSec / LOOP_DURATION_SEC);
+        renderer3D.render(ctx, logicalW, logicalH, frame, 0, scanWipe, demoCopy);
+        syncDomState(frame, drv);
+      }
+    };
+
+    const onHumanClick = () => selectDriver("human");
+    const onAiClick = () => selectDriver("ai");
+
+    const onToggle = () => {
+      paused = !paused;
+      if (toggleBtn) {
+        toggleBtn.textContent = paused ? demoCopy.playBtn : demoCopy.pauseBtn;
+        toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      }
+      demoRoot.classList.toggle("is-paused", paused);
+      if (!paused) {
+        lastNow = performance.now();
+        rafId = window.requestAnimationFrame(renderFrame);
+      } else if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const onResize = () => {
+      resizeCanvas();
+      if (paused) {
+        const frame = evaluateDrivingDemoFrame(simTimeSec / LOOP_DURATION_SEC);
+        const activeDriver = manualDriver || frame.autoDriver;
+        renderer3D.render(ctx, logicalW, logicalH, frame, 0, activeDriver === "ai" ? 1.0 : 0.0, demoCopy);
+      }
+    };
+
+    if (toggleBtn) {
+      toggleBtn.textContent = paused ? demoCopy.playBtn : demoCopy.pauseBtn;
+      toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      toggleBtn.addEventListener("click", onToggle);
+    }
+    if (driverBtns.human) driverBtns.human.addEventListener("click", onHumanClick);
+    if (driverBtns.ai) driverBtns.ai.addEventListener("click", onAiClick);
+    demoRoot.classList.toggle("is-paused", paused);
+
+    resizeCanvas();
+    window.addEventListener("resize", onResize);
+    document.addEventListener("visibilitychange", onVisibility);
+    renderFrame(performance.now());
+
+    stopDrivingDemo = () => {
+      disposed = true;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (toggleBtn) toggleBtn.removeEventListener("click", onToggle);
+      if (driverBtns.human) driverBtns.human.removeEventListener("click", onHumanClick);
+      if (driverBtns.ai) driverBtns.ai.removeEventListener("click", onAiClick);
     };
   }
 
@@ -1668,6 +2348,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const t = getLocaleBundle(state.locale);
     const prev = btn.dataset.originalLabel || btn.textContent;
     btn.dataset.originalLabel = prev;
+    if (btn.dataset.copyTimer) {
+      window.clearTimeout(Number(btn.dataset.copyTimer));
+      delete btn.dataset.copyTimer;
+    }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -1682,14 +2366,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ta.remove();
       }
       btn.textContent = t.common.copied;
-      setTimeout(() => {
+      btn.dataset.copyTimer = String(window.setTimeout(() => {
         btn.textContent = prev;
-      }, 1500);
+        delete btn.dataset.copyTimer;
+      }, 1500));
     } catch {
       btn.textContent = t.common.copyFailed;
-      setTimeout(() => {
+      btn.dataset.copyTimer = String(window.setTimeout(() => {
         btn.textContent = prev;
-      }, 1500);
+        delete btn.dataset.copyTimer;
+      }, 1500));
     }
   }
 
@@ -1987,6 +2673,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     existing.outerHTML = renderLeaderboardSection(state.activeEngine, state.tasFilter, t, {
       collapsible,
       expanded,
+      competitionStarted: started,
       trackPools: state.trackPools,
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
@@ -2108,6 +2795,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     bindDynamicEvents();
     bindMicroPhysics();
     mountHeroLightfield();
+    mountDrivingDemo();
     if (routeId === "leaderboard") {
       loadRegisteredTeams(false);
       hydrateOAuthCallbackOrSession();
@@ -2143,6 +2831,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     navToggle.addEventListener("click", () => {
       const open = navEl.classList.toggle("is-open");
       navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && navEl.classList.contains("is-open")) {
+        closeMobileNav();
+        navToggle.focus();
+      }
+    });
+    document.addEventListener("click", (e) => {
+      if (!navEl.classList.contains("is-open")) return;
+      if (topbarEl && topbarEl.contains(e.target)) return;
+      closeMobileNav();
     });
   }
 

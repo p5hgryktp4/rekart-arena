@@ -52,6 +52,7 @@ import {
   SITE_CONFIG,
 } from "./site-config.js";
 import {
+  evaluateDrivingDemoFrame,
   renderViewHtml,
   resolveRouteFromHash,
 } from "./app.js";
@@ -230,16 +231,30 @@ async function run() {
     for (const token of [
       "ReKart Arena AI 竞速公开赛",
       "人人可参与",
+      "免费参赛",
+      "普通家用电脑即可训练",
+      "标准 ONNX",
       "10 分钟",
+      "在线看 AI",
       "开始训练",
       "榜单与报名",
-      "赛事回放",
+      "在线看比赛",
       "赛制与赛道",
       "参与规则讨论",
       "加入 Discord 社区",
       `href="${defaultCfg.discussionsUrl}"`,
       `href="${defaultCfg.discordUrl}"`,
       'target="_blank" rel="noopener noreferrer"',
+      "howItWorksSection",
+      "howItWorksDemo",
+      "AI 怎么像人一样开车？",
+      "游戏画面 · 人正在驾驶",
+      'data-demo-canvas="main"',
+      'data-driver-btn="human"',
+      'data-driver-btn="ai"',
+      'data-demo-kbd="shared"',
+      "demo-yfork",
+      "同一套键盘",
       "硬件加密防盗",
       "10 分钟跑通起步模板",
       "赛程一览",
@@ -252,13 +267,47 @@ async function run() {
       "剩余 9 天 9 小时",
       "9 天 9 小时后开始",
       "scheduleLiveSummary",
+      "scheduleWarmupNote",
+      "匿名上传模型打热身计时榜",
+      "阶段 1 正式开赛时热身排名默认清零重计",
       "剩余时间自动延至至少 3 天",
       "homeLeaderboardLinkNote",
       "查看已报名队伍与榜单总览",
-      ".ksv",
     ]) {
       assert.ok(overviewDefault.includes(token), `overview missing: ${token}`);
     }
+
+    // Home hero & 3D driving animation must NOT over-emphasize `.ksv` or technical `32ms`
+    assert.equal(overviewDefault.includes(".ksv"), false, "homepage should not emphasize .ksv");
+    assert.equal(overviewDefault.includes("32ms"), false, "homepage/animation must not contain 32ms");
+    assert.equal(overviewDefault.includes("32 毫秒"), false, "homepage/animation must not contain 32 毫秒");
+
+    // Verify deterministic 3D driving demo timeline continuity, bidirectional S-circuit & driver alternation
+    const fStart = evaluateDrivingDemoFrame(0);
+    const fEnd = evaluateDrivingDemoFrame(0.999999);
+    assert.ok(Math.abs(fStart.speedKmh - fEnd.speedKmh) < 0.2, "driving demo loop speed must wrap smoothly");
+    assert.ok(Math.abs(fStart.curve - fEnd.curve) < 1e-4, "driving demo loop curvature must wrap smoothly");
+    const seenPhases = new Set();
+    const seenDrivers = new Set();
+    let sawShift = false;
+    let sawLeft = false;
+    let sawRight = false;
+    let sawCtrl = false;
+    let sawExceed = false;
+    for (let i = 0; i < 240; i += 1) {
+      const f = evaluateDrivingDemoFrame(i / 240);
+      assert.ok(Number.isFinite(f.speedKmh) && Number.isFinite(f.curve) && Number.isFinite(f.yaw));
+      seenPhases.add(f.phase);
+      seenDrivers.add(f.autoDriver);
+      if (f.keys.shift) sawShift = true;
+      if (f.keys.left) sawLeft = true;
+      if (f.keys.right) sawRight = true;
+      if (f.keys.ctrl) sawCtrl = true;
+      if (f.keys.exceed) sawExceed = true;
+    }
+    assert.deepEqual([...seenPhases].sort(), ["counter", "drift", "mini", "nitro", "straight"]);
+    assert.deepEqual([...seenDrivers].sort(), ["ai", "human"]);
+    assert.ok(sawShift && sawLeft && sawRight && sawCtrl && sawExceed, "driving demo must exercise drift/left/right/nitro/exceed keys");
 
     // Ongoing Stage 1 renders permanent status without finite countdown
     const overviewOngoing = renderViewHtml("overview", {
@@ -309,7 +358,7 @@ async function run() {
       "SEASON_PHASES[1] note must state 32-slot pool, monthly snapshot, and weekly 3 tracks"
     );
 
-    // Standalone `#/replays` view renders Under Construction notice + Option B original-game & .ksv playback notice
+    // Standalone `#/replays` view renders Under Construction notice + Option B original-game & .ksv playback notice (no removed replayModesSection)
     const replaysZh = renderViewHtml("replays", { siteConfig: defaultCfg });
     for (const tok of [
       "赛事回放",
@@ -324,9 +373,12 @@ async function run() {
     ]) {
       assert.ok(replaysZh.includes(tok), `replays missing: ${tok}`);
     }
+    assert.equal(replaysZh.includes("replayModesSection"), false, "replays must not render removed replayModesSection");
+    assert.equal(replaysZh.includes("两种在线观赛形态"), false, "replays must not render removed 两种在线观赛形态 section");
 
     // Top nav puts quickstart last with prominent `.nav-cta` styling and includes `#/replays`
     const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    assert.equal(indexHtml.includes(".ksv"), false, "index.html meta must not over-emphasize .ksv");
     const navMatch = indexHtml.match(/<nav id="primaryNav"[\s\S]*?<\/nav>/);
     assert.ok(navMatch, "primaryNav missing from index.html");
     const navRoutes = [...navMatch[0].matchAll(/data-route="([^"]+)"/g)].map((m) => m[1]);
@@ -389,8 +441,14 @@ async function run() {
       "wkc_R01",
       "2 点/次",
       "20 点/次",
-      "每日开放前列 .ksv 回放下载",
-      "每日开放高光 .ksv 回放下载",
+      "warmupRankingNotice",
+      "阶段 0 匿名热身计时榜已开放",
+      "默认清零重计",
+      "讨论期热身打榜中 · 仅显示匿名排名",
+      "正式赛每日提供前列在线回放",
+      "正式赛每日提供高光在线回放",
+      "leaderboardKsvFootnote",
+      ".ksv",
       "ReKart 引擎（主榜）",
       "KartSim 引擎（独立分榜，不混排）",
       "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
@@ -409,12 +467,13 @@ async function run() {
       "32 个活跃模型",
       "升降级附加赛",
       "每日自动全池混打 6 轮",
-      "筹备中 · 等待开赛录入",
+      "阶段 1 正式开赛后开启",
       `href="${defaultCfg.repoBlob("arena/api/worker.mjs")}"`,
       `href="${defaultCfg.repoBlob("arena/cli/rekart-arena-register.mjs")}"`,
     ]) {
       assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
     }
+    assert.equal(leaderboardEmpty.includes("前往 GitHub 提交报名表单"), false, "emptySub must not reference old GitHub form flow");
     assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
     assert.equal(leaderboardEmpty.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
 
@@ -607,6 +666,23 @@ async function run() {
       "官方客户端",
       "141 张竞速赛道",
       "aiPromptSection",
+      "submissionContractSection",
+      "deliverableFilesGrid",
+      "最终提交什么？",
+      "sampler.mjs",
+      "model.onnx",
+      "manifest.json",
+      "workbenchPreviewSection",
+      "discordTechniquesSection",
+      "想让 AI 学会漂移、连喷与氮气衔接",
+      `href="${defaultCfg.discordUrl}"`,
+      "本地训练长什么样",
+      "训练控制面板",
+      "3D 回放工坊",
+      "minimal_state",
+      "lidar_1d",
+      "waypoints_ego",
+      "grid_2d",
       "一键复制 Prompt",
       "data-copy-code",
       "https://github.com/p5hgryktp4/rekart-arena",
@@ -614,6 +690,10 @@ async function run() {
       "arena/SUBMISSION-GUIDE.md",
       "50 倍",
       "不光快约 50 倍，而且更准",
+      "quickstartSpeedChart",
+      "同等训练步数 · 耗时对比示意",
+      "约 1 小时",
+      "约 50 小时（约 2 天）",
       "与原版游戏的物理一致性更高",
       "查看两套引擎大致差异与复验说明",
       "quickstartMigrationSection",
@@ -656,18 +736,23 @@ async function run() {
     );
     assert.ok(
       quickstart.indexOf("quickstartFlowSvg") < quickstart.indexOf("clientSupportCallout") &&
-        quickstart.indexOf("clientSupportCallout") < quickstart.indexOf("aiPromptSection"),
-      "Official Client version callout must appear between quickstartFlowSvg and aiPromptSection"
+        quickstart.indexOf("clientSupportCallout") < quickstart.indexOf("aiPromptSection") &&
+        quickstart.indexOf("aiPromptSection") < quickstart.indexOf("submissionContractSection") &&
+        quickstart.indexOf("submissionContractSection") < quickstart.indexOf("workbenchPreviewSection") &&
+        quickstart.indexOf("workbenchPreviewSection") < quickstart.indexOf("discordTechniquesSection"),
+      "Quickstart sections must follow flow -> clientCallout -> aiPrompt -> submissionContract -> workbenchPreview -> discordTechniques"
     );
 
-    // Custom siteConfig interpolates into quickstart prompt & doc links
+    // Custom siteConfig interpolates into quickstart prompt, Discord callout & doc links
     const customCfg = resolveSiteConfig({
       REKART_ARENA_GITHUB_URL: "https://github.com/demo-team/my-rekart",
       REKART_ARENA_SITE_URL: "https://demo.rekart.example",
+      REKART_ARENA_DISCORD_URL: "https://discord.gg/customTechTalk",
     });
     const customQuickstart = renderViewHtml("quickstart", { siteConfig: customCfg });
     assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart"));
     assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart/blob/main/arena/README.md"));
+    assert.ok(customQuickstart.includes('href="https://discord.gg/customTechTalk"'));
 
     const security = renderViewHtml("security", { siteConfig: defaultCfg });
     for (const token of [
@@ -702,6 +787,8 @@ async function run() {
     for (const token of [
       "50 倍",
       "训练快约 50 倍且更准",
+      "engineSpeedChart",
+      "同等训练步数 · 耗时对比示意",
       "目前尚未发现 ReKart 与原版游戏不一致的情况，但已存在 KartSim 与原版表现不符的情况",
       "engineDiffSection",
       "ReKart 与 KartSim 大致差异说明",
@@ -879,6 +966,14 @@ async function run() {
       assert.ok(cssSrc.includes(colorToken), `styles.css missing APEX palette color ${colorToken}`);
     }
     assert.equal(/malgun/i.test(cssSrc), false, "styles.css must not include Malgun Gothic");
+
+    // Frontend hygiene guards: no undefined CSS variables, no unstyled btn-copy, no dead cli-register CSS, no main aria-live
+    for (const badVar of ["--hairline", "--hairline-strong", "--crimson"]) {
+      assert.equal(cssSrc.includes(badVar), false, `styles.css must not use undefined CSS variable ${badVar}`);
+    }
+    assert.equal(cssSrc.includes("cli-register-row"), false, "styles.css must not retain dead .cli-register-row rules");
+    assert.equal(appSrc.includes('class="btn-copy"'), false, "app.js must use canonical .copy-btn instead of unstyled .btn-copy");
+    assert.equal(indexSrc.includes('id="app" class="app-main" role="main" aria-live='), false, "<main id=app> must not have aria-live");
   });
 
   await test("6. serve-portal.mjs & --export-static support default + custom env URLs and pass strict desensitize", async () => {
@@ -893,6 +988,7 @@ async function run() {
         ["/index.html", "text/html"],
         ["/styles.css", "text/css"],
         ["/app.js", "application/javascript"],
+        ["/driving-demo-3d.js", "application/javascript"],
         ["/i18n.js", "application/javascript"],
         ["/portal-data.js", "application/javascript"],
         ["/site-config.js", "application/javascript"],
@@ -1156,25 +1252,25 @@ async function run() {
       [
         "en",
         {
-          overview: ["ReKart Arena AI Racing Open", "Start Training", "Match Replays", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Register Your Team", "Sign in with GitHub to Register", "Show Boards", "6-Tier Division Ladder", "Challenger", "Weekly Random 3 Tracks", "2 pts / run", "20 pts / run", "Hard Speed Random (19-Track Total)", "NEVER stored or displayed on the website", "Daily top .ksv replays during competition"],
+          overview: ["ReKart Arena AI Racing Open", "Start Training", "Watch Races Online", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "Warmup Time Trial Ranking"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Warmup Time Trial Ranking Open", "reset to zero when Stage 1 launches", "Register Your Team", "Sign in with GitHub to Register", "Show Boards", "6-Tier Division Ladder", "Challenger", "Weekly Random 3 Tracks", "2 pts / run", "20 pts / run", "Hard Speed Random (19-Track Total)", "NEVER stored or displayed on the website", "leaderboardKsvFootnote"],
           replays: ["Match Replays", "Under Construction", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
-          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
+          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
           security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles"],
-          engine: ["Physics Engine", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
+          engine: ["Physics Engine", "engineSpeedChart", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
         },
       ],
       [
         "ko",
         {
-          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "경기 리플레이", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작"],
-          leaderboard: ["순위표 및 팀 참가 신청", "지금 참가 신청하기", "GitHub 로그인 후 참가 신청", "순위표 펼치기", "6단계 티어 구분", "챌린저", "금주 랜덤 3트랙", "회당 2포인트", "회당 20포인트", "어려움 랜덤 최속 (19트랙 합산)", "저장되거나 웹사이트에 공개되지 않으며", "매일 상위 .ksv 리플레이 공개"],
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "온라인 경기 관전", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "워밍업 타임어택"],
+          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "지금 참가 신청하기", "GitHub 로그인 후 참가 신청", "순위표 펼치기", "6단계 티어 구분", "챌린저", "금주 랜덤 3트랙", "회당 2포인트", "회당 20포인트", "어려움 랜덤 최속 (19트랙 합산)", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
-          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],
+          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],
           security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결"],
-          engine: ["물리 엔진", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
+          engine: ["물리 엔진", "engineSpeedChart", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
         },
       ],
     ]) {
