@@ -60,6 +60,12 @@ import {
   extractCheckpointFields,
   loadDefaultRekartPhysRuntimeAssets,
 } from "./generate-vectors.mjs";
+import {
+  KSVX_FORMAT,
+  KSVX_FRAME_FIELDS,
+  KSVX_SCHEMA,
+  serializeKsvxDoc,
+} from "./ksvx-codec.mjs";
 
 export const DIFF_REPORT_SCHEMA = "rekart-physics-diff-report/v1";
 
@@ -654,9 +660,12 @@ export async function runVerifyVectors({
   kartsimModule = null,
   compareKartsimPath = "",
   compareKartsimModule = null,
+  compareEnginePath = "",
+  compareEngineModule = null,
   byoaPackDir = "",
   kartId = "",
   emitDiffReportPath = "",
+  emitKsvxPath = "",
   tolerance = 0,
 } = {}) {
   assertSupportedArenaEngineId(engineId);
@@ -665,7 +674,11 @@ export async function runVerifyVectors({
     throw new Error(`Invalid vectors schema (expected ${VECTORS_SCHEMA})`);
   }
 
-  const compareMode = Boolean(compareKartsimPath || compareKartsimModule);
+  const effectiveComparePath = compareEnginePath || compareKartsimPath;
+  const effectiveCompareModule = compareEngineModule || compareKartsimModule;
+  const compareMode = Boolean(effectiveComparePath || effectiveCompareModule);
+  compareKartsimPath = effectiveComparePath;
+  compareKartsimModule = effectiveCompareModule;
   const offlineCases = Array.isArray(doc.offlineDemoVectors) ? doc.offlineDemoVectors : [];
   const crossClientCases = Array.isArray(doc.crossClientProtocolCases) ? doc.crossClientProtocolCases : [];
 
@@ -959,6 +972,107 @@ export async function runVerifyVectors({
     writeJson(emitDiffReportPath, diffReport);
   }
 
+  let emittedKsvxPath = null;
+  if (emitKsvxPath && caseResults.length > 0) {
+    const primary = caseResults[0];
+    const masksByMs = new Map();
+    const stepDt = Number(primary.stepDtMs) || ARENA_STEP_DT_MS;
+    for (const seg of primary.inputScript || []) {
+      const s = Number(seg.startMs) || 0;
+      const e = Number(seg.endMs) || s;
+      const m = Number(seg.mask7Bit) & 127;
+      for (let t = s; t <= e; t += stepDt) masksByMs.set(Math.round(t), m);
+    }
+    const checkpointsToFrames = (cps) =>
+      (cps || []).map((cp) => {
+        const tMs = Math.round(Number(cp.timeMs) || 0);
+        const pos = cp.position || [0, 0, 0];
+        const ori = cp.orientation || [1, 0, 0, 0];
+        const vel = cp.velocity || [0, 0, 0];
+        const mask = tMs === 0 ? 0 : (masksByMs.get(tMs) ?? masksByMs.get(Math.max(0, tMs - stepDt)) ?? 0);
+        return [
+          tMs,
+          Number(pos[0]) || 0, Number(pos[1]) || 0, Number(pos[2]) || 0,
+          Number(ori[0]) || 0, Number(ori[1]) || 0, Number(ori[2]) || 0, Number(ori[3]) || 0,
+          Number(vel[0]) || 0, Number(vel[1]) || 0, Number(vel[2]) || 0,
+          Number(cp.speedKmh) || 0,
+          mask,
+          Number(cp.driftGauge) || 0,
+          Math.trunc(Number(cp.nitroSlots) || 0),
+          cp.boostActive ? 1 : 0,
+          cp.miniBoostReady ? 1 : 0,
+          cp.dualBoostReady ? 1 : 0,
+          Number(cp.exceedGauge) || 0,
+          cp.exceedActive ? 1 : 0,
+          cp.drifting ? 1 : 0,
+          cp.grounded === false ? 0 : 1,
+          0,
+          0,
+        ];
+      });
+    const ksvxCars = [];
+    if (primary.comparison) {
+      ksvxCars.push({
+        carIndex: 0,
+        label: "ReKart (rekart_phys)",
+        team: "rekart_phys",
+        kartId: primary.kartId || "demo_kart",
+        color: "#0044ff",
+        finished: false,
+        finishMs: null,
+        frames: checkpointsToFrames(primary.expectedCheckpoints),
+      });
+      ksvxCars.push({
+        carIndex: 1,
+        label: primary.comparison.targetEngineId || "external_engine",
+        team: primary.comparison.targetEngineId || "external_engine",
+        kartId: primary.kartId || "demo_kart",
+        color: "#ff2612",
+        finished: false,
+        finishMs: null,
+        frames: checkpointsToFrames(primary.observedCheckpoints),
+      });
+    } else {
+      ksvxCars.push({
+        carIndex: 0,
+        label: primary.engineId || ARENA_ENGINE_IDS.PRIMARY,
+        team: primary.engineId || ARENA_ENGINE_IDS.PRIMARY,
+        kartId: primary.kartId || "demo_kart",
+        color: "#0044ff",
+        finished: false,
+        finishMs: null,
+        frames: checkpointsToFrames(primary.observedCheckpoints),
+      });
+    }
+    const lastT = ksvxCars.reduce((mx, c) => {
+      const t = c.frames.length > 0 ? c.frames[c.frames.length - 1][0] : 0;
+      return Math.max(mx, t);
+    }, 0);
+    const ksvxDoc = {
+      schema: KSVX_SCHEMA,
+      format: KSVX_FORMAT,
+      replayId: primary.caseId || "verify-vector",
+      mode: ksvxCars.length > 1 ? "ghost" : "tt",
+      source: "verify-physics",
+      createdAt: new Date().toISOString(),
+      engineId: primary.engineId || ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: primary.engineSha256 || "",
+      trackId: primary.trackId || "verify_flat_arena",
+      laps: 1,
+      stepDtMs: stepDt,
+      durationMs: lastT,
+      coordinateSpace: "native",
+      coordinateFrame: "native",
+      transform: null,
+      frameFields: [...KSVX_FRAME_FIELDS],
+      cars: ksvxCars,
+      meta: { caseId: primary.caseId, inputScript: primary.inputScript || [] },
+    };
+    emittedKsvxPath = path.resolve(emitKsvxPath);
+    fs.mkdirSync(path.dirname(emittedKsvxPath), { recursive: true });
+    fs.writeFileSync(emittedKsvxPath, serializeKsvxDoc(ksvxDoc, { pretty: true }), "utf8");
+  }
+
   return {
     ok: allOk,
     mode,
@@ -970,6 +1084,7 @@ export async function runVerifyVectors({
     passedCases: caseResults.filter((c) => c.ok).length,
     failedCases: caseResults.filter((c) => !c.ok).length,
     emittedDiffReportPath: emitDiffReportPath ? path.resolve(emitDiffReportPath) : null,
+    emittedKsvxPath,
     diffReport,
     cases: caseResults,
   };
@@ -1020,6 +1135,7 @@ function parseCliArgs(argv) {
     byoaPack: "",
     kart: "",
     emitDiffReport: "",
+    emitKsvx: "",
     tolerance: 0,
     json: false,
     help: false,
@@ -1030,10 +1146,11 @@ function parseCliArgs(argv) {
     else if (a === "--case" && argv[i + 1]) opts.caseId = argv[++i];
     else if (a === "--engine" && argv[i + 1]) opts.engine = argv[++i];
     else if (a === "--kartsim-path" && argv[i + 1]) opts.kartsimPath = argv[++i];
-    else if (a === "--compare-kartsim" && argv[i + 1]) opts.compareKartsim = argv[++i];
+    else if ((a === "--compare-engine" || a === "--compare-kartsim") && argv[i + 1]) opts.compareKartsim = argv[++i];
     else if (a === "--byoa-pack" && argv[i + 1]) opts.byoaPack = argv[++i];
     else if (a === "--kart" && argv[i + 1]) opts.kart = argv[++i];
     else if (a === "--emit-diff-report" && argv[i + 1]) opts.emitDiffReport = argv[++i];
+    else if (a === "--emit-ksvx" && argv[i + 1]) opts.emitKsvx = argv[++i];
     else if (a === "--tolerance" && argv[i + 1]) opts.tolerance = Number(argv[++i]);
     else if (a === "--json") opts.json = true;
     else if (a === "--help" || a === "-h") opts.help = true;
@@ -1054,10 +1171,11 @@ async function runCli() {
         "  --case <id>                   Run a single offline demo vector or BYOA cross-client case",
         "  --engine <rekart_phys|kartsim> Target engine (default: rekart_phys)",
         "  --kartsim-path <file>         External BYOE KartSim ESM wrapper (required when --engine kartsim)",
-        "  --compare-kartsim <file>      Run both rekart_phys and BYOE KartSim on identical inputScript",
+        "  --compare-engine <file>       Run both rekart_phys and an external engine module (alias: --compare-kartsim)",
         "  --byoa-pack <cache-dir>       Local verified BYOA cache for cross-client official-track cases",
         "  --kart <kartId>               Verified kart ID inside --byoa-pack/karts/",
         "  --emit-diff-report <out.json> Write standardized rekart-physics-diff-report/v1 JSON",
+        "  --emit-ksvx <out.ksvx>        Export primary case trace as open .ksvx (ksvx/v1) replay file",
         "  --tolerance <num>             Numeric tolerance for verification pass/fail (default: 0)",
         "  --json                        Emit machine-readable JSON summary",
       ].join("\n")
@@ -1074,6 +1192,7 @@ async function runCli() {
     byoaPackDir: opts.byoaPack,
     kartId: opts.kart,
     emitDiffReportPath: opts.emitDiffReport,
+    emitKsvxPath: opts.emitKsvx,
     tolerance: opts.tolerance,
   });
 

@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { resolveArtSource } from "./art-bridge.mjs";
-import { importKsvToReplay, recordReplay } from "./replay-runner.mjs";
+import { importKsvToReplay, importKsvxToReplay, recordReplay } from "./replay-runner.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,6 +33,7 @@ export function parseReplayCliArgs(argv) {
     kart: null,
     steps: DEFAULT_MAX_STEPS,
     ksv: "",
+    ksvx: "",
     pack: "",
     artDir: "",
     replaysDir: path.join(process.cwd(), DEFAULT_REPLAYS_DIR),
@@ -63,6 +64,8 @@ export function parseReplayCliArgs(argv) {
       opts.steps = n;
     } else if (a === "--ksv" && argv[i + 1]) {
       opts.ksv = argv[++i];
+    } else if (a === "--ksvx" && argv[i + 1]) {
+      opts.ksvx = argv[++i];
     } else if (a === "--pack" && argv[i + 1]) {
       opts.pack = argv[++i];
     } else if (a === "--art-dir" && argv[i + 1]) {
@@ -94,6 +97,7 @@ export function formatReplayHelp() {
 
 Usage:
   node arena/cli/rekart-arena.mjs replay --submission <dir> [options]
+  node arena/cli/rekart-arena.mjs replay --ksvx <file.ksvx> [options]
   node arena/cli/rekart-arena.mjs replay --ksv <file.ksv> [options]
 
 Options:
@@ -102,7 +106,8 @@ Options:
   --track <id>              Track ID from --pack (defaults to pack default or synthetic track)
   --kart <id>               Override kart ID for recorded submissions
   --steps <n>               Max 32 ms simulation steps (default: ${DEFAULT_MAX_STEPS})
-  --ksv <file>              Import an existing single-car or multi-car .ksv replay file
+  --ksvx <file>             Import an open .ksvx (ksvx/v1) full-telemetry replay file
+  --ksv <file>              Import an auxiliary single-car or multi-car .ksv replay file
   --pack <dir>              Local BYOA physics pack directory
   --art-dir <dir>           Local already-unpacked art directory (overrides pack hint / env)
   --replays-dir <dir>       Output replays directory (default: ./${DEFAULT_REPLAYS_DIR})
@@ -215,11 +220,12 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
 
   const hasSubs = opts.submissions.length > 0;
   const hasKsv = Boolean(opts.ksv && opts.ksv.trim());
-  if (hasSubs && hasKsv) {
-    throw new Error("Specify either --submission <dir> OR --ksv <file>, not both");
+  const hasKsvx = Boolean(opts.ksvx && opts.ksvx.trim());
+  if ([hasSubs, hasKsv, hasKsvx].filter(Boolean).length > 1) {
+    throw new Error("Specify only one of --submission <dir>, --ksvx <file>, or --ksv <file>");
   }
-  if (!hasSubs && !hasKsv) {
-    console.error("ERROR: Provide --submission <dir> or --ksv <file> (run with --help for usage).");
+  if (!hasSubs && !hasKsv && !hasKsvx) {
+    console.error("ERROR: Provide --submission <dir>, --ksvx <file>, or --ksv <file> (run with --help for usage).");
     return { ok: false, exitCode: 1 };
   }
 
@@ -231,7 +237,19 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
   });
 
   let result;
-  if (hasKsv) {
+  if (hasKsvx) {
+    const ksvxPath = path.resolve(opts.ksvx);
+    if (!fs.existsSync(ksvxPath) || !fs.statSync(ksvxPath).isFile()) {
+      throw new Error(`KSVX file does not exist: ${ksvxPath}`);
+    }
+    const ksvxText = fs.readFileSync(ksvxPath, "utf8");
+    result = importKsvxToReplay({
+      ksvxText,
+      fileName: path.basename(ksvxPath),
+      outDir: replaysDir,
+      replayId: opts.outId,
+    });
+  } else if (hasKsv) {
     const ksvPath = path.resolve(opts.ksv);
     if (!fs.existsSync(ksvPath) || !fs.statSync(ksvPath).isFile()) {
       throw new Error(`KSV file does not exist: ${ksvPath}`);

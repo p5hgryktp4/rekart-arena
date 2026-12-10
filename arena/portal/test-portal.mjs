@@ -364,12 +364,20 @@ async function run() {
       "SEASON_PHASES[1] note must state 32-slot pool, monthly snapshot, and weekly 3 tracks"
     );
 
-    // Standalone `#/replays` view renders Under Construction notice + Option B original-game & .ksv playback notice (no removed replayModesSection)
+    // Standalone `#/replays` view renders Under Construction notice + open `.ksvx` import/export workbench + Option B auxiliary `.ksv` notice
     const replaysZh = renderViewHtml("replays", { siteConfig: defaultCfg });
     for (const tok of [
       "赛事回放",
       "正在施工中",
       "replaysWipCard",
+      "replaysKsvxWorkbench",
+      "portalKsvxDropZone",
+      "portalKsvxImportBtn",
+      "portalKsvxExportBtn",
+      "portalKsvxSampleBtn",
+      ".ksvx",
+      `href="${defaultCfg.repoBlob("arena/KSVX-SPEC.md")}"`,
+      "不作为可靠的物理评估依据",
       "replaysOriginalGameNotice",
       ".ksv",
       'href="https://popkart.tiancity.com/"',
@@ -727,6 +735,11 @@ async function run() {
       "catalogThemeSelect",
       "catalogSearchInput",
       "显示 141 / 141 张竞速赛道",
+      'data-theme-group="village"',
+      'data-theme-group="wkc"',
+      '<div class="catalog-track-name" title="城镇 高速公路">高速公路</div>',
+      '<div class="catalog-track-name" title="WKC 狮城狂飙">狮城狂飙</div>',
+      '<div class="catalog-track-name" title="矿山支配者">矿山支配者</div>',
       "wkc_R01",
       `href="${defaultCfg.repoTree("arena/byoa")}"`,
       `href="${defaultCfg.discussionsUrl}"`,
@@ -790,13 +803,14 @@ async function run() {
       "init / prepare / verify / pack / upload",
       "arena/SUBMISSION-GUIDE.md",
       "50 倍",
-      "不光快约 50 倍，而且更准",
+      "快约 50 倍且持续校准",
       "quickstartSpeedChart",
       "同等训练步数 · 耗时对比示意",
       "约 1 小时",
       "约 50 小时（约 2 天）",
-      "与原版游戏的物理一致性更高",
-      "查看两套引擎大致差异与复验说明",
+      "官方客户端才是唯一权威物理基准",
+      ".ksvx",
+      "查看引擎定位、.ksvx 对比机制与差异说明",
       "quickstartMigrationSection",
       "已有 KartSim 模型？迁移到 ReKart 的代价非常小",
       "接口与按键空间一致",
@@ -887,10 +901,12 @@ async function run() {
     const engine = renderViewHtml("engine", { siteConfig: defaultCfg });
     for (const token of [
       "50 倍",
-      "训练快约 50 倍且更准",
+      "快约 50 倍的高速训练核心",
       "engineSpeedChart",
       "同等训练步数 · 耗时对比示意",
-      "目前尚未发现 ReKart 与原版游戏不一致的情况，但已存在 KartSim 与原版表现不符的情况",
+      "官方原版客户端是唯一的物理权威基准",
+      "ReKart 不是权威基准",
+      "开放 .ksvx 格式与合规官方对比机制",
       "engineDiffSection",
       "ReKart 与 KartSim 大致差异说明",
       "engineDiffScopeNote",
@@ -898,23 +914,29 @@ async function run() {
       "GitHub 开源版本 KartSim",
       "并非与 KartSim 项目原作者版本的对比",
       "核心实现与训练速度",
-      "对齐版本与一致度",
-      "已核验的物理范围",
+      "校准目标与权威定位",
+      "覆盖的物理范围",
       "参数来源与接入方式",
-      "榜单归属与三方核验",
+      "榜单归属与 .ksvx 评估",
       "重建自不同代际的网页发行版本",
-      "--compare-kartsim",
-      "arena/verify-physics/",
-      "node arena/verify-physics/run-verify-vectors.mjs",
+      "--compare-engine",
+      "--emit-ghost-ksvx",
+      "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
       "提交物理差异反馈",
       `href="${defaultCfg.issuesUrl}"`,
+      `href="${defaultCfg.repoBlob("arena/KSVX-SPEC.md")}"`,
       `href="${defaultCfg.repoBlob("arena/verify-physics/README.md")}"`,
       `href="${defaultCfg.repoBlob("arena/starter-kit/KARTSIM-BYOE.md")}"`,
-      "本项目不分发任何原版美术、音频与游戏安装包密钥，仅包含用于复播对齐的开放 .ksv 回放文件读写工具；训练数据由选手在本地从官方客户端自行解析。",
+      ".ksvx",
       ".ksv",
     ]) {
       assert.ok(engine.includes(token), `engine missing: ${token}`);
     }
+    assert.equal(
+      engine.includes("目前尚未发现 ReKart 与原版游戏不一致"),
+      false,
+      "engine page must NOT claim ReKart has zero discrepancies with the original game"
+    );
     assert.ok(
       engine.indexOf("engineDiffSection") < engine.indexOf("engineDiffScopeNote") &&
         engine.indexOf("engineDiffScopeNote") < engine.indexOf("compare-table"),
@@ -1091,6 +1113,7 @@ async function run() {
         ["/app.js", "application/javascript"],
         ["/driving-demo-3d.js", "application/javascript"],
         ["/i18n.js", "application/javascript"],
+        ["/ksvx-codec.js", "application/javascript"],
         ["/portal-data.js", "application/javascript"],
         ["/site-config.js", "application/javascript"],
         ["/teams.json", "application/json"],
@@ -1362,11 +1385,11 @@ async function run() {
         {
           overview: ["ReKart Arena AI Racing Open", "Start Training", "Watch Races Online", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "Warmup Time Trial Ranking"],
           leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote"],
-          replays: ["Match Replays", "Under Construction", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
+          replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Import .ksvx", "Export Sample .ksvx", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
-          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
+          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster &amp; Continuously Calibrated", "Already Have a KartSim Model?"],
           security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles"],
-          engine: ["Physics Engine", "engineSpeedChart", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
+          engine: ["Physics Engine", "Not an Authoritative Oracle", ".ksvx", "compare-ksvx.mjs", "engineSpeedChart", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
         },
       ],
       [
@@ -1374,11 +1397,11 @@ async function run() {
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "온라인 경기 관전", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "워밍업 타임어택"],
           leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
-          replays: ["경기 리플레이", "준비 중입니다", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
+          replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", ".ksvx 가져오기", "샘플 .ksvx 내보내기", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
-          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],
+          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 지속 보정되는 엔진", "기존 KartSim 모델이 있나요?"],
           security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결"],
-          engine: ["물리 엔진", "engineSpeedChart", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
+          engine: ["물리 엔진", "절대 권위가 아님", ".ksvx", "compare-ksvx.mjs", "engineSpeedChart", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
         },
       ],
     ]) {

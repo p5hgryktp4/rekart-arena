@@ -25,6 +25,7 @@ const PORTAL_ROOT = __dirname;
 const REGISTRY_TEAMS_PATH = path.resolve(PORTAL_ROOT, "..", "registry", "teams.json");
 const REGISTRY_WEEKLY_TRACKS_PATH = path.resolve(PORTAL_ROOT, "..", "registry", "weekly-tracks.json");
 const BYOA_TRACK_POOLS_PATH = path.resolve(PORTAL_ROOT, "..", "byoa", "track-pools.json");
+const KSVX_CODEC_PATH = path.resolve(PORTAL_ROOT, "..", "verify-physics", "ksvx-codec.mjs");
 
 export const PORTAL_STATIC_FILES = Object.freeze([
   "index.html",
@@ -32,6 +33,7 @@ export const PORTAL_STATIC_FILES = Object.freeze([
   "app.js",
   "driving-demo-3d.js",
   "i18n.js",
+  "ksvx-codec.js",
   "portal-data.js",
   "site-config.js",
   "teams.json",
@@ -307,6 +309,12 @@ export function createPortalServer(options = {}) {
       return;
     }
 
+    if (resolved.name === "ksvx-codec.js") {
+      const codecText = fs.readFileSync(KSVX_CODEC_PATH, "utf8");
+      sendBuffer(res, method, MIME_TYPES[".js"], Buffer.from(codecText, "utf8"));
+      return;
+    }
+
     const filePath = path.join(PORTAL_ROOT, resolved.name);
     if (resolved.name === "index.html") {
       let rawHtml;
@@ -373,6 +381,8 @@ export function exportStaticBundle(outDir, options = {}) {
       fs.writeFileSync(dst, readTrackPoolsJson(), "utf8");
     } else if (name === "weekly-tracks.json") {
       fs.writeFileSync(dst, readWeeklyTracksJson(), "utf8");
+    } else if (name === "ksvx-codec.js") {
+      fs.copyFileSync(KSVX_CODEC_PATH, dst);
     } else if (name === "index.html") {
       const rawHtml = fs.readFileSync(src, "utf8");
       fs.writeFileSync(dst, renderIndexHtml(rawHtml, siteConfig), "utf8");

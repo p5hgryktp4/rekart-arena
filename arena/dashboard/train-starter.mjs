@@ -41,11 +41,16 @@ import {
   loadSamplerModule,
   resolveSamplerSpec,
 } from "../starter-kit/03_rl_vecenv/vec_env.mjs";
+import {
+  KSVX_FORMAT,
+  KSVX_FRAME_FIELDS,
+  KSVX_SCHEMA,
+} from "../verify-physics/ksvx-codec.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 
 export const TRAINING_STATUS_SCHEMA = "rekart-arena-training-status/v1";
-export const ARENA_REPLAY_SCHEMA = "rekart-arena-replay/v1";
+export const ARENA_REPLAY_SCHEMA = KSVX_SCHEMA;
 export const POLICY_HIDDEN_DIM = 16;
 export const POLICY_OUT_DIM = 7;
 
@@ -332,23 +337,33 @@ function recordDeterministicReplay({
 
   const createdAt = new Date().toISOString();
   const trackTransform = replayHandle && replayHandle.transform ? { ...replayHandle.transform } : null;
+  const durationMs = compactFrames.length > 0 ? compactFrames[compactFrames.length - 1][0] : 0;
   const baseReplay = {
     schema: ARENA_REPLAY_SCHEMA,
+    format: KSVX_FORMAT,
     runId,
     mode: "tt",
+    source: "training",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: "",
     trackId,
+    laps: 2,
     kartId,
     stepDtMs: ARENA_STEP_DT_MS,
+    durationMs,
     createdAt,
     coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
     coordinateFrame: trackTransform && trackTransform.mirrorX ? "web-mirrored" : "native",
     transform: trackTransform,
+    frameFields: [...KSVX_FRAME_FIELDS],
     cars: [
       {
+        carIndex: 0,
         slot: 0,
         label: team,
         team,
         kartId,
+        finishMs: finishTimeMs,
         finishTimeMs,
         finished,
         maxSpeedKmh: roundScaled(maxSpeedKmh, 1e2),
@@ -359,7 +374,7 @@ function recordDeterministicReplay({
 
   fs.mkdirSync(replaysDir, { recursive: true });
   for (const replayId of ["best", "latest"]) {
-    atomicWriteJson(path.join(replaysDir, `${replayId}.replay.json`), {
+    atomicWriteJson(path.join(replaysDir, `${replayId}.ksvx`), {
       ...baseReplay,
       replayId,
     });

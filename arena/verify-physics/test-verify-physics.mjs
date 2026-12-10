@@ -35,9 +35,24 @@ import {
   compareCheckpoints,
   runVerifyVectors,
 } from "./run-verify-vectors.mjs";
+import {
+  KSVX_FRAME_FIELDS,
+  KSVX_SCHEMA,
+  buildSampleDemoKsvx,
+  compareKsvxCars,
+  extractInputTimelineFromKsvxCar,
+  parseKsvxText,
+  serializeKsvxDoc,
+  summarizeKsvxDoc,
+} from "./ksvx-codec.mjs";
+import {
+  KSVX_COMPARISON_SCHEMA,
+  compareKsvx,
+} from "./compare-ksvx.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUN_CLI = path.join(__dirname, "run-verify-vectors.mjs");
+const COMPARE_KSVX_CLI = path.join(__dirname, "compare-ksvx.mjs");
 const CHECK_DESENSITIZE = path.join(REPO_ROOT, "WebClient", "scripts", "check-desensitize.mjs");
 const HEX64_RX = /^[0-9a-f]{64}$/;
 
@@ -405,15 +420,143 @@ function testDesensitizationSelfCheck() {
   assert.match(res.stdout, /totalHits=0/);
 }
 
+async function testKsvxCodecAndComparisonPipeline() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-ksvx-test-"));
+  try {
+    // 1. Sample `.ksvx` serialize -> parse -> summarize -> input extraction round-trip
+    const sample = buildSampleDemoKsvx();
+    const serialized = serializeKsvxDoc(sample, { pretty: true });
+    const parsed = parseKsvxText(serialized);
+    assert.strictEqual(parsed.ok, true, `Sample .ksvx must validate: ${parsed.errors.join("; ")}`);
+    assert.strictEqual(parsed.doc.schema, KSVX_SCHEMA);
+    assert.strictEqual(parsed.doc.frameFields.length, 24);
+    assert.deepStrictEqual(parsed.doc.frameFields, [...KSVX_FRAME_FIELDS]);
+
+    const summary = summarizeKsvxDoc(parsed.doc);
+    assert.strictEqual(summary.carCount, 1);
+    assert.strictEqual(summary.cars[0].hasInputs, true);
+
+    const timeline = extractInputTimelineFromKsvxCar(parsed.doc.cars[0], parsed.doc.stepDtMs);
+    assert.strictEqual(timeline.stepCount, 20);
+    assert.strictEqual(timeline.hasNonZeroInput, true);
+    assert.ok(timeline.inputScript.length >= 2);
+
+    // 2. Legacy `rekart-arena-replay/v1` upgrades cleanly; malformed mask/NaN/non-monotonic rejected
+    const legacy = { ...parsed.doc, schema: "rekart-arena-replay/v1" };
+    const legacyParsed = parseKsvxText(JSON.stringify(legacy));
+    assert.strictEqual(legacyParsed.ok, true);
+    assert.strictEqual(legacyParsed.doc.schema, KSVX_SCHEMA);
+    assert.ok(legacyParsed.warnings.length >= 1);
+
+    const badMask = structuredClone(parsed.doc);
+    badMask.cars[0].frames[1][12] = 999;
+    assert.strictEqual(parseKsvxText(JSON.stringify(badMask)).ok, false);
+
+    const badTime = structuredClone(parsed.doc);
+    badTime.cars[0].frames[2][0] = 0;
+    assert.strictEqual(parseKsvxText(JSON.stringify(badTime)).ok, false);
+
+    // 3. `run-verify-vectors --emit-ksvx` writes valid `.ksvx`
+    const vecKsvxPath = path.join(tmpRoot, "vector-drift.ksvx");
+    const vecCli = runNodeCli(RUN_CLI, [
+      "--case", "demo_drift_steer_miniboost_32ms",
+      "--emit-ksvx", vecKsvxPath,
+      "--json",
+    ]);
+    assert.strictEqual(vecCli.status, 0, `run-verify-vectors --emit-ksvx failed: ${vecCli.stderr}`);
+    assert.strictEqual(fs.existsSync(vecKsvxPath), true);
+    const vecKsvxParsed = parseKsvxText(fs.readFileSync(vecKsvxPath, "utf8"));
+    assert.strictEqual(vecKsvxParsed.ok, true, `Emitted vector .ksvx invalid: ${vecKsvxParsed.errors.join("; ")}`);
+
+    // 4. Direct `.ksvx` vs `.ksvx` diff (identical => exact 0 delta; tampered => detects divergence + ghost `.ksvx`)
+    const selfCmp = compareKsvxCars(parsed.doc.cars[0], parsed.doc.cars[0]);
+    assert.strictEqual(selfCmp.ok, true);
+    assert.strictEqual(selfCmp.maxAbsDelta, 0);
+
+    const tampered = structuredClone(parsed.doc);
+    tampered.engineId = "custom_engine_v2";
+    tampered.cars[0].frames[10][2] -= 1.25;
+    tampered.cars[0].frames[10][11] += 8.5;
+    const refPath = path.join(tmpRoot, "ref.ksvx");
+    const candPath = path.join(tmpRoot, "cand.ksvx");
+    const ghostPath = path.join(tmpRoot, "ghost-diff.ksvx");
+    const reportPath = path.join(tmpRoot, "ksvx-diff-report.json");
+    fs.writeFileSync(refPath, serialized, "utf8");
+    fs.writeFileSync(candPath, serializeKsvxDoc(tampered), "utf8");
+
+    const cliDiff = runNodeCli(COMPARE_KSVX_CLI, [
+      "--ref", refPath,
+      "--candidate", candPath,
+      "--emit-ghost-ksvx", ghostPath,
+      "--out", reportPath,
+      "--json",
+    ]);
+    assert.strictEqual(cliDiff.status, 0, `compare-ksvx CLI failed: ${cliDiff.stderr}`);
+    const diffJson = JSON.parse(cliDiff.stdout);
+    assert.strictEqual(diffJson.schema, KSVX_COMPARISON_SCHEMA);
+    assert.strictEqual(diffJson.ok, false);
+    assert.ok(Math.abs(diffJson.comparisons[0].deltas.positionMaxDeltaM - 1.25) < 1e-6);
+    assert.ok(Math.abs(diffJson.comparisons[0].deltas.speedMaxDeltaKmh - 8.5) < 1e-6);
+    assert.strictEqual(fs.existsSync(ghostPath), true);
+    assert.strictEqual(fs.existsSync(reportPath), true);
+    const ghostParsed = parseKsvxText(fs.readFileSync(ghostPath, "utf8"));
+    assert.strictEqual(ghostParsed.ok, true);
+    assert.strictEqual(ghostParsed.doc.mode, "ghost");
+    assert.strictEqual(ghostParsed.doc.cars.length, 2);
+
+    // 5. Engine rollout mode: replay `.ksvx` inputs on ReKart + divergent external engine -> 3-car ghost `.ksvx`
+    const mockExtPath = path.join(tmpRoot, "mock-ext-engine.mjs");
+    fs.writeFileSync(
+      mockExtPath,
+      `export const engineId = "competitor_engine_sim";
+export const quatOrder = "wxyz";
+export async function createSession() {
+  let state = { timeMs: 0, position: [0, 0.25, 0], orientation: [1, 0, 0, 0], velocity: [0, 0, 0], speedKmh: 0, grounded: true, drifting: false, driftGauge: 0, nitroSlots: 0, boostActive: false, miniBoostReady: false, exceedGauge: 0, exceedActive: false, lap: 0, lapProgress: 0, finished: false };
+  return {
+    async loadTrack() {},
+    async loadKart() {},
+    reset(p) { state = { ...state, timeMs: 0, position: [...(p.position || [0, 0.25, 0])], velocity: [0, 0, 0], speedKmh: 0 }; return state; },
+    step(dtMs, c) {
+      const dt = (Number(dtMs) || 32) / 1000;
+      const vz = state.velocity[2] + (c.up ? 12 : 0) * dt;
+      state = { ...state, timeMs: state.timeMs + (Number(dtMs) || 32), velocity: [0, 0, vz], position: [state.position[0], state.position[1], state.position[2] + vz * dt], speedKmh: Math.abs(vz) * 3.6, drifting: Boolean(c.drift) };
+      return state;
+    },
+    dispose() {},
+  };
+}
+`,
+      "utf8"
+    );
+    const rolloutGhostPath = path.join(tmpRoot, "three-way.ksvx");
+    const rolloutRes = await compareKsvx({
+      referenceDoc: parsed.doc,
+      runRekart: true,
+      compareEnginePath: mockExtPath,
+      emitGhostKsvxPath: rolloutGhostPath,
+    });
+    assert.strictEqual(rolloutRes.comparisons.length, 2);
+    assert.strictEqual(rolloutRes.comparisons[0].engineId, "rekart_phys");
+    assert.strictEqual(rolloutRes.comparisons[1].engineId, "competitor_engine_sim");
+    assert.ok(rolloutRes.comparisons[0].throughput.stepsPerSec > 0);
+    const threeWayParsed = parseKsvxText(fs.readFileSync(rolloutGhostPath, "utf8"));
+    assert.strictEqual(threeWayParsed.ok, true);
+    assert.strictEqual(threeWayParsed.doc.cars.length, 3);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await testOfflineDemoVectorsExactZeroDelta();
   await testFlipExpectedValueTriggersMismatch();
   await testCompareKartSimAndDiffReport();
   await testCrossClientProtocolCasesIntegrity();
+  await testKsvxCodecAndComparisonPipeline();
   testDesensitizationSelfCheck();
 
   console.log(
-    "PASS test-verify-physics (3/3 offlineDemoVectors maxAbsDelta=0, numeric+bool flip detection, --compare-kartsim + diff-report/v1, 3/3 crossClientProtocolCases official-hashes & zero crossover IP, desensitize=0)"
+    "PASS test-verify-physics (3/3 offlineDemoVectors maxAbsDelta=0, numeric+bool flip detection, --compare-kartsim + diff-report/v1, .ksvx codec + compare-ksvx 3-way ghost, 3/3 crossClientProtocolCases official-hashes & zero crossover IP, desensitize=0)"
   );
 }
 

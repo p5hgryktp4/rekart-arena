@@ -1480,7 +1480,7 @@ export class ArenaReplayViewer {
   }
 
   /**
-   * Load a replay JSON object (schema `rekart-arena-replay/v1`) or URL.
+   * Load a `.ksvx` replay JSON object (schema `ksvx/v1` or legacy `rekart-arena-replay/v1`) or URL.
    */
   async loadReplay(replayInput, loadOptions = {}) {
     if (this._disposed) return { ok: false, reason: "disposed" };
@@ -1498,7 +1498,7 @@ export class ArenaReplayViewer {
       }
     }
     if (!replay || typeof replay !== "object" || !Array.isArray(replay.cars)) {
-      throw new Error("Invalid replay payload: expected rekart-arena-replay/v1 object with cars[]");
+      throw new Error("Invalid replay payload: expected ksvx/v1 object with cars[]");
     }
 
     this._clearLoadedScene();

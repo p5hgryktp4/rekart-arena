@@ -35,10 +35,12 @@ import {
 } from "./art-bridge.mjs";
 import {
   importKsvToReplay,
+  importKsvxToReplay,
   isValidReplayId,
   listReplays,
   loadReplayById,
   loadReplayKsvById,
+  loadReplayKsvxById,
   recordReplay,
 } from "./replay-runner.mjs";
 import { TRAINING_STATUS_SCHEMA, createDefaultRunId } from "./train-starter.mjs";
@@ -227,8 +229,12 @@ function readRunDetail(runsDir, runId, activeRuns) {
   const runReplaysDir = path.join(runDir, "replays");
   const bestStem = status.bestReplayId || "best";
   const latestStem = status.latestReplayId || "latest";
-  const hasBestReplay = fs.existsSync(path.join(runReplaysDir, `${bestStem}.replay.json`));
-  const hasLatestReplay = fs.existsSync(path.join(runReplaysDir, `${latestStem}.replay.json`));
+  const hasBestReplay =
+    fs.existsSync(path.join(runReplaysDir, `${bestStem}.ksvx`)) ||
+    fs.existsSync(path.join(runReplaysDir, `${bestStem}.replay.json`));
+  const hasLatestReplay =
+    fs.existsSync(path.join(runReplaysDir, `${latestStem}.ksvx`)) ||
+    fs.existsSync(path.join(runReplaysDir, `${latestStem}.replay.json`));
   status.bestReplayPublicId = hasBestReplay ? `${runId}--${bestStem}` : null;
   status.latestReplayPublicId = hasLatestReplay ? `${runId}--${latestStem}` : null;
 
@@ -1011,9 +1017,9 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         </section>
 
         <section class="card">
-          <h2 data-ri18n="importTitle">Import .ksv Replay</h2>
-          <div id="ksvDropZone" class="dropzone" data-ri18n="importDropText">Drop a .ksv file here or click to browse</div>
-          <input id="ksvFileInput" type="file" accept=".ksv" style="display:none;" />
+          <h2 data-ri18n="importTitle">Import .ksvx / .ksv Replay</h2>
+          <div id="ksvDropZone" class="dropzone" data-ri18n="importDropText">Drop a .ksvx (or .ksv) file here or click to browse</div>
+          <input id="ksvFileInput" type="file" accept=".ksvx,.ksv,.json" style="display:none;" />
           <div id="ksvImportMessage" class="verify-box" style="display:none;"></div>
         </section>
 
@@ -1030,7 +1036,10 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
               <span id="replayStageTitle" class="stage-title">3D Replay</span>
               <span id="replayArtStageBadge" class="pill pill-stopped">Idle</span>
             </div>
-            <a id="replayDownloadKsvBtn" class="btn btn-sm btn-accent" style="display:none;" href="#" data-ri18n="downloadKsv">Download .ksv</a>
+            <div class="stage-header-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <a id="replayDownloadKsvxBtn" class="btn btn-sm btn-accent" style="display:none;" href="#" data-ri18n="downloadKsvx">Export .ksvx</a>
+              <a id="replayDownloadKsvBtn" class="btn btn-sm" style="display:none;" href="#" data-ri18n="downloadKsv">.ksv (Viewer)</a>
+            </div>
           </div>
 
           <div id="replayStageError" class="verify-box fail" style="display:none;margin-bottom:10px;"></div>
@@ -2038,6 +2047,51 @@ export function createDashboardServer({
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/replays/import-ksvx") {
+        let fileName = String(urlObj.searchParams.get("fileName") || "imported.ksvx").trim() || "imported.ksvx";
+        let replayId = urlObj.searchParams.get("replayId")
+          ? String(urlObj.searchParams.get("replayId")).trim()
+          : null;
+        const rawBuf = await readRawBody(req, 32 * 1024 * 1024);
+        if (!rawBuf || rawBuf.byteLength === 0) {
+          sendJson(res, 400, { ok: false, error: "Empty .ksvx payload" });
+          return;
+        }
+        let ksvxText = rawBuf.toString("utf8");
+        try {
+          const maybeWrapper = JSON.parse(ksvxText);
+          if (maybeWrapper && typeof maybeWrapper === "object" && !Array.isArray(maybeWrapper) && maybeWrapper.ksvx !== undefined && !maybeWrapper.cars) {
+            ksvxText = typeof maybeWrapper.ksvx === "string" ? maybeWrapper.ksvx : JSON.stringify(maybeWrapper.ksvx);
+            if (maybeWrapper.fileName) fileName = String(maybeWrapper.fileName);
+            if (maybeWrapper.replayId) replayId = String(maybeWrapper.replayId).trim();
+          }
+        } catch {
+          // let importKsvxToReplay report exact JSON error
+        }
+        try {
+          const imported = importKsvxToReplay({
+            ksvxText,
+            fileName: path.basename(fileName),
+            outDir: resolvedReplaysDir,
+            replayId,
+          });
+          sendJson(res, 201, {
+            ok: true,
+            replayId: imported.replayId,
+            schema: imported.replay.schema,
+            mode: imported.replay.mode,
+            trackId: imported.replay.trackId,
+            engineId: imported.replay.engineId,
+            durationMs: imported.replay.durationMs,
+            carCount: imported.replay.cars.length,
+            warnings: imported.warnings || [],
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err.message || "Invalid .ksvx file" });
+        }
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/replays/import-ksv") {
         const ct = String(req.headers["content-type"] || "").toLowerCase();
         let ksvBytes;
@@ -2085,7 +2139,7 @@ export function createDashboardServer({
         return;
       }
 
-      const replayMatch = pathname.match(/^\/api\/replays\/([^/]+?)(?:\/(ksv))?$/);
+      const replayMatch = pathname.match(/^\/api\/replays\/([^/]+?)(?:\/(ksv|ksvx))?$/);
       if (req.method === "GET" && replayMatch) {
         let replayId;
         try {
@@ -2099,6 +2153,22 @@ export function createDashboardServer({
           return;
         }
         const subAction = replayMatch[2] || "";
+        if (subAction === "ksvx") {
+          const ksvx = loadReplayKsvxById({
+            replayId,
+            replaysDir: resolvedReplaysDir,
+            runsDir: resolvedRunsDir,
+            packDir: config.packDir,
+          });
+          if (!ksvx) {
+            sendJson(res, 404, { ok: false, error: `KSVX replay not found: ${replayId}` });
+            return;
+          }
+          sendBytes(res, 200, ksvx.bytes, ksvx.mimeType, {
+            "Content-Disposition": `attachment; filename="${ksvx.fileName}"`,
+          });
+          return;
+        }
         if (subAction === "ksv") {
           const ksv = loadReplayKsvById({
             replayId,

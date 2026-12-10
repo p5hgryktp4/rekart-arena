@@ -183,9 +183,19 @@ async function main() {
       `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}`
     );
     assert.equal(autoReplayRes.status, 200);
-    assert.equal(autoReplayRes.json.schema, "rekart-arena-replay/v1");
+    assert.equal(autoReplayRes.json.schema, "ksvx/v1");
+    assert.equal(autoReplayRes.json.format, "ksvx");
     assert.ok(Array.isArray(autoReplayRes.json.cars) && autoReplayRes.json.cars.length === 1);
     assert.ok(autoReplayRes.json.cars[0].frames.length > 10);
+
+    const autoKsvxRes = await fetchBytes(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}/ksvx`
+    );
+    assert.equal(autoKsvxRes.status, 200);
+    const autoKsvxDoc = JSON.parse(autoKsvxRes.buf.toString("utf8"));
+    assert.equal(autoKsvxDoc.schema, "ksvx/v1");
+    assert.equal(autoKsvxDoc.cars[0].frames.length, autoReplayRes.json.cars[0].frames.length);
 
     const autoKsvRes = await fetchBytes(
       baseUrl,
@@ -260,6 +270,43 @@ async function main() {
     assert.equal(recGhost.status, 201, `Ghost record failed: ${recGhost.text}`);
     assert.equal(recGhost.json.mode, "ghost");
     assert.equal(recGhost.json.carCount, 2);
+
+    const battleKsvx = await fetchBytes(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(recBattle.json.replayId)}/ksvx`
+    );
+    assert.equal(battleKsvx.status, 200);
+    const parsedBattleKsvx = JSON.parse(battleKsvx.buf.toString("utf8"));
+    assert.equal(parsedBattleKsvx.schema, "ksvx/v1");
+    assert.equal(parsedBattleKsvx.cars.length, 2);
+
+    // Import exported .ksvx back via POST /api/replays/import-ksvx
+    const importedKsvx = await fetchJson(baseUrl, "/api/replays/import-ksvx?fileName=roundtrip_battle.ksvx", {
+      method: "POST",
+      headers: { "Content-Type": "application/vnd.rekart.ksvx+json; charset=utf-8" },
+      body: battleKsvx.buf,
+    });
+    assert.equal(importedKsvx.status, 201, `KSVX import failed: ${importedKsvx.text}`);
+    assert.equal(importedKsvx.json.schema, "ksvx/v1");
+    assert.equal(importedKsvx.json.carCount, 2);
+
+    // Legacy rekart-arena-replay/v1 JSON imports cleanly and upgrades to ksvx/v1
+    const legacyPayload = { ...parsedBattleKsvx, schema: "rekart-arena-replay/v1" };
+    const importedLegacy = await fetchJson(baseUrl, "/api/replays/import-ksvx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: "legacy_demo.replay.json", ksvx: legacyPayload }),
+    });
+    assert.equal(importedLegacy.status, 201, `Legacy replay import failed: ${importedLegacy.text}`);
+    assert.equal(importedLegacy.json.schema, "ksvx/v1");
+
+    // Malformed .ksvx must be rejected with 400
+    const badKsvx = await fetchJson(baseUrl, "/api/replays/import-ksvx?fileName=bad.ksvx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ schema: "ksvx/v1", trackId: "demo", cars: [] }),
+    });
+    assert.equal(badKsvx.status, 400, "Malformed .ksvx with empty cars[] must return 400");
 
     const battleKsv = await fetchBytes(
       baseUrl,

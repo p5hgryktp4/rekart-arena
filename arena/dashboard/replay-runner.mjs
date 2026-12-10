@@ -62,35 +62,18 @@ import {
   generateBattleStartGrid,
   loadDefaultRekartPhysAssets,
 } from "../judge/race-runner.mjs";
+import {
+  KSVX_FORMAT,
+  KSVX_FRAME_FIELDS,
+  KSVX_MIME_TYPE,
+  KSVX_SCHEMA,
+  parseKsvxText,
+  serializeKsvxDoc,
+} from "../verify-physics/ksvx-codec.mjs";
 
-export const REPLAY_SCHEMA = "rekart-arena-replay/v1";
+export const REPLAY_SCHEMA = KSVX_SCHEMA;
 
-export const REPLAY_FRAME_FIELDS = Object.freeze([
-  "tMs",
-  "x",
-  "y",
-  "z",
-  "qw",
-  "qx",
-  "qy",
-  "qz",
-  "vx",
-  "vy",
-  "vz",
-  "speedKmh",
-  "mask",
-  "driftGauge",
-  "nitroSlots",
-  "boostActive",
-  "miniBoostReady",
-  "dualBoostReady",
-  "exceedGauge",
-  "exceedActive",
-  "drifting",
-  "grounded",
-  "lap",
-  "lapProgress",
-]);
+export const REPLAY_FRAME_FIELDS = KSVX_FRAME_FIELDS;
 
 const VALID_MODES = new Set(["tt", "battle", "ghost"]);
 const VALID_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
@@ -1269,6 +1252,7 @@ export async function recordReplay({
 
     const replay = {
       schema: REPLAY_SCHEMA,
+      format: KSVX_FORMAT,
       replayId: resolvedReplayId,
       mode: cleanMode,
       source: "recorded",
@@ -1285,6 +1269,7 @@ export async function recordReplay({
       frameFields: [...REPLAY_FRAME_FIELDS],
       cars: finalizedCars,
       meta: {
+        ksvxFile: `${resolvedReplayId}.ksvx`,
         ksvFile: ksvBytes ? `${resolvedReplayId}.ksv` : null,
         ksvBytes: ksvBytes ? ksvBytes.byteLength : 0,
         collisionEvents,
@@ -1292,13 +1277,13 @@ export async function recordReplay({
       },
     };
 
-    let jsonPath = null;
+    let ksvxPath = null;
     let ksvPath = null;
     if (outDir) {
       const resolvedOut = path.resolve(outDir);
       fs.mkdirSync(resolvedOut, { recursive: true });
-      jsonPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.replay.json`);
-      atomicWriteJson(jsonPath, replay);
+      ksvxPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksvx`);
+      atomicWriteJson(ksvxPath, replay);
       if (ksvBytes) {
         ksvPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksv`);
         atomicWriteFile(ksvPath, ksvBytes);
@@ -1310,7 +1295,8 @@ export async function recordReplay({
       replayId: resolvedReplayId,
       replay,
       ksvBytes,
-      jsonPath,
+      ksvxPath,
+      jsonPath: ksvxPath,
       ksvPath,
     };
   } finally {
@@ -1502,6 +1488,7 @@ export function importKsvToReplay({
 
   const replay = {
     schema: REPLAY_SCHEMA,
+    format: KSVX_FORMAT,
     replayId: resolvedReplayId,
     mode,
     source: "ksv",
@@ -1509,7 +1496,7 @@ export function importKsvToReplay({
     engineId: "ksv-import",
     engineSha256: "",
     trackId,
-    laps: 0,
+    laps: 1,
     stepDtMs: 100,
     durationMs,
     coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
@@ -1519,6 +1506,7 @@ export function importKsvToReplay({
     cars,
     meta: {
       fileName: path.basename(String(fileName || "imported.ksv")),
+      ksvxFile: `${resolvedReplayId}.ksvx`,
       ksvFile: `${resolvedReplayId}.ksv`,
       ksvBytes: u8.byteLength,
       ksvVersion: parsed.version,
@@ -1527,14 +1515,14 @@ export function importKsvToReplay({
     },
   };
 
-  let jsonPath = null;
+  let ksvxPath = null;
   let ksvPath = null;
   const ksvBuffer = Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength);
   if (outDir) {
     const resolvedOut = path.resolve(outDir);
     fs.mkdirSync(resolvedOut, { recursive: true });
-    jsonPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.replay.json`);
-    atomicWriteJson(jsonPath, replay);
+    ksvxPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksvx`);
+    atomicWriteJson(ksvxPath, replay);
     ksvPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksv`);
     atomicWriteFile(ksvPath, ksvBuffer);
   }
@@ -1544,8 +1532,77 @@ export function importKsvToReplay({
     replayId: resolvedReplayId,
     replay,
     ksvBytes: ksvBuffer,
-    jsonPath,
+    ksvxPath,
+    jsonPath: ksvxPath,
     ksvPath,
+  };
+}
+
+/**
+ * Validate and import an open `.ksvx` (or legacy `.replay.json` / `rekart-arena-replay/v1`)
+ * UTF-8 JSON replay file into the Replay Studio library.
+ */
+export function importKsvxToReplay({
+  ksvxText,
+  fileName = "imported.ksvx",
+  outDir = null,
+  replayId = null,
+} = {}) {
+  const rawStr = Buffer.isBuffer(ksvxText)
+    ? ksvxText.toString("utf8")
+    : ksvxText instanceof Uint8Array
+      ? Buffer.from(ksvxText.buffer, ksvxText.byteOffset, ksvxText.byteLength).toString("utf8")
+      : typeof ksvxText === "string"
+        ? ksvxText
+        : ksvxText && typeof ksvxText === "object"
+          ? JSON.stringify(ksvxText)
+          : "";
+
+  const parsed = parseKsvxText(rawStr);
+  if (!parsed.ok || !parsed.doc) {
+    throw new Error(`Invalid .ksvx file: ${(parsed.errors || ["Malformed .ksvx"]).join("; ")}`);
+  }
+
+  const baseName = path.basename(
+    String(fileName || "imported.ksvx")
+      .replace(/\.replay\.json$/i, "")
+      .replace(/\.ksvx$/i, "")
+      .replace(/\.json$/i, "")
+  );
+  const candidateId = replayId
+    ? sanitizeSlug(replayId, "ksvx-import")
+    : generateReplayId(baseName || parsed.doc.replayId || parsed.doc.trackId || "ksvx", "ksvx");
+  if (!isValidReplayId(candidateId)) {
+    throw new Error(`Invalid replayId: "${candidateId}"`);
+  }
+
+  const normalized = {
+    ...parsed.doc,
+    schema: KSVX_SCHEMA,
+    format: KSVX_FORMAT,
+    replayId: candidateId,
+    meta: {
+      ...(parsed.doc.meta || {}),
+      importedFileName: path.basename(String(fileName || "imported.ksvx")),
+      ksvxFile: `${candidateId}.ksvx`,
+    },
+  };
+
+  let ksvxPath = null;
+  if (outDir) {
+    const resolvedOut = path.resolve(outDir);
+    fs.mkdirSync(resolvedOut, { recursive: true });
+    ksvxPath = resolveContainedFile(resolvedOut, `${candidateId}.ksvx`);
+    atomicWriteJson(ksvxPath, normalized);
+  }
+
+  return {
+    ok: true,
+    replayId: candidateId,
+    replay: normalized,
+    ksvxPath,
+    jsonPath: ksvxPath,
+    warnings: parsed.warnings || [],
   };
 }
 
@@ -1632,9 +1689,14 @@ function scanReplayDirectory(dirPath, { runId = null, seenIds }) {
 
   for (const ent of entries) {
     if (!ent.isFile()) continue;
-    if (ent.name.endsWith(".replay.json")) {
-      const stem = ent.name.slice(0, -".replay.json".length);
+    if (ent.name.toLowerCase().endsWith(".ksvx")) {
+      const stem = ent.name.slice(0, -5);
       if (isValidReplayId(stem)) jsonByStem.set(stem, path.join(dirPath, ent.name));
+    } else if (ent.name.endsWith(".replay.json")) {
+      const stem = ent.name.slice(0, -".replay.json".length);
+      if (isValidReplayId(stem) && !jsonByStem.has(stem)) {
+        jsonByStem.set(stem, path.join(dirPath, ent.name));
+      }
     } else if (ent.name.toLowerCase().endsWith(".ksv")) {
       const stem = ent.name.slice(0, -4);
       if (isValidReplayId(stem)) ksvByStem.set(stem, path.join(dirPath, ent.name));
@@ -1722,15 +1784,17 @@ function locateReplayFiles({ replayId, replaysDir = null, runsDir = null }) {
     if (!dirPath || !isValidReplayId(stem)) return null;
     const resolvedDir = path.resolve(dirPath);
     if (!safeStat(resolvedDir)?.isDirectory()) return null;
-    const jsonPath = resolveContainedFile(resolvedDir, `${stem}.replay.json`);
+    const ksvxPath = resolveContainedFile(resolvedDir, `${stem}.ksvx`);
+    const legacyJsonPath = resolveContainedFile(resolvedDir, `${stem}.replay.json`);
     const ksvPath = resolveContainedFile(resolvedDir, `${stem}.ksv`);
-    const hasJson = Boolean(safeStat(jsonPath)?.isFile());
+    const hasKsvx = Boolean(safeStat(ksvxPath)?.isFile());
+    const hasLegacyJson = Boolean(safeStat(legacyJsonPath)?.isFile());
     const hasKsv = Boolean(safeStat(ksvPath)?.isFile());
-    if (!hasJson && !hasKsv) return null;
+    if (!hasKsvx && !hasLegacyJson && !hasKsv) return null;
     return {
       replayId,
       runId,
-      jsonPath: hasJson ? jsonPath : null,
+      jsonPath: hasKsvx ? ksvxPath : hasLegacyJson ? legacyJsonPath : null,
       ksvPath: hasKsv ? ksvPath : null,
     };
   };
@@ -1808,6 +1872,26 @@ export function loadReplayById({ replayId, replaysDir = null, runsDir = null, pa
   }
 
   return null;
+}
+
+/**
+ * Load canonical `.ksvx` (`ksvx/v1`) UTF-8 JSON bytes by safe `replayId`
+ * (automatically normalizing legacy `.replay.json` or `.ksv` replays).
+ */
+export function loadReplayKsvxById({ replayId, replaysDir = null, runsDir = null, packDir = null } = {}) {
+  const doc = loadReplayById({ replayId, replaysDir, runsDir, packDir });
+  if (!doc) return null;
+  try {
+    const text = serializeKsvxDoc(doc, { pretty: false });
+    return {
+      replayId,
+      fileName: `${replayId.replace(/[^A-Za-z0-9._-]/g, "_")}.ksvx`,
+      mimeType: `${KSVX_MIME_TYPE}; charset=utf-8`,
+      bytes: Buffer.from(text, "utf8"),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

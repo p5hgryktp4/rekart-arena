@@ -78,7 +78,7 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
 
 | Item | Requirement |
 |---|---|
-| **Physics Core** | `rekart_phys.wasm` primary leaderboard (`~50×` faster headless throughput); external BYOE `kartsim` on strictly separate `kartsim:*` boards |
+| **Physics Core** | `rekart_phys.wasm` primary leaderboard (`~50×` faster headless throughput, continuously calibrated—not an authoritative oracle; the Official Client is the sole ground truth); external BYOE engines (e.g. `kartsim`) on separate boards + open `.ksvx` cross-engine diffing |
 | **Step & Controls** | Fixed `32 ms` (`31.25 Hz`), 7-bit mask `0x7F` (`UP / DOWN / LEFT / RIGHT / SHIFT / CTRL / EXCEED_X`), official default speed tier, blacklist-only banned karts |
 | **Submission Package** | `manifest.json` (`rekart-arena-submission/v2`) + `sampler.mjs` / `sampler.wasm` + `model.onnx` (Opset `17..21`, static concrete shapes), total `<= 32 MB` |
 | **Compute Budget** | Sampler P99 `<= 0.5 ms` (hard kill `3.0 ms`), `obsBytes <= 64 KB`, precompute `<= 2000 ms / 64 MB`; Model `<= 36M MACs`, P99 `<= 2.0 ms`, `hiddenStateBytes <= 16 KB` |
@@ -100,10 +100,11 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 |---|---|---|
 | **Submission & Upload Guide** | [`arena/SUBMISSION-GUIDE.md`](./arena/SUBMISSION-GUIDE.md) | Complete `sampler.mjs` / `model.onnx` contract, `prepare` / `upload` CLI, board keys & error codes |
 | **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | 4 minimal distinct baseline paradigms (`01_rule_bot`, `02_bc_colab` ego-waypoints, `03_rl_vecenv` with `minimal_state` / `lidar_1d` / `grid_2d` + `--sampler`) |
-| **Training Panel & 3D Replay** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser Training Control Panel & Local 3D Replay Studio (`http://127.0.0.1:4180/`, on-demand local official art bridge, TT/battle/ghost, `.ksv` import/export) |
+| **Training Panel & 3D Replay** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser Training Control Panel & Local 3D Replay Studio (`http://127.0.0.1:4180/`, on-demand local official art bridge, TT/battle/ghost, **`.ksvx` import/export** + auxiliary `.ksv` viewing) |
+| **Open `.ksvx` Replay Spec** | [`arena/KSVX-SPEC.md`](./arena/KSVX-SPEC.md) | Full 32 ms 24-field JSON replay & physics-evaluation format (`ksvx/v1`), shared codec ([`ksvx-codec.mjs`](./arena/verify-physics/ksvx-codec.mjs)) & multi-engine diff CLI (`compare-ksvx.mjs`) |
 | **BYOA Physics Pack Spec** | [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md) | Zero-key `convert-unpacked.mjs`, canonical SHA-256 verification ([`official-hashes.json`](./arena/byoa/official-hashes.json)), [`track-pools.json`](./arena/byoa/track-pools.json) & [`banned-karts.json`](./arena/byoa/banned-karts.json) |
 | **Model Security Proof** | [`arena/judge/SECURITY-PROOF.md`](./arena/judge/SECURITY-PROOF.md) | How competitors independently verify even organizers cannot read plaintext model weights |
-| **Public Physics Verification** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | Zero-source black-box vectors for Original Client vs ReKart vs KartSim cross-verification & `diff-report.json` |
+| **Physics Evaluation & Diff** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | Open `.ksvx` cross-engine evaluation (`compare-ksvx.mjs`, `--compare-engine`) & black-box verification vectors (Official Client is sole ground truth; ReKart is not authoritative) |
 | **KartSim BYOE Adapter** | [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md) | External headless KartSim wrapper contract & separate `kartsim:*` leaderboard setup |
 | **Platform Architecture** | [`arena/README.md`](./arena/README.md) | Full M0–M6 module overview (`byoa`, `cli`, `judge`, `verify-physics`, `portal`, `registry`, `dashboard`, `api`) |
 | **Registration & Gateway** | [`arena/cli/rekart-arena-register.mjs`](./arena/cli/rekart-arena-register.mjs) | Anonymous Email OTP / GitHub Device Flow CLI + Cloudflare Worker Auth/Token API ([`arena/api/worker.mjs`](./arena/api/worker.mjs)) |
@@ -116,8 +117,9 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 node arena/test-all.mjs
 cd WebClient && npm test
 
-# Run public black-box physics verification vectors (supports --compare-kartsim)
+# Run open .ksvx cross-engine evaluation & public physics verification vectors (supports --compare-engine & --emit-ksvx)
 node arena/verify-physics/run-verify-vectors.mjs
+node arena/verify-physics/compare-ksvx.mjs --help
 
 # Preview the trilingual (zh / en / ko) static portal locally
 node arena/portal/serve-portal.mjs --port 4173

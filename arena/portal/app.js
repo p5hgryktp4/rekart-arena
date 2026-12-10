@@ -1071,28 +1071,72 @@ function filterSpeedCatalogTracks(allDetails, themesMap, themeFilter, query, loc
   });
 }
 
+function stripThemePrefixFromTrackName(trackName, themeLabel, themeId) {
+  const full = String(trackName || "").trim();
+  if (!full) return full;
+  const candidates = [];
+  const label = String(themeLabel || "").trim();
+  if (label) candidates.push(label);
+  const firstWord = label.split(/\s+/)[0] || "";
+  if (firstWord && firstWord !== label && firstWord.toLowerCase() === String(themeId || "").toLowerCase()) {
+    candidates.push(firstWord);
+  }
+  const lowerFull = full.toLowerCase();
+  for (const prefix of candidates) {
+    const lowerPrefix = prefix.toLowerCase();
+    if (lowerFull.startsWith(lowerPrefix)) {
+      const rest = full.slice(prefix.length);
+      if (/^\s+\S/.test(rest)) {
+        return rest.trim();
+      }
+    }
+  }
+  return full;
+}
+
 function renderSpeedCatalogCardsHtml(filtered, themesMap, t) {
   const r = t.rules;
   if (!filtered.length) {
     return `<div class="catalog-empty">${esc(r.catalogEmpty)}</div>`;
   }
+  const byTheme = new Map();
+  for (const tr of filtered) {
+    const key = tr.theme || "other";
+    if (!byTheme.has(key)) byTheme.set(key, []);
+    byTheme.get(key).push(tr);
+  }
+  const orderedThemes = [...byTheme.keys()].sort((a, b) => a.localeCompare(b));
+
   return `
-    <div class="catalog-grid">
-      ${filtered.map((tr) => {
-        const themeLabel = getLocalizedThemeName(themesMap, tr.theme, t.locale);
-        const trackName = getLocalizedTrackName(tr, t.locale);
+    <div class="catalog-groups">
+      ${orderedThemes.map((themeId) => {
+        const tracks = byTheme.get(themeId);
+        const themeLabel = getLocalizedThemeName(themesMap, themeId, t.locale);
         return `
-          <div class="catalog-card" data-track-id="${esc(tr.id)}" data-theme="${esc(tr.theme)}">
-            <div class="catalog-card-top">
-              <span class="catalog-theme-badge">${esc(themeLabel)}</span>
-              <span class="catalog-meta-right">
-                <span class="track-stars" aria-label="difficulty ${Number(tr.difficulty) || 1}">${esc(renderDifficultyStars(tr.difficulty))}</span>
-                ${tr.laps ? `<span class="catalog-laps">${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
-              </span>
+          <section class="catalog-theme-group" data-theme-group="${esc(themeId)}">
+            <div class="catalog-theme-head">
+              <h4 class="catalog-theme-title">${esc(themeLabel)}</h4>
+              <span class="catalog-theme-count">${tracks.length}</span>
             </div>
-            <div class="catalog-track-name">${esc(trackName)}</div>
-            <div class="catalog-track-id"><code>${esc(tr.id)}</code></div>
-          </div>
+            <div class="catalog-grid">
+              ${tracks.map((tr) => {
+                const fullTrackName = getLocalizedTrackName(tr, t.locale);
+                const shortTrackName = stripThemePrefixFromTrackName(fullTrackName, themeLabel, themeId);
+                return `
+                  <div class="catalog-card" data-track-id="${esc(tr.id)}" data-theme="${esc(tr.theme)}">
+                    <div class="catalog-track-name" title="${esc(fullTrackName)}">${esc(shortTrackName)}</div>
+                    <div class="catalog-card-meta">
+                      <code class="catalog-track-id">${esc(tr.id)}</code>
+                      <span class="catalog-meta-right">
+                        <span class="track-stars" aria-label="difficulty ${Number(tr.difficulty) || 1}">${esc(renderDifficultyStars(tr.difficulty))}</span>
+                        ${tr.laps ? `<span class="catalog-laps">${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
+                      </span>
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </section>
         `;
       }).join("")}
     </div>
@@ -1785,8 +1829,9 @@ function renderEngineView(siteConfig, t) {
             ${card.command ? renderCodeBox(card.command, t.common.verifyCommandLabel, t.common.copy) : ""}
             ${card.id === "verify" ? `
               <div class="card-actions">
-                ${extLink(siteConfig.issuesUrl, esc(eng.verifyFeedbackLink), "card-link")}
+                ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(eng.ksvxSpecLink || "arena/KSVX-SPEC.md"), "card-link")}
                 ${extLink(siteConfig.repoTree("arena/verify-physics"), esc(eng.verifyPackLink), "card-link")}
+                ${extLink(siteConfig.issuesUrl, esc(eng.verifyFeedbackLink), "card-link")}
               </div>
             ` : ""}
           </article>
@@ -1831,13 +1876,92 @@ function renderEngineView(siteConfig, t) {
       ${renderKartsimMigrationSection("engineMigrationSection", `<a class="card-link" href="#/quickstart">${esc(t.quickstart.migration.linkToTrain)}</a>`, t)}
 
       <div class="doc-banner">
-        ${esc(eng.docBanner1)}${extLink(siteConfig.repoBlob("arena/verify-physics/README.md"), "<code>arena/verify-physics/README.md</code>")}${esc(eng.docBanner2)}${extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), "<code>arena/starter-kit/KARTSIM-BYOE.md</code>")}${esc(eng.docBanner3)}${extLink(siteConfig.issuesUrl, esc(eng.docBannerFeedbackLink))}${esc(eng.docBannerEnd)}
+        ${esc(eng.docBanner1)}${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), "<code>arena/KSVX-SPEC.md</code>")}${esc(eng.docBannerKsvx || " / ")}${extLink(siteConfig.repoBlob("arena/verify-physics/README.md"), "<code>arena/verify-physics/README.md</code>")}${esc(eng.docBanner2)}${extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), "<code>arena/starter-kit/KARTSIM-BYOE.md</code>")}${esc(eng.docBanner3)}${extLink(siteConfig.issuesUrl, esc(eng.docBannerFeedbackLink))}${esc(eng.docBannerEnd)}
       </div>
     </div>
   `;
 }
 
-function renderReplaysView(siteConfig, t) {
+function renderReplaysKsvxWorkbench(state, siteConfig, t) {
+  const kx = t.replays.ksvx;
+  const loaded = state && state.loadedKsvx ? state.loadedKsvx : null;
+  const status = state && state.ksvxStatus ? state.ksvxStatus : null;
+  const summary = loaded && loaded.summary ? loaded.summary : null;
+  const fmtSec = (ms) => (Number.isFinite(Number(ms)) ? `${(Number(ms) / 1000).toFixed(2)}s` : t.common.dash);
+
+  return `
+    <section class="card ksvx-workbench" id="replaysKsvxWorkbench">
+      <div class="section-header" style="margin-bottom: 12px;">
+        <div>
+          <h2 class="section-title">${esc(kx.title)}</h2>
+          <p class="section-sub">${esc(kx.sub)}</p>
+        </div>
+      </div>
+
+      <div class="ksvx-dropzone" id="portalKsvxDropZone" role="button" tabindex="0">
+        <span>${esc(kx.dropText)}</span>
+        <input type="file" id="portalKsvxFileInput" accept=".ksvx,.json" hidden />
+      </div>
+
+      <div class="ksvx-actions">
+        <button type="button" class="btn btn-primary" id="portalKsvxImportBtn">${esc(kx.importBtn)}</button>
+        <button type="button" class="btn" id="portalKsvxExportBtn"${loaded ? "" : " disabled"}>${esc(kx.exportBtn)}</button>
+        <button type="button" class="btn btn-ghost" id="portalKsvxSampleBtn">${esc(kx.sampleBtn)}</button>
+        ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(kx.specLinkLabel), "card-link")}
+        <a class="card-link" href="#/engine">${esc(kx.engineLinkLabel)}</a>
+      </div>
+
+      ${status ? `
+        <div class="oauth-msg ${status.kind === "error" ? "is-error" : "is-ok"}" id="portalKsvxStatus" role="status">
+          ${esc(status.text)}
+        </div>
+      ` : ""}
+
+      ${summary ? `
+        <div class="ksvx-summary" id="portalKsvxSummary">
+          <div class="ksvx-meta-grid">
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.schema)}</span><code>${esc(summary.schema)}</code></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.track)}</span><code>${esc(summary.trackId)}</code></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.engine)}</span><code>${esc(summary.engineId)}</code></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.mode)}</span><strong>${esc(String(summary.mode || "tt").toUpperCase())}</strong></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.step)}</span><strong>${esc(summary.stepDtMs)} ms</strong></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.duration)}</span><strong>${esc(fmtSec(summary.durationMs))}</strong></div>
+            <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.cars)}</span><strong>${esc(summary.carCount)}</strong></div>
+          </div>
+
+          <div class="table-card" style="margin-top: 12px;">
+            <table class="simple-table compare-table">
+              <thead>
+                <tr>
+                  <th scope="col">${esc(kx.colCar)}</th>
+                  <th scope="col">${esc(kx.colKart)}</th>
+                  <th scope="col">${esc(kx.colFrames)}</th>
+                  <th scope="col">${esc(kx.colMaxSpeed)}</th>
+                  <th scope="col">${esc(kx.colInputs)}</th>
+                  <th scope="col">${esc(kx.colFinish)}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${summary.cars.map((car) => `
+                  <tr>
+                    <th scope="row">${esc(car.label)}</th>
+                    <td><code>${esc(car.kartId)}</code></td>
+                    <td>${esc(car.frameCount)}</td>
+                    <td>${esc(car.maxSpeedKmh)} km/h</td>
+                    <td>${esc(car.hasInputs ? kx.inputsYes(car.nonZeroMaskFrames) : kx.inputsNo)}</td>
+                    <td>${esc(car.finished && car.finishMs !== null ? fmtSec(car.finishMs) : kx.notFinished)}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+    </section>
+  `;
+}
+
+function renderReplaysView(state, siteConfig, t) {
   const rp = t.replays;
   const officialHref = `${(siteConfig || SITE_CONFIG).officialGameUrl}/`;
   return `
@@ -1861,6 +1985,8 @@ function renderReplaysView(siteConfig, t) {
         </div>
       </section>
 
+      ${renderReplaysKsvxWorkbench(state, siteConfig, t)}
+
       <section class="card original-game-notice" id="replaysOriginalGameNotice">
         <h3>${esc(rp.originalGameTitle)}</h3>
         <p class="original-game-body">
@@ -1879,7 +2005,7 @@ export function renderViewHtml(routeId, state = {}) {
     case "leaderboard":
       return renderLeaderboardView(state, siteConfig, t);
     case "replays":
-      return renderReplaysView(siteConfig, t);
+      return renderReplaysView(state, siteConfig, t);
     case "rules":
       return renderRulesView(state, siteConfig, t);
     case "quickstart":
@@ -1988,6 +2114,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     issuedToken: null,
     tokenShell: detectDefaultTokenShell(),
     authNotice: null,
+    loadedKsvx: null,
+    ksvxStatus: null,
     emailOtpStep: "input",
     emailOtpEmail: "",
     emailOtpCooldownUntil: 0,
@@ -3050,6 +3178,129 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         updateSpeedCatalogGridOnly();
       });
     }
+
+    const ksvxDrop = rootEl.querySelector("#portalKsvxDropZone");
+    const ksvxFileInput = rootEl.querySelector("#portalKsvxFileInput");
+    const ksvxImportBtn = rootEl.querySelector("#portalKsvxImportBtn");
+    const ksvxExportBtn = rootEl.querySelector("#portalKsvxExportBtn");
+    const ksvxSampleBtn = rootEl.querySelector("#portalKsvxSampleBtn");
+
+    if (ksvxDrop && ksvxFileInput) {
+      const openPicker = () => ksvxFileInput.click();
+      ksvxDrop.addEventListener("click", openPicker);
+      ksvxDrop.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openPicker();
+        }
+      });
+      if (ksvxImportBtn) ksvxImportBtn.addEventListener("click", openPicker);
+      ksvxFileInput.addEventListener("change", () => {
+        const f = ksvxFileInput.files && ksvxFileInput.files[0];
+        if (f) handlePortalKsvxFile(f);
+        ksvxFileInput.value = "";
+      });
+      ksvxDrop.addEventListener("dragover", (ev) => {
+        ev.preventDefault();
+        ksvxDrop.classList.add("is-dragover");
+      });
+      ksvxDrop.addEventListener("dragleave", () => ksvxDrop.classList.remove("is-dragover"));
+      ksvxDrop.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        ksvxDrop.classList.remove("is-dragover");
+        const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (f) handlePortalKsvxFile(f);
+      });
+    }
+
+    if (ksvxExportBtn) {
+      ksvxExportBtn.addEventListener("click", async () => {
+        if (!state.loadedKsvx || !state.loadedKsvx.doc) return;
+        const codec = await loadPortalKsvxCodec();
+        const text = codec.serializeKsvxDoc(state.loadedKsvx.doc, { pretty: true });
+        const stem = String(state.loadedKsvx.doc.replayId || "replay").replace(/[^A-Za-z0-9._-]+/g, "_");
+        triggerTextDownload(`${stem}.ksvx`, text, `${codec.KSVX_MIME_TYPE}; charset=utf-8`);
+      });
+    }
+
+    if (ksvxSampleBtn) {
+      ksvxSampleBtn.addEventListener("click", async () => {
+        const codec = await loadPortalKsvxCodec();
+        const sample = codec.buildSampleDemoKsvx();
+        const text = codec.serializeKsvxDoc(sample, { pretty: true });
+        state.loadedKsvx = {
+          doc: sample,
+          summary: codec.summarizeKsvxDoc(sample),
+          fileName: "sample-demo.ksvx",
+        };
+        const kx = getLocaleBundle(state.locale).replays.ksvx;
+        state.ksvxStatus = { kind: "ok", text: kx.sampleLoaded };
+        triggerTextDownload("sample-demo.ksvx", text, `${codec.KSVX_MIME_TYPE}; charset=utf-8`);
+        rerenderKsvxWorkbench();
+      });
+    }
+  }
+
+  let portalKsvxCodecPromise = null;
+  function loadPortalKsvxCodec() {
+    if (!portalKsvxCodecPromise) {
+      portalKsvxCodecPromise = import("./ksvx-codec.js");
+    }
+    return portalKsvxCodecPromise;
+  }
+
+  function triggerTextDownload(filename, text, mimeType) {
+    const blob = new Blob([text], { type: mimeType || "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function rerenderKsvxWorkbench() {
+    if (state.routeId !== "replays") return;
+    const existing = document.getElementById("replaysKsvxWorkbench");
+    if (!existing) return;
+    existing.outerHTML = renderReplaysKsvxWorkbench(
+      state,
+      SITE_CONFIG,
+      getLocaleBundle(state.locale)
+    );
+    bindDynamicEvents(document.getElementById("replaysKsvxWorkbench"));
+  }
+
+  async function handlePortalKsvxFile(file) {
+    const kx = getLocaleBundle(state.locale).replays.ksvx;
+    try {
+      const codec = await loadPortalKsvxCodec();
+      const text = await file.text();
+      const parsed = codec.parseKsvxText(text);
+      if (!parsed.ok || !parsed.doc) {
+        state.loadedKsvx = null;
+        state.ksvxStatus = {
+          kind: "error",
+          text: `${kx.invalidPrefix}${(parsed.errors || []).join("; ")}`,
+        };
+      } else {
+        state.loadedKsvx = {
+          doc: parsed.doc,
+          summary: codec.summarizeKsvxDoc(parsed.doc),
+          fileName: file.name || "imported.ksvx",
+        };
+        state.ksvxStatus = {
+          kind: "ok",
+          text: kx.loadedOk(file.name || "imported.ksvx"),
+        };
+      }
+    } catch (err) {
+      state.loadedKsvx = null;
+      state.ksvxStatus = { kind: "error", text: `${kx.invalidPrefix}${err.message || err}` };
+    }
+    rerenderKsvxWorkbench();
   }
 
   function updateSpeedCatalogGridOnly() {

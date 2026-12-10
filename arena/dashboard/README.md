@@ -15,9 +15,10 @@ node arena/cli/rekart-arena.mjs dashboard
 node arena/cli/rekart-arena.mjs train --team my-team --sampler minimal_state --steps 4096 --envs 4
 # Sampler presets: minimal_state (16D) | lidar_1d (36D) | waypoints_ego (32D) | grid_2d (242D) | ./my_sampler.mjs
 
-# 3. Record a 3D AI replay (TT / 2–8 AI battle / multi-checkpoint ghost) or import an existing .ksv
+# 3. Record a 3D AI replay (TT / 2–8 AI battle / multi-checkpoint ghost) or import an existing .ksvx / .ksv
 node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 400
 node arena/cli/rekart-arena.mjs replay --mode battle --submission ./bot_a --submission ./bot_b --pack ./.rekart-arena-cache --track village_R01
+node arena/cli/rekart-arena.mjs replay --ksvx ./comparison_ghost.ksvx --pack ./.rekart-arena-cache
 node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-arena-cache
 ```
 
@@ -26,12 +27,12 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
 ### Training Control Panel Tab
 1. **Start / Stop Training** on built-in demo tracks or a local BYOA track pack (`--pack` / `--track`) with selectable starter samplers (`minimal_state`, `lidar_1d`, `waypoints_ego`, `grid_2d`). Note that built-in `rekart-arena train` (default `--eval-steps 64`) is a deliberately minimal workflow scaffold for verifying training, dashboard telemetry, replay recording, and ONNX export—not a strong competitive racing baseline.
 2. **Monitor Real-Time Progress**: live percentage progress bar (`currentStep / targetSteps`), reward & best-reward curves, average/max speed (`km/h`) curves, and throughput (`steps/s`).
-3. **Auto-Saved Replays + One-Click 3D Watch**: starter training automatically saves `replays/best.{replay.json,ksv}` and `replays/latest.{replay.json,ksv}` per run so you can inspect driving behavior immediately in 3D.
+3. **Auto-Saved `.ksvx` Replays + One-Click 3D Watch**: starter training automatically saves `replays/best.{ksvx,ksv}` and `replays/latest.{ksvx,ksv}` per run so you can inspect driving behavior immediately in 3D or export open `.ksvx` (`ksvx/v1`, see [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)).
 4. **One-Click Pre-Flight Verify**: runs `rekart-arena verify` directly on `<runDir>/submission` and displays PASS/FAIL, MACs, P99 latency, and determinism status.
 
 ### 3D Replay Studio Tab (On-Demand Local Official Art)
 - **Zero Commercial Assets in Repo**: when you configure your own locally unpacked directory (either automatically via `<packDir>/.local-art-source.json`, `--art-dir`, `REKART_ARENA_ART_DIR`, or the UI form), the local server streams track `.dds`/`.png`/`.tga` textures, `skydome.1s`, and kart `model.1s` + PNG textures on demand in memory—strictly refusing encrypted archive directories. Without local art, it falls back cleanly per layer to procedural white-box geometry and surfaces exact fallback status in the UI.
-- **Modes**: 1-car Time Trial (`tt`), 2–8 AI real-collision/draft Battle (`battle`), 2–8 AI synchronized Ghost comparison (`ghost`), and `.ksv` drag-and-drop import / `.ksv` export.
+- **Modes**: 1-car Time Trial (`tt`), 2–8 AI real-collision/draft Battle (`battle`), 2–8 AI synchronized Ghost comparison (`ghost`), and drag-and-drop **`.ksvx` import / export** (full 32 ms open telemetry, see [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)) plus auxiliary `.ksv` viewer import/export.
 - **3D Playback & Inspection**:
   - Cameras: **Chase** (`1`), **Top-Down** (`2`), **Free Orbit** (`3` + drag/scroll/pan), Reset (`R`), Cycle Car (`C`).
   - Transport: Play/Pause (`Space`), exact ±32 ms single-frame stepping (`←` / `→`), timeline scrubber, `0.25×`–`4×` speed.
@@ -146,11 +147,13 @@ Any external training script (PyTorch PPO, behavioral cloning, evolutionary sear
 | `/api/runs/:id` | `GET` | Full run status, `metrics.jsonl` history, replay IDs & cached verify result |
 | `/api/runs/:id/stop` | `POST` | Gracefully stop an active managed training run |
 | `/api/runs/:id/verify` | `POST` | Run real `rekart-arena verify` pre-flight check on `<runDir>/submission` |
-| `/api/replays` | `GET` | List all recorded, training auto-saved, and imported `.ksv` replays |
-| `/api/replays/record` | `POST` | Record a deterministic 32 ms `tt` / `battle` / `ghost` replay from 1–8 submissions |
-| `/api/replays/import-ksv` | `POST` | Import raw binary or base64 JSON `.ksv` replay into the studio |
-| `/api/replays/:id` | `GET` | Full `rekart-arena-replay/v1` JSON frame payload |
-| `/api/replays/:id/ksv` | `GET` | Download official-client-compatible `.ksv` replay file |
+| `/api/replays` | `GET` | List all recorded, training auto-saved, and imported `.ksvx` / `.ksv` replays |
+| `/api/replays/record` | `POST` | Record a deterministic 32 ms `tt` / `battle` / `ghost` `.ksvx` replay from 1–8 submissions |
+| `/api/replays/import-ksvx` | `POST` | Validate and import an open `.ksvx` (`ksvx/v1` or legacy `.replay.json`) file into the studio |
+| `/api/replays/import-ksv` | `POST` | Import raw binary or base64 JSON auxiliary `.ksv` replay into the studio |
+| `/api/replays/:id` | `GET` | Full `.ksvx` (`ksvx/v1`) JSON frame payload |
+| `/api/replays/:id/ksvx` | `GET` | Download canonical `.ksvx` (`ksvx/v1`) replay file |
+| `/api/replays/:id/ksv` | `GET` | Download optional auxiliary `.ksv` replay file for classic client viewing |
 | `/api/art/*` | `GET` | On-demand local art bridge endpoints (detailed query parameter reference below) |
 
 ### `/api/art/*` Endpoint & Query Parameter Reference

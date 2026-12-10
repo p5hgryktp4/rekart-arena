@@ -40,12 +40,13 @@ const REPLAY_I18N = {
     customPathOpt: "自定义路径…",
     builtinRuleBot: "内置模板 · 01_rule_bot",
     builtinStraight: "基准测试 · 直线加速",
-    importTitle: "导入 .ksv 回放文件",
-    importDropText: "拖放 .ksv 文件到此处，或点击选择文件",
-    importingText: "正在解析 .ksv…",
+    importTitle: "导入 .ksvx / .ksv 回放",
+    importDropText: "拖放 .ksvx（开放全量格式）或 .ksv 文件到此处，或点击选择",
+    importingText: "正在解析回放…",
     libraryTitle: "回放列表",
-    noReplays: "暂无回放。训练会自动保存最佳回放，也可在上方录制或导入 .ksv。",
-    downloadKsv: "下载 .ksv",
+    noReplays: "暂无回放。训练会自动保存最佳回放，也可在上方录制或导入 .ksvx / .ksv。",
+    downloadKsvx: "导出 .ksvx",
+    downloadKsv: ".ksv（观赛辅助）",
     stageEmpty: "从左侧选择一个回放，或录制新回放开始 3D 观看。",
     loadingReplay: "正在加载 3D 场景…",
     play: "播放",
@@ -86,6 +87,7 @@ const REPLAY_I18N = {
     skyTag: "天空盒",
     obsTag: "障碍",
     ksvImported: "已导入 .ksv 回放",
+    ksvxImported: "已导入 .ksvx 回放",
     recordedOk: "回放录制完成",
     errPrefix: "操作失败：",
   },
@@ -114,12 +116,13 @@ const REPLAY_I18N = {
     customPathOpt: "Custom path…",
     builtinRuleBot: "Starter · 01_rule_bot",
     builtinStraight: "Baseline · Full Throttle",
-    importTitle: "Import .ksv Replay",
-    importDropText: "Drop a .ksv file here or click to browse",
-    importingText: "Parsing .ksv…",
+    importTitle: "Import .ksvx / .ksv Replay",
+    importDropText: "Drop a .ksvx (open full telemetry) or .ksv file here, or click to browse",
+    importingText: "Parsing replay…",
     libraryTitle: "Replay Library",
-    noReplays: "No replays yet. Training auto-saves best replays, or record / import .ksv above.",
-    downloadKsv: "Download .ksv",
+    noReplays: "No replays yet. Training auto-saves best replays, or record / import .ksvx above.",
+    downloadKsvx: "Export .ksvx",
+    downloadKsv: ".ksv (Viewer)",
     stageEmpty: "Select a replay from the library or record a new one to launch the 3D viewer.",
     loadingReplay: "Loading 3D replay…",
     play: "Play",
@@ -160,6 +163,7 @@ const REPLAY_I18N = {
     skyTag: "Sky",
     obsTag: "Obs",
     ksvImported: "Imported .ksv replay",
+    ksvxImported: "Imported .ksvx replay",
     recordedOk: "Replay recorded",
     errPrefix: "Error: ",
   },
@@ -188,12 +192,13 @@ const REPLAY_I18N = {
     customPathOpt: "직접 경로 입력…",
     builtinRuleBot: "스타터 · 01_rule_bot",
     builtinStraight: "기준선 · 직진 가속",
-    importTitle: ".ksv 리플레이 가져오기",
-    importDropText: ".ksv 파일을 여기에 놓거나 클릭하여 선택",
-    importingText: ".ksv 분석 중…",
+    importTitle: ".ksvx / .ksv 리플레이 가져오기",
+    importDropText: ".ksvx(개방형 전체 텔레메트리) 또는 .ksv 파일을 여기에 놓거나 클릭하여 선택",
+    importingText: "리플레이 분석 중…",
     libraryTitle: "리플레이 목록",
-    noReplays: "리플레이가 없습니다. 학습 시 자동 저장되거나 위에서 녹화 / .ksv 가져오기를 실행하세요.",
-    downloadKsv: ".ksv 다운로드",
+    noReplays: "리플레이가 없습니다. 학습 시 자동 저장되거나 위에서 녹화 / .ksvx 가져오기를 실행하세요.",
+    downloadKsvx: ".ksvx 내보내기",
+    downloadKsv: ".ksv (관전 보조)",
     stageEmpty: "왼쪽에서 리플레이를 선택하거나 새로 녹화하여 3D 뷰어를 시작하세요.",
     loadingReplay: "3D 리플레이 불러오는 중…",
     play: "재생",
@@ -234,6 +239,7 @@ const REPLAY_I18N = {
     skyTag: "스카이",
     obsTag: "장애물",
     ksvImported: ".ksv 리플레이를 가져왔습니다",
+    ksvxImported: ".ksvx 리플레이를 가져왔습니다",
     recordedOk: "리플레이 녹화 완료",
     errPrefix: "오류: ",
   },
@@ -531,9 +537,12 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
         `</div>` +
         `<div class="run-item-sub">` +
         `<span>${escapeHtml(item.trackId)} · ${carsCount}P · ${fmtClock(item.durationMs)}</span>` +
+        `<span style="display:inline-flex;gap:8px;align-items:center;">` +
+        `<a class="ksv-link" href="/api/replays/${encodeURIComponent(item.replayId)}/ksvx" download="${escapeHtml(item.replayId)}.ksvx" onclick="event.stopPropagation()">.ksvx</a>` +
         (item.hasKsv
           ? `<a class="ksv-link" href="/api/replays/${encodeURIComponent(item.replayId)}/ksv" download="${escapeHtml(item.replayId)}.ksv" onclick="event.stopPropagation()">.ksv</a>`
-          : `<span>${escapeHtml(item.source || "")}</span>`) +
+          : "") +
+        `</span>` +
         `</div>`;
       row.innerHTML = topHtml;
 
@@ -769,6 +778,12 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       if (titleEl) {
         titleEl.textContent = `${doc.replayId || replayId} · ${doc.trackId || ""} (${String(doc.mode || "tt").toUpperCase()})`;
       }
+      const dlKsvxBtn = $("replayDownloadKsvxBtn");
+      if (dlKsvxBtn) {
+        dlKsvxBtn.style.display = "inline-flex";
+        dlKsvxBtn.href = `/api/replays/${encodeURIComponent(replayId)}/ksvx`;
+        dlKsvxBtn.setAttribute("download", `${replayId}.ksvx`);
+      }
       const dlBtn = $("replayDownloadKsvBtn");
       if (dlBtn) {
         const listed = replaysList.find((r) => r.replayId === replayId);
@@ -892,23 +907,35 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     }
   }
 
-  async function importKsvFile(file) {
+  async function importReplayFile(file) {
     if (!file) return;
     const d = tr();
     const msgBox = $("ksvImportMessage");
     showBanner(msgBox, d.importingText);
+    const lowerName = String(file.name || "").toLowerCase();
+    const isKsvx = lowerName.endsWith(".ksvx") || lowerName.endsWith(".json");
     try {
-      const buf = await file.arrayBuffer();
-      const qs = new URLSearchParams({ fileName: file.name || "imported.ksv" });
+      const qs = new URLSearchParams({ fileName: file.name || (isKsvx ? "imported.ksvx" : "imported.ksv") });
       if (configData && configData.packDir) qs.set("pack", configData.packDir);
-      const res = await fetch(`/api/replays/import-ksv?${qs.toString()}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: buf,
-      });
+      let res;
+      if (isKsvx) {
+        const text = await file.text();
+        res = await fetch(`/api/replays/import-ksvx?${qs.toString()}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/vnd.rekart.ksvx+json; charset=utf-8" },
+          body: text,
+        });
+      } else {
+        const buf = await file.arrayBuffer();
+        res = await fetch(`/api/replays/import-ksv?${qs.toString()}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        });
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      showBanner(msgBox, `${d.ksvImported}: ${data.replayId}`, "ok");
+      showBanner(msgBox, `${isKsvx ? (d.ksvxImported || d.ksvImported) : d.ksvImported}: ${data.replayId}`, "ok");
       await refreshReplays();
       await openReplay(data.replayId, { autoplay: true });
     } catch (err) {
@@ -943,7 +970,7 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       ksvDrop.addEventListener("click", () => ksvInput.click());
       ksvInput.addEventListener("change", () => {
         if (ksvInput.files && ksvInput.files[0]) {
-          importKsvFile(ksvInput.files[0]);
+          importReplayFile(ksvInput.files[0]);
           ksvInput.value = "";
         }
       });
@@ -956,7 +983,7 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
         ev.preventDefault();
         ksvDrop.classList.remove("drag-over");
         const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-        if (f) importKsvFile(f);
+        if (f) importReplayFile(f);
       });
     }
 
