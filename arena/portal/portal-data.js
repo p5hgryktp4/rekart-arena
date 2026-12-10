@@ -37,11 +37,11 @@ export const SEASON_STATUS = Object.freeze({
  */
 export const SEASON_SCHEDULE_TIMELINE = Object.freeze({
   phase0: Object.freeze({
-    startAt: "2026-12-09T00:00:00+08:00",
-    endAt: "2026-12-19T00:00:00+08:00",
+    startAt: "2026-12-11T00:00:00+08:00",
+    endAt: "2026-12-21T00:00:00+08:00",
   }),
   phase1: Object.freeze({
-    startAt: "2026-12-19T00:00:00+08:00",
+    startAt: "2026-12-21T00:00:00+08:00",
     endAt: null,
   }),
 });

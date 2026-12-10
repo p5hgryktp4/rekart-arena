@@ -22,6 +22,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { ARENA_TIERS } from "../judge/tiers.mjs";
+import {
+  evaluateDrivingDemoFrame,
+  maskEmailForDisplay,
+  renderViewHtml,
+  resolveRouteFromHash,
+} from "./app.js";
 import {
   detectBrowserLocale,
   getLocaleBundle,
@@ -42,7 +49,11 @@ import {
   SEASON_SCHEDULE_TIMELINE,
   TIER_LADDER,
 } from "./portal-data.js";
-import { ARENA_TIERS } from "../judge/tiers.mjs";
+import {
+  createPortalServer,
+  exportStaticBundle,
+  PORTAL_STATIC_FILES,
+} from "./serve-portal.mjs";
 import {
   DEFAULT_DISCORD_URL,
   DEFAULT_GITHUB_URL,
@@ -52,17 +63,6 @@ import {
   resolveSiteConfig,
   SITE_CONFIG,
 } from "./site-config.js";
-import {
-  evaluateDrivingDemoFrame,
-  maskEmailForDisplay,
-  renderViewHtml,
-  resolveRouteFromHash,
-} from "./app.js";
-import {
-  createPortalServer,
-  exportStaticBundle,
-  PORTAL_STATIC_FILES,
-} from "./serve-portal.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -207,7 +207,7 @@ async function run() {
 
   await test("4. All 7 views render 2-stage permanent schedule, 8 boards, 6 tiers, weekly 3, hard 19, 141 catalog & 2026-11-26 client callout", () => {
     const defaultCfg = resolveSiteConfig({});
-    const testNowMs = Date.parse("2026-12-09T15:00:00+08:00");
+    const testNowMs = Date.parse("2026-12-11T15:00:00+08:00");
     const trackPools = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8")
     );
@@ -239,14 +239,11 @@ async function run() {
       "人人可参与",
       "免费参赛",
       "普通家用电脑即可训练",
-      "标准 ONNX",
+      "10分钟上手",
       "10 分钟",
       "在线看 AI",
       "开始训练",
       "榜单与报名",
-      "在线看比赛",
-      "赛制与赛道",
-      "参与规则讨论",
       "加入 Discord 社区",
       `href="${defaultCfg.discussionsUrl}"`,
       `href="${defaultCfg.discordUrl}"`,
@@ -262,7 +259,6 @@ async function run() {
       "demo-yfork",
       "同一套键盘",
       "硬件加密防盗",
-      "10 分钟跑通起步模板",
       "赛程一览",
       "flex: 10 0 0",
       "flex: 32 0 0",
@@ -273,14 +269,24 @@ async function run() {
       "剩余 9 天 9 小时",
       "9 天 9 小时后开始",
       "scheduleLiveSummary",
-      "scheduleWarmupNote",
-      "匿名上传模型打热身计时榜",
-      "阶段 1 正式开赛时热身排名默认清零重计",
       "剩余时间自动延至至少 3 天",
+    ]) {
+      assert.ok(overviewDefault.includes(token), `overview missing: ${token}`);
+    }
+
+    // Removed home CTAs / warmup + leaderboard hand-off copy / "标准 ONNX" wording must stay gone
+    for (const token of [
+      "在线看比赛",
+      "赛制与赛道",
+      "参与规则讨论",
+      "标准 ONNX",
+      "10 分钟跑通起步模板",
+      "scheduleWarmupNote",
+      "热身计时榜",
       "homeLeaderboardLinkNote",
       "查看已报名队伍与榜单总览",
     ]) {
-      assert.ok(overviewDefault.includes(token), `overview missing: ${token}`);
+      assert.equal(overviewDefault.includes(token), false, `overview must not contain: ${token}`);
     }
 
     // Home hero & 3D driving animation must NOT over-emphasize `.ksv` or technical `32ms`
@@ -319,7 +325,7 @@ async function run() {
     const overviewOngoing = renderViewHtml("overview", {
       activeEngine: "rekart",
       tasFilter: "all",
-      nowMs: Date.parse("2026-12-25T10:00:00+08:00"),
+      nowMs: Date.parse("2026-12-22T10:00:00+08:00"),
       siteConfig: defaultCfg,
     });
     assert.ok(overviewOngoing.includes("常驻开放中 · 月度定榜"), "ongoing Stage 1 label missing");
@@ -353,8 +359,8 @@ async function run() {
       "硬件加密防盗 must appear above scheduleSection"
     );
     assert.ok(
-      overviewDefault.indexOf("10 分钟跑通起步模板") < overviewDefault.indexOf("scheduleSection"),
-      "10 分钟跑通起步模板 must appear above scheduleSection"
+      overviewDefault.indexOf("10分钟上手") < overviewDefault.indexOf("scheduleSection"),
+      "10分钟上手 must appear above scheduleSection"
     );
     assert.equal(overviewDefault.includes("50 倍"), false, "overview must not contain '50 倍'");
     assert.ok(
@@ -364,22 +370,21 @@ async function run() {
       "SEASON_PHASES[1] note must state 32-slot pool, monthly snapshot, and weekly 3 tracks"
     );
 
-    // Standalone `#/replays` view renders Under Construction notice + open `.ksvx` import/export workbench + Option B auxiliary `.ksv` notice
+    // Standalone `#/replays` view renders Under Construction notice + `.ksvx` sample export card (NO import/export buttons pre-launch; links on own row) + Option B auxiliary `.ksv` notice
     const replaysZh = renderViewHtml("replays", { siteConfig: defaultCfg });
     for (const tok of [
       "赛事回放",
       "正在施工中",
       "replaysWipCard",
       "replaysKsvxWorkbench",
-      "portalKsvxDropZone",
-      "portalKsvxImportBtn",
-      "portalKsvxExportBtn",
       "portalKsvxSampleBtn",
+      'class="ksvx-links"',
       ".ksvx",
       "ksvx/v1.0",
       "任意采样频率",
       `href="${defaultCfg.repoBlob("arena/KSVX-SPEC.md")}"`,
       "不作为可靠的物理评估依据",
+      "同时提供开放 .ksvx 全量遥测录像与 .ksv 录像文件下载",
       "replaysOriginalGameNotice",
       ".ksv",
       'href="https://popkart.tiancity.com/"',
@@ -388,6 +393,9 @@ async function run() {
       "非官方免责声明",
     ]) {
       assert.ok(replaysZh.includes(tok), `replays missing: ${tok}`);
+    }
+    for (const forbidden of ["portalKsvxDropZone", "portalKsvxImportBtn", "portalKsvxExportBtn"]) {
+      assert.equal(replaysZh.includes(forbidden), false, `replays must NOT show pre-launch ${forbidden}`);
     }
     assert.equal(replaysZh.includes("replayModesSection"), false, "replays must not render removed replayModesSection");
     assert.equal(replaysZh.includes("两种在线观赛形态"), false, "replays must not render removed 两种在线观赛形态 section");
@@ -459,15 +467,20 @@ async function run() {
       "白银",
       "青铜",
       "singleTrackSelect",
-      "maple_R03",
-      "mabi_R02",
-      "wkc_R01",
+      "village_R01",
       "1 点/次",
       "阶段 0 匿名热身计时榜已开放",
       "默认清零",
       "讨论期热身打榜中 · 仅显示匿名排名",
+      "leaderboardWarmupNote",
+      "讨论期内即可匿名上传模型打热身计时榜",
+      "阶段 1 正式开赛时热身排名默认清零重计",
       "leaderboardKsvFootnote",
-      ".ksv",
+      "<code>.ksvx</code>",
+      "<code>.ksv</code>",
+      "leaderboardSubmitGuide",
+      "如何提交成绩？直接交给本地 AI Agent 代劳",
+      `href="${defaultCfg.repoBlob("arena/SUBMISSION-GUIDE.md")}"`,
       "ReKart 引擎（主榜）",
       "KartSim 引擎（独立分榜，不混排）",
       'data-board-tab="tt_single"',
@@ -546,6 +559,29 @@ async function run() {
     assert.equal(leaderboardEmpty.includes("前往 GitHub 提交报名表单"), false, "emptySub must not reference old GitHub form flow");
     assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
     assert.equal(leaderboardEmpty.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
+
+    // Unscored tracks MUST stay hidden in `singleTrackSelect` (only default `village_R01` shown when 0 scores exist)
+    const selectEmptyMatch = leaderboardEmpty.match(/<select id="singleTrackSelect"[\s\S]*?<\/select>/);
+    assert.ok(selectEmptyMatch, "singleTrackSelect missing from tt_single");
+    const emptyOptionIds = [...selectEmptyMatch[0].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(emptyOptionIds, ["village_R01"], "Unscored tracks must be hidden; village_R01 always stays visible");
+
+    // Once other tracks receive scores, ONLY village_R01 + scored tracks appear in singleTrackSelect
+    const leaderboardScored = renderViewHtml("leaderboard", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      registeredTeams: [],
+      trackPools,
+      weeklyTracks,
+      scoredSingleTrackIds: ["maple_R03", "wkc_R01"],
+      siteConfig: defaultCfg,
+    });
+    const selectScoredMatch = leaderboardScored.match(/<select id="singleTrackSelect"[\s\S]*?<\/select>/);
+    assert.ok(selectScoredMatch, "singleTrackSelect missing from scored tt_single");
+    const scoredOptionIds = [...selectScoredMatch[0].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(scoredOptionIds, ["village_R01", "maple_R03", "wkc_R01"]);
+    assert.equal(scoredOptionIds.includes("mabi_R02"), false, "Unscored mabi_R02 must remain hidden");
 
     // Unauthenticated registration card shows primary Email OTP form + optional GitHub OAuth button — no CLI command, no legacy Issue template, no team form before auth
     assert.equal(leaderboardEmpty.includes("template=team-registration.yml"), false, "must NOT reference legacy Issue registration template");
@@ -649,7 +685,7 @@ async function run() {
     const leaderboardStage1 = renderViewHtml("leaderboard", {
       activeEngine: "rekart",
       tasFilter: "all",
-      nowMs: Date.parse("2026-12-20T06:00:00+08:00"),
+      nowMs: Date.parse("2026-12-22T06:00:00+08:00"),
       registeredTeams: [],
       siteConfig: defaultCfg,
     });
@@ -698,8 +734,8 @@ async function run() {
     for (const token of [
       "rulesScheduleSection",
       "什么时候比 · 两阶段常驻赛程 + 月度定榜",
-      "12/09 – 12/19 (UTC+8)",
-      "12/19 起常驻开放 (UTC+8)",
+      "12/11 – 12/21 (UTC+8)",
+      "12/21 起常驻开放 (UTC+8)",
       "剩余 9 天 9 小时",
       "rulesEventsSection",
       "比什么 · 两大模式共 8 个常驻赛项",
@@ -1345,22 +1381,22 @@ async function run() {
         Date.parse(SEASON_SCHEDULE_TIMELINE.phase0.startAt),
         Date.parse(SEASON_SCHEDULE_TIMELINE.phase0.endAt)
       ),
-      "12/09 – 12/19"
+      "12/11 – 12/21"
     );
     // 2026-12-09T17:30:00Z is 2026-12-10 01:30 in UTC+8 (cross-midnight boundary check)
     assert.equal(formatUtc8IsoDate("2026-12-09T17:30:00.000Z"), "2026-12-10");
     assert.equal(formatUtc8IsoDate("2026-12-09T15:59:59.000Z"), "2026-12-09");
 
     // Client-clock schedule calculation across Stage 0 and permanent ongoing Stage 1
-    assert.equal(formatUtc8MonthDay(Date.parse(SEASON_SCHEDULE_TIMELINE.phase1.startAt)), "12/19");
-    const stage0Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-09T15:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
+    assert.equal(formatUtc8MonthDay(Date.parse(SEASON_SCHEDULE_TIMELINE.phase1.startAt)), "12/21");
+    const stage0Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-11T15:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
     assert.equal(stage0Snap.activePhase.id, "phase0");
     assert.deepEqual(stage0Snap.activePhase.remaining, { totalHours: 225, days: 9, hours: 9 });
     assert.equal(stage0Snap.phases[1].state, "upcoming");
     assert.equal(stage0Snap.phases[1].ongoing, true);
     assert.deepEqual(stage0Snap.phases[1].remaining, { totalHours: 225, days: 9, hours: 9 });
 
-    const stage1Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-20T06:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
+    const stage1Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-22T06:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
     assert.equal(stage1Snap.activePhase.id, "phase1");
     assert.equal(stage1Snap.activePhase.ongoing, true);
     assert.equal(stage1Snap.phases[0].state, "ended");
@@ -1373,7 +1409,7 @@ async function run() {
     assert.equal(farFutureSnap.activePhase.ongoing, true);
 
     const cfg = resolveSiteConfig({});
-    const fixedNowMs = Date.parse("2026-12-09T15:00:00+08:00");
+    const fixedNowMs = Date.parse("2026-12-11T15:00:00+08:00");
     const trackPools = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8")
     );
@@ -1385,24 +1421,24 @@ async function run() {
       [
         "en",
         {
-          overview: ["ReKart Arena AI Racing Open", "Start Training", "Watch Races Online", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "Warmup Time Trial Ranking"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote"],
-          replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Import .ksvx", "Export Sample .ksvx", "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
-          rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
-          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster &amp; Continuously Calibrated", "Already Have a KartSim Model?"],
-          security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles"],
+          overview: ["ReKart Arena AI Racing Open", "Start Training", "Get Started in 10 Minutes", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Stage 0 Anonymous Warmup Time Trial Ranking is open", "resets to zero at Stage 1 launch", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "leaderboardSubmitGuide", "How to Submit Scores? Let Your Local AI Agent Handle It", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Weekly 3", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
+          rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads"],
+          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "submissionContractSection", "What Do You Actually Submit?", "quickstartSubmitGuide", "How to Submit Scores? Hand It to Your Local AI Agent", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "~1 hr", "~50 hrs", "~50× Faster &amp; Continuously Calibrated", "Already Have a KartSim Model?"],
+          security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles", ".ksvx / .ksv"],
           engine: ["Physics Engine", "Not an Authoritative Oracle", ".ksvx", "compare-ksvx.mjs", "engineSpeedChart", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
         },
       ],
       [
         "ko",
         {
-          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "온라인 경기 관전", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "워밍업 타임어택"],
-          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote"],
-          replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", ".ksvx 가져오기", "샘플 .ksvx 내보내기", "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
-          rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
-          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 지속 보정되는 엔진", "기존 KartSim 모델이 있나요?"],
-          security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결"],
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "10분 만에 시작하기", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작"],
+          leaderboard: ["순위표 및 팀 참가 신청", "단계 0 익명 워밍업 타임어택 순위표 개방 중", "초기화", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "leaderboardSubmitGuide", "로컬 AI Agent에게 맡기세요", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "주간 3트랙", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
+          rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx 및 .ksv 다운로드 동시 제공"],
+          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "submissionContractSection", "무엇을 제출하나요?", "quickstartSubmitGuide", "로컬 AI Agent에게 바로 맡기세요", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "quickstartSpeedChart", "약 1시간", "약 50시간", "약 50배 빠르고 지속 보정되는 엔진", "기존 KartSim 모델이 있나요?"],
+          security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결", ".ksvx / .ksv"],
           engine: ["물리 엔진", "절대 권위가 아님", ".ksvx", "compare-ksvx.mjs", "engineSpeedChart", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
         },
       ],

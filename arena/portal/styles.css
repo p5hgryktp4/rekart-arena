@@ -795,6 +795,14 @@ a:hover code {
   line-height: 1.72;
 }
 
+.page-intro .leaderboard-warmup-note {
+  margin-top: 16px;
+  padding: 10px 14px;
+  background: var(--studio);
+  border-left: 3px solid var(--cobalt);
+  font-size: 0.93rem;
+}
+
 .page-body {
   padding-block: 44px 68px;
 }
@@ -3431,16 +3439,6 @@ a:hover code {
 }
 
 /* =========================================================================
-   STAGE 0 SCHEDULE WARMUP NOTE
-   ========================================================================= */
-
-.schedule-warmup-note {
-  padding: 10px 14px;
-  background: var(--studio);
-  border-left: 3px solid var(--cobalt);
-}
-
-/* =========================================================================
    QUICKSTART LOCAL WORKBENCH PREVIEW (DASHBOARD + 3D REPLAY STUDIO)
    ========================================================================= */
 
@@ -3686,32 +3684,51 @@ a:hover code {
   gap: 14px;
 }
 
-.ksvx-dropzone {
-  padding: 22px 18px;
-  border: 2px dashed var(--rule-strong);
-  background: var(--ceramic);
-  color: var(--ink-body);
-  text-align: center;
-  font-size: 0.9rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
-}
-
-.ksvx-dropzone:hover,
-.ksvx-dropzone:focus-visible,
-.ksvx-dropzone.is-dragover {
-  border-color: var(--cobalt);
-  background: var(--cobalt-soft);
-  color: var(--cobalt);
-  outline: none;
-}
-
 .ksvx-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+}
+
+.ksvx-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 22px;
+  padding-top: 2px;
+}
+
+.submit-guide-card {
+  margin-top: 18px;
+  padding: 20px 24px;
+  border-left: 3px solid var(--cobalt);
+  background: var(--studio);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.submit-guide-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.submit-guide-body {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: var(--ink-body);
+}
+
+.submit-guide-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 22px;
+  padding-top: 4px;
 }
 
 .ksvx-meta-grid {

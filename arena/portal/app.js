@@ -165,7 +165,7 @@ function renderWeeklySpotlightCard(weeklyTracks, t, id = "weeklySpotlightCard") 
   `;
 }
 
-function renderSingleTrackPicker(trackPools, selectedTrackId, t) {
+function renderSingleTrackPicker(trackPools, selectedTrackId, t, scoredSingleTrackIds = []) {
   const lb = t.leaderboard;
   const details =
     trackPools && trackPools.allNormalRaceTracks && Array.isArray(trackPools.allNormalRaceTracks.details)
@@ -176,8 +176,21 @@ function renderSingleTrackPicker(trackPools, selectedTrackId, t) {
       id: "village_R01",
       names: { zh: "城镇 高速公路", en: "Village Expressway", ko: "빌리지 고가의 질주" },
     };
-  const rest = details.filter((tr) => tr.id !== "village_R01");
-  const ordered = [featured, ...rest];
+  const scoredSet = new Set(
+    Array.isArray(scoredSingleTrackIds)
+      ? scoredSingleTrackIds.filter((id) => typeof id === "string" && id.trim())
+      : scoredSingleTrackIds instanceof Set
+        ? [...scoredSingleTrackIds]
+        : []
+  );
+  const byId = new Map(details.map((tr) => [tr.id, tr]));
+  const scoredRest = details.filter((tr) => tr.id !== "village_R01" && scoredSet.has(tr.id));
+  for (const id of scoredSet) {
+    if (id !== "village_R01" && !byId.has(id)) {
+      scoredRest.push({ id, names: { zh: id, en: id, ko: id } });
+    }
+  }
+  const ordered = [featured, ...scoredRest];
   const activeId = ordered.some((tr) => tr.id === selectedTrackId) ? selectedTrackId : "village_R01";
 
   return `
@@ -244,6 +257,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   const trackPools = options.trackPools || null;
   const weeklyTracks = options.weeklyTracks || null;
   const selectedSingleTrackId = options.selectedSingleTrackId || "village_R01";
+  const scoredSingleTrackIds = options.scoredSingleTrackIds || [];
 
   const ttBoards = Array.isArray(t.timeTrialBoards) ? t.timeTrialBoards : [];
   const battleBoards = Array.isArray(t.battleBoards) ? t.battleBoards : [];
@@ -347,7 +361,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
 
         ${activeBoard.id === "tt_single" ? `
           <div class="lb-stage-context">
-            ${renderSingleTrackPicker(trackPools, selectedSingleTrackId, t)}
+            ${renderSingleTrackPicker(trackPools, selectedSingleTrackId, t, scoredSingleTrackIds)}
           </div>
         ` : activeBoard.id === "tt_weekly_3" ? `
           <div class="lb-stage-context">
@@ -391,7 +405,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           `).join("")}
         </div>
         <div class="lb-foot-links">
-          ${lb.ksvShortBefore ? `<span id="leaderboardKsvFootnote">${esc(lb.ksvShortBefore)}<code>.ksv</code>${esc(lb.ksvShortAfter)}</span>` : ""}
+          ${lb.ksvShortBefore ? `<span id="leaderboardKsvFootnote">${esc(lb.ksvShortBefore)}<code>.ksvx</code>${esc(lb.ksvShortMid || " / ")}<code>.ksv</code>${esc(lb.ksvShortAfter)}</span>` : ""}
           <a href="#/rules">${esc(lb.rulesLinkText)}</a>
         </div>
       </div>
@@ -685,6 +699,9 @@ function renderLeaderboardView(state, siteConfig, t) {
         <div class="page-intro">
           <h1>${esc(lb.pageTitle)}</h1>
           <p>${esc(lb.pageSub)}</p>
+          ${!started && lb.warmupNote ? `
+            <p class="leaderboard-warmup-note" id="leaderboardWarmupNote">${esc(lb.warmupNote)}</p>
+          ` : ""}
         </div>
       </div>
     </section>
@@ -698,7 +715,21 @@ function renderLeaderboardView(state, siteConfig, t) {
         trackPools: state.trackPools,
         weeklyTracks: state.weeklyTracks,
         selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
+        scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       })}
+
+      ${lb.submitGuide ? `
+        <section class="section" id="leaderboardSubmitGuide">
+          <div class="card submit-guide-card" role="note">
+            <h2 class="submit-guide-title">${esc(lb.submitGuide.title)}</h2>
+            <p class="submit-guide-body">${esc(lb.submitGuide.body)}</p>
+            <div class="submit-guide-links">
+              <a class="card-link" href="#/quickstart">${esc(lb.submitGuide.promptLink)}</a>
+              ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(lb.submitGuide.guideLink), "card-link")}
+            </div>
+          </div>
+        </section>
+      ` : ""}
 
       ${renderRegisteredTeamsSection(state, siteConfig, t)}
 
@@ -716,11 +747,6 @@ function renderScheduleSection(state, siteConfig, t) {
     t.seasonPhases,
     state.nowMs !== undefined ? state.nowMs : Date.now(),
     state.timeline || SEASON_SCHEDULE_TIMELINE
-  );
-  const showLeaderboard = Boolean(
-    state.showLeaderboardOnHome !== undefined
-      ? state.showLeaderboardOnHome
-      : SEASON_STATUS.showLeaderboardOnHome
   );
 
   let summaryLine = "";
@@ -795,16 +821,6 @@ function renderScheduleSection(state, siteConfig, t) {
           <p class="schedule-rule-note" id="scheduleLiveSummary">
             <strong>${esc(summaryLine)}</strong>${ruleSuffix}
           </p>
-          ${snap.activePhase && snap.activePhase.id === "phase0" && h.scheduleWarmupNote ? `
-            <p class="schedule-rule-note schedule-warmup-note" id="scheduleWarmupNote">
-              ${esc(h.scheduleWarmupNote)}
-            </p>
-          ` : ""}
-          ${!showLeaderboard ? `
-            <p class="schedule-rule-note" id="homeLeaderboardLinkNote">
-              ${esc(h.homeLeaderboardPrefix)}<a class="card-link" href="#/leaderboard">${esc(h.homeLeaderboardLink)}</a>
-            </p>
-          ` : ""}
         </div>
       </div>
     </section>
@@ -1008,9 +1024,6 @@ function renderOverviewView(state, siteConfig, t) {
           <div class="hero-actions">
             <a class="btn btn-primary" href="#/quickstart" data-magnetic><span>${esc(h.ctaTrain)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
             <a class="btn" href="#/leaderboard" data-magnetic>${esc(h.ctaLeaderboard)}</a>
-            <a class="btn" href="#/replays">${esc(h.ctaReplays)}</a>
-            <a class="btn" href="#/rules">${esc(h.ctaRules)}</a>
-            ${extLink(siteConfig.discussionsUrl, esc(h.ctaDiscuss), "btn btn-ghost-link")}
             ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(h.ctaDiscord), "btn btn-ghost-link") : ""}
           </div>
         </div>
@@ -1043,6 +1056,7 @@ function renderOverviewView(state, siteConfig, t) {
       trackPools: state.trackPools,
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
+      scoredSingleTrackIds: state.scoredSingleTrackIds || [],
     })}</div>` : ""}
   `;
 }
@@ -1684,6 +1698,16 @@ function renderQuickstartView(siteConfig, t) {
             </tbody>
           </table>
         </div>
+        ${q.submitGuide ? `
+          <div class="card submit-guide-card" id="quickstartSubmitGuide" role="note">
+            <h3 class="submit-guide-title">${esc(q.submitGuide.title)}</h3>
+            <p class="submit-guide-body">${esc(q.submitGuide.body)}</p>
+            <div class="submit-guide-links">
+              <a class="card-link" href="#/leaderboard">${esc(q.submitGuide.leaderboardLink)}</a>
+              ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(q.submitGuide.guideLink), "card-link")}
+            </div>
+          </div>
+        ` : ""}
       </section>
 
       ${renderWorkbenchPreviewSection(t)}
@@ -1908,15 +1932,11 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
         </div>
       </div>
 
-      <div class="ksvx-dropzone" id="portalKsvxDropZone" role="button" tabindex="0">
-        <span>${esc(kx.dropText)}</span>
-        <input type="file" id="portalKsvxFileInput" accept=".ksvx,.json" hidden />
+      <div class="ksvx-actions">
+        <button type="button" class="btn btn-primary" id="portalKsvxSampleBtn">${esc(kx.sampleBtn)}</button>
       </div>
 
-      <div class="ksvx-actions">
-        <button type="button" class="btn btn-primary" id="portalKsvxImportBtn">${esc(kx.importBtn)}</button>
-        <button type="button" class="btn" id="portalKsvxExportBtn"${loaded ? "" : " disabled"}>${esc(kx.exportBtn)}</button>
-        <button type="button" class="btn btn-ghost" id="portalKsvxSampleBtn">${esc(kx.sampleBtn)}</button>
+      <div class="ksvx-links">
         ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(kx.specLinkLabel), "card-link")}
         <a class="card-link" href="#/engine">${esc(kx.engineLinkLabel)}</a>
       </div>
@@ -2109,6 +2129,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     tasFilter: "all",
     leaderboardExpanded: undefined,
     selectedSingleTrackId: "village_R01",
+    scoredSingleTrackIds: [],
     trackPools: null,
     trackPoolsLoaded: false,
     weeklyTracks: null,
@@ -3189,50 +3210,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
-    const ksvxDrop = rootEl.querySelector("#portalKsvxDropZone");
-    const ksvxFileInput = rootEl.querySelector("#portalKsvxFileInput");
-    const ksvxImportBtn = rootEl.querySelector("#portalKsvxImportBtn");
-    const ksvxExportBtn = rootEl.querySelector("#portalKsvxExportBtn");
     const ksvxSampleBtn = rootEl.querySelector("#portalKsvxSampleBtn");
-
-    if (ksvxDrop && ksvxFileInput) {
-      const openPicker = () => ksvxFileInput.click();
-      ksvxDrop.addEventListener("click", openPicker);
-      ksvxDrop.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          openPicker();
-        }
-      });
-      if (ksvxImportBtn) ksvxImportBtn.addEventListener("click", openPicker);
-      ksvxFileInput.addEventListener("change", () => {
-        const f = ksvxFileInput.files && ksvxFileInput.files[0];
-        if (f) handlePortalKsvxFile(f);
-        ksvxFileInput.value = "";
-      });
-      ksvxDrop.addEventListener("dragover", (ev) => {
-        ev.preventDefault();
-        ksvxDrop.classList.add("is-dragover");
-      });
-      ksvxDrop.addEventListener("dragleave", () => ksvxDrop.classList.remove("is-dragover"));
-      ksvxDrop.addEventListener("drop", (ev) => {
-        ev.preventDefault();
-        ksvxDrop.classList.remove("is-dragover");
-        const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-        if (f) handlePortalKsvxFile(f);
-      });
-    }
-
-    if (ksvxExportBtn) {
-      ksvxExportBtn.addEventListener("click", async () => {
-        if (!state.loadedKsvx || !state.loadedKsvx.doc) return;
-        const codec = await loadPortalKsvxCodec();
-        const text = codec.serializeKsvxDoc(state.loadedKsvx.doc, { pretty: true });
-        const stem = String(state.loadedKsvx.doc.replayId || "replay").replace(/[^A-Za-z0-9._-]+/g, "_");
-        triggerTextDownload(`${stem}.ksvx`, text, `${codec.KSVX_MIME_TYPE}; charset=utf-8`);
-      });
-    }
-
     if (ksvxSampleBtn) {
       ksvxSampleBtn.addEventListener("click", async () => {
         const codec = await loadPortalKsvxCodec();
@@ -3281,40 +3259,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       getLocaleBundle(state.locale)
     );
     bindDynamicEvents(document.getElementById("replaysKsvxWorkbench"));
-  }
-
-  async function handlePortalKsvxFile(file) {
-    const kx = getLocaleBundle(state.locale).replays.ksvx;
-    try {
-      const codec = await loadPortalKsvxCodec();
-      const text = await file.text();
-      const parsed = codec.parseKsvxText(text);
-      if (!parsed.ok || !parsed.doc) {
-        state.loadedKsvx = null;
-        state.ksvxStatus = {
-          kind: "error",
-          text: `${kx.invalidPrefix}${(parsed.errors || []).join("; ")}`,
-        };
-      } else {
-        state.loadedKsvx = {
-          doc: parsed.doc,
-          summary: codec.summarizeKsvxDoc(parsed.doc),
-          fileName: file.name || "imported.ksvx",
-        };
-        const warnSuffix =
-          Array.isArray(parsed.warnings) && parsed.warnings.length > 0
-            ? ` · ${kx.warningNote ? kx.warningNote(parsed.warnings) : parsed.warnings.join("; ")}`
-            : "";
-        state.ksvxStatus = {
-          kind: "ok",
-          text: `${kx.loadedOk(file.name || "imported.ksvx")}${warnSuffix}`,
-        };
-      }
-    } catch (err) {
-      state.loadedKsvx = null;
-      state.ksvxStatus = { kind: "error", text: `${kx.invalidPrefix}${err.message || err}` };
-    }
-    rerenderKsvxWorkbench();
   }
 
   function updateSpeedCatalogGridOnly() {
@@ -3419,6 +3363,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       trackPools: state.trackPools,
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
+      scoredSingleTrackIds: state.scoredSingleTrackIds || [],
     });
     const updated = document.getElementById("leaderboardSection");
     bindDynamicEvents(updated);
