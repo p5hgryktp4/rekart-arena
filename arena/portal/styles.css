@@ -3835,6 +3835,115 @@ a:hover code {
   }
 }
 
+.engine-bench-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: var(--ceramic);
+  border: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.engine-bench-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+
+.engine-bench-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engine-bench-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) auto minmax(0, 1.3fr);
+  align-items: baseline;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: var(--studio);
+  border-left: 3px solid var(--rule-strong);
+}
+
+.engine-bench-row.is-blue {
+  border-left-color: var(--cobalt);
+}
+
+.engine-bench-row.is-emerald {
+  border-left-color: var(--emerald);
+}
+
+.engine-bench-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.engine-bench-mult {
+  font-family: var(--font-mono);
+  font-size: 0.94rem;
+  font-weight: 900;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.engine-bench-row.is-blue .engine-bench-mult {
+  color: var(--cobalt);
+}
+
+.engine-bench-row.is-emerald .engine-bench-mult {
+  color: #047857;
+}
+
+.engine-bench-detail {
+  font-size: 0.78rem;
+  color: var(--ink-body);
+  text-align: right;
+}
+
+.engine-bench-note {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.compliance-card {
+  margin-top: 24px;
+  padding: 20px 24px;
+  border-left: 3px solid var(--emerald);
+  background: var(--studio);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compliance-card-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.compliance-card-body {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: var(--ink-body);
+}
+
+@media (max-width: 640px) {
+  .engine-bench-row {
+    grid-template-columns: 1fr auto;
+  }
+  .engine-bench-detail {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+}
+
 .ksvx-meta-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));

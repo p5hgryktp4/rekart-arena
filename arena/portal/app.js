@@ -1380,6 +1380,13 @@ function renderRulesView(state, siteConfig, t) {
 
         ${renderSpeedTrackCatalogSection(state, t)}
 
+        ${r.compliance ? `
+          <div class="card compliance-card" id="rulesComplianceSection" role="note">
+            <h3 class="compliance-card-title">${esc(r.compliance.title)}</h3>
+            <p class="compliance-card-body">${esc(r.compliance.body)}</p>
+          </div>
+        ` : ""}
+
         <div class="doc-banner">
           ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${esc(r.docBannerMiddle)}${extLink(siteConfig.discussionsUrl, esc(r.docBannerLink))}${siteConfig.discordUrl ? `${esc(r.docBannerOr)}${extLink(siteConfig.discordUrl, esc(r.docBannerDiscord))}` : ""}${esc(r.docBannerEnd)}
         </div>
@@ -1778,6 +1785,8 @@ function renderSecurityView(siteConfig, t) {
 
 function renderEngineView(siteConfig, t) {
   const eng = t.engine;
+  const rk = eng.rekartSection;
+  const bench = eng.speedBench;
   const kh = eng.ksvxHero;
   return `
     <section class="page-hero">
@@ -1790,6 +1799,42 @@ function renderEngineView(siteConfig, t) {
     </section>
 
     <div class="container page-body">
+      <section class="section" id="engineRekartSection">
+        ${rk ? `
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">${esc(rk.title)}</h2>
+              <p class="section-sub">${esc(rk.sub)}</p>
+            </div>
+          </div>
+        ` : ""}
+        <div class="grid-2" id="engineCoreCards">
+          ${eng.cards.map((card) => `
+            <article class="card engine-card${card.id === "speed" ? " is-featured" : ""}">
+              <div>
+                <h3>${esc(card.title)}</h3>
+                <p>${esc(card.body)}</p>
+              </div>
+              ${card.id === "speed" && bench ? `
+                <div class="engine-bench-box" id="engineBenchBox">
+                  <div class="engine-bench-title">${esc(bench.title)}</div>
+                  <div class="engine-bench-rows">
+                    ${bench.rows.map((row) => `
+                      <div class="engine-bench-row is-${esc(row.tone)}">
+                        <span class="engine-bench-label">${esc(row.label)}</span>
+                        <strong class="engine-bench-mult">${esc(row.multiple)}</strong>
+                        <span class="engine-bench-detail">${esc(row.detail)}</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                  <div class="engine-bench-note">${esc(bench.footnote)}</div>
+                </div>
+              ` : ""}
+            </article>
+          `).join("")}
+        </div>
+      </section>
+
       ${kh ? `
         <section class="section" id="engineKsvxVerifySection">
           <div class="card ksvx-verify-hero">
@@ -1827,17 +1872,6 @@ function renderEngineView(siteConfig, t) {
           </div>
         </section>
       ` : ""}
-
-      <section class="section" id="engineCoreCards">
-        <div class="grid-3">
-          ${eng.cards.map((card) => `
-            <article class="card engine-card">
-              <h2>${esc(card.title)}</h2>
-              <p>${esc(card.body)}</p>
-            </article>
-          `).join("")}
-        </div>
-      </section>
 
       ${renderKartsimMigrationSection("engineMigrationSection", `<a class="card-link" href="#/quickstart">${esc(t.quickstart.migration.linkToTrain)}</a>`, t)}
 
