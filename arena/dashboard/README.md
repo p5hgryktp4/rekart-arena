@@ -79,7 +79,7 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
   - Overlays: Official Art toggle, Skydome, live animated dynamic obstacles (`obs_*.obsz`), speed-colored 3D trajectory ribbon, centerline & checkpoint gates (`graph_*.json`), collision wireframe, and **sampler-agnostic `debugPrimitives`**.
   - **Normal / Winding / Lighting Diagnostics**:
     - URL query switches: `?debug=normals` (`MeshNormalMaterial` across track, obstacles & karts; `+Z` upward roads appear blue/violet), `?debug=frontside` (`side: THREE.FrontSide` culling so any inverted winding vanishes immediately), `?debug=litwhite` (white matte diffuse + sun light only to isolate directional shading), or combined (`?debug=normals,frontside`).
-    - Diagnostic bar in UI: **Standard / Normals / Brightness Diag** mode selector, **FrontSide** culling toggle, **ACES Exposure** slider (`0.40–2.20`, default `1.15`), and **Hemisphere Light** intensity slider (`0.00–3.00`, default `1.65`).
+    - Diagnostic bar in UI: **Standard / Normals / Brightness Diag** mode selector, **FrontSide** culling toggle, **Exposure** slider (`0.40–2.20`, default `1.00`, `NoToneMapping` at `1.00` / `LinearToneMapping` when adjusted), and **Hemisphere Light** intensity slider (`0.00–3.00`, default `1.60`).
     - All geometry pipelines (track KTRK, skydome, obstacles, and kart `model.1s` via shared `geometry-normals.js`) normalize triangles to canonical right-handed CCW winding (synchronizing index swaps with `mirrorX` and light X alignment) before computing smooth vertex normals.
 
 ## Local Unpacked Art Directory Layout (`--art-dir`)

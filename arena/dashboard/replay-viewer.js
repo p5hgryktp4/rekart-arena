@@ -711,31 +711,22 @@ function makeCheckeredStripTexture() {
 }
 
 function buildFallbackSkyDome() {
-  const geo = new THREE.SphereGeometry(1600, 28, 18);
-  // Flip sphere indices inward so both fallback and official skydome are FrontSide-visible from inside.
-  if (geo.index && geo.index.array) {
-    swapTriangleWindingInPlace(geo.index.array);
-    geo.index.needsUpdate = true;
-    geo.computeVertexNormals();
-  }
+  const geo = new THREE.SphereGeometry(2800, 32, 16);
   const pos = geo.getAttribute("position");
   const colors = new Float32Array(pos.count * 3);
-  const cZenith = new THREE.Color("#0f2a52");
-  const cMid = new THREE.Color("#3b82f6");
-  const cHorizon = new THREE.Color("#bae6fd");
-  const cGround = new THREE.Color("#1e293b");
+  const cZenith = new THREE.Color("#3f7fd4");
+  const cMid = new THREE.Color("#9fc8ee");
+  const cHorizon = new THREE.Color("#e8f2ff");
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i += 1) {
-    const zNorm = clamp(pos.getZ(i) / 1600, -1, 1);
-    if (zNorm >= 0) {
-      if (zNorm < 0.25) {
-        tmp.copy(cHorizon).lerp(cMid, zNorm / 0.25);
-      } else {
-        tmp.copy(cMid).lerp(cZenith, (zNorm - 0.25) / 0.75);
-      }
+    const zNorm = clamp(pos.getZ(i) / 2800, -1, 1);
+    if (zNorm >= 0.45) {
+      tmp.copy(cMid).lerp(cZenith, (zNorm - 0.45) / 0.55);
+    } else if (zNorm >= 0) {
+      tmp.copy(cHorizon).lerp(cMid, zNorm / 0.45);
     } else {
-      tmp.copy(cHorizon).lerp(cGround, clamp(-zNorm / 0.35, 0, 1));
+      tmp.copy(cHorizon);
     }
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
@@ -744,10 +735,11 @@ function buildFallbackSkyDome() {
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   const mat = new THREE.MeshBasicMaterial({
     vertexColors: true,
-    side: THREE.FrontSide,
+    side: THREE.DoubleSide,
     depthWrite: false,
     depthTest: false,
     fog: false,
+    toneMapped: false,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = -100;
@@ -755,61 +747,12 @@ function buildFallbackSkyDome() {
   return mesh;
 }
 
-const DEFAULT_EXPOSURE = 1.15;
-const DEFAULT_HEMI_INTENSITY = 1.65;
-const DEFAULT_AMBIENT_INTENSITY = 0.45;
-const DEFAULT_SUN_INTENSITY = 2.2;
-const DEFAULT_FILL_INTENSITY = 0.85;
-const BASE_SUN_POSITION = Object.freeze([90, -110, 180]);
-const BASE_FILL_POSITION = Object.freeze([-100, 90, 70]);
-
-function buildProceduralEnvMap(renderer) {
-  if (!renderer || typeof THREE.PMREMGenerator !== "function") return null;
-  try {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0xc8dcf0);
-
-    const domeGeo = new THREE.SphereGeometry(20, 16, 12);
-    const pos = domeGeo.getAttribute("position");
-    const cols = new Float32Array(pos.count * 3);
-    const cSky = new THREE.Color(0xdbeafe);
-    const cHorizon = new THREE.Color(0xf8fafc);
-    const cGround = new THREE.Color(0x64748b);
-    const tmp = new THREE.Color();
-    for (let i = 0; i < pos.count; i += 1) {
-      const yNorm = clamp(pos.getY(i) / 20, -1, 1);
-      if (yNorm >= 0) {
-        tmp.copy(cHorizon).lerp(cSky, yNorm);
-      } else {
-        tmp.copy(cHorizon).lerp(cGround, clamp(-yNorm * 1.4, 0, 1));
-      }
-      cols[i * 3] = tmp.r;
-      cols[i * 3 + 1] = tmp.g;
-      cols[i * 3 + 2] = tmp.b;
-    }
-    domeGeo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
-    const domeMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
-    envScene.add(new THREE.Mesh(domeGeo, domeMat));
-
-    const sunDisc = new THREE.Mesh(
-      new THREE.SphereGeometry(2.5, 10, 8),
-      new THREE.MeshBasicMaterial({ color: 0xfff8e6 })
-    );
-    sunDisc.position.set(8, 14, -6);
-    envScene.add(sunDisc);
-
-    const rt = pmrem.fromScene(envScene, 0.04);
-    domeGeo.dispose();
-    domeMat.dispose();
-    sunDisc.geometry.dispose();
-    sunDisc.material.dispose();
-    pmrem.dispose();
-    return rt;
-  } catch {
-    return null;
-  }
-}
+const DEFAULT_EXPOSURE = 1.0;
+const DEFAULT_HEMI_INTENSITY = 1.6;
+const DEFAULT_AMBIENT_INTENSITY = 0.35;
+const DEFAULT_SUN_INTENSITY = 2.0;
+const BASE_SUN_POSITION = Object.freeze([300, -180, 500]);
+const DEFAULT_SKY_BG_HEX = 0x9fc4e8;
 
 /**
  * Build a stylized Z-up fallback 3D kart (+X right, -Y forward, +Z up).
@@ -1088,7 +1031,7 @@ export class ArenaReplayViewer {
     this._renderer.setPixelRatio(clamp(maxDpr, 1, 3));
     this._renderer.setSize(initW, initH, false);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMapping = THREE.NoToneMapping;
     this._renderer.toneMappingExposure = this._exposure;
 
     const canvas = this._renderer.domElement;
@@ -1099,30 +1042,26 @@ export class ArenaReplayViewer {
     container.appendChild(canvas);
 
     this._scene = new THREE.Scene();
-    this._scene.background = new THREE.Color(0x0f172a);
-    this._envMapRT = buildProceduralEnvMap(this._renderer);
-    if (this._envMapRT && this._envMapRT.texture) {
-      this._scene.environment = this._envMapRT.texture;
-    }
+    this._scene.background = new THREE.Color(DEFAULT_SKY_BG_HEX);
+    this._defaultFog = new THREE.Fog(DEFAULT_SKY_BG_HEX, 450, 2600);
+    this._scene.fog = this._defaultFog;
+    this._scene.environment = null;
 
     this._camera = new THREE.PerspectiveCamera(58, initW / initH, 0.2, 4500);
     this._camera.up.set(0, 0, 1);
     this._camera.position.set(0, 12, 8);
     this._camera.lookAt(0, 0, 0);
 
-    // Calibrated Z-up daylight rig (matches physically-based BRDF_Lambert / PI scaling)
+    // Z-up daylight rig matching WebClient RACE_LIGHTS (NoToneMapping, exposure 1.0, IBL off)
     this._ambientLight = new THREE.AmbientLight(0xffffff, DEFAULT_AMBIENT_INTENSITY);
     this._scene.add(this._ambientLight);
 
-    this._hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, this._hemiIntensity);
-    this._hemiLight.position.set(0, 0, 100);
+    this._hemiLight = new THREE.HemisphereLight(0xffffff, 0x4e5a46, this._hemiIntensity);
+    this._hemiLight.position.set(0, 0, 1);
     this._scene.add(this._hemiLight);
 
-    this._sunLight = new THREE.DirectionalLight(0xfff5e4, DEFAULT_SUN_INTENSITY);
+    this._sunLight = new THREE.DirectionalLight(0xfff2df, DEFAULT_SUN_INTENSITY);
     this._scene.add(this._sunLight);
-
-    this._fillLight = new THREE.DirectionalLight(0xc7ddff, DEFAULT_FILL_INTENSITY);
-    this._scene.add(this._fillLight);
 
     // Shared diagnostic override materials (reused across reloads, disposed in dispose())
     this._debugNormalMat = new THREE.MeshNormalMaterial({
@@ -1397,24 +1336,30 @@ export class ArenaReplayViewer {
 
   _syncLightingRig() {
     const sunPos = alignLightPositionForMirrorX(BASE_SUN_POSITION, this._lightingMirrorX);
-    const fillPos = alignLightPositionForMirrorX(BASE_FILL_POSITION, this._lightingMirrorX);
     this._sunLight.position.set(sunPos[0], sunPos[1], sunPos[2]);
-    this._fillLight.position.set(fillPos[0], fillPos[1], fillPos[2]);
+    this._renderer.toneMapping =
+      Math.abs(this._exposure - 1.0) > 1e-4
+        ? THREE.LinearToneMapping
+        : THREE.NoToneMapping;
     this._renderer.toneMappingExposure = this._exposure;
+    this._scene.environment = null;
 
     if (this._debugRenderMode === "litwhite") {
       // Brightness diagnostic mode: pure white diffuse + sun light only
       this._sunLight.intensity = DEFAULT_SUN_INTENSITY;
       this._hemiLight.intensity = 0;
       this._ambientLight.intensity = 0;
-      this._fillLight.intensity = 0;
-      this._scene.environment = null;
+      this._scene.fog = null;
+    } else if (this._debugRenderMode === "normals") {
+      this._sunLight.intensity = DEFAULT_SUN_INTENSITY;
+      this._hemiLight.intensity = this._hemiIntensity;
+      this._ambientLight.intensity = DEFAULT_AMBIENT_INTENSITY;
+      this._scene.fog = null;
     } else {
       this._sunLight.intensity = DEFAULT_SUN_INTENSITY;
       this._hemiLight.intensity = this._hemiIntensity;
       this._ambientLight.intensity = DEFAULT_AMBIENT_INTENSITY;
-      this._fillLight.intensity = DEFAULT_FILL_INTENSITY;
-      this._scene.environment = this._envMapRT && this._envMapRT.texture ? this._envMapRT.texture : null;
+      this._scene.fog = this._defaultFog;
     }
   }
 
@@ -1542,7 +1487,7 @@ export class ArenaReplayViewer {
   async _decodeTextureBytes(arrayBuffer, texName, formatHint = "", { flipY = false } = {}) {
     const bytes = new Uint8Array(arrayBuffer);
     const fmt = String(formatHint || "").toLowerCase();
-    const maxAniso = Math.min(4, this._renderer.capabilities.getMaxAnisotropy() || 1);
+    const maxAniso = Math.min(16, this._renderer.capabilities.getMaxAnisotropy() || 1);
 
     if (isDdsBytes(bytes) || fmt === "dds") {
       const decoded = decodeDds(bytes);
@@ -2072,7 +2017,7 @@ export class ArenaReplayViewer {
       ? modelData.availableTextures.map((s) => Number(s))
       : [];
     const kartFlipY = modelData.uvFlipY !== undefined ? Boolean(modelData.uvFlipY) : false;
-    const maxAniso = Math.min(4, this._renderer.capabilities.getMaxAnisotropy() || 1);
+    const maxAniso = Math.min(16, this._renderer.capabilities.getMaxAnisotropy() || 1);
 
     const paint = kartPaintForCar(fallbackColor, useNeutralPaint);
     const bakeCacheKey = `${kartId}::baked::${paint.key}::flip${kartFlipY ? 1 : 0}`;
@@ -2150,8 +2095,8 @@ export class ArenaReplayViewer {
       const mat = new THREE.MeshStandardMaterial({
         map: tex,
         color: tex ? 0xffffff : fallbackColor,
-        roughness: 0.42,
-        metalness: 0.16,
+        roughness: 0.85,
+        metalness: 0.0,
         side: this._effectiveMaterialSide(),
         alphaTest: hasCutout ? 127 / 255 : 0,
         transparent: isGhost,
@@ -2352,8 +2297,8 @@ export class ArenaReplayViewer {
 
       const mat = new THREE.MeshStandardMaterial({
         color: untexturedColor,
-        roughness: isCollidable ? 0.85 : 0.78,
-        metalness: 0.06,
+        roughness: 0.78,
+        metalness: 0.02,
         side: this._effectiveMaterialSide(),
       });
 
@@ -2541,8 +2486,8 @@ export class ArenaReplayViewer {
       geo.setIndex(new THREE.BufferAttribute(skyIdx, 1));
 
       const mat = new THREE.MeshBasicMaterial({
-        color: 0x93c5fd,
-        side: THREE.FrontSide,
+        color: DEFAULT_SKY_BG_HEX,
+        side: THREE.DoubleSide,
         fog: false,
         depthWrite: false,
         depthTest: false,
@@ -3761,9 +3706,9 @@ export class ArenaReplayViewer {
       forceFrontSide: this._forceFrontSide,
       exposure: this._exposure,
       hemiIntensity: this._hemiIntensity,
+      toneMapping: this._renderer.toneMapping === THREE.LinearToneMapping ? "linear" : "none",
       lightingMirrorX: this._lightingMirrorX,
       sunPosition: [this._sunLight.position.x, this._sunLight.position.y, this._sunLight.position.z],
-      fillPosition: [this._fillLight.position.x, this._fillLight.position.y, this._fillLight.position.z],
     };
   }
 
@@ -3863,11 +3808,6 @@ export class ArenaReplayViewer {
     if (this._fallbackSkyMesh) {
       disposeObject3D(this._fallbackSkyMesh, null, null);
       this._fallbackSkyMesh = null;
-    }
-    if (this._envMapRT) {
-      this._envMapRT.dispose();
-      this._envMapRT = null;
-      this._scene.environment = null;
     }
     if (this._debugNormalMat) {
       this._debugNormalMat.dispose();

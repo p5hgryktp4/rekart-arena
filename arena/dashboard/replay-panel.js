@@ -1171,8 +1171,8 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     syncDiagControlsFromState({
       mode: initialDiag.mode,
       forceFrontSide: initialDiag.forceFrontSide,
-      exposure: Number(($("sliderExposure") && $("sliderExposure").value) || 1.15),
-      hemiIntensity: Number(($("sliderHemi") && $("sliderHemi").value) || 1.65),
+      exposure: Number(($("sliderExposure") && $("sliderExposure").value) || 1.0),
+      hemiIntensity: Number(($("sliderHemi") && $("sliderHemi").value) || 1.6),
     });
 
     document.querySelectorAll("#replayDebugModeGroup .seg-btn").forEach((btn) => {

@@ -1214,13 +1214,13 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
             <div class="diag-controls">
               <label class="diag-slider-group">
                 <span data-ri18n="labelExposure">Exposure</span>
-                <input id="sliderExposure" type="range" min="0.4" max="2.2" step="0.05" value="1.15" />
-                <span id="exposureValText" class="diag-slider-val">1.15</span>
+                <input id="sliderExposure" type="range" min="0.4" max="2.2" step="0.05" value="1.00" />
+                <span id="exposureValText" class="diag-slider-val">1.00</span>
               </label>
               <label class="diag-slider-group">
                 <span data-ri18n="labelHemi">Hemi</span>
-                <input id="sliderHemi" type="range" min="0" max="3" step="0.05" value="1.65" />
-                <span id="hemiValText" class="diag-slider-val">1.65</span>
+                <input id="sliderHemi" type="range" min="0" max="3" step="0.05" value="1.60" />
+                <span id="hemiValText" class="diag-slider-val">1.60</span>
               </label>
             </div>
           </div>

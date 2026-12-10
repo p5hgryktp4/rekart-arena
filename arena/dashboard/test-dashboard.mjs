@@ -147,8 +147,14 @@ async function main() {
     assert.ok(htmlRes.text.includes("saveDefaultConfigBtn"), "Dashboard UI must include Save as Default button");
     assert.ok(htmlRes.text.includes("replayDebugModeGroup"), "Replay UI must include normal/brightness debug controls");
     assert.ok(htmlRes.text.includes("togFrontSide"), "Replay UI must include FrontSide culling toggle");
-    assert.ok(htmlRes.text.includes("sliderExposure"), "Replay UI must include ACES exposure slider");
-    assert.ok(htmlRes.text.includes("sliderHemi"), "Replay UI must include hemisphere light slider");
+    assert.ok(
+      htmlRes.text.includes('id="sliderExposure"') && htmlRes.text.includes('value="1.00"'),
+      "Replay UI exposure slider must default to 1.00"
+    );
+    assert.ok(
+      htmlRes.text.includes('id="sliderHemi"') && htmlRes.text.includes('value="1.60"'),
+      "Replay UI hemisphere slider must default to 1.60"
+    );
 
     // 1b. Whitelisted static browser ESM modules
     for (const modPath of [
@@ -1024,8 +1030,8 @@ async function main() {
     assert.ok(Math.abs(orthoDot) < 1e-6, `Transformed normal must remain orthogonal to tangent, dot=${orthoDot}`);
 
     // Mirror-aligned lighting helper & debug URL query parser
-    assert.deepEqual(alignLightPositionForMirrorX([90, -110, 180], false), [90, -110, 180]);
-    assert.deepEqual(alignLightPositionForMirrorX([90, -110, 180], true), [-90, -110, 180]);
+    assert.deepEqual(alignLightPositionForMirrorX([300, -180, 500], false), [300, -180, 500]);
+    assert.deepEqual(alignLightPositionForMirrorX([300, -180, 500], true), [-300, -180, 500]);
     assert.deepEqual(parseDebugQueryParams("?debug=normals"), {
       hasDebugParam: true,
       mode: "normals",
@@ -1041,6 +1047,16 @@ async function main() {
       mode: "litwhite",
       forceFrontSide: false,
     });
+
+    // Basic lighting & exposure parameter alignment invariants
+    const viewerSrc = fs.readFileSync(path.join(__dirname, "replay-viewer.js"), "utf8");
+    assert.equal(viewerSrc.includes("ACESFilmicToneMapping"), false, "Viewer must not use ACESFilmicToneMapping");
+    assert.equal(viewerSrc.includes("buildProceduralEnvMap"), false, "Viewer must not bind a Y-up procedural envMap");
+    assert.ok(viewerSrc.includes("THREE.NoToneMapping"), "Viewer must default to THREE.NoToneMapping");
+    assert.ok(viewerSrc.includes("DEFAULT_EXPOSURE = 1.0"), "Viewer default exposure must be 1.0");
+    assert.ok(viewerSrc.includes("DEFAULT_HEMI_INTENSITY = 1.6"), "Viewer default hemi intensity must be 1.6");
+    assert.ok(viewerSrc.includes("DEFAULT_SUN_INTENSITY = 2.0"), "Viewer default sun intensity must be 2.0");
+    assert.ok(viewerSrc.includes("DEFAULT_AMBIENT_INTENSITY = 0.35"), "Viewer default ambient intensity must be 0.35");
 
     // Optional real unpacked kart verification when caller supplies REKART_ARENA_TEST_ART_DIR
     const optTestArtDir = String(process.env.REKART_ARENA_TEST_ART_DIR || "").trim();
