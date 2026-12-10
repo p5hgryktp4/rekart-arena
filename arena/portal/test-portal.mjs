@@ -850,7 +850,7 @@ async function run() {
       "rekart-arena.mjs upload",
       "rekart-arena-submission/v2",
       "precompute(staticGeometry)",
-      "sample(frameState, queries)",
+      "sample(frameState, queries, opponents = [])",
     ]) {
       assert.ok(subGuide.includes(guideToken), `arena/SUBMISSION-GUIDE.md missing: ${guideToken}`);
     }

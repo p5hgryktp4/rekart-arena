@@ -664,7 +664,7 @@ const ZH_BUNDLE = Object.freeze({
       {
         file: "sampler.mjs",
         role: "前置采样程序（也可编译为 .wasm）",
-        summary: "每步读取赛车状态与 4 个只读赛道几何查询，整理成你自定义的数值特征传给模型。",
+        summary: "每步读取赛车状态（对抗赛含对手公开位姿与速度）及 4 个只读赛道几何查询，整理成你自定义的数值特征传给模型。",
       },
       {
         file: "model.onnx",
@@ -1450,7 +1450,7 @@ const EN_BUNDLE = Object.freeze({
       {
         file: "sampler.mjs",
         role: "Feature Sampler (or .wasm)",
-        summary: "Reads public vehicle state and 4 read-only track geometry queries each step, packing your custom numeric tensor for the model.",
+        summary: "Reads public vehicle state (plus opponent pose & velocity in battles) and 4 read-only track geometry queries each step, packing your custom numeric tensor for the model.",
       },
       {
         file: "model.onnx",
@@ -2236,7 +2236,7 @@ const KO_BUNDLE = Object.freeze({
       {
         file: "sampler.mjs",
         role: "전처리 샘플러 (.wasm 지원)",
-        summary: "매 스텝 공개 차량 상태와 트랙 기하 조회 4종을 읽어 모델에 전달할 사용자 정의 수치 텐서를 구성합니다.",
+        summary: "매 스텝 공개 차량 상태(대결 시 상대 위치·속도 포함)와 트랙 기하 조회 4종을 읽어 모델에 전달할 사용자 정의 수치 텐서를 구성합니다.",
       },
       {
         file: "model.onnx",

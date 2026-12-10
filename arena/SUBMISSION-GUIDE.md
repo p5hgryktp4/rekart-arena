@@ -177,8 +177,9 @@ export function precompute(staticGeometry) {
  * 每 32 ms 物理步调用一次（必选）：
  * 返回固定大小的 Float32Array / TypedArray（字节数须与 manifest.obsBytes 一致，<= 64 KB）。
  * P99 耗时 <= 0.5 ms（单步超时 3.0 ms 硬杀）。
+ * 对抗赛会通过第 3 个参数 `opponents` 传入其他车辆的公开状态数组（单车计时赛为 `[]`）。
  */
-export function sample(frameState, queries) {
+export function sample(frameState, queries, opponents = []) {
   const obs = new Float32Array(16);
   // ... 自由构造任意特征向量或局部网格张量 ...
   return obs;
@@ -193,12 +194,14 @@ export function sample(frameState, queries) {
    - `speedKmh`、`forwardSpeed`、`lateralSpeed`
    - `grounded`、`drifting`、`driftGauge`、`nitroSlots`、`boostActive`、`miniBoostReady`
    - `exceedGauge`、`exceedActive`、`lap`、`lapProgress`、`finished`
-   - 8 车对抗赛另含其他车辆的公开位姿与速度（不包含对手内部状态或权重）。
 2. **`queries`（4 个只读赛道几何查询接口）**：
    - `queries.queryRaysBatch(origins, dirs, maxDist)`：批量射线检测，返回 `{ hit, distance, normal, point }` 数组；
    - `queries.queryHeightfieldBatch(points)`：批量高度场采样，返回地面高度、法线与距离；
    - `queries.queryCourseNearest(point)`：查询最近赛道中心线投影点、切向与路面标签；
    - `precompute(staticGeometry)`：开赛前读取静态赛道网格与中心线路段拓扑。
+3. **`opponents`（可选第 3 参数，公开对手状态数组）**：
+   - 单车计时赛（Time Trial）和本地单车预检固定为空数组 `[]`；
+   - 8 车对抗赛传入除己方外其余车辆的公开状态对象数组，每辆车包含：`slotIndex`、`position [x,y,z]`、`orientation [w,x,y,z]`、`velocity [vx,vy,vz]`、`speedKmh`、`lap`、`lapProgress`、`finished`（绝不包含对手按键、集气、氮气槽或模型内部状态）。
 
 参考实现：
 - 零训练规则示例：[`arena/starter-kit/01_rule_bot/sampler.mjs`](./starter-kit/01_rule_bot/sampler.mjs)

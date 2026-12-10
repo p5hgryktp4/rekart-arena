@@ -271,7 +271,7 @@ function recordDeterministicReplay({
   let finishTimeMs = finished ? 0 : null;
 
   for (let s = 0; s < stepLimit; s += 1) {
-    const obs = extractObsArray(replaySampler.sample(curFrame, queries));
+    const obs = extractObsArray(replaySampler.sample(curFrame, queries, []));
     const mask = forwardPolicyMask(policy, obs, hBuf);
     const nextFrame = engine.step(ARENA_STEP_DT_MS, mask);
     const simTimeMs = (s + 1) * ARENA_STEP_DT_MS;

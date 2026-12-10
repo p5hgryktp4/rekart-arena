@@ -361,18 +361,18 @@ async function handleMessage(msg) {
         const inst = mod.createSampler();
         samplerHandle = {
           precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-          sample: (frame, queries) => inst.sample(frame, queries),
+          sample: (frame, queries, opponents = []) => inst.sample(frame, queries, opponents),
         };
       } else {
         if (typeof mod.sample !== "function") {
-          throw new Error('sampler.mjs must export function "sample(frameState, queries)"');
+          throw new Error('sampler.mjs must export function "sample(frameState, queries, opponents)"');
         }
         if (typeof mod.precompute !== "function") {
           throw new Error('sampler.mjs must export function "precompute(staticGeometry)"');
         }
         samplerHandle = {
           precompute: (geo) => mod.precompute(geo),
-          sample: (frame, queries) => mod.sample(frame, queries),
+          sample: (frame, queries, opponents = []) => mod.sample(frame, queries, opponents),
         };
       }
       writeControlFrame({ type: "ready" });
@@ -405,7 +405,8 @@ async function handleMessage(msg) {
     try {
       stepPipeWaitMs = 0;
       const t0 = perfNow();
-      const rawSample = samplerHandle.sample(msg.frame, readOnlyQueries);
+      const opponents = Array.isArray(msg.opponents) ? msg.opponents : [];
+      const rawSample = samplerHandle.sample(msg.frame, readOnlyQueries, opponents);
       const workerSampleMs = perfNow() - t0;
       const workerComputeMs = Math.max(0, workerSampleMs - stepPipeWaitMs);
       const extracted = extractObsTypedArray(rawSample);

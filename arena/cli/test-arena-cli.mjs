@@ -1311,6 +1311,29 @@ export async function createSession() {
       assert.strictEqual(listRes.teams[0].teamSlug, "cli-device-01");
     });
 
+    // 34. Verify isolated sampler worker always supplies `opponents` array (3rd arg)
+    await runTest("verify passes opponents array as 3rd argument to sample(frameState, queries, opponents)", async () => {
+      const oppCheckingSampler = `
+export function precompute() { return { cacheBytes: 0 }; }
+export function sample(frameState, queries, opponents) {
+  if (!Array.isArray(opponents)) {
+    throw new Error("Expected opponents to be an Array, got " + typeof opponents);
+  }
+  const out = new Float32Array(16);
+  out[0] = (frameState.speedKmh || 0) / 300;
+  out[1] = opponents.length;
+  return out;
+}
+`;
+      const dirOpp = makeTempSubmission(tmpRoot, "opponents_arg_check", {
+        manifest: VALID_MANIFEST_BASE,
+        samplerCode: oppCheckingSampler,
+        modelBytes: validLinearOnnx,
+      });
+      const verRes = await verifySubmission(dirOpp, { steps: 8 });
+      assert.strictEqual(verRes.ok, true, JSON.stringify(verRes.errors));
+    });
+
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

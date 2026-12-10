@@ -80,15 +80,15 @@ export async function loadSamplerModule(samplerPath) {
     }
     return {
       precompute: (geo) => (typeof inst.precompute === "function" ? inst.precompute(geo) : undefined),
-      sample: (frame, queries) => inst.sample(frame, queries),
+      sample: (frame, queries, opponents = []) => inst.sample(frame, queries, opponents),
     };
   }
   if (typeof mod.sample !== "function") {
-    throw new Error(`Sampler "${samplerPath}" must export function sample(frameState, queries)`);
+    throw new Error(`Sampler "${samplerPath}" must export function sample(frameState, queries, opponents)`);
   }
   return {
     precompute: (geo) => (typeof mod.precompute === "function" ? mod.precompute(geo) : undefined),
-    sample: (frame, queries) => mod.sample(frame, queries),
+    sample: (frame, queries, opponents = []) => mod.sample(frame, queries, opponents),
   };
 }
 
@@ -181,8 +181,8 @@ export async function createArenaVecEnv({
 
   samplerMod.precompute(staticGeometry);
 
-  function sampleObs(frame, queries) {
-    return extractObsTypedArray(samplerMod.sample(frame, queries));
+  function sampleObs(frame, queries, opponents = []) {
+    return extractObsTypedArray(samplerMod.sample(frame, queries, opponents));
   }
 
   function resetOne(env) {
