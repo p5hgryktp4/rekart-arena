@@ -263,6 +263,11 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         <div class="board-group-note">
           ${esc(lb.ttGroupNote1)}<code>TAS</code>${esc(lb.ttGroupNote2)}
         </div>
+        ${lb.tasRuleTitle ? `
+          <div class="tas-rule-note" id="tasRuleNote" role="note">
+            <strong>${esc(lb.tasRuleTitle)}${t.locale === "zh" ? "：" : ": "}</strong>${esc(lb.tasRuleBody)}
+          </div>
+        ` : ""}
         <ul class="board-list">
           ${t.timeTrialBoards.map((b) => `
             <li class="board-row" data-board-id="${esc(b.id)}">

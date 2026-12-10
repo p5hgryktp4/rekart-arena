@@ -75,7 +75,7 @@ const EMAIL_OTP_MAX_ATTEMPTS = 5;
 const EMAIL_OTP_MAX_SENDS_PER_EMAIL_HOUR = 5;
 const EMAIL_OTP_MAX_SENDS_PER_IP_HOUR = 15;
 const EMAIL_OTP_CODE_RX = /^\d{6}$/;
-const DEFAULT_EMAIL_FROM = "ReKart Arena <noreply@rekart.racing>";
+const DEFAULT_EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>";
 const TEAMS_REGISTRY_KV_KEY = "registry:teams:v1";
 
 // Block common disposable / throwaway mailbox domains to deter automated quota farming.

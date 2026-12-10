@@ -1339,6 +1339,20 @@ a:hover code {
   margin-bottom: 14px;
 }
 
+.tas-rule-note {
+  margin: -4px 0 14px;
+  padding: 11px 14px;
+  background: var(--studio);
+  border-left: 3px solid var(--cobalt);
+  font-size: 0.85rem;
+  color: var(--ink-body);
+  line-height: 1.62;
+}
+
+.tas-rule-note strong {
+  color: var(--ink);
+}
+
 .board-list {
   list-style: none;
   margin: 0;

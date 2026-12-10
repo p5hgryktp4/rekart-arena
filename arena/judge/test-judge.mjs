@@ -96,6 +96,7 @@ import {
   computeTierQuotas,
 } from "./tiers.mjs";
 import {
+  DEFAULT_TAS_PROBE_CONFIG,
   TAS_CLASSIFICATION_SCHEMA,
   analyzeActionTraceForTas,
   classifySubmissionTas,
@@ -1483,9 +1484,14 @@ async function testTasAutoTaggingAndEgressSanitization() {
   assert.ok(openLoopTt.tasAnalysis.metrics.perturbationMatchRate >= 0.98);
   assert.ok(openLoopTt.tasAnalysis.metrics.stateDivergenceM >= 0.35);
 
-  // 2. High-frequency single-step (32ms) key chirping bot triggers SUPERHUMAN_FRAME_CHIRPING.
-  //    Use a closed-loop centerline follower that chirps drift/boost every single step so it
-  //    isolates Rule 3 (confidence="medium", SUPERHUMAN_FRAME_CHIRPING) without triggering open-loop.
+  // Verify default probe budget covers full race tracks (not truncated at 60 steps / 1.92 s)
+  assert.ok(
+    DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps >= 9000,
+    `expected full-race probe step cap >= 9000, got ${DEFAULT_TAS_PROBE_CONFIG.maxProbeSteps}`
+  );
+
+  // 2a. Closed-loop RL-style bot with rapid single-step (32ms) micro-adjustments MUST NOT
+  //     be falsely flagged as TAS (no frame-chirping penalty against genuine closed-loop RL).
   const closedLoopChirperCode = `
     async function step(frame, _opponents, ctx, stepIndex) {
       const near = await ctx.queryCourseNearest(frame.position);
@@ -1500,7 +1506,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     }
   `;
   const chirperTt = await runTimeTrialEvent({
-    runId: "tt_tas_chirper_002",
+    runId: "tt_ai_rapid_micro_002",
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
@@ -1509,32 +1515,50 @@ async function testTasAutoTaggingAndEgressSanitization() {
     firstStepTimeoutMs: 300,
     exportKsv: false,
     racer: {
-      racerId: "chirping_bot",
-      teamId: "team_chirp",
+      racerId: "rapid_rl_bot",
+      teamId: "team_rapid_rl",
       botSpec: { kind: "inline", code: closedLoopChirperCode },
     },
   });
 
-  assert.strictEqual(chirperTt.schedule.passed, true, "chirping TAS must still be scored");
-  assert.strictEqual(chirperTt.egress.tasClassification.isTas, true);
-  assert.strictEqual(chirperTt.egress.tasClassification.tag, "TAS");
-  assert.strictEqual(chirperTt.egress.tasClassification.confidence, "medium");
-  assert.deepStrictEqual(chirperTt.egress.tasClassification.reasons, ["SUPERHUMAN_FRAME_CHIRPING"]);
-  assert.ok(chirperTt.tasAnalysis.metrics.effectiveChirpingRateHz > 12.0);
+  assert.strictEqual(chirperTt.schedule.passed, true, "closed-loop rapid micro bot must stay scored");
+  assert.deepStrictEqual(chirperTt.egress.tasClassification, {
+    isTas: false,
+    tag: "AI",
+    confidence: "none",
+    reasons: [],
+  });
 
-  // Also verify combined open-loop + chirping escalates confidence to "high" with both reasons
-  const chirpNom = Array.from({ length: 24 }, (_, i) => (i % 2 === 0 ? 1 | 4 : 1 | 8));
-  const combinedAnalysis = analyzeActionTraceForTas(chirpNom, chirpNom.slice(), {
+  // 2b. Straight-ahead full-throttle start (UP only, no steering/drift) under +0.45m/+2.5deg
+  //     start offset MUST NOT false-positive as OPEN_LOOP_ZERO_FEEDBACK.
+  const straightUpOnly = Array.from({ length: 60 }, () => 1);
+  const straightAnalysis = analyzeActionTraceForTas(straightUpOnly, straightUpOnly.slice(), {
+    stepDtMs: 32,
+    stateDivergenceM: 0.45,
+  });
+  assert.strictEqual(straightAnalysis.isTas, false);
+  assert.strictEqual(straightAnalysis.tag, "AI");
+  assert.strictEqual(straightAnalysis.confidence, "none");
+  assert.deepStrictEqual(straightAnalysis.reasons, []);
+
+  // 2c. Open-loop steering sequence with zero divergence (identical unperturbed start pose)
+  //     must NOT trigger OPEN_LOOP_ZERO_FEEDBACK, while genuine divergence (>= 0.35m) DOES.
+  const steerTape = Array.from({ length: 24 }, (_, i) => (i % 2 === 0 ? 1 | 4 : 1 | 8));
+  const zeroDivAnalysis = analyzeActionTraceForTas(steerTape, steerTape.slice(), {
+    stepDtMs: 32,
+    stateDivergenceM: 0,
+  });
+  assert.strictEqual(zeroDivAnalysis.isTas, false);
+  assert.strictEqual(zeroDivAnalysis.tag, "AI");
+
+  const openLoopSteerAnalysis = analyzeActionTraceForTas(steerTape, steerTape.slice(), {
     stepDtMs: 32,
     stateDivergenceM: 0.65,
   });
-  assert.strictEqual(combinedAnalysis.isTas, true);
-  assert.strictEqual(combinedAnalysis.tag, "TAS");
-  assert.strictEqual(combinedAnalysis.confidence, "high");
-  assert.deepStrictEqual(combinedAnalysis.reasons, [
-    "OPEN_LOOP_ZERO_FEEDBACK",
-    "SUPERHUMAN_FRAME_CHIRPING",
-  ]);
+  assert.strictEqual(openLoopSteerAnalysis.isTas, true);
+  assert.strictEqual(openLoopSteerAnalysis.tag, "TAS");
+  assert.strictEqual(openLoopSteerAnalysis.confidence, "high");
+  assert.deepStrictEqual(openLoopSteerAnalysis.reasons, ["OPEN_LOOP_ZERO_FEEDBACK"]);
 
   // Verify fragile memorization collapse (`PERTURBATION_MEMORIZATION_COLLAPSE`)
   const nomTape = Array.from({ length: 20 }, () => 1 | 4);
@@ -1764,7 +1788,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
   assert.strictEqual("rawMasks" in cleanTasEgress.tasClassification, false);
   assert.strictEqual("metrics" in cleanTasEgress.tasClassification, false);
 
-  // Disallowed covert reason string inside `tasClassification.reasons` MUST be rejected fail-closed
+  // Disallowed covert / removed reason string inside `tasClassification.reasons` MUST be rejected fail-closed
   assert.throws(
     () =>
       sanitizeTasClassification({
@@ -1775,9 +1799,19 @@ async function testTasAutoTaggingAndEgressSanitization() {
       }),
     /disallowed tasClassification reason/
   );
+  assert.throws(
+    () =>
+      sanitizeTasClassification({
+        isTas: true,
+        tag: "TAS",
+        confidence: "high",
+        reasons: ["SUPERHUMAN_FRAME_CHIRPING"],
+      }),
+    /disallowed tasClassification reason/
+  );
 
   console.log(
-    `  [9/10] PASS TAS auto-tagging (open-loop=${openLoopTt.egress.tasClassification.tag}/${openLoopTt.egress.tasClassification.confidence} scored=${openLoopTt.egress.standings[0].finishTimeMs}ms, chirper=${chirperTt.egress.tasClassification.tag}/${chirperTt.egress.tasClassification.confidence}, reactive=${followerTt.egress.tasClassification.tag}, declared=TAS/declared, egress stripped)`
+    `  [9/10] PASS TAS auto-tagging (open-loop=${openLoopTt.egress.tasClassification.tag}/${openLoopTt.egress.tasClassification.confidence} scored=${openLoopTt.egress.standings[0].finishTimeMs}ms, rapid-rl=${chirperTt.egress.tasClassification.tag}, straight=AI, reactive=${followerTt.egress.tasClassification.tag}, declared=TAS/declared, egress stripped)`
   );
 }
 

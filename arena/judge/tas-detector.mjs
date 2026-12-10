@@ -4,26 +4,29 @@
  * Competition policy:
  *   NEVER reject, disqualify, or alter a Time Trial score because of TAS.
  *   This module ONLY emits an objective, transparent, reproducible tag:
- *     `{ isTas: boolean, tag: "TAS" | "AI", confidence: "declared" | "high" | "medium" | "none", reasons: string[], metrics: { ... } }`
+ *     `{ isTas: boolean, tag: "TAS" | "AI", confidence: "declared" | "high" | "none", reasons: string[] }`
  *
- * Three objective detection rules:
+ * Two objective detection rules:
  *   1. `DECLARED_TAS`
  *      Honor explicit `declaredTas: true` from `manifest.json` immediately
  *      (`confidence: "declared"`).
  *   2. `OPEN_LOOP_REPLAY_PROBE`
- *      Compare the nominal action mask trace against a lightly perturbed start-pose
- *      probe (e.g., `+0.45 m` lateral shift and `+2.5 deg` yaw around Z):
- *        - `OPEN_LOOP_ZERO_FEEDBACK`: `>= 16` active steps, non-trivial driving
- *          (`hasSteeringOrDrift || stateDivergenceM >= 0.35`), and
- *          `perturbationMatchRate >= 0.98` -> `isTas: true, confidence: "high"`.
+ *      Compare the nominal action mask trace against a full-track lightly
+ *      perturbed start-pose probe (`+0.45 m` lateral shift and `+2.5 deg` yaw
+ *      around Z, up to `12000` steps / full track budget so corners and finish
+ *      are covered):
+ *        - `OPEN_LOOP_ZERO_FEEDBACK`: `>= 16` active steps, actual steering or
+ *          drift commands (`hasSteeringOrDrift === true`, preventing false
+ *          positives on straight-ahead starts), state divergence `>= 0.35 m`
+ *          when positions are provided, and `perturbationMatchRate >= 0.98`
+ *          -> `isTas: true, confidence: "high"`.
  *        - `PERTURBATION_MEMORIZATION_COLLAPSE`: nominal run finished cleanly
- *          while tiny perturbation caused DNF (non-truncated probe) with
+ *          while non-truncated perturbed probe failed to finish with
  *          `perturbationMatchRate >= 0.90` -> `isTas: true, confidence: "high"`.
- *   3. `SUPERHUMAN_FRAME_CHIRPING`
- *      Measure single-step (`32 ms`) rapid steering/drift/boost key reversals
- *      (`A -> B -> A` within 1 step). Sustained single-step reversal rate
- *      exceeding `12.0` reversals/sec over `>= 16` steps -> `isTas: true`
- *      (`confidence: "medium"`, or `"high"` when combined with open-loop rules).
+ *
+ * Note: Rapid single-step micro-adjustments (which legitimately appear in
+ * closed-loop RL policies without action-smoothing penalties) are intentionally
+ * NOT flagged as TAS.
  *
  * Zero external dependencies; Node.js built-ins + read-only engine bit constants only.
  */
@@ -36,12 +39,11 @@ import {
 export const TAS_CLASSIFICATION_SCHEMA = "rekart-arena-tas-tag/v1";
 
 export const TAS_ALLOWED_TAGS = Object.freeze(["TAS", "AI"]);
-export const TAS_ALLOWED_CONFIDENCES = Object.freeze(["declared", "high", "medium", "none"]);
+export const TAS_ALLOWED_CONFIDENCES = Object.freeze(["declared", "high", "none"]);
 export const TAS_REASON_CODES = Object.freeze([
   "DECLARED_TAS",
   "OPEN_LOOP_ZERO_FEEDBACK",
   "PERTURBATION_MEMORIZATION_COLLAPSE",
-  "SUPERHUMAN_FRAME_CHIRPING",
 ]);
 
 const ALLOWED_TAG_SET = new Set(TAS_ALLOWED_TAGS);
@@ -51,7 +53,7 @@ const ALLOWED_REASON_SET = new Set(TAS_REASON_CODES);
 export const DEFAULT_TAS_PROBE_CONFIG = Object.freeze({
   lateralOffsetM: 0.45,
   yawOffsetDeg: 2.5,
-  maxProbeSteps: 60,
+  maxProbeSteps: 12000,
 });
 
 export const DEFAULT_TAS_THRESHOLDS = Object.freeze({
@@ -59,20 +61,11 @@ export const DEFAULT_TAS_THRESHOLDS = Object.freeze({
   openLoopMatchRate: 0.98,
   minStateDivergenceM: 0.35,
   collapseMatchRate: 0.9,
-  chirpingReversalsPerSec: 12.0,
-  minChirpingSteps: 16,
   stepDtMs: ARENA_STEP_DT_MS,
 });
 
 const STEER_OR_DRIFT_BITS =
   ARENA_CONTROL_BITS.LEFT | ARENA_CONTROL_BITS.RIGHT | ARENA_CONTROL_BITS.SHIFT;
-
-const CHIRP_RELEVANT_BITS =
-  ARENA_CONTROL_BITS.LEFT |
-  ARENA_CONTROL_BITS.RIGHT |
-  ARENA_CONTROL_BITS.SHIFT |
-  ARENA_CONTROL_BITS.CTRL |
-  ARENA_CONTROL_BITS.EXCEED_X;
 
 function normalizeVec3(v, fallback) {
   if (!Array.isArray(v) || v.length < 3) return fallback.slice();
@@ -226,15 +219,13 @@ function resolveThresholds(custom = {}) {
     openLoopMatchRate: num(cfg.openLoopMatchRate, DEFAULT_TAS_THRESHOLDS.openLoopMatchRate),
     minStateDivergenceM: num(cfg.minStateDivergenceM, DEFAULT_TAS_THRESHOLDS.minStateDivergenceM),
     collapseMatchRate: num(cfg.collapseMatchRate, DEFAULT_TAS_THRESHOLDS.collapseMatchRate),
-    chirpingReversalsPerSec: num(cfg.chirpingReversalsPerSec, DEFAULT_TAS_THRESHOLDS.chirpingReversalsPerSec),
-    minChirpingSteps: Math.max(3, Math.floor(num(cfg.minChirpingSteps, DEFAULT_TAS_THRESHOLDS.minChirpingSteps))),
     stepDtMs: Math.max(1, num(cfg.stepDtMs, DEFAULT_TAS_THRESHOLDS.stepDtMs)),
   };
 }
 
 /**
  * Analyze nominal vs perturbed 7-bit control mask traces (and optional trajectories)
- * for objective open-loop replay and superhuman single-step chirping signals.
+ * for objective open-loop replay and fragile memorization collapse signals.
  */
 export function analyzeActionTraceForTas(nominalMasks, perturbedMasks = null, opts = {}) {
   const options = opts && typeof opts === "object" ? opts : {};
@@ -301,58 +292,24 @@ export function analyzeActionTraceForTas(nominalMasks, perturbedMasks = null, op
       ? Number(options.stateDivergenceM)
       : maxStateDivergenceM;
 
-  // Single-step (32 ms) steering/drift/boost key reversal analysis (`A -> B -> A` in 1 step).
+  const hasPositionEvidence =
+    posCount > 0 || (options.stateDivergenceM !== undefined && options.stateDivergenceM !== null);
+  const divergenceOk = !hasPositionEvidence || stateDivergenceM >= thresholds.minStateDivergenceM;
+
   const n = nom.length;
-  const reversalPrefix = new Int32Array(n + 1);
-  let singleStepReversalCount = 0;
-  for (let i = 0; i < n; i += 1) {
-    let rev = 0;
-    if (i >= 1 && i <= n - 2) {
-      const prevBits = nom[i - 1] & CHIRP_RELEVANT_BITS;
-      const currBits = nom[i] & CHIRP_RELEVANT_BITS;
-      const nextBits = nom[i + 1] & CHIRP_RELEVANT_BITS;
-      if (((prevBits ^ currBits) & (currBits ^ nextBits)) !== 0) {
-        rev = 1;
-        singleStepReversalCount += 1;
-      }
-    }
-    reversalPrefix[i + 1] = reversalPrefix[i] + rev;
-  }
-
-  const totalDurationSec = n > 0 ? (n * stepDtMs) / 1000 : 0;
-  const singleStepReversalRateHz = totalDurationSec > 0 ? singleStepReversalCount / totalDurationSec : 0;
-
-  const windowSteps = thresholds.minChirpingSteps;
-  const windowDurationSec = (windowSteps * stepDtMs) / 1000;
-  let peakWindowReversalCount = 0;
-  let peakWindowReversalRateHz = 0;
-  if (n >= windowSteps && windowDurationSec > 0) {
-    for (let start = 0; start <= n - windowSteps; start += 1) {
-      // Interior indices of [start, start + windowSteps - 1] are [start + 1 .. start + windowSteps - 2]
-      const count = reversalPrefix[start + windowSteps - 1] - reversalPrefix[start + 1];
-      if (count > peakWindowReversalCount) {
-        peakWindowReversalCount = count;
-      }
-    }
-    peakWindowReversalRateHz = peakWindowReversalCount / windowDurationSec;
-  }
-
-  const effectiveChirpingRateHz =
-    n >= windowSteps ? Math.max(singleStepReversalRateHz, peakWindowReversalRateHz) : 0;
-
   const reasons = [];
-  let openLoopDetected = false;
 
-  // Rule 2a: Open-loop zero-feedback replay probe
+  // Rule 2a: Open-loop zero-feedback replay probe (requires steering/drift so
+  // straight-ahead full-throttle starts on wide tracks never false-positive).
   if (
     comparedSteps > 0 &&
     activeSteps >= thresholds.minSteps &&
-    (hasSteeringOrDrift || stateDivergenceM >= thresholds.minStateDivergenceM) &&
+    hasSteeringOrDrift &&
+    divergenceOk &&
     perturbationMatchRate !== null &&
     perturbationMatchRate >= thresholds.openLoopMatchRate
   ) {
     reasons.push("OPEN_LOOP_ZERO_FEEDBACK");
-    openLoopDetected = true;
   }
 
   // Rule 2b: Fragile memorization collapse under tiny perturbation
@@ -366,17 +323,11 @@ export function analyzeActionTraceForTas(nominalMasks, perturbedMasks = null, op
     perturbationMatchRate >= thresholds.collapseMatchRate
   ) {
     reasons.push("PERTURBATION_MEMORIZATION_COLLAPSE");
-    openLoopDetected = true;
-  }
-
-  // Rule 3: Sustained superhuman single-step (32 ms) frame chirping
-  if (n >= thresholds.minChirpingSteps && effectiveChirpingRateHz > thresholds.chirpingReversalsPerSec) {
-    reasons.push("SUPERHUMAN_FRAME_CHIRPING");
   }
 
   const isTas = reasons.length > 0;
   const tag = isTas ? "TAS" : "AI";
-  const confidence = !isTas ? "none" : openLoopDetected ? "high" : "medium";
+  const confidence = isTas ? "high" : "none";
 
   return {
     schema: TAS_CLASSIFICATION_SCHEMA,
@@ -396,11 +347,6 @@ export function analyzeActionTraceForTas(nominalMasks, perturbedMasks = null, op
       stateDivergenceM: Number(stateDivergenceM.toFixed(4)),
       meanStateDivergenceM: Number(meanStateDivergenceM.toFixed(4)),
       hasSteeringOrDrift,
-      singleStepReversalCount,
-      singleStepReversalRateHz: Number(singleStepReversalRateHz.toFixed(4)),
-      peakWindowReversalCount,
-      peakWindowReversalRateHz: Number(peakWindowReversalRateHz.toFixed(4)),
-      effectiveChirpingRateHz: Number(effectiveChirpingRateHz.toFixed(4)),
       stepDtMs,
       nominalFinished: typeof options.nominalFinished === "boolean" ? options.nominalFinished : null,
       perturbedFinished: typeof options.perturbedFinished === "boolean" ? options.perturbedFinished : null,
@@ -454,11 +400,6 @@ export function classifySubmissionTas({
         stateDivergenceM: 0,
         meanStateDivergenceM: 0,
         hasSteeringOrDrift: false,
-        singleStepReversalCount: 0,
-        singleStepReversalRateHz: 0,
-        peakWindowReversalCount: 0,
-        peakWindowReversalRateHz: 0,
-        effectiveChirpingRateHz: 0,
         stepDtMs,
         nominalFinished: typeof nom.finished === "boolean" ? nom.finished : null,
         perturbedFinished: pert && typeof pert.finished === "boolean" ? pert.finished : null,
