@@ -14,7 +14,7 @@
  *   rekart-arena verify    [args...] -> Pre-flight static + isolated live verification
  *   rekart-arena pack <dir> --out <submission.zip> [--json]
  *                                    -> Pack deterministic submission.zip archive
- *   rekart-arena submit    [args...] -> Verify TEE attestation, encrypt locally & upload (alias: upload)
+ *   rekart-arena submit    [args...] -> Upload via required --privacy <standard|confidential> or offline TEE pack (alias: upload)
  *
  * Zero external npm dependencies; Node.js built-ins only.
  */
@@ -59,7 +59,7 @@ Commands:
   prepare    Assemble a submission directory from --sampler + --model and auto-generate manifest.json (alias: scaffold)
   verify     Run static hygiene, ONNX audit, isolated live rollout & determinism replay
   pack       Pack a submission directory into a clean submission.zip archive
-  submit     Verify remote TEE attestation (SHA-256/SHA-384), encrypt locally, and optionally upload (alias: upload)
+  submit     Upload via required --privacy <standard|confidential> (instant vs. 8h TEE batch) or offline TEE pack (alias: upload)
 
 Examples:
   node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot"
@@ -73,7 +73,8 @@ Examples:
   node arena/cli/rekart-arena.mjs prepare --sampler ./sampler.mjs --model ./model.onnx --team my-team --out ./my_bot --verify
   node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
   node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
-  node arena/cli/rekart-arena.mjs upload ./my_bot --endpoint https://api.arena.rekart.racing --board classic_tt --expected-measurement <hex>
+  node arena/cli/rekart-arena.mjs upload ./my_bot --privacy standard --endpoint https://api.arena.rekart.racing --board classic_tt
+  node arena/cli/rekart-arena.mjs upload ./my_bot --privacy confidential --endpoint https://api.arena.rekart.racing --board classic_tt --expected-measurement <hex>
 
 Local Config & Environment Variables (CLI > Env > .rekart-arena.local.json > Auto):
   REKART_ARENA_PACK_DIR   Default BYOA physics pack directory (shared by dashboard, train, replay)

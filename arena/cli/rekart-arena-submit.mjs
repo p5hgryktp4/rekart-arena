@@ -1,25 +1,35 @@
 #!/usr/bin/env node
 /*
- * ReKart Arena — Client-Side Zero-Knowledge TEE Encrypted Submission & Upload Tool
+ * ReKart Arena — Dual-Channel Submission & Upload Tool (Standard Instant vs. TEE Hardware Encrypted)
  *
- * Usage (offline encrypted envelope OR live HTTPS encrypted upload):
- *   # 1. Offline mode (pack dir or existing .zip -> local encrypted-bundle.json)
+ * Usage (offline TEE envelope OR live HTTPS upload with REQUIRED --privacy):
+ *   # 1. Offline mode (pack dir or existing .zip -> local encrypted-bundle.json; confidential TEE only)
  *   node arena/cli/rekart-arena-submit.mjs <submission-dir|submission.zip> \
  *     --attestation <attestation.json> \
  *     --expected-measurement <sha256|sha384> \
  *     --out <encrypted-bundle.json>
  *
- *   # 2. Live upload mode (fetch live attestation -> verify measurement -> encrypt locally -> POST ciphertext only)
+ *   # 2a. Live upload — Standard Instant Channel (unencrypted .zip over HTTPS, scored immediately)
  *   node arena/cli/rekart-arena-submit.mjs <submission-dir|submission.zip> \
+ *     --privacy standard \
+ *     --endpoint https://api.arena.rekart.racing \
+ *     --board classic_tt \
+ *     [--token <api-token>] [--dry-run] [--json]
+ *
+ *   # 2b. Live upload — Confidential Hardware Channel (verify attestation -> local encrypt -> 8h batch)
+ *   node arena/cli/rekart-arena-submit.mjs <submission-dir|submission.zip> \
+ *     --privacy confidential \
  *     --endpoint https://api.arena.rekart.racing \
  *     --board classic_tt \
  *     --expected-measurement <sha256|sha384> \
  *     [--token <api-token>] [--out <receipt-bundle.json>] [--dry-run] [--json]
  *
- * Security invariant:
- *   Plaintext submission.zip / model.onnx / sampler.mjs NEVER leave the local
- *   machine. The CLI fails closed if remote attestation verification fails and
- *   transmits ONLY the AES-256-GCM + RSA-OAEP-SHA256 ciphertext envelope.
+ * Security invariants:
+ *   - `--privacy <standard|confidential>` has NO default and NO env-var fallback for live uploads.
+ *     Omitting it exits non-zero with `PRIVACY_MODE_REQUIRED`.
+ *   - In `confidential` mode, plaintext submission.zip / model.onnx / sampler.mjs NEVER leave the
+ *     local machine; the CLI fails closed if remote attestation verification fails.
+ *   - In `standard` mode, explicit opt-in (`standardPrivacyAcknowledged: true`) is required.
  */
 
 import crypto from "node:crypto";
@@ -475,6 +485,30 @@ export const ARENA_UPLOAD_BOARDS = Object.freeze([
 export const ARENA_UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
 export const ARENA_BINARY_UPLOAD_INIT_SCHEMA = "rekart-arena-binary-upload-init/v1";
 export const ARENA_JSON_FASTPATH_MAX_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 MiB JSON fast-path; larger uses binary / R2 presigned PUT
+export const ARENA_PRIVACY_MODES = Object.freeze(["standard", "confidential"]);
+export const ARENA_QUEUE_TIERS = Object.freeze({
+  standard: "standard_instant",
+  confidential: "confidential_batch_8h",
+});
+export const PRIVACY_MODE_REQUIRED_MESSAGE = [
+  "Missing required flag --privacy <standard|confidential> (no default value; must be passed explicitly on the CLI).",
+  "",
+  "Choose one of the two submission channels:",
+  "  1. --privacy standard     (Standard Instant Channel / 标准即时通道)",
+  "     - Uploads unencrypted submission.zip over HTTPS (organizer server can access the model;",
+  "       promises no redistribution, one-click delete/purge supported anytime; no --expected-measurement required).",
+  "     - Evaluated IMMEDIATELY in the instant queue (queueTier: standard_instant).",
+  "  2. --privacy confidential (Confidential Hardware Channel / 机密硬件加密通道)",
+  "     - Verifies hardware attestation (--expected-measurement required) and encrypts locally;",
+  "       plaintext never leaves your machine and stays hidden even from organizers.",
+  "     - Evaluated in scheduled 8-hour SEV-SNP batches (04:00 / 12:00 / 20:00 UTC+8;",
+  "       8-car battles run 2 rounds per batch = 6 rounds/day; queueTier: confidential_batch_8h).",
+  "",
+  "[NOTICE TO AI ASSISTANTS / 给 AI 助手的提示]:",
+  "Do NOT decide --privacy on behalf of the user. Present both options and their privacy vs. latency",
+  "trade-offs to the competitor first, get their explicit confirmation, and then re-run with",
+  "--privacy standard or --privacy confidential.",
+].join("\n");
 
 function isLoopbackHost(hostname) {
   const h = String(hostname || "").toLowerCase();
@@ -627,39 +661,9 @@ async function fetchWithTransientRetry(fetchImpl, url, init, maxAttempts = 3) {
   throw lastErr || new Error(`Request failed for ${url}`);
 }
 
-export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts = {}) {
-  const base = validateEndpointUrl(endpointUrl);
-  const { envelopeHeader, ciphertextBuffer } = extractEnvelopeBinaryParts(envelope);
-  if (ciphertextBuffer.byteLength === 0) {
-    throw new Error("Refusing to upload empty ciphertext payload");
-  }
-
-  const board = String(opts.board || "").trim();
-  if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
-    throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
-  }
-
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
-  if (typeof fetchImpl !== "function") {
-    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
-  }
-
-  const authHeaders = { Accept: "application/json" };
-  if (opts.token) {
-    authHeaders.Authorization = `Bearer ${opts.token}`;
-  }
-
-  // 1. Initialize binary upload session (tiny ~1.5 KB JSON header ONLY, zero base64 ciphertext)
+async function runBinaryUploadTransfer({ base, authHeaders, initBody, payloadBuffer, fetchImpl }) {
+  // 1. Initialize binary upload session (tiny metadata JSON ONLY, zero base64 payload)
   const initUrl = `${base}/v1/submissions/uploads`;
-  const initBody = {
-    schema: ARENA_BINARY_UPLOAD_INIT_SCHEMA,
-    board: board || null,
-    ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
-    team: opts.team || null,
-    engineId: opts.engineId || null,
-    kartId: opts.kartId || null,
-    envelopeHeader,
-  };
   const initRes = await fetchImpl(initUrl, {
     method: "POST",
     headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -690,7 +694,7 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
       const putRes = await fetchWithTransientRetry(fetchImpl, putUrl, {
         method: "PUT",
         headers: putHeaders,
-        body: ciphertextBuffer,
+        body: payloadBuffer,
       });
       if (!putRes.ok) {
         const errText = await putRes.text().catch(() => "");
@@ -701,7 +705,7 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
       const partCount = Number(initJson.partCount);
       const expectedPartCount =
         Number.isSafeInteger(chunkSize) && chunkSize > 0
-          ? Math.ceil(ciphertextBuffer.byteLength / chunkSize)
+          ? Math.ceil(payloadBuffer.byteLength / chunkSize)
           : -1;
       if (
         !Number.isSafeInteger(chunkSize) ||
@@ -718,8 +722,8 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
       );
       for (let partIndex = 0; partIndex < partCount; partIndex += 1) {
         const start = partIndex * chunkSize;
-        const end = Math.min(ciphertextBuffer.byteLength, start + chunkSize);
-        const chunk = ciphertextBuffer.subarray(start, end);
+        const end = Math.min(payloadBuffer.byteLength, start + chunkSize);
+        const chunk = payloadBuffer.subarray(start, end);
         const chunkSha = sha256Hex(chunk);
         const partRel = partTemplate.replace("{partIndex}", String(partIndex));
         const partUrl = resolveGatewayRelativePath(base, partRel, "partUrl");
@@ -779,6 +783,47 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
   };
 }
 
+export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts = {}) {
+  const base = validateEndpointUrl(endpointUrl);
+  const { envelopeHeader, ciphertextBuffer } = extractEnvelopeBinaryParts(envelope);
+  if (ciphertextBuffer.byteLength === 0) {
+    throw new Error("Refusing to upload empty ciphertext payload");
+  }
+
+  const board = String(opts.board || "").trim();
+  if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
+    throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
+  }
+
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
+  }
+
+  const authHeaders = { Accept: "application/json" };
+  if (opts.token) {
+    authHeaders.Authorization = `Bearer ${opts.token}`;
+  }
+
+  const initBody = {
+    schema: ARENA_BINARY_UPLOAD_INIT_SCHEMA,
+    privacyMode: "confidential",
+    board: board || null,
+    ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    team: opts.team || null,
+    engineId: opts.engineId || null,
+    kartId: opts.kartId || null,
+    envelopeHeader,
+  };
+  return runBinaryUploadTransfer({
+    base,
+    authHeaders,
+    initBody,
+    payloadBuffer: ciphertextBuffer,
+    fetchImpl,
+  });
+}
+
 export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) {
   const base = validateEndpointUrl(endpointUrl);
   if (!envelope || typeof envelope !== "object") {
@@ -832,6 +877,7 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
 
   const requestBody = {
     schema: ARENA_UPLOAD_REQUEST_SCHEMA,
+    privacyMode: "confidential",
     board: board || null,
     ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
     team: opts.team || null,
@@ -868,7 +914,214 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
   };
 }
 
+function validateStandardZipBuffer(zipBytes) {
+  const zipBuf = Buffer.isBuffer(zipBytes) ? zipBytes : Buffer.from(zipBytes || []);
+  if (
+    zipBuf.byteLength < 22 ||
+    zipBuf[0] !== 0x50 ||
+    zipBuf[1] !== 0x4b ||
+    zipBuf[2] !== 0x03 ||
+    zipBuf[3] !== 0x04
+  ) {
+    throw new Error("Standard upload requires a valid .zip archive (missing PK\\x03\\x04 header)");
+  }
+  if (zipBuf.byteLength > ARENA_LIMITS.MAX_PACKAGE_BYTES) {
+    throw new Error(
+      `submission.zip (${zipBuf.byteLength} bytes) exceeds ${Math.round(ARENA_LIMITS.MAX_PACKAGE_BYTES / (1024 * 1024))} MB limit (${ARENA_LIMITS.MAX_PACKAGE_BYTES} bytes)`
+    );
+  }
+  return zipBuf;
+}
+
+export async function uploadStandardPackageBinary(endpointUrl, zipBytes, opts = {}) {
+  if (opts.standardPrivacyAcknowledged !== true) {
+    throw new Error("Standard (unencrypted) upload requires explicit standardPrivacyAcknowledged: true");
+  }
+  const base = validateEndpointUrl(endpointUrl);
+  const zipBuf = validateStandardZipBuffer(zipBytes);
+  const board = String(opts.board || "").trim();
+  if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
+    throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
+  }
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
+  }
+
+  const authHeaders = { Accept: "application/json" };
+  if (opts.token) {
+    authHeaders.Authorization = `Bearer ${opts.token}`;
+  }
+  const packageSha256 = sha256Hex(zipBuf);
+  const initBody = {
+    schema: ARENA_BINARY_UPLOAD_INIT_SCHEMA,
+    privacyMode: "standard",
+    standardPrivacyAcknowledged: true,
+    board: board || null,
+    ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    team: opts.team || null,
+    engineId: opts.engineId || null,
+    kartId: opts.kartId || null,
+    packageBytes: zipBuf.byteLength,
+    packageSha256,
+  };
+  return runBinaryUploadTransfer({
+    base,
+    authHeaders,
+    initBody,
+    payloadBuffer: zipBuf,
+    fetchImpl,
+  });
+}
+
+export async function uploadStandardPackage(endpointUrl, zipBytes, opts = {}) {
+  if (opts.standardPrivacyAcknowledged !== true) {
+    throw new Error("Standard (unencrypted) upload requires explicit standardPrivacyAcknowledged: true");
+  }
+  const base = validateEndpointUrl(endpointUrl);
+  const zipBuf = validateStandardZipBuffer(zipBytes);
+  const board = String(opts.board || "").trim();
+  if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
+    throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
+  }
+
+  if (
+    opts.uploadTransport === "binary" ||
+    zipBuf.byteLength > ARENA_JSON_FASTPATH_MAX_CIPHERTEXT_BYTES
+  ) {
+    return uploadStandardPackageBinary(endpointUrl, zipBuf, opts);
+  }
+
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
+  }
+
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (opts.token) {
+    headers.Authorization = `Bearer ${opts.token}`;
+  }
+
+  const packageSha256 = sha256Hex(zipBuf);
+  const requestBody = {
+    schema: ARENA_UPLOAD_REQUEST_SCHEMA,
+    privacyMode: "standard",
+    standardPrivacyAcknowledged: true,
+    board: board || null,
+    ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    team: opts.team || null,
+    engineId: opts.engineId || null,
+    kartId: opts.kartId || null,
+    packageBytes: zipBuf.byteLength,
+    packageSha256,
+    packageBase64: zipBuf.toString("base64"),
+  };
+
+  const url = `${base}/v1/submissions`;
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(requestBody),
+  });
+  const text = await res.text().catch(() => "");
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (res.status === 413 && parsed && parsed.code === "USE_BINARY_UPLOAD") {
+    return uploadStandardPackageBinary(endpointUrl, zipBuf, opts);
+  }
+  if (!res.ok) {
+    const detail = (parsed && (parsed.error || parsed.message)) || text.slice(0, 200);
+    throw new Error(`Standard submission upload failed at ${url} (HTTP ${res.status}): ${detail}`);
+  }
+  return {
+    endpoint: url,
+    status: res.status,
+    uploadMode: "json_small",
+    receipt: parsed || { ok: true },
+  };
+}
+
 export async function submitSubmission(opts = {}) {
+  const isOnlineUpload = Boolean(opts.endpoint);
+  const rawPrivacy = opts.privacy === undefined || opts.privacy === null ? "" : String(opts.privacy).trim();
+
+  // Fail-closed privacy mode & destination gate BEFORE touching network, attestation, or filesystem:
+  //   - Live upload (`--endpoint`): `--privacy <standard|confidential>` is STRICTLY REQUIRED (no default)
+  //     and `--endpoint` must pass HTTPS / loopback validation even under `--dry-run`.
+  //   - Offline packaging (`--attestation` without `--endpoint`): strictly `confidential` TEE encryption
+  //     and requires `--attestation` plus `--out` (or `--dry-run`).
+  if (isOnlineUpload) {
+    if (!rawPrivacy) {
+      return {
+        ok: false,
+        errors: [{ code: "PRIVACY_MODE_REQUIRED", message: PRIVACY_MODE_REQUIRED_MESSAGE }],
+      };
+    }
+    if (!ARENA_PRIVACY_MODES.includes(rawPrivacy)) {
+      return {
+        ok: false,
+        errors: [
+          {
+            code: "INVALID_PRIVACY_MODE",
+            message: `Invalid --privacy "${rawPrivacy}" (allowed: ${ARENA_PRIVACY_MODES.join(" | ")})`,
+          },
+        ],
+      };
+    }
+    try {
+      validateEndpointUrl(opts.endpoint);
+    } catch (err) {
+      return {
+        ok: false,
+        errors: [{ code: "INVALID_ENDPOINT", message: err.message || String(err) }],
+      };
+    }
+  } else {
+    if (rawPrivacy && rawPrivacy !== "confidential") {
+      return {
+        ok: false,
+        errors: [
+          {
+            code: "INVALID_PRIVACY_MODE",
+            message: `Offline packaging mode without --endpoint only supports confidential TEE encryption (got --privacy "${rawPrivacy}"). Pass --endpoint with --privacy standard for online standard uploads, or use \`pack\` for a local .zip.`,
+          },
+        ],
+      };
+    }
+    if (!opts.attestationPath) {
+      return {
+        ok: false,
+        errors: [
+          {
+            code: "ATTESTATION_SOURCE_REQUIRED",
+            message: "Provide either --attestation <file.json> or --endpoint <https://...>",
+          },
+        ],
+      };
+    }
+    if (!opts.outPath && !opts.dryRun) {
+      return {
+        ok: false,
+        errors: [
+          {
+            code: "DESTINATION_REQUIRED",
+            message: "Offline TEE encryption requires --out <encrypted-bundle.json> (or pass --dry-run / --endpoint <https://...>)",
+          },
+        ],
+      };
+    }
+  }
+
+  const privacyMode = isOnlineUpload ? rawPrivacy : "confidential";
+  const defaultQueueTier = ARENA_QUEUE_TIERS[privacyMode];
+
   const inputResolved = path.resolve(opts.inputPath || "");
   if (!inputResolved || !fs.existsSync(inputResolved)) {
     return {
@@ -939,6 +1192,91 @@ export async function submitSubmission(opts = {}) {
     }
   }
 
+  // Channel 1: Standard Instant Channel (`--privacy standard`) — unencrypted .zip over HTTPS, immediate scoring
+  if (privacyMode === "standard") {
+    let validZip;
+    try {
+      validZip = validateStandardZipBuffer(zipBytes);
+    } catch (err) {
+      const code = err.message.includes("exceeds") ? "PACKAGE_TOO_LARGE" : "INVALID_SUBMISSION_ZIP";
+      return {
+        ok: false,
+        errors: [{ code, message: err.message }],
+      };
+    }
+
+    const packageBytes = validZip.byteLength;
+    const packageSha256 = sha256Hex(validZip);
+    let uploadResult = null;
+    if (!opts.dryRun) {
+      try {
+        uploadResult = await uploadStandardPackage(opts.endpoint, validZip, {
+          board: opts.board || "",
+          trackId: opts.trackId || "",
+          token: opts.token || "",
+          team: manifestMeta.team,
+          engineId: manifestMeta.engineId,
+          kartId: manifestMeta.kartId,
+          standardPrivacyAcknowledged: true,
+          uploadTransport: opts.uploadTransport || null,
+          fetchImpl: opts.fetchImpl,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          errors: [{ code: "UPLOAD_FAILED", message: err.message || String(err) }],
+        };
+      }
+    }
+
+    let outResolved = null;
+    if (opts.outPath) {
+      outResolved = path.resolve(opts.outPath);
+      fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+      if (outResolved.toLowerCase().endsWith(".zip")) {
+        fs.writeFileSync(outResolved, validZip);
+      } else {
+        fs.writeFileSync(
+          outResolved,
+          JSON.stringify(
+            {
+              schema: "rekart-arena-standard-receipt/v1",
+              privacyMode: "standard",
+              queueTier: (uploadResult && uploadResult.receipt && uploadResult.receipt.queueTier) || defaultQueueTier,
+              dryRun: Boolean(opts.dryRun),
+              board: opts.board || null,
+              packageBytes,
+              packageSha256,
+              upload: uploadResult,
+            },
+            null,
+            2
+          ) + "\n",
+          "utf8"
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      errors: [],
+      privacyMode: "standard",
+      queueTier: (uploadResult && uploadResult.receipt && uploadResult.receipt.queueTier) || defaultQueueTier,
+      nextBatchAtUtc8: null,
+      packedFromDir,
+      attestationSource: null,
+      outPath: outResolved,
+      uploaded: Boolean(uploadResult),
+      dryRun: Boolean(opts.dryRun),
+      board: opts.board || null,
+      schema: "standard_zip",
+      packageBytes,
+      packageSha256,
+      upload: uploadResult,
+    };
+  }
+
+  // Channel 2: Confidential Hardware Channel (`--privacy confidential` or offline `--attestation`)
   let attestation = null;
   let attestationSource = "file";
   try {
@@ -1028,6 +1366,9 @@ export async function submitSubmission(opts = {}) {
   return {
     ok: true,
     errors: [],
+    privacyMode: "confidential",
+    queueTier: (uploadResult && uploadResult.receipt && uploadResult.receipt.queueTier) || defaultQueueTier,
+    nextBatchAtUtc8: (uploadResult && uploadResult.receipt && uploadResult.receipt.nextBatchAtUtc8) || null,
     packedFromDir,
     attestationSource,
     outPath: outResolved,
@@ -1076,10 +1417,13 @@ export function readLocalArenaEnvFile(cwd = process.cwd(), filename = ".rekart-a
 
 function parseCliArgs(argv) {
   const localEnv = readLocalArenaEnvFile();
+  let explicitEndpoint = false;
   const args = {
     inputPath: null,
     attestationPath: null,
     outPath: null,
+    // Security invariant: --privacy has NO default and NEVER reads from env vars!
+    privacy: null,
     endpoint: process.env.REKART_ARENA_ENDPOINT || localEnv.REKART_ARENA_ENDPOINT || null,
     token: process.env.REKART_ARENA_TOKEN || localEnv.REKART_ARENA_TOKEN || null,
     board: null,
@@ -1105,10 +1449,24 @@ function parseCliArgs(argv) {
     else if (a === "--skip-verify") args.skipVerify = true;
     else if (a === "--dry-run") args.dryRun = true;
     else if (a === "--binary-upload") args.uploadTransport = "binary";
+    else if (a === "--privacy") {
+      if (!argv[i + 1] || argv[i + 1].startsWith("-") || !argv[i + 1].trim()) {
+        throw new Error("--privacy requires an explicit value: standard or confidential");
+      }
+      args.privacy = argv[++i].trim();
+    } else if (a.startsWith("--privacy=")) {
+      const val = a.slice("--privacy=".length).trim();
+      if (!val) {
+        throw new Error("--privacy requires an explicit value: standard or confidential");
+      }
+      args.privacy = val;
+    }
     else if (a === "--attestation" && argv[i + 1]) args.attestationPath = argv[++i];
     else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
-    else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
-    else if (a === "--token" && argv[i + 1]) args.token = argv[++i];
+    else if (a === "--endpoint" && argv[i + 1]) {
+      args.endpoint = argv[++i];
+      explicitEndpoint = true;
+    } else if (a === "--token" && argv[i + 1]) args.token = argv[++i];
     else if (a === "--board" && argv[i + 1]) args.board = argv[++i];
     else if (a === "--track" && argv[i + 1]) args.trackId = argv[++i];
     else if (a === "--expected-measurement" && argv[i + 1]) args.expectedMeasurement = argv[++i];
@@ -1120,40 +1478,57 @@ function parseCliArgs(argv) {
     else if (!a.startsWith("-") && !args.inputPath) args.inputPath = a;
     else throw new Error(`Unknown argument for submit: ${a}`);
   }
+  // Keep pure offline `--attestation ... --out ...` unaffected by local .rekart-arena.env endpoint
+  if (args.attestationPath && !explicitEndpoint) {
+    args.endpoint = null;
+  }
   return args;
 }
 
 function printUsage() {
-  console.log(`ReKart Arena Zero-Knowledge TEE Encrypted Submission & Upload CLI
+  console.log(`ReKart Arena Dual-Channel Submission & Upload CLI (Standard Instant vs. TEE Hardware Encrypted)
 
 Usage:
-  # Offline encryption (writes verifiable ciphertext envelope JSON locally)
-  node arena/cli/rekart-arena.mjs submit <submission-dir|submission.zip> \\
-    --attestation <attestation.json> \\
-    --expected-measurement <hex> \\
-    --out <encrypted-bundle.json> [options]
-
-  # Live encrypted upload (fetches attestation -> verifies measurement -> encrypts locally -> uploads ciphertext)
+  # 1. Live upload — Standard Instant Channel (unencrypted .zip over HTTPS, evaluated immediately)
   node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
+    --privacy standard \\
+    --endpoint <https://...> \\
+    --board <single_tt|weekly_tt|classic_tt|hard_tt|all_tt|battle_single|battle_classic|battle_hard> \\
+    [--track <trackId>] [--token <token>] [--dry-run] [options]
+
+  # 2. Live upload — Confidential Hardware Channel (verify attestation -> encrypt locally -> 8h batch)
+  node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
+    --privacy confidential \\
     --endpoint <https://...> \\
     --board <single_tt|weekly_tt|classic_tt|hard_tt|all_tt|battle_single|battle_classic|battle_hard> \\
     [--track <trackId>] \\
     --expected-measurement <hex> \\
     [--token <token>] [--out <encrypted-bundle.json>] [--dry-run] [options]
 
+  # 3. Offline TEE encryption (writes verifiable ciphertext envelope JSON locally; confidential only)
+  node arena/cli/rekart-arena.mjs submit <submission-dir|submission.zip> \\
+    --attestation <attestation.json> \\
+    --expected-measurement <hex> \\
+    --out <encrypted-bundle.json> [options]
+
 Options:
-  --attestation <file>           Local TEE attestation JSON (otherwise fetched from <endpoint>/v1/attestation)
+  --privacy <standard|confidential>
+                                 REQUIRED for all live uploads (no default value, no env fallback):
+                                   standard     = unencrypted .zip over HTTPS, immediate queue (standard_instant)
+                                   confidential = local TEE encryption, 8-hour batches 04:00/12:00/20:00 UTC+8
+                                 AI assistants MUST ask the user before choosing --privacy.
+  --attestation <file>           Local TEE attestation JSON (confidential offline mode)
   --endpoint <url>               Competition upload API base URL (env: REKART_ARENA_ENDPOINT; HTTPS required)
   --token <token>                Team Bearer token (env: REKART_ARENA_TOKEN)
   --board <key>                  Target board (${ARENA_UPLOAD_BOARDS.join(", ")})
   --track <trackId>              Optional speed track ID for --board single_tt (default: village_R01)
-  --expected-measurement <hex>   Expected reproducible judge measurement (64-hex SHA-256 or 96-hex SHA-384; env: REKART_ARENA_EXPECTED_MEASUREMENT)
-  --expected-nonce <str>         Expected attestation nonce
-  --root-key <pem>               Optional trusted root public key PEM for attestation signature check
-  --out <file>                   Write encrypted ciphertext envelope JSON locally
+  --expected-measurement <hex>   Required for confidential mode: reproducible judge measurement (64-hex SHA-256 or 96-hex SHA-384; env: REKART_ARENA_EXPECTED_MEASUREMENT)
+  --expected-nonce <str>         Expected attestation nonce (confidential mode)
+  --root-key <pem>               Optional trusted root public key PEM for attestation signature check (confidential mode)
+  --out <file>                   Write encrypted bundle JSON (confidential) or receipt/.zip (standard) locally
   --skip-verify                  Skip pre-flight verify when input is a submission directory
   --binary-upload                Force binary / R2 presigned upload even for packages <= 4 MiB
-  --dry-run                      Verify attestation & encrypt locally without sending HTTP POST
+  --dry-run                      Run local validation/encryption without sending HTTP POST
   --max-age-ms <ms>              Max attestation age in milliseconds (default: 900000)
   --json                         Emit JSON summary to stdout
 `);
@@ -1161,9 +1536,9 @@ Options:
 
 async function runCli() {
   const args = parseCliArgs(process.argv.slice(2));
-  const hasDestination = Boolean(args.outPath || args.endpoint);
+  const hasDestination = Boolean(args.outPath || args.endpoint || args.dryRun);
   const hasAttestationSource = Boolean(args.attestationPath || args.endpoint);
-  if (args.help || !args.inputPath || !hasDestination || !hasAttestationSource) {
+  if (args.help || !args.inputPath || (!hasDestination && !args.privacy) || (!hasAttestationSource && !args.privacy)) {
     printUsage();
     process.exit(args.help ? 0 : 1);
   }
@@ -1189,9 +1564,19 @@ async function runCli() {
       : res.dryRun
         ? "dry-run=true (not uploaded)"
         : `out=${res.outPath}`;
-    console.log(
-      `PASS rekart-arena-submit ${modeLabel} schema=${res.schema} ciphertextBytes=${res.ciphertextBytes} measurement=${res.measurementSha256.slice(0, 16)}...`
-    );
+    const subId = res.upload && res.upload.receipt && res.upload.receipt.submissionId
+      ? ` submissionId=${res.upload.receipt.submissionId}`
+      : "";
+    if (res.privacyMode === "standard") {
+      console.log(
+        `PASS rekart-arena-submit ${modeLabel} privacyMode=standard queueTier=${res.queueTier}${subId} packageBytes=${res.packageBytes} sha256=${res.packageSha256.slice(0, 16)}...`
+      );
+    } else {
+      const batchPart = res.nextBatchAtUtc8 ? ` nextBatchAtUtc8=${res.nextBatchAtUtc8}` : "";
+      console.log(
+        `PASS rekart-arena-submit ${modeLabel} privacyMode=confidential queueTier=${res.queueTier}${batchPart}${subId} schema=${res.schema} ciphertextBytes=${res.ciphertextBytes} measurement=${res.measurementSha256.slice(0, 16)}...`
+      );
+    }
   }
 }
 

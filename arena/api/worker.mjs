@@ -1,5 +1,5 @@
 /*
- * ReKart Arena — Zero-Knowledge Encrypted Submission Gateway (Cloudflare Worker)
+ * ReKart Arena — Dual-Channel Submission Gateway (Cloudflare Worker)
  *
  * Production API at https://api.arena.rekart.racing
  *
@@ -7,19 +7,37 @@
  *   1. ZERO decryption private keys (`sk_tee`) ever exist in this Worker or KV.
  *      This gateway holds ONLY public keys (`pkTeePem`) and forwards or signs
  *      attestation metadata; decryption occurs strictly inside attested AMD SEV-SNP RAM.
- *   2. Fail-closed ciphertext-only intake: rejects unencrypted submissions, ZIP magic,
- *      invalid envelope schemas, mismatched measurements, or corrupted ciphertext SHA-256.
+ *   2. Strict dual-channel privacy isolation (NEVER silently downgrades to plaintext):
+ *      - `confidential` (default when legacy clients omit `privacyMode`): fail-closed
+ *        ciphertext-only intake; rejects unencrypted payloads, ZIP magic (`PK\x03\x04`),
+ *        invalid envelope schemas, mismatched measurements, or corrupted ciphertext SHA-256;
+ *        queued into scheduled 8-hour SEV-SNP batches (`04:00` / `12:00` / `20:00 UTC+8`).
+ *      - `standard` (explicit opt-in ONLY: requires `privacyMode: "standard"` AND
+ *        `standardPrivacyAcknowledged: true`): accepts valid `.zip` (`PK\x03\x04`) over HTTPS
+ *        for immediate standard-CPU evaluation under isolated `standard/` / `pkg_bin:` storage.
  *   3. Enforces per-team daily 100 compute-point quota on UTC+8 day boundaries
  *      (`single_tt=1`, `weekly_tt=2`, `classic_tt=5`, `hard_tt=5`, `all_tt=20`,
  *      `battle_single=5`, `battle_classic=5`, `battle_hard=5`).
- *   4. Retains battle model ciphertexts long-term (until manual team purge or replacement)
- *      and supports one-click irreversible ciphertext purge (`DELETE /v1/submissions/:id`,
- *      `POST /v1/teams/:team/purge`).
+ *   4. Retains battle model submissions long-term (until manual team purge or replacement)
+ *      and supports one-click irreversible deletion (`DELETE /v1/submissions/:id`,
+ *      `POST /v1/teams/:team/purge`) for both channels.
  *   5. Zero external npm dependencies; WebCrypto + Fetch APIs only (runs identically
  *      on Cloudflare Workers and Node.js 22+ tests).
  */
 
-export const API_VERSION = "1.1.0";
+export const API_VERSION = "1.2.0";
+export const PRIVACY_MODE_STANDARD = "standard";
+export const PRIVACY_MODE_CONFIDENTIAL = "confidential";
+export const PRIVACY_MODES = Object.freeze([PRIVACY_MODE_STANDARD, PRIVACY_MODE_CONFIDENTIAL]);
+export const QUEUE_TIER_STANDARD = "standard_instant";
+export const QUEUE_TIER_CONFIDENTIAL = "confidential_batch_8h";
+export const CONFIDENTIAL_BATCH_HOURS_UTC8 = Object.freeze([4, 12, 20]);
+export const CONFIDENTIAL_BATCH_SCHEDULE = Object.freeze({
+  intervalHours: 8,
+  timezone: "UTC+8",
+  dailyRunsUtc8: Object.freeze(["04:00", "12:00", "20:00"]),
+});
+export const MIN_ZIP_BYTES = 22;
 export const TEE_ATTESTATION_SCHEMA = "rekart-tee-attestation/v1";
 export const TEE_ENVELOPE_SCHEMA = "rekart-tee-envelope/v1";
 export const LEGACY_TEE_ENVELOPE_SCHEMA = "rekart-arena-tee-envelope/v1";
@@ -33,7 +51,7 @@ export const MAX_JSON_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 MiB max on legacy
 export const MAX_JSON_BODY_BYTES = 6 * 1024 * 1024; // 6 MiB max JSON envelope body (covers 4 MiB base64 + header)
 export const MAX_BODY_BYTES = MAX_JSON_BODY_BYTES; // Backward-compatible export alias
 export const MAX_UPLOAD_INIT_BODY_BYTES = 64 * 1024; // 64 KiB max binary upload init metadata JSON
-export const KV_BINARY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per KV part (64 MiB = 8 parts; <= 33 KV subreqs on complete, ~8-10 MiB peak RAM)
+export const KV_BINARY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per KV part (64 MiB = 8 parts; <= 35 KV subreqs on complete, <= 40 on rollback, ~8-10 MiB peak RAM)
 export const R2_MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per R2 multipart part (>= 5 MiB S3 minimum)
 export const UPLOAD_SESSION_TTL_SECONDS = 3600; // 1 hour to complete uncommitted binary upload
 export const R2_PRESIGNED_TTL_SECONDS = 900; // 15 minutes for direct R2 presigned PUT URL
@@ -1251,6 +1269,72 @@ export function getUtc8DateKey(nowMs = Date.now()) {
   return `${y}-${m}-${d}`;
 }
 
+/**
+ * Compute the next scheduled 8-hour confidential SEV-SNP batch timestamp in UTC+8
+ * (`04:00`, `12:00`, `20:00` UTC+8; strict `>` so an exact boundary timestamp advances
+ * to the following 8-hour window).
+ */
+export function computeNextConfidentialBatchUtc8(nowMs = Date.now()) {
+  const baseMs = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const offsetMs = 8 * 3600 * 1000;
+  const shiftedMs = baseMs + offsetMs;
+  const shifted = new Date(shiftedMs);
+  const y = shifted.getUTCFullYear();
+  const mo = shifted.getUTCMonth();
+  const d = shifted.getUTCDate();
+  let targetShiftedMs = null;
+  for (const hr of CONFIDENTIAL_BATCH_HOURS_UTC8) {
+    const cand = Date.UTC(y, mo, d, hr, 0, 0, 0);
+    if (cand > shiftedMs) {
+      targetShiftedMs = cand;
+      break;
+    }
+  }
+  if (targetShiftedMs === null) {
+    targetShiftedMs = Date.UTC(y, mo, d + 1, CONFIDENTIAL_BATCH_HOURS_UTC8[0], 0, 0, 0);
+  }
+  const t = new Date(targetShiftedMs);
+  const ty = t.getUTCFullYear();
+  const tm = String(t.getUTCMonth() + 1).padStart(2, "0");
+  const td = String(t.getUTCDate()).padStart(2, "0");
+  const th = String(t.getUTCHours()).padStart(2, "0");
+  return `${ty}-${tm}-${td}T${th}:00:00+08:00`;
+}
+
+/**
+ * Resolve & fail-closed validate requested submission privacy channel.
+ * Legacy clients omitting `privacyMode` are ALWAYS treated strictly as `confidential`
+ * (never silently downgraded to plaintext). `standard` requires explicit boolean
+ * `standardPrivacyAcknowledged === true`.
+ */
+function resolveRequestPrivacyMode(body) {
+  const raw = body ? body.privacyMode : undefined;
+  if (raw === undefined || raw === null || raw === "") {
+    return { ok: true, privacyMode: PRIVACY_MODE_CONFIDENTIAL, implicitLegacy: true };
+  }
+  if (raw === PRIVACY_MODE_CONFIDENTIAL) {
+    return { ok: true, privacyMode: PRIVACY_MODE_CONFIDENTIAL, implicitLegacy: false };
+  }
+  if (raw === PRIVACY_MODE_STANDARD) {
+    if (body.standardPrivacyAcknowledged !== true) {
+      return {
+        ok: false,
+        status: 400,
+        code: "STANDARD_PRIVACY_ACK_REQUIRED",
+        error:
+          'Standard (unencrypted) submission requires explicit boolean standardPrivacyAcknowledged: true confirmation',
+      };
+    }
+    return { ok: true, privacyMode: PRIVACY_MODE_STANDARD, implicitLegacy: false };
+  }
+  return {
+    ok: false,
+    status: 400,
+    code: "INVALID_PRIVACY_MODE",
+    error: `Invalid privacyMode "${String(raw)}" (allowed: "${PRIVACY_MODE_STANDARD}", "${PRIVACY_MODE_CONFIDENTIAL}")`,
+  };
+}
+
 function normalizePem(raw) {
   return String(raw || "").replace(/\\n/g, "\n").trim();
 }
@@ -1443,7 +1527,12 @@ async function storeCiphertextEnvelope(store, submissionId, envelopeJson, { perm
   return 1;
 }
 
-async function cleanupUploadSession(store, r2Bucket, session, { deleteR2Object = false } = {}) {
+async function cleanupUploadSession(
+  store,
+  r2Bucket,
+  session,
+  { deleteR2Object = false, skipStagingKeyDeletes = false } = {}
+) {
   if (!session) return;
   // Never delete committed R2 objects if a concurrent /complete already finalized meta:${submissionId}
   const alreadyCommitted =
@@ -1466,14 +1555,17 @@ async function cleanupUploadSession(store, r2Bucket, session, { deleteR2Object =
     }
   }
   if (store) {
-    const partCount = Number(session.partCount) || 0;
-    for (let i = 0; i < partCount; i += 1) {
-      await store.delete(`upload_part:${session.uploadId}:${i}`);
-      if (session.uploadMode === "kv_binary") {
-        await store.delete(`upload_bin:${session.uploadId}:${i}`);
+    // Delete the session key FIRST so the upload cannot be replayed even if later ops abort.
+    await store.delete(`upload:${session.uploadId}`);
+    if (!skipStagingKeyDeletes) {
+      const partCount = Number(session.partCount) || 0;
+      for (let i = 0; i < partCount; i += 1) {
+        await store.delete(`upload_part:${session.uploadId}:${i}`);
+        if (session.uploadMode === "kv_binary") {
+          await store.delete(`upload_bin:${session.uploadId}:${i}`);
+        }
       }
     }
-    await store.delete(`upload:${session.uploadId}`);
   }
 }
 
@@ -1488,17 +1580,22 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId) {
         ok: false,
         status: 503,
         code: "R2_STORAGE_UNAVAILABLE",
-        error: "Cannot purge R2-backed ciphertext: ARENA_R2 binding is unavailable",
+        error: "Cannot purge R2-backed submission: ARENA_R2 binding is unavailable",
       };
     }
     await r2Bucket.delete(meta.r2Key);
-    await store.delete(`cipher_hdr:${submissionId}`);
+    if (meta.payloadKind !== "standard_zip") {
+      await store.delete(`cipher_hdr:${submissionId}`);
+    }
   } else if (meta.storageBackend === "kv-binary") {
     const parts = Number(meta.partCount) || 1;
+    const binPrefix = meta.payloadKind === "standard_zip" ? "pkg_bin" : "cipher_bin";
     for (let i = 0; i < parts; i += 1) {
-      await store.delete(`cipher_bin:${submissionId}:${i}`);
+      await store.delete(`${binPrefix}:${submissionId}:${i}`);
     }
-    await store.delete(`cipher_hdr:${submissionId}`);
+    if (meta.payloadKind !== "standard_zip") {
+      await store.delete(`cipher_hdr:${submissionId}`);
+    }
   } else {
     const chunks = Number(meta.cipherChunks) || 1;
     for (let i = 0; i < chunks; i += 1) {
@@ -1556,6 +1653,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       storageConnected: Boolean(store),
       r2Connected: uploadCaps.r2Connected,
       binaryUploadMode: uploadCaps.mode,
+      privacyModes: PRIVACY_MODES,
+      confidentialBatchSchedule: CONFIDENTIAL_BATCH_SCHEDULE,
       zeroKnowledge: true,
       authRequired: true,
       emailOtpConfigured: Boolean(resendApiKey),
@@ -2418,9 +2517,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     });
   }
 
-  // 5. Ciphertext-only encrypted submission intake — small JSON fast-path (<= 4 MiB ciphertext)
+  // 5. Dual-channel submission intake — small JSON fast-path (<= 4 MiB payload)
   //    Packages > 4 MiB MUST use POST /v1/submissions/uploads (binary chunked / direct R2 presigned PUT)
   //    so Cloudflare Workers isolates stay well below the 128 MB RAM limit.
+  //    Legacy requests omitting `privacyMode` are ALWAYS treated strictly as `confidential` (fail-closed).
   if (req.method === "POST" && pathname === "/v1/submissions") {
     const auth = await authenticateBearerRequest(req, env, nowMs);
     if (!auth.ok) {
@@ -2466,6 +2566,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    const privacyRes = resolveRequestPrivacyMode(body);
+    if (!privacyRes.ok) {
+      return jsonResponse({ ok: false, code: privacyRes.code, error: privacyRes.error }, privacyRes.status);
+    }
+    const privacyMode = privacyRes.privacyMode;
+    const isStandard = privacyMode === PRIVACY_MODE_STANDARD;
+
     const board = String(body.board || "").trim();
     if (!Object.prototype.hasOwnProperty.call(BOARD_COSTS, board)) {
       return jsonResponse(
@@ -2495,76 +2602,167 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       trackId = rawTrack;
     }
 
-    const envelope = body.envelope;
-    const hdr = parseAndValidateEnvelopeHeader(envelope, { requireCipherBase64: true });
-    if (!hdr.ok) {
-      return jsonResponse({ ok: false, code: hdr.code, error: hdr.error }, hdr.status);
-    }
+    let envelope = null;
+    let hdr = null;
+    let payloadBytesBuf = null;
+    let actualPayloadSha = "";
 
-    let cipherBytes;
-    try {
-      cipherBytes = base64ToBytes(hdr.cipherB64);
-    } catch {
-      return jsonResponse(
-        { ok: false, code: "MALFORMED_ENVELOPE", error: "Envelope contains invalid base64 ciphertext" },
-        400
-      );
-    }
-
-    if (cipherBytes.byteLength === 0) {
-      return jsonResponse(
-        { ok: false, code: "CIPHERTEXT_SIZE_INVALID", error: "Ciphertext cannot be empty" },
-        400
-      );
-    }
-    if (cipherBytes.byteLength > MAX_JSON_CIPHERTEXT_BYTES) {
-      return jsonResponse(
-        {
-          ok: false,
-          code: "USE_BINARY_UPLOAD",
-          maxJsonCiphertextBytes: MAX_JSON_CIPHERTEXT_BYTES,
-          binaryUploadEndpoint: "/v1/submissions/uploads",
-          error: `Ciphertext (${cipherBytes.byteLength} bytes) exceeds ${Math.round(MAX_JSON_CIPHERTEXT_BYTES / (1024 * 1024))} MiB JSON fast-path cap — use POST /v1/submissions/uploads`,
-        },
-        413
-      );
-    }
-
-    // Refuse raw ZIP magic disguised inside ciphertextBytes
-    if (isRawZipMagicBytes(cipherBytes)) {
-      return jsonResponse(
-        { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected inside ciphertext field" },
-        400
-      );
-    }
-
-    const actualCipherSha = await sha256Hex(cipherBytes);
-    if (!constantTimeHexEqual(actualCipherSha, hdr.cipherShaClaim)) {
-      return jsonResponse(
-        { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
-        400
-      );
-    }
-
-    // Verify envelope measurement matches active gateway enclave measurement when configured
-    if (HEX_64_RX.test(expectedMeas256)) {
-      const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
-      const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
-      if (!ok256 && !ok384) {
+    if (isStandard) {
+      if (body.envelope !== undefined || body.envelopeHeader !== undefined) {
         return jsonResponse(
           {
             ok: false,
-            code: "MEASUREMENT_MISMATCH",
-            error: "Envelope TEE measurement does not match active judge enclave",
+            code: "INVALID_STANDARD_PAYLOAD",
+            error: "Standard submission must not include an encrypted TEE envelope",
           },
-          409
+          400
         );
+      }
+      const claimedSha = String(body.packageSha256 || "").trim().toLowerCase();
+      const pkgB64 = typeof body.packageBase64 === "string" ? body.packageBase64 : "";
+      if (!pkgB64 || !HEX_64_RX.test(claimedSha)) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_STANDARD_PAYLOAD",
+            error: "Standard submission requires packageBase64 and 64-hex packageSha256",
+          },
+          400
+        );
+      }
+      try {
+        payloadBytesBuf = base64ToBytes(pkgB64);
+      } catch {
+        return jsonResponse(
+          { ok: false, code: "INVALID_STANDARD_PAYLOAD", error: "Standard submission contains invalid base64 packageBase64" },
+          400
+        );
+      }
+      if (payloadBytesBuf.byteLength > MAX_JSON_CIPHERTEXT_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "USE_BINARY_UPLOAD",
+            maxJsonCiphertextBytes: MAX_JSON_CIPHERTEXT_BYTES,
+            binaryUploadEndpoint: "/v1/submissions/uploads",
+            error: `Package (${payloadBytesBuf.byteLength} bytes) exceeds ${Math.round(MAX_JSON_CIPHERTEXT_BYTES / (1024 * 1024))} MiB JSON fast-path cap — use POST /v1/submissions/uploads`,
+          },
+          413
+        );
+      }
+      if (payloadBytesBuf.byteLength < MIN_ZIP_BYTES) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_SUBMISSION_ZIP", error: "Standard submission package is too small to be a valid .zip archive" },
+          400
+        );
+      }
+      if (
+        body.packageBytes !== undefined &&
+        (!Number.isSafeInteger(body.packageBytes) || body.packageBytes !== payloadBytesBuf.byteLength)
+      ) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "PACKAGE_SIZE_MISMATCH",
+            error: `Declared packageBytes (${String(body.packageBytes)}) does not match decoded length (${payloadBytesBuf.byteLength})`,
+          },
+          400
+        );
+      }
+      if (!isRawZipMagicBytes(payloadBytesBuf)) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_SUBMISSION_ZIP", error: "Standard submission payload must be a valid .zip archive starting with PK\\x03\\x04" },
+          400
+        );
+      }
+      actualPayloadSha = await sha256Hex(payloadBytesBuf);
+      if (!constantTimeHexEqual(actualPayloadSha, claimedSha)) {
+        return jsonResponse(
+          { ok: false, code: "PACKAGE_SHA_MISMATCH", error: "Standard package SHA-256 integrity mismatch" },
+          400
+        );
+      }
+    } else {
+      if (body.packageBase64 !== undefined || body.packageBytes !== undefined || body.packageSha256 !== undefined) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "UNENCRYPTED_PAYLOAD_REJECTED",
+            error: "Confidential channel accepts encrypted TEE envelopes only (plain package fields forbidden)",
+          },
+          400
+        );
+      }
+      envelope = body.envelope;
+      hdr = parseAndValidateEnvelopeHeader(envelope, { requireCipherBase64: true });
+      if (!hdr.ok) {
+        return jsonResponse({ ok: false, code: hdr.code, error: hdr.error }, hdr.status);
+      }
+
+      try {
+        payloadBytesBuf = base64ToBytes(hdr.cipherB64);
+      } catch {
+        return jsonResponse(
+          { ok: false, code: "MALFORMED_ENVELOPE", error: "Envelope contains invalid base64 ciphertext" },
+          400
+        );
+      }
+
+      if (payloadBytesBuf.byteLength === 0) {
+        return jsonResponse(
+          { ok: false, code: "CIPHERTEXT_SIZE_INVALID", error: "Ciphertext cannot be empty" },
+          400
+        );
+      }
+      if (payloadBytesBuf.byteLength > MAX_JSON_CIPHERTEXT_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "USE_BINARY_UPLOAD",
+            maxJsonCiphertextBytes: MAX_JSON_CIPHERTEXT_BYTES,
+            binaryUploadEndpoint: "/v1/submissions/uploads",
+            error: `Ciphertext (${payloadBytesBuf.byteLength} bytes) exceeds ${Math.round(MAX_JSON_CIPHERTEXT_BYTES / (1024 * 1024))} MiB JSON fast-path cap — use POST /v1/submissions/uploads`,
+          },
+          413
+        );
+      }
+
+      // Refuse raw ZIP magic disguised inside ciphertextBytes
+      if (isRawZipMagicBytes(payloadBytesBuf)) {
+        return jsonResponse(
+          { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected inside ciphertext field" },
+          400
+        );
+      }
+
+      actualPayloadSha = await sha256Hex(payloadBytesBuf);
+      if (!constantTimeHexEqual(actualPayloadSha, hdr.cipherShaClaim)) {
+        return jsonResponse(
+          { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+          400
+        );
+      }
+
+      // Verify envelope measurement matches active gateway enclave measurement when configured
+      if (HEX_64_RX.test(expectedMeas256)) {
+        const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
+        const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
+        if (!ok256 && !ok384) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "MEASUREMENT_MISMATCH",
+              error: "Envelope TEE measurement does not match active judge enclave",
+            },
+            409
+          );
+        }
       }
     }
 
     // Resolve team slug and enforce team-token ownership isolation
     const explicitTeam = String(
-      body.team ?? (envelope.metadata && envelope.metadata.teamId) ?? ""
+      body.team ?? (!isStandard && envelope && envelope.metadata && envelope.metadata.teamId) ?? ""
     ).trim();
     if (explicitTeam && !isValidTeamSlug(explicitTeam)) {
       return jsonResponse(
@@ -2616,39 +2814,80 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const submissionId = `sub_${utc8Day.replace(/-/g, "")}_${randomHex(8)}`;
     const receivedAt = new Date(nowMs).toISOString();
     const isBattleBoard = BATTLE_BOARD_IDS.has(board);
-    const envelopeJson = JSON.stringify(envelope);
-    const cipherChunks = await storeCiphertextEnvelope(store, submissionId, envelopeJson, {
-      permanent: isBattleBoard,
-    });
-
+    const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
     const newUsed = prevUsed + costPoints;
-    const meta = {
-      submissionId,
-      status: isBattleBoard ? "queued_qualifier_tt" : "queued_ciphertext",
-      enclaveMode,
-      phase: seasonPhase,
-      board,
-      ...(trackId ? { trackId } : {}),
-      team,
-      engineId: String(body.engineId || "rekart_phys"),
-      kartId: body.kartId ? String(body.kartId) : null,
-      envelopeSchema: envelope.schema,
-      measurementSha256: String(hdr.envMeas256 || ""),
-      ciphertextBytes: cipherBytes.byteLength,
-      ciphertextSha256: actualCipherSha,
-      storageBackend: "kv-json",
-      uploadMode: "json_small",
-      sha256VerificationMode: "full_digest",
-      cipherChunks,
-      costPoints,
-      retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
-      qualifierRequired: isBattleBoard,
-      utc8Day,
-      receivedAt,
-    };
+
+    let meta;
+    if (isStandard) {
+      if (store) {
+        const rawSlice = payloadBytesBuf.buffer.slice(
+          payloadBytesBuf.byteOffset,
+          payloadBytesBuf.byteOffset + payloadBytesBuf.byteLength
+        );
+        await store.put(`pkg_bin:${submissionId}:0`, rawSlice, metaPutOpts);
+      }
+      meta = {
+        submissionId,
+        status: isBattleBoard ? "queued_qualifier_tt" : "queued_standard_instant",
+        privacyMode: PRIVACY_MODE_STANDARD,
+        queueTier: QUEUE_TIER_STANDARD,
+        payloadKind: "standard_zip",
+        standardPrivacyAcknowledged: true,
+        enclaveMode,
+        phase: seasonPhase,
+        board,
+        ...(trackId ? { trackId } : {}),
+        team,
+        engineId: String(body.engineId || "rekart_phys"),
+        kartId: body.kartId ? String(body.kartId) : null,
+        packageBytes: payloadBytesBuf.byteLength,
+        packageSha256: actualPayloadSha,
+        storageBackend: "kv-binary",
+        uploadMode: "json_small",
+        sha256VerificationMode: "full_digest",
+        partCount: 1,
+        costPoints,
+        retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+        qualifierRequired: isBattleBoard,
+        utc8Day,
+        receivedAt,
+      };
+    } else {
+      const envelopeJson = JSON.stringify(envelope);
+      const cipherChunks = await storeCiphertextEnvelope(store, submissionId, envelopeJson, {
+        permanent: isBattleBoard,
+      });
+      meta = {
+        submissionId,
+        status: isBattleBoard ? "queued_qualifier_tt" : "queued_ciphertext",
+        privacyMode: PRIVACY_MODE_CONFIDENTIAL,
+        queueTier: QUEUE_TIER_CONFIDENTIAL,
+        payloadKind: "tee_ciphertext",
+        nextBatchAtUtc8: computeNextConfidentialBatchUtc8(nowMs),
+        enclaveMode,
+        phase: seasonPhase,
+        board,
+        ...(trackId ? { trackId } : {}),
+        team,
+        engineId: String(body.engineId || "rekart_phys"),
+        kartId: body.kartId ? String(body.kartId) : null,
+        envelopeSchema: envelope.schema,
+        measurementSha256: String(hdr.envMeas256 || ""),
+        ciphertextBytes: payloadBytesBuf.byteLength,
+        ciphertextSha256: actualPayloadSha,
+        storageBackend: "kv-json",
+        uploadMode: "json_small",
+        sha256VerificationMode: "full_digest",
+        cipherChunks,
+        costPoints,
+        retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+        qualifierRequired: isBattleBoard,
+        utc8Day,
+        receivedAt,
+      };
+    }
 
     if (store) {
-      const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
       await store.put(`meta:${submissionId}`, JSON.stringify(meta), metaPutOpts);
       await store.put(quotaKey, JSON.stringify({ used: newUsed, updatedAt: receivedAt }), {
         expirationTtl: 48 * 3600,
@@ -2710,6 +2949,14 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    const privacyRes = resolveRequestPrivacyMode(body);
+    if (!privacyRes.ok) {
+      return jsonResponse({ ok: false, code: privacyRes.code, error: privacyRes.error }, privacyRes.status);
+    }
+    const privacyMode = privacyRes.privacyMode;
+    const isStandard = privacyMode === PRIVACY_MODE_STANDARD;
+    const queueTier = isStandard ? QUEUE_TIER_STANDARD : QUEUE_TIER_CONFIDENTIAL;
+
     const board = String(body.board || "").trim();
     if (!Object.prototype.hasOwnProperty.call(BOARD_COSTS, board)) {
       return jsonResponse(
@@ -2739,41 +2986,105 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       trackId = rawTrack;
     }
 
-    const envelopeHeader = body.envelopeHeader;
-    const hdr = parseAndValidateEnvelopeHeader(envelopeHeader, { forbidCipherBase64: true });
-    if (!hdr.ok) {
-      return jsonResponse({ ok: false, code: hdr.code, error: hdr.error }, hdr.status);
-    }
+    let envelopeHeader = null;
+    let hdr = null;
+    let declaredPayloadBytes = 0;
+    let declaredPayloadSha = "";
 
-    const ciphertextBytes = hdr.cipherBytesClaim;
-    if (!Number.isSafeInteger(ciphertextBytes) || ciphertextBytes <= 0 || ciphertextBytes > MAX_PACKAGE_BYTES) {
-      return jsonResponse(
-        {
-          ok: false,
-          code: "CIPHERTEXT_SIZE_INVALID",
-          error: `ciphertextBytes (${String(ciphertextBytes)}) outside allowed range (1..${MAX_PACKAGE_BYTES})`,
-        },
-        ciphertextBytes > MAX_PACKAGE_BYTES ? 413 : 400
-      );
-    }
-
-    if (HEX_64_RX.test(expectedMeas256)) {
-      const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
-      const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
-      if (!ok256 && !ok384) {
+    if (isStandard) {
+      if (body.envelopeHeader !== undefined || body.envelope !== undefined || body.packageBase64 !== undefined) {
         return jsonResponse(
           {
             ok: false,
-            code: "MEASUREMENT_MISMATCH",
-            error: "Envelope TEE measurement does not match active judge enclave",
+            code: "INVALID_STANDARD_PAYLOAD",
+            error: "Standard binary upload init requires packageBytes + packageSha256 only (no envelope or base64)",
           },
-          409
+          400
         );
       }
+      const pkgBytes = body.packageBytes;
+      if (typeof pkgBytes === "number" && pkgBytes > MAX_PACKAGE_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "PACKAGE_TOO_LARGE",
+            error: `packageBytes (${pkgBytes}) exceeds max limit (${MAX_PACKAGE_BYTES})`,
+          },
+          413
+        );
+      }
+      if (!Number.isSafeInteger(pkgBytes) || pkgBytes < MIN_ZIP_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "PACKAGE_SIZE_INVALID",
+            error: `packageBytes (${String(pkgBytes)}) outside allowed range (${MIN_ZIP_BYTES}..${MAX_PACKAGE_BYTES})`,
+          },
+          400
+        );
+      }
+      const pkgSha = String(body.packageSha256 || "").trim().toLowerCase();
+      if (!HEX_64_RX.test(pkgSha)) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_STANDARD_PAYLOAD",
+            error: "Standard binary upload init requires 64-hex packageSha256",
+          },
+          400
+        );
+      }
+      declaredPayloadBytes = pkgBytes;
+      declaredPayloadSha = pkgSha;
+    } else {
+      if (body.packageBytes !== undefined || body.packageSha256 !== undefined || body.packageBase64 !== undefined) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "UNENCRYPTED_PAYLOAD_REJECTED",
+            error: "Confidential channel accepts encrypted TEE envelopeHeader only (plain package fields forbidden)",
+          },
+          400
+        );
+      }
+      envelopeHeader = body.envelopeHeader;
+      hdr = parseAndValidateEnvelopeHeader(envelopeHeader, { forbidCipherBase64: true });
+      if (!hdr.ok) {
+        return jsonResponse({ ok: false, code: hdr.code, error: hdr.error }, hdr.status);
+      }
+
+      const ciphertextBytes = hdr.cipherBytesClaim;
+      if (!Number.isSafeInteger(ciphertextBytes) || ciphertextBytes <= 0 || ciphertextBytes > MAX_PACKAGE_BYTES) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "CIPHERTEXT_SIZE_INVALID",
+            error: `ciphertextBytes (${String(ciphertextBytes)}) outside allowed range (1..${MAX_PACKAGE_BYTES})`,
+          },
+          ciphertextBytes > MAX_PACKAGE_BYTES ? 413 : 400
+        );
+      }
+
+      if (HEX_64_RX.test(expectedMeas256)) {
+        const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
+        const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
+        if (!ok256 && !ok384) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "MEASUREMENT_MISMATCH",
+              error: "Envelope TEE measurement does not match active judge enclave",
+            },
+            409
+          );
+        }
+      }
+      declaredPayloadBytes = ciphertextBytes;
+      declaredPayloadSha = hdr.cipherShaClaim;
     }
 
     const explicitTeam = String(
-      body.team ?? (envelopeHeader.metadata && envelopeHeader.metadata.teamId) ?? ""
+      body.team ?? (!isStandard && envelopeHeader && envelopeHeader.metadata && envelopeHeader.metadata.teamId) ?? ""
     ).trim();
     if (explicitTeam && !isValidTeamSlug(explicitTeam)) {
       return jsonResponse(
@@ -2831,31 +3142,48 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       uploadId,
       submissionId,
       uploadMode: uploadCaps.mode,
+      privacyMode,
+      queueTier,
+      payloadKind: isStandard ? "standard_zip" : "tee_ciphertext",
       team,
       board,
       ...(trackId ? { trackId } : {}),
       engineId: String(body.engineId || "rekart_phys"),
       kartId: body.kartId ? String(body.kartId) : null,
-      envelopeHeader,
-      envelopeSchema: envelopeHeader.schema,
-      measurementSha256: hdr.envMeas256,
-      ciphertextBytes,
-      ciphertextSha256: hdr.cipherShaClaim,
+      payloadBytes: declaredPayloadBytes,
+      payloadSha256: declaredPayloadSha,
+      ...(isStandard
+        ? {
+            standardPrivacyAcknowledged: true,
+            packageBytes: declaredPayloadBytes,
+            packageSha256: declaredPayloadSha,
+          }
+        : {
+            envelopeHeader,
+            envelopeSchema: envelopeHeader.schema,
+            measurementSha256: hdr.envMeas256,
+            ciphertextBytes: declaredPayloadBytes,
+            ciphertextSha256: declaredPayloadSha,
+          }),
       costPoints,
       createdAt: new Date(nowMs).toISOString(),
       expiresAtMs,
     };
 
+    const r2ObjectKey = isStandard
+      ? `standard/${submissionId}/submission.zip`
+      : `cipher/${submissionId}/payload.bin`;
+
     if (uploadCaps.mode === "r2_presigned_put") {
-      const r2Key = `cipher/${submissionId}/payload.bin`;
+      const r2Key = r2ObjectKey;
       const presigned = await createR2PresignedPutUrl({
         accountId: uploadCaps.r2Config.accountId,
         bucketName: uploadCaps.r2Config.bucketName,
         objectKey: r2Key,
         accessKeyId: uploadCaps.r2Config.accessKeyId,
         secretAccessKey: uploadCaps.r2Config.secretAccessKey,
-        contentLength: ciphertextBytes,
-        sha256HexDigest: hdr.cipherShaClaim,
+        contentLength: declaredPayloadBytes,
+        sha256HexDigest: declaredPayloadSha,
         expiresSec: R2_PRESIGNED_TTL_SECONDS,
         nowMs,
         s3Endpoint: uploadCaps.r2Config.s3Endpoint,
@@ -2870,6 +3198,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           ok: true,
           uploadId,
           submissionId,
+          privacyMode,
+          queueTier,
           uploadMode: "r2_presigned_put",
           putUrl: presigned.putUrl,
           putHeaders: presigned.putHeaders,
@@ -2882,18 +3212,21 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
 
     const chunkSizeBytes = uploadCaps.chunkBytes;
-    const partCount = Math.ceil(ciphertextBytes / chunkSizeBytes);
+    const partCount = Math.ceil(declaredPayloadBytes / chunkSizeBytes);
     let r2Key = null;
     let r2UploadId = null;
     if (uploadCaps.mode === "r2_multipart") {
-      r2Key = `cipher/${submissionId}/payload.bin`;
+      r2Key = r2ObjectKey;
       try {
         const mpu = await r2Bucket.createMultipartUpload(r2Key, {
           httpMetadata: { contentType: "application/octet-stream" },
           customMetadata: {
             submissionId,
             team,
-            ciphertextSha256: hdr.cipherShaClaim,
+            privacyMode,
+            ...(isStandard
+              ? { packageSha256: declaredPayloadSha }
+              : { ciphertextSha256: declaredPayloadSha }),
           },
         });
         r2UploadId = mpu.uploadId;
@@ -2921,6 +3254,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ok: true,
         uploadId,
         submissionId,
+        privacyMode,
+        queueTier,
         uploadMode: uploadCaps.mode,
         chunkSizeBytes,
         partCount,
@@ -2982,10 +3317,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    const isStandard = session.privacyMode === PRIVACY_MODE_STANDARD;
+    const declaredTotalBytes = Number(session.payloadBytes ?? (isStandard ? session.packageBytes : session.ciphertextBytes));
+    const declaredTotalSha = String(session.payloadSha256 || (isStandard ? session.packageSha256 : session.ciphertextSha256) || "");
     const chunkSize = Number(session.chunkSizeBytes);
     const expectedPartBytes =
       partIndex === Number(session.partCount) - 1
-        ? Number(session.ciphertextBytes) - partIndex * chunkSize
+        ? declaredTotalBytes - partIndex * chunkSize
         : chunkSize;
 
     const bounded = await readBoundedBinaryBody(req, chunkSize);
@@ -3007,12 +3345,27 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
-    // Refuse raw unencrypted ZIP plaintext header in part 0
-    if (partIndex === 0 && isRawZipMagicBytes(partBuf)) {
-      return jsonResponse(
-        { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected in binary part 0" },
-        400
-      );
+    // Channel-strict magic byte boundary on part 0:
+    //   - `confidential`: MUST reject raw unencrypted ZIP magic (`PK\x03\x04`)
+    //   - `standard`:     MUST require valid ZIP magic (`PK\x03\x04`)
+    if (partIndex === 0) {
+      if (isStandard) {
+        if (!isRawZipMagicBytes(partBuf)) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: "INVALID_SUBMISSION_ZIP",
+              error: "Standard submission binary part 0 must begin with valid .zip magic bytes (PK\\x03\\x04)",
+            },
+            400
+          );
+        }
+      } else if (isRawZipMagicBytes(partBuf)) {
+        return jsonResponse(
+          { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected in binary part 0" },
+          400
+        );
+      }
     }
 
     const actualPartSha = await sha256Hex(partBuf);
@@ -3025,9 +3378,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         );
       }
     }
-    if (Number(session.partCount) === 1 && !constantTimeHexEqual(actualPartSha, session.ciphertextSha256)) {
+    if (Number(session.partCount) === 1 && !constantTimeHexEqual(actualPartSha, declaredTotalSha)) {
       return jsonResponse(
-        { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+        {
+          ok: false,
+          code: isStandard ? "PACKAGE_SHA_MISMATCH" : "CIPHERTEXT_SHA_MISMATCH",
+          error: isStandard ? "Standard package SHA-256 integrity mismatch" : "Ciphertext SHA-256 integrity mismatch",
+        },
         400
       );
     }
@@ -3131,9 +3488,19 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    const isStandard = session.privacyMode === PRIVACY_MODE_STANDARD;
+    const declaredTotalBytes = Number(session.payloadBytes ?? (isStandard ? session.packageBytes : session.ciphertextBytes));
+    const declaredTotalSha = String(session.payloadSha256 || (isStandard ? session.packageSha256 : session.ciphertextSha256) || "");
+    const sizeErrCode = isStandard ? "PACKAGE_SIZE_INVALID" : "CIPHERTEXT_SIZE_INVALID";
+    const shaErrCode = isStandard ? "PACKAGE_SHA_MISMATCH" : "CIPHERTEXT_SHA_MISMATCH";
+    const shaErrMsg = isStandard ? "Standard package SHA-256 integrity mismatch" : "Ciphertext SHA-256 integrity mismatch";
+    const kvBinPrefix = isStandard ? "pkg_bin" : "cipher_bin";
+    const hasNativeDigestStream = typeof crypto !== "undefined" && typeof crypto.DigestStream === "function";
+
     const verifyFullMultipart =
-      Number(session.ciphertextBytes) <= MULTIPART_AUTO_FULL_SHA256_MAX_BYTES ||
-      String(env.VERIFY_MULTIPART_FULL_SHA256 || "") === "1";
+      declaredTotalBytes <= MULTIPART_AUTO_FULL_SHA256_MAX_BYTES ||
+      String(env.VERIFY_MULTIPART_FULL_SHA256 || "") === "1" ||
+      (isStandard && hasNativeDigestStream);
 
     const isBattleBoard = BATTLE_BOARD_IDS.has(session.board);
     const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
@@ -3150,23 +3517,29 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       const head = await r2Bucket.head(session.r2Key);
       if (!head) {
         return jsonResponse(
-          { ok: false, code: "UPLOAD_INCOMPLETE", error: "Ciphertext object has not been uploaded to R2 putUrl yet" },
+          {
+            ok: false,
+            code: "UPLOAD_INCOMPLETE",
+            error: isStandard
+              ? "Standard package object has not been uploaded to R2 putUrl yet"
+              : "Ciphertext object has not been uploaded to R2 putUrl yet",
+          },
           400
         );
       }
-      if (Number(head.size) !== Number(session.ciphertextBytes)) {
+      if (Number(head.size) !== declaredTotalBytes) {
         await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
         return jsonResponse(
           {
             ok: false,
-            code: "CIPHERTEXT_SIZE_INVALID",
-            error: `Uploaded R2 object size (${head.size} bytes) does not match declared ${session.ciphertextBytes} bytes`,
+            code: sizeErrCode,
+            error: `Uploaded R2 object size (${head.size} bytes) does not match declared ${declaredTotalBytes} bytes`,
           },
           400
         );
       }
 
-      // Range-read strictly the first 4 bytes to reject raw unencrypted ZIP magic (4 bytes RAM!)
+      // Range-read strictly the first 4 bytes to enforce channel magic-byte boundary (4 bytes RAM!)
       const prefixObj = await r2Bucket.get(session.r2Key, { range: { offset: 0, length: 4 } });
       if (!prefixObj) {
         return jsonResponse(
@@ -3175,7 +3548,19 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         );
       }
       const prefixBytes = new Uint8Array(await prefixObj.arrayBuffer());
-      if (isRawZipMagicBytes(prefixBytes)) {
+      if (isStandard) {
+        if (!isRawZipMagicBytes(prefixBytes)) {
+          await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+          return jsonResponse(
+            {
+              ok: false,
+              code: "INVALID_SUBMISSION_ZIP",
+              error: "Uploaded R2 standard object is not a valid .zip archive (missing PK\\x03\\x04 header)",
+            },
+            400
+          );
+        }
+      } else if (isRawZipMagicBytes(prefixBytes)) {
         await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
         return jsonResponse(
           { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected in uploaded R2 object" },
@@ -3185,10 +3570,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
       if (head.checksums && head.checksums.sha256) {
         const r2ShaHex = bytesToHex(new Uint8Array(head.checksums.sha256));
-        if (!constantTimeHexEqual(r2ShaHex, session.ciphertextSha256)) {
+        if (!constantTimeHexEqual(r2ShaHex, declaredTotalSha)) {
           await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
           return jsonResponse(
-            { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "R2 object SHA-256 checksum mismatch" },
+            { ok: false, code: shaErrCode, error: "R2 object SHA-256 checksum mismatch" },
             400
           );
         }
@@ -3199,10 +3584,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           return jsonResponse({ ok: false, code: "UPLOAD_INCOMPLETE", error: "Unable to read R2 object body" }, 400);
         }
         const actualSha = await hashReadableStreamSha256Hex(obj.body);
-        if (!constantTimeHexEqual(actualSha, session.ciphertextSha256)) {
+        if (!constantTimeHexEqual(actualSha, declaredTotalSha)) {
           await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
           return jsonResponse(
-            { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "R2 object SHA-256 integrity mismatch" },
+            { ok: false, code: shaErrCode, error: "R2 object SHA-256 integrity mismatch" },
             400
           );
         }
@@ -3235,13 +3620,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           400
         );
       }
-      if (totalBytes !== Number(session.ciphertextBytes)) {
+      if (totalBytes !== declaredTotalBytes) {
         await cleanupUploadSession(store, r2Bucket, session);
         return jsonResponse(
           {
             ok: false,
-            code: "CIPHERTEXT_SIZE_INVALID",
-            error: `Combined part size (${totalBytes} bytes) does not match declared ${session.ciphertextBytes} bytes`,
+            code: sizeErrCode,
+            error: `Combined part size (${totalBytes} bytes) does not match declared ${declaredTotalBytes} bytes`,
           },
           400
         );
@@ -3272,18 +3657,18 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           );
         }
         const head = await r2Bucket.head(session.r2Key);
-        if (!head || Number(head.size) !== Number(session.ciphertextBytes)) {
+        if (!head || Number(head.size) !== declaredTotalBytes) {
           await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
           return jsonResponse(
-            { ok: false, code: "CIPHERTEXT_SIZE_INVALID", error: "Completed R2 multipart size mismatch" },
+            { ok: false, code: sizeErrCode, error: "Completed R2 multipart size mismatch" },
             400
           );
         }
         if (partCount === 1) {
-          if (!constantTimeHexEqual(partRecs[0].sha256, session.ciphertextSha256)) {
+          if (!constantTimeHexEqual(partRecs[0].sha256, declaredTotalSha)) {
             await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
             return jsonResponse(
-              { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+              { ok: false, code: shaErrCode, error: shaErrMsg },
               400
             );
           }
@@ -3298,25 +3683,25 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             );
           }
           const actualSha = await hashReadableStreamSha256Hex(obj.body);
-          if (!constantTimeHexEqual(actualSha, session.ciphertextSha256)) {
+          if (!constantTimeHexEqual(actualSha, declaredTotalSha)) {
             await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
             return jsonResponse(
-              { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+              { ok: false, code: shaErrCode, error: shaErrMsg },
               400
             );
           }
           sha256VerificationMode = "full_digest";
         } else {
-          sha256VerificationMode = "per_part_verified_tee_gcm";
+          sha256VerificationMode = isStandard ? "per_part_verified_zip" : "per_part_verified_tee_gcm";
         }
       } else {
-        // kv_binary: single-pass streaming read from TTL-bounded `upload_bin:` -> promote to `cipher_bin:`
-        // (Peak Worker RAM <= 8 MiB; total KV ops for 64 MiB = 33, safe under Free-tier 50 subrequest cap!)
+        // kv_binary: single-pass streaming read from TTL-bounded `upload_bin:` -> promote to `cipher_bin:` / `pkg_bin:`
+        // (Peak Worker RAM <= 8 MiB; total KV ops for 64 MiB <= 35 on complete, <= 40 on rollback — safe under Free-tier 50 subrequest cap!)
         storageBackend = "kv-binary";
-        if (partCount === 1 && !constantTimeHexEqual(partRecs[0].sha256, session.ciphertextSha256)) {
+        if (partCount === 1 && !constantTimeHexEqual(partRecs[0].sha256, declaredTotalSha)) {
           await cleanupUploadSession(store, r2Bucket, session);
           return jsonResponse(
-            { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+            { ok: false, code: shaErrCode, error: shaErrMsg },
             400
           );
         }
@@ -3332,40 +3717,58 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
               if (hasher) await hasher.abort();
               if (!(await kvReadJson(store, `meta:${session.submissionId}`))) {
                 for (let j = 0; j < promotedCount; j += 1) {
-                  await store.delete(`cipher_bin:${session.submissionId}:${j}`);
+                  await store.delete(`${kvBinPrefix}:${session.submissionId}:${j}`);
                 }
               }
-              await cleanupUploadSession(store, r2Bucket, session);
+              // Staging `upload_part:`/`upload_bin:` keys already expire in 1h; skip deleting them to stay <= 40 KV subreqs.
+              await cleanupUploadSession(store, r2Bucket, session, { skipStagingKeyDeletes: true });
               return jsonResponse(
                 { ok: false, code: "UPLOAD_INCOMPLETE", error: `KV staging binary chunk ${i} missing` },
                 400
               );
             }
             if (hasher) await hasher.update(new Uint8Array(rawChunk));
-            await store.put(`cipher_bin:${session.submissionId}:${i}`, rawChunk, metaPutOpts);
+            await store.put(`${kvBinPrefix}:${session.submissionId}:${i}`, rawChunk, metaPutOpts);
             promotedCount += 1;
           }
           if (hasher) {
             const actualSha = await hasher.digestHex();
-            if (!constantTimeHexEqual(actualSha, session.ciphertextSha256)) {
+            if (!constantTimeHexEqual(actualSha, declaredTotalSha)) {
               hashOk = false;
               if (!(await kvReadJson(store, `meta:${session.submissionId}`))) {
                 for (let j = 0; j < promotedCount; j += 1) {
-                  await store.delete(`cipher_bin:${session.submissionId}:${j}`);
+                  await store.delete(`${kvBinPrefix}:${session.submissionId}:${j}`);
                 }
               }
-              await cleanupUploadSession(store, r2Bucket, session);
+              // Delete session key immediately; TTL-bounded staging keys auto-expire in 1h (keeps 64 MiB rollback <= 38 KV subreqs).
+              await cleanupUploadSession(store, r2Bucket, session, { skipStagingKeyDeletes: true });
               return jsonResponse(
-                { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+                { ok: false, code: shaErrCode, error: shaErrMsg },
                 400
               );
             }
           }
         } catch (err) {
           if (hasher && hashOk) await hasher.abort().catch(() => {});
+          if (promotedCount > 0) {
+            try {
+              if (!(await kvReadJson(store, `meta:${session.submissionId}`))) {
+                for (let j = 0; j < promotedCount; j += 1) {
+                  await store.delete(`${kvBinPrefix}:${session.submissionId}:${j}`).catch(() => {});
+                }
+              }
+            } catch {
+              // Best-effort cleanup on unexpected promotion failure
+            }
+          }
           throw err;
         }
-        sha256VerificationMode = partCount === 1 || needMultiPartHash ? "full_digest" : "per_part_verified_tee_gcm";
+        sha256VerificationMode =
+          partCount === 1 || needMultiPartHash
+            ? "full_digest"
+            : isStandard
+              ? "per_part_verified_zip"
+              : "per_part_verified_tee_gcm";
       }
     }
 
@@ -3379,10 +3782,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (freshUsed + costPoints > DAILY_COMPUTE_POINTS_LIMIT) {
       if (storageBackend === "kv-binary" && !(await kvReadJson(store, `meta:${session.submissionId}`))) {
         for (let i = 0; i < partCount; i += 1) {
-          await store.delete(`cipher_bin:${session.submissionId}:${i}`);
+          await store.delete(`${kvBinPrefix}:${session.submissionId}:${i}`);
         }
       }
-      await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: storageBackend === "r2" });
+      await cleanupUploadSession(store, r2Bucket, session, {
+        deleteR2Object: storageBackend === "r2",
+        skipStagingKeyDeletes: storageBackend === "kv-binary",
+      });
       return jsonResponse(
         {
           ok: false,
@@ -3399,34 +3805,69 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const receivedAt = new Date(nowMs).toISOString();
     const newUsed = freshUsed + costPoints;
 
-    const meta = {
-      submissionId: session.submissionId,
-      status: isBattleBoard ? "queued_qualifier_tt" : "queued_ciphertext",
-      enclaveMode,
-      phase: seasonPhase,
-      board: session.board,
-      ...(session.trackId ? { trackId: session.trackId } : {}),
-      team: session.team,
-      engineId: session.engineId,
-      kartId: session.kartId,
-      envelopeSchema: session.envelopeSchema,
-      measurementSha256: String(session.measurementSha256 || ""),
-      ciphertextBytes: Number(session.ciphertextBytes),
-      ciphertextSha256: session.ciphertextSha256,
-      storageBackend,
-      uploadMode: session.uploadMode,
-      sha256VerificationMode,
-      ...(session.r2Key ? { r2Key: session.r2Key } : {}),
-      partCount,
-      ...(partSha256s ? { partSha256s } : {}),
-      costPoints,
-      retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
-      qualifierRequired: isBattleBoard,
-      utc8Day,
-      receivedAt,
-    };
+    const meta = isStandard
+      ? {
+          submissionId: session.submissionId,
+          status: isBattleBoard ? "queued_qualifier_tt" : "queued_standard_instant",
+          privacyMode: PRIVACY_MODE_STANDARD,
+          queueTier: QUEUE_TIER_STANDARD,
+          payloadKind: "standard_zip",
+          standardPrivacyAcknowledged: true,
+          enclaveMode,
+          phase: seasonPhase,
+          board: session.board,
+          ...(session.trackId ? { trackId: session.trackId } : {}),
+          team: session.team,
+          engineId: session.engineId,
+          kartId: session.kartId,
+          packageBytes: declaredTotalBytes,
+          packageSha256: declaredTotalSha,
+          storageBackend,
+          uploadMode: session.uploadMode,
+          sha256VerificationMode,
+          ...(session.r2Key ? { r2Key: session.r2Key } : {}),
+          partCount,
+          ...(partSha256s ? { partSha256s } : {}),
+          costPoints,
+          retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+          qualifierRequired: isBattleBoard,
+          utc8Day,
+          receivedAt,
+        }
+      : {
+          submissionId: session.submissionId,
+          status: isBattleBoard ? "queued_qualifier_tt" : "queued_ciphertext",
+          privacyMode: PRIVACY_MODE_CONFIDENTIAL,
+          queueTier: QUEUE_TIER_CONFIDENTIAL,
+          payloadKind: "tee_ciphertext",
+          nextBatchAtUtc8: computeNextConfidentialBatchUtc8(nowMs),
+          enclaveMode,
+          phase: seasonPhase,
+          board: session.board,
+          ...(session.trackId ? { trackId: session.trackId } : {}),
+          team: session.team,
+          engineId: session.engineId,
+          kartId: session.kartId,
+          envelopeSchema: session.envelopeSchema,
+          measurementSha256: String(session.measurementSha256 || ""),
+          ciphertextBytes: declaredTotalBytes,
+          ciphertextSha256: declaredTotalSha,
+          storageBackend,
+          uploadMode: session.uploadMode,
+          sha256VerificationMode,
+          ...(session.r2Key ? { r2Key: session.r2Key } : {}),
+          partCount,
+          ...(partSha256s ? { partSha256s } : {}),
+          costPoints,
+          retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+          qualifierRequired: isBattleBoard,
+          utc8Day,
+          receivedAt,
+        };
 
-    await store.put(`cipher_hdr:${session.submissionId}`, JSON.stringify(session.envelopeHeader), metaPutOpts);
+    if (!isStandard) {
+      await store.put(`cipher_hdr:${session.submissionId}`, JSON.stringify(session.envelopeHeader), metaPutOpts);
+    }
     await store.put(`meta:${session.submissionId}`, JSON.stringify(meta), metaPutOpts);
     await store.put(quotaKey, JSON.stringify({ used: newUsed, updatedAt: receivedAt }), {
       expirationTtl: 48 * 3600,
@@ -3551,7 +3992,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           team,
           purgedCount,
           failedCount: failedIds.length,
-          error: "One or more R2-backed ciphertexts could not be purged because ARENA_R2 is unavailable",
+          error: "One or more R2-backed submissions could not be purged because ARENA_R2 is unavailable",
         },
         503
       );

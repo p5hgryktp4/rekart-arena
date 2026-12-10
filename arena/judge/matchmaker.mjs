@@ -80,8 +80,9 @@ function roundMixOffset(rowIdx, roundIdx, matchCount) {
 
 /**
  * Plan the daily full-pool 8-car battle schedule (default: `DAILY_BATTLE_ROUNDS = 6`
- * rounds per day, every 4 hours UTC) with balanced match partitioning, opponent mixing,
- * and symmetric 1..8 start grid-slot rotation across all currently active battle models.
+ * rounds per day, run across 3 daily 8-hour windows × 2 rounds at 04:00 / 12:00 / 20:00 UTC+8)
+ * with balanced match partitioning, opponent mixing, and symmetric 1..8 start grid-slot
+ * rotation across all currently active battle models.
  *
  * Teams may update their single active battle model anytime (costing 5 compute points);
  * re-planning from the updated active pool immediately includes the new submission on

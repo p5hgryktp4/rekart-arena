@@ -17,13 +17,16 @@ import { fileURLToPath } from "node:url";
 import {
   BINARY_UPLOAD_INIT_SCHEMA,
   BOARD_COSTS,
+  CONFIDENTIAL_BATCH_SCHEDULE,
   DAILY_COMPUTE_POINTS_LIMIT,
   KV_BINARY_CHUNK_BYTES,
   MAX_JSON_CIPHERTEXT_BYTES,
   MAX_PACKAGE_BYTES,
+  PRIVACY_MODES,
   R2_MULTIPART_CHUNK_BYTES,
   UPLOAD_REQUEST_SCHEMA,
   canonicalizeEmail,
+  computeNextConfidentialBatchUtc8,
   createR2PresignedPutUrl,
   createStreamingSha256,
   getUtc8DateKey,
@@ -35,6 +38,7 @@ import {
   encryptSubmissionForTee,
   submitSubmission,
   uploadEncryptedEnvelope,
+  uploadStandardPackage,
 } from "../cli/rekart-arena-submit.mjs";
 import {
   createAttestedSeasonKeyVault,
@@ -226,6 +230,13 @@ async function main() {
     const health = await healthRes.json();
     assert.equal(health.ok, true);
     assert.equal(health.decryptionPrivateKeyInGateway, false);
+    assert.deepEqual(health.privacyModes, PRIVACY_MODES);
+    assert.deepEqual(health.confidentialBatchSchedule, CONFIDENTIAL_BATCH_SCHEDULE);
+    assert.deepEqual(health.confidentialBatchSchedule, {
+      intervalHours: 8,
+      timezone: "UTC+8",
+      dailyRunsUtc8: ["04:00", "12:00", "20:00"],
+    });
     assert.equal(health.boards.all_tt, 20);
     assert.equal(health.limits.dailyComputePoints, DAILY_COMPUTE_POINTS_LIMIT);
 
@@ -259,6 +270,7 @@ async function main() {
     // 2b. Unauthenticated submission & purge MUST fail closed with HTTP 401
     const unauthUp = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "single_tt",
       team: "api-team",
@@ -278,6 +290,7 @@ async function main() {
     // 2c. Rival team token attempting to submit as api-team MUST fail with HTTP 403
     const crossTeamUp = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "single_tt",
       team: "api-team",
@@ -293,6 +306,7 @@ async function main() {
     // 3. Real CLI submitSubmission using 64-hex SHA-256 + Ed25519 root key + team Bearer token
     const up256 = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "single_tt",
       team: "api-team",
@@ -305,13 +319,20 @@ async function main() {
     });
     assert.equal(up256.ok, true, `SHA-256 upload failed: ${JSON.stringify(up256.errors)}`);
     assert.equal(up256.uploaded, true);
+    assert.equal(up256.privacyMode, "confidential");
+    assert.equal(up256.queueTier, "confidential_batch_8h");
+    assert.match(String(up256.nextBatchAtUtc8 || ""), /^\d{4}-\d{2}-\d{2}T(04|12|20):00:00\+08:00$/);
     assert.equal(up256.upload.status, 201);
+    assert.equal(up256.upload.receipt.privacyMode, "confidential");
+    assert.equal(up256.upload.receipt.queueTier, "confidential_batch_8h");
+    assert.equal(up256.upload.receipt.payloadKind, "tee_ciphertext");
     assert.equal(up256.upload.receipt.costPoints, BOARD_COSTS.single_tt);
     assert.equal(up256.upload.receipt.remainingPointsToday, 99);
 
     // 4. Real CLI submitSubmission using 96-hex SHA-384 + Ed25519 root key on all_tt (20 pts)
     const up384 = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "all_tt",
       team: "api-team",
@@ -326,7 +347,7 @@ async function main() {
     assert.equal(up384.upload.receipt.costPoints, 20);
     assert.equal(up384.upload.receipt.remainingPointsToday, 79);
 
-    // 5. Verify plaintext ZIP is fail-closed rejected (HTTP 400)
+    // 5. Verify plaintext ZIP is fail-closed rejected (HTTP 400) when privacyMode is omitted (legacy confidential)
     const badPlain = await fetchImpl("https://api.arena.rekart.racing/v1/submissions", {
       method: "POST",
       headers: {
@@ -357,6 +378,7 @@ async function main() {
     for (let i = 0; i < 3; i += 1) {
       const r = await submitSubmission({
         inputPath: RULE_BOT_DIR,
+        privacy: "confidential",
         endpoint: "https://api.arena.rekart.racing",
         board: "all_tt",
         team: "api-team",
@@ -371,6 +393,7 @@ async function main() {
     // Used so far: 1 + 20 + 60 = 81; next all_tt (20 pts) -> 101 > 100 -> 429!
     const overQuota = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "all_tt",
       team: "api-team",
@@ -431,6 +454,7 @@ async function main() {
       });
       const dottedUp = await submitSubmission({
         inputPath: RULE_BOT_DIR,
+        privacy: "confidential",
         endpoint: "https://api.arena.rekart.racing",
         board: "single_tt",
         team: dottedTeam,
@@ -486,6 +510,7 @@ async function main() {
 
       const badSubmit = await submitSubmission({
         inputPath: RULE_BOT_DIR,
+        privacy: "confidential",
         endpoint: "https://api.arena.rekart.racing",
         board: "single_tt",
         team: badSlug,
@@ -633,6 +658,7 @@ async function main() {
     // Minted upload apiToken immediately works for encrypted POST /v1/submissions!
     const liveSelfSubmit = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "single_tt",
       team: "Apex-OAuth.01",
@@ -730,6 +756,7 @@ async function main() {
     });
     const upSingleCustom = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "single_tt",
       trackId: "forest_R02",
@@ -747,6 +774,7 @@ async function main() {
 
     const upWeekly = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "weekly_tt",
       team: "board-team",
@@ -762,6 +790,7 @@ async function main() {
 
     const upBattleHard = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "battle_hard",
       team: "board-team",
@@ -781,6 +810,7 @@ async function main() {
     const excludedTrackId = ["trans", "Former", "_R01"].join("");
     const badTrackRes = await submitSubmission({
       inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
       endpoint: "https://api.arena.rekart.racing",
       board: "single_tt",
       trackId: excludedTrackId,
@@ -1712,9 +1742,629 @@ async function main() {
     decSeason.zeroize();
     vault.destroy();
 
+    // 20. Dual-Channel Privacy Isolation (`standard` instant vs `confidential` 8h batch) + UTC+8 Batch Boundaries
+    // 20a. Exact nextBatchAtUtc8 boundary verification (03:59 / 04:00 / 12:00 / 20:00 / 23:59 + year rollover)
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T03:59:00+08:00")),
+      "2026-12-10T04:00:00+08:00"
+    );
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T04:00:00+08:00")),
+      "2026-12-10T12:00:00+08:00"
+    );
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T12:00:00+08:00")),
+      "2026-12-10T20:00:00+08:00"
+    );
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T20:00:00+08:00")),
+      "2026-12-11T04:00:00+08:00"
+    );
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T23:59:00+08:00")),
+      "2026-12-11T04:00:00+08:00"
+    );
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-31T20:00:00+08:00")),
+      "2027-01-01T04:00:00+08:00"
+    );
+
+    const dualKv = createMemoryKv();
+    const dualR2 = createMemoryR2();
+    const dualEnvKv = makeMockEnv(dualKv);
+    const dualEnvR2Pre = {
+      ...makeMockEnv(createMemoryKv()),
+      ARENA_R2: dualR2,
+      R2_ACCOUNT_ID: "e529fc6bdd9d27765ecb431aeeeb8d17",
+      R2_BUCKET_NAME: "rekart-arena-ciphertexts",
+      R2_ACCESS_KEY_ID: "r2_dual_key",
+      R2_SECRET_ACCESS_KEY: "r2_dual_secret_0123456789abcdef",
+    };
+    const dualTeamToken = await mintTeamApiToken({
+      team: "dual-team",
+      secret: dualEnvKv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: expFuture,
+    });
+    const dualNowMs = Date.parse("2026-12-10T03:59:00+08:00");
+    let attestationFetchCount = 0;
+    const dualKvFetch = async (u, init = {}) => {
+      if (new URL(String(u)).pathname.includes("/attestation")) attestationFetchCount += 1;
+      return handleArenaApiRequest(new Request(u, init), dualEnvKv, dualNowMs);
+    };
+
+    // 20b. Fail-closed rejections: missing standardPrivacyAcknowledged, truthy string "true", invalid privacyMode,
+    //      plaintext sent to confidential, non-ZIP bytes sent to standard, bad packageSha256
+    const sampleZipBuf = Buffer.alloc(1024, 0x42);
+    sampleZipBuf[0] = 0x50; sampleZipBuf[1] = 0x4b; sampleZipBuf[2] = 0x03; sampleZipBuf[3] = 0x04;
+    const sampleZipSha = crypto.createHash("sha256").update(sampleZipBuf).digest("hex");
+
+    const noAckJson = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "standard",
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: sampleZipBuf.byteLength,
+        packageSha256: sampleZipSha,
+        packageBase64: sampleZipBuf.toString("base64"),
+      }),
+    });
+    assert.equal(noAckJson.status, 400);
+    assert.equal((await noAckJson.json()).code, "STANDARD_PRIVACY_ACK_REQUIRED");
+
+    const stringAckInit = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: "true", // must be strict boolean true!
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: sampleZipBuf.byteLength,
+        packageSha256: sampleZipSha,
+      }),
+    });
+    assert.equal(stringAckInit.status, 400);
+    assert.equal((await stringAckInit.json()).code, "STANDARD_PRIVACY_ACK_REQUIRED");
+
+    const badPrivacyMode = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "plaintext",
+        board: "single_tt",
+        team: "dual-team",
+      }),
+    });
+    assert.equal(badPrivacyMode.status, 400);
+    assert.equal((await badPrivacyMode.json()).code, "INVALID_PRIVACY_MODE");
+
+    // Plain package fields sent to confidential (or omitted privacyMode) MUST be rejected with HTTP 400
+    const plainToConf = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "confidential",
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: sampleZipBuf.byteLength,
+        packageSha256: sampleZipSha,
+        packageBase64: sampleZipBuf.toString("base64"),
+      }),
+    });
+    assert.equal(plainToConf.status, 400);
+    assert.equal((await plainToConf.json()).code, "UNENCRYPTED_PAYLOAD_REJECTED");
+
+    const plainOmittedMode = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: sampleZipBuf.byteLength,
+        packageSha256: sampleZipSha,
+        packageBase64: sampleZipBuf.toString("base64"),
+      }),
+    });
+    assert.equal(plainOmittedMode.status, 400);
+    assert.equal((await plainOmittedMode.json()).code, "UNENCRYPTED_PAYLOAD_REJECTED");
+
+    // Non-ZIP bytes sent to standard channel MUST be rejected (HTTP 400 INVALID_SUBMISSION_ZIP)
+    const nonZipBuf = Buffer.alloc(1024, 0x99);
+    const nonZipSha = crypto.createHash("sha256").update(nonZipBuf).digest("hex");
+    const nonZipStd = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: nonZipBuf.byteLength,
+        packageSha256: nonZipSha,
+        packageBase64: nonZipBuf.toString("base64"),
+      }),
+    });
+    assert.equal(nonZipStd.status, 400);
+    assert.equal((await nonZipStd.json()).code, "INVALID_SUBMISSION_ZIP");
+
+    // Bad packageSha256 on standard channel MUST be rejected (HTTP 400 PACKAGE_SHA_MISMATCH)
+    const badShaStd = await dualKvFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: sampleZipBuf.byteLength,
+        packageSha256: "f".repeat(64),
+        packageBase64: sampleZipBuf.toString("base64"),
+      }),
+    });
+    assert.equal(badShaStd.status, 400);
+    assert.equal((await badShaStd.json()).code, "PACKAGE_SHA_MISMATCH");
+
+    // 20c. Standard small submission via CLI submitSubmission (NO --expected-measurement, ZERO /v1/attestation calls!)
+    const stdSmall = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "standard",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "dual-team",
+      token: dualTeamToken,
+      skipVerify: true,
+      fetchImpl: dualKvFetch,
+    });
+    assert.equal(stdSmall.ok, true, `Standard small upload failed: ${JSON.stringify(stdSmall.errors)}`);
+    assert.equal(attestationFetchCount, 0, "Standard channel must NEVER fetch /v1/attestation");
+    assert.equal(stdSmall.privacyMode, "standard");
+    assert.equal(stdSmall.queueTier, "standard_instant");
+    assert.equal(stdSmall.nextBatchAtUtc8, null);
+    assert.equal(stdSmall.upload.status, 201);
+    assert.equal(stdSmall.upload.uploadMode, "json_small");
+    assert.equal(stdSmall.upload.receipt.privacyMode, "standard");
+    assert.equal(stdSmall.upload.receipt.queueTier, "standard_instant");
+    assert.equal(stdSmall.upload.receipt.payloadKind, "standard_zip");
+    assert.equal(stdSmall.upload.receipt.status, "queued_standard_instant");
+    assert.equal(stdSmall.upload.receipt.costPoints, 1);
+    assert.equal(stdSmall.upload.receipt.remainingPointsToday, 99);
+    assert.equal(dualKv._map.has(`pkg_bin:${stdSmall.upload.receipt.submissionId}:0`), true);
+    assert.equal(dualKv._map.has(`cipher_hdr:${stdSmall.upload.receipt.submissionId}`), false);
+
+    // 20d. Large 10 MiB standard ZIP via kv_binary (auto-routed > 4 MiB) + GET + DELETE + /purge verification
+    const bigStdZip = Buffer.alloc(10 * 1024 * 1024 + 512, 0x37);
+    bigStdZip[0] = 0x50; bigStdZip[1] = 0x4b; bigStdZip[2] = 0x03; bigStdZip[3] = 0x04;
+    const bigStdSha = crypto.createHash("sha256").update(bigStdZip).digest("hex");
+    const stdBigKv = await uploadStandardPackage("https://api.arena.rekart.racing", bigStdZip, {
+      board: "classic_tt",
+      team: "dual-team",
+      token: dualTeamToken,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: dualKvFetch,
+    });
+    assert.equal(stdBigKv.status, 201);
+    assert.equal(stdBigKv.uploadMode, "kv_binary");
+    assert.equal(stdBigKv.partCount, 2);
+    assert.equal(stdBigKv.receipt.privacyMode, "standard");
+    assert.equal(stdBigKv.receipt.queueTier, "standard_instant");
+    assert.equal(stdBigKv.receipt.payloadKind, "standard_zip");
+    assert.equal(stdBigKv.receipt.packageBytes, bigStdZip.byteLength);
+    assert.equal(stdBigKv.receipt.packageSha256, bigStdSha);
+    assert.equal(stdBigKv.receipt.sha256VerificationMode, "full_digest");
+    assert.equal(stdBigKv.receipt.remainingPointsToday, 94);
+    assert.equal(dualKv._map.has(`pkg_bin:${stdBigKv.receipt.submissionId}:0`), true);
+    assert.equal(dualKv._map.has(`pkg_bin:${stdBigKv.receipt.submissionId}:1`), true);
+
+    // Confidential submission at 03:59 UTC+8 returns exact nextBatchAtUtc8 = 04:00 UTC+8
+    const dualRootPemPath = path.join(tmpDir, "dual-root.pem");
+    fs.writeFileSync(dualRootPemPath, dualEnvKv.ATTESTATION_ROOT_PUBKEY_PEM, "utf8");
+    const confTimed = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "dual-team",
+      token: dualTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      rootKeyPath: dualRootPemPath,
+      nowMs: dualNowMs,
+      skipVerify: true,
+      fetchImpl: dualKvFetch,
+    });
+    assert.equal(confTimed.ok, true, JSON.stringify(confTimed.errors));
+    assert.equal(confTimed.privacyMode, "confidential");
+    assert.equal(confTimed.queueTier, "confidential_batch_8h");
+    assert.equal(confTimed.nextBatchAtUtc8, "2026-12-10T04:00:00+08:00");
+    assert.equal(confTimed.upload.receipt.nextBatchAtUtc8, "2026-12-10T04:00:00+08:00");
+
+    // GET + DELETE single standard submission + /purge wipes remaining standard & confidential submissions cleanly
+    const getStd = await dualKvFetch(`https://api.arena.rekart.racing/v1/submissions/${stdSmall.upload.receipt.submissionId}`, {
+      headers: { Authorization: `Bearer ${dualTeamToken}` },
+    });
+    assert.equal(getStd.status, 200);
+    assert.equal((await getStd.json()).submission.privacyMode, "standard");
+
+    const delStd = await dualKvFetch(`https://api.arena.rekart.racing/v1/submissions/${stdSmall.upload.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${dualTeamToken}` },
+    });
+    assert.equal(delStd.status, 200);
+    assert.equal(dualKv._map.has(`pkg_bin:${stdSmall.upload.receipt.submissionId}:0`), false);
+
+    const purgeDual = await dualKvFetch("https://api.arena.rekart.racing/v1/teams/dual-team/purge", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dualTeamToken}` },
+    });
+    assert.equal(purgeDual.status, 200);
+    assert.equal((await purgeDual.json()).purgedCount, 2); // stdBigKv + confTimed
+    for (const k of dualKv._map.keys()) {
+      assert.equal(k.startsWith("pkg_bin:"), false, `Unpurged standard pkg_bin chunk: ${k}`);
+      assert.equal(k.startsWith("cipher:"), false, `Unpurged cipher entry: ${k}`);
+    }
+
+    // 20e. Standard large ZIP via R2 presigned PUT (verifies standard/ prefix, PK\x03\x04 check, SHA-256, & DELETE)
+    const dualR2Fetch = async (urlStr, init = {}) => {
+      const u = new URL(String(urlStr));
+      if (u.hostname === "e529fc6bdd9d27765ecb431aeeeb8d17.r2.cloudflarestorage.com") {
+        const hdrs = new Headers(init.headers || {});
+        assert.equal(hdrs.get("Authorization"), null, "Bearer token must NEVER leak to R2 presigned URL");
+        const bodyBuf = Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body);
+        const actualShaBytes = crypto.createHash("sha256").update(bodyBuf).digest();
+        if (actualShaBytes.toString("base64") !== hdrs.get("x-amz-checksum-sha256")) {
+          return new Response("BadDigest", { status: 400 });
+        }
+        const key = decodeURIComponent(u.pathname.replace(/^\/rekart-arena-ciphertexts\//, ""));
+        dualR2.putDirect(key, bodyBuf, actualShaBytes);
+        return new Response(null, { status: 200 });
+      }
+      return handleArenaApiRequest(new Request(urlStr, init), dualEnvR2Pre, dualNowMs);
+    };
+    const stdR2Res = await uploadStandardPackage("https://api.arena.rekart.racing", bigStdZip, {
+      board: "battle_single",
+      team: "dual-team",
+      token: dualTeamToken,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: dualR2Fetch,
+    });
+    assert.equal(stdR2Res.status, 201);
+    assert.equal(stdR2Res.uploadMode, "r2_presigned_put");
+    assert.equal(stdR2Res.receipt.privacyMode, "standard");
+    assert.equal(stdR2Res.receipt.queueTier, "standard_instant");
+    assert.equal(stdR2Res.receipt.payloadKind, "standard_zip");
+    assert.ok(stdR2Res.receipt.r2Key.startsWith("standard/"), `Expected standard/ R2 prefix, got ${stdR2Res.receipt.r2Key}`);
+    assert.equal(dualR2._objects.has(stdR2Res.receipt.r2Key), true);
+    const delStdR2 = await dualR2Fetch(`https://api.arena.rekart.racing/v1/submissions/${stdR2Res.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${dualTeamToken}` },
+    });
+    assert.equal(delStdR2.status, 200);
+    assert.equal(dualR2._objects.has(stdR2Res.receipt.r2Key), false);
+
+    // Non-ZIP uploaded directly to R2 presigned PUT under standard mode MUST fail closed & delete R2 object!
+    const fakeStdInitRes = await dualR2Fetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        team: "dual-team",
+        packageBytes: nonZipBuf.byteLength,
+        packageSha256: nonZipSha,
+      }),
+    });
+    assert.equal(fakeStdInitRes.status, 201);
+    const fakeStdInit = await fakeStdInitRes.json();
+    const fakePutRes = await dualR2Fetch(fakeStdInit.putUrl, {
+      method: "PUT",
+      headers: fakeStdInit.putHeaders,
+      body: nonZipBuf,
+    });
+    assert.equal(fakePutRes.status, 200);
+    const fakeCompRes = await dualR2Fetch(`https://api.arena.rekart.racing${fakeStdInit.completeUrl}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${dualTeamToken}` },
+    });
+    assert.equal(fakeCompRes.status, 400);
+    assert.equal((await fakeCompRes.json()).code, "INVALID_SUBMISSION_ZIP");
+    assert.equal(dualR2._objects.size, 0, "Invalid non-ZIP R2 object must be deleted on /complete rejection");
+
+    // 20f. Standard R2 multipart (10 MiB, 2 parts) + part 0 non-ZIP fail-closed + 413 USE_BINARY_UPLOAD fallback
+    const dualMpuKv = createMemoryKv();
+    const dualMpuR2 = createMemoryR2();
+    const dualMpuEnv = {
+      ...makeMockEnv(dualMpuKv),
+      ARENA_R2: dualMpuR2,
+      VERIFY_MULTIPART_FULL_SHA256: "1",
+    };
+    const dualMpuFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), dualMpuEnv, dualNowMs);
+    const stdMpuRes = await uploadStandardPackage("https://api.arena.rekart.racing", bigStdZip, {
+      board: "hard_tt",
+      team: "dual-team",
+      token: dualTeamToken,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: dualMpuFetch,
+    });
+    assert.equal(stdMpuRes.status, 201);
+    assert.equal(stdMpuRes.uploadMode, "r2_multipart");
+    assert.equal(stdMpuRes.partCount, 2);
+    assert.equal(stdMpuRes.receipt.privacyMode, "standard");
+    assert.equal(stdMpuRes.receipt.queueTier, "standard_instant");
+    assert.equal(stdMpuRes.receipt.sha256VerificationMode, "full_digest");
+    assert.ok(stdMpuRes.receipt.r2Key.startsWith("standard/"));
+    assert.equal(dualMpuR2._objects.has(stdMpuRes.receipt.r2Key), true);
+
+    // Part 0 non-ZIP bytes rejected on binary part upload for standard mode
+    const badPartInit = await (
+      await dualMpuFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+        body: JSON.stringify({
+          schema: BINARY_UPLOAD_INIT_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board: "single_tt",
+          team: "dual-team",
+          packageBytes: nonZipBuf.byteLength,
+          packageSha256: nonZipSha,
+        }),
+      })
+    ).json();
+    const badStdPart0 = await dualMpuFetch(
+      `https://api.arena.rekart.racing/v1/submissions/uploads/${badPartInit.uploadId}/parts/0`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${dualTeamToken}`,
+          "Content-Type": "application/octet-stream",
+          "X-Chunk-Sha256": nonZipSha,
+        },
+        body: nonZipBuf,
+      }
+    );
+    assert.equal(badStdPart0.status, 400);
+    assert.equal((await badStdPart0.json()).code, "INVALID_SUBMISSION_ZIP");
+
+    // Standard HTTP 413 USE_BINARY_UPLOAD auto-fallback on small package
+    let std413Count = 0;
+    const std413Fetch = async (u, init = {}) => {
+      if (init.method === "POST" && new URL(String(u)).pathname === "/v1/submissions") {
+        std413Count += 1;
+        return new Response(JSON.stringify({ ok: false, code: "USE_BINARY_UPLOAD", error: "Use binary upload" }), {
+          status: 413,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return dualMpuFetch(u, init);
+    };
+    const stdFallbackRes = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+      board: "single_tt",
+      team: "dual-team",
+      token: dualTeamToken,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: std413Fetch,
+    });
+    assert.equal(std413Count, 1);
+    assert.equal(stdFallbackRes.status, 201);
+    assert.equal(stdFallbackRes.uploadMode, "r2_multipart");
+    assert.equal(stdFallbackRes.receipt.privacyMode, "standard");
+
+    // 20g. Regression checks: computeNextConfidentialBatchUtc8(null|""|NaN), kv_binary standard part 0 non-ZIP,
+    //      and 64 MiB (8-part) kv_binary KV subrequest budget (< 50 Free-tier cap on complete + SHA mismatch + late quota rollback)
+    for (const badTs of [null, "", undefined, Number.NaN]) {
+      const fallbackBatch = computeNextConfidentialBatchUtc8(badTs);
+      assert.ok(
+        Date.parse(fallbackBatch) > Date.now() - 1000,
+        `computeNextConfidentialBatchUtc8(${JSON.stringify(badTs)}) must fall back to current time, got ${fallbackBatch}`
+      );
+      assert.equal(fallbackBatch.startsWith("1970-"), false, "Must never coerce null/empty timestamp to epoch 1970");
+    }
+
+    // Standard kv_binary part 0 non-ZIP rejected before staging upload_bin:
+    const badKvStdInit = await (
+      await dualKvFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${dualTeamToken}` },
+        body: JSON.stringify({
+          schema: BINARY_UPLOAD_INIT_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board: "single_tt",
+          team: "dual-team",
+          packageBytes: nonZipBuf.byteLength,
+          packageSha256: nonZipSha,
+        }),
+      })
+    ).json();
+    const badKvStdPart0 = await dualKvFetch(
+      `https://api.arena.rekart.racing/v1/submissions/uploads/${badKvStdInit.uploadId}/parts/0`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${dualTeamToken}`,
+          "Content-Type": "application/octet-stream",
+          "X-Chunk-Sha256": nonZipSha,
+        },
+        body: nonZipBuf,
+      }
+    );
+    assert.equal(badKvStdPart0.status, 400);
+    assert.equal((await badKvStdPart0.json()).code, "INVALID_SUBMISSION_ZIP");
+    assert.equal(dualKv._map.has(`upload_bin:${badKvStdInit.uploadId}:0`), false);
+
+    // 64 MiB (8 x 8 MiB) kv_binary KV subrequest budget verification
+    const makeCountingKv = () => {
+      const inner = createMemoryKv();
+      let ops = 0;
+      let quotaReadHook = null;
+      return {
+        _inner: inner,
+        resetOps() {
+          ops = 0;
+        },
+        getOps() {
+          return ops;
+        },
+        setQuotaReadHook(fn) {
+          quotaReadHook = fn;
+        },
+        async get(key, type) {
+          ops += 1;
+          if (quotaReadHook && String(key).startsWith("quota:")) {
+            const override = quotaReadHook(key);
+            if (override !== undefined) return override;
+          }
+          return inner.get(key, type);
+        },
+        async put(key, value, opts) {
+          ops += 1;
+          return inner.put(key, value, opts);
+        },
+        async delete(key) {
+          ops += 1;
+          return inner.delete(key);
+        },
+      };
+    };
+
+    const budgetKv = makeCountingKv();
+    const budgetEnv = {
+      ...makeMockEnv(budgetKv),
+      VERIFY_MULTIPART_FULL_SHA256: "1",
+    };
+    const budgetFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), budgetEnv, dualNowMs);
+    const budgetToken = await mintTeamApiToken({
+      team: "budget-team",
+      secret: budgetEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: expFuture,
+    });
+    const part8MiBZip = Buffer.alloc(KV_BINARY_CHUNK_BYTES, 0x33);
+    part8MiBZip[0] = 0x50;
+    part8MiBZip[1] = 0x4b;
+    part8MiBZip[2] = 0x03;
+    part8MiBZip[3] = 0x04;
+    const part8MiBTail = Buffer.alloc(KV_BINARY_CHUNK_BYTES, 0x44);
+    const part0Sha = crypto.createHash("sha256").update(part8MiBZip).digest("hex");
+    const partTailSha = crypto.createHash("sha256").update(part8MiBTail).digest("hex");
+    const full64Hasher = crypto.createHash("sha256");
+    full64Hasher.update(part8MiBZip);
+    for (let i = 1; i < 8; i += 1) full64Hasher.update(part8MiBTail);
+    const full64Sha = full64Hasher.digest("hex");
+    const full64Bytes = KV_BINARY_CHUNK_BYTES * 8; // exactly 64 MiB
+
+    const uploadAll8Parts = async ({ declaredSha, board = "battle_single" }) => {
+      const initRes = await budgetFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${budgetToken}` },
+        body: JSON.stringify({
+          schema: BINARY_UPLOAD_INIT_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board,
+          team: "budget-team",
+          packageBytes: full64Bytes,
+          packageSha256: declaredSha,
+        }),
+      });
+      assert.equal(initRes.status, 201);
+      const initJson = await initRes.json();
+      assert.equal(initJson.uploadMode, "kv_binary");
+      assert.equal(initJson.partCount, 8);
+      for (let i = 0; i < 8; i += 1) {
+        const chunk = i === 0 ? part8MiBZip : part8MiBTail;
+        const cSha = i === 0 ? part0Sha : partTailSha;
+        const putRes = await budgetFetch(
+          `https://api.arena.rekart.racing/v1/submissions/uploads/${initJson.uploadId}/parts/${i}`,
+          {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${budgetToken}`,
+              "Content-Type": "application/octet-stream",
+              "X-Chunk-Sha256": cSha,
+            },
+            body: chunk,
+          }
+        );
+        assert.equal(putRes.status, 200);
+      }
+      return initJson;
+    };
+
+    // (a) 64 MiB kv_binary success -> <= 35 KV ops (< 50 CF Free-tier cap)
+    const ok64Init = await uploadAll8Parts({ declaredSha: full64Sha });
+    budgetKv.resetOps();
+    const ok64Comp = await budgetFetch(`https://api.arena.rekart.racing${ok64Init.completeUrl}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${budgetToken}` },
+    });
+    const ok64Ops = budgetKv.getOps();
+    assert.equal(ok64Comp.status, 201);
+    const ok64Body = await ok64Comp.json();
+    assert.equal(ok64Body.sha256VerificationMode, "full_digest");
+    assert.ok(ok64Ops <= 35, `64 MiB kv_binary /complete success used ${ok64Ops} KV ops (must be <= 35)`);
+    assert.equal(budgetKv._inner._map.has(`pkg_bin:${ok64Init.submissionId}:7`), true);
+
+    // (b) 64 MiB kv_binary SHA-256 mismatch rollback -> <= 40 KV ops (< 50), upload session closed & 0 pkg_bin leaked
+    const badSha64Init = await uploadAll8Parts({ declaredSha: "f".repeat(64) });
+    budgetKv.resetOps();
+    const badSha64Comp = await budgetFetch(`https://api.arena.rekart.racing${badSha64Init.completeUrl}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${budgetToken}` },
+    });
+    const badSha64Ops = budgetKv.getOps();
+    assert.equal(badSha64Comp.status, 400);
+    assert.equal((await badSha64Comp.json()).code, "PACKAGE_SHA_MISMATCH");
+    assert.ok(badSha64Ops <= 40, `64 MiB kv_binary SHA mismatch rollback used ${badSha64Ops} KV ops (must be <= 40 < 50)`);
+    assert.equal(budgetKv._inner._map.has(`upload:${badSha64Init.uploadId}`), false, "upload session must be deleted on rollback");
+    for (let i = 0; i < 8; i += 1) {
+      assert.equal(
+        budgetKv._inner._map.has(`pkg_bin:${badSha64Init.submissionId}:${i}`),
+        false,
+        `Promoted pkg_bin chunk ${i} leaked after SHA mismatch rollback`
+      );
+    }
+
+    // (c) 64 MiB kv_binary post-promotion late quota 429 rollback -> <= 40 KV ops (< 50), upload closed & 0 pkg_bin leaked
+    const quotaRaceInit = await uploadAll8Parts({ declaredSha: full64Sha, board: "battle_single" });
+    let quotaReads = 0;
+    budgetKv.setQuotaReadHook(() => {
+      quotaReads += 1;
+      return quotaReads === 1 ? JSON.stringify({ used: 5 }) : JSON.stringify({ used: 99 });
+    });
+    budgetKv.resetOps();
+    const quotaRaceComp = await budgetFetch(`https://api.arena.rekart.racing${quotaRaceInit.completeUrl}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${budgetToken}` },
+    });
+    const quotaRaceOps = budgetKv.getOps();
+    budgetKv.setQuotaReadHook(null);
+    assert.equal(quotaRaceComp.status, 429);
+    assert.equal((await quotaRaceComp.json()).code, "QUOTA_EXCEEDED");
+    assert.ok(quotaRaceOps <= 40, `64 MiB kv_binary late quota rollback used ${quotaRaceOps} KV ops (must be <= 40 < 50)`);
+    assert.equal(budgetKv._inner._map.has(`upload:${quotaRaceInit.uploadId}`), false);
+    for (let i = 0; i < 8; i += 1) {
+      assert.equal(
+        budgetKv._inner._map.has(`pkg_bin:${quotaRaceInit.submissionId}:${i}`),
+        false,
+        `Promoted pkg_bin chunk ${i} leaked after late quota 429 rollback`
+      );
+    }
+
     realEnclave.destroy();
 
-    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
+    console.log("PASS arena/api (health + dual privacyModes & 8h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 8h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -37,7 +37,14 @@ node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
 ```
 
-### B. Official Tracks (BYOA), Registration & Zero-Knowledge Upload
+### B. Official Tracks (BYOA), Registration & Dual-Channel Upload
+
+> **Required Before Upload (Humans & AI Assistants) — `--privacy` Has No Default**
+>
+> Every live upload MUST pass `--privacy <standard|confidential>` explicitly (omitting it fails closed with `PRIVACY_MODE_REQUIRED`):
+> - `--privacy standard`: uploads unencrypted `.zip` over HTTPS for **immediate scoring** on standard CPU workers (no `--expected-measurement` needed; organizer server can access the model, promises no redistribution, supports one-click delete/purge anytime).
+> - `--privacy confidential`: verifies hardware attestation (`--expected-measurement` required) and encrypts locally so **even organizers never see plaintext**; evaluated in **scheduled 8-hour SEV-SNP batches** (`04:00` / `12:00` / `20:00 UTC+8`; 8-car battles run 2 rounds × 3 batches = 6 rounds/day).
+> - **AI Assistants**: NEVER choose `--privacy` on the user's behalf. Present both options and their privacy vs. latency trade-offs first, and only run `upload` after explicit user confirmation.
 
 ```sh
 # 0. Register anonymously on https://arena.rekart.racing/#/leaderboard via email verification code (no GitHub account required) or GitHub login
@@ -59,19 +66,26 @@ node arena/cli/rekart-arena.mjs prepare \
   --out ./my_submission \
   --verify
 
-# 3. Verify TEE hardware attestation & encrypt locally (plaintext never leaves your machine)
-#    Offline envelope test:
+# 3. Upload (REQUIRED: explicit --privacy standard | confidential; add --dry-run to test without POSTing)
+#    Auto-loads ./.rekart-arena.env (or set REKART_ARENA_TOKEN in PowerShell / bash)
+#    Option 1 — Standard Instant Channel (unencrypted .zip over HTTPS, scored immediately):
+node arena/cli/rekart-arena.mjs upload ./my_submission \
+  --privacy standard \
+  --endpoint https://api.arena.rekart.racing \
+  --board classic_tt
+
+#    Option 2 — Confidential Hardware Channel (verify TEE attestation -> local encrypt -> 8h batch 04:00/12:00/20:00 UTC+8):
+node arena/cli/rekart-arena.mjs upload ./my_submission \
+  --privacy confidential \
+  --endpoint https://api.arena.rekart.racing \
+  --board classic_tt \
+  --expected-measurement <reproducible-judge-measurement-hex>
+
+#    Offline TEE ciphertext envelope test (confidential only):
 node arena/cli/rekart-arena.mjs submit ./submission.zip \
   --attestation ./attestation.json \
   --expected-measurement <reproducible-judge-measurement-hex> \
   --out ./encrypted-bundle.json
-
-#    Live HTTPS ciphertext upload once Stage 1 opens (auto-loads ./.rekart-arena.env; add --dry-run to test without POSTing):
-#    Or set REKART_ARENA_TOKEN in shell (PowerShell: $env:REKART_ARENA_TOKEN="..." | macOS/Linux: export REKART_ARENA_TOKEN="...")
-node arena/cli/rekart-arena.mjs upload ./my_submission \
-  --endpoint https://api.arena.rekart.racing \
-  --board classic_tt \
-  --expected-measurement <reproducible-judge-measurement-hex>
 ```
 
 ## Competition Specs & Hard Limits
@@ -84,8 +98,8 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
 | **Compute Budget (Route A)** | Unified `E2E P99 <= 10.0 ms` (hard kill `30.0 ms`, no split sampler/model gates), `obsBytes <= 256 KB` (native dtype), `hiddenStateBytes <= 64 KB` (multi-tensor GRU/LSTM), precompute `<= 5000 ms / 128 MB`, Model `<= 150M MACs`, sandbox RAM `1 GB` (1-core CPU ORT + WASM SIMD128 BVH) |
 | **Client Compatibility** | Official Client verified up to **`2026-11-26`** release (install the newest Official Client available for all 141 speed tracks & recent karts) |
 | **Season & Tiers** | 2-stage ongoing season (10-day discussion → permanent concurrent Time Trials & 8-Car Battles, monthly snapshots at month-end `24:00 UTC+8`); 6 adaptive tiers (`Challenger` → `Bronze`, top-down fill when sample size is small) |
-| **Daily Quota (8 Boards)** | `100` compute points / team / day (UTC+8): `single_tt` `1` (any of 141 speed tracks via `--track`), `weekly_tt` `2` (3 weekly random tracks rotated Mon `00:00 UTC+8`), `classic_tt` `5` (12 tracks), `hard_tt` `5` (19 tracks), `all_tt` `20` (141 tracks), `battle_single` / `battle_classic` / `battle_hard` `5` (32-slot active pool, free TT qualifier, bottom-8 relegation gauntlet, permanent ciphertext retention) |
-| **Model Security** | Client-side encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release + offline 1-Car-1-Sandbox RAM-only judge (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
+| **Daily Quota (8 Boards)** | `100` compute points / team / day (UTC+8): `single_tt` `1` (any of 141 speed tracks via `--track`), `weekly_tt` `2` (3 weekly random tracks rotated Mon `00:00 UTC+8`), `classic_tt` `5` (12 tracks), `hard_tt` `5` (19 tracks), `all_tt` `20` (141 tracks), `battle_single` / `battle_classic` / `battle_hard` `5` (32-slot active pool, free TT qualifier, bottom-8 relegation gauntlet, permanent model retention until purge) |
+| **Model Security** | Explicit per-upload choice (`--privacy`, no default): `standard` (unencrypted `.zip` over HTTPS, instant scoring) or `confidential` (local encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release, judged in 8-hour batches at `04:00 / 12:00 / 20:00 UTC+8`; 8-car battles run 2 rounds × 3 windows = 6 rounds/day, with any match containing >=1 confidential model running inside SEV-SNP). Same boards, same judge image, one-click delete/purge anytime (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
 | **Team Registration** | Anonymous Email Verification Code (no GitHub account required, protected by Cloudflare Turnstile) or optional GitHub login on [arena.rekart.racing/#/leaderboard](https://arena.rekart.racing/#/leaderboard), or CLI `rekart-arena register` — email & GitHub username are never stored or published; mints `REKART_ARENA_TOKEN` automatically |
 
 ## Migrating an Existing KartSim Model to ReKart (Low Cost)

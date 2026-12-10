@@ -1134,9 +1134,64 @@ export async function createSession() {
       const endpoint = `http://127.0.0.1:${port}`;
 
       try {
+        // 31-0. Omitting --privacy MUST fail closed with PRIVACY_MODE_REQUIRED (exit 1 + both options + AI assistant notice)
+        const noPrivRes = await submitSubmission({
+          inputPath: RULE_BOT_DIR,
+          endpoint,
+          board: "classic_tt",
+          token: "tok_secret_123",
+          expectedMeasurement: expectedMeas,
+          skipVerify: true,
+        });
+        assert.strictEqual(noPrivRes.ok, false);
+        assert.ok(hasErrorCode(noPrivRes, "PRIVACY_MODE_REQUIRED"), JSON.stringify(noPrivRes.errors));
+        const noPrivMsg = noPrivRes.errors[0].message;
+        assert.ok(noPrivMsg.includes("--privacy standard"), "PRIVACY_MODE_REQUIRED must explain --privacy standard");
+        assert.ok(noPrivMsg.includes("--privacy confidential"), "PRIVACY_MODE_REQUIRED must explain --privacy confidential");
+        assert.ok(noPrivMsg.includes("04:00 / 12:00 / 20:00 UTC+8"), "PRIVACY_MODE_REQUIRED must state 8-hour batch windows");
+        assert.ok(noPrivMsg.includes("Do NOT decide --privacy on behalf of the user"), "PRIVACY_MODE_REQUIRED must warn AI assistants");
+        assert.strictEqual(receivedUploads.length, 0, "Missing --privacy must never trigger upload POST");
+
+        // Real CLI subprocess omitting --privacy (even with REKART_ARENA_PRIVACY set in env!) MUST exit 1 with PRIVACY_MODE_REQUIRED
+        let cliMissingPrivErr = null;
+        try {
+          await execFileAsync(
+            process.execPath,
+            [
+              UNIFIED_CLI,
+              "upload",
+              RULE_BOT_DIR,
+              "--endpoint",
+              endpoint,
+              "--board",
+              "classic_tt",
+              "--token",
+              "tok_secret_123",
+              "--expected-measurement",
+              expectedMeas,
+              "--skip-verify",
+            ],
+            {
+              encoding: "utf8",
+              env: { ...process.env, REKART_ARENA_PRIVACY: "standard" },
+            }
+          );
+        } catch (err) {
+          cliMissingPrivErr = err;
+        }
+        assert.ok(cliMissingPrivErr, "CLI upload without --privacy must exit non-zero");
+        assert.strictEqual(cliMissingPrivErr.code, 1);
+        assert.ok(
+          String(cliMissingPrivErr.stderr || "").includes("PRIVACY_MODE_REQUIRED"),
+          `Expected PRIVACY_MODE_REQUIRED in stderr, got: ${cliMissingPrivErr.stderr}`
+        );
+        assert.ok(String(cliMissingPrivErr.stderr || "").includes("--privacy standard"));
+        assert.ok(String(cliMissingPrivErr.stderr || "").includes("--privacy confidential"));
+
         // 31a. Mismatched expected measurement must FAIL CLOSED before uploading anything
         const badMeas = await submitSubmission({
           inputPath: RULE_BOT_DIR,
+          privacy: "confidential",
           endpoint,
           board: "classic_tt",
           token: "tok_secret_123",
@@ -1151,6 +1206,7 @@ export async function createSession() {
         const dryOut = path.join(tmpRoot, "dry-run-bundle.json");
         const dryRes = await submitSubmission({
           inputPath: RULE_BOT_DIR,
+          privacy: "confidential",
           endpoint,
           board: "classic_tt",
           token: "tok_secret_123",
@@ -1160,12 +1216,14 @@ export async function createSession() {
           skipVerify: true,
         });
         assert.strictEqual(dryRes.ok, true, JSON.stringify(dryRes.errors));
+        assert.strictEqual(dryRes.privacyMode, "confidential");
+        assert.strictEqual(dryRes.queueTier, "confidential_batch_8h");
         assert.strictEqual(dryRes.uploaded, false);
         assert.strictEqual(dryRes.dryRun, true);
         assert.strictEqual(receivedUploads.length, 0);
         assert.strictEqual(fs.existsSync(dryOut), true);
 
-        // 31c. Unified CLI `upload` accepts submission directory, verifies, encrypts locally & POSTs ciphertext only
+        // 31c. Unified CLI `upload --privacy confidential` accepts submission directory, verifies, encrypts locally & POSTs ciphertext only
         const receiptBundle = path.join(tmpRoot, "uploaded-bundle.json");
         const { stdout: uploadStdout } = await execFileAsync(
           process.execPath,
@@ -1173,6 +1231,8 @@ export async function createSession() {
             UNIFIED_CLI,
             "upload",
             RULE_BOT_DIR,
+            "--privacy",
+            "confidential",
             "--endpoint",
             endpoint,
             "--board",
@@ -1189,6 +1249,8 @@ export async function createSession() {
         );
         const uploadJson = JSON.parse(uploadStdout);
         assert.strictEqual(uploadJson.ok, true);
+        assert.strictEqual(uploadJson.privacyMode, "confidential");
+        assert.strictEqual(uploadJson.queueTier, "confidential_batch_8h");
         assert.strictEqual(uploadJson.uploaded, true);
         assert.strictEqual(uploadJson.packedFromDir, true);
         assert.strictEqual(uploadJson.attestationSource, "remote");
@@ -1199,6 +1261,7 @@ export async function createSession() {
         const wire = receivedUploads[0];
         assert.strictEqual(wire.auth, "Bearer tok_secret_123");
         assert.strictEqual(wire.parsed.schema, ARENA_UPLOAD_REQUEST_SCHEMA);
+        assert.strictEqual(wire.parsed.privacyMode, "confidential");
         assert.strictEqual(wire.parsed.board, "classic_tt");
         assert.strictEqual(wire.parsed.team, "starter-rule-bot");
         assert.strictEqual(wire.parsed.engineId, "rekart_phys");
@@ -1211,6 +1274,138 @@ export async function createSession() {
         });
         assert.strictEqual(decryptedZip[0], 0x50);
         assert.strictEqual(decryptedZip[1], 0x4b);
+
+        // 31d. Unified CLI `upload --privacy standard` succeeds WITHOUT --expected-measurement and sends valid ZIP + explicit ack
+        const { stdout: stdStdout } = await execFileAsync(
+          process.execPath,
+          [
+            UNIFIED_CLI,
+            "upload",
+            RULE_BOT_DIR,
+            "--privacy",
+            "standard",
+            "--endpoint",
+            endpoint,
+            "--board",
+            "single_tt",
+            "--token",
+            "tok_secret_123",
+            "--skip-verify",
+            "--json",
+          ],
+          { encoding: "utf8" }
+        );
+        const stdJson = JSON.parse(stdStdout);
+        assert.strictEqual(stdJson.ok, true);
+        assert.strictEqual(stdJson.privacyMode, "standard");
+        assert.strictEqual(stdJson.queueTier, "standard_instant");
+        assert.strictEqual(stdJson.nextBatchAtUtc8, null);
+        assert.strictEqual(stdJson.uploaded, true);
+        assert.strictEqual(receivedUploads.length, 2);
+        const stdWire = receivedUploads[1];
+        assert.strictEqual(stdWire.parsed.privacyMode, "standard");
+        assert.strictEqual(stdWire.parsed.standardPrivacyAcknowledged, true);
+        assert.strictEqual(stdWire.parsed.envelope, undefined);
+        const decodedStdZip = Buffer.from(stdWire.parsed.packageBase64, "base64");
+        assert.strictEqual(decodedStdZip[0], 0x50);
+        assert.strictEqual(decodedStdZip[1], 0x4b);
+        assert.strictEqual(decodedStdZip[2], 0x03);
+        assert.strictEqual(decodedStdZip[3], 0x04);
+        assert.strictEqual(
+          crypto.createHash("sha256").update(decodedStdZip).digest("hex"),
+          stdWire.parsed.packageSha256
+        );
+
+        // 31e. CLI fail-closed privacy, HTTPS --dry-run, empty --privacy=, destination & offline .rekart-arena.env isolation
+        const stdNoEndpoint = await submitSubmission({
+          inputPath: RULE_BOT_DIR,
+          privacy: "standard",
+          skipVerify: true,
+        });
+        assert.strictEqual(stdNoEndpoint.ok, false);
+        assert.ok(hasErrorCode(stdNoEndpoint, "INVALID_PRIVACY_MODE"));
+
+        const badHttpsDryRun = await submitSubmission({
+          inputPath: RULE_BOT_DIR,
+          privacy: "standard",
+          endpoint: "http://insecure.example",
+          dryRun: true,
+          skipVerify: true,
+        });
+        assert.strictEqual(badHttpsDryRun.ok, false);
+        assert.ok(hasErrorCode(badHttpsDryRun, "INVALID_ENDPOINT"));
+
+        const offlineAttPath = path.join(tmpRoot, "offline-att.json");
+        fs.writeFileSync(offlineAttPath, JSON.stringify(attestationPayload, null, 2), "utf8");
+
+        const confNoDest = await submitSubmission({
+          inputPath: RULE_BOT_DIR,
+          privacy: "confidential",
+          attestationPath: offlineAttPath,
+          expectedMeasurement: expectedMeas,
+          skipVerify: true,
+        });
+        assert.strictEqual(confNoDest.ok, false);
+        assert.ok(hasErrorCode(confNoDest, "DESTINATION_REQUIRED"));
+
+        const confNoSource = await submitSubmission({
+          inputPath: RULE_BOT_DIR,
+          privacy: "confidential",
+          skipVerify: true,
+        });
+        assert.strictEqual(confNoSource.ok, false);
+        assert.ok(hasErrorCode(confNoSource, "ATTESTATION_SOURCE_REQUIRED"));
+
+        // Empty `--privacy=` and missing `--privacy` value must both exit non-zero via CLI
+        for (const badArgs of [
+          [UNIFIED_CLI, "submit", RULE_BOT_DIR, "--privacy=", "--attestation", offlineAttPath, "--out", path.join(tmpRoot, "empty-priv.json")],
+          [UNIFIED_CLI, "upload", RULE_BOT_DIR, "--privacy", "--endpoint", endpoint],
+        ]) {
+          let parseErr = null;
+          try {
+            await execFileAsync(process.execPath, badArgs, { encoding: "utf8" });
+          } catch (err) {
+            parseErr = err;
+          }
+          assert.ok(parseErr && parseErr.code === 1, `Expected exit 1 for ${badArgs.join(" ")}`);
+          assert.ok(
+            String(parseErr.stderr || "").includes("--privacy requires an explicit value"),
+            `Unexpected stderr: ${parseErr.stderr}`
+          );
+        }
+
+        // Offline `--attestation ... --out ...` ignores REKART_ARENA_ENDPOINT in cwd `.rekart-arena.env`
+        const isolatedCwd = path.join(tmpRoot, "offline-env-cwd");
+        fs.mkdirSync(isolatedCwd, { recursive: true });
+        fs.writeFileSync(
+          path.join(isolatedCwd, ".rekart-arena.env"),
+          "REKART_ARENA_ENDPOINT=https://api.arena.rekart.racing\nREKART_ARENA_TOKEN=tok_ignored\n",
+          "utf8"
+        );
+        const offlineEnvOut = path.join(isolatedCwd, "offline-bundle.json");
+        const { stdout: offlineEnvStdout } = await execFileAsync(
+          process.execPath,
+          [
+            UNIFIED_CLI,
+            "submit",
+            RULE_BOT_DIR,
+            "--attestation",
+            offlineAttPath,
+            "--expected-measurement",
+            expectedMeas,
+            "--out",
+            offlineEnvOut,
+            "--skip-verify",
+            "--json",
+          ],
+          { encoding: "utf8", cwd: isolatedCwd }
+        );
+        const offlineEnvJson = JSON.parse(offlineEnvStdout);
+        assert.strictEqual(offlineEnvJson.ok, true);
+        assert.strictEqual(offlineEnvJson.privacyMode, "confidential");
+        assert.strictEqual(offlineEnvJson.attestationSource, "file");
+        assert.strictEqual(offlineEnvJson.uploaded, false);
+        assert.strictEqual(fs.existsSync(offlineEnvOut), true);
       } finally {
         if (typeof server.closeAllConnections === "function") server.closeAllConnections();
         await new Promise((resolve) => server.close(resolve));
