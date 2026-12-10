@@ -34,11 +34,8 @@ import {
   stepDraftState,
   stepKartPairCollision,
 } from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
-import {
-  buildTrackRailBlob,
-  buildTrackSidecar,
-  trackSceneTransform,
-} from "../../WebClient/public/engine/rekart-phys-track.js";
+import { trackSceneTransform } from "../../WebClient/public/engine/rekart-phys-track.js";
+import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import {
   GHOST_FLAGS,
   frameCount,
@@ -242,97 +239,8 @@ function toUint8Array(input) {
 }
 
 // ---------------------------------------------------------------------------
-// Pack Track & Kart Loader (aligned with BYOA pack schema)
+// Pack Track & Kart Loader (delegates to shared `arena/byoa/track-runtime.mjs`)
 // ---------------------------------------------------------------------------
-
-function rawPointToWorld(pt, transform) {
-  const dx = Number(pt[0]) - transform.centerX;
-  const wx = transform.mirrorX ? -dx : dx;
-  const wy = Number(pt[1]) - transform.centerY;
-  const wz = Number(pt[2]) - transform.groundZ;
-  return [wx, wy, wz];
-}
-
-function extractRouteSectionsFromGraph(graphJson, transform) {
-  if (!graphJson || !Array.isArray(graphJson.elements) || graphJson.elements.length === 0) {
-    return [];
-  }
-  const elements = graphJson.elements;
-  const gateCenterWorld = (el) => {
-    if (!el || !el.gate) return null;
-    const pts = [];
-    if (Array.isArray(el.gate.triA)) pts.push(...el.gate.triA);
-    if (Array.isArray(el.gate.triB)) pts.push(...el.gate.triB);
-    if (pts.length === 0) return null;
-    let sx = 0;
-    let sy = 0;
-    let sz = 0;
-    for (const p of pts) {
-      sx += Number(p[0]) || 0;
-      sy += Number(p[1]) || 0;
-      sz += Number(p[2]) || 0;
-    }
-    return rawPointToWorld([sx / pts.length, sy / pts.length, sz / pts.length], transform);
-  };
-
-  const startIdx =
-    Number.isInteger(graphJson.startElementId) &&
-    graphJson.startElementId >= 0 &&
-    graphJson.startElementId < elements.length
-      ? graphJson.startElementId
-      : 0;
-  const visited = new Set();
-  const points = [];
-  const pushPoint = (pt) => {
-    if (!pt) return;
-    if (points.length > 0) {
-      const prev = points[points.length - 1];
-      if (Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) < 1e-3) return;
-    }
-    points.push(pt);
-  };
-
-  let cur = startIdx;
-  while (Number.isInteger(cur) && cur >= 0 && cur < elements.length && !visited.has(cur)) {
-    visited.add(cur);
-    const el = elements[cur];
-    if (el && Array.isArray(el.path) && el.path.length > 0) {
-      for (const rawPt of el.path) {
-        if (Array.isArray(rawPt) && rawPt.length >= 3) {
-          pushPoint(rawPointToWorld(rawPt, transform));
-        }
-      }
-    } else {
-      pushPoint(gateCenterWorld(el));
-    }
-    if (el && Array.isArray(el.next) && el.next.length > 0 && Number.isInteger(el.next[0])) {
-      cur = el.next[0];
-    } else if (el && Number.isInteger(el.childIndex) && !Array.isArray(el.next)) {
-      cur = el.childIndex;
-    } else {
-      cur = -1;
-    }
-  }
-
-  if (points.length >= 2) {
-    const first = points[0];
-    const last = points[points.length - 1];
-    const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]);
-    if (cur === startIdx || (closeDist > 0.5 && closeDist <= 25.0)) {
-      points.push([...first]);
-    }
-  }
-  if (points.length < 2) return [];
-  return [
-    {
-      id: 0,
-      points,
-      next: [0],
-      prev: [0],
-      surfaceTag: "normal",
-    },
-  ];
-}
 
 function resolvePackTrackTransform(packDir, trackId) {
   if (!packDir || !trackId || !VALID_ASSET_ID_RX.test(trackId)) return null;
@@ -353,116 +261,17 @@ function resolvePackTrackTransform(packDir, trackId) {
 
 function loadTrackBundleForReplay({ packDir = null, trackId = null } = {}) {
   if (packDir) {
-    const resolvedPack = path.resolve(packDir);
-    if (!safeStat(resolvedPack)?.isDirectory()) {
-      throw new Error(`BYOA pack directory does not exist: ${resolvedPack}`);
-    }
-    const tracksDoc = readJsonIfExists(path.join(resolvedPack, "tracks.json"));
-    if (tracksDoc && tracksDoc.tracks) {
-      const selectedId = trackId || tracksDoc.default || Object.keys(tracksDoc.tracks)[0];
-      const rawEntry = selectedId ? tracksDoc.tracks[selectedId] : null;
-      if (trackId && !rawEntry) {
-        throw new Error(`Track "${trackId}" not found in ${path.join(resolvedPack, "tracks.json")}`);
-      }
-      if (rawEntry && typeof rawEntry.ktkz === "string" && rawEntry.ktkz.length > 0 && !rawEntry.procedural) {
-        const ktkzPath = resolveContainedFile(resolvedPack, rawEntry.ktkz);
-        if (!safeStat(ktkzPath)?.isFile()) {
-          throw new Error(`Track "${selectedId}" missing geometry file: ${ktkzPath}`);
-        }
-        const ktkzBytes = new Uint8Array(fs.readFileSync(ktkzPath));
-        const trackStartDoc = readJsonIfExists(path.join(resolvedPack, "track-start.json"));
-        const trackPropsDoc = readJsonIfExists(path.join(resolvedPack, "track-properties.json"));
-        const trackSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "track-surfaces.json"));
-        const railPolylineDoc = readJsonIfExists(path.join(resolvedPack, "rail-polyline.json"));
-        const graphJson = readJsonIfExists(
-          resolveContainedFile(resolvedPack, `tracks/graph_${selectedId}.json`)
-        );
-
-        const entry = {
-          id: selectedId,
-          ktkz: rawEntry.ktkz,
-          textures: null,
-          archive: null,
-          meshCount: rawEntry.meshCount,
-          vertexCount: rawEntry.vertexCount,
-          triangleCount: rawEntry.triangleCount,
-          collidableMeshCount: rawEntry.collidableMeshCount,
-          bounds: rawEntry.bounds,
-          cMin: rawEntry.cMin,
-          cMax: rawEntry.cMax,
-          cGroundZ: rawEntry.cGroundZ,
-          mirrorX: Boolean(rawEntry.mirrorX),
-          legacyCourse: rawEntry.legacyCourse !== false,
-        };
-
-        const transform = trackSceneTransform(entry);
-        const propsRec = trackPropsDoc && trackPropsDoc.tracks ? trackPropsDoc.tracks[selectedId] || null : null;
-        const surfRec = trackSurfacesDoc && trackSurfacesDoc.tracks ? trackSurfacesDoc.tracks[selectedId] || null : null;
-        const railGraph =
-          railPolylineDoc && railPolylineDoc.elementGraphs
-            ? railPolylineDoc.elementGraphs[selectedId] || null
-            : null;
-        const railBlob = railPolylineDoc
-          ? buildTrackRailBlob({
-              trackId: selectedId,
-              railDoc: railPolylineDoc,
-              transform,
-              graph: railGraph,
-            })
-          : null;
-
-        const sidecarBytes = buildTrackSidecar({
-          trackId: selectedId,
-          entry,
-          properties: propsRec ? { ...propsRec, lapSource: propsRec.lapSource || "authored" } : null,
-          meshProperties: surfRec && Array.isArray(surfRec.meshes) ? surfRec.meshes : [],
-          railBlob,
-          playable: true,
-          isDefault: selectedId === tracksDoc.default,
-        }).bytes;
-
-        const startRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
-        const rgt = Array.isArray(startRec && startRec.right) ? startRec.right : [1, 0, 0];
-        const fwd = Array.isArray(startRec && startRec.forward) ? startRec.forward : [0, 1, 0];
-        const up = Array.isArray(startRec && startRec.up) ? startRec.up : [0, 0, 1];
-        const startPose = {
-          position: Array.isArray(startRec && startRec.position) ? startRec.position : [0, 0, 0.5],
-          orientation: Array.isArray(startRec && startRec.orientation) ? startRec.orientation : [1, 0, 0, 0],
-          velocity: [0, 0, 0],
-          right: rgt,
-          up,
-          forward: fwd,
-          bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
-        };
-
-        const routeSections = extractRouteSectionsFromGraph(graphJson, transform);
-        const laps = propsRec && Number.isInteger(propsRec.lapCount) ? propsRec.lapCount : rawEntry.laps || 2;
-        const staticGeometry = {
-          id: selectedId,
-          laps,
-          coordSystem: "z-up",
-          routeSections,
-          startPose,
-        };
-
-        return {
-          trackId: selectedId,
-          ktkzBytes,
-          sidecarBytes,
-          startPose,
-          staticGeometry,
-          laps,
-          transform,
-          fromByoaPack: true,
-        };
-      }
-    }
+    const loaded = loadByoaTrackRuntime({ packDir, trackId, strictTrackLookup: true });
+    if (loaded) return loaded;
   }
 
   const synth = buildSyntheticArenaTrack();
   return {
     ...synth,
     trackId: trackId || synth.trackId,
+    railBlobBytes: null,
+    obsData: null,
+    movableTrackMeshes: null,
     transform: null,
     fromByoaPack: false,
   };
@@ -930,11 +739,16 @@ async function createReplayCarInstance({
         id: track.trackId,
         ktkzBytes: track.ktkzBytes,
         sidecarBytes: track.sidecarBytes,
+        railBlobBytes: track.railBlobBytes || null,
+        obsData: track.obsData || null,
+        transform: track.transform || null,
+        movableTrackMeshes: track.movableTrackMeshes || null,
         startPose: activeStartPose,
+        lapCount: Number(track.laps) || 2,
       },
       query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
       ground: { enabled: true },
-      race: { laps: Number(track.laps) || 2 },
+      race: { lapCount: Number(track.laps) || 2 },
     },
   });
 
@@ -988,7 +802,7 @@ async function createReplayCarInstance({
   };
 }
 
-function finalizeCarRecord(car) {
+function finalizeCarRecord(car, { totalLaps = 2, hasRail = false } = {}) {
   let maxSpeed = 0;
   let speedSum = 0;
   for (let i = 0; i < car.packedFrames.length; i += 1) {
@@ -997,6 +811,14 @@ function finalizeCarRecord(car) {
     speedSum += s;
   }
   const avgSpeed = car.packedFrames.length > 0 ? speedSum / car.packedFrames.length : 0;
+  const lastFrame = car.packedFrames.length > 0 ? car.packedFrames[car.packedFrames.length - 1] : null;
+  const finalLap = lastFrame ? Number(lastFrame[22]) || 0 : 0;
+  const finalLapProgress = lastFrame ? round4(Number(lastFrame[23]) || 0) : 0;
+  const lapsCompleted = car.finished
+    ? Math.max(1, Number(totalLaps) || 2)
+    : hasRail
+      ? Math.max(0, finalLap - 1)
+      : Math.max(0, finalLap);
   return {
     slot: car.slot,
     label: car.label,
@@ -1006,6 +828,9 @@ function finalizeCarRecord(car) {
     color: CAR_PALETTE[car.slot % CAR_PALETTE.length],
     finished: car.finished,
     finishTimeMs: car.finished ? car.finishTimeMs : null,
+    lap: finalLap,
+    lapsCompleted,
+    lapProgress: car.finished ? 1 : finalLapProgress,
     distanceMeters: round4(car.distanceMeters),
     maxSpeedKmh: round4(maxSpeed),
     avgSpeedKmh: round4(avgSpeed),
@@ -1422,10 +1247,12 @@ export async function recordReplay({
     const ksvBytes = encodedKsv ? Buffer.from(encodedKsv.bytes) : null;
 
     let durationMs = 0;
+    const totalLaps = Number(track.laps) || 2;
+    const hasRail = Boolean(track.railBlobBytes);
     const finalizedCars = carStates.map((c) => {
       const lastT = c.packedFrames.length > 0 ? c.packedFrames[c.packedFrames.length - 1][0] : 0;
       if (lastT > durationMs) durationMs = lastT;
-      return finalizeCarRecord(c);
+      return finalizeCarRecord(c, { totalLaps, hasRail });
     });
 
     const replay = {

@@ -1681,7 +1681,10 @@ export function createDashboardServer({
       artAvailable: artInfo.available,
       artSource: artInfo.source,
       artReason: artInfo.reason || null,
-      assets: listAvailablePackAssets(config.packDir),
+      assets: listAvailablePackAssets({
+        packDir: config.packDir,
+        artDir: artInfo.available ? artInfo.artDir : null,
+      }),
       submissions: listDiscoverableSubmissions(resolvedRunsDir, activeRuns),
     };
   }

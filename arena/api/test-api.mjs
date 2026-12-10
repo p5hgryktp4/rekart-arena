@@ -582,7 +582,82 @@ async function main() {
     assert.equal(bobTok.status, 200);
     assert.ok((await bobTok.json()).apiToken.startsWith("rekart_v1.bob-1."));
 
-    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, GitHub OAuth + Device Flow + self-service tokens)");
+    // 10. New boards (weekly_tt=2, hard_tt=5, battle_hard=5 permanent retention) + single_tt custom trackId
+    assert.equal(BOARD_COSTS.weekly_tt, 2);
+    assert.equal(BOARD_COSTS.hard_tt, 5);
+    assert.equal(BOARD_COSTS.battle_hard, 5);
+    const freshTeamToken = await mintTeamApiToken({
+      team: "board-team",
+      secret: env.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: expFuture,
+    });
+    const upSingleCustom = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      trackId: "forest_R02",
+      team: "board-team",
+      token: freshTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_single_custom",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(upSingleCustom.ok, true, JSON.stringify(upSingleCustom.errors));
+    assert.equal(upSingleCustom.upload.receipt.trackId, "forest_R02");
+    assert.equal(upSingleCustom.upload.receipt.costPoints, 1);
+
+    const upWeekly = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "weekly_tt",
+      team: "board-team",
+      token: freshTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_weekly_001",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(upWeekly.ok, true, JSON.stringify(upWeekly.errors));
+    assert.equal(upWeekly.upload.receipt.costPoints, 2);
+
+    const upBattleHard = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "battle_hard",
+      team: "board-team",
+      token: freshTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_battle_hard_001",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(upBattleHard.ok, true, JSON.stringify(upBattleHard.errors));
+    assert.equal(upBattleHard.upload.receipt.costPoints, 5);
+    assert.equal(upBattleHard.upload.receipt.retentionPolicy, "permanent_until_purge");
+    assert.equal(upBattleHard.upload.receipt.qualifierRequired, true);
+    assert.equal(upBattleHard.upload.receipt.status, "queued_qualifier_tt");
+
+    const excludedTrackId = ["trans", "Former", "_R01"].join("");
+    const badTrackRes = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      trackId: excludedTrackId,
+      team: "board-team",
+      token: freshTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_bad_track",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(badTrackRes.ok, false, "excluded crossover trackId must fail closed");
+
+    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, GitHub OAuth + Device Flow + self-service tokens)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

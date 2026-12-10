@@ -1,6 +1,10 @@
 {
   "schema": "rekart-arena-track-pools/v1",
   "status": "discussion-draft",
+  "clientSupport": {
+    "highestVerifiedReleaseDate": "2026-11-26",
+    "edition": "classic-pc"
+  },
   "discussionPolicy": {
     "baseDurationDays": 10,
     "minCooldownAfterChangeDays": 3,
@@ -10,6 +14,11 @@
     "id": "village_R01",
     "display": "城镇 高速公路",
     "labelCn": "城镇高速公路",
+    "names": {
+      "zh": "城镇 高速公路",
+      "ko": "빌리지 고가의 질주",
+      "en": "Village Expressway"
+    },
     "theme": "village",
     "difficulty": 2,
     "laps": 2,
@@ -18,6 +27,11 @@
   "classicRandomPool": {
     "id": "classic_speed",
     "label": "经典竞速随机",
+    "names": {
+      "zh": "经典竞速随机",
+      "ko": "클래식 스피드 랜덤",
+      "en": "Classic Speed Random"
+    },
     "mode": "竞速",
     "count": 12,
     "selectionCriteria": "Official classic_speed (经典竞速随机) 12-track random group in official authored order. Includes the 3 classic item-catalog tracks (desert_I02, ice_I01, village_I02) raced in Speed mode per the official classic random table.",
@@ -39,28 +53,43 @@
       {
         "id": "desert_I02",
         "display": "沙漠 金字塔",
+        "names": {
+          "zh": "沙漠 金字塔",
+          "ko": "사막 피라미드 탐험",
+          "en": "Desert Pyramid"
+        },
         "theme": "desert",
         "difficulty": 2,
         "laps": 3,
         "mode": "item",
-        "hasRail": false,
+        "hasRail": true,
         "hasCollidableObstacles": false,
         "sha256": "b84fa0a82e26e2db67a6419da94f5d8c9ab39c11e8f98315d1851581a2a26474"
       },
       {
         "id": "desert_R01",
         "display": "沙漠 旋转工地",
+        "names": {
+          "zh": "沙漠 旋转工地",
+          "ko": "사막 빙글빙글 공사장",
+          "en": "Desert Construction Site"
+        },
         "theme": "desert",
         "difficulty": 4,
         "laps": 2,
         "mode": "speed",
-        "hasRail": false,
+        "hasRail": true,
         "hasCollidableObstacles": false,
         "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
       },
       {
         "id": "desert_R02",
         "display": "沙漠 古老水渠",
+        "names": {
+          "zh": "沙漠 古老水渠",
+          "ko": "사막 오래된 송수관",
+          "en": "Desert Ancient Aqueduct"
+        },
         "theme": "desert",
         "difficulty": 4,
         "laps": 2,
@@ -72,159 +101,679 @@
       {
         "id": "forest_R02",
         "display": "森林 发夹",
+        "names": {
+          "zh": "森林 发夹",
+          "ko": "포레스트 지그재그",
+          "en": "Forest Zigzag"
+        },
         "theme": "forest",
         "difficulty": 4,
         "laps": 2,
         "mode": "speed",
-        "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasRail": true,
+        "hasCollidableObstacles": true,
         "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
       },
       {
         "id": "ice_I01",
         "display": "冰河 冰峰裂谷",
+        "names": {
+          "zh": "冰河 冰峰裂谷",
+          "ko": "아이스 갈라진 빙산",
+          "en": "Ice Fractured Glacier"
+        },
         "theme": "ice",
         "difficulty": 4,
         "laps": 3,
         "mode": "item",
         "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasCollidableObstacles": true,
         "sha256": "eee8fb4b05cb648a6bea40277ffa4fac450f3f3a96ade9bec7c7a924445e11dc"
       },
       {
         "id": "ice_R01",
         "display": "冰河 滑雪场",
+        "names": {
+          "zh": "冰河 滑雪场",
+          "ko": "아이스 설산 다운힐",
+          "en": "Ice Snow Mountain Downhill"
+        },
         "theme": "ice",
         "difficulty": 5,
         "laps": 2,
         "mode": "speed",
         "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasCollidableObstacles": true,
         "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
       },
       {
         "id": "mine_R01",
         "display": "矿山 曲折滑坡",
+        "names": {
+          "zh": "矿山 曲折滑坡",
+          "ko": "광산 꼬불꼬불 다운힐",
+          "en": "Mine Winding Downhill"
+        },
         "theme": "mine",
         "difficulty": 5,
         "laps": 1,
         "mode": "speed",
         "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasCollidableObstacles": true,
         "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
       },
       {
         "id": "tomb_R01",
         "display": "墓地 骷髅手指",
+        "names": {
+          "zh": "墓地 骷髅手指",
+          "ko": "공동묘지 해골 손가락",
+          "en": "Cemetery Skeleton Finger"
+        },
         "theme": "tomb",
         "difficulty": 3,
         "laps": 3,
         "mode": "speed",
         "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasCollidableObstacles": true,
         "sha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825"
       },
       {
         "id": "village_I02",
         "display": "城镇 手指",
+        "names": {
+          "zh": "城镇 手指",
+          "ko": "빌리지 손가락",
+          "en": "Village Finger"
+        },
         "theme": "village",
         "difficulty": 3,
         "laps": 3,
         "mode": "item",
-        "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasRail": true,
+        "hasCollidableObstacles": true,
         "sha256": "90ac995f2c9fb136b7e9872c0a66291c248ee4034f804b20cba6cdc10d5b8790"
       },
       {
         "id": "village_R01",
         "display": "城镇 高速公路",
+        "names": {
+          "zh": "城镇 高速公路",
+          "ko": "빌리지 고가의 질주",
+          "en": "Village Expressway"
+        },
         "theme": "village",
         "difficulty": 2,
         "laps": 2,
         "mode": "speed",
-        "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasRail": true,
+        "hasCollidableObstacles": true,
         "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
       },
       {
         "id": "village_R03",
         "display": "城镇 公路",
+        "names": {
+          "zh": "城镇 公路",
+          "ko": "빌리지 붐힐터널",
+          "en": "Village Boomhill Tunnel"
+        },
         "theme": "village",
         "difficulty": 4,
         "laps": 1,
         "mode": "speed",
-        "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasRail": true,
+        "hasCollidableObstacles": true,
         "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
       },
       {
         "id": "northeu_R01",
         "display": "太空 蜿蜒跑道",
+        "names": {
+          "zh": "太空 蜿蜒跑道",
+          "ko": "노르테유 익스프레스",
+          "en": "Northeu Express"
+        },
         "theme": "northeu",
         "difficulty": 5,
         "laps": 1,
         "mode": "speed",
         "hasRail": false,
-        "hasCollidableObstacles": false,
+        "hasCollidableObstacles": true,
         "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
       }
     ]
   },
-  "allNormalRaceTracks": {
-    "count": 126,
-    "auditSummary": {
-      "totalTracksBeforeCrossoverExclusion": 443,
-      "excludedCrossoverTracksTotal": 31,
-      "excludedCrossoverSpeedTracks": 17,
-      "totalTracksInManifest": 415,
-      "speedModeTracks": 136,
-      "includedNormalRaceTracks": 126,
-      "excludedNonSpeedModeTracks": 276,
-      "excludedSpeedModeTracks": 10,
-      "excludedNonSpeedBreakdown": {
-        "boss": 6,
-        "challenge": 16,
-        "course": 28,
-        "item": 175,
-        "special": 51
-      }
+  "hardRandomPool": {
+    "id": "grip4_speed",
+    "label": "困难图随机",
+    "names": {
+      "zh": "困难图随机",
+      "ko": "매우 빠름/어려움 랜덤 (19트랙)",
+      "en": "Hard Speed Random (19 Tracks)"
     },
-    "excludedCrossoverThemesAudit": {
-      "policy": "Licensed and crossover third-party theme tracks are excluded completely from official-hashes.json and all competition track pools.",
-      "excludedThemePrefixes": [
-        "mabi",
-        "maple",
-        "transFormer",
-        "wkc"
+    "mode": "竞速",
+    "count": 19,
+    "selectionCriteria": "Official grip4_speed (困难图随机) random group (19 available tracks from the 20-track official table; korea_R02 is absent from the verified client catalog). Used for both Time Trial (5 pts) and 8-Car Online Battle (5 pts).",
+    "tracks": [
+      "village_R03",
+      "china_R01",
+      "maple_R03",
+      "fairy_R01",
+      "forest_R04",
+      "forest_R05",
+      "mabi_R02",
+      "pirate_R04",
+      "gold_R02",
+      "china_R02",
+      "ice_R03",
+      "mine_R01",
+      "mine_R04",
+      "tomb_R03",
+      "northeu_R01",
+      "pirate_R01",
+      "sword_R01",
+      "tomb_R02",
+      "forest_R02"
+    ],
+    "details": [
+      {
+        "id": "village_R03",
+        "display": "城镇 公路",
+        "names": {
+          "zh": "城镇 公路",
+          "ko": "빌리지 붐힐터널",
+          "en": "Village Boomhill Tunnel"
+        },
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+      },
+      {
+        "id": "china_R01",
+        "display": "龙行华夏 龙之遗迹",
+        "names": {
+          "zh": "龙行华夏 龙之遗迹",
+          "ko": "차이나 서안 병마용",
+          "en": "China Xi'an Terracotta Warriors"
+        },
+        "theme": "china",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5f07ba11d3c5f85824976dd3369cea020741e1464817986e31c665eee8e7f814"
+      },
+      {
+        "id": "maple_R03",
+        "display": "冒险岛 拉克兰噩梦时间塔",
+        "names": {
+          "zh": "冒险岛 拉克兰噩梦时间塔",
+          "ko": "메이플 레헬른 악몽의 시계탑",
+          "en": "MapleStory Lachelein Nightmare Clocktower"
+        },
+        "theme": "maple",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367"
+      },
+      {
+        "id": "fairy_R01",
+        "display": "童话世界 彩虹之门",
+        "names": {
+          "zh": "童话世界 彩虹之门",
+          "ko": "동화 이상한 나라의 문",
+          "en": "Fairytale Gate to Wonderland"
+        },
+        "theme": "fairy",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1aeca87b1cc9227118c1a752c73c5c6ce729ad1755a88d19570e66fc5eb88a94"
+      },
+      {
+        "id": "forest_R04",
+        "display": "森林 崎岖下山道",
+        "names": {
+          "zh": "森林 崎岖下山道",
+          "ko": "포레스트 아찔한 다운힐",
+          "en": "Forest Dizzying Downhill"
+        },
+        "theme": "forest",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "51ef5e8d74ff4d55f05f8cea625b5ee6c9605401212d8493be0c1065e2f70ea8"
+      },
+      {
+        "id": "forest_R05",
+        "display": "森林 九曲木桥",
+        "names": {
+          "zh": "森林 九曲木桥",
+          "ko": "포레스트 오싹한 공중다리",
+          "en": "Forest Winding Wooden Bridge"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "51c73a1ad42dc6e715a43eae9ad368a740e10c2a8c19fd869c8b1b7b0f6852b9"
+      },
+      {
+        "id": "mabi_R02",
+        "display": "洛奇 巴尔地下城",
+        "names": {
+          "zh": "洛奇 巴尔地下城",
+          "ko": "마비노기 바올 던전",
+          "en": "Mabinogi Baol Dungeon"
+        },
+        "theme": "mabi",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "6c48863fc2fe0dc2c2348e976d4c29d45abbfd6c661dc5441cfc2afcc42bba2f"
+      },
+      {
+        "id": "pirate_R04",
+        "display": "海盗 鲨鱼岛",
+        "names": {
+          "zh": "海盗 鲨鱼岛",
+          "ko": "해적 상어섬의 비밀",
+          "en": "Pirate Shark Island Secret"
+        },
+        "theme": "pirate",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "fdaa3a9378bf7c79a05b7e94a3912ba16f4978650636b97d218ddd2ab189e07f"
+      },
+      {
+        "id": "gold_R02",
+        "display": "黄金文明 秘密机关的威胁",
+        "names": {
+          "zh": "黄金文明 秘密机关的威胁",
+          "ko": "황금문명 비밀장치의 위협",
+          "en": "Golden Civilization Secret Trap Peril"
+        },
+        "theme": "gold",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "9fa19ef5186d41376bce9075ac9de8019b6dc2fd6fc28dffdb2245a294392a36"
+      },
+      {
+        "id": "china_R02",
+        "display": "龙行华夏 街头狂飙",
+        "names": {
+          "zh": "龙行华夏 街头狂飙",
+          "ko": "차이나 골목길 대질주",
+          "en": "China Alleyway Blitz"
+        },
+        "theme": "china",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5a01c7083c8f32babaec4012ebc31f8b4b7a15125a562d471eb86a401bfa9a9a"
+      },
+      {
+        "id": "ice_R03",
+        "display": "冰河 机场跳跃",
+        "names": {
+          "zh": "冰河 机场跳跃",
+          "ko": "아이스 아찔한 헬기 점프",
+          "en": "Ice Thrilling Helipad Jump"
+        },
+        "theme": "ice",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e4c5ba977f78d1a5e20d579f00baa47de74ae3d699050dd68069eb54d480f4cf"
+      },
+      {
+        "id": "mine_R01",
+        "display": "矿山 曲折滑坡",
+        "names": {
+          "zh": "矿山 曲折滑坡",
+          "ko": "광산 꼬불꼬불 다운힐",
+          "en": "Mine Winding Downhill"
+        },
+        "theme": "mine",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+      },
+      {
+        "id": "mine_R04",
+        "display": "矿山 斜坡捷径",
+        "names": {
+          "zh": "矿山 斜坡捷径",
+          "ko": "광산 3개의 지름길",
+          "en": "Mine Three Shortcuts"
+        },
+        "theme": "mine",
+        "difficulty": 4,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "b72c72e77760c2ef77ac79b6c181733c9c264efd9aa0880fd2a5610679b659e1"
+      },
+      {
+        "id": "tomb_R03",
+        "display": "墓地 骷髅探险",
+        "names": {
+          "zh": "墓地 骷髅探险",
+          "ko": "공동묘지 해골성 대탐험",
+          "en": "Cemetery Skull Castle Expedition"
+        },
+        "theme": "tomb",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "0038b59eb425041bae3ba4ab96f34c4616cd8b1c386d823f0e912cfa2fe70a03"
+      },
+      {
+        "id": "northeu_R01",
+        "display": "太空 蜿蜒跑道",
+        "names": {
+          "zh": "太空 蜿蜒跑道",
+          "ko": "노르테유 익스프레스",
+          "en": "Northeu Express"
+        },
+        "theme": "northeu",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+      },
+      {
+        "id": "pirate_R01",
+        "display": "海盗 绝壁海湾",
+        "names": {
+          "zh": "海盗 绝壁海湾",
+          "ko": "해적 로비 절벽의 전투",
+          "en": "Pirate Lobby Cliff Battle"
+        },
+        "theme": "pirate",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "db5956853c950103588841bd9d4308aeca33a73b8dbbdf40db488a5b77c8fd28"
+      },
+      {
+        "id": "sword_R01",
+        "display": "刀剑 云中峡谷",
+        "names": {
+          "zh": "刀剑 云中峡谷",
+          "ko": "도검 구름의 협곡",
+          "en": "Sword Canyon of Clouds"
+        },
+        "theme": "sword",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e4da0580549c029cddb68d572cce8b930458eb8c1f75f5e6eb49c36b6ebccf85"
+      },
+      {
+        "id": "tomb_R02",
+        "display": "墓地 幽暗峡谷",
+        "names": {
+          "zh": "墓地 幽暗峡谷",
+          "ko": "공동묘지 마왕의 초대",
+          "en": "Cemetery Dark Lord's Invitation"
+        },
+        "theme": "tomb",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5e41a069ca630faf5384fdb5c9aac6e77152d6683dda5625335f4557133148b8"
+      },
+      {
+        "id": "forest_R02",
+        "display": "森林 发夹",
+        "names": {
+          "zh": "森林 发夹",
+          "ko": "포레스트 지그재그",
+          "en": "Forest Zigzag"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+      }
+    ]
+  },
+  "themes": {
+    "abyss": {
+      "zh": "深渊之都",
+      "ko": "어비스",
+      "en": "Abyss"
+    },
+    "beach": {
+      "zh": "滨海大道",
+      "ko": "비치",
+      "en": "Beach"
+    },
+    "brodi": {
+      "zh": "未来工厂",
+      "ko": "브로디",
+      "en": "Brodi Factory"
+    },
+    "camelot": {
+      "zh": "亚瑟传说",
+      "ko": "카멜롯",
+      "en": "Camelot"
+    },
+    "castle": {
+      "zh": "大城堡",
+      "ko": "대저택",
+      "en": "Grand Manor"
+    },
+    "china": {
+      "zh": "龙行华夏",
+      "ko": "차이나",
+      "en": "China"
+    },
+    "desert": {
+      "zh": "沙漠",
+      "ko": "사막",
+      "en": "Desert"
+    },
+    "factory": {
+      "zh": "工厂",
+      "ko": "팩토리",
+      "en": "Factory"
+    },
+    "fairy": {
+      "zh": "童话世界",
+      "ko": "동화",
+      "en": "Fairytale"
+    },
+    "fengshen": {
+      "zh": "封神传说",
+      "ko": "봉신전설",
+      "en": "Fengshen"
+    },
+    "forest": {
+      "zh": "森林",
+      "ko": "포레스트",
+      "en": "Forest"
+    },
+    "god": {
+      "zh": "神之国度",
+      "ko": "신화",
+      "en": "Mythology"
+    },
+    "gold": {
+      "zh": "黄金文明",
+      "ko": "황금문명",
+      "en": "Golden Civilization"
+    },
+    "ice": {
+      "zh": "冰河",
+      "ko": "아이스",
+      "en": "Ice"
+    },
+    "jurassic": {
+      "zh": "侏罗纪",
+      "ko": "쥐라기",
+      "en": "Jurassic"
+    },
+    "mabi": {
+      "zh": "洛奇",
+      "ko": "마비노기",
+      "en": "Mabinogi"
+    },
+    "maple": {
+      "zh": "冒险岛",
+      "ko": "메이플",
+      "en": "MapleStory"
+    },
+    "mechanic": {
+      "zh": "机械",
+      "ko": "메카닉",
+      "en": "Mechanic"
+    },
+    "mine": {
+      "zh": "矿山",
+      "ko": "광산",
+      "en": "Mine"
+    },
+    "moonhill": {
+      "zh": "月光之城",
+      "ko": "문힐시티",
+      "en": "Moonhill City"
+    },
+    "nemo": {
+      "zh": "像素世界",
+      "ko": "네모",
+      "en": "Nemo World"
+    },
+    "northeu": {
+      "zh": "太空",
+      "ko": "노르테유",
+      "en": "Northeu"
+    },
+    "nymph": {
+      "zh": "精灵",
+      "ko": "님프",
+      "en": "Nymph"
+    },
+    "olympos": {
+      "zh": "奥林匹斯",
+      "ko": "올림포스",
+      "en": "Olympus"
+    },
+    "park": {
+      "zh": "游乐场",
+      "ko": "놀이동산",
+      "en": "Theme Park"
+    },
+    "pirate": {
+      "zh": "海盗",
+      "ko": "해적",
+      "en": "Pirate"
+    },
+    "steam": {
+      "zh": "1920",
+      "ko": "1920",
+      "en": "1920"
+    },
+    "sword": {
+      "zh": "刀剑",
+      "ko": "도검",
+      "en": "Sword"
+    },
+    "tomb": {
+      "zh": "墓地",
+      "ko": "공동묘지",
+      "en": "Cemetery"
+    },
+    "village": {
+      "zh": "城镇",
+      "ko": "빌리지",
+      "en": "Village"
+    },
+    "wkc": {
+      "zh": "WKC",
+      "ko": "WKC",
+      "en": "WKC"
+    },
+    "world": {
+      "zh": "环游世界",
+      "ko": "월드",
+      "en": "World"
+    }
+  },
+  "allNormalRaceTracks": {
+    "id": "all_normal_speed",
+    "label": "全部竞速赛道",
+    "names": {
+      "zh": "全部竞速赛道",
+      "ko": "전체 스피드 트랙",
+      "en": "All Speed Tracks"
+    },
+    "mode": "竞速",
+    "count": 141,
+    "auditSummary": {
+      "totalTracksInManifest": 443,
+      "excludedCrossoverTracksTotal": 3,
+      "excludedCrossoverThemes": [
+        "transformer"
       ],
-      "excludedTotalTracks": 31,
-      "excludedSpeedModeTracks": 17,
-      "excludedNonSpeedModeTracks": 14,
-      "byThemePrefix": {
-        "mabi": {
-          "total": 6,
-          "speed": 2,
-          "nonSpeed": 4
-        },
-        "maple": {
-          "total": 10,
-          "speed": 3,
-          "nonSpeed": 7
-        },
-        "transFormer": {
+      "excludedCrossoverBreakdown": {
+        "transformer": {
           "total": 3,
           "speed": 2,
           "nonSpeed": 1
-        },
-        "wkc": {
-          "total": 12,
-          "speed": 10,
-          "nonSpeed": 2
         }
-      }
+      },
+      "rawSpeedModeTracks": 151,
+      "excludedNonStandardSpeedTracks": 10,
+      "includedNormalSpeedTracks": 141
     },
     "inclusionRules": [
-      "Track theme prefix must NOT belong to excluded licensed/crossover themes (mabi, maple, transFormer, wkc; 31 tracks excluded globally from official-hashes.json and all pools).",
+      "Track theme prefix must NOT belong to excluded third-party crossover themes (transformer; 3 tracks excluded globally from official-hashes.json and all pools).",
       "Track must exist in tracks.json with normalized mode == \"speed\" (excludes item _I*, special _S*/_F*, challenge _C*/_jp, deathmatch/license/pursuit/special course _D*/_L*/_P*/_K*, and boss _B* tracks).",
       "Track ID must not match scenario/story variant suffix /_sn\\d+$/i (excludes 7 scenario duplicates).",
       "Track must have authored speed-racing metadata: finite numeric difficulty (1..6) in tracks.json AND lapSource == \"authored\" in track-properties.json (excludes 3 uncataloged default-lap speed maps in addition to the 7 scenario duplicates).",
@@ -309,9 +858,6 @@
         ]
       }
     ],
-    "discussionNotes": [
-      "abyss_R05 (difficulty 1, 6-lap short arena oval) and pirate_R06_kd (difficulty 5, 2 laps) are currently included because they carry authored speed-racing laps and official start poses; community feedback during the 10-day window may opt to keep or exclude them."
-    ],
     "tracks": [
       "abyss_R01",
       "abyss_R02",
@@ -377,6 +923,11 @@
       "jurassic_R01",
       "jurassic_R03",
       "jurassic_R04",
+      "mabi_R01",
+      "mabi_R02",
+      "maple_R01",
+      "maple_R02",
+      "maple_R03",
       "mechanic_R01",
       "mine_R01",
       "mine_R02",
@@ -432,6 +983,16 @@
       "village_R12",
       "village_R13",
       "village_R14",
+      "wkc_R01",
+      "wkc_R02",
+      "wkc_R03",
+      "wkc_R04",
+      "wkc_R05",
+      "wkc_R06",
+      "wkc_R07",
+      "wkc_R09",
+      "wkc_R11",
+      "wkc_R12",
       "world_R01",
       "world_R02",
       "world_R03",
@@ -439,6 +1000,2264 @@
       "world_R05",
       "world_R06",
       "world_R10"
+    ],
+    "details": [
+      {
+        "id": "abyss_R01",
+        "display": "深渊之都 地平线",
+        "names": {
+          "zh": "深渊之都 地平线",
+          "ko": "어비스 스카이라인",
+          "en": "Abyss Skyline"
+        },
+        "theme": "abyss",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "324eb0767dba1112fb89fc8d54c35da06a85deb738129e287646f366fd739f08"
+      },
+      {
+        "id": "abyss_R02",
+        "display": "深渊之都 海边密道",
+        "names": {
+          "zh": "深渊之都 海边密道",
+          "ko": "어비스 숨겨진 바닷길",
+          "en": "Abyss Hidden Seaway"
+        },
+        "theme": "abyss",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "3b03abba29a6eb575bfcd312d34a5e5f3e58d6c9ba46115a078abd78f558a571"
+      },
+      {
+        "id": "abyss_R03",
+        "display": "深渊之都 漩涡",
+        "names": {
+          "zh": "深渊之都 漩涡",
+          "ko": "어비스 바다 소용돌이",
+          "en": "Abyss Sea Vortex"
+        },
+        "theme": "abyss",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "83e70075ac59bffb0940c890058e9841c0fd10f795e8522720dc5f884a337b1c"
+      },
+      {
+        "id": "abyss_R04",
+        "display": "深渊之都 命运岔道",
+        "names": {
+          "zh": "深渊之都 命运岔道",
+          "ko": "어비스 운명의 갈림길",
+          "en": "Abyss Crossroads of Fate"
+        },
+        "theme": "abyss",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "000ed87bf8206c6d157b7aa5603160a7dbb71a126eea5706eeb810a02dc1d793"
+      },
+      {
+        "id": "abyss_R05",
+        "display": "深渊之都 海底竞技场",
+        "names": {
+          "zh": "深渊之都 海底竞技场",
+          "ko": "어비스 배틀 콜로세움",
+          "en": "Abyss Battle Colosseum"
+        },
+        "theme": "abyss",
+        "difficulty": 1,
+        "laps": 6,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "c582adf058e2a73beb413b8b2eb386ea291b8099161242c000a9cd83ef270dd5"
+      },
+      {
+        "id": "beach_R01",
+        "display": "滨海大道 风景",
+        "names": {
+          "zh": "滨海大道 风景",
+          "ko": "비치 해변 드라이브",
+          "en": "Beach Scenic Drive"
+        },
+        "theme": "beach",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "bc9231a7c7bf41d1a8b18601bfad0505a6f54e3fcde50e6e420e89e5335fb0dc"
+      },
+      {
+        "id": "beach_R02",
+        "display": "滨海大道 火车",
+        "names": {
+          "zh": "滨海大道 火车",
+          "ko": "비치 해변 기차",
+          "en": "Beach Coastal Train"
+        },
+        "theme": "beach",
+        "difficulty": 2,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "943e9ed527a4d0f449755008c46b5b51df3c6fe03ae62ed92d8c60329e8ebcd9"
+      },
+      {
+        "id": "beach_R03",
+        "display": "滨海大道 古老火车站",
+        "names": {
+          "zh": "滨海大道 古老火车站",
+          "ko": "비치 간이역",
+          "en": "Beach Old Waystation"
+        },
+        "theme": "beach",
+        "difficulty": 2,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "adc21427942b7cded5fd7402ad9ed80e12e962e46172d3b5575a74fe03e5f039"
+      },
+      {
+        "id": "beach_R04",
+        "display": "滨海大道 赛道9",
+        "names": {
+          "zh": "滨海大道 赛道9",
+          "ko": "트랙 9",
+          "en": "Beach Track 9"
+        },
+        "theme": "beach",
+        "difficulty": 2,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "165fb9c8808757e9bf92b95253dc72ae0a132ef749e279e8d4ac60fbc9f36647"
+      },
+      {
+        "id": "brodi_R01",
+        "display": "未来工厂 神秘研究所",
+        "names": {
+          "zh": "未来工厂 神秘研究所",
+          "ko": "브로디 비밀의 연구소",
+          "en": "Brodi Secret Lab"
+        },
+        "theme": "brodi",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "60996ca670c3c9238874884b2aabc91dfa215234ac35b6a2ecdb8177c289c374"
+      },
+      {
+        "id": "brodi_R02",
+        "display": "未来工厂 危险工厂",
+        "names": {
+          "zh": "未来工厂 危险工厂",
+          "ko": "브로디 위험한 프레스 공장",
+          "en": "Brodi Perilous Press Plant"
+        },
+        "theme": "brodi",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "48767cb43f06c2c617b9fe4b0616daf79eea1f594ce1e51951688bda1c57387d"
+      },
+      {
+        "id": "camelot_R01",
+        "display": "亚瑟传说 城外巡逻路",
+        "names": {
+          "zh": "亚瑟传说 城外巡逻路",
+          "ko": "카멜롯 외곽 순찰로",
+          "en": "Camelot Outer Patrol Road"
+        },
+        "theme": "camelot",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "6706105df7c2a080a9033a1f676dea7808d3ae224bacf9005f5403cdff59f740"
+      },
+      {
+        "id": "camelot_R02",
+        "display": "亚瑟传说 潘德拉贡之城",
+        "names": {
+          "zh": "亚瑟传说 潘德拉贡之城",
+          "ko": "카멜롯 펜드래건 캐슬",
+          "en": "Camelot Pendragon Castle"
+        },
+        "theme": "camelot",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "f50c4c374921ea340ac831c2df615541e6df17cead693ab507f0b3d477116bbf"
+      },
+      {
+        "id": "camelot_R03",
+        "display": "亚瑟传说 巡逻路逆行",
+        "names": {
+          "zh": "亚瑟传说 巡逻路逆行",
+          "ko": "카멜롯 순찰로 역주행",
+          "en": "Camelot Reverse Patrol"
+        },
+        "theme": "camelot",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0e7af49e9e3136dc1e1181e32eb89215359ac8f6e6cd1859db480f4126a8e811"
+      },
+      {
+        "id": "castle_R01",
+        "display": "大城堡 秘密地下室",
+        "names": {
+          "zh": "大城堡 秘密地下室",
+          "ko": "대저택 은밀한 지하실",
+          "en": "Grand Manor Secret Cellar"
+        },
+        "theme": "castle",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "ca35b29440b67d73131f49aa068a93bc742061ad55b1865725a98b788babff88"
+      },
+      {
+        "id": "castle_R02",
+        "display": "大城堡 悠闲的下午",
+        "names": {
+          "zh": "大城堡 悠闲的下午",
+          "ko": "대저택 오후의 휴일",
+          "en": "Grand Manor Lazy Afternoon"
+        },
+        "theme": "castle",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e35b3a608d525b57e371d6675a7fca3a51a8514747f095859e1eb6c144e3cc7a"
+      },
+      {
+        "id": "china_R01",
+        "display": "龙行华夏 龙之遗迹",
+        "names": {
+          "zh": "龙行华夏 龙之遗迹",
+          "ko": "차이나 서안 병마용",
+          "en": "China Xi'an Terracotta Warriors"
+        },
+        "theme": "china",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5f07ba11d3c5f85824976dd3369cea020741e1464817986e31c665eee8e7f814"
+      },
+      {
+        "id": "china_R02",
+        "display": "龙行华夏 街头狂飙",
+        "names": {
+          "zh": "龙行华夏 街头狂飙",
+          "ko": "차이나 골목길 대질주",
+          "en": "China Alleyway Blitz"
+        },
+        "theme": "china",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5a01c7083c8f32babaec4012ebc31f8b4b7a15125a562d471eb86a401bfa9a9a"
+      },
+      {
+        "id": "china_R03",
+        "display": "龙行华夏 龙之遗迹2",
+        "names": {
+          "zh": "龙行华夏 龙之遗迹2",
+          "ko": "차이나 서안 병마용 2",
+          "en": "China Xi'an Terracotta Warriors 2"
+        },
+        "theme": "china",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "9f1c8dc724b5b8b8c9faabbcf270550be0f92a2623bbd5788fbc3f5cb5534271"
+      },
+      {
+        "id": "china_R04",
+        "display": "龙行华夏 龙之运河",
+        "names": {
+          "zh": "龙行华夏 龙之运河",
+          "ko": "차이나 용의 운하",
+          "en": "China Dragon Canal"
+        },
+        "theme": "china",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "9d34b821c8fc98472a4cf7eeb8c96dd1b45fe11eb4abda485385222b97b155c7"
+      },
+      {
+        "id": "china_R05",
+        "display": "龙行华夏 黄山赛道",
+        "names": {
+          "zh": "龙行华夏 黄山赛道",
+          "ko": "차이나 황산",
+          "en": "China Mount Huang"
+        },
+        "theme": "china",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "f6a21bca993a065fcde1ac7b272930720496b582e846f05960eb83b11dabb166"
+      },
+      {
+        "id": "china_R06",
+        "display": "龙行华夏 海韵",
+        "names": {
+          "zh": "龙行华夏 海韵",
+          "ko": "차이나 바다의 운율",
+          "en": "China Sea Breeze Melody"
+        },
+        "theme": "china",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "f40574f62a23cbf67fde65b3bcf4462ca6d1b287b10290a616b3aa4e43e6370b"
+      },
+      {
+        "id": "china_R07",
+        "display": "龙行华夏 日光城",
+        "names": {
+          "zh": "龙行华夏 日光城",
+          "ko": "차이나 라사",
+          "en": "China Lhasa City of Sunlight"
+        },
+        "theme": "china",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f30af5bfc5164f2cae7cd0c79fb5a8dc76b3287edba5ff104caa1f12e2ad46f7"
+      },
+      {
+        "id": "china_R08",
+        "display": "龙行华夏 龙之西湖",
+        "names": {
+          "zh": "龙行华夏 龙之西湖",
+          "ko": "차이나 용의 서호",
+          "en": "China Dragon West Lake"
+        },
+        "theme": "china",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "4d5f092780e183a835967879bd7036c6988e6e7c286e1ecca06c90ef7bfdcbd4"
+      },
+      {
+        "id": "china_R09",
+        "display": "龙行华夏 龙之圣地",
+        "names": {
+          "zh": "龙行华夏 龙之圣地",
+          "ko": "차이나 용의 성지",
+          "en": "China Dragon Sanctuary"
+        },
+        "theme": "china",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "d644ec007fe21b8b4ea4a4f9933271abc8e07755fd0fbc0e0427584efcd123e8"
+      },
+      {
+        "id": "china_R10",
+        "display": "龙行华夏 山明水秀之都",
+        "names": {
+          "zh": "龙行华夏 山明水秀之都",
+          "ko": "차이나 아름다운 산천의 도시",
+          "en": "China Scenic Mountain City"
+        },
+        "theme": "china",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1d3ec4b6f4563f99e83fbb5056211f2c58919c12f51753eaf2a14b0cb06865a5"
+      },
+      {
+        "id": "china_R11",
+        "display": "龙行华夏 武当山道之韵",
+        "names": {
+          "zh": "龙行华夏 武当山道之韵",
+          "ko": "차이나 무당산 무위자연의 정취",
+          "en": "China Mount Wudang Trail"
+        },
+        "theme": "china",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "189f8992d8ef531e70e848c02a5f4d0a86a6e12028fc6080991a09a904d83625"
+      },
+      {
+        "id": "china_R12",
+        "display": "龙行华夏 天门山奇观之旅",
+        "names": {
+          "zh": "龙行华夏 天门山奇观之旅",
+          "ko": "차이나 경이로운 천문산 여행",
+          "en": "China Tianmen Mountain Wonder"
+        },
+        "theme": "china",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0096907db939436b3b3506d905d8066dfb5babf1709fb5253b23f0f081d4045d"
+      },
+      {
+        "id": "china_R13",
+        "display": "龙行华夏 特别区域 20",
+        "names": {
+          "zh": "龙行华夏 特别区域 20",
+          "ko": "차이나 특별구역 20",
+          "en": "China Special Sector 20"
+        },
+        "theme": "china",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "21971f2313b6fbbcafd5ad3f9017890fd18c429ce158442c015594430b67e345"
+      },
+      {
+        "id": "desert_R01",
+        "display": "沙漠 旋转工地",
+        "names": {
+          "zh": "沙漠 旋转工地",
+          "ko": "사막 빙글빙글 공사장",
+          "en": "Desert Construction Site"
+        },
+        "theme": "desert",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": false,
+        "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
+      },
+      {
+        "id": "desert_R02",
+        "display": "沙漠 古老水渠",
+        "names": {
+          "zh": "沙漠 古老水渠",
+          "ko": "사막 오래된 송수관",
+          "en": "Desert Ancient Aqueduct"
+        },
+        "theme": "desert",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "a0812fb77c6031222f333e5082468ace1f4f50e2163a6c88eb9adf0e5c9ebe09"
+      },
+      {
+        "id": "desert_R03",
+        "display": "沙漠 被遗忘的记忆",
+        "names": {
+          "zh": "沙漠 被遗忘的记忆",
+          "ko": "잊혀진 모래의 기억",
+          "en": "Desert Forgotten Memories"
+        },
+        "theme": "desert",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "af235b68980ca327160fa9d74fe062cd929b87b60a9344c4b55f8b8ef2bdb1b8"
+      },
+      {
+        "id": "desert_R04",
+        "display": "沙漠 恐龙遗迹",
+        "names": {
+          "zh": "沙漠 恐龙遗迹",
+          "ko": "사막 놀라운 공룡 유적지",
+          "en": "Desert Dinosaur Ruins"
+        },
+        "theme": "desert",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "b6abc88491a6ab2cd12999a9275efd8dc3fcd55a71f8869ebea21ea7c0dcdef0"
+      },
+      {
+        "id": "desert_R06",
+        "display": "沙漠 巨大炼油厂",
+        "names": {
+          "zh": "沙漠 巨大炼油厂",
+          "ko": "사막 거대한 정유공장",
+          "en": "Desert Giant Refinery"
+        },
+        "theme": "desert",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "844481a0c45f315a7c9bd9a38f91cd0a02e9f105f7291c8ea7ecdfecf2a9fcb5"
+      },
+      {
+        "id": "factory_R01",
+        "display": "工厂 未完成的第五区",
+        "names": {
+          "zh": "工厂 未完成的第五区",
+          "ko": "팩토리 미완성 5구역",
+          "en": "Factory Unfinished Sector 5"
+        },
+        "theme": "factory",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "94c4829af5e4812d4cf037f1a3acaa957db523df1643dd528bb15ca0f8de66cd"
+      },
+      {
+        "id": "factory_R02",
+        "display": "工厂 陷阱车间",
+        "names": {
+          "zh": "工厂 陷阱车间",
+          "ko": "팩토리 부비트랩 공장 탐험",
+          "en": "Factory Booby-Trap Workshop"
+        },
+        "theme": "factory",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "8369d447d478b07441a39d964db0bd079556fbbd2757d891a6337241ded7b443"
+      },
+      {
+        "id": "factory_R03",
+        "display": "工厂 改装车间",
+        "names": {
+          "zh": "工厂 改装车间",
+          "ko": "팩토리 두 개의 공장",
+          "en": "Factory Twin Workshops"
+        },
+        "theme": "factory",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "439b5e7b42ec83074587aa137d8639995a5d8cf04aefec1b6b7a4b499037e717"
+      },
+      {
+        "id": "fairy_R01",
+        "display": "童话世界 彩虹之门",
+        "names": {
+          "zh": "童话世界 彩虹之门",
+          "ko": "동화 이상한 나라의 문",
+          "en": "Fairytale Gate to Wonderland"
+        },
+        "theme": "fairy",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1aeca87b1cc9227118c1a752c73c5c6ce729ad1755a88d19570e66fc5eb88a94"
+      },
+      {
+        "id": "fairy_R02",
+        "display": "童话世界 沉睡的森林巨人",
+        "names": {
+          "zh": "童话世界 沉睡的森林巨人",
+          "ko": "동화 잠자는 숲속의 거인",
+          "en": "Fairytale Sleeping Forest Giant"
+        },
+        "theme": "fairy",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "2cd0e8462d0fbdb3da89c38fd21f4c5decc6d2644d8b14781d41fad72f2793ba"
+      },
+      {
+        "id": "fairy_R03",
+        "display": "童话世界 魔女城",
+        "names": {
+          "zh": "童话世界 魔女城",
+          "ko": "동화 마녀의 성",
+          "en": "Fairytale Witch's Castle"
+        },
+        "theme": "fairy",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "7d11a2ff4de678808a79637f681dc1db66aa152e3003dcb778256f5b4c6c69a2"
+      },
+      {
+        "id": "fengshen_R01",
+        "display": "封神传说 天外仙境",
+        "names": {
+          "zh": "封神传说 天外仙境",
+          "ko": "봉신전설 천외선경",
+          "en": "Fengshen Celestial Realm"
+        },
+        "theme": "fengshen",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "16f05687e0344e8ab0928d121b7e4a83ac299334bd081e0945116cc8c6a5ee13"
+      },
+      {
+        "id": "fengshen_R02",
+        "display": "封神传说 堕仙居所",
+        "names": {
+          "zh": "封神传说 堕仙居所",
+          "ko": "봉신전설 타락한 신선의 거처",
+          "en": "Fengshen Fallen Immortal's Abode"
+        },
+        "theme": "fengshen",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "dc7156708a310cef5f94161ec8831b0ec1bbcf8204a3541e4bf2dfe1bf320f06"
+      },
+      {
+        "id": "forest_R02",
+        "display": "森林 发夹",
+        "names": {
+          "zh": "森林 发夹",
+          "ko": "포레스트 지그재그",
+          "en": "Forest Zigzag"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+      },
+      {
+        "id": "forest_R03",
+        "display": "森林 哀歌绝壁",
+        "names": {
+          "zh": "森林 哀歌绝壁",
+          "ko": "포레스트 통곡의 절벽",
+          "en": "Forest Cliff of Lament"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f87ecc2bc0c177b46a87b9ed10a5ca38af2761864e6d1127f7263b0290f48672"
+      },
+      {
+        "id": "forest_R04",
+        "display": "森林 崎岖下山道",
+        "names": {
+          "zh": "森林 崎岖下山道",
+          "ko": "포레스트 아찔한 다운힐",
+          "en": "Forest Dizzying Downhill"
+        },
+        "theme": "forest",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "51ef5e8d74ff4d55f05f8cea625b5ee6c9605401212d8493be0c1065e2f70ea8"
+      },
+      {
+        "id": "forest_R05",
+        "display": "森林 九曲木桥",
+        "names": {
+          "zh": "森林 九曲木桥",
+          "ko": "포레스트 오싹한 공중다리",
+          "en": "Forest Winding Wooden Bridge"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "51c73a1ad42dc6e715a43eae9ad368a740e10c2a8c19fd869c8b1b7b0f6852b9"
+      },
+      {
+        "id": "forest_R06",
+        "display": "森林 牧羊场",
+        "names": {
+          "zh": "森林 牧羊场",
+          "ko": "포레스트 대관령",
+          "en": "Forest Daegwallyeong Ranch"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f376cd224f302fa9a160205ed162d78c7569e5bfe7fc1a6439887bc1a58edc6a"
+      },
+      {
+        "id": "forest_R07",
+        "display": "森林 瀑布险境",
+        "names": {
+          "zh": "森林 瀑布险境",
+          "ko": "포레스트 위험한 폭포수",
+          "en": "Forest Perilous Waterfall"
+        },
+        "theme": "forest",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "3cab65e6c91dbf958dc7767b62a1adfdfabafb2b153c4b45584ec17ab12d91cc"
+      },
+      {
+        "id": "god_R01",
+        "display": "神之国度 奥丁宫殿",
+        "names": {
+          "zh": "神之国度 奥丁宫殿",
+          "ko": "신화 오딘의 궁전",
+          "en": "Mythology Odin's Palace"
+        },
+        "theme": "god",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "dcb0845716a714ce04f3e52a1e9bb87c9611dda96f115323aa05f2f8a6d0781d"
+      },
+      {
+        "id": "god_R02",
+        "display": "神之国度 诸神世界",
+        "names": {
+          "zh": "神之国度 诸神世界",
+          "ko": "신화 신들의 세계",
+          "en": "Mythology Realm of the Gods"
+        },
+        "theme": "god",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "f5c47eab3f4fada9c69d3ac604cdac2f0e936ef20ae96e5a71c239015fde85e7"
+      },
+      {
+        "id": "god_R03",
+        "display": "神之国度 次元之门",
+        "names": {
+          "zh": "神之国度 次元之门",
+          "ko": "신화 차원의 관문",
+          "en": "Mythology Dimensional Gate"
+        },
+        "theme": "god",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "91fb5c089985d09b2b81a12ab682ff91cb5d9bb9fd24a1948c139b42681ae9eb"
+      },
+      {
+        "id": "gold_R01",
+        "display": "黄金文明 黄金坐标",
+        "names": {
+          "zh": "黄金文明 黄金坐标",
+          "ko": "황금문명 오르에트 황금 좌표",
+          "en": "Golden Civilization Golden Coordinates"
+        },
+        "theme": "gold",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "ef44e4e99e551ebef2ba6adff58ef22fb39af11b97ae1ff7872039452e6492ca"
+      },
+      {
+        "id": "gold_R02",
+        "display": "黄金文明 秘密机关的威胁",
+        "names": {
+          "zh": "黄金文明 秘密机关的威胁",
+          "ko": "황금문명 비밀장치의 위협",
+          "en": "Golden Civilization Secret Trap Peril"
+        },
+        "theme": "gold",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "9fa19ef5186d41376bce9075ac9de8019b6dc2fd6fc28dffdb2245a294392a36"
+      },
+      {
+        "id": "gold_R03",
+        "display": "黄金文明 守护神的试炼",
+        "names": {
+          "zh": "黄金文明 守护神的试炼",
+          "ko": "황금문명 수호신의 시험",
+          "en": "Golden Civilization Trial of the Guardian"
+        },
+        "theme": "gold",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "de323e94767307b878a6c5b298bddf84d49a961de48f5d409ea25e654aab32f9"
+      },
+      {
+        "id": "ice_R01",
+        "display": "冰河 滑雪场",
+        "names": {
+          "zh": "冰河 滑雪场",
+          "ko": "아이스 설산 다운힐",
+          "en": "Ice Snow Mountain Downhill"
+        },
+        "theme": "ice",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
+      },
+      {
+        "id": "ice_R02",
+        "display": "冰河 破碎雪原",
+        "names": {
+          "zh": "冰河 破碎雪原",
+          "ko": "아이스 부서진 빙산",
+          "en": "Ice Shattered Iceberg"
+        },
+        "theme": "ice",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5ee12d52bc75e3154159c5974c79d5c6b45b8e6e680501200a1891ac27b3f47f"
+      },
+      {
+        "id": "ice_R03",
+        "display": "冰河 机场跳跃",
+        "names": {
+          "zh": "冰河 机场跳跃",
+          "ko": "아이스 아찔한 헬기 점프",
+          "en": "Ice Thrilling Helipad Jump"
+        },
+        "theme": "ice",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e4c5ba977f78d1a5e20d579f00baa47de74ae3d699050dd68069eb54d480f4cf"
+      },
+      {
+        "id": "ice_R04",
+        "display": "冰河 恐怖滑道",
+        "names": {
+          "zh": "冰河 恐怖滑道",
+          "ko": "아이스 공포의 하프파이프",
+          "en": "Ice Halfpipe of Terror"
+        },
+        "theme": "ice",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f7bd3744032778386a9fe197d224d8713938f89162d4e3740bd08595997693ee"
+      },
+      {
+        "id": "ice_R05",
+        "display": "冰河 高空跳跃",
+        "names": {
+          "zh": "冰河 高空跳跃",
+          "ko": "아이스 짜릿한 고공점프",
+          "en": "Ice Sky-High Jump"
+        },
+        "theme": "ice",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "8ed216976b70611fbc26ebef87bfb9cb82db54877a1fd518f492bf435e76a8c9"
+      },
+      {
+        "id": "ice_R07",
+        "display": "冰河 极限阿尔卑斯",
+        "names": {
+          "zh": "冰河 极限阿尔卑斯",
+          "ko": "아이스 익스트림 알파인",
+          "en": "Ice Extreme Alpine"
+        },
+        "theme": "ice",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "005d736f5e56ca3be4e82ff74c706e227f382e6628e3fa9df09cc64314f61b6b"
+      },
+      {
+        "id": "ice_R08",
+        "display": "冰河 未完成斜坡",
+        "names": {
+          "zh": "冰河 未完成斜坡",
+          "ko": "아이스 미완성 슬로프",
+          "en": "Ice Unfinished Slope"
+        },
+        "theme": "ice",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5be176e1021d5681aef981a8ce30228348f93f4db3a51b7c55fce395af60f268"
+      },
+      {
+        "id": "jurassic_R01",
+        "display": "侏罗纪 恐龙岛大冒险",
+        "names": {
+          "zh": "侏罗纪 恐龙岛大冒险",
+          "ko": "쥐라기 공룡섬 대모험",
+          "en": "Jurassic Dino Island Adventure"
+        },
+        "theme": "jurassic",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "786cc3f4c3c7917365b629b5b1359a3df1f7c5e72a8a49c6c2997f947749c5a9"
+      },
+      {
+        "id": "jurassic_R03",
+        "display": "侏罗纪 恐龙决斗场",
+        "names": {
+          "zh": "侏罗纪 恐龙决斗场",
+          "ko": "쥐라기 공룡 결투장",
+          "en": "Jurassic Dino Duel Arena"
+        },
+        "theme": "jurassic",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "8c7a07bc7113c2b9e6f646938f9a56e9baccb48105690593d76e52956739aff8"
+      },
+      {
+        "id": "jurassic_R04",
+        "display": "侏罗纪 恐龙坟墓",
+        "names": {
+          "zh": "侏罗纪 恐龙坟墓",
+          "ko": "쥐라기 공룡 무덤",
+          "en": "Jurassic Dino Graveyard"
+        },
+        "theme": "jurassic",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "623643b8bb350971c582598a588adb3efad777881d6596e16ffcf1e22de25684"
+      },
+      {
+        "id": "mabi_R01",
+        "display": "洛奇 艾明马恰",
+        "names": {
+          "zh": "洛奇 艾明马恰",
+          "ko": "마비노기 이멘 마하",
+          "en": "Mabinogi Emain Macha"
+        },
+        "theme": "mabi",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1752ba2c94855d431bfe325f19f21cddd7daaa310ff9c86e23a0f6f99c6a906a"
+      },
+      {
+        "id": "mabi_R02",
+        "display": "洛奇 巴尔地下城",
+        "names": {
+          "zh": "洛奇 巴尔地下城",
+          "ko": "마비노기 바올 던전",
+          "en": "Mabinogi Baol Dungeon"
+        },
+        "theme": "mabi",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "6c48863fc2fe0dc2c2348e976d4c29d45abbfd6c661dc5441cfc2afcc42bba2f"
+      },
+      {
+        "id": "maple_R01",
+        "display": "冒险岛 射手村公园",
+        "names": {
+          "zh": "冒险岛 射手村公园",
+          "ko": "메이플 헤네시스 공원",
+          "en": "MapleStory Henesys Park"
+        },
+        "theme": "maple",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "79f2f799f365573a2f7a80e7c66d61ee7a27ee5c495a11877500e957b0ceb96c"
+      },
+      {
+        "id": "maple_R02",
+        "display": "冒险岛 明珠港坡路",
+        "names": {
+          "zh": "冒险岛 明珠港坡路",
+          "ko": "메이플 리스항구 언덕길",
+          "en": "MapleStory Lith Harbor Hill"
+        },
+        "theme": "maple",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "72d937f739cd2b1b41dc0e989cd55d8f450c780fb63f297a85b137e5ce1b51c6"
+      },
+      {
+        "id": "maple_R03",
+        "display": "冒险岛 拉克兰噩梦时间塔",
+        "names": {
+          "zh": "冒险岛 拉克兰噩梦时间塔",
+          "ko": "메이플 레헬른 악몽의 시계탑",
+          "en": "MapleStory Lachelein Nightmare Clocktower"
+        },
+        "theme": "maple",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367"
+      },
+      {
+        "id": "mechanic_R01",
+        "display": "机械 遗忘孤城",
+        "names": {
+          "zh": "机械 遗忘孤城",
+          "ko": "메카닉 잊혀진 도시의 중심부",
+          "en": "Mechanic Forgotten City Core"
+        },
+        "theme": "mechanic",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0fda01e7a5b7e6d8f6ae7780a7b16838047bf6dc91c9e745fa2de59796bcd5dd"
+      },
+      {
+        "id": "mine_R01",
+        "display": "矿山 曲折滑坡",
+        "names": {
+          "zh": "矿山 曲折滑坡",
+          "ko": "광산 꼬불꼬불 다운힐",
+          "en": "Mine Winding Downhill"
+        },
+        "theme": "mine",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+      },
+      {
+        "id": "mine_R02",
+        "display": "矿山 盘旋电车轨道",
+        "names": {
+          "zh": "矿山 盘旋电车轨道",
+          "ko": "광산 아슬아슬 궤도 전차",
+          "en": "Mine Precarious Tramway"
+        },
+        "theme": "mine",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "425e3d51d0f5c3155b5ceb98e5dc5cac23db644fc6db926b663323381ae7b27d"
+      },
+      {
+        "id": "mine_R03",
+        "display": "矿山 冶炼厂",
+        "names": {
+          "zh": "矿山 冶炼厂",
+          "ko": "광산 위험한 제련소",
+          "en": "Mine Hazardous Smelter"
+        },
+        "theme": "mine",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "216317c451ea7bb1d0d11730189c0bd7ce24dcacd28b4bdd489d2bd26355810f"
+      },
+      {
+        "id": "mine_R04",
+        "display": "矿山 斜坡捷径",
+        "names": {
+          "zh": "矿山 斜坡捷径",
+          "ko": "광산 3개의 지름길",
+          "en": "Mine Three Shortcuts"
+        },
+        "theme": "mine",
+        "difficulty": 4,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "b72c72e77760c2ef77ac79b6c181733c9c264efd9aa0880fd2a5610679b659e1"
+      },
+      {
+        "id": "mine_R05",
+        "display": "矿山支配者",
+        "names": {
+          "zh": "矿山支配者",
+          "ko": "광산의 지배자",
+          "en": "Ruler of the Mine"
+        },
+        "theme": "mine",
+        "difficulty": 6,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "7cb44df2dde2e61575ccf9b750492dafe60c394c3e71de355fe95a41e8c15a3e"
+      },
+      {
+        "id": "mine_R06",
+        "display": "矿山 矿物传送带",
+        "names": {
+          "zh": "矿山 矿物传送带",
+          "ko": "광산 광물 컨베이어 벨트",
+          "en": "Mine Ore Conveyor Belt"
+        },
+        "theme": "mine",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "774d3ad3bd637305470c0eb645a65b70c785097293e1185668913e2b192f3f67"
+      },
+      {
+        "id": "mine_R07",
+        "display": "矿山 采矿区捷径",
+        "names": {
+          "zh": "矿山 采矿区捷径",
+          "ko": "광산 채광구역 지름길",
+          "en": "Mine Excavation Shortcut"
+        },
+        "theme": "mine",
+        "difficulty": 4,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "6bc71d6359efd46bf85d8fed5f3eb96875ec3cb69060f0359ca49f7ee1a94c8e"
+      },
+      {
+        "id": "mine_R08",
+        "display": "矿山 不灭熔炉",
+        "names": {
+          "zh": "矿山 不灭熔炉",
+          "ko": "광산 불멸의 용광로",
+          "en": "Mine Eternal Furnace"
+        },
+        "theme": "mine",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "407a49895182f9829894dcd71498cb88e9b461be0ff060a4cadbb18fef5563ca"
+      },
+      {
+        "id": "moonhill_R01",
+        "display": "月光之城 浮空要塞",
+        "names": {
+          "zh": "月光之城 浮空要塞",
+          "ko": "문힐시티 폭우속의 질주",
+          "en": "Moonhill City Downpour Dash"
+        },
+        "theme": "moonhill",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5bd43bd5218a8d2dd0cdc3404a66d69010207995bd431bac212d105baad02ad5"
+      },
+      {
+        "id": "moonhill_R02",
+        "display": "月光之城 秘密通道",
+        "names": {
+          "zh": "月光之城 秘密通道",
+          "ko": "문힐시티 숨겨진 지하터널",
+          "en": "Moonhill City Secret Tunnel"
+        },
+        "theme": "moonhill",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "8c6676f2186d74c3292de6cacf5f6d0b8d4bcb02c9b10bafb714eab2e32779bd"
+      },
+      {
+        "id": "moonhill_R04",
+        "display": "月光之城 市厅广场",
+        "names": {
+          "zh": "月光之城 市厅广场",
+          "ko": "문힐시티 지피의 시청광장",
+          "en": "Moonhill City Hall Plaza"
+        },
+        "theme": "moonhill",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "20feb44d8331b26fce6fc3a2a6f095d60fa563db25ca1a1795dd62ee9378bc37"
+      },
+      {
+        "id": "nemo_R01",
+        "display": "像素世界 圣诞秘密空间",
+        "names": {
+          "zh": "像素世界 圣诞秘密空间",
+          "ko": "네모 산타의 비밀공간",
+          "en": "Nemo Santa's Secret Workshop"
+        },
+        "theme": "nemo",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "7253f3b67f3364135d919bf52272f3679a72412956cde99944bfdab6233e564f"
+      },
+      {
+        "id": "nemo_R02",
+        "display": "像素世界 玩具工厂",
+        "names": {
+          "zh": "像素世界 玩具工厂",
+          "ko": "네모 장난감 선물공장",
+          "en": "Nemo Toy Gift Factory"
+        },
+        "theme": "nemo",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "8ad931c7034b221c2500dcf03dccb688a27826be2399de3ff6cfdb920ba44b26"
+      },
+      {
+        "id": "nemo_R03",
+        "display": "像素世界 钢铁熔炉",
+        "names": {
+          "zh": "像素世界 钢铁熔炉",
+          "ko": "네모 강철바위 용광로",
+          "en": "Nemo Steel Rock Furnace"
+        },
+        "theme": "nemo",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0241cd45dfc9cf37383cc9db58475b31c5ef748530e62ce150b4a0f7dbd1530a"
+      },
+      {
+        "id": "northeu_R01",
+        "display": "太空 蜿蜒跑道",
+        "names": {
+          "zh": "太空 蜿蜒跑道",
+          "ko": "노르테유 익스프레스",
+          "en": "Northeu Express"
+        },
+        "theme": "northeu",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+      },
+      {
+        "id": "northeu_R02",
+        "display": "太空 军用机场",
+        "names": {
+          "zh": "太空 军用机场",
+          "ko": "노르테유 전투비행장",
+          "en": "Northeu Combat Airfield"
+        },
+        "theme": "northeu",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f0cf6c1b5a2859aa3842a9c22c14472019be33a1ea14eab04e7236fb061d60f8"
+      },
+      {
+        "id": "northeu_R03",
+        "display": "太空 惊恐高架",
+        "names": {
+          "zh": "太空 惊恐高架",
+          "ko": "노르테유 스카이웨이",
+          "en": "Northeu Skyway"
+        },
+        "theme": "northeu",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "561a7a2144fc7539a394ba91d11dafd3e2b4cd662f7013b4a208daed957a1187"
+      },
+      {
+        "id": "nymph_R01",
+        "display": "精灵 海底神殿",
+        "names": {
+          "zh": "精灵 海底神殿",
+          "ko": "님프 바다 신전의 비밀",
+          "en": "Nymph Secret of the Sea Shrine"
+        },
+        "theme": "nymph",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "57a6101f8e100db16a7e89498e2c44fae473a73c6bd25164f282f289779dc101"
+      },
+      {
+        "id": "nymph_R02",
+        "display": "精灵 木桶惊险跳跃",
+        "names": {
+          "zh": "精灵 木桶惊险跳跃",
+          "ko": "님프 통나무 아슬아슬 점프",
+          "en": "Nymph Thrilling Log Jump"
+        },
+        "theme": "nymph",
+        "difficulty": 2,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1dbabbd3dd8da5bfe33a95c9c7e894a623ec78a7ee205210972f6de6ce80451e"
+      },
+      {
+        "id": "olympos_R01",
+        "display": "奥林匹斯 神殿",
+        "names": {
+          "zh": "奥林匹斯 神殿",
+          "ko": "올림포스 하늘의 신전",
+          "en": "Olympus Sky Temple"
+        },
+        "theme": "olympos",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "8b6b909eb46937abdde8e43d94c3afb201d0ffb0c559d2be98efb64581582988"
+      },
+      {
+        "id": "olympos_R02",
+        "display": "奥林匹斯 宙斯城",
+        "names": {
+          "zh": "奥林匹斯 宙斯城",
+          "ko": "올림포스 제우스 시티",
+          "en": "Olympus Zeus City"
+        },
+        "theme": "olympos",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "3385ccbd5cfbf7b595802630ce8af540e54aa35774898fda4cc0cc8c63b17b97"
+      },
+      {
+        "id": "park_R01",
+        "display": "游乐场 360塔楼",
+        "names": {
+          "zh": "游乐场 360塔楼",
+          "ko": "놀이동산 360 타워",
+          "en": "Theme Park 360 Tower"
+        },
+        "theme": "park",
+        "difficulty": 2,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "2f3b41e9d6339cf53f3cade76ec496c687e4d5fc8c1b910c586d577ad8557051"
+      },
+      {
+        "id": "pirate_R01",
+        "display": "海盗 绝壁海湾",
+        "names": {
+          "zh": "海盗 绝壁海湾",
+          "ko": "해적 로비 절벽의 전투",
+          "en": "Pirate Lobby Cliff Battle"
+        },
+        "theme": "pirate",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "db5956853c950103588841bd9d4308aeca33a73b8dbbdf40db488a5b77c8fd28"
+      },
+      {
+        "id": "pirate_R02",
+        "display": "海盗 宝藏迷宫",
+        "names": {
+          "zh": "海盗 宝藏迷宫",
+          "ko": "해적 숨겨진 보물",
+          "en": "Pirate Hidden Treasure"
+        },
+        "theme": "pirate",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "bd34e167a457ab75289a9e278c8b99a5f05c577be47967987bc9a409301f836e"
+      },
+      {
+        "id": "pirate_R03",
+        "display": "海盗 峭壁瞭望塔",
+        "names": {
+          "zh": "海盗 峭壁瞭望塔",
+          "ko": "해적 가파른 감시탑",
+          "en": "Pirate Steep Watchtower"
+        },
+        "theme": "pirate",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "56ec14495335dce144f3356abf8617841d362ee1af6374fa95779f01b09644e7"
+      },
+      {
+        "id": "pirate_R04",
+        "display": "海盗 鲨鱼岛",
+        "names": {
+          "zh": "海盗 鲨鱼岛",
+          "ko": "해적 상어섬의 비밀",
+          "en": "Pirate Shark Island Secret"
+        },
+        "theme": "pirate",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "fdaa3a9378bf7c79a05b7e94a3912ba16f4978650636b97d218ddd2ab189e07f"
+      },
+      {
+        "id": "pirate_R05",
+        "display": "大海盗船长",
+        "names": {
+          "zh": "大海盗船长",
+          "ko": "대해적 로두마니",
+          "en": "Grand Pirate Captain"
+        },
+        "theme": "pirate",
+        "difficulty": 6,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "58b7ccff3a91b18cd33800d75296f6e3ca290bf3a1c4860ca225b4ac9e82e294"
+      },
+      {
+        "id": "pirate_R06_kd",
+        "display": "海盗 破裂海浪",
+        "names": {
+          "zh": "海盗 破裂海浪",
+          "ko": "해적 갈라진 파도",
+          "en": "Pirate Sundered Waves"
+        },
+        "theme": "pirate",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "bb231e5ca7c3594f77638f4d66fb6896f206a8a43a6210837bfb191229d6e127"
+      },
+      {
+        "id": "steam_R01",
+        "display": "1920 古老火车站",
+        "names": {
+          "zh": "1920 古老火车站",
+          "ko": "1920 기차역 질주",
+          "en": "1920 Train Station Dash"
+        },
+        "theme": "steam",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "db8c623f2bbcf5474d32490b15c3081d5846ee03fab594db25ddc540dfb16eae"
+      },
+      {
+        "id": "steam_R02",
+        "display": "1920 惊险飞机场",
+        "names": {
+          "zh": "1920 惊险飞机场",
+          "ko": "1920 아슬아슬 비행장",
+          "en": "1920 Thrilling Airfield"
+        },
+        "theme": "steam",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "a16e4c75d6eb7b0a49d99d823e69b93ecb89ef2ac12576b17a4cea8ae3ef40a1"
+      },
+      {
+        "id": "sword_R01",
+        "display": "刀剑 云中峡谷",
+        "names": {
+          "zh": "刀剑 云中峡谷",
+          "ko": "도검 구름의 협곡",
+          "en": "Sword Canyon of Clouds"
+        },
+        "theme": "sword",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e4da0580549c029cddb68d572cce8b930458eb8c1f75f5e6eb49c36b6ebccf85"
+      },
+      {
+        "id": "sword_R02",
+        "display": "刀剑 野外修炼馆",
+        "names": {
+          "zh": "刀剑 野外修炼馆",
+          "ko": "도검 야외 수련관",
+          "en": "Sword Outdoor Dojo"
+        },
+        "theme": "sword",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f928bd325c3ec3476a6f0265d967e736a18c1000d0f2b777efc88daa0cb88eb6"
+      },
+      {
+        "id": "sword_R03",
+        "display": "刀剑 双龙",
+        "names": {
+          "zh": "刀剑 双龙",
+          "ko": "도검 두 마리의 용",
+          "en": "Sword Twin Dragons"
+        },
+        "theme": "sword",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "adace9f40b52ea6231c658e9f2768ef43e14596228311b3a2a57c8cabda402d2"
+      },
+      {
+        "id": "tomb_R01",
+        "display": "墓地 骷髅手指",
+        "names": {
+          "zh": "墓地 骷髅手指",
+          "ko": "공동묘지 해골 손가락",
+          "en": "Cemetery Skeleton Finger"
+        },
+        "theme": "tomb",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825"
+      },
+      {
+        "id": "tomb_R02",
+        "display": "墓地 幽暗峡谷",
+        "names": {
+          "zh": "墓地 幽暗峡谷",
+          "ko": "공동묘지 마왕의 초대",
+          "en": "Cemetery Dark Lord's Invitation"
+        },
+        "theme": "tomb",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "5e41a069ca630faf5384fdb5c9aac6e77152d6683dda5625335f4557133148b8"
+      },
+      {
+        "id": "tomb_R03",
+        "display": "墓地 骷髅探险",
+        "names": {
+          "zh": "墓地 骷髅探险",
+          "ko": "공동묘지 해골성 대탐험",
+          "en": "Cemetery Skull Castle Expedition"
+        },
+        "theme": "tomb",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "0038b59eb425041bae3ba4ab96f34c4616cd8b1c386d823f0e912cfa2fe70a03"
+      },
+      {
+        "id": "tomb_R04",
+        "display": "绝望之地下墓穴",
+        "names": {
+          "zh": "绝望之地下墓穴",
+          "ko": "절망의 카타콤",
+          "en": "Catacombs of Despair"
+        },
+        "theme": "tomb",
+        "difficulty": 6,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "ac3b1447434e09bb8153a83ba88f02b6bbece9b905676d358a932d134e264901"
+      },
+      {
+        "id": "tomb_R05",
+        "display": "墓地 亡者之爪",
+        "names": {
+          "zh": "墓地 亡者之爪",
+          "ko": "공동묘지 해골 손아귀",
+          "en": "Cemetery Grasp of the Dead"
+        },
+        "theme": "tomb",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "556da98904d13a0f545ffb5eb73aba161c41922d4af5aee182d77078863d9d93"
+      },
+      {
+        "id": "tomb_R06",
+        "display": "墓地 青月幽灵村",
+        "names": {
+          "zh": "墓地 青月幽灵村",
+          "ko": "공동묘지 푸른 달 유령 마을",
+          "en": "Cemetery Blue Moon Ghost Village"
+        },
+        "theme": "tomb",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "b6a9ae91f3fd7641eefe138218a972e94c0f3f6ef7490a29e5cdf6dd7eece14c"
+      },
+      {
+        "id": "tomb_R07",
+        "display": "墓地 隐秘地下水路",
+        "names": {
+          "zh": "墓地 隐秘地下水路",
+          "ko": "공동묘지 숨겨진 지하 수로",
+          "en": "Cemetery Hidden Underground Canal"
+        },
+        "theme": "tomb",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e7005de8006aea08b37e15055a700bcf9a967b3ce8045782f90b7a945ded0d23"
+      },
+      {
+        "id": "tomb_R08",
+        "display": "墓地 亡者地狱之路",
+        "names": {
+          "zh": "墓地 亡者地狱之路",
+          "ko": "공동묘지 저승으로 가는 길",
+          "en": "Cemetery Road to the Underworld"
+        },
+        "theme": "tomb",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "418cd083a5fb7d4a121ddd1de6d83f23cb414061207022e27dff681b5e1a4e79"
+      },
+      {
+        "id": "village_R01",
+        "display": "城镇 高速公路",
+        "names": {
+          "zh": "城镇 高速公路",
+          "ko": "빌리지 고가의 질주",
+          "en": "Village Expressway"
+        },
+        "theme": "village",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
+      },
+      {
+        "id": "village_R02",
+        "display": "城镇 手指2",
+        "names": {
+          "zh": "城镇 手指2",
+          "ko": "빌리지 손가락 2",
+          "en": "Village Finger 2"
+        },
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f2976f80cb665ba8b9c1fe1f2180cfb4d818cae03e459b7fb62d6b73bc1e43b8"
+      },
+      {
+        "id": "village_R03",
+        "display": "城镇 公路",
+        "names": {
+          "zh": "城镇 公路",
+          "ko": "빌리지 붐힐터널",
+          "en": "Village Boomhill Tunnel"
+        },
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+      },
+      {
+        "id": "village_R04",
+        "display": "城镇 万里长城赛道",
+        "names": {
+          "zh": "城镇 万里长城赛道",
+          "ko": "빌리지 만리장성",
+          "en": "Village Great Wall"
+        },
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "3ba0a83f0f59b24ca4796c1252be8d6b6d78d61950a0c77cb44a01763081fb31"
+      },
+      {
+        "id": "village_R05",
+        "display": "城镇 极限竞技场",
+        "names": {
+          "zh": "城镇 极限竞技场",
+          "ko": "빌리지 익스트림 경기장",
+          "en": "Village Extreme Stadium"
+        },
+        "theme": "village",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "b817f38074fa15bf6c09dd75d6951e555bb357d3ad3cac2efc021a61e5f3b2ea"
+      },
+      {
+        "id": "village_R06",
+        "display": "城镇 高速公路2",
+        "names": {
+          "zh": "城镇 高速公路2",
+          "ko": "빌리지 고가의 질주 2",
+          "en": "Village Expressway 2"
+        },
+        "theme": "village",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "a7a6ae6aa6497ebc3527e8a91e12142dada21ffb345184ffae0dcdeedf5fc58e"
+      },
+      {
+        "id": "village_R07",
+        "display": "城镇 命运之桥",
+        "names": {
+          "zh": "城镇 命运之桥",
+          "ko": "빌리지 운명의 다리",
+          "en": "Village Bridge of Destiny"
+        },
+        "theme": "village",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": false,
+        "sha256": "112b1f11600332f1b154717039795c961012b1332175de065c8c7384d10cce09"
+      },
+      {
+        "id": "village_R08",
+        "display": "城镇 申城环道",
+        "names": {
+          "zh": "城镇 申城环道",
+          "ko": "빌리지 상해 서킷",
+          "en": "Village Shanghai Circuit"
+        },
+        "theme": "village",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "c80e9885e6d2ead3ca72464bfa8aaf01948261fef5135e9141f0c2790ef10e58"
+      },
+      {
+        "id": "village_R09",
+        "display": "城镇 灵岩环道",
+        "names": {
+          "zh": "城镇 灵岩环道",
+          "ko": "빌리지 코리아 서킷",
+          "en": "Village Korea Circuit"
+        },
+        "theme": "village",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "48a4cab725bb27114b848876c666d804d055297b5d8544954d77985cc6060500"
+      },
+      {
+        "id": "village_R10",
+        "display": "城镇 破碎手指",
+        "names": {
+          "zh": "城镇 破碎手指",
+          "ko": "빌리지 파괴된 손가락",
+          "en": "Village Shattered Finger"
+        },
+        "theme": "village",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "ecc434e034fdfb97619391914f351186391169aade56ee581043ef9cabb009a3"
+      },
+      {
+        "id": "village_R12",
+        "display": "城镇 南山",
+        "names": {
+          "zh": "城镇 南山",
+          "ko": "빌리지 남산",
+          "en": "Village Namsan"
+        },
+        "theme": "village",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "9460fbd401e1c18f9a8705167f1d9fe56def339147b196c266d782a40cd57bb4"
+      },
+      {
+        "id": "village_R13",
+        "display": "繁荣都市",
+        "names": {
+          "zh": "繁荣都市",
+          "ko": "붐힐 드라이브",
+          "en": "Boomhill Drive"
+        },
+        "theme": "village",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "f1090b62f36b67d255c2527384ee90e36a031671824d6c15f49d7fe5ab265826"
+      },
+      {
+        "id": "village_R14",
+        "display": "城镇 高架",
+        "names": {
+          "zh": "城镇 高架",
+          "ko": "빌리지 붐힐 하이웨이",
+          "en": "Village Boomhill Highway"
+        },
+        "theme": "village",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0920a74797a23a66ed780704a63965ff18f2e60d9561edf9154b8985eb5164d1"
+      },
+      {
+        "id": "wkc_R01",
+        "display": "WKC 狮城狂飙",
+        "names": {
+          "zh": "WKC 狮城狂飙",
+          "ko": "WKC 싱가폴 서킷",
+          "en": "WKC Singapore Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "eb3cdf3828015b7fff003c109e6827aa65af527269bec73b76a3d19d0bcd751e"
+      },
+      {
+        "id": "wkc_R02",
+        "display": "WKC 沙场拉力",
+        "names": {
+          "zh": "WKC 沙场拉力",
+          "ko": "WKC 투어링 랠리",
+          "en": "WKC Touring Rally"
+        },
+        "theme": "wkc",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1d32da05cda098bf0ab1c18b012fd20d443fc1d3cca99eaca75a233c289dcc60"
+      },
+      {
+        "id": "wkc_R03",
+        "display": "WKC 申城环道",
+        "names": {
+          "zh": "WKC 申城环道",
+          "ko": "WKC 상해 서킷",
+          "en": "WKC Shanghai Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "e17bdbbcccb1f0d8417cb4942a1c33f3c6d9237acb2eee7f83abf182c0600fae"
+      },
+      {
+        "id": "wkc_R04",
+        "display": "WKC 灵岩环道",
+        "names": {
+          "zh": "WKC 灵岩环道",
+          "ko": "WKC 코리아 서킷",
+          "en": "WKC Korea Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "a54a42f38cd8ed265b96806038b8b75f841a23284aa87589b3de29e854afa18c"
+      },
+      {
+        "id": "wkc_R05",
+        "display": "WKC 英特拉格斯",
+        "names": {
+          "zh": "WKC 英特拉格斯",
+          "ko": "WKC 브라질 서킷",
+          "en": "WKC Brazil Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "aca9b128f4add1e3fc33100d18e6c83572379d351a95b4c2d91bf1b372a319b0"
+      },
+      {
+        "id": "wkc_R06",
+        "display": "WKC 力宝环道",
+        "names": {
+          "zh": "WKC 力宝环道",
+          "ko": "WKC 리포 서킷",
+          "en": "WKC Lippo Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "3094e2a2779a467cc02ba85b43cc3df85ff55dfc5e512be85af5599c8717c33f"
+      },
+      {
+        "id": "wkc_R07",
+        "display": "WKC 铃鹿赛道",
+        "names": {
+          "zh": "WKC 铃鹿赛道",
+          "ko": "WKC 스즈카 서킷",
+          "en": "WKC Suzuka Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 3,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "c7df11d65db72f7296e398c2fe00b6d5629455aa371201086f6758e818e992bb"
+      },
+      {
+        "id": "wkc_R09",
+        "display": "WKC 阿尔伯特公园",
+        "names": {
+          "zh": "WKC 阿尔伯特公园",
+          "ko": "WKC 호주서킷",
+          "en": "WKC Australia Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "6046d1efe41b80e36cb4d8fe477392588197129095a897efb77597478d067c6c"
+      },
+      {
+        "id": "wkc_R11",
+        "display": "WKC 丹娜美拉码头",
+        "names": {
+          "zh": "WKC 丹娜美拉码头",
+          "ko": "WKC 싱가폴 마리나 서킷",
+          "en": "WKC Singapore Marina Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "772d838e4884feb45d1568a0d29d55616c76beabcc7d48dccae6f9d23dc9c2e6"
+      },
+      {
+        "id": "wkc_R12",
+        "display": "WKC 美洲赛道",
+        "names": {
+          "zh": "WKC 美洲赛道",
+          "ko": "WKC 아메리카 서킷",
+          "en": "WKC Americas Circuit"
+        },
+        "theme": "wkc",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "78e3a6902b228ead0ca0ca6d87ee7b641e40364130247358d7a92fd9a9dc27f3"
+      },
+      {
+        "id": "world_R01",
+        "display": "环游世界 纽约狂飙",
+        "names": {
+          "zh": "环游世界 纽约狂飙",
+          "ko": "월드 뉴욕 대질주",
+          "en": "World New York Blitz"
+        },
+        "theme": "world",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "fbdf51e75ea4cb93f7082d5ac04ffc16cb72b4e376d74302b5ac16a6cd743c12"
+      },
+      {
+        "id": "world_R02",
+        "display": "环游世界 里约滑坡",
+        "names": {
+          "zh": "环游世界 里约滑坡",
+          "ko": "월드 리오 다운힐",
+          "en": "World Rio Downhill"
+        },
+        "theme": "world",
+        "difficulty": 2,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "0ab7b73279cca30d9efe64cc51e1026c3ede9135eec675871c30fcf63e0b8d6b"
+      },
+      {
+        "id": "world_R03",
+        "display": "环游世界 意大利之旅",
+        "names": {
+          "zh": "环游世界 意大利之旅",
+          "ko": "월드 이탈리아 여행",
+          "en": "World Italy Tour"
+        },
+        "theme": "world",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "3916aaa9bb5a7b5f928ece168fd1fb06253faf301b18bc0f3d88a42aa417ca40"
+      },
+      {
+        "id": "world_R04",
+        "display": "环游世界 环球赛道",
+        "names": {
+          "zh": "环游世界 环球赛道",
+          "ko": "더 월드",
+          "en": "The World"
+        },
+        "theme": "world",
+        "difficulty": 2,
+        "laps": 3,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "a1ddcc5acec819fcd89d9243d5b5bb007514f288002118c8d92b44ea71f68511"
+      },
+      {
+        "id": "world_R05",
+        "display": "环游世界 巴黎铁塔",
+        "names": {
+          "zh": "环游世界 巴黎铁塔",
+          "ko": "월드 파리 에펠탑 다이브",
+          "en": "World Paris Eiffel Tower Dive"
+        },
+        "theme": "world",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "98c4c6c98a3a8a151fb2c9c256e427fbd8f1f2c0dd59ea81c3ad7c6a0158b046"
+      },
+      {
+        "id": "world_R06",
+        "display": "环游世界 意大利比萨斜塔",
+        "names": {
+          "zh": "环游世界 意大利比萨斜塔",
+          "ko": "월드 이탈리아 피사의 사탑",
+          "en": "World Leaning Tower of Pisa"
+        },
+        "theme": "world",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "cf403015b55ec4785cf7ae115d74e882c653b1b8351bd884ef721fbaa7db88bd"
+      },
+      {
+        "id": "world_R10",
+        "display": "环游世界 迪拜富人区",
+        "names": {
+          "zh": "环游世界 迪拜富人区",
+          "ko": "월드 두바이 다운타운",
+          "en": "World Dubai Downtown"
+        },
+        "theme": "world",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "a5fd55a82f9bfd123841ea7d6440566fc87be1a90e43a0c533b2ee492f8b366c"
+      }
     ]
   }
 }

@@ -10,8 +10,10 @@
  *   2. Fail-closed ciphertext-only intake: rejects unencrypted submissions, ZIP magic,
  *      invalid envelope schemas, mismatched measurements, or corrupted ciphertext SHA-256.
  *   3. Enforces per-team daily 100 compute-point quota on UTC+8 day boundaries
- *      (`single_tt=1`, `classic_tt=5`, `all_tt=20`, `battle_single=5`, `battle_classic=5`).
- *   4. Supports one-click irreversible ciphertext purge (`DELETE /v1/submissions/:id`,
+ *      (`single_tt=1`, `weekly_tt=2`, `classic_tt=5`, `hard_tt=5`, `all_tt=20`,
+ *      `battle_single=5`, `battle_classic=5`, `battle_hard=5`).
+ *   4. Retains battle model ciphertexts long-term (until manual team purge or replacement)
+ *      and supports one-click irreversible ciphertext purge (`DELETE /v1/submissions/:id`,
  *      `POST /v1/teams/:team/purge`).
  *   5. Zero external npm dependencies; WebCrypto + Fetch APIs only (runs identically
  *      on Cloudflare Workers and Node.js 22+ tests).
@@ -28,15 +30,27 @@ export const DAILY_COMPUTE_POINTS_LIMIT = 100;
 export const MAX_PACKAGE_BYTES = 33_554_432; // 32 MB
 export const MAX_BODY_BYTES = 48 * 1024 * 1024; // 48 MB JSON (covers base64 of 32 MB ciphertext)
 export const KV_CHUNK_CHARS = 16 * 1024 * 1024; // 16 MiB per KV chunk (< 25 MiB KV cap)
-export const RETENTION_TTL_SECONDS = 45 * 24 * 3600; // 45 days
+export const RETENTION_TTL_SECONDS = 45 * 24 * 3600; // 45 days for TT submissions; battle models retained long-term until purge
+export const MAX_ACTIVE_BATTLE_POOL = 32;
+export const DEFAULT_SINGLE_TT_TRACK = "village_R01";
+export const TRACK_ID_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/;
 
 export const BOARD_COSTS = Object.freeze({
   single_tt: 1,
+  weekly_tt: 2,
   classic_tt: 5,
+  hard_tt: 5,
   all_tt: 20,
   battle_single: 5,
   battle_classic: 5,
+  battle_hard: 5,
 });
+
+export const BATTLE_BOARD_IDS = new Set([
+  "battle_single",
+  "battle_classic",
+  "battle_hard",
+]);
 
 export const TEAM_SLUG_RX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 export function isValidTeamSlug(slug) {
@@ -534,20 +548,17 @@ async function kvReadJson(store, key) {
   }
 }
 
-async function storeCiphertextEnvelope(store, submissionId, envelopeJson) {
+async function storeCiphertextEnvelope(store, submissionId, envelopeJson, { permanent = false } = {}) {
   if (!store) return 0;
+  const putOpts = permanent ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
   if (envelopeJson.length <= KV_CHUNK_CHARS) {
-    await store.put(`cipher:${submissionId}:0`, envelopeJson, {
-      expirationTtl: RETENTION_TTL_SECONDS,
-    });
+    await store.put(`cipher:${submissionId}:0`, envelopeJson, putOpts);
     return 1;
   }
   const chunks = Math.ceil(envelopeJson.length / KV_CHUNK_CHARS);
   for (let i = 0; i < chunks; i += 1) {
     const slice = envelopeJson.slice(i * KV_CHUNK_CHARS, (i + 1) * KV_CHUNK_CHARS);
-    await store.put(`cipher:${submissionId}:${i}`, slice, {
-      expirationTtl: RETENTION_TTL_SECONDS,
-    });
+    await store.put(`cipher:${submissionId}:${i}`, slice, putOpts);
   }
   return chunks;
 }
@@ -613,6 +624,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       measurementSha256: HEX_64_RX.test(expectedMeas256) ? expectedMeas256 : null,
       launchMeasurementSha384: HEX_96_RX.test(expectedMeas384) ? expectedMeas384 : null,
       boards: BOARD_COSTS,
+      seasonStructure: "2-stage-permanent",
+      monthlySnapshot: "month-end-24:00-utc+8",
+      activeBattlePoolCap: MAX_ACTIVE_BATTLE_POOL,
+      tiers: ["challenger", "diamond", "platinum", "gold", "silver", "bronze"],
       limits: {
         dailyComputePoints: DAILY_COMPUTE_POINTS_LIMIT,
         maxPackageBytes: MAX_PACKAGE_BYTES,
@@ -1259,6 +1274,23 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    let trackId = null;
+    if (board === "single_tt") {
+      const rawTrack = String(body.trackId || DEFAULT_SINGLE_TT_TRACK).trim();
+      const themePrefix = rawTrack.split("_")[0].toLowerCase();
+      if (!TRACK_ID_RX.test(rawTrack) || rawTrack.includes("..") || themePrefix === "transformer") {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_TRACK_ID",
+            error: `Invalid or excluded trackId "${rawTrack}" for single_tt`,
+          },
+          400
+        );
+      }
+      trackId = rawTrack;
+    }
+
     const envelope = body.envelope;
     if (
       !envelope ||
@@ -1426,16 +1458,20 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
     const submissionId = `sub_${utc8Day.replace(/-/g, "")}_${randomHex(8)}`;
     const receivedAt = new Date(nowMs).toISOString();
+    const isBattleBoard = BATTLE_BOARD_IDS.has(board);
     const envelopeJson = JSON.stringify(envelope);
-    const cipherChunks = await storeCiphertextEnvelope(store, submissionId, envelopeJson);
+    const cipherChunks = await storeCiphertextEnvelope(store, submissionId, envelopeJson, {
+      permanent: isBattleBoard,
+    });
 
     const newUsed = prevUsed + costPoints;
     const meta = {
       submissionId,
-      status: "queued_ciphertext",
+      status: isBattleBoard ? "queued_qualifier_tt" : "queued_ciphertext",
       enclaveMode,
       phase: seasonPhase,
       board,
+      ...(trackId ? { trackId } : {}),
       team,
       engineId: String(body.engineId || "rekart_phys"),
       kartId: body.kartId ? String(body.kartId) : null,
@@ -1445,23 +1481,22 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ciphertextSha256: actualCipherSha,
       cipherChunks,
       costPoints,
+      retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+      qualifierRequired: isBattleBoard,
       utc8Day,
       receivedAt,
     };
 
     if (store) {
-      await store.put(`meta:${submissionId}`, JSON.stringify(meta), {
-        expirationTtl: RETENTION_TTL_SECONDS,
-      });
+      const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
+      await store.put(`meta:${submissionId}`, JSON.stringify(meta), metaPutOpts);
       await store.put(quotaKey, JSON.stringify({ used: newUsed, updatedAt: receivedAt }), {
         expirationTtl: 48 * 3600,
       });
       const idxKey = `team_subs:${team}`;
       const existing = (await kvReadJson(store, idxKey)) || [];
       existing.push(submissionId);
-      await store.put(idxKey, JSON.stringify(existing.slice(-200)), {
-        expirationTtl: RETENTION_TTL_SECONDS,
-      });
+      await store.put(idxKey, JSON.stringify(existing.slice(-200)));
     }
 
     return jsonResponse(

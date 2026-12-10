@@ -1,0 +1,505 @@
+/*
+ * ReKart Arena — Single Authoritative BYOA Track Physics Runtime Loader
+ *
+ * Shared by:
+ *   - `arena/cli/rekart-arena-verify.mjs` (`verify`, `vec_env.mjs`, `train-starter.mjs`)
+ *   - `arena/dashboard/replay-runner.mjs` (`replay`, Studio recorder)
+ *   - `arena/judge/race-runner.mjs` (Open Judge TT & Battle)
+ *
+ * Builds the complete `rekart_phys.wasm` track bundle from a local BYOA pack:
+ *   - `ktkzBytes` (`tracks/<id>.ktkz`)
+ *   - `railBlobBytes` (official v8/v9 course-gate + rail blob with `closeLoop: true`
+ *     so the C core tracks checkpoints, laps, and finish deterministically)
+ *   - `sidecarBytes` (surface codes + rail-surface bindings + track properties)
+ *   - `obsData` + `movableTrackMeshes` (`tracks/obs_<id>.obsz` dynamic obstacles,
+ *     movable track surfaces, and event objects)
+ *   - `startPose` (exact right-handed `bodyToWorld = [right, -forward, up]`)
+ *   - `staticGeometry` (`routeSections` centerline in the active track frame)
+ *
+ * Zero external npm dependencies (Node.js built-ins + local ESM modules only).
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+
+import {
+  buildTrackRailBlob,
+  buildTrackSidecar,
+  trackSceneTransform,
+} from "../../WebClient/public/engine/rekart-phys-track.js";
+import { surfaceCodeFromName } from "../../WebClient/public/engine/rekart-phys-rules.js";
+import { extractCanonicalTrackBinary } from "./canonical-hash.mjs";
+
+function safeStat(filePath) {
+  try {
+    return fs.statSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+function readJsonIfExists(filePath) {
+  const st = safeStat(filePath);
+  if (!st || !st.isFile()) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function resolveContainedFile(baseDir, relPath) {
+  const clean = String(relPath || "").replace(/^\/+/, "");
+  const root = path.resolve(baseDir);
+  const full = path.resolve(root, clean);
+  if (full !== root && !full.startsWith(root + path.sep)) {
+    throw new Error(`Path traversal rejected: ${relPath}`);
+  }
+  return full;
+}
+
+function rawPointToWorld(pt, transform) {
+  const dx = Number(pt[0]) - transform.centerX;
+  const wx = transform.mirrorX ? -dx : dx;
+  const wy = Number(pt[1]) - transform.centerY;
+  const wz = Number(pt[2]) - transform.groundZ;
+  return [wx, wy, wz];
+}
+
+/**
+ * Scan uncompressed KTRK v2 mesh headers into `{ meshNames, meshIndexByName }`.
+ */
+function scanKtrkMeshNames(ktkzBytes) {
+  const meshNames = [];
+  const meshIndexByName = new Map();
+  let rawKtrk;
+  try {
+    rawKtrk = extractCanonicalTrackBinary("ktkz", ktkzBytes);
+  } catch {
+    return { meshNames, meshIndexByName };
+  }
+  if (
+    !Buffer.isBuffer(rawKtrk) ||
+    rawKtrk.byteLength < 44 ||
+    rawKtrk[0] !== 0x4b ||
+    rawKtrk[1] !== 0x54 ||
+    rawKtrk[2] !== 0x52 ||
+    rawKtrk[3] !== 0x4b
+  ) {
+    return { meshNames, meshIndexByName };
+  }
+  const meshCount = rawKtrk.readUInt32LE(8);
+  let off = 44;
+  for (let m = 0; m < meshCount; m += 1) {
+    if (off + 204 > rawKtrk.byteLength) break;
+    let end = off;
+    const limit = off + 96;
+    while (end < limit && rawKtrk[end] !== 0) end += 1;
+    const name = end > off ? rawKtrk.subarray(off, end).toString("utf8") : "";
+    meshNames.push(name);
+    if (name && !meshIndexByName.has(name)) {
+      meshIndexByName.set(name, m);
+    }
+    const vertCount = rawKtrk.readUInt32LE(off + 196);
+    const indexCount = rawKtrk.readUInt32LE(off + 200);
+    off += 204 + vertCount * 20 + indexCount * 4;
+  }
+  return { meshNames, meshIndexByName };
+}
+
+/**
+ * Extract the centerline polyline (`routeSections`) in the active world frame
+ * from `tracks/graph_<trackId>.json`.
+ */
+export function extractRouteSectionsFromGraph(graphJson, transform) {
+  if (!graphJson || !Array.isArray(graphJson.elements) || graphJson.elements.length === 0) {
+    return [];
+  }
+  const elements = graphJson.elements;
+  const gateCenterWorld = (el) => {
+    if (!el || !el.gate) return null;
+    const pts = [];
+    if (Array.isArray(el.gate.triA)) pts.push(...el.gate.triA);
+    if (Array.isArray(el.gate.triB)) pts.push(...el.gate.triB);
+    if (pts.length === 0) return null;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (const p of pts) {
+      sx += Number(p[0]) || 0;
+      sy += Number(p[1]) || 0;
+      sz += Number(p[2]) || 0;
+    }
+    return rawPointToWorld([sx / pts.length, sy / pts.length, sz / pts.length], transform);
+  };
+
+  const isWarpnextElement = (el) =>
+    Boolean(
+      el &&
+      typeof el.name === "string" &&
+      (el.name === "warpnext" || el.name.startsWith("warpnext:"))
+    );
+
+  const startIdx =
+    Number.isInteger(graphJson.startElementId) &&
+    graphJson.startElementId >= 0 &&
+    graphJson.startElementId < elements.length
+      ? graphJson.startElementId
+      : 0;
+  const mainIds = [];
+  const visited = new Set();
+  let cur = startIdx;
+  while (Number.isInteger(cur) && cur >= 0 && cur < elements.length && !visited.has(cur)) {
+    visited.add(cur);
+    mainIds.push(cur);
+    const el = elements[cur];
+    if (el && Array.isArray(el.next) && el.next.length > 0 && Number.isInteger(el.next[0])) {
+      cur = el.next[0];
+    } else if (el && Number.isInteger(el.childIndex) && !Array.isArray(el.next)) {
+      cur = el.childIndex;
+    } else {
+      cur = -1;
+    }
+  }
+
+  const trimmedPaths = new Map();
+  for (let i = 0; i < mainIds.length; i += 1) {
+    const el = elements[mainIds[i]];
+    if (!el || !Array.isArray(el.path) || el.path.length === 0) continue;
+    if (isWarpnextElement(el) && el.path.length > 1) {
+      trimmedPaths.set(mainIds[i], el.path.slice(0, 1));
+      continue;
+    }
+    if (i + 1 < mainIds.length) {
+      const nxt = elements[mainIds[i + 1]];
+      if (
+        nxt &&
+        (el.roadIndex ?? 0) !== (nxt.roadIndex ?? 0) &&
+        Array.isArray(nxt.path) &&
+        nxt.path.length > 0
+      ) {
+        const nStart = rawPointToWorld(nxt.path[0], transform);
+        const eEnd = rawPointToWorld(el.path[el.path.length - 1], transform);
+        const endGap = Math.hypot(eEnd[0] - nStart[0], eEnd[1] - nStart[1], eEnd[2] - nStart[2]);
+        if (endGap > 30.0) {
+          let bestK = el.path.length - 1;
+          let bestD = endGap;
+          for (let k = 0; k < el.path.length; k += 1) {
+            const p = rawPointToWorld(el.path[k], transform);
+            const d = Math.hypot(p[0] - nStart[0], p[1] - nStart[1], p[2] - nStart[2]);
+            if (d < bestD) {
+              bestD = d;
+              bestK = k;
+            }
+          }
+          if (bestK < el.path.length - 1 && bestD < endGap * 0.75 && endGap - bestD > 20.0) {
+            trimmedPaths.set(mainIds[i], el.path.slice(0, bestK + 1));
+          }
+        }
+      }
+    }
+  }
+
+  const points = [];
+  const pushPoint = (pt) => {
+    if (!pt) return;
+    if (points.length > 0) {
+      const prev = points[points.length - 1];
+      if (Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) < 1e-3) return;
+    }
+    points.push(pt);
+  };
+
+  for (const id of mainIds) {
+    const el = elements[id];
+    const pathPts = trimmedPaths.has(id)
+      ? trimmedPaths.get(id)
+      : el && Array.isArray(el.path)
+        ? el.path
+        : null;
+    if (pathPts && pathPts.length > 0) {
+      for (const rawPt of pathPts) {
+        if (Array.isArray(rawPt) && rawPt.length >= 3) {
+          pushPoint(rawPointToWorld(rawPt, transform));
+        }
+      }
+    } else {
+      pushPoint(gateCenterWorld(el));
+    }
+  }
+
+  if (points.length >= 2) {
+    const first = points[0];
+    const last = points[points.length - 1];
+    const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]);
+    if (cur === startIdx || (closeDist > 0.5 && closeDist <= 80.0)) {
+      points.push([...first]);
+    }
+  }
+  if (points.length < 2) return [];
+  return [
+    {
+      id: 0,
+      points,
+      next: [0],
+      prev: [0],
+      surfaceTag: "normal",
+    },
+  ];
+}
+
+function isUsableCourseGraph(graph) {
+  return Boolean(graph && Array.isArray(graph.elements) && graph.elements.length > 0);
+}
+
+function mergeMeshProperties(surfRec, railSurfacesRec, meshNames) {
+  const byIndex = new Map();
+  const recordAt = (index) => {
+    let rec = byIndex.get(index);
+    if (!rec) {
+      rec = { index, collidableOverride: false };
+      byIndex.set(index, rec);
+    }
+    return rec;
+  };
+
+  if (surfRec && Array.isArray(surfRec.meshes)) {
+    for (const m of surfRec.meshes) {
+      if (!m || !Number.isInteger(m.index) || m.index < 0) continue;
+      const rec = recordAt(m.index);
+      rec.surface = m.surface;
+      rec.descriptorKind =
+        m.descriptorKind === undefined
+          ? m.surfaceCode || surfaceCodeFromName(m.surface)
+            ? "code"
+            : null
+          : m.descriptorKind;
+      rec.movable = m.movable === true;
+      rec.eventKind = m.eventKind;
+      rec.eventV = m.eventV;
+      if (m.collidableOverride === true) rec.collidableOverride = true;
+    }
+  }
+
+  if (railSurfacesRec && typeof railSurfacesRec === "object" && meshNames.length > 0) {
+    for (const [meshName, surfaceId] of Object.entries(railSurfacesRec)) {
+      for (let i = 0; i < meshNames.length; i += 1) {
+        if (meshNames[i] === meshName) {
+          recordAt(i).railSurface = surfaceId;
+        }
+      }
+    }
+  }
+
+  return [...byIndex.values()].sort((a, b) => a.index - b.index);
+}
+
+function extractMovableTrackMeshesFromSurfaces(surfRec) {
+  if (!surfRec || !Array.isArray(surfRec.meshes) || surfRec.meshes.length === 0) return null;
+  const map = new Map();
+  for (let i = 0; i < surfRec.meshes.length; i += 1) {
+    const entry = surfRec.meshes[i];
+    if (
+      !entry ||
+      entry.movable !== true ||
+      typeof entry.name !== "string" ||
+      !Number.isInteger(entry.index) ||
+      entry.index < 0
+    ) {
+      continue;
+    }
+    map.set(entry.name, entry.index);
+  }
+  return map.size > 0 ? map : null;
+}
+
+function readObszJsonIfExists(obsPath) {
+  const st = safeStat(obsPath);
+  if (!st || !st.isFile()) return null;
+  try {
+    const buf = fs.readFileSync(obsPath);
+    if (
+      buf.byteLength < 5 ||
+      buf[0] !== 0x4b ||
+      buf[1] !== 0x4f ||
+      buf[2] !== 0x42 ||
+      buf[3] !== 0x53
+    ) {
+      return null;
+    }
+    const inflated = zlib.inflateSync(buf.subarray(4));
+    return JSON.parse(inflated.toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load a complete, simulation-ready track runtime bundle from a local BYOA pack
+ * directory (`tracks.json` + `.ktkz` + sidecars + official v8/v9 `railBlobBytes`
+ * + `obs_<id>.obsz`).
+ *
+ * Returns `null` if the pack has no `tracks.json` or the selected track is
+ * procedural (e.g. demo pack). Throws if `trackId` is explicitly requested and
+ * missing or corrupt when `strictTrackLookup === true`.
+ */
+export function loadByoaTrackRuntime({
+  packDir,
+  trackId = null,
+  strictTrackLookup = true,
+} = {}) {
+  if (!packDir) return null;
+  const resolvedPack = path.resolve(packDir);
+  if (!safeStat(resolvedPack)?.isDirectory()) {
+    if (strictTrackLookup) {
+      throw new Error(`BYOA pack directory does not exist: ${resolvedPack}`);
+    }
+    return null;
+  }
+
+  const tracksDoc = readJsonIfExists(path.join(resolvedPack, "tracks.json"));
+  if (!tracksDoc || !tracksDoc.tracks || typeof tracksDoc.tracks !== "object") {
+    return null;
+  }
+
+  const selectedId = trackId || tracksDoc.default || Object.keys(tracksDoc.tracks)[0];
+  const rawEntry = selectedId ? tracksDoc.tracks[selectedId] : null;
+  if (trackId && !rawEntry) {
+    if (strictTrackLookup) {
+      throw new Error(`Track "${trackId}" not found in ${path.join(resolvedPack, "tracks.json")}`);
+    }
+    return null;
+  }
+  if (!rawEntry || typeof rawEntry.ktkz !== "string" || !rawEntry.ktkz.length || rawEntry.procedural) {
+    return null;
+  }
+
+  const ktkzPath = resolveContainedFile(resolvedPack, rawEntry.ktkz);
+  if (!safeStat(ktkzPath)?.isFile()) {
+    throw new Error(`Track "${selectedId}" missing geometry file: ${ktkzPath}`);
+  }
+  const ktkzBytes = new Uint8Array(fs.readFileSync(ktkzPath));
+  const { meshNames, meshIndexByName } = scanKtrkMeshNames(ktkzBytes);
+
+  const trackStartDoc = readJsonIfExists(path.join(resolvedPack, "track-start.json"));
+  const trackPropsDoc = readJsonIfExists(path.join(resolvedPack, "track-properties.json"));
+  const trackSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "track-surfaces.json"));
+  const railSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "rail-surfaces.json"));
+  const railPolylineDoc = readJsonIfExists(path.join(resolvedPack, "rail-polyline.json"));
+  const graphJson = readJsonIfExists(
+    resolveContainedFile(resolvedPack, `tracks/graph_${selectedId}.json`)
+  );
+  const obsData = readObszJsonIfExists(
+    resolveContainedFile(resolvedPack, `tracks/obs_${selectedId}.obsz`)
+  );
+
+  const entry = {
+    id: selectedId,
+    ktkz: rawEntry.ktkz,
+    textures: null,
+    archive: null,
+    meshCount: rawEntry.meshCount,
+    vertexCount: rawEntry.vertexCount,
+    triangleCount: rawEntry.triangleCount,
+    collidableMeshCount: rawEntry.collidableMeshCount,
+    bounds: rawEntry.bounds,
+    cMin: rawEntry.cMin,
+    cMax: rawEntry.cMax,
+    cGroundZ: rawEntry.cGroundZ,
+    mirrorX: Boolean(rawEntry.mirrorX),
+    legacyCourse: rawEntry.legacyCourse !== false,
+  };
+
+  const transform = trackSceneTransform(entry);
+  const propsRec = trackPropsDoc && trackPropsDoc.tracks ? trackPropsDoc.tracks[selectedId] || null : null;
+  const surfRec = trackSurfacesDoc && trackSurfacesDoc.tracks ? trackSurfacesDoc.tracks[selectedId] || null : null;
+  const railSurfacesRec =
+    railSurfacesDoc && railSurfacesDoc.tracks ? railSurfacesDoc.tracks[selectedId] || null : null;
+
+  const meshProperties = mergeMeshProperties(surfRec, railSurfacesRec, meshNames);
+  const movableTrackMeshes = extractMovableTrackMeshesFromSurfaces(surfRec);
+
+  const railDocForBuilder =
+    railPolylineDoc && typeof railPolylineDoc === "object" && railPolylineDoc.tracks
+      ? railPolylineDoc
+      : { version: 8, tracks: {}, elementGraphs: {} };
+  const railGraphCandidate =
+    (railDocForBuilder.elementGraphs && railDocForBuilder.elementGraphs[selectedId]) || graphJson || null;
+  const railGraph = isUsableCourseGraph(railGraphCandidate) ? railGraphCandidate : null;
+
+  let railBlobBytes = null;
+  try {
+    railBlobBytes = buildTrackRailBlob({
+      trackId: selectedId,
+      railDoc: railDocForBuilder,
+      transform,
+      meshIndexByName,
+      graph: railGraph,
+      graphMode: "official",
+      closeLoop: true,
+    });
+  } catch {
+    railBlobBytes = buildTrackRailBlob({
+      trackId: selectedId,
+      railDoc: railDocForBuilder,
+      transform,
+      meshIndexByName,
+      graph: null,
+      graphMode: "none",
+    });
+  }
+
+  const sidecarBytes = buildTrackSidecar({
+    trackId: selectedId,
+    entry,
+    properties: propsRec ? { ...propsRec, lapSource: propsRec.lapSource || "authored" } : null,
+    meshProperties,
+    railBlob: railBlobBytes,
+    playable: true,
+    isDefault: selectedId === tracksDoc.default,
+  }).bytes;
+
+  const startRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
+  const rgt = Array.isArray(startRec && startRec.right) ? startRec.right : [1, 0, 0];
+  const fwd = Array.isArray(startRec && startRec.forward) ? startRec.forward : [0, 1, 0];
+  const up = Array.isArray(startRec && startRec.up) ? startRec.up : [0, 0, 1];
+  const startPose = {
+    position: Array.isArray(startRec && startRec.position) ? startRec.position : [0, 0, 0.5],
+    orientation: Array.isArray(startRec && startRec.orientation) ? startRec.orientation : [1, 0, 0, 0],
+    velocity: [0, 0, 0],
+    right: rgt,
+    up,
+    forward: fwd,
+    bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
+  };
+
+  const routeSections = extractRouteSectionsFromGraph(graphJson || railGraph, transform);
+  const laps =
+    propsRec && Number.isInteger(propsRec.lapCount) && propsRec.lapCount > 0
+      ? propsRec.lapCount
+      : rawEntry.laps || 2;
+  const staticGeometry = {
+    id: selectedId,
+    laps,
+    coordSystem: "z-up",
+    routeSections,
+    startPose,
+  };
+
+  return {
+    id: selectedId,
+    trackId: selectedId,
+    ktkzBytes,
+    sidecarBytes,
+    railBlobBytes,
+    obsData,
+    movableTrackMeshes,
+    startPose,
+    staticGeometry,
+    routeSections,
+    laps,
+    transform,
+    fromByoaPack: true,
+  };
+}

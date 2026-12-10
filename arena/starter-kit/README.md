@@ -44,8 +44,11 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 node arena/cli/rekart-arena.mjs init --demo
 
 # 2. Verify the ready-to-run starter smoke test against live rekart_phys.wasm
-#    (auto-enforces BYOA banned-karts.json + official-hashes.json + child-process sampler isolation)
+#    (64-step compliance, budget & determinism check only — NOT a full-lap completion test)
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
+
+# 2b. Validate full-lap completion (`finished: true`, `lapsCompleted`, `finishTimeMs`) on local BYOA tracks
+node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 9000 --no-serve --json
 
 # 3. Pack submission.zip and verify the archive
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out /tmp/submission.zip
@@ -67,7 +70,7 @@ node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler mi
 node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler waypoints_ego
 node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler ./path/to/my_sampler.mjs
 
-# Run zero-dependency starter trainer (auto-records best/latest .replay.json + .ksv)
+# Run zero-dependency starter workflow trainer (default --eval-steps 64 is a minimal pipeline scaffold, not a competitive baseline)
 node arena/cli/rekart-arena.mjs train --sampler minimal_state --steps 1024 --envs 4
 
 # Drive a verified local BYOA pack with a specific track and kart

@@ -33,13 +33,20 @@ import {
   computeScheduleSnapshot,
   formatUtc8DateRange,
   formatUtc8IsoDate,
+  formatUtc8MonthDay,
+  HARD_SPEED_TRACKS,
+  HIGHEST_VERIFIED_CLIENT_DATE,
+  MAX_ACTIVE_BATTLE_POOL,
   PORTAL_ROUTES,
   SEASON_PHASES,
   SEASON_SCHEDULE_TIMELINE,
+  TIER_LADDER,
 } from "./portal-data.js";
+import { ARENA_TIERS } from "../judge/tiers.mjs";
 import {
   DEFAULT_DISCORD_URL,
   DEFAULT_GITHUB_URL,
+  DEFAULT_OFFICIAL_GAME_URL,
   DEFAULT_SITE_URL,
   resolveSiteConfig,
   SITE_CONFIG,
@@ -112,17 +119,19 @@ async function run() {
     assert.ok(wrangler.includes('compatibility_date = "2026-12-09"'));
   });
 
-  await test("2. All 6 routes resolve accurately and legacy/unknown routes redirect gracefully", () => {
-    assert.equal(PORTAL_ROUTES.length, 6);
+  await test("2. All 7 routes resolve accurately and legacy/unknown routes redirect gracefully", () => {
+    assert.equal(PORTAL_ROUTES.length, 7);
+    assert.equal(PORTAL_ROUTES[PORTAL_ROUTES.length - 1].id, "quickstart", "quickstart must be the last nav item");
+    assert.ok(PORTAL_ROUTES.some((r) => r.id === "replays" && r.hash === "#/replays"), "replays route must be registered");
     const cases = [
       ["#/", "overview"],
       ["", "overview"],
       ["#/leaderboard", "leaderboard"],
+      ["#/replays", "replays"],
       ["#/rules", "rules"],
       ["#/quickstart", "quickstart"],
       ["#/security", "security"],
       ["#/engine", "engine"],
-      ["#/replays", "leaderboard"],
       ["#/register", "leaderboard"],
       ["#/teams", "leaderboard"],
       ["#/train", "quickstart"],
@@ -138,7 +147,9 @@ async function run() {
     assert.equal(DEFAULT_GITHUB_URL, "https://github.com/p5hgryktp4/rekart-arena");
     assert.equal(DEFAULT_SITE_URL, "https://arena.rekart.racing");
     assert.equal(DEFAULT_DISCORD_URL, "https://discord.gg/drfAbpUkv2");
+    assert.equal(DEFAULT_OFFICIAL_GAME_URL, "https://popkart.tiancity.com");
     assert.equal(SITE_CONFIG.discordUrl, "https://discord.gg/drfAbpUkv2");
+    assert.equal(SITE_CONFIG.officialGameUrl, "https://popkart.tiancity.com");
     assert.equal(SITE_CONFIG.issuesUrl, `${SITE_CONFIG.githubUrl}/issues`);
     assert.equal(SITE_CONFIG.newIssueUrl, `${SITE_CONFIG.githubUrl}/issues/new`);
     assert.equal(SITE_CONFIG.discussionsUrl, `${SITE_CONFIG.githubUrl}/discussions`);
@@ -187,9 +198,28 @@ async function run() {
     );
   });
 
-  await test("4. All 6 views render required plain-Chinese content, ordering, prompt, & clickable links", () => {
+  await test("4. All 7 views render 2-stage permanent schedule, 8 boards, 6 tiers, weekly 3, hard 19, 141 catalog & 2026-11-26 client callout", () => {
     const defaultCfg = resolveSiteConfig({});
     const testNowMs = Date.parse("2026-12-09T15:00:00+08:00");
+    const trackPools = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8")
+    );
+    const weeklyTracks = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "registry", "weekly-tracks.json"), "utf8")
+    );
+
+    // Single source of truth checks against judge & BYOA modules
+    assert.equal(HIGHEST_VERIFIED_CLIENT_DATE, trackPools.clientSupport.highestVerifiedReleaseDate);
+    assert.equal(HIGHEST_VERIFIED_CLIENT_DATE, "2026-11-26");
+    assert.equal(MAX_ACTIVE_BATTLE_POOL, 32);
+    assert.deepEqual(
+      TIER_LADDER.map((tier) => tier.id),
+      ARENA_TIERS.map((tier) => tier.id),
+      "Portal 6-tier ladder IDs must exactly match arena/judge/tiers.mjs"
+    );
+    assert.equal(SEASON_PHASES.length, 2, "Season schedule must be 2-stage (Discussion + Ongoing Open Season)");
+    assert.equal(SEASON_PHASES[1].ongoing, true);
+
     const overviewDefault = renderViewHtml("overview", {
       activeEngine: "rekart",
       tasFilter: "all",
@@ -203,6 +233,7 @@ async function run() {
       "10 分钟",
       "开始训练",
       "榜单与报名",
+      "赛事回放",
       "赛制与赛道",
       "参与规则讨论",
       "加入 Discord 社区",
@@ -213,13 +244,13 @@ async function run() {
       "10 分钟跑通起步模板",
       "赛程一览",
       "flex: 10 0 0",
-      "flex: 14 0 0",
-      "flex: 28 0 0",
+      "flex: 32 0 0",
       "阶段 0",
       "筹备与公开讨论期",
+      "阶段 1",
+      "常驻开放赛季",
       "剩余 9 天 9 小时",
       "9 天 9 小时后开始",
-      "23 天 9 小时后开始",
       "scheduleLiveSummary",
       "剩余时间自动延至至少 3 天",
       "homeLeaderboardLinkNote",
@@ -229,11 +260,21 @@ async function run() {
       assert.ok(overviewDefault.includes(token), `overview missing: ${token}`);
     }
 
+    // Ongoing Stage 1 renders permanent status without finite countdown
+    const overviewOngoing = renderViewHtml("overview", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: Date.parse("2026-12-25T10:00:00+08:00"),
+      siteConfig: defaultCfg,
+    });
+    assert.ok(overviewOngoing.includes("常驻开放中 · 月度定榜"), "ongoing Stage 1 label missing");
+    assert.ok(overviewOngoing.includes("每月末 24:00 (UTC+8) 月度定榜"), "ongoing Stage 1 monthly summary missing");
+
     // Leaderboard MUST NOT appear on homepage during Stage 0 (only on standalone #/leaderboard)
     assert.equal(
       overviewDefault.includes('id="leaderboardSection"'),
       false,
-      "homepage must NOT render leaderboardSection during Stage 0 before offline TT starts"
+      "homepage must NOT render leaderboardSection during Stage 0 before ongoing season starts"
     );
 
     // Once Stage 1 starts (`showLeaderboardOnHome: true`), homepage can re-enable leaderboard cleanly
@@ -241,6 +282,8 @@ async function run() {
       activeEngine: "rekart",
       tasFilter: "all",
       showLeaderboardOnHome: true,
+      trackPools,
+      weeklyTracks,
       siteConfig: defaultCfg,
     });
     assert.ok(overviewStage1.includes('id="leaderboardSection"'), "Stage 1 homepage toggle should render leaderboard");
@@ -260,11 +303,37 @@ async function run() {
     );
     assert.equal(overviewDefault.includes("50 倍"), false, "overview must not contain '50 倍'");
     assert.ok(
-      SEASON_PHASES[2].note.includes("每日") &&
-        (SEASON_PHASES[2].note.includes("6 轮") || SEASON_PHASES[2].note.includes("6 次")) &&
-        SEASON_PHASES[2].note.includes("随时") &&
-        SEASON_PHASES[2].note.includes("多轮淘汰赛"),
-      "SEASON_PHASES[2] note must state daily 6 rounds, anytime updates, and >8-car elimination"
+      SEASON_PHASES[1].note.includes("32 强") &&
+        SEASON_PHASES[1].note.includes("月度") &&
+        SEASON_PHASES[1].note.includes("每周随机 3 图"),
+      "SEASON_PHASES[1] note must state 32-slot pool, monthly snapshot, and weekly 3 tracks"
+    );
+
+    // Standalone `#/replays` view renders Under Construction notice + Option B original-game & .ksv playback notice
+    const replaysZh = renderViewHtml("replays", { siteConfig: defaultCfg });
+    for (const tok of [
+      "赛事回放",
+      "正在施工中",
+      "replaysWipCard",
+      "replaysOriginalGameNotice",
+      ".ksv",
+      'href="https://popkart.tiancity.com/"',
+      'rel="noopener noreferrer nofollow"',
+      "中国大陆服",
+      "非官方免责声明",
+    ]) {
+      assert.ok(replaysZh.includes(tok), `replays missing: ${tok}`);
+    }
+
+    // Top nav puts quickstart last with prominent `.nav-cta` styling and includes `#/replays`
+    const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    const navMatch = indexHtml.match(/<nav id="primaryNav"[\s\S]*?<\/nav>/);
+    assert.ok(navMatch, "primaryNav missing from index.html");
+    const navRoutes = [...navMatch[0].matchAll(/data-route="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(navRoutes, ["overview", "leaderboard", "replays", "rules", "security", "engine", "quickstart"]);
+    assert.ok(
+      /<a[^>]*data-route="quickstart"[^>]*class="nav-cta"/.test(navMatch[0]),
+      "quickstart nav link must carry prominent .nav-cta class"
     );
 
     // Standalone `#/leaderboard` view: leaderboard comes BEFORE signup, collapsed by default pre-race
@@ -273,6 +342,8 @@ async function run() {
       tasFilter: "all",
       nowMs: testNowMs,
       registeredTeams: [],
+      trackPools,
+      weeklyTracks,
       siteConfig: defaultCfg,
     });
     assert.ok(
@@ -288,7 +359,7 @@ async function run() {
     );
     for (const token of [
       "榜单总览与队伍报名",
-      "比赛开始前默认折叠",
+      "正式开赛前默认折叠",
       "展开榜单",
       "registeredTeamsSection",
       "registeredTeamsEmpty",
@@ -302,31 +373,50 @@ async function run() {
       "不设账号注册时长限制",
       "报名时无需选定物理引擎",
       "leaderboardSection",
+      "leaderboardTierLadder",
+      "王者",
+      "钻石",
+      "铂金",
+      "黄金",
+      "白银",
+      "青铜",
+      "leaderboardWeeklySpotlight",
+      weeklyTracks.currentWeek.weekId,
+      weeklyTracks.currentWeek.tracks[0],
+      "singleTrackSelect",
+      "maple_R03",
+      "mabi_R02",
+      "wkc_R01",
+      "2 点/次",
       "20 点/次",
-      "比赛期间每日开放前列 .ksv 回放下载",
-      "比赛期间每日开放高光 .ksv 回放下载",
+      "每日开放前列 .ksv 回放下载",
+      "每日开放高光 .ksv 回放下载",
       "ReKart 引擎（主榜）",
       "KartSim 引擎（独立分榜，不混排）",
-      "单图最速（城镇高速公路）",
+      "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
+      "每周随机 3 图最速",
       "经典竞速随机最速（12 图总时）",
-      "全正常竞速图最速（126 图总时）",
+      "困难图随机最速（19 图总时）",
+      "全竞速图最速（141 图总时）",
       "单图 8 车对抗（城镇高速公路）",
       "经典竞速随机 8 车对抗（12 图轮换）",
+      "困难图随机 8 车对抗（19 图轮换）",
       "全部",
       "仅 AI",
       "仅 TAS",
       "每次提交立即开跑，每张赛道跑 10 次取最快成绩",
       "不禁止辅助脚本（TAS）",
-      "多轮淘汰赛决出排名",
-      "每日",
-      "6 次",
-      "随时",
+      "32 个活跃模型",
+      "升降级附加赛",
+      "每日自动全池混打 6 轮",
       "筹备中 · 等待开赛录入",
       `href="${defaultCfg.repoBlob("arena/api/worker.mjs")}"`,
       `href="${defaultCfg.repoBlob("arena/cli/rekart-arena-register.mjs")}"`,
     ]) {
       assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
     }
+    assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
+    assert.equal(leaderboardEmpty.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
 
     // Unauthenticated registration card shows OAuth button only — no CLI registration command or legacy Issue templates
     assert.equal(leaderboardEmpty.includes("template=team-registration.yml"), false, "must NOT reference legacy Issue registration template");
@@ -422,8 +512,14 @@ async function run() {
     assert.ok(leaderboardPopulated.includes("is-kartsim"), "KartSim active note class missing");
     assert.ok(leaderboardPopulated.includes("筛选：仅 TAS"), "TAS filter feedback missing");
 
-    const rules = renderViewHtml("rules", { nowMs: testNowMs, siteConfig: defaultCfg });
+    const rules = renderViewHtml("rules", {
+      nowMs: testNowMs,
+      trackPools,
+      weeklyTracks,
+      siteConfig: defaultCfg,
+    });
     assert.equal(CLASSIC_SPEED_TRACKS.length, 12);
+    assert.equal(HARD_SPEED_TRACKS.length, 19);
     assert.ok(
       rules.indexOf("rulesScheduleSection") < rules.indexOf("rulesEventsSection") &&
         rules.indexOf("rulesEventsSection") < rules.indexOf("rulesCoreSection") &&
@@ -432,35 +528,46 @@ async function run() {
     );
     for (const token of [
       "rulesScheduleSection",
-      "什么时候比 · 三阶段赛程",
+      "什么时候比 · 两阶段常驻赛程 + 月度定榜",
       "12/09 – 12/19 (UTC+8)",
-      "12/19 – 01/02 (UTC+8)",
-      "01/02 – 01/30 (UTC+8)",
+      "12/19 起常驻开放 (UTC+8)",
       "剩余 9 天 9 小时",
       "rulesEventsSection",
-      "比什么 · 两大模式共 5 个赛项",
+      "比什么 · 两大模式共 8 个常驻赛项",
       "rulesEventsTable",
+      "2 点 / 次",
       "20 点 / 次",
-      "提交后立即开跑",
-      "连跑 10 次取最快完赛时间",
-      "每图跑 10 次取最快成绩后求和",
-      "参赛模型多于 8 个时自动分组进行多轮淘汰赛决出排名",
-      "超过 8 个模型自动分组多轮淘汰赛决出排名",
+      "每周随机 3 图最速",
+      "困难图随机最速",
+      "困难 19 图 8 车对抗",
+      "免费跑计时赛评估",
+      "rulesTierLadder",
+      "rulesWeeklySpotlight",
       "rulesCoreSection",
-      "怎么比 · 全局统一规则",
+      "怎么比 · 全局统一规则与 32 强对抗升降级",
       "32 毫秒",
       "氮气超载",
       "官方默认速度档位",
       "车型不限",
       "100 点",
       "匿名报名",
-      "绝不展示用户名",
-      "比赛期间每天都会开放前列与高光对局的 .ksv 原版回放下载",
-      "每日自动打榜 6 轮",
+      "6 档段位分组",
+      "32 强对抗池",
+      "长期密文留存与未来人机对抗",
       "rulesTracksSection",
       "rulesPoolCards",
-      "跑哪些图 · 三档赛道池",
-      "126 张",
+      "跑哪些图 · 四大核心赛道池",
+      "141 张",
+      "classicTracksGrid",
+      "hardTracksGrid",
+      "困难图随机（19 图）",
+      "maple_R03",
+      "mabi_R02",
+      "allSpeedTracksCatalog",
+      "catalogThemeSelect",
+      "catalogSearchInput",
+      "显示 141 / 141 张竞速赛道",
+      "wkc_R01",
       `href="${defaultCfg.repoTree("arena/byoa")}"`,
       `href="${defaultCfg.discussionsUrl}"`,
       `href="${defaultCfg.discordUrl}"`,
@@ -495,6 +602,10 @@ async function run() {
     const quickstart = renderViewHtml("quickstart", { siteConfig: defaultCfg });
     for (const token of [
       "quickstartFlowSvg",
+      "clientSupportCallout",
+      "2026-11-26",
+      "官方客户端",
+      "141 张竞速赛道",
       "aiPromptSection",
       "一键复制 Prompt",
       "data-copy-code",
@@ -538,9 +649,15 @@ async function run() {
     ]) {
       assert.ok(quickstart.includes(token), `quickstart missing: ${token}`);
     }
+    assert.equal(
+      quickstart.includes("popkart.tiancity.com"),
+      false,
+      "Option B isolation: #/quickstart must not link directly to official client homepage"
+    );
     assert.ok(
-      quickstart.indexOf("quickstartFlowSvg") < quickstart.indexOf("aiPromptSection"),
-      "AI prompt card must appear right after quickstartFlowSvg"
+      quickstart.indexOf("quickstartFlowSvg") < quickstart.indexOf("clientSupportCallout") &&
+        quickstart.indexOf("clientSupportCallout") < quickstart.indexOf("aiPromptSection"),
+      "Official Client version callout must appear between quickstartFlowSvg and aiPromptSection"
     );
 
     // Custom siteConfig interpolates into quickstart prompt & doc links
@@ -558,7 +675,7 @@ async function run() {
       "本地加密上传",
       "硬件加密内存运行",
       "仅输出成绩与回放",
-      "赛后自动清空",
+      "长期留存 · 随时销毁",
       "单车独立沙盒，全程物理断网",
       "评测程序完全开源可核验",
       "硬件级加密托管，主办方也看不到明文",
@@ -567,12 +684,12 @@ async function run() {
       "自己审代码并算出唯一指纹",
       "释放策略永久锁死不可修改",
       "完全吻合后才在本地加密上传",
-      "加密留存完全支持异步在线 8 车对抗赛",
+      "加密长期留存支持常驻 32 强对抗与未来授权人机赛",
       "硬件安全模块",
       "硬件签名验证",
       "开源原版镜像",
       "纯密文包",
-      "6 次",
+      "6 轮",
       "8 车对抗",
       "一键彻底销毁",
       `href="${defaultCfg.repoBlob("arena/judge/SECURITY-PROOF.md")}"`,
@@ -780,6 +897,8 @@ async function run() {
         ["/portal-data.js", "application/javascript"],
         ["/site-config.js", "application/javascript"],
         ["/teams.json", "application/json"],
+        ["/track-pools.json", "application/json"],
+        ["/weekly-tracks.json", "application/json"],
       ];
       for (const [urlPath, expectedMime] of okChecks) {
         const res = await httpGet(defaultPort, urlPath);
@@ -801,6 +920,15 @@ async function run() {
       assert.ok(defaultSiteCfg.includes("https://github.com/p5hgryktp4/rekart-arena"));
       assert.ok(defaultSiteCfg.includes("https://arena.rekart.racing"));
       assert.ok(defaultSiteCfg.includes("https://discord.gg/drfAbpUkv2"));
+
+      const servedPools = JSON.parse((await httpGet(defaultPort, "/track-pools.json")).body.toString("utf8"));
+      assert.equal(servedPools.allNormalRaceTracks.count, 141);
+      assert.equal(servedPools.hardRandomPool.count, 19);
+      assert.equal(servedPools.clientSupport.highestVerifiedReleaseDate, "2026-11-26");
+
+      const servedWeekly = JSON.parse((await httpGet(defaultPort, "/weekly-tracks.json")).body.toString("utf8"));
+      assert.equal(servedWeekly.tracksPerWeek, 3);
+      assert.equal(servedWeekly.currentWeek.tracks.length, 3);
 
       const blockedPaths = [
         "/replay-theater.js",
@@ -950,7 +1078,7 @@ async function run() {
     }
   });
 
-  await test("7. Tri-locale i18n (zh/en/ko) auto-detects browser language and renders all 6 views", () => {
+  await test("7. Tri-locale i18n (zh/en/ko) auto-detects browser language and renders all 7 views", () => {
     assert.deepEqual([...SUPPORTED_LOCALES], ["zh", "en", "ko"]);
 
     // Browser auto-detection & precedence rules
@@ -976,6 +1104,8 @@ async function run() {
     const footerStart = indexHtml.indexOf("<footer");
     const switcherIdx = indexHtml.indexOf('id="langSwitcher"');
     assert.ok(headerEnd > 0 && footerStart > headerEnd && switcherIdx > footerStart, "langSwitcher must be inside <footer>");
+    assert.equal(indexHtml.includes("footerNotice"), false, "footer must not contain official-client notice link");
+    assert.equal(indexHtml.includes("popkart.tiancity.com"), false, "index.html footer must not link to official game homepage");
     assert.ok(indexHtml.includes('data-locale="zh"'));
     assert.ok(indexHtml.includes('data-locale="en"'));
     assert.ok(indexHtml.includes('data-locale="ko"'));
@@ -992,56 +1122,85 @@ async function run() {
     assert.equal(formatUtc8IsoDate("2026-12-09T17:30:00.000Z"), "2026-12-10");
     assert.equal(formatUtc8IsoDate("2026-12-09T15:59:59.000Z"), "2026-12-09");
 
-    // Client-clock schedule calculation across Stage 0, Stage 1, and all-ended timestamps
+    // Client-clock schedule calculation across Stage 0 and permanent ongoing Stage 1
+    assert.equal(formatUtc8MonthDay(Date.parse(SEASON_SCHEDULE_TIMELINE.phase1.startAt)), "12/19");
     const stage0Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-09T15:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
     assert.equal(stage0Snap.activePhase.id, "phase0");
     assert.deepEqual(stage0Snap.activePhase.remaining, { totalHours: 225, days: 9, hours: 9 });
     assert.equal(stage0Snap.phases[1].state, "upcoming");
+    assert.equal(stage0Snap.phases[1].ongoing, true);
     assert.deepEqual(stage0Snap.phases[1].remaining, { totalHours: 225, days: 9, hours: 9 });
 
     const stage1Snap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2026-12-20T06:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
     assert.equal(stage1Snap.activePhase.id, "phase1");
+    assert.equal(stage1Snap.activePhase.ongoing, true);
     assert.equal(stage1Snap.phases[0].state, "ended");
-    assert.deepEqual(stage1Snap.activePhase.remaining, { totalHours: 306, days: 12, hours: 18 });
+    assert.equal(stage1Snap.allEnded, false);
 
-    const endedSnap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2027-02-01T00:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
-    assert.equal(endedSnap.allEnded, true);
-    assert.equal(endedSnap.activePhase, null);
+    // Ongoing season remains active far into the future (no end date)
+    const farFutureSnap = computeScheduleSnapshot(SEASON_PHASES, Date.parse("2027-06-15T12:00:00+08:00"), SEASON_SCHEDULE_TIMELINE);
+    assert.equal(farFutureSnap.allEnded, false);
+    assert.equal(farFutureSnap.activePhase.id, "phase1");
+    assert.equal(farFutureSnap.activePhase.ongoing, true);
 
     const cfg = resolveSiteConfig({});
     const fixedNowMs = Date.parse("2026-12-09T15:00:00+08:00");
-    // Every locale renders all 6 views with distinct localized headings, hour-accurate countdowns, AI prompt, and KartSim scope disclaimer
+    const trackPools = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8")
+    );
+    const weeklyTracks = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "registry", "weekly-tracks.json"), "utf8")
+    );
+    // Every locale renders all 7 views with distinct localized headings, hour-accurate countdowns, 6 tiers, 141 catalog & 2026-11-26 callout
     for (const [locale, expectedByRoute] of [
       [
         "en",
         {
-          overview: ["ReKart Arena AI Racing Open", "Start Training", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "9d 9h left", "Starts in 9d 9h"],
-          leaderboard: ["Leaderboards &amp; Team Signup", "Register Your Team", "Sign in with GitHub to Register", "Show Boards", "20 pts / run", "NEVER stored or displayed on the website", "Daily top .ksv replays during competition"],
-          rules: ["Rules &amp; Track Pools", "When · 3-Stage Season Schedule", "UTC+8", "20 pts / run", "10 attempts", "grouped multi-round elimination brackets", "Classic Speed Random (12 Tracks)", "Village Highway"],
-          quickstart: ["Start Training", "One-Click Prompt for Your Local AI Assistant", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
-          security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Retention Fully Supports Async Online 8-Car Battles"],
+          overview: ["ReKart Arena AI Racing Open", "Start Training", "Match Replays", "Join Rule Discussion", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h"],
+          leaderboard: ["Leaderboards &amp; Team Signup", "Register Your Team", "Sign in with GitHub to Register", "Show Boards", "6-Tier Division Ladder", "Challenger", "Weekly Random 3 Tracks", "2 pts / run", "20 pts / run", "Hard Speed Random (19-Track Total)", "NEVER stored or displayed on the website", "Daily top .ksv replays during competition"],
+          replays: ["Match Replays", "Under Construction", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
+          rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "2 pts / run", "20 pts / run", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks"],
+          quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "~50× Faster AND More Accurate", "Already Have a KartSim Model?"],
+          security: ["Model Security", "How Competitors Verify This in 3 Steps", "Encrypted Long-Term Retention Powers Ongoing 32-Slot Battles"],
           engine: ["Physics Engine", "ReKart vs KartSim: Key Differences", "Comparison Scope Notice", "2026-12-09", "NOT a comparison against the original KartSim author"],
         },
       ],
       [
         "ko",
         {
-          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "9일 9시간 남음", "9일 9시간 후 시작"],
-          leaderboard: ["순위표 및 팀 참가 신청", "지금 참가 신청하기", "GitHub 로그인 후 참가 신청", "순위표 펼치기", "회당 20포인트", "저장되거나 웹사이트에 공개되지 않으며", "대회 기간 매일 상위 .ksv 리플레이 공개"],
-          rules: ["규정 및 트랙 풀", "언제 · 3단계 대회 일정", "UTC+8", "20포인트 / 회", "10회 주행", "다라운드 토너먼트", "클래식 스피드 랜덤 (12개 트랙) 전체 목록", "타운 고속도로"],
-          quickstart: ["훈련 시작", "로컬 AI 도우미용 원클릭 프롬프트", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],
-          security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 보관으로 비동기 온라인 8인 대결 완벽 지원"],
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "경기 리플레이", "규정 토론 참여", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작"],
+          leaderboard: ["순위표 및 팀 참가 신청", "지금 참가 신청하기", "GitHub 로그인 후 참가 신청", "순위표 펼치기", "6단계 티어 구분", "챌린저", "금주 랜덤 3트랙", "회당 2포인트", "회당 20포인트", "어려움 랜덤 최속 (19트랙 합산)", "저장되거나 웹사이트에 공개되지 않으며", "매일 상위 .ksv 리플레이 공개"],
+          replays: ["경기 리플레이", "준비 중입니다", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
+          rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "2포인트 / 회", "20포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중"],
+          quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "약 50배 빠르고 더 정확합니다", "기존 KartSim 모델이 있나요?"],
+          security: ["모델 보안", "참가자가 직접 3단계로 검증하는 방법", "암호문 장기 보관으로 상시 32강 대결"],
           engine: ["물리 엔진", "ReKart와 KartSim의 개략적 차이 안내", "비교 범위 안내", "2026-12-09", "원작자 버전과의 비교가 아닙니다"],
         },
       ],
     ]) {
       const bundle = getLocaleBundle(locale);
-      assert.equal(bundle.routes.length, 6);
+      assert.equal(bundle.routes.length, 7);
       assert.equal(bundle.rules.classicTracks.length, 12);
+      assert.equal(bundle.rules.hardTracks.length, 19);
+      assert.equal(bundle.tiers.length, 6);
       for (const [routeId, tokens] of Object.entries(expectedByRoute)) {
-        const html = renderViewHtml(routeId, { locale, nowMs: fixedNowMs, siteConfig: cfg, registeredTeams: [] });
+        const html = renderViewHtml(routeId, {
+          locale,
+          nowMs: fixedNowMs,
+          siteConfig: cfg,
+          registeredTeams: [],
+          trackPools,
+          weeklyTracks,
+        });
         for (const tok of tokens) {
           assert.ok(html.includes(tok), `[${locale}/${routeId}] missing expected text: ${tok}`);
+        }
+        if (routeId !== "replays") {
+          assert.equal(
+            html.includes("popkart.tiancity.com"),
+            false,
+            `[${locale}/${routeId}] official game URL must appear only on #/replays`
+          );
         }
       }
     }

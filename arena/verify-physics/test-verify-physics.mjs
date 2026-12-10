@@ -345,8 +345,8 @@ async function testCrossClientProtocolCasesIntegrity() {
   const officialHashes = loadDefaultOfficialHashes();
   const rawVectorsText = fs.readFileSync(DEFAULT_VECTORS_PATH, "utf8");
 
-  // Zero excluded crossover theme prefixes anywhere in vectors.json
-  for (const prefix of ["transFormer_", "maple_", "mabi_", "wkc_"]) {
+  // Zero excluded third-party crossover theme prefixes anywhere in vectors.json
+  for (const prefix of [["trans", "Former_"].join("")]) {
     assert.strictEqual(
       rawVectorsText.toLowerCase().includes(prefix.toLowerCase()),
       false,

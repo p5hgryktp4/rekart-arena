@@ -277,6 +277,22 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
 
   const resolvedSha = engineSha256 || (health && typeof health.sha256 === "string" ? health.sha256 : "");
 
+  // When an official v8/v9 course graph is active in the core, compute smooth [0, 1]
+  // per-lap progress from current element / total elements; otherwise keep legacy `s.advance`.
+  let lapProgress = Number.isFinite(Number(s.advance)) ? Number(s.advance) : 0;
+  const railHealth = health && health.rail;
+  if (
+    railHealth &&
+    railHealth.graphAvailable === true &&
+    Number(railHealth.graphElementCount) > 0 &&
+    Number.isInteger(railHealth.graphCurrentElement) &&
+    railHealth.graphCurrentElement >= 0
+  ) {
+    lapProgress = s.finished
+      ? 1.0
+      : Math.max(0, Math.min(0.9999, railHealth.graphCurrentElement / railHealth.graphElementCount));
+  }
+
   return normalizePublicFrameState(
     {
       stepDtMs,
@@ -300,7 +316,7 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
       exceedGauge: Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0,
       exceedActive: Boolean(s.exceedActive),
       lap: Number.isFinite(Number(s.lap)) ? Number(s.lap) : 0,
-      lapProgress: Number.isFinite(Number(s.advance)) ? Number(s.advance) : 0,
+      lapProgress,
       finished: Boolean(s.finished),
     },
     { engineId: ARENA_ENGINE_IDS.PRIMARY, engineSha256: resolvedSha }
@@ -373,17 +389,65 @@ export async function createArenaEngine(options = {}) {
   }
 
   // Primary engine: `rekart_phys`
-  const { rekart_physBackend, legacySnapshotToCallerData } = await import("./rekart-phys-backend.js");
+  const [
+    { rekart_physBackend, legacySnapshotToCallerData },
+    { REKART_PHYS_STEP_EXTRAS_FLAG_CROSSING },
+    { createTrackObstacles, evaluateTrackObstacles },
+  ] = await Promise.all([
+    import("./rekart-phys-backend.js"),
+    import("./rekart-phys-step.js"),
+    import("./rekart-phys-obstacles.js"),
+  ]);
   let backend = options.backend || null;
   let initialized = Boolean(backend && typeof backend.health === "function" && backend.health().ok);
   let staticGeometry = options.staticGeometry || options.trackTopology || null;
   let engineSha256 = String(options.engineSha256 || "");
+  let startLineSeeded = false;
+  let hasOfficialCourseGraph = false;
+  let obstacleRuntime = null;
+  let obstacleTimeMs = 0;
 
   const requireBackend = () => {
     if (!backend) {
       throw new Error("rekart_phys adapter not initialized; call init() first");
     }
     return backend;
+  };
+
+  const syncObstaclesToBackend = (b, timeMs, evalOpts = undefined) => {
+    if (!obstacleRuntime || !b) return;
+    const only = (evalOpts && evalOpts.only) || "all";
+    const doObstacles = only === "all" || only === "obstacles";
+    const doMovable = only === "all" || only === "movable";
+    evaluateTrackObstacles(obstacleRuntime, timeMs, evalOpts);
+    if (doObstacles && typeof b.setGroundObstacles === "function") {
+      b.setGroundObstacles(
+        obstacleRuntime.collidableTriangles,
+        obstacleRuntime.collidableTriangleCount,
+        obstacleRuntime.collidableTriangleMeta,
+        obstacleRuntime.collidableTriangleVelFactors,
+      );
+    }
+    if (doMovable && typeof b.setMovableTrackTriangles === "function") {
+      if (obstacleRuntime.movableTrackTriCount > 0) {
+        b.setMovableTrackTriangles(
+          obstacleRuntime.movableTrackTriangles,
+          obstacleRuntime.movableTrackVel,
+          obstacleRuntime.movableTrackMeshIndices,
+          obstacleRuntime.movableTrackTriCount,
+        );
+      } else {
+        b.setMovableTrackTriangles(null, null, null, 0);
+      }
+    }
+    if (doObstacles && typeof b.setEventObjects === "function") {
+      b.setEventObjects(
+        obstacleRuntime.eventTriangles,
+        obstacleRuntime.eventTriangleCount,
+        obstacleRuntime.eventObjectMeta,
+        obstacleRuntime.eventObjectCount,
+      );
+    }
   };
 
   return {
@@ -394,6 +458,9 @@ export async function createArenaEngine(options = {}) {
     },
     get engineSha256() {
       return engineSha256;
+    },
+    get obstacleRuntime() {
+      return obstacleRuntime;
     },
     async init(initOpts) {
       if (!backend) {
@@ -418,11 +485,60 @@ export async function createArenaEngine(options = {}) {
             return { ok: true, data: mapped };
           };
         }
+        hasOfficialCourseGraph = Boolean(ctx.track && ctx.track.railBlobBytes);
+        if (hasOfficialCourseGraph && !ctx.extrasProvider) {
+          // Official standing-start GO-release seed: matches WebClient product
+          // behavior so lap 1 begins on release and the C core v8/v9 course
+          // counter automatically tracks checkpoints, laps, and finish.
+          ctx.extrasProvider = ({ wholeMs, previousSnapshot }) => {
+            if (startLineSeeded || !previousSnapshot) {
+              return { ok: true, extras: null };
+            }
+            const goReleaseFrame =
+              previousSnapshot.released === true ||
+              (previousSnapshot.released !== true &&
+                Number.isFinite(previousSnapshot.countdownRemainingMs) &&
+                previousSnapshot.countdownRemainingMs > 0 &&
+                Number.isFinite(wholeMs) &&
+                wholeMs >= previousSnapshot.countdownRemainingMs);
+            if (!goReleaseFrame) {
+              return { ok: true, extras: null };
+            }
+            startLineSeeded = true;
+            return {
+              ok: true,
+              extras: {
+                flags: REKART_PHYS_STEP_EXTRAS_FLAG_CROSSING,
+                startLineAdvance: 1,
+              },
+            };
+          };
+        }
+
+        const obsSpec = options.obstacles || (ctx.track && ctx.track.obsData
+          ? {
+              obsData: ctx.track.obsData,
+              transform: ctx.track.transform || null,
+              movableTrackMeshes: ctx.track.movableTrackMeshes || null,
+            }
+          : null);
+        if (obsSpec && obsSpec.obsData) {
+          obstacleRuntime = createTrackObstacles(
+            obsSpec.obsData,
+            obsSpec.transform || { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
+            obsSpec.movableTrackMeshes ? { movableTrackMeshes: obsSpec.movableTrackMeshes } : undefined,
+          );
+        }
+
         backend = new rekart_physBackend(ctx);
       }
       if (!initialized && typeof backend.init === "function") {
         await backend.init();
         initialized = true;
+      }
+      if (obstacleRuntime) {
+        obstacleTimeMs = 0;
+        syncObstaclesToBackend(backend, 0, { forceAll: true });
       }
       if (!engineSha256 && typeof backend.health === "function") {
         const h = backend.health();
@@ -452,16 +568,24 @@ export async function createArenaEngine(options = {}) {
     },
     reset(resetArg) {
       const b = requireBackend();
+      let resetOpts;
+      if (resetArg && typeof resetArg === "object") {
+        const isOptionsBag =
+          "startPose" in resetArg ||
+          "immediateRelease" in resetArg ||
+          "standingGoTemplate" in resetArg ||
+          "skipStartSnap" in resetArg ||
+          "seedStartLine" in resetArg;
+        resetOpts = isOptionsBag ? resetArg : { startPose: resetArg };
+      }
+      startLineSeeded = Boolean(
+        resetOpts && resetOpts.standingGoTemplate === true && resetOpts.seedStartLine === true
+      );
+      if (obstacleRuntime) {
+        obstacleTimeMs = 0;
+        syncObstaclesToBackend(b, 0, { forceAll: true });
+      }
       if (typeof b.reset === "function") {
-        let resetOpts;
-        if (resetArg && typeof resetArg === "object") {
-          const isOptionsBag =
-            "startPose" in resetArg ||
-            "immediateRelease" in resetArg ||
-            "standingGoTemplate" in resetArg ||
-            "skipStartSnap" in resetArg;
-          resetOpts = isOptionsBag ? resetArg : { startPose: resetArg };
-        }
         b.reset(resetOpts);
       }
       return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: ARENA_STEP_DT_MS });
@@ -479,8 +603,16 @@ export async function createArenaEngine(options = {}) {
         }
         b.setInput(decodeArenaInputMaskToRekartPhys(inputMask7Bit, resolvedOpts));
       }
+      const obsEvalTimeMs = obstacleTimeMs + stepDt;
+      if (obstacleRuntime) {
+        syncObstaclesToBackend(b, obsEvalTimeMs, { only: "movable" });
+      }
       if (typeof b.step === "function") {
         b.step(stepDt);
+      }
+      if (obstacleRuntime) {
+        syncObstaclesToBackend(b, obsEvalTimeMs, { only: "obstacles" });
+        obstacleTimeMs = obsEvalTimeMs;
       }
       return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });
     },

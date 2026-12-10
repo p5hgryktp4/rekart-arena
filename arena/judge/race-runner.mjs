@@ -513,11 +513,16 @@ async function createConfiguredCarEngine({
         id: String(track.id || track.trackId || "arena_floor"),
         ktkzBytes: track.ktkzBytes,
         sidecarBytes: track.sidecarBytes,
+        railBlobBytes: track.railBlobBytes || null,
+        obsData: track.obsData || null,
+        transform: track.transform || null,
+        movableTrackMeshes: track.movableTrackMeshes || null,
         startPose: activeStartPose,
+        lapCount: Number(track.laps) || 1,
       },
       query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
       ground: { enabled: true },
-      race: { laps: Number(track.laps) || 1 },
+      race: { lapCount: Number(track.laps) || 1 },
     },
   });
 
@@ -1059,7 +1064,14 @@ export async function runBattleMatch({
       slotIndex: c.slotIndex,
       finishTimeMs: c.finished ? c.finishTimeMs : null,
       dnf: !c.finished,
-      lapsCompleted: c.finished ? (activeTrack.laps || 1) : Math.max(0, Number(c.currentFrame.lap) || 0),
+      lapsCompleted: c.finished
+        ? (activeTrack.laps || 1)
+        : Math.max(
+            0,
+            activeTrack.railBlobBytes
+              ? (Number(c.currentFrame.lap) || 0) - 1
+              : (Number(c.currentFrame.lap) || 0)
+          ),
       distanceMeters: Number(c.distanceMeters.toFixed(3)),
     }));
 

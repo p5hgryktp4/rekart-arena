@@ -787,7 +787,7 @@ Options:
                           or custom .mjs sampler path (default: minimal_state)
   --steps <N>             Target total environment steps (default: 4096)
   --envs <N>              Parallel rekart_phys.wasm environments (default: 4)
-  --eval-steps <N>        Steps per evaluation rollout per iteration (default: 64)
+  --eval-steps <N>        Steps per evaluation rollout per iteration (default: 64; minimal workflow scaffold)
   --pack <dir>            Optional verified BYOA AssetPack cache directory
   --track <id>            Optional track ID inside BYOA pack
   --kart-id <id>          Kart ID (default: demo_kart)

@@ -77,10 +77,24 @@ import {
   DAILY_BATTLE_ROUNDS,
   DAILY_BATTLE_SCHEDULE_SCHEMA,
   ELIMINATION_TOURNAMENT_SCHEMA,
+  MAX_ACTIVE_BATTLE_POOL,
+  PROMOTION_GAUNTLET_SCHEMA,
+  applyInPlaceModelUpdate,
+  evaluateBattleQualifier,
   planDailyBattleSchedule,
   planEliminationHeats,
   runEliminationTournament,
+  runPromotionRelegationGauntlet,
+  selectDailyChallengers,
 } from "./matchmaker.mjs";
+import {
+  ARENA_TIERS,
+  MONTHLY_SNAPSHOT_SCHEMA,
+  activeTierCountForSampleSize,
+  assignLeaderboardTiers,
+  buildMonthlyLeaderboardSnapshot,
+  computeTierQuotas,
+} from "./tiers.mjs";
 import {
   TAS_CLASSIFICATION_SCHEMA,
   analyzeActionTraceForTas,
@@ -756,8 +770,13 @@ async function testQuotaGovernanceRotationAndEngineIsolation() {
   assert.strictEqual(DAILY_COMPUTE_POINTS, 100);
   assert.deepStrictEqual(SUBMISSION_POINT_COSTS, {
     single_tt: 1,
+    weekly_tt: 2,
     classic_tt: 5,
+    hard_tt: 5,
     all_tt: 20,
+    battle_single: 5,
+    battle_classic: 5,
+    battle_hard: 5,
     battle_update: 5,
   });
 
@@ -2280,7 +2299,168 @@ async function testTenAttemptTimeTrialAndEliminationBrackets() {
   assert.strictEqual(t25.standings[0].teamId, "elim25_1");
 
   console.log(
-    "  [11/11] PASS Best-of-N Time Trial (OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK=10) & >8-Car Grouped Multi-Round Elimination Brackets (6 / 16 / 25 entrants)"
+    "  [11/12] PASS Best-of-N Time Trial (OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK=10) & >8-Car Grouped Multi-Round Elimination Brackets (6 / 16 / 25 entrants)"
+  );
+}
+
+async function testSixTiersAndThirtyTwoSlotPromotionGauntlet() {
+  // 1. 6-Tier Ladder (Master removed) + adaptive top-down activation
+  assert.deepStrictEqual(
+    ARENA_TIERS.map((t) => t.id),
+    ["challenger", "diamond", "platinum", "gold", "silver", "bronze"]
+  );
+  assert.strictEqual(activeTierCountForSampleSize(0), 0);
+  assert.strictEqual(activeTierCountForSampleSize(3), 1);
+  assert.strictEqual(activeTierCountForSampleSize(6), 2);
+  assert.strictEqual(activeTierCountForSampleSize(12), 3);
+  assert.strictEqual(activeTierCountForSampleSize(20), 4);
+  assert.strictEqual(activeTierCountForSampleSize(26), 5);
+  assert.strictEqual(activeTierCountForSampleSize(32), 6);
+
+  const q32 = computeTierQuotas(32).map((q) => [q.tier.id, q.count]);
+  assert.deepStrictEqual(q32, [
+    ["challenger", 2],
+    ["diamond", 4],
+    ["platinum", 6],
+    ["gold", 8],
+    ["silver", 6],
+    ["bronze", 6],
+  ]);
+
+  const small5 = assignLeaderboardTiers(["a", "b", "c", "d", "e"].map((teamId) => ({ teamId })));
+  assert.deepStrictEqual(small5.activeTiers, ["challenger", "diamond"]);
+  assert.strictEqual(small5.entries[0].tier, "challenger");
+  assert.strictEqual(small5.entries.some((e) => e.tier === "bronze"), false);
+
+  // 2. Monthly snapshot builder
+  const snap = buildMonthlyLeaderboardSnapshot({
+    monthKey: "2026-12",
+    frozenAt: "2027-01-01T00:00:00+08:00",
+    boards: {
+      single_tt: [{ teamId: "alpha", bestMs: 71200 }, { teamId: "beta", bestMs: 71800 }],
+    },
+  });
+  assert.strictEqual(snap.schema, MONTHLY_SNAPSHOT_SCHEMA);
+  assert.strictEqual(snap.boards.single_tt.champion.teamId, "alpha");
+  assert.strictEqual(snap.boards.single_tt.champion.tier, "challenger");
+
+  // 3. Updated board costs (weekly_tt=2, hard_tt=5, battle_hard=5)
+  assert.strictEqual(SUBMISSION_POINT_COSTS.weekly_tt, 2);
+  assert.strictEqual(SUBMISSION_POINT_COSTS.hard_tt, 5);
+  assert.strictEqual(SUBMISSION_POINT_COSTS.battle_hard, 5);
+
+  // 4. Free TT qualifier gate (finish required; DNF rejected)
+  const qOk = evaluateBattleQualifier({
+    teamId: "chall_1",
+    submissionId: "sub_c1",
+    requiredTracks: ["village_R01", "forest_R02"],
+    ttRuns: [
+      { trackId: "village_R01", finished: true, finishTimeMs: 72000 },
+      { trackId: "forest_R02", finished: true, finishTimeMs: 91000 },
+    ],
+  });
+  assert.strictEqual(qOk.qualified, true);
+  assert.strictEqual(qOk.totalTimeMs, 163000);
+
+  const qDnf = evaluateBattleQualifier({
+    teamId: "chall_bad",
+    requiredTracks: ["village_R01", "forest_R02"],
+    ttRuns: [
+      { trackId: "village_R01", finished: true, finishTimeMs: 72000 },
+      { trackId: "forest_R02", finished: false, finishTimeMs: null },
+    ],
+  });
+  assert.strictEqual(qDnf.qualified, false);
+  assert.deepStrictEqual(qDnf.failedTracks, ["forest_R02"]);
+
+  // 5. Daily challenger cap (10 qualified -> top 8 selected, 2 deferred)
+  const tenChall = Array.from({ length: 10 }, (_, i) => ({
+    teamId: `c_${i + 1}`,
+    qualified: true,
+    totalTimeMs: 80000 - i * 500,
+  }));
+  const capRes = selectDailyChallengers(tenChall);
+  assert.strictEqual(capRes.selected.length, 8);
+  assert.strictEqual(capRes.deferred.length, 2);
+  assert.strictEqual(capRes.selected[0].teamId, "c_10");
+
+  // 6. Full 32-slot active pool + in-place update widening sigma
+  const pool32 = Array.from({ length: MAX_ACTIVE_BATTLE_POOL }, (_, i) => ({
+    teamId: `inc_${String(i + 1).padStart(2, "0")}`,
+    submissionId: `sub_inc_${i + 1}`,
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    rating: 1900 - i * 15,
+    sigma: 55,
+  }));
+  const upd = applyInPlaceModelUpdate(pool32, { teamId: "inc_05", submissionId: "sub_inc_5_v2" });
+  assert.strictEqual(upd.replaced, true);
+  assert.strictEqual(upd.previousSubmissionId, "sub_inc_5");
+  const updatedRow = upd.activePool.find((e) => e.teamId === "inc_05");
+  assert.strictEqual(updatedRow.submissionId, "sub_inc_5_v2");
+  assert.ok(updatedRow.sigma >= 160, "in-place model update must widen sigma for rapid re-rating");
+
+  // 7. Full 32-slot promotion/relegation gauntlet: K=3 (1 table of 8, 4 symmetric heats)
+  const strength = new Map(pool32.map((e, i) => [e.teamId, 1000 - i * 10]));
+  strength.set("darkhorse_a", 995);
+  strength.set("darkhorse_b", 990);
+  strength.set("weak_new", 10);
+  const mockHeat = async ({ entries }) => {
+    assert.ok(entries.length <= 8, `gauntlet table must stay <= 8 cars (got ${entries.length})`);
+    return [...entries]
+      .sort((a, b) => (strength.get(b.teamId) || 0) - (strength.get(a.teamId) || 0))
+      .map((e, i) => ({ teamId: e.teamId, rank: i + 1, finishTimeMs: 70000 + i * 250 }));
+  };
+
+  const g3 = await runPromotionRelegationGauntlet({
+    activePool: pool32,
+    challengers: [
+      { teamId: "darkhorse_a", qualified: true, totalTimeMs: 70500, engineId: ARENA_ENGINE_IDS.PRIMARY },
+      { teamId: "darkhorse_b", qualified: true, totalTimeMs: 70900, engineId: ARENA_ENGINE_IDS.PRIMARY },
+      { teamId: "weak_new", qualified: true, totalTimeMs: 85000, engineId: ARENA_ENGINE_IDS.PRIMARY },
+    ],
+    runHeatFn: mockHeat,
+  });
+  assert.strictEqual(g3.schema, PROMOTION_GAUNTLET_SCHEMA);
+  assert.strictEqual(g3.mode, "single_table_4heat");
+  assert.strictEqual(g3.heats.length, 4);
+  assert.strictEqual(g3.activePool.length, 32);
+  assert.strictEqual(g3.reservePool.length, 3);
+  assert.ok(g3.promoted.includes("darkhorse_a") && g3.promoted.includes("darkhorse_b"));
+  assert.strictEqual(g3.promoted.includes("weak_new"), false);
+  assert.strictEqual(g3.relegated.length, 2);
+  assert.ok(g3.reservePool.every((r) => r.status === "reserve" && r.retentionPolicy === "permanent_until_purge"));
+
+  // 8. Full 32-slot promotion/relegation gauntlet: K=6 (14 entrants -> 2 tables x 3 Swiss rounds = 6 heats)
+  const sixChall = Array.from({ length: 6 }, (_, i) => {
+    const id = `swiss_c${i + 1}`;
+    strength.set(id, i < 3 ? 985 - i : 50 - i);
+    return { teamId: id, qualified: true, totalTimeMs: 71000 + i * 400, engineId: ARENA_ENGINE_IDS.PRIMARY };
+  });
+  const g6 = await runPromotionRelegationGauntlet({
+    activePool: pool32,
+    challengers: sixChall,
+    runHeatFn: mockHeat,
+  });
+  assert.strictEqual(g6.mode, "swiss_2table_3round");
+  assert.strictEqual(g6.heats.length, 6);
+  assert.strictEqual(g6.activePool.length, 32);
+  assert.strictEqual(g6.reservePool.length, 6);
+  assert.deepStrictEqual(g6.promoted.sort(), ["swiss_c1", "swiss_c2", "swiss_c3"]);
+  assert.strictEqual(g6.relegated.length, 3);
+  assert.deepStrictEqual(
+    g6.tierSummary.map((t) => [t.tier, t.count]),
+    [
+      ["challenger", 2],
+      ["diamond", 4],
+      ["platinum", 6],
+      ["gold", 8],
+      ["silver", 6],
+      ["bronze", 6],
+    ]
+  );
+
+  console.log(
+    "  [12/12] PASS 6-Tier Adaptive Ladder (Challenger..Bronze), Monthly Snapshot & 32-Slot Free-TT + Promotion/Relegation Gauntlet (K=3 4-heat & K=6 Swiss)"
   );
 }
 
@@ -2296,7 +2476,8 @@ async function main() {
   await testTasAutoTaggingAndEgressSanitization();
   await testPersistentSeasonKmsAndDailySixRoundBattle();
   await testTenAttemptTimeTrialAndEliminationBrackets();
-  console.log("PASS test-judge (11/11 suites green)");
+  await testSixTiersAndThirtyTwoSlotPromotionGauntlet();
+  console.log("PASS test-judge (12/12 suites green)");
 }
 
 main().catch((err) => {

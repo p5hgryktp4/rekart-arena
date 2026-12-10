@@ -1,7 +1,7 @@
 {
   "schema": "rekart-release-manifest/v1",
   "mode": "arena",
-  "fileCount": 138,
+  "fileCount": 143,
   "wasmSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
-  "treeSha256": "01163016b9277cb070887ce21721a00dec60da84991700c5ce390b8576f4598e"
+  "treeSha256": "1955b9472c209486326d752ae1dcfd0a9f30531d461440fe77348147a676dfc1"
 }

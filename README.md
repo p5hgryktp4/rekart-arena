@@ -25,13 +25,15 @@ node arena/cli/rekart-arena.mjs init --demo
 
 # 2. Launch the browser Local Training Control Panel & 3D Replay Studio (http://127.0.0.1:4180/)
 node arena/cli/rekart-arena.mjs dashboard --port 4180
-# Or run the zero-dependency starter RL trainer (pluggable --sampler: minimal_state | lidar_1d | waypoints_ego | grid_2d):
+# Or run the minimal zero-dependency starter workflow trainer (default --eval-steps 64 is a pipeline scaffold, not a competitive baseline):
 # node arena/cli/rekart-arena.mjs train --team my-team --sampler minimal_state --steps 4096 --envs 4
 # Or record a 3D AI replay / multi-car battle / import .ksv and open the 3D Replay Studio:
 # node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 400
 
-# 3. Pre-flight verify and package the ready-to-run starter bot
+# 3. Pre-flight compliance verify (64-step smoke check) & full-lap completion test
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
+#    Before submitting a trained/custom bot, validate full-lap completion (`finished: true`) on official tracks:
+#    node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 9000 --no-serve --json
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
 ```
 
@@ -80,7 +82,9 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
 | **Step & Controls** | Fixed `32 ms` (`31.25 Hz`), 7-bit mask `0x7F` (`UP / DOWN / LEFT / RIGHT / SHIFT / CTRL / EXCEED_X`), official default speed tier, blacklist-only banned karts |
 | **Submission Package** | `manifest.json` (`rekart-arena-submission/v2`) + `sampler.mjs` / `sampler.wasm` + `model.onnx` (Opset `17..21`, static concrete shapes), total `<= 32 MB` |
 | **Compute Budget** | Sampler P99 `<= 0.5 ms` (hard kill `3.0 ms`), `obsBytes <= 64 KB`, precompute `<= 2000 ms / 64 MB`; Model `<= 36M MACs`, P99 `<= 2.0 ms`, `hiddenStateBytes <= 16 KB` |
-| **Daily Quota** | `100` compute points / team / day (UTC+8): `single_tt` `1`, `classic_tt` `5`, `all_tt` `20`, `battle_single` `5`, `battle_classic` `5` |
+| **Client Compatibility** | Official Client verified up to **`2026-11-26`** release (install the newest Official Client available for all 141 speed tracks & recent karts) |
+| **Season & Tiers** | 2-stage ongoing season (10-day discussion → permanent concurrent Time Trials & 8-Car Battles, monthly snapshots at month-end `24:00 UTC+8`); 6 adaptive tiers (`Challenger` → `Bronze`, top-down fill when sample size is small) |
+| **Daily Quota (8 Boards)** | `100` compute points / team / day (UTC+8): `single_tt` `1` (any of 141 speed tracks via `--track`), `weekly_tt` `2` (3 weekly random tracks rotated Mon `00:00 UTC+8`), `classic_tt` `5` (12 tracks), `hard_tt` `5` (19 tracks), `all_tt` `20` (141 tracks), `battle_single` / `battle_classic` / `battle_hard` `5` (32-slot active pool, free TT qualifier, bottom-8 relegation gauntlet, permanent ciphertext retention) |
 | **Model Security** | Client-side encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release + offline 1-Car-1-Sandbox RAM-only judge (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
 | **Team Registration** | Anonymous GitHub OAuth on [arena.rekart.racing/#/leaderboard](https://arena.rekart.racing/#/leaderboard) or CLI `rekart-arena register` (GitHub Device Flow) — GitHub username is never stored or published; mints `REKART_ARENA_TOKEN` automatically |
 

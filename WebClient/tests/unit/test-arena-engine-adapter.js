@@ -429,8 +429,132 @@ export async function createSession() {
 
   primary.dispose();
 
+  // 8. Official course-rail lap seeding (1-shot GO startLineAdvance) & dynamic obstacle wiring
+  const makeGate = (y) => ({
+    tangent: [0, -1, 0],
+    triA: [[80, y, -5], [120, y, -5], [120, y, 15]],
+    triB: [[80, y, -5], [120, y, 15], [80, y, 15]],
+  });
+  const syntheticGraph = {
+    graphVersion: 2,
+    elementCount: 3,
+    startElementId: 0,
+    finishElementId: 0,
+    elements: [
+      {
+        id: 0,
+        next: [1],
+        prev: [2],
+        finishGate: true,
+        flags: { branchFork: false, hasRail: false, official: true },
+        gate: makeGate(300),
+        path: [[100, 300, 0], [100, 200, 0]],
+      },
+      {
+        id: 1,
+        next: [2],
+        prev: [0],
+        finishGate: false,
+        flags: { branchFork: false, hasRail: false, official: true },
+        gate: makeGate(200),
+        path: [[100, 200, 0], [100, 100, 0]],
+      },
+      {
+        id: 2,
+        next: [0],
+        prev: [1],
+        finishGate: false,
+        flags: { branchFork: false, hasRail: false, official: true },
+        gate: makeGate(100),
+        path: [[100, 100, 0], [100, 300, 0]],
+      },
+    ],
+  };
+  const railBlobBytes = trackCodec.buildTrackRailBlob({
+    trackId: "arena_floor_rail",
+    railDoc: { version: 8, tracks: {}, elementGraphs: {} },
+    transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+    graph: syntheticGraph,
+    graphMode: "official",
+    closeLoop: true,
+  });
+  assert.ok(railBlobBytes && railBlobBytes.byteLength > 0, "buildTrackRailBlob must return non-empty official blob");
+  const syntheticObs = {
+    version: 1,
+    staticMeshIndices: [],
+    geometries: [
+      {
+        positions: [95, 250, 0, 105, 250, 0, 100, 250, 5],
+        indices: [0, 1, 2],
+      },
+    ],
+    obstacles: [
+      {
+        name: "test_block",
+        animated: false,
+        root: {
+          kind: "mesh",
+          name: "test_block_mesh",
+          geoId: 0,
+          collidable: true,
+          visible: true,
+          transform: { r: [0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+        },
+      },
+    ],
+  };
+
+  const withRailAndObs = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "arena_floor_rail",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        obsData: syntheticObs,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+
+  await withRailAndObs.init();
+  assert.ok(withRailAndObs.obstacleRuntime, "obstacleRuntime must initialize when obsData is supplied");
+  assert.strictEqual(withRailAndObs.obstacleRuntime.collidableTriangleCount, 1);
+
+  const r0 = withRailAndObs.reset({ immediateRelease: true });
+  assert.strictEqual(r0.lap, 0);
+  const r1 = withRailAndObs.step(32, bits.UP);
+  assert.strictEqual(r1.lap, 1, "1-shot GO startLineAdvance seed must advance official rail lap 0 -> 1 on step 1");
+  assert.strictEqual(r1.finished, false);
+  const r2 = withRailAndObs.step(32, bits.UP);
+  assert.strictEqual(r2.lap, 1, "GO startLineAdvance must fire only once per race");
+
+  // Re-reset must cleanly re-arm the 1-shot GO seed
+  const rReset0 = withRailAndObs.reset({ immediateRelease: true });
+  assert.strictEqual(rReset0.lap, 0);
+  const rReset1 = withRailAndObs.step(32, bits.UP);
+  assert.strictEqual(rReset1.lap, 1, "reset() must re-arm 1-shot GO startLineAdvance seed");
+
+  withRailAndObs.dispose();
+
   console.log(
-    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + queries, separate leaderboards)"
+    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + queries + rail/obstacles, separate leaderboards)"
   );
 }
 

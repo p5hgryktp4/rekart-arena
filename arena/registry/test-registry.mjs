@@ -22,6 +22,15 @@ import {
   parseRegistrationIssueBody,
   saveTeamsRegistry,
 } from "./register-team.mjs";
+import {
+  DEFAULT_TRACK_POOLS_PATH,
+  DEFAULT_WEEKLY_TRACKS_PATH,
+  WEEKLY_COMPUTE_POINTS,
+  WEEKLY_TRACK_COUNT,
+  WEEKLY_TRACKS_SCHEMA,
+  advanceWeeklyTracksDoc,
+  resolveUtc8WeekWindow,
+} from "./weekly-tracks.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_SCRIPT = path.join(__dirname, "register-team.mjs");
@@ -333,7 +342,59 @@ function main() {
   assert.ok(triFail.commentMarkdown.includes("already taken") && triFail.commentMarkdown.includes("이미 사용 중"));
   assert.strictEqual(triFail.commentMarkdown.includes("secret-kr-user"), false);
 
-  console.log("PASS test-registry (12/12 team registration suites green)");
+  // 13. Weekly Random 3-Track Rotation (UTC+8 boundaries, idempotency, without-replacement & cycle reset)
+  const poolsDoc = JSON.parse(fs.readFileSync(DEFAULT_TRACK_POOLS_PATH, "utf8"));
+  const liveWeekly = JSON.parse(fs.readFileSync(DEFAULT_WEEKLY_TRACKS_PATH, "utf8"));
+  assert.strictEqual(liveWeekly.schema, WEEKLY_TRACKS_SCHEMA);
+  assert.strictEqual(liveWeekly.tracksPerWeek, WEEKLY_TRACK_COUNT);
+  assert.strictEqual(liveWeekly.computePoints, WEEKLY_COMPUTE_POINTS);
+  assert.strictEqual(liveWeekly.currentWeek.tracks.length, 3);
+  assert.strictEqual(liveWeekly.currentWeek.tracks.includes("village_R01"), false);
+  assert.strictEqual(new Set(liveWeekly.currentWeek.tracks).size, 3);
+
+  const w1Ms = Date.parse("2026-12-14T00:05:00+08:00");
+  const w1Win = resolveUtc8WeekWindow(w1Ms);
+  assert.strictEqual(w1Win.weekId, "2026-W51");
+  assert.strictEqual(w1Win.startsAt, "2026-12-14T00:00:00+08:00");
+  assert.strictEqual(w1Win.endsAt, "2026-12-21T00:00:00+08:00");
+
+  const r1 = advanceWeeklyTracksDoc({ existingDoc: null, trackPoolsDoc: poolsDoc, nowMs: w1Ms });
+  assert.strictEqual(r1.changed, true);
+  assert.strictEqual(r1.doc.currentWeek.tracks.length, 3);
+  // Same week is idempotent
+  const r1Again = advanceWeeklyTracksDoc({
+    existingDoc: r1.doc,
+    trackPoolsDoc: poolsDoc,
+    nowMs: Date.parse("2026-12-19T23:59:00+08:00"),
+  });
+  assert.strictEqual(r1Again.changed, false);
+  // Next week draws 3 distinct tracks with zero overlap and archives previous week
+  const r2 = advanceWeeklyTracksDoc({
+    existingDoc: r1.doc,
+    trackPoolsDoc: poolsDoc,
+    nowMs: Date.parse("2026-12-21T00:01:00+08:00"),
+  });
+  assert.strictEqual(r2.changed, true);
+  assert.strictEqual(r2.doc.currentWeek.weekId, "2026-W52");
+  assert.strictEqual(r2.doc.history.length, 1);
+  assert.strictEqual(r2.doc.history[0].weekId, "2026-W51");
+  const overlap = r2.doc.currentWeek.tracks.filter((id) => r1.doc.currentWeek.tracks.includes(id));
+  assert.strictEqual(overlap.length, 0, "consecutive weekly draws must not overlap");
+
+  // Exhaust cycle (<3 remaining -> cycle increments cleanly)
+  const nearlyExhausted = {
+    ...r2.doc,
+    usedTrackIds: poolsDoc.allNormalRaceTracks.tracks.filter((id) => id !== "village_R01").slice(0, 138),
+  };
+  const rReset = advanceWeeklyTracksDoc({
+    existingDoc: nearlyExhausted,
+    trackPoolsDoc: poolsDoc,
+    nowMs: Date.parse("2026-12-28T00:01:00+08:00"),
+  });
+  assert.strictEqual(rReset.doc.cycle, 2);
+  assert.strictEqual(rReset.doc.usedTrackIds.length, 3);
+
+  console.log("PASS test-registry (13/13 team registration & weekly-tracks suites green)");
 }
 
 main();

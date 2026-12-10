@@ -29,10 +29,15 @@ export const MAX_TEAM_MEMBERS = 5;
 
 export const SUBMISSION_POINT_COSTS = Object.freeze({
   single_tt: 1,
+  weekly_tt: 2,
   classic_tt: 5,
+  hard_tt: 5,
   all_tt: 20,
-  // Updating an active battle model anytime costs 5 points and immediately enters
-  // the next of the 6 daily full-pool 8-car battle rounds (`DAILY_BATTLE_ROUNDS`).
+  // Battle boards (max 32 active slots; free TT qualifier + promotion/relegation gauntlet):
+  battle_single: 5,
+  battle_classic: 5,
+  battle_hard: 5,
+  // Legacy alias kept for backward compatibility:
   battle_update: 5,
 });
 
@@ -337,7 +342,7 @@ export function createQuotaLedger({
     submissions.set(cleanSubId, rec);
 
     let replacedActiveSubmissionId = null;
-    if (mode === "battle_update") {
+    if (mode === "battle_update" || String(mode).startsWith("battle_")) {
       const slotKey = `${cleanBoardId}|${cleanTeamId}`;
       replacedActiveSubmissionId = activeBattleModels.get(slotKey) || null;
       activeBattleModels.set(slotKey, cleanSubId);

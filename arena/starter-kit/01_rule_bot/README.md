@@ -1,6 +1,8 @@
 # Template 01: Rule-Following Starter Bot (`01_rule_bot`)
 
-Zero-training reference submission that verifies the complete ReKart Arena v2 pipeline in under 2 minutes.
+Zero-training pipeline smoke test that verifies the ReKart Arena v2 contract (manifest, sampler isolation, ONNX audit, compute budget, and determinism) in under 2 minutes.
+
+> **Smoke test only:** `rekart-arena verify` runs a short 64-step (~2 s) compliance and latency check — it does **not** prove full-lap completion. After building or training your own policy, validate full-race completion (`finished: true`) with `rekart-arena replay --steps 9000 --no-serve --json` across official tracks.
 
 ## Contents
 
@@ -8,13 +10,16 @@ Zero-training reference submission that verifies the complete ReKart Arena v2 pi
 - `sampler.mjs` — Deterministic track-following & wall-avoidance feature extractor using `queryCourseNearest`, 3-ray `queryRaysBatch`, `miniBoostReady`, `nitroSlots`, and `exceedGauge`.
 - `model.onnx` — Standard ONNX Opset 17 `Gemm` model (`[1, 16] -> [1, 7]`, 112 MACs) mapping the 16 sampled features to the 7-bit control logits (`UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, EXCEED_X`).
 
-## Verify & Package
+## Verify, Full-Lap Test & Package
 
 ```sh
-# 1. Verify directory directly against live rekart_phys.wasm (isolated worker + default BYOA checks)
+# 1. Pre-flight compliance, budget & determinism check (64-step smoke test)
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
 
-# 2. Package submission.zip and verify archive
+# 2. Full-race completion check on a local BYOA official track (check finished / lapsCompleted / finishTimeMs)
+node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 9000 --no-serve --json
+
+# 3. Package submission.zip and verify archive
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out /tmp/01_rule_bot.zip
 node arena/cli/rekart-arena.mjs verify /tmp/01_rule_bot.zip
 ```

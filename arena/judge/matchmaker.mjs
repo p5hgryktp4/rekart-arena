@@ -19,12 +19,18 @@ import {
   assertSameEngineLeaderboard,
   assertSupportedArenaEngineId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import { assignLeaderboardTiers } from "./tiers.mjs";
 
 export const MAX_BATTLE_SLOTS = 8;
+export const MAX_ACTIVE_BATTLE_POOL = 32;
+export const RELEGATION_ZONE_SIZE = 8;
+export const MAX_DAILY_CHALLENGERS = 8;
 export const DAILY_BATTLE_ROUNDS = 6;
 export const DAILY_BATTLE_SCHEDULE_SCHEMA = "rekart-arena-daily-battle-schedule/v1";
 export const ELIMINATION_TOURNAMENT_SCHEMA = "rekart-arena-elimination-tournament/v1";
+export const PROMOTION_GAUNTLET_SCHEMA = "rekart-arena-promotion-gauntlet/v1";
 export const DEFAULT_INITIAL_RATING = 1500;
+export const DEFAULT_INITIAL_SIGMA = 160;
 export const DEFAULT_PLACKETT_LUCE_K = 24;
 export const DEFAULT_ELO_SCALE = 400 / Math.LN10;
 
@@ -645,5 +651,492 @@ export async function runEliminationTournament(
     engineId: resolvedEngineId,
     rounds,
     standings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 32-Slot Active Battle Pool · Free TT Qualifier · Promotion/Relegation Gauntlet
+// ---------------------------------------------------------------------------
+
+/**
+ * Validate a newly submitted battle model's free Time Trial qualification run
+ * on the target board's track pool (`village_R01` / 12-track classic / 19-track hard).
+ * Every required track must finish with a finite positive `finishTimeMs` to qualify
+ * as an active battle pool challenger (`qualified: true`); DNF rejects cleanly without
+ * wasting 8-car battle compute.
+ */
+export function evaluateBattleQualifier({
+  teamId,
+  submissionId = null,
+  ttRuns = [],
+  requiredTracks = [],
+} = {}) {
+  const cleanTeamId = String(teamId || "").trim();
+  if (!cleanTeamId) {
+    throw new Error("matchmaker: evaluateBattleQualifier requires teamId");
+  }
+  const reqList = Array.isArray(requiredTracks) ? requiredTracks.map((t) => String(t).trim()).filter(Boolean) : [];
+  const runByTrack = new Map();
+  for (const r of Array.isArray(ttRuns) ? ttRuns : []) {
+    if (!r || typeof r !== "object") continue;
+    const tid = String(r.trackId || "").trim();
+    if (!tid) continue;
+    const prev = runByTrack.get(tid);
+    const finished = Boolean(r.finished) && Number.isFinite(Number(r.finishTimeMs)) && Number(r.finishTimeMs) > 0;
+    if (!prev || (finished && (!prev.finished || Number(r.finishTimeMs) < Number(prev.finishTimeMs)))) {
+      runByTrack.set(tid, {
+        trackId: tid,
+        finished,
+        finishTimeMs: finished ? Number(r.finishTimeMs) : null,
+      });
+    }
+  }
+
+  const checkTracks = reqList.length > 0 ? reqList : Array.from(runByTrack.keys());
+  if (checkTracks.length === 0) {
+    return {
+      qualified: false,
+      teamId: cleanTeamId,
+      submissionId: submissionId ? String(submissionId) : null,
+      totalTimeMs: null,
+      finishedCount: 0,
+      requiredCount: 0,
+      failedTracks: [],
+      reason: "no_tt_runs",
+    };
+  }
+
+  let totalTimeMs = 0;
+  let finishedCount = 0;
+  const failedTracks = [];
+  for (const tid of checkTracks) {
+    const rec = runByTrack.get(tid);
+    if (rec && rec.finished && Number.isFinite(rec.finishTimeMs) && rec.finishTimeMs > 0) {
+      totalTimeMs += rec.finishTimeMs;
+      finishedCount += 1;
+    } else {
+      failedTracks.push(tid);
+    }
+  }
+
+  const qualified = failedTracks.length === 0 && finishedCount === checkTracks.length;
+  return {
+    qualified,
+    teamId: cleanTeamId,
+    submissionId: submissionId ? String(submissionId) : null,
+    totalTimeMs: qualified ? Number(totalTimeMs.toFixed(3)) : null,
+    finishedCount,
+    requiredCount: checkTracks.length,
+    failedTracks,
+    reason: qualified ? "qualified" : "dnf_on_required_tracks",
+  };
+}
+
+/**
+ * Cap daily qualified challengers entering the promotion/relegation gauntlet by
+ * their free Time Trial qualifier `totalTimeMs` (fastest first, at most `maxChallengers = 8`).
+ */
+export function selectDailyChallengers(
+  qualifiedChallengers,
+  { maxChallengers = MAX_DAILY_CHALLENGERS } = {}
+) {
+  const cap = Math.max(1, Math.min(MAX_BATTLE_SLOTS, Math.trunc(Number(maxChallengers) || MAX_DAILY_CHALLENGERS)));
+  const seen = new Set();
+  const valid = [];
+  for (const raw of Array.isArray(qualifiedChallengers) ? qualifiedChallengers : []) {
+    if (!raw || typeof raw !== "object" || raw.qualified === false) continue;
+    const teamId = String(raw.teamId || "").trim();
+    const ttMs = Number(raw.totalTimeMs ?? raw.qualifierTimeMs);
+    if (!teamId || seen.has(teamId) || !Number.isFinite(ttMs) || ttMs <= 0) continue;
+    seen.add(teamId);
+    valid.push({ ...raw, teamId, qualifierTimeMs: ttMs });
+  }
+  valid.sort((a, b) =>
+    a.qualifierTimeMs !== b.qualifierTimeMs
+      ? a.qualifierTimeMs - b.qualifierTimeMs
+      : a.teamId.localeCompare(b.teamId)
+  );
+  return {
+    selected: valid.slice(0, cap),
+    deferred: valid.slice(cap),
+  };
+}
+
+/**
+ * Replace an already-active team's battle model in-place inside the 32-slot pool
+ * without stealing a challenger slot, widening Plackett-Luce uncertainty `sigma`
+ * so the updated model re-rates rapidly over the next daily 6-round cycle.
+ */
+export function applyInPlaceModelUpdate(
+  activePool,
+  updatedEntry,
+  { resetSigma = DEFAULT_INITIAL_SIGMA } = {}
+) {
+  if (!Array.isArray(activePool)) {
+    throw new Error("matchmaker: applyInPlaceModelUpdate requires activePool array");
+  }
+  if (!updatedEntry || typeof updatedEntry.teamId !== "string" || !updatedEntry.teamId.trim()) {
+    throw new Error("matchmaker: applyInPlaceModelUpdate requires updatedEntry.teamId");
+  }
+  const targetTeamId = updatedEntry.teamId.trim();
+  const minSigma = Number.isFinite(Number(resetSigma)) && Number(resetSigma) > 0
+    ? Number(resetSigma)
+    : DEFAULT_INITIAL_SIGMA;
+
+  let replaced = false;
+  let previousSubmissionId = null;
+  const nextPool = activePool.map((entry) => {
+    if (entry && entry.teamId === targetTeamId) {
+      replaced = true;
+      previousSubmissionId = entry.submissionId || null;
+      const prevSigma = Number.isFinite(Number(entry.sigma)) ? Number(entry.sigma) : 0;
+      return {
+        ...entry,
+        ...updatedEntry,
+        teamId: targetTeamId,
+        rating: Number.isFinite(Number(entry.rating)) ? Number(entry.rating) : DEFAULT_INITIAL_RATING,
+        sigma: Math.max(prevSigma, minSigma),
+        status: "active",
+      };
+    }
+    return { ...entry };
+  });
+
+  return {
+    replaced,
+    teamId: targetTeamId,
+    previousSubmissionId,
+    activePool: nextPool,
+  };
+}
+
+function normalizeRatedPoolEntry(raw, idx) {
+  if (!raw || typeof raw !== "object" || typeof raw.teamId !== "string" || !raw.teamId.trim()) {
+    throw new Error(`matchmaker: entry[${idx}] missing valid teamId`);
+  }
+  return {
+    ...raw,
+    teamId: raw.teamId.trim(),
+    rating: Number.isFinite(Number(raw.rating)) ? Number(raw.rating) : DEFAULT_INITIAL_RATING,
+    sigma: Number.isFinite(Number(raw.sigma)) ? Number(raw.sigma) : DEFAULT_INITIAL_SIGMA,
+  };
+}
+
+function scoreHeatOrder(entries, rawResults, roundIndex, heatIndex) {
+  if (!Array.isArray(rawResults) || rawResults.length !== entries.length) {
+    throw new Error(
+      `matchmaker: gauntlet heat (${roundIndex},${heatIndex}) expected ${entries.length} results, got ${Array.isArray(rawResults) ? rawResults.length : 0}`
+    );
+  }
+  const byTeam = new Map(entries.map((e) => [e.teamId, e]));
+  const ordered = rawResults
+    .map((r, i) => ({
+      teamId: String(r.teamId || "").trim(),
+      rank: Number.isFinite(Number(r.rank)) ? Number(r.rank) : i + 1,
+      dnf: Boolean(r.dnf),
+      finishTimeMs: Number.isFinite(Number(r.finishTimeMs)) ? Number(r.finishTimeMs) : null,
+      origIdx: i,
+    }))
+    .sort((a, b) =>
+      a.rank !== b.rank
+        ? a.rank - b.rank
+        : (a.finishTimeMs ?? Infinity) - (b.finishTimeMs ?? Infinity) || a.origIdx - b.origIdx
+    );
+  for (const row of ordered) {
+    if (!byTeam.has(row.teamId)) {
+      throw new Error(`matchmaker: gauntlet heat result contained unknown teamId "${row.teamId}"`);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Execute the 32-Slot Active Battle Pool Promotion / Relegation Gauntlet:
+ *   - Enforces `<= 8` cars per match and single-engine isolation.
+ *   - While `activePool.length < maxPoolSize` (32), admits qualified challengers directly
+ *     (up to `maxPoolSize`) before running any relegation play-in on overflow.
+ *   - When `activePool` is full (`32` cars):
+ *       * Caps daily challengers at `MAX_DAILY_CHALLENGERS` (8) sorted by free TT qualifier time.
+ *       * If `K <= 4`: single 8-car table (`8 - K` bottom defenders + `K` challengers),
+ *         4 symmetric grid-rotated heats -> top `8 - K` win the contested pool slots.
+ *       * If `5 <= K <= 8`: 2-table 3-round Swiss gauntlet (`relegationSize = 8` bottom defenders
+ *         + `K` challengers = `13..16` entrants, balanced `<= 8`-car tables) -> top `8` win slots 25..32.
+ *   - Displaced defenders and unsuccessful challengers are moved to `reserve` (ciphertext retained
+ *     long-term; never deleted) rather than occupying daily 6-round compute.
+ *   - Assigns adaptive 6-tier divisions (`challenger`..`bronze`) to the resulting active pool.
+ */
+export async function runPromotionRelegationGauntlet({
+  activePool = [],
+  challengers = [],
+  runHeatFn,
+  maxPoolSize = MAX_ACTIVE_BATTLE_POOL,
+  relegationSize = RELEGATION_ZONE_SIZE,
+  maxDailyChallengers = MAX_DAILY_CHALLENGERS,
+  seedOffset = 0,
+} = {}) {
+  const poolCap = Math.max(MAX_BATTLE_SLOTS, Math.trunc(Number(maxPoolSize) || MAX_ACTIVE_BATTLE_POOL));
+  const relSize = Math.max(2, Math.min(MAX_BATTLE_SLOTS, Math.trunc(Number(relegationSize) || RELEGATION_ZONE_SIZE)));
+
+  let resolvedEngineId = null;
+  const checkEngine = (e) => {
+    if (e.engineId !== undefined && e.engineId !== null) {
+      if (!resolvedEngineId) {
+        assertSupportedArenaEngineId(e.engineId);
+        resolvedEngineId = e.engineId;
+      } else {
+        assertSameEngineLeaderboard({ engineId: resolvedEngineId }, { engineId: e.engineId });
+      }
+    }
+  };
+
+  const activeSet = new Set();
+  let pool = activePool.map((raw, i) => {
+    const e = normalizeRatedPoolEntry(raw, i);
+    checkEngine(e);
+    if (activeSet.has(e.teamId)) {
+      const err = new Error(`matchmaker: duplicate active pool team "${e.teamId}"`);
+      err.code = "DUPLICATE_ACTIVE_TEAM";
+      throw err;
+    }
+    activeSet.add(e.teamId);
+    return { ...e, status: "active" };
+  });
+
+  // Sort active pool strongest -> weakest by Plackett-Luce rating (deterministic tie-break)
+  pool.sort((a, b) => (b.rating !== a.rating ? b.rating - a.rating : a.teamId.localeCompare(b.teamId)));
+
+  // Filter out teams already inside the active pool (they use in-place update instead)
+  const freshChallengers = [];
+  for (const raw of Array.isArray(challengers) ? challengers : []) {
+    if (!raw || typeof raw !== "object" || raw.qualified === false) continue;
+    const teamId = String(raw.teamId || "").trim();
+    if (!teamId || activeSet.has(teamId)) continue;
+    checkEngine(raw);
+    freshChallengers.push(raw);
+  }
+
+  // Step 1: Direct admission while open slots exist (< 32)
+  const directlyAdmitted = [];
+  let remainingChallengers = freshChallengers;
+  if (pool.length < poolCap && remainingChallengers.length > 0) {
+    const sortedFresh = [...remainingChallengers].sort((a, b) => {
+      const ta = Number.isFinite(Number(a.totalTimeMs ?? a.qualifierTimeMs)) ? Number(a.totalTimeMs ?? a.qualifierTimeMs) : Infinity;
+      const tb = Number.isFinite(Number(b.totalTimeMs ?? b.qualifierTimeMs)) ? Number(b.totalTimeMs ?? b.qualifierTimeMs) : Infinity;
+      return ta !== tb ? ta - tb : String(a.teamId).localeCompare(String(b.teamId));
+    });
+    const openSlots = poolCap - pool.length;
+    const admitNow = sortedFresh.slice(0, openSlots);
+    remainingChallengers = sortedFresh.slice(openSlots);
+    for (const c of admitNow) {
+      const admitted = {
+        ...c,
+        teamId: String(c.teamId).trim(),
+        rating: Number.isFinite(Number(c.rating)) ? Number(c.rating) : DEFAULT_INITIAL_RATING,
+        sigma: DEFAULT_INITIAL_SIGMA,
+        status: "active",
+      };
+      pool.push(admitted);
+      activeSet.add(admitted.teamId);
+      directlyAdmitted.push(admitted.teamId);
+    }
+    pool.sort((a, b) => (b.rating !== a.rating ? b.rating - a.rating : a.teamId.localeCompare(b.teamId)));
+  }
+
+  if (remainingChallengers.length === 0) {
+    const tiered = assignLeaderboardTiers(pool);
+    return {
+      schema: PROMOTION_GAUNTLET_SCHEMA,
+      mode: directlyAdmitted.length > 0 ? "direct_admission" : "noop",
+      maxPoolSize: poolCap,
+      engineId: resolvedEngineId,
+      directlyAdmitted,
+      promoted: [...directlyAdmitted],
+      relegated: [],
+      deferredChallengers: [],
+      heats: [],
+      activePool: tiered.entries,
+      reservePool: [],
+      tierSummary: tiered.quotas,
+    };
+  }
+
+  if (typeof runHeatFn !== "function") {
+    throw new Error("matchmaker: runPromotionRelegationGauntlet requires runHeatFn when active pool is full");
+  }
+
+  const { selected, deferred } = selectDailyChallengers(remainingChallengers, {
+    maxChallengers: maxDailyChallengers,
+  });
+
+  if (selected.length === 0) {
+    const tiered = assignLeaderboardTiers(pool);
+    return {
+      schema: PROMOTION_GAUNTLET_SCHEMA,
+      mode: "noop",
+      maxPoolSize: poolCap,
+      engineId: resolvedEngineId,
+      directlyAdmitted,
+      promoted: [...directlyAdmitted],
+      relegated: [],
+      deferredChallengers: deferred.map((d) => d.teamId),
+      heats: [],
+      activePool: tiered.entries,
+      reservePool: [],
+      tierSummary: tiered.quotas,
+    };
+  }
+
+  const k = selected.length;
+  const singleTableMode = k <= 4;
+  const defenderCount = singleTableMode ? MAX_BATTLE_SLOTS - k : relSize;
+  const safeCount = Math.max(0, pool.length - defenderCount);
+  const safePool = pool.slice(0, safeCount);
+  const defenders = pool.slice(safeCount);
+  const defenderIds = new Set(defenders.map((d) => d.teamId));
+
+  const entrants = [
+    ...defenders.map((d) => ({ ...d, role: "defender" })),
+    ...selected.map((c) => ({
+      ...c,
+      rating: Number.isFinite(Number(c.rating)) ? Number(c.rating) : DEFAULT_INITIAL_RATING,
+      sigma: DEFAULT_INITIAL_SIGMA,
+      role: "challenger",
+    })),
+  ];
+
+  const stats = new Map(
+    entrants.map((e) => [
+      e.teamId,
+      {
+        entry: e,
+        points: 0,
+        wins: 0,
+        bestRank: Infinity,
+        totalTimeMs: 0,
+        finishedHeats: 0,
+      },
+    ])
+  );
+
+  const heats = [];
+  const totalRounds = singleTableMode ? 4 : 3;
+
+  const sortStandings = (list) =>
+    [...list].sort((a, b) => {
+      const sa = stats.get(a.teamId);
+      const sb = stats.get(b.teamId);
+      if (sb.points !== sa.points) return sb.points - sa.points;
+      if (sb.wins !== sa.wins) return sb.wins - sa.wins;
+      if (sa.bestRank !== sb.bestRank) return sa.bestRank - sb.bestRank;
+      if (sb.finishedHeats !== sa.finishedHeats) return sb.finishedHeats - sa.finishedHeats;
+      if (sa.totalTimeMs !== sb.totalTimeMs) return sa.totalTimeMs - sb.totalTimeMs;
+      return a.teamId.localeCompare(b.teamId);
+    });
+
+  for (let r = 0; r < totalRounds; r += 1) {
+    let tables;
+    if (singleTableMode) {
+      const shift = (seedOffset + r * 2) % entrants.length;
+      tables = [entrants.map((_, i) => entrants[(i + shift) % entrants.length])];
+    } else {
+      // Swiss cross-seeding into 2 balanced <= 8-car tables based on live cumulative standings
+      const rankedNow = sortStandings(entrants);
+      const t0 = [];
+      const t1 = [];
+      for (let i = 0; i < rankedNow.length; i += 1) {
+        const band = Math.floor(i / 2);
+        const pickFirst = band % 2 === 0 ? i % 2 === 0 : i % 2 === 1;
+        if (pickFirst) t0.push(rankedNow[i]);
+        else t1.push(rankedNow[i]);
+      }
+      const rot = (arr, off) => arr.map((_, i) => arr[(i + (off % arr.length)) % arr.length]);
+      tables = [rot(t0, seedOffset + r), rot(t1, seedOffset + r + 1)];
+    }
+
+    for (let ti = 0; ti < tables.length; ti += 1) {
+      const tableEntries = tables[ti];
+      const rawRes = await runHeatFn({
+        roundIndex: r,
+        heatIndex: ti,
+        mode: singleTableMode ? "single_table_4heat" : "swiss_2table_3round",
+        entries: tableEntries,
+      });
+      const ordered = scoreHeatOrder(tableEntries, rawRes, r, ti);
+      const n = ordered.length;
+      for (let pos = 0; pos < n; pos += 1) {
+        const row = ordered[pos];
+        const st = stats.get(row.teamId);
+        const pts = row.dnf ? 0 : n - pos;
+        st.points += pts;
+        if (!row.dnf && pos === 0) st.wins += 1;
+        if (pos + 1 < st.bestRank) st.bestRank = pos + 1;
+        if (!row.dnf && Number.isFinite(row.finishTimeMs)) {
+          st.totalTimeMs += row.finishTimeMs;
+          st.finishedHeats += 1;
+        }
+      }
+      heats.push({
+        roundIndex: r,
+        heatIndex: ti,
+        size: n,
+        results: ordered,
+      });
+    }
+  }
+
+  const finalOrder = sortStandings(entrants);
+  const winners = finalOrder.slice(0, defenderCount);
+  const losers = finalOrder.slice(defenderCount);
+
+  const promoted = [...directlyAdmitted];
+  const relegated = [];
+  const nextActive = [
+    ...safePool.map((e) => ({ ...e, status: "active" })),
+    ...winners.map((w) => {
+      if (!defenderIds.has(w.teamId)) promoted.push(w.teamId);
+      const { role: _r, ...clean } = w;
+      return {
+        ...clean,
+        // Give newly promoted challengers high initial uncertainty so daily 6-round play rates them rapidly
+        sigma: !defenderIds.has(w.teamId) ? DEFAULT_INITIAL_SIGMA : clean.sigma,
+        status: "active",
+      };
+    }),
+  ];
+  nextActive.sort((a, b) => (b.rating !== a.rating ? b.rating - a.rating : a.teamId.localeCompare(b.teamId)));
+
+  const reservePool = losers.map((l) => {
+    if (defenderIds.has(l.teamId)) relegated.push(l.teamId);
+    const { role: _r, ...clean } = l;
+    return {
+      ...clean,
+      status: "reserve",
+      retentionPolicy: "permanent_until_purge",
+    };
+  });
+
+  const tiered = assignLeaderboardTiers(nextActive);
+  return {
+    schema: PROMOTION_GAUNTLET_SCHEMA,
+    mode: singleTableMode ? "single_table_4heat" : "swiss_2table_3round",
+    maxPoolSize: poolCap,
+    relegationZoneSize: defenderCount,
+    engineId: resolvedEngineId,
+    directlyAdmitted,
+    promoted,
+    relegated,
+    deferredChallengers: deferred.map((d) => d.teamId),
+    gauntletStandings: finalOrder.map((e, i) => ({
+      gauntletRank: i + 1,
+      teamId: e.teamId,
+      role: e.role,
+      points: stats.get(e.teamId).points,
+      wins: stats.get(e.teamId).wins,
+      retainedActiveSlot: i < defenderCount,
+    })),
+    heats,
+    activePool: tiered.entries,
+    reservePool,
+    tierSummary: tiered.quotas,
   };
 }

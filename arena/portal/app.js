@@ -20,6 +20,7 @@ import {
   computeScheduleSnapshot,
   formatUtc8DateRange,
   formatUtc8IsoDate,
+  formatUtc8MonthDay,
 } from "./portal-data.js";
 import { SITE_CONFIG } from "./site-config.js";
 
@@ -31,9 +32,10 @@ function esc(str) {
     .replaceAll('"', "&quot;");
 }
 
-function extLink(href, labelHtml, className = "") {
+function extLink(href, labelHtml, className = "", options = null) {
   const cls = className ? ` class="${esc(className)}"` : "";
-  return `<a${cls} href="${esc(href)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;
+  const rel = options && options.nofollow ? "noopener noreferrer nofollow" : "noopener noreferrer";
+  return `<a${cls} href="${esc(href)}" target="_blank" rel="${rel}">${labelHtml}</a>`;
 }
 
 export function resolveRouteFromHash(hash) {
@@ -74,6 +76,121 @@ function isCompetitionStarted(state = {}) {
   return Number.isFinite(phase1StartMs) && Number.isFinite(nowMs) && nowMs >= phase1StartMs;
 }
 
+function getLocalizedTrackName(entry, locale) {
+  if (!entry) return "";
+  const names = entry.names || {};
+  return names[locale] || names.zh || names.en || entry.display || entry.id || "";
+}
+
+function getLocalizedThemeName(themesMap, themeId, locale) {
+  if (!themeId) return "";
+  const entry = themesMap && themesMap[themeId];
+  if (entry && typeof entry === "object") {
+    return entry[locale] || entry.zh || entry.en || themeId;
+  }
+  return themeId;
+}
+
+function renderDifficultyStars(diff) {
+  const n = Math.max(1, Math.min(5, Math.round(Number(diff) || 1)));
+  return "★".repeat(n) + "☆".repeat(5 - n);
+}
+
+function renderTierLadderStrip(t, id = "tierLadderStrip") {
+  const tiers = Array.isArray(t.tiers) ? t.tiers : [];
+  const meta = t.tierMeta || {};
+  return `
+    <div class="tier-ladder-card" id="${esc(id)}">
+      <div class="tier-ladder-head">
+        <div class="tier-ladder-title">${esc(meta.title || "")}</div>
+        <div class="tier-chip-row" role="list">
+          ${tiers.map((tier) => `
+            <span class="tier-chip" role="listitem" data-tier-id="${esc(tier.id)}" style="--tier-color: ${esc(tier.color)};">
+              <span class="tier-dot" aria-hidden="true"></span>${esc(tier.label)}
+            </span>
+          `).join("")}
+        </div>
+      </div>
+      ${meta.note ? `<p class="tier-ladder-note">${esc(meta.note)}</p>` : ""}
+      ${meta.monthlyNote ? `<p class="tier-ladder-monthly">${esc(meta.monthlyNote)}</p>` : ""}
+    </div>
+  `;
+}
+
+function renderWeeklySpotlightCard(weeklyTracks, t, id = "weeklySpotlightCard") {
+  const lb = t.leaderboard;
+  const r = t.rules;
+  const cur = weeklyTracks && weeklyTracks.currentWeek ? weeklyTracks.currentWeek : null;
+  const details = cur && Array.isArray(cur.details) ? cur.details : [];
+  const dateRange =
+    cur && cur.startsAt && cur.endsAt
+      ? formatUtc8DateRange(Date.parse(cur.startsAt), Date.parse(cur.endsAt))
+      : "";
+
+  return `
+    <div class="weekly-spotlight-card" id="${esc(id)}">
+      <div class="weekly-spotlight-head">
+        <div>
+          <div class="weekly-spotlight-title-row">
+            <span class="weekly-spotlight-title">${esc(lb.weeklySpotlightTitle)}</span>
+            ${cur && cur.weekId ? `<span class="weekly-week-badge">${esc(cur.weekId)}${dateRange ? ` · ${esc(dateRange)} (UTC+8)` : ""}</span>` : ""}
+          </div>
+          <p class="weekly-spotlight-sub">${esc(lb.weeklySpotlightSub)}</p>
+        </div>
+      </div>
+      ${details.length > 0 ? `
+        <div class="weekly-track-grid" role="list">
+          ${details.map((tr, idx) => `
+            <div class="weekly-track-pill" role="listitem" data-weekly-track-id="${esc(tr.id)}">
+              <span class="weekly-track-num">${idx + 1}</span>
+              <div class="weekly-track-info">
+                <div class="weekly-track-name">${esc(getLocalizedTrackName(tr, t.locale))}</div>
+                <div class="weekly-track-meta">
+                  <code>${esc(tr.id)}</code>
+                  <span class="track-stars" aria-label="difficulty ${Number(tr.difficulty) || 1}">${esc(renderDifficultyStars(tr.difficulty))}</span>
+                  ${tr.laps ? `<span>${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
+                </div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
+function renderSingleTrackPicker(trackPools, selectedTrackId, t) {
+  const lb = t.leaderboard;
+  const details =
+    trackPools && trackPools.allNormalRaceTracks && Array.isArray(trackPools.allNormalRaceTracks.details)
+      ? trackPools.allNormalRaceTracks.details
+      : [];
+  const featured =
+    details.find((tr) => tr.id === "village_R01") || {
+      id: "village_R01",
+      names: { zh: "城镇 高速公路", en: "Village Expressway", ko: "빌리지 고가의 질주" },
+    };
+  const rest = details.filter((tr) => tr.id !== "village_R01");
+  const ordered = [featured, ...rest];
+  const activeId = ordered.some((tr) => tr.id === selectedTrackId) ? selectedTrackId : "village_R01";
+
+  return `
+    <div class="single-track-picker">
+      <label class="single-track-label" for="singleTrackSelect">${esc(lb.singleTrackPickerLabel)}</label>
+      <div class="single-track-select-row">
+        <select id="singleTrackSelect" class="single-track-select" aria-label="${esc(lb.singleTrackPickerLabel)}">
+          ${ordered.map((tr) => {
+            const labelName = getLocalizedTrackName(tr, t.locale);
+            const prefix = tr.id === "village_R01" ? `[${lb.singleTrackFeaturedTag}] ` : "";
+            return `<option value="${esc(tr.id)}"${tr.id === activeId ? " selected" : ""}>${esc(prefix)}${esc(labelName)} (${esc(tr.id)})</option>`;
+          }).join("")}
+        </select>
+        <code class="single-track-id-badge" id="singleTrackSelectedBadge">${esc(activeId)}</code>
+      </div>
+    </div>
+  `;
+}
+
 function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = {}) {
   const engine = t.engines[activeEngineId] || t.engines.rekart;
   const tasFilterObj = t.tasFilters.find((f) => f.id === activeTasFilter) || t.tasFilters[0];
@@ -81,6 +198,9 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   const lb = t.leaderboard;
   const collapsible = Boolean(options.collapsible);
   const expanded = collapsible ? Boolean(options.expanded) : true;
+  const trackPools = options.trackPools || null;
+  const weeklyTracks = options.weeklyTracks || null;
+  const selectedSingleTrackId = options.selectedSingleTrackId || "village_R01";
 
   const boardBodyHtml = `
       <div class="leaderboard-controls">
@@ -106,6 +226,10 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         <strong>${esc(engine.shortName)}${t.locale === "zh" ? "：" : ": "}</strong>${esc(engine.note)}
       </p>
 
+      ${renderTierLadderStrip(t, "leaderboardTierLadder")}
+
+      ${renderWeeklySpotlightCard(weeklyTracks, t, "leaderboardWeeklySpotlight")}
+
       <div class="board-group">
         <div class="board-group-head">
           <h3 class="board-group-title">${esc(lb.ttGroupTitle)}</h3>
@@ -126,10 +250,11 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         </div>
         <ul class="board-list">
           ${t.timeTrialBoards.map((b) => `
-            <li class="board-row">
-              <div>
+            <li class="board-row" data-board-id="${esc(b.id)}">
+              <div class="board-main">
                 <div class="board-name">${esc(b.name)}</div>
                 <div class="board-meta">${esc(b.scope)} · ${esc(b.cost)}</div>
+                ${b.id === "tt_single" ? renderSingleTrackPicker(trackPools, selectedSingleTrackId, t) : ""}
               </div>
               <div class="board-status">
                 <span class="status-waiting">${esc(t.common.waitingPrefix)}${esc(filterSuffix)}</span>
@@ -149,8 +274,8 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         </div>
         <ul class="board-list">
           ${t.battleBoards.map((b) => `
-            <li class="board-row">
-              <div>
+            <li class="board-row" data-board-id="${esc(b.id)}">
+              <div class="board-main">
                 <div class="board-name">${esc(b.name)}</div>
                 <div class="board-meta">${esc(b.scope)} · ${esc(b.cost)}</div>
               </div>
@@ -390,6 +515,9 @@ function renderLeaderboardView(state, siteConfig, t) {
       ${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
         collapsible: !started,
         expanded,
+        trackPools: state.trackPools,
+        weeklyTracks: state.weeklyTracks,
+        selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
       })}
 
       ${renderRegisteredTeamsSection(state, siteConfig, t)}
@@ -417,13 +545,17 @@ function renderScheduleSection(state, siteConfig, t) {
 
   let summaryLine = "";
   if (snap.activePhase) {
-    const remText = st.activeRemaining(snap.activePhase.remaining.days, snap.activePhase.remaining.hours);
-    summaryLine = st.summaryActive(
-      snap.activePhase.step,
-      snap.activePhase.title,
-      remText,
-      snap.activePhase.days
-    );
+    if (snap.activePhase.ongoing) {
+      summaryLine = st.summaryActiveOngoing(snap.activePhase.step, snap.activePhase.title);
+    } else {
+      const remText = st.activeRemaining(snap.activePhase.remaining.days, snap.activePhase.remaining.hours);
+      summaryLine = st.summaryActive(
+        snap.activePhase.step,
+        snap.activePhase.title,
+        remText,
+        snap.activePhase.days
+      );
+    }
   } else if (snap.beforeAll && snap.phases[0]) {
     const startText = st.startsIn(snap.phases[0].remaining.days, snap.phases[0].remaining.hours);
     summaryLine = st.summaryBeforeAll(startText);
@@ -458,17 +590,18 @@ function renderScheduleSection(state, siteConfig, t) {
                     : st.upcomingTag;
               const timeLabel =
                 p.state === "active"
-                  ? st.activeRemaining(p.remaining.days, p.remaining.hours)
+                  ? (p.ongoing ? st.activeOngoing() : st.activeRemaining(p.remaining.days, p.remaining.hours))
                   : p.state === "upcoming"
                     ? st.startsIn(p.remaining.days, p.remaining.hours)
                     : st.ended(p.days);
+              const weight = p.flexWeight || p.days || 10;
               return `
                 <div
                   class="schedule-seg ${p.state === "active" ? "is-active" : p.state === "ended" ? "is-ended" : ""}"
                   role="listitem"
-                  style="flex: ${p.days} 0 0;"
+                  style="flex: ${weight} 0 0;"
                   data-phase-id="${esc(p.id)}"
-                  data-phase-days="${p.days}"
+                  data-phase-days="${p.days !== null && p.days !== undefined ? p.days : "ongoing"}"
                   data-phase-state="${esc(p.state)}"
                 >
                   <div class="schedule-seg-step">${esc(p.step)}${esc(stateTag)}</div>
@@ -515,6 +648,7 @@ function renderOverviewView(state, siteConfig, t) {
           <div class="hero-actions">
             <a class="btn btn-primary" href="#/quickstart" data-magnetic><span>${esc(h.ctaTrain)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
             <a class="btn" href="#/leaderboard" data-magnetic>${esc(h.ctaLeaderboard)}</a>
+            <a class="btn" href="#/replays">${esc(h.ctaReplays)}</a>
             <a class="btn" href="#/rules">${esc(h.ctaRules)}</a>
             ${extLink(siteConfig.discussionsUrl, esc(h.ctaDiscuss), "btn btn-ghost-link")}
             ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(h.ctaDiscord), "btn btn-ghost-link") : ""}
@@ -541,11 +675,123 @@ function renderOverviewView(state, siteConfig, t) {
 
     ${renderScheduleSection(state, siteConfig, t)}
 
-    ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t)}</div>` : ""}
+    ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
+      trackPools: state.trackPools,
+      weeklyTracks: state.weeklyTracks,
+      selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
+    })}</div>` : ""}
   `;
 }
 
-function renderRulesView(state, siteConfig, t) {
+function filterSpeedCatalogTracks(allDetails, themesMap, themeFilter, query, locale) {
+  const q = String(query || "").trim().toLowerCase();
+  const tf = String(themeFilter || "all");
+  return allDetails.filter((tr) => {
+    if (tf !== "all" && tr.theme !== tf) return false;
+    if (!q) return true;
+    const names = tr.names || {};
+    const themeLabel = getLocalizedThemeName(themesMap, tr.theme, locale);
+    const haystack = [
+      tr.id,
+      tr.theme,
+      themeLabel,
+      names.zh,
+      names.ko,
+      names.en,
+      tr.display,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+function renderSpeedCatalogCardsHtml(filtered, themesMap, t) {
+  const r = t.rules;
+  if (!filtered.length) {
+    return `<div class="catalog-empty">${esc(r.catalogEmpty)}</div>`;
+  }
+  return `
+    <div class="catalog-grid">
+      ${filtered.map((tr) => {
+        const themeLabel = getLocalizedThemeName(themesMap, tr.theme, t.locale);
+        const trackName = getLocalizedTrackName(tr, t.locale);
+        return `
+          <div class="catalog-card" data-track-id="${esc(tr.id)}" data-theme="${esc(tr.theme)}">
+            <div class="catalog-card-top">
+              <span class="catalog-theme-badge">${esc(themeLabel)}</span>
+              <span class="catalog-meta-right">
+                <span class="track-stars" aria-label="difficulty ${Number(tr.difficulty) || 1}">${esc(renderDifficultyStars(tr.difficulty))}</span>
+                ${tr.laps ? `<span class="catalog-laps">${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
+              </span>
+            </div>
+            <div class="catalog-track-name">${esc(trackName)}</div>
+            <div class="catalog-track-id"><code>${esc(tr.id)}</code></div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderSpeedTrackCatalogSection(state, t) {
+  const r = t.rules;
+  const trackPools = state && state.trackPools ? state.trackPools : null;
+  const allDetails =
+    trackPools && trackPools.allNormalRaceTracks && Array.isArray(trackPools.allNormalRaceTracks.details)
+      ? trackPools.allNormalRaceTracks.details
+      : [];
+  const themesMap = (trackPools && trackPools.themes) || {};
+  const activeTheme = (state && state.catalogTheme) || "all";
+  const activeQuery = (state && state.catalogQuery) || "";
+
+  const themeCounts = new Map();
+  for (const tr of allDetails) {
+    themeCounts.set(tr.theme, (themeCounts.get(tr.theme) || 0) + 1);
+  }
+  const themeIds = [...themeCounts.keys()].sort((a, b) => a.localeCompare(b));
+  const filtered = filterSpeedCatalogTracks(allDetails, themesMap, activeTheme, activeQuery, t.locale);
+
+  return `
+    <div class="catalog-section" id="allSpeedTracksCatalog">
+      <div class="section-header section-header-sub">
+        <div>
+          <h3 class="section-title section-title-sub">${esc(r.catalogTitle)}</h3>
+          <p class="section-sub">${esc(r.catalogSub)}</p>
+        </div>
+      </div>
+
+      ${allDetails.length > 0 ? `
+        <div class="catalog-controls">
+          <select id="catalogThemeSelect" class="catalog-select" aria-label="${esc(r.catalogThemeAll)}">
+            <option value="all"${activeTheme === "all" ? " selected" : ""}>${esc(r.catalogThemeAll)} (${allDetails.length})</option>
+            ${themeIds.map((th) => {
+              const label = getLocalizedThemeName(themesMap, th, t.locale);
+              return `<option value="${esc(th)}"${activeTheme === th ? " selected" : ""}>${esc(label)} (${themeCounts.get(th)})</option>`;
+            }).join("")}
+          </select>
+          <input
+            type="search"
+            id="catalogSearchInput"
+            class="catalog-search"
+            placeholder="${esc(r.catalogSearchPlaceholder)}"
+            value="${esc(activeQuery)}"
+            autocomplete="off"
+          />
+          <div class="catalog-count" id="catalogCount">${esc(r.catalogCountFmt(filtered.length, allDetails.length))}</div>
+        </div>
+        <div id="catalogGridWrap">
+          ${renderSpeedCatalogCardsHtml(filtered, themesMap, t)}
+        </div>
+      ` : `
+        <div class="catalog-loading" id="catalogGridWrap">${esc(t.meta.bootLoading)}</div>
+      `}
+    </div>
+  `;
+}
+
+function renderRulesScheduleSection(state, siteConfig, t) {
   const r = t.rules;
   const st = t.home.scheduleStatus;
   const snap = computeScheduleSnapshot(
@@ -553,18 +799,9 @@ function renderRulesView(state, siteConfig, t) {
     state && state.nowMs !== undefined ? state.nowMs : Date.now(),
     (state && state.timeline) || SEASON_SCHEDULE_TIMELINE
   );
+  const gridClass = snap.phases.length === 2 ? "grid-2" : "grid-3";
 
   return `
-    <section class="page-hero">
-      <div class="container">
-        <div class="page-intro">
-          <h1>${esc(r.pageTitle)}</h1>
-          <p>${esc(r.pageSub)}</p>
-        </div>
-      </div>
-    </section>
-
-    <div class="container page-body">
       <section class="section" id="rulesScheduleSection">
         <div class="section-header">
           <div>
@@ -572,7 +809,7 @@ function renderRulesView(state, siteConfig, t) {
             <p class="section-sub">${esc(r.whenSub)}</p>
           </div>
         </div>
-        <div class="grid-3" id="rulesScheduleCards">
+        <div class="${gridClass}" id="rulesScheduleCards">
           ${snap.phases.map((p) => {
             const stateTag =
               p.state === "active"
@@ -582,11 +819,13 @@ function renderRulesView(state, siteConfig, t) {
                   : st.upcomingTag;
             const timeLabel =
               p.state === "active"
-                ? st.activeRemaining(p.remaining.days, p.remaining.hours)
+                ? (p.ongoing ? st.activeOngoing() : st.activeRemaining(p.remaining.days, p.remaining.hours))
                 : p.state === "upcoming"
                   ? st.startsIn(p.remaining.days, p.remaining.hours)
                   : st.ended(p.days);
-            const dateRange = formatUtc8DateRange(p.startMs, p.endMs);
+            const dateRange = p.ongoing
+              ? st.dateRangeOngoing(formatUtc8MonthDay(p.startMs))
+              : formatUtc8DateRange(p.startMs, p.endMs);
             return `
               <article class="card phase-card ${p.state === "active" ? "is-active" : p.state === "ended" ? "is-ended" : ""}" data-phase-id="${esc(p.id)}" data-phase-state="${esc(p.state)}">
                 <div class="phase-card-top">
@@ -604,6 +843,24 @@ function renderRulesView(state, siteConfig, t) {
           ${esc(r.whenRuleNoteBefore)}${extLink(siteConfig.discussionsUrl, esc(r.whenRuleNoteLink))}${siteConfig.discordUrl ? `${esc(r.whenRuleNoteOr)}${extLink(siteConfig.discordUrl, esc(r.whenRuleNoteDiscord))}` : ""}${esc(r.whenRuleNoteEnd)}
         </p>
       </section>
+  `;
+}
+
+function renderRulesView(state, siteConfig, t) {
+  const r = t.rules;
+
+  return `
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-intro">
+          <h1>${esc(r.pageTitle)}</h1>
+          <p>${esc(r.pageSub)}</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="container page-body">
+      ${renderRulesScheduleSection(state, siteConfig, t)}
 
       <section class="section" id="rulesEventsSection">
         <div class="section-header">
@@ -639,6 +896,11 @@ function renderRulesView(state, siteConfig, t) {
         </div>
       </section>
 
+      <section class="section" id="rulesTiersSection">
+        ${renderTierLadderStrip(t, "rulesTierLadder")}
+        ${renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight")}
+      </section>
+
       <section class="section" id="rulesCoreSection">
         <div class="section-header">
           <div>
@@ -662,7 +924,7 @@ function renderRulesView(state, siteConfig, t) {
             <h2 class="section-title">${esc(r.poolSummaryTitle)}</h2>
           </div>
         </div>
-        <div class="grid-3 pool-cards" id="rulesPoolCards">
+        <div class="grid-4 pool-cards" id="rulesPoolCards">
           ${r.poolCards.map((pc) => `
             <article class="card pool-card">
               <span class="pool-badge">${esc(pc.badge)}</span>
@@ -679,7 +941,7 @@ function renderRulesView(state, siteConfig, t) {
           </div>
         </div>
 
-        <div class="track-grid">
+        <div class="track-grid" id="classicTracksGrid">
           ${r.classicTracks.map((tr) => `
             <div class="track-item">
               <span class="track-num">${tr.index}</span>
@@ -690,6 +952,27 @@ function renderRulesView(state, siteConfig, t) {
             </div>
           `).join("")}
         </div>
+
+        <div class="section-header section-header-sub">
+          <div>
+            <h3 class="section-title section-title-sub">${esc(r.hardTracksTitle)}</h3>
+            <p class="section-sub">${esc(r.hardTracksSub)}</p>
+          </div>
+        </div>
+
+        <div class="track-grid" id="hardTracksGrid">
+          ${r.hardTracks.map((tr) => `
+            <div class="track-item">
+              <span class="track-num">${tr.index}</span>
+              <div>
+                <div class="track-name">${esc(tr.name)}</div>
+                <div class="track-id">${esc(tr.id)}</div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+
+        ${renderSpeedTrackCatalogSection(state, t)}
 
         <div class="doc-banner">
           ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${esc(r.docBannerMiddle)}${extLink(siteConfig.discussionsUrl, esc(r.docBannerLink))}${siteConfig.discordUrl ? `${esc(r.docBannerOr)}${extLink(siteConfig.discordUrl, esc(r.docBannerDiscord))}` : ""}${esc(r.docBannerEnd)}
@@ -760,6 +1043,16 @@ function renderQuickstartView(siteConfig, t) {
 
     <div class="container page-body">
       ${renderQuickstartFlowSvg(t)}
+
+      ${q.clientVersionCallout ? `
+        <section class="section" id="clientSupportCallout">
+          <div class="client-version-callout" role="note">
+            <span class="client-version-badge">${esc(q.clientVersionCallout.badge)}</span>
+            <h2>${esc(q.clientVersionCallout.title)}</h2>
+            <p>${esc(q.clientVersionCallout.body)}</p>
+          </div>
+        </section>
+      ` : ""}
 
       <section class="section" id="aiPromptSection">
         <div class="prompt-card">
@@ -971,12 +1264,51 @@ function renderEngineView(siteConfig, t) {
   `;
 }
 
+function renderReplaysView(siteConfig, t) {
+  const rp = t.replays;
+  const officialHref = `${(siteConfig || SITE_CONFIG).officialGameUrl}/`;
+  return `
+    <section class="page-hero">
+      <div class="container">
+        <div class="page-intro">
+          <h1>${esc(rp.pageTitle)}</h1>
+          <p>${esc(rp.pageSub)}</p>
+        </div>
+      </div>
+    </section>
+
+    <div class="container page-body">
+      <section class="card replays-wip-card" id="replaysWipCard">
+        <span class="replays-wip-badge">${esc(rp.wipBadge)}</span>
+        <h2 class="replays-wip-title">${esc(rp.wipTitle)}</h2>
+        <p class="replays-wip-body">
+          ${esc(rp.wipBodyBeforeCode)}<code>.ksv</code>${esc(rp.wipBodyAfterCode)}
+        </p>
+        <div class="replays-wip-actions">
+          <a class="btn btn-primary" href="#/quickstart">${esc(rp.ctaTrain)}</a>
+          <a class="btn" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
+        </div>
+      </section>
+
+      <section class="card original-game-notice" id="replaysOriginalGameNotice">
+        <h3>${esc(rp.originalGameTitle)}</h3>
+        <p class="original-game-body">
+          ${esc(rp.originalGameBeforeCode)}<code>.ksv</code>${esc(rp.originalGameBetweenCodeAndLink)}${extLink(officialHref, esc(rp.originalGameLinkLabel), "", { nofollow: true })}${esc(rp.originalGameAfterLink)}
+        </p>
+        <p class="original-game-disclaimer">${esc(rp.originalGameDisclaimer)}</p>
+      </section>
+    </div>
+  `;
+}
+
 export function renderViewHtml(routeId, state = {}) {
   const siteConfig = state.siteConfig || SITE_CONFIG;
   const t = getLocaleBundle(state.locale || DEFAULT_LOCALE);
   switch (routeId) {
     case "leaderboard":
       return renderLeaderboardView(state, siteConfig, t);
+    case "replays":
+      return renderReplaysView(siteConfig, t);
     case "rules":
       return renderRulesView(state, siteConfig, t);
     case "quickstart":
@@ -1049,6 +1381,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     activeEngine: "rekart",
     tasFilter: "all",
     leaderboardExpanded: undefined,
+    selectedSingleTrackId: "village_R01",
+    trackPools: null,
+    trackPoolsLoaded: false,
+    weeklyTracks: null,
+    weeklyTracksLoaded: false,
+    catalogTheme: "all",
+    catalogQuery: "",
     registeredTeams: [],
     teamsLoaded: false,
     oauthSession: readStoredSession(),
@@ -1529,6 +1868,101 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       });
     }
+
+    const singleTrackSelect = rootEl.querySelector("#singleTrackSelect");
+    if (singleTrackSelect) {
+      singleTrackSelect.addEventListener("change", () => {
+        state.selectedSingleTrackId = singleTrackSelect.value || "village_R01";
+        const badge = document.getElementById("singleTrackSelectedBadge");
+        if (badge) badge.textContent = state.selectedSingleTrackId;
+      });
+    }
+
+    const catalogThemeSelect = rootEl.querySelector("#catalogThemeSelect");
+    if (catalogThemeSelect) {
+      catalogThemeSelect.addEventListener("change", () => {
+        state.catalogTheme = catalogThemeSelect.value || "all";
+        updateSpeedCatalogGridOnly();
+      });
+    }
+
+    const catalogSearchInput = rootEl.querySelector("#catalogSearchInput");
+    if (catalogSearchInput) {
+      catalogSearchInput.addEventListener("input", () => {
+        state.catalogQuery = catalogSearchInput.value || "";
+        updateSpeedCatalogGridOnly();
+      });
+    }
+  }
+
+  function updateSpeedCatalogGridOnly() {
+    const wrap = document.getElementById("catalogGridWrap");
+    const countEl = document.getElementById("catalogCount");
+    if (!wrap || !state.trackPools || !state.trackPools.allNormalRaceTracks) return;
+    const t = getLocaleBundle(state.locale);
+    const allDetails = state.trackPools.allNormalRaceTracks.details || [];
+    const themesMap = state.trackPools.themes || {};
+    const filtered = filterSpeedCatalogTracks(
+      allDetails,
+      themesMap,
+      state.catalogTheme,
+      state.catalogQuery,
+      t.locale
+    );
+    wrap.innerHTML = renderSpeedCatalogCardsHtml(filtered, themesMap, t);
+    if (countEl) countEl.textContent = t.rules.catalogCountFmt(filtered.length, allDetails.length);
+  }
+
+  function rerenderCatalogSection() {
+    if (state.routeId !== "rules") return;
+    const existing = document.getElementById("allSpeedTracksCatalog");
+    if (!existing) return;
+    const t = getLocaleBundle(state.locale);
+    existing.outerHTML = renderSpeedTrackCatalogSection(state, t);
+    bindDynamicEvents(document.getElementById("allSpeedTracksCatalog"));
+  }
+
+  function rerenderWeeklySpotlights() {
+    const t = getLocaleBundle(state.locale);
+    for (const id of ["leaderboardWeeklySpotlight", "rulesWeeklySpotlight"]) {
+      const existing = document.getElementById(id);
+      if (existing) {
+        existing.outerHTML = renderWeeklySpotlightCard(state.weeklyTracks, t, id);
+      }
+    }
+  }
+
+  async function loadTrackPools() {
+    if (state.trackPoolsLoaded) return;
+    state.trackPoolsLoaded = true;
+    try {
+      const res = await fetch("./track-pools.json", { cache: "no-cache" });
+      if (!res.ok) return;
+      const doc = await res.json();
+      if (doc && doc.allNormalRaceTracks && Array.isArray(doc.allNormalRaceTracks.details)) {
+        state.trackPools = doc;
+        if (state.routeId === "rules") rerenderCatalogSection();
+        if (state.routeId === "leaderboard") rerenderLeaderboard();
+      }
+    } catch {
+      // stay graceful offline
+    }
+  }
+
+  async function loadWeeklyTracks() {
+    if (state.weeklyTracksLoaded) return;
+    state.weeklyTracksLoaded = true;
+    try {
+      const res = await fetch("./weekly-tracks.json", { cache: "no-cache" });
+      if (!res.ok) return;
+      const doc = await res.json();
+      if (doc && doc.currentWeek && Array.isArray(doc.currentWeek.details)) {
+        state.weeklyTracks = doc;
+        rerenderWeeklySpotlights();
+      }
+    } catch {
+      // stay graceful offline
+    }
   }
 
   function rerenderRegisteredTeams() {
@@ -1553,6 +1987,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     existing.outerHTML = renderLeaderboardSection(state.activeEngine, state.tasFilter, t, {
       collapsible,
       expanded,
+      trackPools: state.trackPools,
+      weeklyTracks: state.weeklyTracks,
+      selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
     });
     const updated = document.getElementById("leaderboardSection");
     bindDynamicEvents(updated);
@@ -1674,6 +2111,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (routeId === "leaderboard") {
       loadRegisteredTeams(false);
       hydrateOAuthCallbackOrSession();
+      loadTrackPools();
+      loadWeeklyTracks();
+    } else if (routeId === "rules") {
+      loadTrackPools();
+      loadWeeklyTracks();
     }
     if (scrollTop) {
       window.scrollTo({ top: 0, behavior: "auto" });
@@ -1705,13 +2147,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function rerenderSchedule() {
+    const t = getLocaleBundle(state.locale);
     if (state.routeId === "overview") {
       const existing = document.getElementById("scheduleSection");
       if (!existing) return;
-      const t = getLocaleBundle(state.locale);
       existing.outerHTML = renderScheduleSection(state, SITE_CONFIG, t);
     } else if (state.routeId === "rules") {
-      renderCurrentRoute({ scrollTop: false });
+      const existing = document.getElementById("rulesScheduleSection");
+      if (!existing) return;
+      existing.outerHTML = renderRulesScheduleSection(state, SITE_CONFIG, t);
     }
   }
 

@@ -463,10 +463,13 @@ export function decryptTeeEnvelope(envelope, skTeePem, opts = {}) {
 
 export const ARENA_UPLOAD_BOARDS = Object.freeze([
   "single_tt",
+  "weekly_tt",
   "classic_tt",
+  "hard_tt",
   "all_tt",
   "battle_single",
   "battle_classic",
+  "battle_hard",
 ]);
 
 export const ARENA_UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
@@ -547,6 +550,7 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
   const requestBody = {
     schema: ARENA_UPLOAD_REQUEST_SCHEMA,
     board: board || null,
+    ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
@@ -711,6 +715,7 @@ export async function submitSubmission(opts = {}) {
     try {
       uploadResult = await uploadEncryptedEnvelope(opts.endpoint, encRes.envelope, {
         board: opts.board || "",
+        trackId: opts.trackId || "",
         token: opts.token || "",
         team: manifestMeta.team,
         engineId: manifestMeta.engineId,
@@ -815,6 +820,7 @@ function parseCliArgs(argv) {
     else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
     else if (a === "--token" && argv[i + 1]) args.token = argv[++i];
     else if (a === "--board" && argv[i + 1]) args.board = argv[++i];
+    else if (a === "--track" && argv[i + 1]) args.trackId = argv[++i];
     else if (a === "--expected-measurement" && argv[i + 1]) args.expectedMeasurement = argv[++i];
     else if (a === "--expected-nonce" && argv[i + 1]) args.expectedNonce = argv[++i];
     else if (a === "--root-key" && argv[i + 1]) args.rootKeyPath = argv[++i];
@@ -840,7 +846,8 @@ Usage:
   # Live encrypted upload (fetches attestation -> verifies measurement -> encrypts locally -> uploads ciphertext)
   node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
     --endpoint <https://...> \\
-    --board <single_tt|classic_tt|all_tt|battle_single|battle_classic> \\
+    --board <single_tt|weekly_tt|classic_tt|hard_tt|all_tt|battle_single|battle_classic|battle_hard> \\
+    [--track <trackId>] \\
     --expected-measurement <hex> \\
     [--token <token>] [--out <encrypted-bundle.json>] [--dry-run] [options]
 
@@ -849,6 +856,7 @@ Options:
   --endpoint <url>               Competition upload API base URL (env: REKART_ARENA_ENDPOINT; HTTPS required)
   --token <token>                Team Bearer token (env: REKART_ARENA_TOKEN)
   --board <key>                  Target board (${ARENA_UPLOAD_BOARDS.join(", ")})
+  --track <trackId>              Optional speed track ID for --board single_tt (default: village_R01)
   --expected-measurement <hex>   Expected reproducible judge measurement (64-hex SHA-256 or 96-hex SHA-384; env: REKART_ARENA_EXPECTED_MEASUREMENT)
   --expected-nonce <str>         Expected attestation nonce
   --root-key <pem>               Optional trusted root public key PEM for attestation signature check

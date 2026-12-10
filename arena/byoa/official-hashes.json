@@ -5,16 +5,13 @@
   "kartPhysicsSchema": "rekart-arena-kart-physics/v1",
   "trackPhysicsSchema": "rekart-arena-track-physics/v2",
   "excludedCrossoverThemes": [
-    "mabi",
-    "maple",
-    "transformer",
-    "wkc"
+    "transformer"
   ],
   "counts": {
-    "tracks": 415,
+    "tracks": 443,
     "karts": 1454,
-    "excludedCrossoverTracks": 31,
-    "legacyTrackAlternates": 412,
+    "excludedCrossoverTracks": 3,
+    "legacyTrackAlternates": 440,
     "legacyKartAlternates": 11
   },
   "demoPack": {
@@ -3418,6 +3415,266 @@
         "9bb5a14f425c0ba6c509bdc1877eec4ba7df37b6354110b3f3001c1e744447b8"
       ]
     },
+    "mabi_I01": {
+      "sha256": "14614f282b07f1c6c44e50a1be1e3f2e4e6b94513fa47c4e408ff2cc61efd046",
+      "mode": "item",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "18bfc907bca96ad5b96fd39fc29de5e31e016ca6d61d228833968eb9f4a6ecf8"
+      ]
+    },
+    "mabi_I02": {
+      "sha256": "77016516ac22e7d15a45d055b44c8a3fb453fa9d3f7397ed6f9b08185d326a80",
+      "mode": "item",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "2704e2f430804ee176d29d4d8b943ef46a7128454569ecf7cc53fee0759b73f8"
+      ]
+    },
+    "mabi_R01": {
+      "sha256": "1752ba2c94855d431bfe325f19f21cddd7daaa310ff9c86e23a0f6f99c6a906a",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "8e11ec94f5ac263567709a7c9398cba7975abd98a842f896b68c3c645bbcfc7a"
+      ]
+    },
+    "mabi_R02": {
+      "sha256": "6c48863fc2fe0dc2c2348e976d4c29d45abbfd6c661dc5441cfc2afcc42bba2f",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "railPolyline",
+        "railSurfaces",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "e2730d5fc65d32caf87505e9c9c36503760d8b7ceb034df220786759150ab66a"
+      ]
+    },
+    "mabi_S01": {
+      "sha256": "4c985b052cb4e8f4db2285bad2551ea9bf268e0507220eec8ef2e9dcb300b192",
+      "mode": "special",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "7154182eed1ad2d97797f5a30584553f29321d0d55e82bbfc41ca4d6f4fda868"
+      ]
+    },
+    "mabi_S02": {
+      "sha256": "c485766e1141b9d2e75b6647f5b860f53db37b866152157eba09588651fd2a67",
+      "mode": "special",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "3ca83de81669794165e044eff3fb6654a17f0e08230a5c20731e30ddedfbb5b2"
+      ]
+    },
+    "maple_I01": {
+      "sha256": "5c3a898934d235dd12869ccdfd367cd2e0b85240cd61fc5d68257ba4c13fcd77",
+      "mode": "item",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "68ebc8d9ea0d8b309345986b76c70764bdc5df92ebfcdb7806e657b13a6d9985"
+      ]
+    },
+    "maple_I02": {
+      "sha256": "dfaeddbe8e763608c9321605a8475003ee77840e4e6adb2a726ec51cff443071",
+      "mode": "item",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "349d762bd345ddac32c246596da2369a930cdb96e44867e0eddfef633abf1b9d"
+      ]
+    },
+    "maple_I03": {
+      "sha256": "aca9f2c658d6a9a1ca2257a15b59e2873b14605152cd768aa699f94b022e6185",
+      "mode": "item",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "6341e963557a0689fd0d15395dddd9c9966c55f15f5075b1eaac256f20f71224"
+      ]
+    },
+    "maple_P01": {
+      "sha256": "7ba507ee6460c8a58fc832994779f8b5d6af3cf75412933a3f03b930a4c7442b",
+      "mode": "course",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "d9528828bdb4ed2452a20aae9d9b1cfd1d1fa903cbe9cb2771f71341ad10689c"
+      ]
+    },
+    "maple_R01": {
+      "sha256": "79f2f799f365573a2f7a80e7c66d61ee7a27ee5c495a11877500e957b0ceb96c",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "348783ec05e40918da066f114cb17567562cba4e5c69c28b1a87c4bab4166b74"
+      ]
+    },
+    "maple_R02": {
+      "sha256": "72d937f739cd2b1b41dc0e989cd55d8f450c780fb63f297a85b137e5ce1b51c6",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "railPolyline",
+        "railSurfaces",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "d2f1fbc4808a23515358286778c85d091295b31a67d0c83bc838726cd1d9e479"
+      ]
+    },
+    "maple_R03": {
+      "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "f5e8ed6c8de84f3cba7cc0157681b9ffbe37ead1c9c36dcfd5ba0b624b28e7d9"
+      ]
+    },
+    "maple_S01": {
+      "sha256": "44186740b0d9840a784f94aef5f08351541377b225fa0141a18fb0b620381bca",
+      "mode": "special",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "e751985e8bf6508cb846dd6f28feb3dc4c8dc4a50812d5954debc549b0cde8c5"
+      ]
+    },
+    "maple_S02": {
+      "sha256": "c4d02f29176b7b77bbcc6f89a70baf8d98212c6e784c335c6e85e157a9005fde",
+      "mode": "special",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "48920acb7e81fa5f7f1fe7d760ad6f11627e4a9579382574a34299ed1b0e834a"
+      ]
+    },
+    "maple_S03": {
+      "sha256": "b2ccad90c97cbb6f607feb18abeba6580625ae3e7ae9d727c62d36800375e264",
+      "mode": "special",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "153a4bf849099d535d4de7dfd3022a4ee6c7e9aed71e872f2b1d2aa34427a81f"
+      ]
+    },
     "mechanic_I01": {
       "sha256": "8f10ee73a72dfc04d48e4ed7d92be43a0e81161be020b17db33ec9122c275b43",
       "mode": "item",
@@ -6505,6 +6762,198 @@
       ],
       "acceptedSha256": [
         "2d15c7aa2fdf03ae86c9ebb15f9f62001fcdd7dcb597f70d435c77561ce11ba3"
+      ]
+    },
+    "wkc_D01": {
+      "sha256": "f9f3eca72acea7c454db1b7308e74b1dc168114dc3e7386a97c72a730288bb63",
+      "mode": "course",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "e696856da707a6d4d29b7c99ebc85e56e3abb89a90cfcacfd1b89d77681c5ab7"
+      ]
+    },
+    "wkc_L01": {
+      "sha256": "7ece5c05c119c615780cea0024218a696c592f5d25b31188e273adba4abd8af8",
+      "mode": "course",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "29cbcca721606e9770b65de9052db13d61e2be34f67d7711b823fb2816a77757"
+      ]
+    },
+    "wkc_R01": {
+      "sha256": "eb3cdf3828015b7fff003c109e6827aa65af527269bec73b76a3d19d0bcd751e",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "5ff8584064bb13f60812a052f40f86405bd878567fd0c5e4dc320014a0d7366a"
+      ]
+    },
+    "wkc_R02": {
+      "sha256": "1d32da05cda098bf0ab1c18b012fd20d443fc1d3cca99eaca75a233c289dcc60",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "f136af679c54201888a650099faf593165c3752b5e3fea6130942234194cc298"
+      ]
+    },
+    "wkc_R03": {
+      "sha256": "e17bdbbcccb1f0d8417cb4942a1c33f3c6d9237acb2eee7f83abf182c0600fae",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "b5629d9109eef0f33d3d9845200214c1284e39fe697d7b21fdd12070be7338cb"
+      ]
+    },
+    "wkc_R04": {
+      "sha256": "a54a42f38cd8ed265b96806038b8b75f841a23284aa87589b3de29e854afa18c",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "b88caaa686f29157e3fffe4791f6fb470bea7a0f0e7319d378aacd89b20aecd8"
+      ]
+    },
+    "wkc_R05": {
+      "sha256": "aca9b128f4add1e3fc33100d18e6c83572379d351a95b4c2d91bf1b372a319b0",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "2bed3ee6151fb06352f06df306c2e3b9fc96582a37ba9f770e23eb56b437713c"
+      ]
+    },
+    "wkc_R06": {
+      "sha256": "3094e2a2779a467cc02ba85b43cc3df85ff55dfc5e512be85af5599c8717c33f",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "f7f432ac25156dbf4716b9d215fd144fffbd8c007d8e17274407f35ee4f1714d"
+      ]
+    },
+    "wkc_R07": {
+      "sha256": "c7df11d65db72f7296e398c2fe00b6d5629455aa371201086f6758e818e992bb",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "4928a51f51a5cfdb24a85c793b799dfad1ab06f13c3e55d82ce5e7adb0c00a05"
+      ]
+    },
+    "wkc_R09": {
+      "sha256": "6046d1efe41b80e36cb4d8fe477392588197129095a897efb77597478d067c6c",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "a2f2329da516275ab100ddb7f84a043b6e1d48dbb7ae20773bdcdabcccd129d2"
+      ]
+    },
+    "wkc_R11": {
+      "sha256": "772d838e4884feb45d1568a0d29d55616c76beabcc7d48dccae6f9d23dc9c2e6",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "17edcded064818ed44137730329fde834a4b07e9aabda17371df4132a215a331"
+      ]
+    },
+    "wkc_R12": {
+      "sha256": "78e3a6902b228ead0ca0ca6d87ee7b641e40364130247358d7a92fd9a9dc27f3",
+      "mode": "speed",
+      "hashScope": [
+        "graph",
+        "ktkz",
+        "manifest",
+        "obs",
+        "properties",
+        "startPose",
+        "surfaces"
+      ],
+      "acceptedSha256": [
+        "2dcb4e47187cb104f83b765e40466d568ae474b5a51b990309552c35b1c89fcf"
       ]
     },
     "world_C02": {

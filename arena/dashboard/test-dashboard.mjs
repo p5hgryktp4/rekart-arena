@@ -310,9 +310,12 @@ async function main() {
 
     const synthArtDir = path.join(tmpDir, "unpacked-art");
     const trackTexDir = path.join(synthArtDir, "track", "demo_track");
+    const kartModelDir = path.join(synthArtDir, "kart_", "demo_kart");
     fs.mkdirSync(trackTexDir, { recursive: true });
+    fs.mkdirSync(kartModelDir, { recursive: true });
     const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     fs.writeFileSync(path.join(trackTexDir, "road_test.png"), fakePng);
+    fs.writeFileSync(path.join(kartModelDir, "model.1s"), Buffer.from([0xaa, 0x47, 0x49, 0x02]));
 
     const cfgAccept = await fetchJson(baseUrl, "/api/config", {
       method: "POST",
@@ -322,6 +325,9 @@ async function main() {
     assert.equal(cfgAccept.status, 200, `Expected valid artDir acceptance: ${cfgAccept.text}`);
     assert.equal(cfgAccept.json.artAvailable, true);
     assert.equal(cfgAccept.json.artSource, "explicit");
+    assert.ok(Array.isArray(cfgAccept.json.assets.kartsWithModel));
+    assert.ok(cfgAccept.json.assets.kartsWithModel.includes("demo_kart"));
+    assert.equal(typeof cfgAccept.json.assets.kartsMissingModelCount, "number");
 
     const texRes = await fetchBytes(baseUrl, "/api/art/texture?track=demo_track&name=road_test");
     assert.equal(texRes.status, 200);
@@ -358,6 +364,10 @@ async function main() {
     ]);
     assert.equal(cliReplayRes.ok, true);
     assert.equal(cliReplayRes.summary.replayId, "cli-smoke-tt");
+    assert.equal(typeof cliReplayRes.summary.laps, "number");
+    assert.equal(typeof cliReplayRes.summary.cars[0].lap, "number");
+    assert.equal(typeof cliReplayRes.summary.cars[0].lapsCompleted, "number");
+    assert.equal(typeof cliReplayRes.summary.cars[0].lapProgress, "number");
     assert.ok(fs.existsSync(cliReplayRes.summary.jsonPath));
     assert.ok(fs.existsSync(cliReplayRes.summary.ksvPath));
 

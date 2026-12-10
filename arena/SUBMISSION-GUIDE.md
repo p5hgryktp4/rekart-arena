@@ -50,7 +50,19 @@ node arena/cli/rekart-arena.mjs verify ./my_submission
 2. 文件后缀与二进制魔数安全扫描（拦截 `.pt`/`.pth`/`.pkl`/`.py`/`.so`/`.dll` 等）；
 3. 采样函数静态导入审计（禁止网络/文件系统/子进程/动态代码执行等危险模块）；
 4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、MACs `<= 36,000,000`、`obsBytes <= 64 KB`、`hiddenStateBytes <= 16 KB`）；
-5. 真实 `rekart_phys.wasm` 实跑采样耗时（P99 `<= 0.5 ms`、硬杀 `3.0 ms`）、端到端推理耗时与两次重放逐帧确定性校验。
+5. 真实 `rekart_phys.wasm` 实跑 64 步（约 2 秒）验证采样耗时（P99 `<= 0.5 ms`、硬杀 `3.0 ms`）、端到端推理耗时与两次重放逐帧确定性校验。
+
+> **注意：`verify` 仅做 64 步合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
+>
+> ```sh
+> node arena/cli/rekart-arena.mjs replay \
+>   --submission ./my_submission \
+>   --pack ./.rekart-arena-cache \
+>   --track village_R01 \
+>   --steps 9000 \
+>   --no-serve \
+>   --json
+> ```
 
 ### 第 3 步：打包标准压缩包 (`pack`)
 
@@ -205,17 +217,25 @@ export function sample(frameState, queries) {
 
 ---
 
-## 5. 榜单键 (`--board`) 与每日算力额度
+## 5. 榜单键 (`--board`)、赛制与每日算力额度
+
+讨论期结束后，离线计时赛与在线 8 车对抗赛同步常驻开放（不设截止日），每月末 `24:00 (UTC+8)` 冻结归档当月榜单与 6 档段位（王者 / 钻石 / 铂金 / 黄金 / 白银 / 青铜；样本较少时自动从高往低排）。
 
 每队每日拥有 **100 算力点**：
 
 | `--board` 值 | 对应榜单 | 每次提交扣点 | 说明 |
 |---|---|---|---|
-| `single_tt` | 单图最速（城镇高速公路） | `1` 点 | 离线计时赛，允许 TAS（自动打标） |
-| `classic_tt` | 经典竞速随机最速（12 图总时） | `5` 点 | 任一赛道未完赛即算失败 |
-| `all_tt` | 全正常竞速图最速（126 图总时） | `20` 点 | 每图跑 10 次取最快成绩；任一赛道 10 次均未完赛即算失败 |
-| `battle_single` | 单图 8 车对抗（城镇高速公路） | `5` 点 | 覆盖更新活跃密文，每日自动打榜 6 轮不额外扣点 |
-| `battle_classic` | 经典竞速随机 8 车对抗（12 图轮换） | `5` 点 | 覆盖更新活跃密文，每日自动打榜 6 轮不额外扣点 |
+| `single_tt` | 单图最速（主推 `village_R01` · 支持全部 141 张竞速图） | `1` 点 | 离线计时赛，可传 `--track <trackId>` 指定任意竞速赛道（默认 `village_R01`），允许 TAS（自动打标） |
+| `weekly_tt` | 每周随机 3 图最速 | `2` 点 | 每周一 `00:00 (UTC+8)` 自动无放回抽选 3 张竞速图，任一图 10 次均未完赛即算失败 |
+| `classic_tt` | 经典竞速随机最速（12 图总时） | `5` 点 | 每图跑 10 次取最快求和；任一赛道 10 次均未完赛即算失败 |
+| `hard_tt` | 困难图随机最速（19 图总时） | `5` 点 | 官方困难图随机（`grip4_speed`）19 张赛道，每图 10 次取最快求和 |
+| `all_tt` | 全竞速图最速（141 图总时） | `20` 点 | 全部 141 张合规竞速图，每图跑 10 次取最快成绩；任一赛道 10 次均未完赛即算失败 |
+| `battle_single` | 单图 8 车对抗（城镇高速公路） | `5` 点 | 最多 32 强活跃池，每日 6 轮；新提交先免费跑单图计时评估准入，满 32 席时由池尾 8 席打 8 车升降级附加赛，密文长期留存 |
+| `battle_classic` | 经典 12 图 8 车对抗（12 图轮换） | `5` 点 | 最多 32 强活跃池，每日 6 轮；免费 12 图计时准入 + 满 32 席升降级附加赛，密文长期留存 |
+| `battle_hard` | 困难 19 图 8 车对抗（19 图轮换） | `5` 点 | 最多 32 强活跃池，每日 6 轮；免费 19 图计时准入 + 满 32 席升降级附加赛，密文长期留存 |
+
+- 对抗赛新提交免费跑对应计时赛评估（全图完赛即获入池候选资格，未完赛直接拒收不占对抗算力）；已在 32 强内的队伍提交新模型则原地替换并放宽不确定度快速重定级。
+- 单图计时指定非默认赛道示例：`node arena/cli/rekart-arena.mjs upload ./my_submission --board single_tt --track forest_R02 --endpoint https://api.arena.rekart.racing --expected-measurement <hex>`。
 
 ---
 

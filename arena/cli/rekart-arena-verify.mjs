@@ -47,6 +47,7 @@ import {
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
 } from "../byoa/official-hashes.mjs";
+import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import {
   ARENA_LIMITS,
   normalizeRelPath,
@@ -263,11 +264,6 @@ function loadDefaultEngineAssets() {
   return cachedDefaultAssets;
 }
 
-function readJsonIfExists(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  return JSON.parse(fs.readFileSync(filePath, "utf8"));
-}
-
 function resolveSafePackFile(packDir, relPath) {
   const clean = String(relPath || "").replace(/^\/+/, "");
   const root = path.resolve(packDir);
@@ -276,132 +272,6 @@ function resolveSafePackFile(packDir, relPath) {
     throw new Error(`Path traversal rejected in BYOA pack: ${relPath}`);
   }
   return full;
-}
-
-function rawPointToWorld(pt, transform) {
-  const dx = Number(pt[0]) - transform.centerX;
-  const wx = transform.mirrorX ? -dx : dx;
-  const wy = Number(pt[1]) - transform.centerY;
-  const wz = Number(pt[2]) - transform.groundZ;
-  return [wx, wy, wz];
-}
-
-function extractRouteSectionsFromGraph(graphJson, transform) {
-  if (!graphJson || !Array.isArray(graphJson.elements) || graphJson.elements.length === 0) {
-    return [];
-  }
-  const elements = graphJson.elements;
-  const gateCenterWorld = (el) => {
-    if (!el || !el.gate) return null;
-    const pts = [];
-    if (Array.isArray(el.gate.triA)) pts.push(...el.gate.triA);
-    if (Array.isArray(el.gate.triB)) pts.push(...el.gate.triB);
-    if (pts.length === 0) return null;
-    let sx = 0;
-    let sy = 0;
-    let sz = 0;
-    for (const p of pts) {
-      sx += Number(p[0]) || 0;
-      sy += Number(p[1]) || 0;
-      sz += Number(p[2]) || 0;
-    }
-    return rawPointToWorld([sx / pts.length, sy / pts.length, sz / pts.length], transform);
-  };
-
-  const isWarpnextElement = (el) =>
-    Boolean(el && typeof el.name === "string" && (el.name === "warpnext" || el.name.startsWith("warpnext:")));
-
-  const startIdx =
-    Number.isInteger(graphJson.startElementId) && graphJson.startElementId >= 0 && graphJson.startElementId < elements.length
-      ? graphJson.startElementId
-      : 0;
-  const mainIds = [];
-  const visited = new Set();
-  let cur = startIdx;
-  while (Number.isInteger(cur) && cur >= 0 && cur < elements.length && !visited.has(cur)) {
-    visited.add(cur);
-    mainIds.push(cur);
-    const el = elements[cur];
-    if (el && Array.isArray(el.next) && el.next.length > 0 && Number.isInteger(el.next[0])) {
-      cur = el.next[0];
-    } else if (el && Number.isInteger(el.childIndex) && !Array.isArray(el.next)) {
-      cur = el.childIndex;
-    } else {
-      cur = -1;
-    }
-  }
-  const trimmedPaths = new Map();
-  for (let i = 0; i < mainIds.length; i += 1) {
-    const el = elements[mainIds[i]];
-    if (!el || !Array.isArray(el.path) || el.path.length === 0) continue;
-    if (isWarpnextElement(el) && el.path.length > 1) {
-      trimmedPaths.set(mainIds[i], el.path.slice(0, 1));
-      continue;
-    }
-    if (i + 1 < mainIds.length) {
-      const nxt = elements[mainIds[i + 1]];
-      if (nxt && (el.roadIndex ?? 0) !== (nxt.roadIndex ?? 0) && Array.isArray(nxt.path) && nxt.path.length > 0) {
-        const nStart = rawPointToWorld(nxt.path[0], transform);
-        const eEnd = rawPointToWorld(el.path[el.path.length - 1], transform);
-        const endGap = Math.hypot(eEnd[0] - nStart[0], eEnd[1] - nStart[1], eEnd[2] - nStart[2]);
-        if (endGap > 30.0) {
-          let bestK = el.path.length - 1;
-          let bestD = endGap;
-          for (let k = 0; k < el.path.length; k += 1) {
-            const p = rawPointToWorld(el.path[k], transform);
-            const d = Math.hypot(p[0] - nStart[0], p[1] - nStart[1], p[2] - nStart[2]);
-            if (d < bestD) {
-              bestD = d;
-              bestK = k;
-            }
-          }
-          if (bestK < el.path.length - 1 && bestD < endGap * 0.75 && endGap - bestD > 20.0) {
-            trimmedPaths.set(mainIds[i], el.path.slice(0, bestK + 1));
-          }
-        }
-      }
-    }
-  }
-  const points = [];
-  const pushPoint = (pt) => {
-    if (!pt) return;
-    if (points.length > 0) {
-      const prev = points[points.length - 1];
-      if (Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]) < 1e-3) return;
-    }
-    points.push(pt);
-  };
-  for (const id of mainIds) {
-    const el = elements[id];
-    const pathPts = trimmedPaths.has(id) ? trimmedPaths.get(id) : (el && Array.isArray(el.path) ? el.path : null);
-    if (pathPts && pathPts.length > 0) {
-      for (const rawPt of pathPts) {
-        if (Array.isArray(rawPt) && rawPt.length >= 3) {
-          pushPoint(rawPointToWorld(rawPt, transform));
-        }
-      }
-    } else {
-      pushPoint(gateCenterWorld(el));
-    }
-  }
-  if (points.length >= 2) {
-    const first = points[0];
-    const last = points[points.length - 1];
-    const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]);
-    if (closeDist > 0.5 && closeDist <= 80.0) {
-      points.push([...first]);
-    }
-  }
-  if (points.length < 2) return [];
-  return [
-    {
-      id: 0,
-      points,
-      next: [0],
-      prev: [0],
-      surfaceTag: "normal",
-    },
-  ];
 }
 
 function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }) {
@@ -425,104 +295,11 @@ function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }
     }
   }
 
-  let loadedTrack = null;
-  const tracksDoc = readJsonIfExists(path.join(resolvedPack, "tracks.json"));
-  if (tracksDoc && tracksDoc.tracks) {
-    const selectedId = trackId || tracksDoc.default || Object.keys(tracksDoc.tracks)[0];
-    const rawEntry = selectedId ? tracksDoc.tracks[selectedId] : null;
-    if (trackId && !rawEntry) {
-      throw new Error(`Track "${trackId}" not found in ${path.join(resolvedPack, "tracks.json")}`);
-    }
-    if (rawEntry && typeof rawEntry.ktkz === "string" && rawEntry.ktkz.length > 0 && !rawEntry.procedural) {
-      const ktkzPath = resolveSafePackFile(resolvedPack, rawEntry.ktkz);
-      if (!fs.existsSync(ktkzPath)) {
-        throw new Error(`Track "${selectedId}" missing geometry file: ${ktkzPath}`);
-      }
-      const ktkzBytes = new Uint8Array(fs.readFileSync(ktkzPath));
-      const trackStartDoc = readJsonIfExists(path.join(resolvedPack, "track-start.json"));
-      const trackPropsDoc = readJsonIfExists(path.join(resolvedPack, "track-properties.json"));
-      const trackSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "track-surfaces.json"));
-      const railPolylineDoc = readJsonIfExists(path.join(resolvedPack, "rail-polyline.json"));
-      const graphJson = readJsonIfExists(resolveSafePackFile(resolvedPack, `tracks/graph_${selectedId}.json`));
-
-      const entry = {
-        id: selectedId,
-        ktkz: rawEntry.ktkz,
-        textures: null,
-        archive: null,
-        meshCount: rawEntry.meshCount,
-        vertexCount: rawEntry.vertexCount,
-        triangleCount: rawEntry.triangleCount,
-        collidableMeshCount: rawEntry.collidableMeshCount,
-        bounds: rawEntry.bounds,
-        cMin: rawEntry.cMin,
-        cMax: rawEntry.cMax,
-        cGroundZ: rawEntry.cGroundZ,
-        mirrorX: Boolean(rawEntry.mirrorX),
-        legacyCourse: rawEntry.legacyCourse !== false,
-      };
-
-      const transform = trackCodec.trackSceneTransform(entry);
-      const propsRec = trackPropsDoc && trackPropsDoc.tracks ? trackPropsDoc.tracks[selectedId] || null : null;
-      const surfRec = trackSurfacesDoc && trackSurfacesDoc.tracks ? trackSurfacesDoc.tracks[selectedId] || null : null;
-      const railGraph =
-        railPolylineDoc && railPolylineDoc.elementGraphs ? railPolylineDoc.elementGraphs[selectedId] || null : null;
-      const railBlob = railPolylineDoc
-        ? trackCodec.buildTrackRailBlob({
-            trackId: selectedId,
-            railDoc: railPolylineDoc,
-            transform,
-            graph: railGraph,
-          })
-        : null;
-
-      const sidecarBytes = trackCodec.buildTrackSidecar({
-        trackId: selectedId,
-        entry,
-        properties: propsRec
-          ? { ...propsRec, lapSource: propsRec.lapSource || "authored" }
-          : null,
-        meshProperties: surfRec && Array.isArray(surfRec.meshes) ? surfRec.meshes : [],
-        railBlob,
-        playable: true,
-        isDefault: selectedId === tracksDoc.default,
-      }).bytes;
-
-      const startRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
-      const rgt = Array.isArray(startRec && startRec.right) ? startRec.right : [1, 0, 0];
-      const fwd = Array.isArray(startRec && startRec.forward) ? startRec.forward : [0, 1, 0];
-      const up = Array.isArray(startRec && startRec.up) ? startRec.up : [0, 0, 1];
-      const startPose = {
-        position: Array.isArray(startRec && startRec.position) ? startRec.position : [0, 0, 0.5],
-        orientation: Array.isArray(startRec && startRec.orientation) ? startRec.orientation : [1, 0, 0, 0],
-        velocity: [0, 0, 0],
-        right: rgt,
-        up,
-        forward: fwd,
-        bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
-      };
-
-      const routeSections = extractRouteSectionsFromGraph(graphJson, transform);
-      const laps = propsRec && Number.isInteger(propsRec.lapCount) ? propsRec.lapCount : rawEntry.laps || 2;
-      const staticGeometry = {
-        id: selectedId,
-        laps,
-        coordSystem: "z-up",
-        routeSections,
-        startPose,
-      };
-      loadedTrack = {
-        trackId: selectedId,
-        ktkzBytes,
-        sidecarBytes,
-        startPose,
-        staticGeometry,
-        laps,
-        transform,
-        fromByoaPack: true,
-      };
-    }
-  }
+  const loadedTrack = loadByoaTrackRuntime({
+    packDir: resolvedPack,
+    trackId,
+    strictTrackLookup: true,
+  });
 
   return { loadedKart, loadedKartFromPack, loadedTrack };
 }
@@ -604,11 +381,16 @@ export async function createLiveArenaTestEngine({
         id: trackBundle.trackId,
         ktkzBytes: trackBundle.ktkzBytes,
         sidecarBytes: trackBundle.sidecarBytes,
+        railBlobBytes: trackBundle.railBlobBytes || null,
+        obsData: trackBundle.obsData || null,
+        transform: trackBundle.transform || null,
+        movableTrackMeshes: trackBundle.movableTrackMeshes || null,
         startPose: trackBundle.startPose,
+        lapCount: Number(trackBundle.laps) || 2,
       },
       query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
       ground: { enabled: true },
-      race: { laps: trackBundle.laps || 2 },
+      race: { lapCount: Number(trackBundle.laps) || 2 },
     },
   });
   await engine.init();
@@ -2309,6 +2091,11 @@ async function runCli() {
     console.log(
       `  determinism : ${p.determinism.ok ? (p.determinism.status === "static-only-skipped" ? "SKIPPED" : "OK") : "FAIL"}${p.determinism.stepsMatched ? ` (${p.determinism.stepsMatched}/${report.steps} bit-exact)` : ""}`
     );
+    if (report.ok && report.metrics && report.metrics.stepsExecuted <= 128) {
+      console.log(
+        `  note        : verify is a ${report.metrics.stepsExecuted}-step (~${((report.metrics.stepsExecuted * report.metrics.stepDtMs) / 1000).toFixed(1)}s) compliance & budget smoke check only; to test full-lap completion, run \`rekart-arena replay --submission ${report.target} --pack ./.rekart-arena-cache --track village_R01 --steps 9000 --no-serve --json\`.`
+      );
+    }
     for (const w of report.warnings) {
       console.log(`  WARN [${w.code}] ${w.message}`);
     }

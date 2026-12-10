@@ -1,0 +1,67 @@
+{
+  "schema": "rekart-arena-weekly-tracks/v1",
+  "timezone": "UTC+8",
+  "scheduleCronUtc": "0 16 * * 0",
+  "tracksPerWeek": 3,
+  "computePoints": 2,
+  "poolSize": 140,
+  "excludedFeaturedTrack": "village_R01",
+  "cycle": 1,
+  "updatedAt": "2026-12-10T10:11:00+08:00",
+  "currentWeek": {
+    "weekId": "2026-W50",
+    "cycle": 1,
+    "startsAt": "2026-12-07T00:00:00+08:00",
+    "endsAt": "2026-12-14T00:00:00+08:00",
+    "tracks": [
+      "china_R06",
+      "camelot_R02",
+      "castle_R02"
+    ],
+    "details": [
+      {
+        "id": "china_R06",
+        "theme": "china",
+        "difficulty": 2,
+        "laps": 2,
+        "names": {
+          "zh": "龙行华夏 海韵",
+          "ko": "차이나 바다의 운율",
+          "en": "China Sea Breeze Melody"
+        },
+        "sha256": "f40574f62a23cbf67fde65b3bcf4462ca6d1b287b10290a616b3aa4e43e6370b"
+      },
+      {
+        "id": "camelot_R02",
+        "theme": "camelot",
+        "difficulty": 3,
+        "laps": 2,
+        "names": {
+          "zh": "亚瑟传说 潘德拉贡之城",
+          "ko": "카멜롯 펜드래건 캐슬",
+          "en": "Camelot Pendragon Castle"
+        },
+        "sha256": "f50c4c374921ea340ac831c2df615541e6df17cead693ab507f0b3d477116bbf"
+      },
+      {
+        "id": "castle_R02",
+        "theme": "castle",
+        "difficulty": 2,
+        "laps": 2,
+        "names": {
+          "zh": "大城堡 悠闲的下午",
+          "ko": "대저택 오후의 휴일",
+          "en": "Grand Manor Lazy Afternoon"
+        },
+        "sha256": "e35b3a608d525b57e371d6675a7fca3a51a8514747f095859e1eb6c144e3cc7a"
+      }
+    ]
+  },
+  "remainingInCycle": 137,
+  "usedTrackIds": [
+    "camelot_R02",
+    "castle_R02",
+    "china_R06"
+  ],
+  "history": []
+}

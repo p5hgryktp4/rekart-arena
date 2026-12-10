@@ -14,23 +14,26 @@ const ZH = getLocaleBundle("zh");
 export const PORTAL_ROUTES = Object.freeze(ZH.routes);
 
 export const LEGACY_ROUTE_REDIRECTS = Object.freeze({
-  "#/replays": "leaderboard",
   "#/register": "leaderboard",
   "#/teams": "leaderboard",
   "#/train": "quickstart",
   "#/submission": "quickstart",
 });
 
+export const HIGHEST_VERIFIED_CLIENT_DATE = "2026-11-26";
+export const MAX_ACTIVE_BATTLE_POOL = 32;
+
 export const SEASON_STATUS = Object.freeze({
   currentPhaseId: "phase0",
-  // Keep leaderboard on standalone `#/leaderboard` page until Stage 1 (离线计时赛) starts.
+  // Keep leaderboard on standalone `#/leaderboard` page until Stage 1 (常驻开放赛季) starts.
   showLeaderboardOnHome: false,
 });
 
 /**
- * Single source of truth for season stage start/end timestamps (ISO-8601).
- * Client browsers compute exact remaining days & hours from local `Date.now()`.
- * Update `phase0.endAt` (and downstream starts) if a rule edit triggers the 3-day extension.
+ * Single source of truth for season stage start/end timestamps (ISO-8601, UTC+8).
+ * Stage 0 is the 10-day public discussion period; Stage 1 launches both Offline Time Trials
+ * and Online 8-Car Battles simultaneously as a permanent ongoing season (`endAt: null`)
+ * with monthly leaderboard snapshots at month-end 24:00 UTC+8.
  */
 export const SEASON_SCHEDULE_TIMELINE = Object.freeze({
   phase0: Object.freeze({
@@ -39,11 +42,7 @@ export const SEASON_SCHEDULE_TIMELINE = Object.freeze({
   }),
   phase1: Object.freeze({
     startAt: "2026-12-19T00:00:00+08:00",
-    endAt: "2027-01-02T00:00:00+08:00",
-  }),
-  phase2: Object.freeze({
-    startAt: "2027-01-02T00:00:00+08:00",
-    endAt: "2027-01-30T00:00:00+08:00",
+    endAt: null,
   }),
 });
 
@@ -99,8 +98,10 @@ export function computeScheduleSnapshot(phases, nowMs = Date.now(), timeline = S
   const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const computedPhases = (Array.isArray(phases) ? phases : SEASON_PHASES).map((p) => {
     const win = timeline && timeline[p.id] ? timeline[p.id] : null;
-    const startMs = win ? Date.parse(win.startAt) : NaN;
-    const endMs = win ? Date.parse(win.endAt) : NaN;
+    const startMs = win && win.startAt ? Date.parse(win.startAt) : NaN;
+    const hasEnd = Boolean(win && win.endAt);
+    const endMs = hasEnd ? Date.parse(win.endAt) : NaN;
+    const ongoing = Boolean(p.ongoing || (Number.isFinite(startMs) && !hasEnd));
     let state = p.active ? "active" : "upcoming";
     let remaining = { totalHours: 0, days: 0, hours: 0 };
     if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
@@ -113,11 +114,19 @@ export function computeScheduleSnapshot(phases, nowMs = Date.now(), timeline = S
       } else {
         state = "ended";
       }
+    } else if (Number.isFinite(startMs) && !hasEnd) {
+      if (now < startMs) {
+        state = "upcoming";
+        remaining = splitRemainingDaysHours(startMs - now);
+      } else {
+        state = "active";
+      }
     }
     return {
       ...p,
       startMs,
       endMs,
+      ongoing,
       state,
       remaining,
     };
@@ -143,10 +152,12 @@ export const ENGINES = Object.freeze(ZH.engines);
 export const TAS_FILTERS = Object.freeze(ZH.tasFilters);
 export const TIME_TRIAL_BOARDS = Object.freeze(ZH.timeTrialBoards);
 export const BATTLE_BOARDS = Object.freeze(ZH.battleBoards);
+export const TIER_LADDER = Object.freeze(ZH.tiers);
 export const HOME_HIGHLIGHTS = Object.freeze(ZH.home.highlights);
 export const CORE_RULES_GROUPS = Object.freeze(ZH.rules.coreRules);
 export const RULES_EVENTS = Object.freeze(ZH.rules.events);
 export const CLASSIC_SPEED_TRACKS = Object.freeze(ZH.rules.classicTracks);
+export const HARD_SPEED_TRACKS = Object.freeze(ZH.rules.hardTracks);
 
 export function buildQuickstartAiPrompt(siteConfig = SITE_CONFIG, locale = "zh") {
   const cfg = siteConfig || SITE_CONFIG;

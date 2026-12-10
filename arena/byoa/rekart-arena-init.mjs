@@ -117,10 +117,13 @@ export function resolveTrackFilter({ pool = null, tracks = null, trackPoolsPath 
   if (pool === "classic_speed" || pool === "classic") {
     return new Set(poolsDoc.classicRandomPool.tracks);
   }
+  if (pool === "grip4_speed" || pool === "hard") {
+    return new Set(poolsDoc.hardRandomPool.tracks);
+  }
   if (pool === "all" || pool === "all-normal") {
     return new Set(poolsDoc.allNormalRaceTracks.tracks);
   }
-  throw new Error(`Unsupported --pool "${pool}" (expected single, classic_speed, classic, or all)`);
+  throw new Error(`Unsupported --pool "${pool}" (expected single, classic_speed, classic, grip4_speed, hard, or all)`);
 }
 
 /**

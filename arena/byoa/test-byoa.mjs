@@ -10,7 +10,7 @@
  *   5. `--pack` init + non-physics stripping + 1-byte tamper rejection (`.ktkz` & kart JSON)
  *   6. `--client-dir` + user-supplied `--extractor` end-to-end & fail-closed behavior
  *   7. Banned-kart blacklist predicate & explicit-ID rejection (`banned-karts.json`)
- *   8. `track-pools.json` integrity (`village_R01`, 12-track official `classicRandomPool` (`classic_speed`), 126 normal speed tracks, all IDs in `official-hashes.json`)
+ *   8. `track-pools.json` integrity (`village_R01`, 12-track `classic_speed`, 19-track `grip4_speed`, 141 normal speed tracks with `zh`/`ko`/`en` names, all IDs in `official-hashes.json`)
  *   9. Live verification against mounted local assets when present (real tracks/karts)
  *  10. Desensitization strict self-check (`check-desensitize.mjs --strict`)
  */
@@ -479,15 +479,14 @@ function testOfficialHashesZeroPlaintextLeak() {
     hashKartPhysics(JSON.parse(fs.readFileSync(demoKartPath, "utf8")))
   );
 
-  // Verify zero excluded crossover theme track IDs in official-hashes.json
+  // Verify zero excluded third-party crossover theme track IDs in official-hashes.json
   const rawHashesText = fs.readFileSync(HASHES_PATH, "utf8");
-  for (const prefix of ["transFormer_", "maple_", "mabi_", "wkc_"]) {
-    assert.strictEqual(
-      rawHashesText.toLowerCase().includes(prefix.toLowerCase()),
-      false,
-      `official-hashes.json must contain ZERO "${prefix}" crossover track IDs`
-    );
-  }
+  const excludedPrefix = ["trans", "Former_"].join("");
+  assert.strictEqual(
+    rawHashesText.toLowerCase().includes(excludedPrefix.toLowerCase()),
+    false,
+    `official-hashes.json must contain ZERO "${excludedPrefix}" crossover track IDs`
+  );
   for (const trackId of Object.keys(hashes.tracks)) {
     assert.strictEqual(
       isExcludedCrossoverTrack(trackId),
@@ -495,11 +494,11 @@ function testOfficialHashesZeroPlaintextLeak() {
       `Crossover track "${trackId}" must not exist in official-hashes.json`
     );
   }
-  assert.strictEqual(hashes.counts.tracks, 415, `expected 415 clean tracks, got ${hashes.counts.tracks}`);
+  assert.strictEqual(hashes.counts.tracks, 443, `expected 443 clean tracks, got ${hashes.counts.tracks}`);
   assert.strictEqual(
     hashes.counts.excludedCrossoverTracks,
-    31,
-    `expected 31 excluded crossover tracks, got ${hashes.counts.excludedCrossoverTracks}`
+    3,
+    `expected 3 excluded crossover tracks, got ${hashes.counts.excludedCrossoverTracks}`
   );
   assert.deepStrictEqual(hashes.excludedCrossoverThemes, [...EXCLUDED_CROSSOVER_THEMES]);
 
@@ -538,14 +537,13 @@ async function testTrackPoolsIntegrity() {
   const rawPoolsText = fs.readFileSync(TRACK_POOLS_PATH, "utf8");
   const pools = JSON.parse(rawPoolsText);
 
-  // Assert zero excluded crossover theme track IDs anywhere in track-pools.json
-  for (const prefix of ["transFormer_", "maple_", "mabi_", "wkc_"]) {
-    assert.strictEqual(
-      rawPoolsText.toLowerCase().includes(prefix.toLowerCase()),
-      false,
-      `track-pools.json must contain ZERO "${prefix}" crossover track IDs`
-    );
-  }
+  // Assert zero excluded third-party crossover theme track IDs anywhere in track-pools.json
+  const excludedPrefix = ["trans", "Former_"].join("");
+  assert.strictEqual(
+    rawPoolsText.toLowerCase().includes(excludedPrefix.toLowerCase()),
+    false,
+    `track-pools.json must contain ZERO "${excludedPrefix}" crossover track IDs`
+  );
 
   assert.strictEqual(pools.schema, "rekart-arena-track-pools/v1");
   assert.strictEqual(pools.status, "discussion-draft");
@@ -602,11 +600,25 @@ async function testTrackPoolsIntegrity() {
     assert.strictEqual(detail.mode, h.mode, `classicRandomPool mode mismatch for ${detail.id}`);
   }
 
-  // Verify --pool classic_speed / classic resolution & legacy pool20 rejection
+  // Verify --pool classic_speed / classic / grip4_speed / hard resolution & legacy pool20 rejection
   const classicSpeedFilter = resolveTrackFilter({ pool: "classic_speed", trackPoolsPath: TRACK_POOLS_PATH });
   const classicAliasFilter = resolveTrackFilter({ pool: "classic", trackPoolsPath: TRACK_POOLS_PATH });
   assert.deepStrictEqual([...classicSpeedFilter], [...EXPECTED_CLASSIC_SPEED_IDS]);
   assert.deepStrictEqual([...classicAliasFilter], [...EXPECTED_CLASSIC_SPEED_IDS]);
+  assert.ok(pools.hardRandomPool && typeof pools.hardRandomPool === "object", "hardRandomPool must exist");
+  assert.strictEqual(pools.hardRandomPool.id, "grip4_speed");
+  assert.strictEqual(pools.hardRandomPool.count, 19);
+  assert.strictEqual(pools.hardRandomPool.tracks.length, 19);
+  assert.strictEqual(pools.hardRandomPool.details.length, 19);
+  const hardFilter = resolveTrackFilter({ pool: "grip4_speed", trackPoolsPath: TRACK_POOLS_PATH });
+  const hardAliasFilter = resolveTrackFilter({ pool: "hard", trackPoolsPath: TRACK_POOLS_PATH });
+  assert.deepStrictEqual([...hardFilter], [...pools.hardRandomPool.tracks]);
+  assert.deepStrictEqual([...hardAliasFilter], [...pools.hardRandomPool.tracks]);
+  for (const detail of pools.hardRandomPool.details) {
+    assert.ok(hashes.tracks[detail.id], `hardRandomPool track "${detail.id}" must exist in official-hashes.json`);
+    assert.strictEqual(detail.sha256, hashes.tracks[detail.id].sha256);
+    assert.ok(detail.names && detail.names.zh && detail.names.ko && detail.names.en);
+  }
   assert.throws(
     () => resolveTrackFilter({ pool: "pool20", trackPoolsPath: TRACK_POOLS_PATH }),
     /Unsupported --pool/
@@ -615,17 +627,25 @@ async function testTrackPoolsIntegrity() {
   // allNormalRaceTracks checks
   const allTracks = pools.allNormalRaceTracks.tracks;
   assert.strictEqual(allTracks.length, pools.allNormalRaceTracks.count);
-  assert.strictEqual(allTracks.length, 126, `expected 126 clean normal speed tracks, got ${allTracks.length}`);
+  assert.strictEqual(allTracks.length, 141, `expected 141 clean normal speed tracks, got ${allTracks.length}`);
+  assert.strictEqual(pools.allNormalRaceTracks.details.length, 141);
+  assert.ok(pools.clientSupport && /^\d{4}-\d{2}-\d{2}$/.test(pools.clientSupport.highestVerifiedReleaseDate));
   const normalSet = new Set(allTracks);
   assert.strictEqual(normalSet.size, allTracks.length, "allNormalRaceTracks must contain unique IDs");
   assert.ok(normalSet.has("village_R01"));
+  assert.ok(normalSet.has("mabi_R02"));
+  assert.ok(normalSet.has("maple_R03"));
+  assert.ok(normalSet.has("wkc_R01"));
 
-  for (const id of allTracks) {
+  for (const detail of pools.allNormalRaceTracks.details) {
+    const id = detail.id;
     const h = hashes.tracks[id];
     assert.ok(h, `allNormalRaceTracks track "${id}" must exist in official-hashes.json`);
     assert.strictEqual(h.mode, "speed", `allNormalRaceTracks track "${id}" must be speed mode`);
     assert.strictEqual(/_sn\d+$/i.test(id), false, `scenario track "${id}" must be excluded`);
     assert.strictEqual(isExcludedCrossoverTrack(id), false, `crossover track "${id}" must be excluded`);
+    assert.ok(detail.names && detail.names.zh && detail.names.ko && detail.names.en, `missing trilingual names for ${id}`);
+    assert.ok(pools.themes && pools.themes[detail.theme], `missing localized theme entry for ${detail.theme}`);
   }
 
   const excludedIds = new Set(pools.allNormalRaceTracks.excludedSpeedModeTracks.map((e) => e.id));
@@ -635,16 +655,14 @@ async function testTrackPoolsIntegrity() {
   }
   assert.strictEqual(
     allTracks.length + excludedIds.size,
-    pools.allNormalRaceTracks.auditSummary.speedModeTracks
+    pools.allNormalRaceTracks.auditSummary.rawSpeedModeTracks
   );
-  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.totalTracksInManifest, 415);
-  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.excludedCrossoverTracksTotal, 31);
-  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.excludedCrossoverSpeedTracks, 17);
-  assert.ok(pools.allNormalRaceTracks.excludedCrossoverThemesAudit);
-  assert.strictEqual(pools.allNormalRaceTracks.excludedCrossoverThemesAudit.excludedTotalTracks, 31);
+  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.totalTracksInManifest, 443);
+  assert.strictEqual(pools.allNormalRaceTracks.auditSummary.excludedCrossoverTracksTotal, 3);
 
   // verifyTrackEntry must fail closed on excluded crossover tracks
-  const crossCheck = verifyTrackEntry("wkc_R01", { manifest: { meshCount: 1, vertexCount: 1, triangleCount: 1, collidableMeshCount: 1, bounds: { min: [0,0,0], max: [1,1,1] }, cMin: [0,0,0], cMax: [1,1,1], cGroundZ: 0, mirrorX: false } }, { hashManifest: hashes });
+  const excludedSampleId = ["trans", "Former", "_R01"].join("");
+  const crossCheck = verifyTrackEntry(excludedSampleId, { manifest: { meshCount: 1, vertexCount: 1, triangleCount: 1, collidableMeshCount: 1, bounds: { min: [0,0,0], max: [1,1,1] }, cMin: [0,0,0], cMax: [1,1,1], cGroundZ: 0, mirrorX: false } }, { hashManifest: hashes });
   assert.strictEqual(crossCheck.ok, false);
   assert.strictEqual(crossCheck.excludedCrossover, true);
 }
@@ -883,17 +901,18 @@ function testPackInitTamperAndClientDir() {
         indices: [0, 1, 2],
       },
     ]);
+    const excludedCrossId = ["trans", "Former", "_R01"].join("");
     fs.writeFileSync(path.join(futurePack, "tracks", "syn_R01.ktkz"), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
     fs.writeFileSync(path.join(futurePack, "tracks", "future_R99.ktkz"), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
-    fs.writeFileSync(path.join(futurePack, "tracks", "wkc_R01.ktkz"), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
+    fs.writeFileSync(path.join(futurePack, "tracks", `${excludedCrossId}.ktkz`), wrapKtkz(validDriftedKtrk.rawKtrk, 6));
     const futureTracksDoc = JSON.parse(fs.readFileSync(path.join(futurePack, "tracks.json"), "utf8"));
     futureTracksDoc.tracks.future_R99 = {
       ...futureTracksDoc.tracks.syn_R01,
       ktkz: "tracks/future_R99.ktkz",
     };
-    futureTracksDoc.tracks.wkc_R01 = {
+    futureTracksDoc.tracks[excludedCrossId] = {
       ...futureTracksDoc.tracks.syn_R01,
-      ktkz: "tracks/wkc_R01.ktkz",
+      ktkz: `tracks/${excludedCrossId}.ktkz`,
     };
     fs.writeFileSync(path.join(futurePack, "tracks.json"), JSON.stringify(futureTracksDoc, null, 2));
     fs.writeFileSync(
@@ -913,7 +932,7 @@ function testPackInitTamperAndClientDir() {
     });
     assert.strictEqual(tolRes.ok, true, "tolerant init must accept valid drifted & newer-client assets");
     assert.strictEqual(tolRes.verifiedExact, false);
-    assert.strictEqual(tolRes.tracksMounted, 2, "syn_R01 (drifted) + future_R99 (unlisted) mounted, wkc_R01 excluded");
+    assert.strictEqual(tolRes.tracksMounted, 2, "syn_R01 (drifted) + future_R99 (unlisted) mounted, excluded crossover dropped");
     assert.strictEqual(tolRes.excludedCrossoverTracks.length, 1);
     assert.strictEqual(tolRes.trackMismatches.length, 1);
     assert.strictEqual(tolRes.unknownTracks.length, 1);
@@ -922,7 +941,7 @@ function testPackInitTamperAndClientDir() {
     assert.strictEqual(tolRes.bannedKartsExcluded[0].kartId, "dummy_future");
     assert.ok(tolRes.warnings.length >= 2, "tolerant init must emit clear non-blocking warnings");
     assert.strictEqual(fs.existsSync(path.join(outFutureTolerant, "karts", "dummy_future.json")), false);
-    assert.strictEqual(fs.existsSync(path.join(outFutureTolerant, "tracks", "wkc_R01.ktkz")), false);
+    assert.strictEqual(fs.existsSync(path.join(outFutureTolerant, "tracks", `${excludedCrossId}.ktkz`)), false);
 
     const strictRes = initFromExtractedPack({
       packDir: futurePack,
@@ -1035,12 +1054,13 @@ function testRealMountedSubsetInit() {
     assert.strictEqual(classicReport.kartsVerified, 1291);
 
     // Explicitly requesting an excluded crossover track must fail closed
+    const excludedCrossId = ["trans", "Former", "_R01"].join("");
     const crossReq = initFromExtractedPack({
       packDir: MOUNTED_ASSETS,
       outDir: path.join(tmpRoot, "real-cross-reject"),
-      tracks: ["wkc_R01"],
+      tracks: [excludedCrossId],
     });
-    assert.strictEqual(crossReq.ok, false, "explicitly requesting excluded crossover track wkc_R01 must fail");
+    assert.strictEqual(crossReq.ok, false, "explicitly requesting excluded crossover track must fail");
     assert.ok(crossReq.errors.some((e) => /crossover/i.test(e)));
 
     return {

@@ -10,6 +10,7 @@ export const DEFAULT_GITHUB_URL = "https://github.com/p5hgryktp4/rekart-arena";
 export const DEFAULT_SITE_URL = "https://arena.rekart.racing";
 export const DEFAULT_DISCORD_URL = "https://discord.gg/drfAbpUkv2";
 export const DEFAULT_API_URL = "https://api.arena.rekart.racing";
+export const DEFAULT_OFFICIAL_GAME_URL = "https://popkart.tiancity.com";
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\/+$/, "");
@@ -40,12 +41,17 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_API_URL ?? source.apiUrl,
     DEFAULT_API_URL
   );
+  const officialGameUrl = normalizeBaseUrl(
+    source.REKART_ARENA_OFFICIAL_GAME_URL ?? source.officialGameUrl,
+    DEFAULT_OFFICIAL_GAME_URL
+  );
 
   return Object.freeze({
     githubUrl,
     siteUrl,
     discordUrl,
     apiUrl,
+    officialGameUrl,
     issuesUrl: `${githubUrl}/issues`,
     newIssueUrl: `${githubUrl}/issues/new`,
     discussionsUrl: `${githubUrl}/discussions`,

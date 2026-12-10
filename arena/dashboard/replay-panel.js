@@ -80,6 +80,7 @@ const REPLAY_I18N = {
     fbSkydome: "缺少 skydome.1s → 渐变天空",
     fbKartModels: "车型模型缺失 (kart_/<id>/model.1s)",
     fbKartModelsSuffix: "→ 占位车模",
+    kartNoModelTag: "白模",
     texUnit: "贴图",
     kartUnit: "车型",
     skyTag: "天空盒",
@@ -153,6 +154,7 @@ const REPLAY_I18N = {
     fbSkydome: "skydome.1s missing → gradient sky",
     fbKartModels: "Kart model missing (kart_/<id>/model.1s)",
     fbKartModelsSuffix: "→ stylized placeholder kart",
+    kartNoModelTag: "white-box",
     texUnit: "tex",
     kartUnit: "karts",
     skyTag: "Sky",
@@ -226,6 +228,7 @@ const REPLAY_I18N = {
     fbSkydome: "skydome.1s 없음 → 그라데이션 하늘",
     fbKartModels: "카트 모델 없음 (kart_/<id>/model.1s)",
     fbKartModelsSuffix: "→ 기본 카트 모델",
+    kartNoModelTag: "화이트박스",
     texUnit: "텍스처",
     kartUnit: "카트",
     skyTag: "스카이",
@@ -308,6 +311,7 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       }
     });
     renderArtConfigStatus();
+    populateAssetSelectors();
     renderRacerRows();
     renderReplaysList();
     if (lastHudSnapshot) {
@@ -369,13 +373,17 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       }
     }
     if (kartSel) {
+      const d = tr();
       const prev = kartSel.value;
       const karts = configData.assets.karts || ["demo_kart"];
+      const modelSet = Array.isArray(configData.assets.kartsWithModel)
+        ? new Set(configData.assets.kartsWithModel)
+        : null;
       kartSel.innerHTML = "";
       for (const k of karts) {
         const opt = document.createElement("option");
         opt.value = k;
-        opt.textContent = k;
+        opt.textContent = modelSet && !modelSet.has(k) ? `${k} (${d.kartNoModelTag})` : k;
         kartSel.appendChild(opt);
       }
       if (prev && karts.includes(prev)) {
@@ -635,8 +643,16 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     if (car) {
       if (speedVal) speedVal.textContent = String(Math.round(Math.max(0, car.speedKmh || 0)));
       if (lapVal) {
-        const pct = Math.max(0, Math.min(100, Math.round((car.lapProgress || 0) * 100)));
-        lapVal.textContent = `${d.hudLap} ${(car.lap || 0) + 1} · ${pct}%`;
+        const rawLap = Number(car.lap) || 0;
+        const totalLaps = activeReplayMeta && Number(activeReplayMeta.laps) > 0 ? Number(activeReplayMeta.laps) : 0;
+        const displayLap = car.finished && totalLaps > 0
+          ? totalLaps
+          : Math.max(1, rawLap > 0 ? rawLap : 1);
+        const pct = car.finished
+          ? 100
+          : Math.max(0, Math.min(100, Math.round((car.lapProgress || 0) * 100)));
+        const lapSuffix = totalLaps > 0 ? `/${totalLaps}` : "";
+        lapVal.textContent = `${d.hudLap} ${displayLap}${lapSuffix} · ${pct}%`;
       }
       if (driftFill) {
         const pct = Math.max(0, Math.min(100, (car.driftGauge || 0) * 100));

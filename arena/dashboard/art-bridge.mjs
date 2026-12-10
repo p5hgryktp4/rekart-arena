@@ -71,6 +71,7 @@ const ktrkBytesCache = new Map();
 const trackUvCache = new Map();
 const skydomeKtrkCache = new Map();
 const kartDirIndexCache = new Map();
+const kartModelPresenceCache = new Map();
 const kartModelCache = new Map();
 
 const MAX_CACHE_ENTRIES = 64;
@@ -94,6 +95,7 @@ export function clearArtBridgeCaches() {
   trackUvCache.clear();
   skydomeKtrkCache.clear();
   kartDirIndexCache.clear();
+  kartModelPresenceCache.clear();
   kartModelCache.clear();
 }
 
@@ -281,6 +283,8 @@ function resolveEffectivePackDir(packDir) {
 export function listAvailablePackAssets(packDirOrOpts = null) {
   const rawPackDir =
     packDirOrOpts && typeof packDirOrOpts === "object" ? packDirOrOpts.packDir : packDirOrOpts;
+  const rawArtDir =
+    packDirOrOpts && typeof packDirOrOpts === "object" ? packDirOrOpts.artDir : null;
   const { dir: effectivePackDir, isFallbackDemo } = resolveEffectivePackDir(rawPackDir);
 
   const tracksDoc = readJsonIfExists(path.join(effectivePackDir, "tracks.json"));
@@ -335,11 +339,22 @@ export function listAvailablePackAssets(packDirOrOpts = null) {
     mode = "demo";
   }
 
+  let kartsWithModel = null;
+  let kartsMissingModelCount = 0;
+  const safeArtDir = validateUsableArtDir(rawArtDir);
+  if (safeArtDir) {
+    const modelSet = getKartModelPresenceSet(safeArtDir);
+    kartsWithModel = karts.filter((id) => modelSet.has(normKey(id)));
+    kartsMissingModelCount = Math.max(0, karts.length - kartsWithModel.length);
+  }
+
   return {
     packDir: effectivePackDir,
     mode,
     tracks,
     karts,
+    kartsWithModel,
+    kartsMissingModelCount,
   };
 }
 
@@ -983,6 +998,28 @@ function getKartDirectoryIndex(artDir) {
   }
   setBoundedCache(kartDirIndexCache, artDir, index, 16);
   return index;
+}
+
+function getKartModelPresenceSet(artDir) {
+  if (kartModelPresenceCache.has(artDir)) return kartModelPresenceCache.get(artDir);
+  const dirIndex = getKartDirectoryIndex(artDir);
+  const present = new Set();
+  for (const [key, kartDir] of dirIndex.entries()) {
+    if (safeStat(path.join(kartDir, "model.1s"))?.isFile()) {
+      present.add(key);
+      continue;
+    }
+    try {
+      const entries = fs.readdirSync(kartDir, { withFileTypes: true });
+      if (entries.some((e) => e.isFile() && e.name.toLowerCase() === "model.1s")) {
+        present.add(key);
+      }
+    } catch {
+      // ignore unreadable directory
+    }
+  }
+  setBoundedCache(kartModelPresenceCache, artDir, present, 16);
+  return present;
 }
 
 function resolveKartDirFiles(artDir, kartId) {

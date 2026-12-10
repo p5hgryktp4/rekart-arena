@@ -23,6 +23,8 @@ import { resolveSiteConfig } from "./site-config.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORTAL_ROOT = __dirname;
 const REGISTRY_TEAMS_PATH = path.resolve(PORTAL_ROOT, "..", "registry", "teams.json");
+const REGISTRY_WEEKLY_TRACKS_PATH = path.resolve(PORTAL_ROOT, "..", "registry", "weekly-tracks.json");
+const BYOA_TRACK_POOLS_PATH = path.resolve(PORTAL_ROOT, "..", "byoa", "track-pools.json");
 
 export const PORTAL_STATIC_FILES = Object.freeze([
   "index.html",
@@ -32,6 +34,8 @@ export const PORTAL_STATIC_FILES = Object.freeze([
   "portal-data.js",
   "site-config.js",
   "teams.json",
+  "track-pools.json",
+  "weekly-tracks.json",
 ]);
 
 const STATIC_ALLOWLIST = new Map(
@@ -74,6 +78,37 @@ function readTeamsRegistryJson() {
   return JSON.stringify(sanitizePublicTeamsRegistry(null), null, 2) + "\n";
 }
 
+function readPublicJsonFile(filePath, fallbackObj) {
+  try {
+    if (fs.existsSync(filePath)) {
+      return fs.readFileSync(filePath, "utf8");
+    }
+  } catch {
+    // Fall through to fallback
+  }
+  return JSON.stringify(fallbackObj, null, 2) + "\n";
+}
+
+function readTrackPoolsJson() {
+  return readPublicJsonFile(BYOA_TRACK_POOLS_PATH, {
+    schema: "rekart-arena-track-pools/v1",
+    themes: {},
+    classicRandomPool: { tracks: [], details: [] },
+    hardRandomPool: { tracks: [], details: [] },
+    allNormalRaceTracks: { count: 0, tracks: [], details: [] },
+  });
+}
+
+function readWeeklyTracksJson() {
+  return readPublicJsonFile(REGISTRY_WEEKLY_TRACKS_PATH, {
+    schema: "rekart-arena-weekly-tracks/v1",
+    tracksPerWeek: 3,
+    computePoints: 2,
+    currentWeek: null,
+    history: [],
+  });
+}
+
 function escAttr(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;")
@@ -89,6 +124,7 @@ function resolvePortalConfig(options = {}) {
   if (options.siteUrl) merged.REKART_ARENA_SITE_URL = options.siteUrl;
   if (options.discordUrl) merged.REKART_ARENA_DISCORD_URL = options.discordUrl;
   if (options.apiUrl) merged.REKART_ARENA_API_URL = options.apiUrl;
+  if (options.officialGameUrl) merged.REKART_ARENA_OFFICIAL_GAME_URL = options.officialGameUrl;
   return resolveSiteConfig(merged);
 }
 
@@ -109,18 +145,20 @@ export function renderSiteConfigModule(siteConfig) {
   const siteLiteral = JSON.stringify(siteConfig.siteUrl);
   const discordLiteral = JSON.stringify(siteConfig.discordUrl);
   const apiLiteral = JSON.stringify(siteConfig.apiUrl);
+  const officialGameLiteral = JSON.stringify(siteConfig.officialGameUrl);
   return `/**
  * ReKart Arena Portal — Runtime Site, API & Repository URL Configuration.
  *
  * Pure ES module (works in Browser and Node with zero dependencies).
- * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_API_URL\`)
- * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--api-url\`).
+ * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`)
+ * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--api-url\`, \`--official-game-url\`).
  */
 
 export const DEFAULT_GITHUB_URL = ${githubLiteral};
 export const DEFAULT_SITE_URL = ${siteLiteral};
 export const DEFAULT_DISCORD_URL = ${discordLiteral};
 export const DEFAULT_API_URL = ${apiLiteral};
+export const DEFAULT_OFFICIAL_GAME_URL = ${officialGameLiteral};
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\\/+$/, "");
@@ -151,12 +189,17 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_API_URL ?? source.apiUrl,
     DEFAULT_API_URL
   );
+  const officialGameUrl = normalizeBaseUrl(
+    source.REKART_ARENA_OFFICIAL_GAME_URL ?? source.officialGameUrl,
+    DEFAULT_OFFICIAL_GAME_URL
+  );
 
   return Object.freeze({
     githubUrl,
     siteUrl,
     discordUrl,
     apiUrl,
+    officialGameUrl,
     issuesUrl: \`\${githubUrl}/issues\`,
     newIssueUrl: \`\${githubUrl}/issues/new\`,
     discussionsUrl: \`\${githubUrl}/discussions\`,
@@ -242,6 +285,18 @@ export function createPortalServer(options = {}) {
       return;
     }
 
+    if (resolved.name === "track-pools.json") {
+      const poolsJson = readTrackPoolsJson();
+      sendBuffer(res, method, MIME_TYPES[".json"], Buffer.from(poolsJson, "utf8"));
+      return;
+    }
+
+    if (resolved.name === "weekly-tracks.json") {
+      const weeklyJson = readWeeklyTracksJson();
+      sendBuffer(res, method, MIME_TYPES[".json"], Buffer.from(weeklyJson, "utf8"));
+      return;
+    }
+
     const filePath = path.join(PORTAL_ROOT, resolved.name);
     if (resolved.name === "index.html") {
       let rawHtml;
@@ -304,6 +359,10 @@ export function exportStaticBundle(outDir, options = {}) {
       fs.writeFileSync(dst, renderSiteConfigModule(siteConfig), "utf8");
     } else if (name === "teams.json") {
       fs.writeFileSync(dst, readTeamsRegistryJson(), "utf8");
+    } else if (name === "track-pools.json") {
+      fs.writeFileSync(dst, readTrackPoolsJson(), "utf8");
+    } else if (name === "weekly-tracks.json") {
+      fs.writeFileSync(dst, readWeeklyTracksJson(), "utf8");
     } else if (name === "index.html") {
       const rawHtml = fs.readFileSync(src, "utf8");
       fs.writeFileSync(dst, renderIndexHtml(rawHtml, siteConfig), "utf8");
@@ -323,6 +382,7 @@ function parseCliArgs(argv) {
     siteUrl: "",
     discordUrl: "",
     apiUrl: "",
+    officialGameUrl: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -337,6 +397,8 @@ function parseCliArgs(argv) {
     else if (a.startsWith("--discord-url=")) opts.discordUrl = a.slice("--discord-url=".length);
     else if (a === "--api-url" && argv[i + 1]) opts.apiUrl = String(argv[++i]);
     else if (a.startsWith("--api-url=")) opts.apiUrl = a.slice("--api-url=".length);
+    else if (a === "--official-game-url" && argv[i + 1]) opts.officialGameUrl = String(argv[++i]);
+    else if (a.startsWith("--official-game-url=")) opts.officialGameUrl = a.slice("--official-game-url=".length);
   }
   return opts;
 }
@@ -348,6 +410,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     siteUrl: opts.siteUrl,
     discordUrl: opts.discordUrl,
     apiUrl: opts.apiUrl,
+    officialGameUrl: opts.officialGameUrl,
   };
   if (opts.exportStatic) {
     const out = exportStaticBundle(opts.exportStatic, configOpts);

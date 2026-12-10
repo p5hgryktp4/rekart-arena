@@ -24,7 +24,7 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
 ## Features
 
 ### Training Control Panel Tab
-1. **Start / Stop Training** on built-in demo tracks or a local BYOA track pack (`--pack` / `--track`) with selectable starter samplers (`minimal_state`, `lidar_1d`, `waypoints_ego`, `grid_2d`).
+1. **Start / Stop Training** on built-in demo tracks or a local BYOA track pack (`--pack` / `--track`) with selectable starter samplers (`minimal_state`, `lidar_1d`, `waypoints_ego`, `grid_2d`). Note that built-in `rekart-arena train` (default `--eval-steps 64`) is a deliberately minimal workflow scaffold for verifying training, dashboard telemetry, replay recording, and ONNX export—not a strong competitive racing baseline.
 2. **Monitor Real-Time Progress**: live percentage progress bar (`currentStep / targetSteps`), reward & best-reward curves, average/max speed (`km/h`) curves, and throughput (`steps/s`).
 3. **Auto-Saved Replays + One-Click 3D Watch**: starter training automatically saves `replays/best.{replay.json,ksv}` and `replays/latest.{replay.json,ksv}` per run so you can inspect driving behavior immediately in 3D.
 4. **One-Click Pre-Flight Verify**: runs `rekart-arena verify` directly on `<runDir>/submission` and displays PASS/FAIL, MACs, P99 latency, and determinism status.
@@ -82,7 +82,7 @@ Fallbacks are strictly **per layer**—missing one file never breaks unrelated l
 | Missing `theme/<theme>/texture/` or `theme/common/texture/` | Only meshes referencing the missing textures render untextured gray | All found track textures, skydome, obstacles, and kart models | Badge: `Partial White-Box · found/total tex`; Notice lists missing count + first 3 missing texture names |
 | Missing `track/<id>/track.1s` (`.ktkz` present, textures present) | Track renders textured, but per-mesh `.1s` 5-slot UV transforms (`meshUvTransforms`) cannot be read | Track `.ktkz` geometry, textures, skydome, karts | `bundle.hasTrack1s === false` in `/api/art/track-bundle` |
 | Missing `track/<id>/skydome.1s` | Procedural zenith-to-horizon gradient sky dome | Official textured track, obstacles, and kart models | Badge omits `Sky`; Notice: `skydome.1s missing → gradient sky` |
-| Missing `kart_/<id>/model.1s` (e.g. `demo_kart`) | That car renders as a stylized 3D placeholder kart with wheels, spoiler & driver | Official track, skydome, obstacles, and any other car whose `model.1s` exists | Badge: `loaded/total karts`; Notice lists missing kart ID(s) |
+| Missing `kart_/<id>/model.1s` (e.g. `demo_kart`, or ~10% of unpacked classic karts that ship `param` physics only without a dedicated `model.1s`) | That car renders as a stylized 3D placeholder kart with wheels, spoiler & driver (still 100% valid for physics training & official verification) | Official track, skydome, obstacles, and any other car whose `model.1s` exists | Replay selector tags missing-model karts `(white-box)` when local art is configured; Badge: `loaded/total karts`; Notice lists missing kart ID(s) |
 | Missing `kart_/<id>/0.png` (only `1.png` exists) | Kart still renders its official 3D mesh with `1.png` decals and `#FF00FF` cutouts removed (no base paint tint layer) | Official kart 3D mesh & cutout transparency | Seamless degradation (no magenta blocks) |
 
 ## Original Assets ↔ Browser WebGL Orientation & Compatibility

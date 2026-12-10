@@ -127,6 +127,7 @@ function buildSummaryPayload(result, { replaysDir, port, artInfo }) {
     mode: r.mode,
     source: r.source,
     trackId: r.trackId,
+    laps: Number(r.laps) || 2,
     durationMs: r.durationMs,
     stepDtMs: r.stepDtMs,
     coordinateSpace: r.coordinateSpace,
@@ -135,6 +136,9 @@ function buildSummaryPayload(result, { replaysDir, port, artInfo }) {
       label: c.label,
       kartId: c.kartId,
       frames: Array.isArray(c.frames) ? c.frames.length : 0,
+      lap: Number(c.lap) || 0,
+      lapsCompleted: Number(c.lapsCompleted) || 0,
+      lapProgress: Number(c.lapProgress) || 0,
       finished: Boolean(c.finished),
       finishTimeMs: c.finishTimeMs,
       maxSpeedKmh: c.maxSpeedKmh,
@@ -158,8 +162,9 @@ function formatTextSummary(summary) {
     `  artBridge : ${summary.artAvailable ? `ready (${summary.artSource})` : "procedural fallback"}`,
   ];
   for (const car of summary.cars) {
+    const lapPct = Math.round(Math.max(0, Math.min(1, Number(car.lapProgress) || 0)) * 100);
     lines.push(
-      `  car[${car.slot}]    : ${car.label} kart=${car.kartId} frames=${car.frames} maxSpeed=${car.maxSpeedKmh}km/h dist=${car.distanceMeters}m${car.finished ? ` finish=${car.finishTimeMs}ms` : ""}`
+      `  car[${car.slot}]    : ${car.label} kart=${car.kartId} frames=${car.frames} lap=${car.lap}/${summary.laps} (${lapPct}%) maxSpeed=${car.maxSpeedKmh}km/h dist=${car.distanceMeters}m ${car.finished ? `finish=${car.finishTimeMs}ms` : "DNF"}`
     );
   }
   lines.push(`  viewerUrl : ${summary.url}`);

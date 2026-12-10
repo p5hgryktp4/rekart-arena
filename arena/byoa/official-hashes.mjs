@@ -33,14 +33,11 @@ export const OFFICIAL_HASHES_SCHEMA = "rekart-arena-official-hashes/v1";
 export const BANNED_KARTS_SCHEMA = "rekart-arena-banned-karts/v1";
 
 /**
- * Licensed / crossover third-party theme prefixes excluded completely from
+ * Licensed third-party crossover theme prefixes excluded completely from
  * `official-hashes.json` and all competition track pools.
  */
 export const EXCLUDED_CROSSOVER_THEMES = Object.freeze([
-  "mabi",
-  "maple",
   "transformer",
-  "wkc",
 ]);
 
 export function isExcludedCrossoverTrack(trackId) {

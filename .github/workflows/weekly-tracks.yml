@@ -1,0 +1,44 @@
+name: Weekly Random 3-Track Rotation
+
+on:
+  schedule:
+    # Every Monday 00:00 UTC+8 (Sunday 16:00 UTC)
+    - cron: "0 16 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rotate-weekly-tracks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Advance weekly 3-track pool (UTC+8)
+        run: node arena/registry/weekly-tracks.mjs --advance
+
+      - name: Verify registry & portal suites
+        run: |
+          node arena/registry/test-registry.mjs
+          node arena/portal/test-portal.mjs
+
+      - name: Commit updated weekly-tracks.json when changed
+        run: |
+          if git diff --quiet -- arena/registry/weekly-tracks.json; then
+            echo "No weekly track rotation change for current UTC+8 week."
+            exit 0
+          fi
+          WEEK_ID=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("arena/registry/weekly-tracks.json","utf8")).currentWeek.weekId)')
+          TRACKS=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("arena/registry/weekly-tracks.json","utf8")).currentWeek.tracks.join(", "))')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add arena/registry/weekly-tracks.json
+          git commit -m "chore(arena): rotate weekly random 3 tracks for ${WEEK_ID} (${TRACKS})"
+          git push

@@ -333,12 +333,12 @@ trackPhysicsHash = sha256_hex(utf8(canonicalStringify(envelope)))
 
 Multi-version classic clients are supported seamlessly:
 
-- **Latest & legacy exact match**: `tracks[trackId].sha256` tracks the latest classic client baseline, and optional `tracks[trackId].acceptedSha256` (plus `kartsAltByIdHash`) accepts earlier classic client digests. Both pass even under `--strict`.
+- **Latest & legacy exact match**: `tracks[trackId].sha256` tracks the classic PC client baseline verified up to the **`2026-11-26`** release, and optional `tracks[trackId].acceptedSha256` (plus `kartsAltByIdHash`) accepts earlier classic client digests. Both pass even under `--strict`.
 - **Version-tolerant local training (default `init --pack`)**: Because competitors may install older, current, or future classic client patches, default `rekart-arena init --pack` automatically excludes crossover IP tracks and blacklisted karts, verifies all matching tracks/karts cleanly, and mounts structurally valid version-drifted or newer-client extra tracks/karts with explicit non-blocking warnings (while still failing closed on corrupt binaries, invalid kart JSON, encrypted archives, or empty packs). Official server judging always runs on the canonical season baseline. Pass `--strict` to require 100% exact hash match with zero drift or unlisted items.
 
 ### 4.4 Excluded Licensed / Crossover Themes
 
-Licensed and third-party crossover theme prefixes (`mabi`, `maple`, `transFormer`, `wkc`) are excluded completely from `official-hashes.json` and `track-pools.json`. During `rekart-arena init --pack`, crossover tracks present in a full local extraction are automatically skipped unless explicitly requested via `--tracks` (which fails closed). Any crossover track found during `verifyByoaPack` is rejected.
+Third-party licensed crossover theme prefixes (`transformer`) are excluded completely from `official-hashes.json` and `track-pools.json`. During `rekart-arena init --pack`, excluded crossover tracks present in a full local extraction are automatically skipped unless explicitly requested via `--tracks` (which fails closed). Any excluded crossover track found during `verifyByoaPack` is rejected. Official track-name catalog entries (without distributing any commercial track geometry, textures, or audio) cover all **141 normal speed tracks** across 32 themes, plus the official 12-track `classic_speed` and 19-track `grip4_speed` random groups.
 
 ---
 
