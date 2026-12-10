@@ -1808,22 +1808,39 @@ function renderEngineView(siteConfig, t) {
             </div>
           </div>
         ` : ""}
-        <div class="grid-2" id="engineCoreCards">
+        <div id="engineCoreCards">
           ${eng.cards.map((card) => `
-            <article class="card engine-card${card.id === "speed" ? " is-featured" : ""}">
-              <div>
-                <h3>${esc(card.title)}</h3>
-                <p>${esc(card.body)}</p>
+            <article class="card engine-core-hero">
+              <div class="engine-core-intro">
+                <div class="engine-core-copy">
+                  <h3 class="engine-core-title">${esc(card.title)}</h3>
+                  <p class="engine-core-body">${esc(card.body)}</p>
+                </div>
+                ${Array.isArray(card.specs) && card.specs.length ? `
+                  <dl class="engine-core-specs">
+                    ${card.specs.map((spec) => `
+                      <div class="engine-spec-item">
+                        <dt>${esc(spec.k)}</dt>
+                        <dd>${esc(spec.v)}</dd>
+                      </div>
+                    `).join("")}
+                  </dl>
+                ` : ""}
               </div>
               ${card.id === "speed" && bench ? `
                 <div class="engine-bench-box" id="engineBenchBox">
-                  <div class="engine-bench-title">${esc(bench.title)}</div>
-                  <div class="engine-bench-rows">
+                  <div class="engine-bench-head">
+                    <span class="engine-bench-title">${esc(bench.title)}</span>
+                  </div>
+                  <div class="engine-bench-grid">
                     ${bench.rows.map((row) => `
-                      <div class="engine-bench-row is-${esc(row.tone)}">
+                      <div class="engine-bench-tile is-${esc(row.tone)}">
                         <span class="engine-bench-label">${esc(row.label)}</span>
                         <strong class="engine-bench-mult">${esc(row.multiple)}</strong>
-                        <span class="engine-bench-detail">${esc(row.detail)}</span>
+                        <div class="engine-bench-meta">
+                          <span class="engine-bench-rate">${esc(row.rate || row.detail || "")}</span>
+                          ${row.equiv ? `<span class="engine-bench-equiv">${esc(row.equiv)}</span>` : ""}
+                        </div>
                       </div>
                     `).join("")}
                   </div>
