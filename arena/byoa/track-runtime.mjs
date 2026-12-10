@@ -30,7 +30,14 @@ import {
 } from "../../WebClient/public/engine/rekart-phys-track.js";
 import { surfaceCodeFromName } from "../../WebClient/public/engine/rekart-phys-rules.js";
 import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
-import { extractCanonicalTrackBinary } from "./canonical-hash.mjs";
+import {
+  extractCanonicalTrackBinary,
+  hashKartId,
+  hashKartPhysics,
+} from "./canonical-hash.mjs";
+
+export const KART_ID_SHA256_PREFIX = "sha256:";
+const HEX64_RX = /^[0-9a-f]{64}$/;
 
 function safeStat(filePath) {
   try {
@@ -425,9 +432,13 @@ export function loadByoaTrackRuntime({
     railPolylineDoc && typeof railPolylineDoc === "object" && railPolylineDoc.tracks
       ? railPolylineDoc
       : { version: 8, tracks: {}, elementGraphs: {} };
-  const railGraphCandidate =
-    (railDocForBuilder.elementGraphs && railDocForBuilder.elementGraphs[selectedId]) || graphJson || null;
-  const railGraph = isUsableCourseGraph(railGraphCandidate) ? railGraphCandidate : null;
+  const rpGraph =
+    railDocForBuilder.elementGraphs && railDocForBuilder.elementGraphs[selectedId];
+  const railGraph = isUsableCourseGraph(rpGraph)
+    ? rpGraph
+    : isUsableCourseGraph(graphJson)
+      ? graphJson
+      : null;
 
   let railBlobBytes = null;
   try {
@@ -475,7 +486,8 @@ export function loadByoaTrackRuntime({
     bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
   };
 
-  const routeSections = extractRouteSectionsFromGraph(graphJson || railGraph, transform);
+  const routeGraph = isUsableCourseGraph(graphJson) ? graphJson : railGraph;
+  const routeSections = extractRouteSectionsFromGraph(routeGraph, transform);
   const laps =
     propsRec && Number.isInteger(propsRec.lapCount) && propsRec.lapCount > 0
       ? propsRec.lapCount
@@ -485,7 +497,7 @@ export function loadByoaTrackRuntime({
     ktkzRawBytes: rawKtrk,
     transform,
     meshProperties,
-    graphJson: graphJson || railGraph,
+    graphJson: routeGraph,
     routeSections,
     startPose,
     laps,
@@ -506,4 +518,149 @@ export function loadByoaTrackRuntime({
     transform,
     fromByoaPack: true,
   };
+}
+
+function parseKartIdHashRef(kartId, explicitHash = null) {
+  if (typeof kartId === "string") {
+    const trimmed = kartId.trim();
+    if (trimmed.toLowerCase().startsWith(KART_ID_SHA256_PREFIX)) {
+      const hex = trimmed.slice(KART_ID_SHA256_PREFIX.length).trim().toLowerCase();
+      if (HEX64_RX.test(hex)) return hex;
+    }
+  }
+  if (typeof explicitHash === "string" && HEX64_RX.test(explicitHash.trim().toLowerCase())) {
+    return explicitHash.trim().toLowerCase();
+  }
+  return null;
+}
+
+function safeHashKartPhysics(spec) {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+  try {
+    return hashKartPhysics(spec);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve a kart specification from a local BYOA pack directory by either:
+ *   1. Direct `<packDir>/karts/<kartId>.json` (exact or lowercase filename), or
+ *   2. Privacy-preserving `sha256:<64-hex>` kart ID hash (`kartIdSha256`) and/or
+ *      canonical `kartPhysicsSha256` match across `<packDir>/karts/*.json`.
+ *
+ * Allows public `.ksvx` golden benchmarks to reference official karts strictly
+ * by SHA-256 without storing any commercial kart IDs in plaintext.
+ */
+export function resolveByoaKartSpec({
+  packDir,
+  kartId = null,
+  kartIdSha256 = null,
+  kartPhysicsSha256 = null,
+} = {}) {
+  if (!packDir) return null;
+  const resolvedPack = path.resolve(packDir);
+  const kartsDir = path.join(resolvedPack, "karts");
+  if (!safeStat(kartsDir)?.isDirectory()) return null;
+
+  const cleanId = typeof kartId === "string" ? kartId.trim() : "";
+  // Never overwrite an explicit `demo_kart` car with document-level hash metadata.
+  if (cleanId === "demo_kart") return null;
+
+  const isHashRef = cleanId.toLowerCase().startsWith(KART_ID_SHA256_PREFIX);
+  const targetIdHash = parseKartIdHashRef(cleanId, isHashRef || !cleanId ? kartIdSha256 : null);
+  const targetPhysHash =
+    (isHashRef || !cleanId) &&
+    typeof kartPhysicsSha256 === "string" &&
+    HEX64_RX.test(kartPhysicsSha256.trim().toLowerCase())
+      ? kartPhysicsSha256.trim().toLowerCase()
+      : null;
+
+  if (cleanId && !isHashRef) {
+    for (const cand of [cleanId, cleanId.toLowerCase()]) {
+      let full;
+      try {
+        full = resolveContainedFile(kartsDir, `${cand}.json`);
+      } catch {
+        continue;
+      }
+      if (safeStat(full)?.isFile()) {
+        const spec = readJsonIfExists(full);
+        if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+          const physHash = safeHashKartPhysics(spec);
+          return {
+            kartId: cand,
+            spec,
+            kartIdSha256: hashKartId(cand),
+            kartPhysicsSha256: physHash,
+            physicsHashMatched:
+              targetPhysHash && physHash ? physHash === targetPhysHash : null,
+            matchedBy: "kartId",
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  if (!targetIdHash && !targetPhysHash) return null;
+
+  let entries;
+  try {
+    entries = fs.readdirSync(kartsDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  // Pass 1: match by filename stem SHA-256 without reading unrelated JSON files.
+  if (targetIdHash) {
+    for (const ent of entries) {
+      if (!ent.name.endsWith(".json")) continue;
+      const stem = ent.name.slice(0, -5);
+      if (!stem) continue;
+      const idHash = hashKartId(stem);
+      if (idHash !== targetIdHash) continue;
+      const fullPath = path.join(kartsDir, ent.name);
+      if (!safeStat(fullPath)?.isFile()) continue;
+      const spec = readJsonIfExists(fullPath);
+      if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+        const physHash = safeHashKartPhysics(spec);
+        return {
+          kartId: stem,
+          spec,
+          kartIdSha256: idHash,
+          kartPhysicsSha256: physHash,
+          physicsHashMatched:
+            targetPhysHash && physHash ? physHash === targetPhysHash : null,
+          matchedBy: "kartIdSha256",
+        };
+      }
+    }
+  }
+
+  // Pass 2: fallback match by canonical physics SHA-256 (resilient to stray/malformed JSONs).
+  if (targetPhysHash) {
+    for (const ent of entries) {
+      if (!ent.name.endsWith(".json")) continue;
+      const stem = ent.name.slice(0, -5);
+      if (!stem) continue;
+      const fullPath = path.join(kartsDir, ent.name);
+      if (!safeStat(fullPath)?.isFile()) continue;
+      const spec = readJsonIfExists(fullPath);
+      const physHash = safeHashKartPhysics(spec);
+      if (physHash && physHash === targetPhysHash) {
+        return {
+          kartId: stem,
+          spec,
+          kartIdSha256: hashKartId(stem),
+          kartPhysicsSha256: physHash,
+          physicsHashMatched: true,
+          matchedBy: "kartPhysicsSha256",
+        };
+      }
+    }
+  }
+
+  return null;
 }

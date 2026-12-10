@@ -35,8 +35,10 @@ import {
   ARENA_STEP_DT_MS,
   createArenaEngine,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
-import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
-import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
+import {
+  loadByoaTrackRuntime,
+  resolveByoaKartSpec,
+} from "../byoa/track-runtime.mjs";
 import {
   DEFAULT_SYNTHETIC_TRACK_SPEC,
   buildVerificationSyntheticTrack,
@@ -55,6 +57,7 @@ import {
 } from "./ksvx-codec.mjs";
 
 export const KSVX_COMPARISON_SCHEMA = "rekart-ksvx-comparison/v1";
+export const KSVX_SUITE_COMPARISON_SCHEMA = "rekart-ksvx-suite-comparison/v1";
 
 function writeJsonFile(filePath, doc) {
   const resolved = path.resolve(filePath);
@@ -70,7 +73,7 @@ function writeTextFile(filePath, text) {
   return resolved;
 }
 
-function frameObjectToKsvxTuple(frame, mask7Bit, tMs) {
+export function frameObjectToKsvxTuple(frame, mask7Bit, tMs) {
   const pos = frame.position || [0, 0, 0];
   const ori = frame.orientation || [1, 0, 0, 0];
   const vel = frame.velocity || [0, 0, 0];
@@ -93,7 +96,7 @@ function frameObjectToKsvxTuple(frame, mask7Bit, tMs) {
     Math.trunc(Number(frame.nitroSlots) || 0),
     frame.boostActive ? 1 : 0,
     frame.miniBoostReady ? 1 : 0,
-    frame.dualBoostReady ? 1 : 0,
+    frame.dualBoostReady || frame.dualBoostActive ? 1 : 0,
     Number(frame.exceedGauge) || 0,
     frame.exceedActive ? 1 : 0,
     frame.drifting ? 1 : 0,
@@ -103,29 +106,163 @@ function frameObjectToKsvxTuple(frame, mask7Bit, tMs) {
   ];
 }
 
-function startPoseFromKsvxFrame0(frame0) {
-  if (!Array.isArray(frame0) || frame0.length < 11) return null;
+/**
+ * Derive orthonormal Z-up basis `(right, forward, up, bodyToWorld)` from unit
+ * quaternion `[w, x, y, z]` using the canonical `rekart_phys` convention
+ * (`bodyToWorld = [right, -forward, up] = R(q)`).
+ */
+export function orientationWxyzToBasis(quatWxyz) {
+  const rawW = Number(quatWxyz && quatWxyz[0]);
+  const rawX = Number(quatWxyz && quatWxyz[1]);
+  const rawY = Number(quatWxyz && quatWxyz[2]);
+  const rawZ = Number(quatWxyz && quatWxyz[3]);
+  const len = Math.hypot(rawW, rawX, rawY, rawZ);
+  const w = len > 1e-12 ? rawW / len : 1;
+  const x = len > 1e-12 ? rawX / len : 0;
+  const y = len > 1e-12 ? rawY / len : 0;
+  const z = len > 1e-12 ? rawZ / len : 0;
+
+  const xx = x * x;
+  const yy = y * y;
+  const zz = z * z;
+  const xy = x * y;
+  const xz = x * z;
+  const yz = y * z;
+  const wx = w * x;
+  const wy = w * y;
+  const wz = w * z;
+
+  const nz = (v) => (v === 0 ? 0 : v);
+  const right = [nz(1 - 2 * (yy + zz)), nz(2 * (xy + wz)), nz(2 * (xz - wy))];
+  const negFwd = [nz(2 * (xy - wz)), nz(1 - 2 * (xx + zz)), nz(2 * (yz + wx))];
+  const forward = [nz(-negFwd[0]), nz(-negFwd[1]), nz(-negFwd[2])];
+  const up = [nz(2 * (xz + wy)), nz(2 * (yz - wx)), nz(1 - 2 * (xx + yy))];
+  const bodyToWorld = [
+    right[0], negFwd[0], up[0],
+    right[1], negFwd[1], up[1],
+    right[2], negFwd[2], up[2],
+  ];
+  return { orientation: [w, x, y, z], right, forward, up, bodyToWorld };
+}
+
+function startPoseFromKsvxFrame0(frame0, trackStartPose = null) {
+  if (!Array.isArray(frame0) || frame0.length < 11) return trackStartPose || null;
+  const pos = [frame0[1], frame0[2], frame0[3]];
+  const ori = [frame0[4], frame0[5], frame0[6], frame0[7]];
+  const vel = [frame0[8], frame0[9], frame0[10]];
+
+  // Preserve exact float32 authored track.startPose when frame0 matches it (standing start),
+  // avoiding any float64 roundtrip drift on bit-exact 0-ULP replays.
+  if (trackStartPose && Array.isArray(trackStartPose.position) && Array.isArray(trackStartPose.orientation)) {
+    const dp = Math.hypot(
+      pos[0] - Number(trackStartPose.position[0] || 0),
+      pos[1] - Number(trackStartPose.position[1] || 0),
+      pos[2] - Number(trackStartPose.position[2] || 0)
+    );
+    const qDot = Math.abs(
+      ori[0] * Number(trackStartPose.orientation[0] || 0) +
+      ori[1] * Number(trackStartPose.orientation[1] || 0) +
+      ori[2] * Number(trackStartPose.orientation[2] || 0) +
+      ori[3] * Number(trackStartPose.orientation[3] || 0)
+    );
+    const vNorm = Math.hypot(vel[0], vel[1], vel[2]);
+    if (dp <= 1e-4 && qDot >= 1 - 1e-6 && vNorm <= 1e-6) {
+      return {
+        ...trackStartPose,
+        velocity: [0, 0, 0],
+      };
+    }
+  }
+
+  const basis = orientationWxyzToBasis(ori);
   return {
-    position: [frame0[1], frame0[2], frame0[3]],
-    orientation: [frame0[4], frame0[5], frame0[6], frame0[7]],
-    velocity: [frame0[8], frame0[9], frame0[10]],
+    ...(trackStartPose || {}),
+    position: pos,
+    orientation: basis.orientation,
+    velocity: vel,
+    right: basis.right,
+    forward: basis.forward,
+    up: basis.up,
+    bodyToWorld: basis.bodyToWorld,
   };
 }
 
-function loadKartSpecForCompare(kartId, byoaPackDir, defaultAssets) {
-  if (byoaPackDir && kartId && kartId !== "demo_kart") {
-    const kartJson = path.join(path.resolve(byoaPackDir), "karts", `${kartId}.json`);
-    if (fs.existsSync(kartJson)) {
-      return JSON.parse(fs.readFileSync(kartJson, "utf8"));
+function isOfficialTrackId(trackId) {
+  return Boolean(trackId && !trackId.startsWith("demo_") && !trackId.startsWith("verify_"));
+}
+
+function loadKartSpecForCompare(kartId, byoaPackDir, defaultAssets, refMeta = null) {
+  const meta = refMeta && typeof refMeta === "object" ? refMeta : {};
+  const cleanId = typeof kartId === "string" ? kartId.trim() : "";
+  const isDemo = cleanId === "demo_kart";
+  const isHashRef = cleanId.toLowerCase().startsWith("sha256:");
+  const useDocMetaHashes = !isDemo && (isHashRef || !cleanId);
+  const wantIdHash = useDocMetaHashes && typeof meta.kartIdSha256 === "string" ? meta.kartIdSha256 : null;
+  const wantPhysHash =
+    useDocMetaHashes && typeof meta.kartPhysicsSha256 === "string" ? meta.kartPhysicsSha256 : null;
+  const warnings = [];
+
+  if (byoaPackDir && !isDemo && (isHashRef || cleanId || wantIdHash || wantPhysHash)) {
+    const resolved = resolveByoaKartSpec({
+      packDir: path.resolve(byoaPackDir),
+      kartId: cleanId || null,
+      kartIdSha256: wantIdHash,
+      kartPhysicsSha256: wantPhysHash,
+    });
+    if (resolved && resolved.spec) {
+      if (resolved.physicsHashMatched === false && resolved.kartPhysicsSha256) {
+        warnings.push(
+          `Kart physics SHA-256 differs from reference (local=${resolved.kartPhysicsSha256.slice(0, 12)}..., ref=${String(wantPhysHash).slice(0, 12)}...); minor client-version delta may occur.`
+        );
+      }
+      return {
+        kartId: resolved.kartId,
+        spec: resolved.spec,
+        fromByoaPack: true,
+        matchedBy: resolved.matchedBy,
+        kartIdSha256: resolved.kartIdSha256,
+        kartPhysicsSha256: resolved.kartPhysicsSha256,
+        warnings,
+      };
     }
+    if (isHashRef || cleanId) {
+      throw new Error(
+        `Kart "${cleanId || wantIdHash}" not found in BYOA pack "${path.resolve(byoaPackDir)}/karts". Run \`rekart-arena convert\` + \`rekart-arena init --pack\` from your local official client first.`
+      );
+    }
+  } else if (!isDemo && (isHashRef || cleanId)) {
+    throw new Error(
+      `Reference .ksvx requires official kart "${cleanId}"; pass --byoa-pack <cache-dir> pointing to your locally initialized BYOA pack.`
+    );
   }
-  return defaultAssets.demoKart;
+
+  return {
+    kartId: "demo_kart",
+    spec: defaultAssets.demoKart,
+    fromByoaPack: false,
+    matchedBy: "demo",
+    kartIdSha256: null,
+    kartPhysicsSha256: null,
+    warnings,
+  };
 }
 
 function loadTrackForCompare(trackId, byoaPackDir) {
-  if (byoaPackDir && trackId && !trackId.startsWith("demo_") && !trackId.startsWith("verify_")) {
-    const loaded = loadByoaTrackRuntime(path.resolve(byoaPackDir), trackId);
+  if (byoaPackDir && isOfficialTrackId(trackId)) {
+    const loaded = loadByoaTrackRuntime({
+      packDir: path.resolve(byoaPackDir),
+      trackId,
+      strictTrackLookup: true,
+    });
     if (loaded) return loaded;
+    throw new Error(
+      `Track "${trackId}" could not be loaded as a real physics track from BYOA pack "${path.resolve(byoaPackDir)}".`
+    );
+  }
+  if (!byoaPackDir && isOfficialTrackId(trackId)) {
+    throw new Error(
+      `Reference .ksvx requires official track "${trackId}"; pass --byoa-pack <cache-dir> pointing to your locally initialized BYOA pack.`
+    );
   }
   const synth = buildVerificationSyntheticTrack({
     ...DEFAULT_SYNTHETIC_TRACK_SPEC,
@@ -135,28 +272,49 @@ function loadTrackForCompare(trackId, byoaPackDir) {
     ...synth,
     trackId: trackId || synth.trackId || "demo_oval",
     laps: synth.laps || 2,
+    railBlobBytes: null,
+    obsData: null,
+    movableTrackMeshes: null,
     transform: null,
+    fromByoaPack: false,
   };
 }
 
-async function rolloutEngineFromKsvx({
+function resolveQueryContext(refMeta, fromByoaPack) {
+  const q = refMeta && refMeta.query && typeof refMeta.query === "object" ? refMeta.query : null;
+  const f218 = q && Number.isFinite(Number(q.f218)) && Number(q.f218) > 0 ? Number(q.f218) : 1.0;
+  const f21C = q && Number.isFinite(Number(q.f21C)) && Number(q.f21C) > 0 ? Number(q.f21C) : 1.0;
+  const defaultF220 = fromByoaPack ? 1.0 : 0.6;
+  const f220 = q && Number.isFinite(Number(q.f220)) && Number(q.f220) > 0 ? Number(q.f220) : defaultF220;
+  return { f218, f21C, f220 };
+}
+
+export async function rolloutEngineFromKsvx({
   engineId,
   externalModulePath = null,
   externalModule = null,
   referenceDoc,
   referenceCar,
   byoaPackDir = null,
+  onStep = null,
 }) {
   const defaultAssets = loadDefaultRekartPhysRuntimeAssets();
   const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir);
-  const kart = loadKartSpecForCompare(referenceCar.kartId, byoaPackDir, defaultAssets);
+  const kartRes = loadKartSpecForCompare(referenceCar.kartId, byoaPackDir, defaultAssets, referenceDoc.meta);
+  const kart = kartRes.spec;
+  const resolvedKartId = kartRes.kartId;
   const timeline = extractInputTimelineFromKsvxCar(referenceCar, referenceDoc.stepDtMs);
   const initStepDtMs = timeline.nominalStepDtMs || ARENA_STEP_DT_MS;
-  const rawStart = startPoseFromKsvxFrame0(referenceCar.frames[0]);
-  const startPose = {
-    ...(track.startPose || {}),
-    ...(rawStart || {}),
-  };
+  const startPose = startPoseFromKsvxFrame0(referenceCar.frames[0], track.startPose || null);
+  const lapCount = Number.isInteger(referenceDoc.laps) && referenceDoc.laps > 0
+    ? referenceDoc.laps
+    : Number(track.laps) || 2;
+  const standingStart = Boolean(referenceDoc.meta && referenceDoc.meta.standingStart === true);
+  const query = resolveQueryContext(referenceDoc.meta, track.fromByoaPack);
+  const slotCapacity =
+    Number.isInteger(kart.speedSlotCapacity) && kart.speedSlotCapacity >= 1
+      ? kart.speedSlotCapacity
+      : 2;
 
   let engineSha256 = "";
   let resolvedEngineId = engineId;
@@ -167,7 +325,7 @@ async function rolloutEngineFromKsvx({
     engine = await createArenaEngine({
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       engineSha256,
-      staticGeometry: {
+      staticGeometry: track.staticGeometry || {
         id: track.id || track.trackId,
         routeSections: track.routeSections || [],
       },
@@ -178,7 +336,7 @@ async function rolloutEngineFromKsvx({
         sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
         expected: { sha256: engineSha256 },
         kart: {
-          id: String(kart.id || referenceCar.kartId || "demo_kart"),
+          id: String(resolvedKartId || kart.id || "demo_kart"),
           core: kart.core,
           runtime: kart.runtime,
           geometry: kart.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
@@ -187,11 +345,16 @@ async function rolloutEngineFromKsvx({
           id: String(track.id || track.trackId || referenceDoc.trackId),
           ktkzBytes: track.ktkzBytes,
           sidecarBytes: track.sidecarBytes,
+          railBlobBytes: track.railBlobBytes || null,
+          obsData: track.obsData || null,
+          transform: track.transform || null,
+          movableTrackMeshes: track.movableTrackMeshes || null,
           startPose,
+          lapCount,
         },
-        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        query,
         ground: { enabled: true },
-        race: { laps: Number(track.laps) || Number(referenceDoc.laps) || 2 },
+        race: { lapCount },
       },
     });
   } else {
@@ -219,13 +382,23 @@ async function rolloutEngineFromKsvx({
 
   try {
     await engine.init({ stepDtMs: initStepDtMs });
+    if (engineId === ARENA_ENGINE_IDS.PRIMARY && engine.backend && typeof engine.backend.setItemInventoryMax === "function") {
+      engine.backend.setItemInventoryMax(slotCapacity);
+    }
     if (engineId !== ARENA_ENGINE_IDS.PRIMARY) {
       await engine.loadTrack(track);
-      await engine.loadKart({ id: String(kart.id || referenceCar.kartId || "demo_kart"), ...kart });
+      await engine.loadKart({ id: String(resolvedKartId || kart.id || "demo_kart"), ...kart });
     }
     const startTMs = referenceCar.frames[0] ? referenceCar.frames[0][0] : 0;
-    const frame0 = engine.reset(startPose);
-    const frames = [frameObjectToKsvxTuple(frame0, referenceCar.frames[0] ? referenceCar.frames[0][12] : 0, startTMs)];
+    const resetOpts =
+      engineId === ARENA_ENGINE_IDS.PRIMARY
+        ? standingStart
+          ? { startPose, standingGoTemplate: true, seedStartLine: true }
+          : { startPose, immediateRelease: true }
+        : startPose;
+    const frame0 = engine.reset(resetOpts);
+    const frame0Mask = referenceCar.frames[0] ? referenceCar.frames[0][12] : 0;
+    const frames = [frameObjectToKsvxTuple(frame0, frame0Mask, startTMs)];
     let lastFrame = frame0;
     let maxSpeed = Number(frame0.speedKmh) || 0;
     let speedSum = maxSpeed;
@@ -238,13 +411,30 @@ async function rolloutEngineFromKsvx({
     const tStart = performance.now();
     for (let i = 0; i < timeline.steps.length; i += 1) {
       const st = timeline.steps[i];
+      if (typeof onStep === "function") {
+        onStep({ stepIndex: i, prevFrame: lastFrame, mask7Bit: st.mask7Bit, dtMs: st.dtMs, tMs: st.tMs, engine, track });
+      }
       let nextFrame = lastFrame;
       if (engineId === ARENA_ENGINE_IDS.PRIMARY) {
         const targetMs = st.dtMs + subMsRemainder;
         const intDt = Math.round(targetMs);
         subMsRemainder = targetMs - intDt;
         if (intDt >= 1) {
-          nextFrame = engine.step(intDt, st.mask7Bit);
+          let stepMask = st.mask7Bit;
+          if (engine.backend) {
+            // Official frame slot order: Ctrl boost action runs BEFORE `grantGaugeItem`.
+            const prevItems =
+              typeof engine.backend.gaugeItem === "function"
+                ? Number(engine.backend.gaugeItem()?.items) || 0
+                : 0;
+            if ((stepMask & KSVX_CONTROL_BITS.CTRL) && prevItems <= 0) {
+              stepMask &= ~KSVX_CONTROL_BITS.CTRL;
+            }
+            if (typeof engine.backend.grantGaugeItem === "function") {
+              engine.backend.grantGaugeItem();
+            }
+          }
+          nextFrame = engine.step(intDt, stepMask);
         }
       } else {
         nextFrame = engine.step(st.dtMs, st.mask7Bit);
@@ -267,6 +457,9 @@ async function rolloutEngineFromKsvx({
     return {
       engineId: resolvedEngineId,
       engineSha256,
+      warnings: kartRes.warnings,
+      resolvedKartId,
+      trackTransform: track.transform || null,
       throughput: {
         steps: timeline.steps.length,
         elapsedMs,
@@ -277,7 +470,7 @@ async function rolloutEngineFromKsvx({
         carIndex: 0,
         label: resolvedEngineId,
         team: resolvedEngineId,
-        kartId: referenceCar.kartId || "demo_kart",
+        kartId: referenceCar.kartId || resolvedKartId || "demo_kart",
         color: engineId === ARENA_ENGINE_IDS.PRIMARY ? "#0044ff" : "#ff2612",
         finished,
         finishMs,
@@ -327,6 +520,7 @@ export async function compareKsvx({
 
   const comparisons = [];
   const ghostCandidates = [];
+  const warnings = [...(refCheck.warnings || [])];
 
   // Mode 1: Direct `.ksvx` vs `.ksvx` diff
   if (candidateDoc) {
@@ -335,6 +529,9 @@ export async function compareKsvx({
     );
     if (!candCheck.ok) {
       throw new Error(`Invalid candidate .ksvx: ${candCheck.errors.join("; ")}`);
+    }
+    if (candCheck.warnings && candCheck.warnings.length > 0) {
+      warnings.push(...candCheck.warnings);
     }
     const candDoc = candCheck.doc;
     const candCar = candDoc.cars[candidateCarIndex];
@@ -365,6 +562,9 @@ export async function compareKsvx({
         referenceCar: refCar,
         byoaPackDir,
       });
+      if (rekartRun.warnings && rekartRun.warnings.length > 0) {
+        warnings.push(...rekartRun.warnings);
+      }
       const deltas = compareKsvxCars(rekartRun.car, refCar, { tolerance });
       comparisons.push({
         kind: "engine-rollout",
@@ -390,6 +590,9 @@ export async function compareKsvx({
         referenceCar: refCar,
         byoaPackDir,
       });
+      if (extRun.warnings && extRun.warnings.length > 0) {
+        warnings.push(...extRun.warnings);
+      }
       const deltas = compareKsvxCars(extRun.car, refCar, { tolerance });
       comparisons.push({
         kind: "engine-rollout",
@@ -425,6 +628,7 @@ export async function compareKsvx({
     ksvxSchema: KSVX_SCHEMA,
     createdAt: new Date().toISOString(),
     ok: comparisons.length > 0 && comparisons.every((c) => c.deltas.ok),
+    warnings,
     reference: {
       ...summarizeKsvxDoc(refDoc),
       carIndex: referenceCarIndex,
@@ -447,6 +651,116 @@ export async function compareKsvx({
   };
 }
 
+function resolveContainedSuiteFile(baseDir, relPath) {
+  if (typeof relPath !== "string" || !relPath.trim()) {
+    throw new Error(`Invalid manifest entry file path: ${JSON.stringify(relPath)}`);
+  }
+  const root = path.resolve(baseDir);
+  if (path.isAbsolute(relPath)) {
+    throw new Error(`Path traversal rejected (absolute path in manifest): ${relPath}`);
+  }
+  const full = path.resolve(root, relPath);
+  if (full !== root && !full.startsWith(root + path.sep)) {
+    throw new Error(`Path traversal rejected in suite manifest: ${relPath}`);
+  }
+  return full;
+}
+
+function collectKsvxFilesFromSuite(suitePath) {
+  const resolved = path.resolve(suitePath);
+  const st = fs.statSync(resolved);
+  if (st.isDirectory()) {
+    const manifestPath = path.join(resolved, "manifest.json");
+    if (fs.existsSync(manifestPath)) {
+      const man = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (Array.isArray(man.replays) && man.replays.length > 0) {
+        return man.replays.map((entry) => resolveContainedSuiteFile(resolved, entry && entry.file));
+      }
+    }
+    return fs
+      .readdirSync(resolved)
+      .filter((name) => name.endsWith(".ksvx"))
+      .sort()
+      .map((name) => path.join(resolved, name));
+  }
+  if (resolved.endsWith(".json")) {
+    const man = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    if (Array.isArray(man.replays) && man.replays.length > 0) {
+      const baseDir = path.dirname(resolved);
+      return man.replays.map((entry) => resolveContainedSuiteFile(baseDir, entry && entry.file));
+    }
+  }
+  if (resolved.endsWith(".ksvx")) {
+    return [resolved];
+  }
+  throw new Error(`Unsupported --suite path: ${suitePath}`);
+}
+
+export async function compareKsvxSuite({
+  suitePath,
+  runRekart = true,
+  compareEnginePath = null,
+  compareEngineModule = null,
+  byoaPackDir = null,
+  tolerance = 0,
+  outReportPath = null,
+} = {}) {
+  const files = collectKsvxFilesFromSuite(suitePath);
+  if (files.length === 0) {
+    throw new Error(`No .ksvx files found in suite: ${suitePath}`);
+  }
+  const cases = [];
+  for (const filePath of files) {
+    const refText = fs.readFileSync(filePath, "utf8");
+    const res = await compareKsvx({
+      referenceDoc: refText,
+      runRekart,
+      compareEnginePath,
+      compareEngineModule,
+      byoaPackDir,
+      tolerance,
+    });
+    const { ghostKsvxDoc: _omit, ...summary } = res;
+    cases.push({
+      file: path.basename(filePath),
+      ...summary,
+    });
+  }
+  const passedCases = cases.filter((c) => c.ok).length;
+  const report = {
+    schema: KSVX_SUITE_COMPARISON_SCHEMA,
+    ksvxSchema: KSVX_SCHEMA,
+    createdAt: new Date().toISOString(),
+    suitePath: path.resolve(suitePath),
+    ok: passedCases === cases.length,
+    totalCases: cases.length,
+    passedCases,
+    failedCases: cases.length - passedCases,
+    cases,
+  };
+  let emittedReportPath = null;
+  if (outReportPath) {
+    emittedReportPath = writeJsonFile(outReportPath, report);
+  }
+  return {
+    ...report,
+    emittedReportPath,
+  };
+}
+
+export function formatKsvxSuiteSummary(suiteReport) {
+  const lines = [
+    `${suiteReport.ok ? "PASS" : "DIFF"} compare-ksvx suite=${path.basename(suiteReport.suitePath)} (${suiteReport.passedCases}/${suiteReport.totalCases} passed)`,
+  ];
+  for (const c of suiteReport.cases || []) {
+    lines.push(`  - ${c.file}: ${formatKsvxComparisonSummary(c).replace(/\n/g, "\n    ")}`);
+  }
+  if (suiteReport.emittedReportPath) {
+    lines.push(`  report: ${suiteReport.emittedReportPath}`);
+  }
+  return lines.join("\n");
+}
+
 export function formatKsvxComparisonSummary(report) {
   const ref = report.reference || {};
   const rateLabel =
@@ -466,6 +780,11 @@ export function formatKsvxComparisonSummary(report) {
       `  [${d.ok ? "MATCH" : "DIFF"}] ${c.label} (engine=${c.engineId}${alignTag}): posRMS=${d.positionRmsM.toFixed(4)}m posMax=${d.positionMaxDeltaM.toFixed(4)}m velMax=${d.velocityMaxDeltaMps.toFixed(4)}m/s oriMax=${d.orientationMaxAngleDeg.toFixed(3)}deg speedMax=${d.speedMaxDeltaKmh.toFixed(3)}km/h driftMax=${d.driftGaugeMaxDelta.toFixed(3)} flagsDiff=${d.totalFlagMismatches}${thr}`
     );
   }
+  if (Array.isArray(report.warnings) && report.warnings.length > 0) {
+    for (const w of report.warnings) {
+      lines.push(`  [WARN] ${w}`);
+    }
+  }
   if (report.emittedGhostKsvxPath) {
     lines.push(`  ghostKsvx : ${report.emittedGhostKsvxPath}`);
   }
@@ -478,6 +797,7 @@ export function formatKsvxComparisonSummary(report) {
 function parseCliArgs(argv) {
   const opts = {
     ref: "",
+    suite: "",
     candidate: "",
     refCar: 0,
     candidateCar: 0,
@@ -493,10 +813,11 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--ref" && argv[i + 1]) opts.ref = argv[++i];
+    else if (a === "--suite" && argv[i + 1]) opts.suite = argv[++i];
     else if (a === "--candidate" && argv[i + 1]) opts.candidate = argv[++i];
     else if (a === "--ref-car" && argv[i + 1]) opts.refCar = Number.parseInt(argv[++i], 10);
     else if (a === "--candidate-car" && argv[i + 1]) opts.candidateCar = Number.parseInt(argv[++i], 10);
-    else if (a === "--byoa-pack" && argv[i + 1]) opts.byoaPack = argv[++i];
+    else if ((a === "--byoa-pack" || a === "--pack") && argv[i + 1]) opts.byoaPack = argv[++i];
     else if ((a === "--compare-engine" || a === "--compare-kartsim") && argv[i + 1]) opts.compareEngine = argv[++i];
     else if (a === "--no-rekart") opts.noRekart = true;
     else if (a === "--tolerance" && argv[i + 1]) opts.tolerance = Number(argv[++i]);
@@ -511,7 +832,7 @@ function parseCliArgs(argv) {
 
 async function runCli() {
   const opts = parseCliArgs(process.argv.slice(2));
-  if (opts.help || !opts.ref) {
+  if (opts.help || (!opts.ref && !opts.suite)) {
     console.log(
       [
         "ReKart Arena — Open .ksvx Physics Evaluation & Cross-Engine Diff CLI",
@@ -523,21 +844,43 @@ async function runCli() {
         "  # Replay inputs from a reference .ksvx on ReKart (+ optional external engine adapter):",
         "  node arena/verify-physics/compare-ksvx.mjs --ref <ref.ksvx> [--byoa-pack <cache-dir>] [--compare-engine <adapter.mjs>] [--emit-ghost-ksvx <diff.ksvx>] [--out <report.json>]",
         "",
+        "  # Batch-evaluate a directory or manifest of golden verified .ksvx replays:",
+        "  node arena/verify-physics/compare-ksvx.mjs --suite arena/verify-physics/golden --byoa-pack ./.rekart-arena-cache [--compare-engine <adapter.mjs>] [--out <report.json>]",
+        "",
         "Options:",
         "  --ref <file.ksvx>             Reference .ksvx (or legacy .replay.json) file",
+        "  --suite <dir|manifest.json>   Evaluate every .ksvx in a directory or golden manifest.json",
         "  --candidate <file.ksvx>       Second .ksvx file to compare directly (skips engine rollout)",
         "  --ref-car <index>             Car index in --ref (default: 0)",
         "  --candidate-car <index>       Car index in --candidate (default: 0)",
-        "  --byoa-pack <cache-dir>       Local BYOA pack directory for official tracks/karts",
+        "  --byoa-pack <cache-dir>       Local BYOA pack directory for official tracks/karts (alias: --pack)",
         "  --compare-engine <file.mjs>   External engine adapter exporting createSession(opts) (alias: --compare-kartsim)",
         "  --no-rekart                   Skip ReKart rollout when evaluating --compare-engine alone",
         "  --tolerance <num>             Numeric pass tolerance (default: 0)",
         "  --emit-ghost-ksvx <out.ksvx>  Export multi-car ghost .ksvx for visual 3D Replay Studio diffing",
-        "  --out <report.json>           Write structured rekart-ksvx-comparison/v1 JSON report",
+        "  --out <report.json>           Write structured JSON comparison report",
         "  --json                        Print machine-readable JSON output",
       ].join("\n")
     );
     process.exit(opts.help ? 0 : 1);
+  }
+
+  if (opts.suite) {
+    const suiteRes = await compareKsvxSuite({
+      suitePath: opts.suite,
+      runRekart: !opts.noRekart,
+      compareEnginePath: opts.compareEngine || null,
+      byoaPackDir: opts.byoaPack || null,
+      tolerance: opts.tolerance,
+      outReportPath: opts.out || null,
+    });
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(suiteRes, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatKsvxSuiteSummary(suiteRes)}\n`);
+    }
+    if (!suiteRes.ok) process.exit(1);
+    return;
   }
 
   const refText = fs.readFileSync(path.resolve(opts.ref), "utf8");

@@ -745,6 +745,12 @@ function quatAngleDeg(a, b) {
   const bx = finiteOr(b[1], 0);
   const by = finiteOr(b[2], 0);
   const bz = finiteOr(b[3], 0);
+  if (
+    (aw === bw && ax === bx && ay === by && az === bz) ||
+    (aw === -bw && ax === -bx && ay === -by && az === -bz)
+  ) {
+    return 0;
+  }
   const na = Math.hypot(aw, ax, ay, az) || 1;
   const nb = Math.hypot(bw, bx, by, bz) || 1;
   const dot = Math.min(1, Math.abs((aw * bw + ax * bx + ay * by + az * bz) / (na * nb)));

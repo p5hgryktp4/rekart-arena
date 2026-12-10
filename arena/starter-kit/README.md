@@ -32,7 +32,7 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 ## Starter Templates & Reference Guides
 
 1. **`01_rule_bot/`** — Minimal deterministic rule-following smoke test (`sampler.mjs` + valid 112-MAC `model.onnx`). Passes `rekart-arena verify` out of the box.
-2. **`02_bc_colab/`** — Behavioral cloning pipeline (`sampler.mjs` ego-frame future waypoints + `bc_train_and_export.py` + `colab_quickstart.ipynb` + `requirements.txt`) exporting ONNX Opset 17 + optional INT8 quantization.
+2. **`02_bc_colab/`** — Behavioral cloning pipeline (`sampler.mjs` ego-frame future waypoints + zero-dependency `extract-ksvx-dataset.mjs` / `rekart-arena bc` + PyTorch `bc_train_and_export.py --ksvx` + `colab_quickstart.ipynb`) that trains directly from the 10 verified golden `.ksvx` replays (`arena/verify-physics/golden/village_R01.ksvx`, etc.) and exports ONNX Opset 17 + optional INT8 quantization.
 3. **`03_rl_vecenv/`** — Sampler-pluggable parallel Node.js `vec_env.mjs` driving `N` concurrent live `rekart_phys.wasm` (or BYOE `kartsim`) instances at `16 ms` (`62.5 Hz`) with a minimal progress-only baseline reward, clean PPO baseline `train_ppo.py`, `export_onnx.py`, plus `sampler.mjs` (`lidar_1d`), `sampler_2d_grid.mjs` (`grid_2d`), and `sampler_minimal_state.mjs` (`minimal_state`).
 4. **[KARTSIM-BYOE.md](./KARTSIM-BYOE.md)** — Copyable external KartSim secondary engine wrapper contract & `kartsim:*` separate leaderboard guide.
 5. **[../byoa/BYOA-SCHEMA.md](../byoa/BYOA-SCHEMA.md)** — Complete intermediate BYOA AssetPack schema, canonical SHA-256 verification algorithm, and `--extractor` hook contract.
@@ -70,6 +70,10 @@ node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler li
 node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler minimal_state
 node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler waypoints_ego
 node arena/starter-kit/03_rl_vecenv/vec_env.mjs --envs 4 --steps 64 --sampler ./path/to/my_sampler.mjs
+
+# Run zero-dependency Behavioral Cloning directly from verified golden village_R01.ksvx (no PyTorch needed)
+node arena/cli/rekart-arena.mjs bc --ksvx arena/verify-physics/golden/village_R01.ksvx --train-out ./my_bc_bot --team my-team
+node arena/cli/rekart-arena.mjs verify ./my_bc_bot
 
 # Run zero-dependency starter workflow trainer (default --eval-steps 64 is a minimal pipeline scaffold, not a competitive baseline)
 node arena/cli/rekart-arena.mjs train --sampler minimal_state --steps 1024 --envs 4

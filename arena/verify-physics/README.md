@@ -48,26 +48,35 @@ node arena/verify-physics/run-verify-vectors.mjs
 node arena/verify-physics/run-verify-vectors.mjs --case demo_drift_steer_miniboost_16ms --emit-ksvx ./demo-drift.ksvx
 ```
 
-### 第 2 步：基于 `.ksvx` 对比任意两个引擎（或选手自研引擎）
+### 第 2 步：使用内置 10 条实机验证黄金 `.ksvx`（或任意 `.ksvx`）对比引擎
 
-1. **直接对比任意两份 `.ksvx`**（适用于任意编程语言/任意引擎产出，无需挂载 JS 适配器）：
-   ```sh
-   node arena/verify-physics/compare-ksvx.mjs \
-     --ref ./official_or_engine_a.ksvx \
-     --candidate ./engine_b.ksvx \
-     --emit-ghost-ksvx ./visual-diff.ksvx \
-     --out ./ksvx-diff-report.json
-   ```
-2. **用同一份 `.ksvx` 的按键时间轴（支持任意频率或变步长）驱动 ReKart 与你的外接引擎（`--compare-engine`）**：
-   ```sh
-   node arena/verify-physics/compare-ksvx.mjs \
-     --ref ./reference.ksvx \
-     --byoa-pack ./.rekart-arena-cache \
-     --compare-engine /path/to/my-engine-adapter.mjs \
-     --emit-ghost-ksvx ./three-way-ghost.ksvx \
-     --out ./three-way-diff.json
-   ```
-   输出的 `three-way-ghost.ksvx` 可直接导入本地 3D 回放工坊（`node arena/cli/rekart-arena.mjs dashboard`），同屏对比多车轨迹与遥测状态。
+仓库内置 [`arena/verify-physics/golden/`](./golden/manifest.json)（共 **10 条**在原版经典 PC 客户端实机逐帧验证过的单圈全量遥测 `.ksvx`，含 `village_R01` `50.432 s` 与 9 条 25–34 s 短赛道，覆盖普通竞速、经典池、困难池、滑轨、360° 大回环与动态障碍/可动路面；所有车型严格以 `sha256:<64-hex>` 索引，零商业车型明文与素材）：
+
+```sh
+# 1. 一键批量验证全部 10 条实机黄金 `.ksvx`（自动解析本地 BYOA 赛道、滑轨、动障与 sha256 车型）
+node arena/cli/rekart-arena.mjs compare-ksvx \
+  --suite arena/verify-physics/golden \
+  --byoa-pack ./.rekart-arena-cache
+
+# 2. 用单条黄金 `.ksvx`（如城镇高速公路 village_R01）同时驱动 ReKart 与你的自研引擎，生成 3 车同屏对比 `.ksvx`
+node arena/cli/rekart-arena.mjs compare-ksvx \
+  --ref arena/verify-physics/golden/village_R01.ksvx \
+  --byoa-pack ./.rekart-arena-cache \
+  --compare-engine /path/to/my-engine-adapter.mjs \
+  --emit-ghost-ksvx ./three-way-ghost.ksvx \
+  --out ./three-way-diff.json
+
+# 3. 直接对比任意两份 `.ksvx`（适用于任意编程语言/任意引擎产出，无需挂载 JS 适配器）
+node arena/cli/rekart-arena.mjs compare-ksvx \
+  --ref ./official_or_engine_a.ksvx \
+  --candidate ./engine_b.ksvx \
+  --emit-ghost-ksvx ./visual-diff.ksvx \
+  --out ./ksvx-diff-report.json
+```
+
+生成的 `three-way-ghost.ksvx`（以及 `golden/*.ksvx` 本身）均可直接导入本地 3D 回放工坊（`node arena/cli/rekart-arena.mjs dashboard`），同屏逐帧复盘多车轨迹与遥测状态；同时这 10 条 `.ksvx` 也可直接作为行为克隆（BC）入门训练数据（见 [`arena/starter-kit/02_bc_colab/README.md`](../starter-kit/02_bc_colab/README.md)）。
+
+> **客户端版本差异提示**：每条黄金 `.ksvx` 均在 `meta` 中记录了 `trackPhysicsSha256` 与 `kartPhysicsSha256`。若你本地安装的官方客户端版本与录制基线略有差异，`compare-ksvx` 会输出非阻断提示，帮助你区分“客户端版本参数变化”与“物理引擎实现差异”。
 
 ### 第 3 步：固定按键向量双引擎吞吐与偏差对比
 

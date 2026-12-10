@@ -291,6 +291,7 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
     result = importKsvxToReplay({
       ksvxText,
       fileName: path.basename(ksvxPath),
+      packDir,
       outDir: replaysDir,
       replayId: opts.outId,
     });

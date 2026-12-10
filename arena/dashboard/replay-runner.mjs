@@ -46,7 +46,7 @@ import {
   stepKartPairCollision,
 } from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
 import { trackSceneTransform } from "../../WebClient/public/engine/rekart-phys-track.js";
-import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
+import { loadByoaTrackRuntime, resolveByoaKartSpec } from "../byoa/track-runtime.mjs";
 import {
   GHOST_FLAGS,
   frameCount,
@@ -1565,6 +1565,7 @@ export function importKsvToReplay({
 export function importKsvxToReplay({
   ksvxText,
   fileName = "imported.ksvx",
+  packDir = null,
   outDir = null,
   replayId = null,
 } = {}) {
@@ -1596,10 +1597,34 @@ export function importKsvxToReplay({
     throw new Error(`Invalid replayId: "${candidateId}"`);
   }
 
+  const resolvedCars = Array.isArray(parsed.doc.cars)
+    ? parsed.doc.cars.map((car) => {
+        if (!packDir) return car;
+        const kId = typeof car.kartId === "string" ? car.kartId.trim() : "";
+        if (kId === "demo_kart") return car;
+        const isHashRef = kId.toLowerCase().startsWith("sha256:");
+        const meta = parsed.doc.meta && typeof parsed.doc.meta === "object" ? parsed.doc.meta : {};
+        const useMetaFallback = isHashRef || !kId;
+        if (useMetaFallback && (isHashRef || meta.kartIdSha256 || meta.kartPhysicsSha256)) {
+          const hit = resolveByoaKartSpec({
+            packDir,
+            kartId: kId || null,
+            kartIdSha256: meta.kartIdSha256 || null,
+            kartPhysicsSha256: meta.kartPhysicsSha256 || null,
+          });
+          if (hit && hit.kartId) {
+            return { ...car, kartId: hit.kartId };
+          }
+        }
+        return car;
+      })
+    : [];
+
   const normalized = {
     ...parsed.doc,
     schema: parsed.doc.schema || KSVX_SCHEMA,
     replayId: candidateId,
+    cars: resolvedCars,
     meta: {
       ...(parsed.doc.meta || {}),
       importedFileName: path.basename(String(fileName || "imported.ksvx")),

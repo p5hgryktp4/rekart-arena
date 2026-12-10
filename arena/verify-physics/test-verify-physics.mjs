@@ -15,6 +15,7 @@
  */
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +26,19 @@ import {
   isExcludedCrossoverTrack,
   loadDefaultOfficialHashes,
 } from "../byoa/official-hashes.mjs";
+import {
+  KART_ID_SHA256_PREFIX,
+  resolveByoaKartSpec,
+} from "../byoa/track-runtime.mjs";
+import { hashKartId, hashKartPhysics } from "../byoa/canonical-hash.mjs";
+import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
+import {
+  collectKsvxPaths,
+  exportJsBcSubmission,
+  extractDatasetFromKsvx,
+  trainJsBehavioralCloning,
+  writeNpzDataset,
+} from "../starter-kit/02_bc_colab/extract-ksvx-dataset.mjs";
 import {
   DEFAULT_VECTORS_PATH,
   REPO_ROOT,
@@ -48,7 +62,10 @@ import {
 } from "./ksvx-codec.mjs";
 import {
   KSVX_COMPARISON_SCHEMA,
+  KSVX_SUITE_COMPARISON_SCHEMA,
   compareKsvx,
+  compareKsvxSuite,
+  orientationWxyzToBasis,
 } from "./compare-ksvx.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -641,16 +658,275 @@ export async function createSession() {
   }
 }
 
+async function testGoldenVerifiedKsvxSuiteAndWiring() {
+  const goldenDir = path.join(__dirname, "golden");
+  const manifestPath = path.join(goldenDir, "manifest.json");
+  assert.strictEqual(fs.existsSync(manifestPath), true, "golden/manifest.json must exist");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.strictEqual(manifest.schema, "rekart-golden-ksvx-index/v1");
+  assert.strictEqual(manifest.count, 10, "golden suite must contain exactly 10 verified replays");
+  assert.strictEqual(manifest.replays.length, 10);
+
+  const officialHashes = loadDefaultOfficialHashes();
+  let sawVillageR01 = false;
+  for (const entry of manifest.replays) {
+    const filePath = path.join(goldenDir, entry.file);
+    assert.strictEqual(fs.existsSync(filePath), true, `Missing golden replay file: ${entry.file}`);
+    const text = fs.readFileSync(filePath, "utf8");
+    const actualBytes = Buffer.byteLength(text, "utf8");
+    const actualSha = crypto.createHash("sha256").update(text, "utf8").digest("hex");
+    assert.strictEqual(actualBytes, entry.bytes, `${entry.file} byte length mismatch`);
+    assert.strictEqual(actualSha, entry.sha256, `${entry.file} sha256 mismatch`);
+
+    const parsed = parseKsvxText(text);
+    assert.strictEqual(parsed.ok, true, `${entry.file} invalid .ksvx: ${parsed.errors.join("; ")}`);
+    const doc = parsed.doc;
+    assert.strictEqual(doc.schema, KSVX_SCHEMA);
+    assert.strictEqual(doc.trackId, entry.trackId);
+    assert.strictEqual(doc.laps, 1);
+    assert.strictEqual(doc.stepDtMs, 32);
+    assert.strictEqual(doc.durationMs, entry.durationMs);
+    assert.strictEqual(doc.cars.length, 1);
+    assert.strictEqual(doc.cars[0].frames.length, entry.frames);
+    assert.strictEqual(doc.cars[0].finished, true);
+    assert.strictEqual(doc.cars[0].finishMs, entry.durationMs);
+    assert.ok(
+      doc.cars[0].kartId.startsWith(KART_ID_SHA256_PREFIX) &&
+        HEX64_RX.test(doc.cars[0].kartId.slice(KART_ID_SHA256_PREFIX.length)),
+      `${entry.file} must reference kart strictly via sha256:<64-hex>`
+    );
+    assert.strictEqual(doc.meta.verifiedOnOriginalClient, true);
+    assert.strictEqual(doc.meta.standingStart, true);
+    assert.match(doc.meta.kartIdSha256, HEX64_RX);
+    assert.match(doc.meta.kartPhysicsSha256, HEX64_RX);
+    assert.strictEqual(isExcludedCrossoverTrack(doc.trackId), false);
+    assert.ok(officialHashes.tracks[doc.trackId], `${doc.trackId} must exist in official-hashes.json`);
+    assert.strictEqual(doc.meta.trackPhysicsSha256, officialHashes.tracks[doc.trackId].sha256);
+
+    if (doc.trackId === "village_R01") {
+      sawVillageR01 = true;
+      assert.strictEqual(doc.durationMs, 50432);
+      assert.strictEqual(doc.cars[0].frames.length, 1577);
+    }
+  }
+  assert.strictEqual(sawVillageR01, true, "golden suite must include village_R01 (50.432 s)");
+
+  // Basis derivation check (identity + ~180 deg yaw)
+  const idBasis = orientationWxyzToBasis([1, 0, 0, 0]);
+  assert.deepStrictEqual(idBasis.right, [1, 0, 0]);
+  assert.deepStrictEqual(idBasis.forward, [0, -1, 0]);
+  assert.deepStrictEqual(idBasis.up, [0, 0, 1]);
+  const yawBasis = orientationWxyzToBasis([-0.0004605852300301194, 0, 0, 0.9999998807907104]);
+  assert.ok(Math.abs(yawBasis.right[0] + 1) < 1e-4);
+  assert.ok(Math.abs(yawBasis.forward[1] - 1) < 1e-4);
+  assert.ok(Math.abs(yawBasis.up[2] - 1) < 1e-6);
+
+  // Privacy-preserving kartIdSha256 & symlink resolution in resolveByoaKartSpec
+  const tmpPack = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-vphys-kart-"));
+  try {
+    const kartsDir = path.join(tmpPack, "karts");
+    const targetDir = path.join(tmpPack, "store");
+    fs.mkdirSync(kartsDir, { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    const demoKartPath = path.join(REPO_ROOT, "WebClient", "public", "assets", "demo-pack", "karts", "demo_kart.json");
+    const demoKartObj = JSON.parse(fs.readFileSync(demoKartPath, "utf8"));
+    const realFile = path.join(targetDir, "sample_ref_kart.json");
+    fs.writeFileSync(realFile, JSON.stringify(demoKartObj), "utf8");
+    fs.symlinkSync(realFile, path.join(kartsDir, "sample_ref_kart.json"));
+    // Place stray/malformed JSON files in karts/ to verify resilient two-pass scan
+    fs.writeFileSync(path.join(kartsDir, "a_index.json"), JSON.stringify(["not-a-kart"]), "utf8");
+    fs.writeFileSync(path.join(kartsDir, "a_corrupt.json"), "{ invalid json", "utf8");
+    const expectedIdHash = hashKartId("sample_ref_kart");
+    const expectedPhysHash = hashKartPhysics(demoKartObj);
+    const hitById = resolveByoaKartSpec({
+      packDir: tmpPack,
+      kartId: `${KART_ID_SHA256_PREFIX}${expectedIdHash}`,
+      kartPhysicsSha256: expectedPhysHash,
+    });
+    assert.ok(hitById, "resolveByoaKartSpec must resolve symlinked kart by sha256:<idHash>");
+    assert.strictEqual(hitById.kartId, "sample_ref_kart");
+    assert.strictEqual(hitById.matchedBy, "kartIdSha256");
+    assert.strictEqual(hitById.physicsHashMatched, true);
+
+    const hitByPhys = resolveByoaKartSpec({
+      packDir: tmpPack,
+      kartId: `${KART_ID_SHA256_PREFIX}${"0".repeat(64)}`,
+      kartPhysicsSha256: expectedPhysHash,
+    });
+    assert.ok(hitByPhys, "resolveByoaKartSpec must fall back to kartPhysicsSha256 match");
+    assert.strictEqual(hitByPhys.kartId, "sample_ref_kart");
+    assert.strictEqual(hitByPhys.matchedBy, "kartPhysicsSha256");
+
+    // Multi-car safety: explicit demo_kart must NEVER be overwritten by doc-level kartIdSha256
+    const demoNotOverwritten = resolveByoaKartSpec({
+      packDir: tmpPack,
+      kartId: "demo_kart",
+      kartIdSha256: expectedIdHash,
+      kartPhysicsSha256: expectedPhysHash,
+    });
+    assert.strictEqual(demoNotOverwritten, null, "demo_kart must not be overwritten by doc-level hashes");
+
+    // Multi-car safety: car-level sha256:<otherHash> must take priority over doc-level kartIdSha256
+    const otherCarMiss = resolveByoaKartSpec({
+      packDir: tmpPack,
+      kartId: `${KART_ID_SHA256_PREFIX}${"f".repeat(64)}`,
+      kartIdSha256: expectedIdHash,
+    });
+    assert.strictEqual(otherCarMiss, null, "per-car sha256 ref must override doc-level kartIdSha256");
+
+    // Path traversal rejection in suite manifest.json
+    const badSuiteDir = path.join(tmpPack, "bad_suite");
+    fs.mkdirSync(badSuiteDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(badSuiteDir, "manifest.json"),
+      JSON.stringify({ replays: [{ file: "../escape.ksvx" }] }),
+      "utf8"
+    );
+    await assert.rejects(
+      () => compareKsvxSuite({ suitePath: badSuiteDir }),
+      /Path traversal rejected/
+    );
+    assert.throws(() => collectKsvxPaths([badSuiteDir]), /Path traversal rejected/);
+  } finally {
+    fs.rmSync(tmpPack, { recursive: true, force: true });
+  }
+
+  // Fail-closed when official golden .ksvx is replayed without --byoa-pack
+  const v01Text = fs.readFileSync(path.join(goldenDir, "village_R01.ksvx"), "utf8");
+  await assert.rejects(
+    () => compareKsvx({ referenceDoc: v01Text, runRekart: true, byoaPackDir: null }),
+    /requires official track "village_R01"/
+  );
+
+  // Full live 10/10 exact 0-diff verification when local runtime assets are installed
+  const localAssetsDir = path.join(REPO_ROOT, "WebClient", "public", "assets");
+  if (fs.existsSync(path.join(localAssetsDir, "tracks", "village_R01.ktkz"))) {
+    const suiteRes = await compareKsvxSuite({
+      suitePath: goldenDir,
+      byoaPackDir: localAssetsDir,
+      runRekart: true,
+      tolerance: 0,
+    });
+    assert.strictEqual(suiteRes.schema, KSVX_SUITE_COMPARISON_SCHEMA);
+    assert.strictEqual(suiteRes.ok, true, "All 10 golden .ksvx replays must match rekart_phys with 0 delta");
+    assert.strictEqual(suiteRes.passedCases, 10);
+    assert.strictEqual(suiteRes.failedCases, 0);
+    for (const c of suiteRes.cases) {
+      const d = c.comparisons[0].deltas;
+      assert.strictEqual(d.positionMaxDeltaM, 0, `${c.file} posMax must be 0`);
+      assert.strictEqual(d.velocityMaxDeltaMps, 0, `${c.file} velMax must be 0`);
+      assert.strictEqual(d.orientationMaxAngleDeg, 0, `${c.file} oriMax must be 0`);
+      assert.strictEqual(d.speedMaxDeltaKmh, 0, `${c.file} speedMax must be 0`);
+      assert.strictEqual(d.driftGaugeMaxDelta, 0, `${c.file} driftMax must be 0`);
+      assert.strictEqual(d.totalFlagMismatches, 0, `${c.file} flagsDiff must be 0`);
+    }
+  }
+}
+
+async function testKsvxBehavioralCloningStarterLoop() {
+  const goldenV01 = path.join(__dirname, "golden", "village_R01.ksvx");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-vphys-bc-"));
+  try {
+    // 1. Zero-BYOA extraction directly from golden/village_R01.ksvx
+    const ds = await extractDatasetFromKsvx({ ksvxPaths: [goldenV01] });
+    assert.strictEqual(ds.sampleCount, 1576);
+    assert.strictEqual(ds.obsDim, 32);
+    assert.strictEqual(ds.obs.length, 1576 * 32);
+    assert.strictEqual(ds.actionMasks.length, 1576);
+    for (let i = 0; i < 64; i += 1) {
+      assert.ok(Number.isFinite(ds.obs[i]), `obs[${i}] must be finite`);
+    }
+
+    // 2. Write valid NumPy .npz archive
+    const npzPath = path.join(tmpRoot, "village_bc.npz");
+    const npzInfo = writeNpzDataset(npzPath, ds);
+    assert.strictEqual(fs.existsSync(npzPath), true);
+    assert.ok(npzInfo.bytes > 200_000);
+    const zipMagic = fs.readFileSync(npzPath).subarray(0, 4);
+    assert.deepStrictEqual(Array.from(zipMagic), [0x50, 0x4b, 0x03, 0x04], ".npz must be a valid ZIP archive");
+
+    // 3. Invalid hyperparameter guards (fail closed against infinite loops / NaN weights)
+    assert.throws(
+      () => trainJsBehavioralCloning({ obs: ds.obs, obsDim: ds.obsDim, actionMasks: ds.actionMasks, batchSize: 0 }),
+      /Invalid batchSize/
+    );
+    assert.throws(
+      () => trainJsBehavioralCloning({ obs: ds.obs, obsDim: ds.obsDim, actionMasks: ds.actionMasks, epochs: 0 }),
+      /Invalid epochs/
+    );
+    assert.throws(
+      () => trainJsBehavioralCloning({ obs: ds.obs, obsDim: ds.obsDim, actionMasks: ds.actionMasks, lr: Number.NaN }),
+      /Invalid lr/
+    );
+
+    // 4. Body-frame angular velocity parity when local BYOA assets are present
+    const localAssetsDir = path.join(REPO_ROOT, "WebClient", "public", "assets");
+    if (fs.existsSync(path.join(localAssetsDir, "tracks", "village_R01.ktkz"))) {
+      const dsExact = await extractDatasetFromKsvx({ ksvxPaths: [goldenV01], packDir: localAssetsDir });
+      assert.strictEqual(dsExact.sampleCount, ds.sampleCount);
+      assert.strictEqual(dsExact.obsDim, 32);
+      let angErrSum = 0;
+      for (let i = 1; i < ds.sampleCount; i += 1) {
+        const off = i * 32;
+        const dwx = (ds.obs[off + 22] - dsExact.obs[off + 22]) * 5;
+        const dwy = (ds.obs[off + 23] - dsExact.obs[off + 23]) * 5;
+        const dwz = (ds.obs[off + 24] - dsExact.obs[off + 24]) * 5;
+        angErrSum += Math.hypot(dwx, dwy, dwz);
+      }
+      const meanAngErr = angErrSum / (ds.sampleCount - 1);
+      assert.ok(
+        meanAngErr < 0.12,
+        `Body-frame angular velocity estimate must closely match live rekart_phys (got mean L2=${meanAngErr.toFixed(4)} rad/s)`
+      );
+    }
+
+    // 5. Zero-PyTorch JS BC training -> ONNX Opset 17 export -> live rekart-arena verify
+    const policy = trainJsBehavioralCloning({
+      obs: ds.obs,
+      obsDim: ds.obsDim,
+      actionMasks: ds.actionMasks,
+      hiddenDim: 32,
+      epochs: 12,
+      batchSize: 64,
+      lr: 5e-3,
+      seed: 42,
+    });
+    assert.ok(policy.bitAccPct >= 80, `Expected JS BC bitAcc >= 80%, got ${policy.bitAccPct}%`);
+
+    const subDir = path.join(tmpRoot, "bc_submission");
+    const exported = exportJsBcSubmission({
+      outDir: subDir,
+      team: "bc-ksvx-test",
+      kartId: "demo_kart",
+      policy,
+    });
+    assert.strictEqual(fs.existsSync(exported.modelPath), true);
+    assert.strictEqual(fs.existsSync(exported.samplerPath), true);
+    assert.strictEqual(fs.existsSync(exported.manifestPath), true);
+
+    const verifyRes = await verifySubmission(subDir, { steps: 32 });
+    assert.strictEqual(
+      verifyRes.ok,
+      true,
+      `JS BC submission must pass verifySubmission: ${JSON.stringify(verifyRes.errors)}`
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await testOfflineDemoVectorsExactZeroDelta();
   await testFlipExpectedValueTriggersMismatch();
   await testCompareKartSimAndDiffReport();
   await testCrossClientProtocolCasesIntegrity();
   await testKsvxCodecAndComparisonPipeline();
+  await testGoldenVerifiedKsvxSuiteAndWiring();
+  await testKsvxBehavioralCloningStarterLoop();
   testDesensitizationSelfCheck();
 
   console.log(
-    "PASS test-verify-physics (3/3 offlineDemoVectors maxAbsDelta=0, numeric+bool flip detection, --compare-kartsim + diff-report/v1, .ksvx codec + compare-ksvx 3-way ghost, 3/3 crossClientProtocolCases official-hashes & zero crossover IP, desensitize=0)"
+    "PASS test-verify-physics (3/3 offlineDemoVectors maxAbsDelta=0, numeric+bool flip detection, --compare-kartsim + diff-report/v1, .ksvx codec + compare-ksvx 3-way ghost, 10/10 golden verified .ksvx suite + kartIdSha256 wiring, .ksvx->BC->ONNX->verify loop, 3/3 crossClientProtocolCases official-hashes & zero crossover IP, desensitize=0)"
   );
 }
 

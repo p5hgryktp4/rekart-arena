@@ -1,0 +1,305 @@
+{
+  "schema": "rekart-golden-ksvx-index/v1",
+  "ksvxSchema": "ksvx/v1.0",
+  "createdAt": "2026-12-10T00:00:00.000Z",
+  "purpose": "10 single-lap full-telemetry .ksvx replays verified bit-exact on local original classic PC client against rekart_phys.wasm, suitable for cross-engine physics parity validation (`compare-ksvx --suite`) and starter Behavioral Cloning training (`bc_train_and_export.py --ksvx`).",
+  "verifiedRekartPhysSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
+  "count": 10,
+  "totalBytes": 2951003,
+  "replays": [
+    {
+      "trackId": "village_R01",
+      "display": "城镇 高速公路",
+      "names": {
+        "zh": "城镇 高速公路",
+        "ko": "빌리지 고가의 질주",
+        "en": "Village Expressway"
+      },
+      "file": "village_R01.ksvx",
+      "bytes": 452975,
+      "sha256": "af6453b79b473ef94ce55168496e2aee8a29f49d702022cf8884cf1b3c10158b",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 50432,
+      "frames": 1577,
+      "avgSpeedKmh": 253.54,
+      "maxSpeedKmh": 293.67,
+      "pools": [
+        "single_tt",
+        "classic_tt",
+        "all_tt"
+      ],
+      "hasRail": true,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 12,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "brodi_R02",
+      "display": "未来工厂 危险工厂",
+      "names": {
+        "zh": "未来工厂 危险工厂",
+        "ko": "브로디 위험한 프레스 공장",
+        "en": "Brodi Perilous Press Plant"
+      },
+      "file": "brodi_R02.ksvx",
+      "bytes": 228498,
+      "sha256": "f363df2054ef8f3ec1eed3a5cb00c8fced340c01b67d0d3d9e9889201cd90fb3",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 25568,
+      "frames": 800,
+      "avgSpeedKmh": 240.45,
+      "maxSpeedKmh": 324.18,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 60,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "48767cb43f06c2c617b9fe4b0616daf79eea1f594ce1e51951688bda1c57387d",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "village_R10",
+      "display": "城镇 破碎手指",
+      "names": {
+        "zh": "城镇 破碎手指",
+        "ko": "빌리지 파괴된 손가락",
+        "en": "Village Shattered Finger"
+      },
+      "file": "village_R10.ksvx",
+      "bytes": 261644,
+      "sha256": "fcdf79ff1b84ea38f13d9ea6ae1e4fabd4b565b113837bf285a9d062ea86c635",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 28576,
+      "frames": 894,
+      "avgSpeedKmh": 208.96,
+      "maxSpeedKmh": 278.8,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 95,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "ecc434e034fdfb97619391914f351186391169aade56ee581043ef9cabb009a3",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "tomb_R01",
+      "display": "墓地 骷髅手指",
+      "names": {
+        "zh": "墓地 骷髅手指",
+        "ko": "공동묘지 해골 손가락",
+        "en": "Cemetery Skeleton Finger"
+      },
+      "file": "tomb_R01.ksvx",
+      "bytes": 261429,
+      "sha256": "8dadf4f91f14b80a38342af0b8be8578ef0ae1605ecad5aee229c175435366a0",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 28704,
+      "frames": 898,
+      "avgSpeedKmh": 196.47,
+      "maxSpeedKmh": 296.65,
+      "pools": [
+        "classic_tt",
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 24,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "nymph_R02",
+      "display": "精灵 木桶惊险跳跃",
+      "names": {
+        "zh": "精灵 木桶惊险跳跃",
+        "ko": "님프 통나무 아슬아슬 점프",
+        "en": "Nymph Thrilling Log Jump"
+      },
+      "file": "nymph_R02.ksvx",
+      "bytes": 279378,
+      "sha256": "1fd8dd51a65e58707bdff86f5c16c7cf7f47f869367ac0fc537e9207661f7115",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 30752,
+      "frames": 962,
+      "avgSpeedKmh": 233.24,
+      "maxSpeedKmh": 385.35,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 24,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "1dbabbd3dd8da5bfe33a95c9c7e894a623ec78a7ee205210972f6de6ce80451e",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "park_R01",
+      "display": "游乐场 360塔楼",
+      "names": {
+        "zh": "游乐场 360塔楼",
+        "ko": "놀이동산 360 타워",
+        "en": "Theme Park 360 Tower"
+      },
+      "file": "park_R01.ksvx",
+      "bytes": 272671,
+      "sha256": "c09ad895172b71a84da38608ca1447fce11cfbb1d0f9853ed74ce437169e243e",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 30880,
+      "frames": 966,
+      "avgSpeedKmh": 247.63,
+      "maxSpeedKmh": 350.35,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": true,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 68,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "2f3b41e9d6339cf53f3cade76ec496c687e4d5fc8c1b910c586d577ad8557051",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "mine_R02",
+      "display": "矿山 盘旋电车轨道",
+      "names": {
+        "zh": "矿山 盘旋电车轨道",
+        "ko": "광산 아슬아슬 궤도 전차",
+        "en": "Mine Precarious Tramway"
+      },
+      "file": "mine_R02.ksvx",
+      "bytes": 284641,
+      "sha256": "7cb7b8a5585e2de5faf2b3385e3a866c701a1f4740acd130799a7d16c6f13ee7",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 31488,
+      "frames": 985,
+      "avgSpeedKmh": 241.39,
+      "maxSpeedKmh": 349.55,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": true,
+      "obstacleCount": 76,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "425e3d51d0f5c3155b5ceb98e5dc5cac23db644fc6db926b663323381ae7b27d",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "moonhill_R04",
+      "display": "月光之城 市厅广场",
+      "names": {
+        "zh": "月光之城 市厅广场",
+        "ko": "문힐시티 지피의 시청광장",
+        "en": "Moonhill City Hall Plaza"
+      },
+      "file": "moonhill_R04.ksvx",
+      "bytes": 289648,
+      "sha256": "531f1780fa848a47dfa3d4169fcd5ee9a2568531cdc333737ddf4879a7e5d499",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 31648,
+      "frames": 990,
+      "avgSpeedKmh": 251.46,
+      "maxSpeedKmh": 287.4,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 40,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "20feb44d8331b26fce6fc3a2a6f095d60fa563db25ca1a1795dd62ee9378bc37",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "world_R04",
+      "display": "环游世界 环球赛道",
+      "names": {
+        "zh": "环游世界 环球赛道",
+        "ko": "더 월드",
+        "en": "The World"
+      },
+      "file": "world_R04.ksvx",
+      "bytes": 307845,
+      "sha256": "fd0a04f8b1ca1092faa806d2a85e4bf7c560998cc5551d3af0aafeea5843dd58",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 34016,
+      "frames": 1064,
+      "avgSpeedKmh": 247.44,
+      "maxSpeedKmh": 290.33,
+      "pools": [
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": false,
+      "obstacleCount": 42,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "a1ddcc5acec819fcd89d9243d5b5bb007514f288002118c8d92b44ea71f68511",
+      "verifiedOnOriginalClient": true
+    },
+    {
+      "trackId": "mine_R04",
+      "display": "矿山 斜坡捷径",
+      "names": {
+        "zh": "矿山 斜坡捷径",
+        "ko": "광산 3개의 지름길",
+        "en": "Mine Three Shortcuts"
+      },
+      "file": "mine_R04.ksvx",
+      "bytes": 312274,
+      "sha256": "c88cc111a9028fadd6513f2f62dbfe8c1330982387174467c546c9c8970f7132",
+      "laps": 1,
+      "stepDtMs": 32,
+      "sampleRateHz": 31.25,
+      "durationMs": 34368,
+      "frames": 1075,
+      "avgSpeedKmh": 206.66,
+      "maxSpeedKmh": 275.06,
+      "pools": [
+        "hard_tt",
+        "all_tt"
+      ],
+      "hasRail": false,
+      "hasMovableTrackMeshes": true,
+      "obstacleCount": 39,
+      "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
+      "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
+      "trackPhysicsSha256": "b72c72e77760c2ef77ac79b6c181733c9c264efd9aa0880fd2a5610679b659e1",
+      "verifiedOnOriginalClient": true
+    }
+  ]
+}

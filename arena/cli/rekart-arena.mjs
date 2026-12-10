@@ -7,6 +7,7 @@
  *   rekart-arena init      [args...] -> BYOA local asset init & SHA-256 verification
  *   rekart-arena convert   [args...] -> Zero-key converter for locally unpacked geometry (.1s/.ktrk/JSON -> BYOA pack)
  *   rekart-arena train     [args...] -> Zero-dependency starter policy trainer (exports verified submission)
+ *   rekart-arena bc        [args...] -> Extract .ksvx BC dataset (.npz) & optional zero-PyTorch JS BC trainer
  *   rekart-arena dashboard [args...] -> Local Training Control Panel (http://127.0.0.1:4180/)
  *   rekart-arena replay       [args...] -> Record AI replay (.ksvx) or import .ksvx/.ksv & open Local Replay Studio
  *   rekart-arena compare-ksvx [args...] -> Compare .ksvx telemetry across Official Client / ReKart / external engines
@@ -31,6 +32,7 @@ const SUBCOMMAND_SCRIPTS = Object.freeze({
   init: path.resolve(__dirname, "..", "byoa", "rekart-arena-init.mjs"),
   convert: path.resolve(__dirname, "..", "byoa", "convert-unpacked.mjs"),
   train: path.resolve(__dirname, "..", "dashboard", "train-starter.mjs"),
+  bc: path.resolve(__dirname, "..", "starter-kit", "02_bc_colab", "extract-ksvx-dataset.mjs"),
   dashboard: path.resolve(__dirname, "..", "dashboard", "serve-dashboard.mjs"),
   replay: path.resolve(__dirname, "..", "dashboard", "replay-cli.mjs"),
   "compare-ksvx": path.resolve(__dirname, "..", "verify-physics", "compare-ksvx.mjs"),
@@ -53,6 +55,7 @@ Commands:
   init       Initialize local BYOA physics cache (--demo | --pack <dir> | --client-dir <dir>; tolerant across client versions, --strict for exact-only)
   convert    Convert locally unpacked tracks & karts (.1s / param*.xml/.kml/.bml / .ktrk / JSON) into BYOA pack (zero keys)
   train      Run zero-dependency starter RL training on local rekart_phys.wasm and export submission
+  bc         Extract .npz dataset from .ksvx replays & optional zero-PyTorch BC training + ONNX export
   dashboard  Launch local browser Training Control Panel (progress bar, curves, start/stop & verify)
   replay       Record AI replay (.ksvx) or import .ksvx / .ksv and launch Local Replay Studio
   compare-ksvx Evaluate .ksvx telemetry against ReKart or external physics engines (ghost .ksvx output)
@@ -68,7 +71,8 @@ Examples:
   node arena/cli/rekart-arena.mjs dashboard --port 4180
   node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 600 --no-serve
   node arena/cli/rekart-arena.mjs replay --ksvx ./race.ksvx
-  node arena/cli/rekart-arena.mjs compare-ksvx --ref ./official.ksvx --candidate ./rekart.ksvx --emit-ghost-ksvx ./diff.ksvx
+  node arena/cli/rekart-arena.mjs compare-ksvx --suite arena/verify-physics/golden --byoa-pack ./.rekart-arena-cache
+  node arena/cli/rekart-arena.mjs bc --ksvx arena/verify-physics/golden/village_R01.ksvx --train-out ./my_bc_bot
   node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4
   node arena/cli/rekart-arena.mjs prepare --sampler ./sampler.mjs --model ./model.onnx --team my-team --out ./my_bot --verify
   node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot

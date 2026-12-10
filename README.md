@@ -25,6 +25,8 @@ node arena/cli/rekart-arena.mjs init --demo
 
 # 2. Launch the browser Local Training Control Panel & 3D Replay Studio (http://127.0.0.1:4180/)
 node arena/cli/rekart-arena.mjs dashboard --port 4180
+# Or run zero-dependency Behavioral Cloning directly from verified golden village_R01.ksvx (no PyTorch needed):
+# node arena/cli/rekart-arena.mjs bc --ksvx arena/verify-physics/golden/village_R01.ksvx --train-out ./my_bc_bot
 # Or run the minimal zero-dependency starter workflow trainer (default --eval-steps 128 is a pipeline scaffold, not a competitive baseline):
 # node arena/cli/rekart-arena.mjs train --team my-team --sampler minimal_state --steps 4096 --envs 4
 # Or record a 3D AI replay / multi-car battle / import .ksv and open the 3D Replay Studio:
@@ -118,7 +120,7 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 | **Open `.ksvx` Replay Spec** | [`arena/KSVX-SPEC.md`](./arena/KSVX-SPEC.md) | Versioned (`schema: "ksvx/v1.0"`), arbitrary-frequency & variable-dt 24-field JSON replay/evaluation format, shared codec ([`ksvx-codec.mjs`](./arena/verify-physics/ksvx-codec.mjs)) & cross-engine diff CLI (`compare-ksvx.mjs`) |
 | **BYOA Physics Pack Spec** | [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md) | Zero-key `convert-unpacked.mjs`, canonical SHA-256 verification ([`official-hashes.json`](./arena/byoa/official-hashes.json)), [`track-pools.json`](./arena/byoa/track-pools.json) & [`banned-karts.json`](./arena/byoa/banned-karts.json) |
 | **Model Security Proof** | [`arena/judge/SECURITY-PROOF.md`](./arena/judge/SECURITY-PROOF.md) | How competitors independently verify even organizers cannot read plaintext model weights |
-| **Physics Evaluation & Diff** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | Open `.ksvx` cross-engine evaluation (`compare-ksvx.mjs`, `--compare-engine`) & black-box verification vectors (Official Client is sole ground truth; ReKart is not authoritative) |
+| **Physics Evaluation & Golden `.ksvx`** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | 10 live-verified golden `.ksvx` replays ([`golden/manifest.json`](./arena/verify-physics/golden/manifest.json): `village_R01` `50.432 s` + 9 short tracks), `compare-ksvx --suite` cross-engine diff & black-box verification vectors |
 | **KartSim BYOE Adapter** | [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md) | External headless KartSim wrapper contract & separate `kartsim:*` leaderboard setup |
 | **Platform Architecture** | [`arena/README.md`](./arena/README.md) | Full M0–M6 module overview (`byoa`, `cli`, `judge`, `verify-physics`, `portal`, `registry`, `dashboard`, `api`) |
 | **Registration & Gateway** | [`arena/cli/rekart-arena-register.mjs`](./arena/cli/rekart-arena-register.mjs) | Anonymous Email OTP / GitHub Device Flow CLI + Cloudflare Worker Auth/Token API ([`arena/api/worker.mjs`](./arena/api/worker.mjs)) |
@@ -131,9 +133,9 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 node arena/test-all.mjs
 cd WebClient && npm test
 
-# Run open .ksvx cross-engine evaluation & public physics verification vectors (supports --compare-engine & --emit-ksvx)
+# Run open .ksvx cross-engine evaluation & 10-track verified golden suite (supports --compare-engine & --emit-ksvx)
 node arena/verify-physics/run-verify-vectors.mjs
-node arena/verify-physics/compare-ksvx.mjs --help
+node arena/cli/rekart-arena.mjs compare-ksvx --suite arena/verify-physics/golden --byoa-pack ./.rekart-arena-cache
 
 # Preview the trilingual (zh / en / ko) static portal locally
 node arena/portal/serve-portal.mjs --port 4173
