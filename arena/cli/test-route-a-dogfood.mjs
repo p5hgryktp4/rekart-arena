@@ -608,8 +608,8 @@ function buildFallbackWasiSamplerWasm() {
   // func 4: arena_opp_ptr    (type 3)
   // func 5: arena_out_ptr    (type 3)
   const funcSec = sec(3, vec([[1], [2], [3], [3], [3]]));
-  // Memory section: 4 pages (256 KB)
-  const memSec = sec(5, vec([[0x00, 4]]));
+  // Memory section: 6 pages (384 KB, safely fits static buffers + 256 KB max obs cap)
+  const memSec = sec(5, vec([[0x00, 6]]));
   // Export section
   const exportSec = sec(7, vec([
     [...str("memory"), 0x02, 0],

@@ -283,6 +283,16 @@ function renderCompactWeeklyStrip(weeklyTracks, t) {
   `;
 }
 
+function formatRaceTimeMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return "—";
+  const totalMs = Math.round(n);
+  const minutes = Math.floor(totalMs / 60000);
+  const seconds = Math.floor((totalMs % 60000) / 1000);
+  const millis = totalMs % 1000;
+  return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
+}
+
 function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = {}) {
   const tasFilterObj = t.tasFilters.find((f) => f.id === activeTasFilter) || t.tasFilters[0];
   const filterSuffix = tasFilterObj.id === "all" ? "" : `${t.common.filterPrefix}${tasFilterObj.label}`;
@@ -328,6 +338,34 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         ? lb.emptyBeforeAllTt
         : lb.emptyStage0Battle;
   const collapsedHint = isBeforeAll ? lb.boardsCollapsedHintBeforeAll : lb.boardsCollapsedHint;
+  const rawEntries = Array.isArray(options.leaderboardEntries) ? options.leaderboardEntries : [];
+  const tierById = new Map(tiers.map((tier) => [tier.id, tier]));
+  const effectiveWarmupRankOnly =
+    typeof options.warmupRankOnly === "boolean" ? options.warmupRankOnly : isWarmupTt;
+  const rowsHtml = rawEntries.length > 0
+    ? rawEntries.map((row, idx) => {
+        const parsedRank = Number(row.rank);
+        const rankNum = Number.isFinite(parsedRank) && Math.trunc(parsedRank) >= 1 ? Math.trunc(parsedRank) : idx + 1;
+        const tierObj = tierById.get(row.tier) || tiers[tiers.length - 1] || { id: row.tier || "bronze", label: row.tier || "", color: "#94a3b8" };
+        const tag = String(row.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+        const timeCellHtml = isTimeTrial
+          ? (effectiveWarmupRankOnly
+              ? `<span class="lb-time-hidden">${esc(lb.warmupHiddenTime || "—")}</span>`
+              : `<span class="lb-time-val">${esc(formatRaceTimeMs(row.finishTimeMs))}</span>`)
+          : `<span class="lb-time-val">${esc(Number.isFinite(Number(row.rating)) ? String(Math.round(Number(row.rating))) : "—")}</span>`;
+        return `
+              <tr data-lb-row-rank="${rankNum}">
+                <td class="lb-rank-cell"><span class="lb-rank-num${rankNum >= 1 && rankNum <= 3 ? ` is-top-${rankNum}` : ""}">#${rankNum}</span></td>
+                <td><span class="lb-tier-badge" style="--tier-color: ${esc(tierObj.color)};"><span class="tier-dot" aria-hidden="true"></span>${esc(tierObj.label)}</span></td>
+                <td class="lb-team-cell"><code>${esc(row.team || "")}</code></td>
+                <td class="lb-time-cell">${timeCellHtml}</td>
+                <td><span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(tag)}</span></td>
+              </tr>`;
+      }).join("")
+    : `
+              <tr>
+                <td class="lb-empty-cell" id="leaderboardEmptyState" colspan="5">${esc(emptyText)}</td>
+              </tr>`;
 
   const boardBodyHtml = `
       ${isTimeTrial ? `
@@ -420,10 +458,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <th scope="col">${esc(isTimeTrial ? lb.colTag : lb.colPoolStatus)}</th>
               </tr>
             </thead>
-            <tbody>
-              <tr>
-                <td class="lb-empty-cell" id="leaderboardEmptyState" colspan="5">${esc(emptyText)}</td>
-              </tr>
+            <tbody>${rowsHtml}
             </tbody>
           </table>
         </div>
@@ -766,6 +801,8 @@ function renderLeaderboardView(state, siteConfig, t) {
         weeklyTracks: state.weeklyTracks,
         selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
         scoredSingleTrackIds: state.scoredSingleTrackIds || [],
+        leaderboardEntries: state.leaderboardEntries || [],
+        warmupRankOnly: state.leaderboardWarmupRankOnly,
       })}
 
       ${renderRegisteredTeamsSection(state, siteConfig, t)}
@@ -1108,6 +1145,8 @@ function renderOverviewView(state, siteConfig, t) {
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
+      leaderboardEntries: state.leaderboardEntries || [],
+      warmupRankOnly: state.leaderboardWarmupRankOnly,
     })}</div>` : ""}
   `;
 }
@@ -2201,6 +2240,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     leaderboardExpanded: undefined,
     selectedSingleTrackId: "village_R01",
     scoredSingleTrackIds: [],
+    leaderboardEntries: [],
+    leaderboardWarmupRankOnly: null,
+    leaderboardQueryKey: "",
     trackPools: null,
     trackPoolsLoaded: false,
     weeklyTracks: null,
@@ -2926,7 +2968,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const next = btn.getAttribute("data-tas-filter");
         if (next && next !== state.tasFilter) {
           state.tasFilter = next;
+          state.leaderboardEntries = [];
+          state.leaderboardQueryKey = "";
           rerenderLeaderboard();
+          loadLeaderboardEntries(true);
         }
       });
     }
@@ -2936,7 +2981,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const next = btn.getAttribute("data-board-tab");
         if (next && next !== state.activeBoardId) {
           state.activeBoardId = next;
+          state.leaderboardEntries = [];
+          state.leaderboardQueryKey = "";
           rerenderLeaderboard();
+          loadLeaderboardEntries(true);
         }
       });
     }
@@ -2947,6 +2995,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const cur = state.leaderboardExpanded !== undefined ? Boolean(state.leaderboardExpanded) : started;
         state.leaderboardExpanded = !cur;
         rerenderLeaderboard();
+        if (state.leaderboardExpanded) loadLeaderboardEntries(false);
       });
     }
 
@@ -3269,8 +3318,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (singleTrackSelect) {
       singleTrackSelect.addEventListener("change", () => {
         state.selectedSingleTrackId = singleTrackSelect.value || "village_R01";
+        state.leaderboardEntries = [];
+        state.leaderboardQueryKey = "";
         const badge = document.getElementById("singleTrackSelectedBadge");
         if (badge) badge.textContent = state.selectedSingleTrackId;
+        rerenderLeaderboard();
+        loadLeaderboardEntries(true);
       });
     }
 
@@ -3457,9 +3510,66 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       weeklyTracks: state.weeklyTracks,
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
+      leaderboardEntries: state.leaderboardEntries || [],
+      warmupRankOnly: state.leaderboardWarmupRankOnly,
     });
     const updated = document.getElementById("leaderboardSection");
     bindDynamicEvents(updated);
+  }
+
+  let lbReqSeq = 0;
+  async function loadLeaderboardEntries(force = false) {
+    if (!SITE_CONFIG.apiUrl) return;
+    const board = state.activeBoardId || "tt_single";
+    const stage = resolveCompetitionStage(state);
+    if (board.startsWith("battle_") && stage !== "phase1") {
+      lbReqSeq += 1;
+      state.leaderboardEntries = [];
+      state.leaderboardQueryKey = `${board}|closed`;
+      rerenderLeaderboard();
+      return;
+    }
+    const tas = state.tasFilter || "all";
+    const track = state.selectedSingleTrackId || "village_R01";
+    const queryKey = `${board}|${tas}|${board === "tt_single" ? track : ""}`;
+    if (!force && state.leaderboardQueryKey === queryKey) return;
+    const reqId = ++lbReqSeq;
+    const qs = new URLSearchParams({ board, tas });
+    if (board === "tt_single") qs.set("track", track);
+    try {
+      const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/leaderboard?${qs.toString()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        if (reqId === lbReqSeq) {
+          state.leaderboardEntries = [];
+          state.leaderboardQueryKey = "";
+          rerenderLeaderboard();
+        }
+        return;
+      }
+      const doc = await res.json();
+      if (reqId !== lbReqSeq) return;
+      if (!doc || !doc.ok) {
+        state.leaderboardEntries = [];
+        state.leaderboardQueryKey = "";
+        rerenderLeaderboard();
+        return;
+      }
+      state.leaderboardQueryKey = queryKey;
+      state.leaderboardEntries = Array.isArray(doc.entries) ? doc.entries : [];
+      state.leaderboardWarmupRankOnly = typeof doc.warmupRankOnly === "boolean" ? doc.warmupRankOnly : null;
+      if (Array.isArray(doc.scoredSingleTrackIds) && doc.scoredSingleTrackIds.length > 0) {
+        state.scoredSingleTrackIds = doc.scoredSingleTrackIds;
+      }
+      rerenderLeaderboard();
+    } catch {
+      if (reqId === lbReqSeq) {
+        state.leaderboardEntries = [];
+        state.leaderboardQueryKey = "";
+        rerenderLeaderboard();
+      }
+    }
   }
 
   async function loadRegisteredTeams(force = false) {
@@ -3585,12 +3695,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     mountDrivingDemo();
     if (routeId === "leaderboard") {
       loadRegisteredTeams(false);
+      loadLeaderboardEntries(true);
       loadAuthConfig();
       hydrateOAuthCallbackOrSession();
       mountTurnstileWidget(appEl);
       syncOtpCooldownTimer();
       loadTrackPools();
       loadWeeklyTracks();
+    } else if (routeId === "overview" && isCompetitionStarted(state)) {
+      cleanupTurnstileWidget();
+      syncOtpCooldownTimer();
+      loadLeaderboardEntries(true);
     } else if (routeId === "rules") {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();

@@ -7,8 +7,8 @@
  *   - GitHub OAuth registration gate (`accountAgeDays >= 30 || manualWhitelistApproved`),
  *     strict `1 account = 1 team`, max 5 members per team.
  *   - Strict 1 active battle model per team per battle leaderboard: updating an active
- *     battle model anytime costs `5` compute points (`battle_update`) and immediately
- *     enters the next of the `6` daily full-pool 8-car battle rounds (`DAILY_BATTLE_ROUNDS`).
+ *     battle model anytime costs `5` compute points (`battle_update`) and enters
+ *     the next daily `20:00 UTC+8` 4-round full-pool 8-car battle batch (`DAILY_BATTLE_ROUNDS`).
  *   - Banned kart blacklist enforcement (`kartId` checked before evaluation).
  *   - Ciphertext-only submission retention (plaintext weights rejected) with
  *     one-click irreversible `purgeTeamSubmissions(teamId)` zeroizing stored buffers.
@@ -380,8 +380,8 @@ export function createQuotaLedger({
 
   /**
    * List all currently active battle models for a battle leaderboard (1 per team),
-   * ready to feed into `planDailyBattleSchedule(...)` for the next of the 6 daily
-   * full-pool 8-car battle rounds.
+   * ready to feed into `planDailyBattleSchedule(...)` for the daily 20:00 UTC+8
+   * 4-round full-pool 8-car battle batch.
    */
   function listActiveBattleModels(leaderboardId) {
     const cleanBoardId = String(leaderboardId || "").trim();

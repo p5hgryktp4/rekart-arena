@@ -25,7 +25,33 @@
  *      on Cloudflare Workers and Node.js 22+ tests).
  */
 
-export const API_VERSION = "1.2.0";
+import { assignLeaderboardTiers } from "../judge/tiers.mjs";
+
+export const API_VERSION = "1.3.0";
+export const JUDGE_QUEUE_STANDARD_KEY = "judge_queue:standard";
+export const LEADERBOARD_SCHEMA = "rekart-arena-leaderboard/v1";
+export const MAX_JUDGE_QUEUE_LENGTH = 500;
+export const DEFAULT_JUDGE_LEASE_MS = 10 * 60 * 1000;
+export const MIN_JUDGE_LEASE_MS = 60 * 1000;
+export const MAX_JUDGE_LEASE_MS = 30 * 60 * 1000;
+export const MAX_JUDGE_ATTEMPTS = 3;
+export const PORTAL_TO_API_BOARD = Object.freeze({
+  tt_single: "single_tt",
+  tt_weekly_3: "weekly_tt",
+  tt_classic_12: "classic_tt",
+  tt_hard_19: "hard_tt",
+  tt_all_141: "all_tt",
+  battle_single: "battle_single",
+  battle_classic_12: "battle_classic",
+  battle_hard_19: "battle_hard",
+});
+export const TIME_TRIAL_BOARD_IDS = new Set([
+  "single_tt",
+  "weekly_tt",
+  "classic_tt",
+  "hard_tt",
+  "all_tt",
+]);
 export const PRIVACY_MODE_STANDARD = "standard";
 export const PRIVACY_MODE_CONFIDENTIAL = "confidential";
 export const PRIVACY_MODES = Object.freeze([PRIVACY_MODE_STANDARD, PRIVACY_MODE_CONFIDENTIAL]);
@@ -51,7 +77,7 @@ export const MAX_JSON_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 MiB max on legacy
 export const MAX_JSON_BODY_BYTES = 6 * 1024 * 1024; // 6 MiB max JSON envelope body (covers 4 MiB base64 + header)
 export const MAX_BODY_BYTES = MAX_JSON_BODY_BYTES; // Backward-compatible export alias
 export const MAX_UPLOAD_INIT_BODY_BYTES = 64 * 1024; // 64 KiB max binary upload init metadata JSON
-export const KV_BINARY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per KV part (64 MiB = 8 parts; <= 35 KV subreqs on complete, <= 40 on rollback, ~8-10 MiB peak RAM)
+export const KV_BINARY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per KV part (64 MiB = 8 parts; <= 37 KV subreqs on complete incl. judge enqueue, <= 40 on rollback, ~8-10 MiB peak RAM)
 export const R2_MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per R2 multipart part (>= 5 MiB S3 minimum)
 export const UPLOAD_SESSION_TTL_SECONDS = 3600; // 1 hour to complete uncommitted binary upload
 export const R2_PRESIGNED_TTL_SECONDS = 900; // 15 minutes for direct R2 presigned PUT URL
@@ -1603,6 +1629,17 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId) {
     }
   }
   await store.delete(`meta:${submissionId}`);
+  await removeSubmissionFromJudgeQueue(store, submissionId);
+  if (TIME_TRIAL_BOARD_IDS.has(meta.board)) {
+    const lbKey = leaderboardStorageKey(meta.phase || "phase0_prep", meta.board, meta.trackId);
+    const lbDoc = await kvReadJson(store, lbKey);
+    if (lbDoc && Array.isArray(lbDoc.entries)) {
+      const nextEntries = lbDoc.entries.filter((e) => e && e.submissionId !== submissionId);
+      if (nextEntries.length !== lbDoc.entries.length) {
+        await store.put(lbKey, JSON.stringify({ ...lbDoc, entries: nextEntries }));
+      }
+    }
+  }
   if (meta.team) {
     const idxKey = `team_subs:${meta.team}`;
     const existing = (await kvReadJson(store, idxKey)) || [];
@@ -1613,13 +1650,347 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId) {
   return { ok: true };
 }
 
+export function isConfidentialChannelOpen(env = {}) {
+  const enclaveMode = String(env.ENCLAVE_MODE || "gateway_prep").trim();
+  if (enclaveMode !== "gateway_prep") return true;
+  return String(env.ALLOW_PREP_CONFIDENTIAL || "").trim() === "1";
+}
+
+export function normalizeBoardId(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return null;
+  if (Object.prototype.hasOwnProperty.call(BOARD_COSTS, clean)) return clean;
+  if (Object.prototype.hasOwnProperty.call(PORTAL_TO_API_BOARD, clean)) {
+    return PORTAL_TO_API_BOARD[clean];
+  }
+  return null;
+}
+
+function authenticateJudgeRunnerRequest(req, env) {
+  const secret = String(env.JUDGE_RUNNER_SECRET || "").trim();
+  if (!secret || secret.length < 16) {
+    return {
+      ok: false,
+      status: 503,
+      code: "JUDGE_AUTH_NOT_CONFIGURED",
+      error: "JUDGE_RUNNER_SECRET is not configured on gateway",
+    };
+  }
+  const authHeader = String(req.headers.get("Authorization") || "").trim();
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (!match || !constantTimeStrEqual(match[1], secret)) {
+    return {
+      ok: false,
+      status: 401,
+      code: "JUDGE_AUTH_INVALID",
+      error: "Valid judge runner Bearer secret is required",
+    };
+  }
+  return { ok: true };
+}
+
+function authenticateAdminOrJudgeRequest(req, env) {
+  const apiAdminToken = String(env.API_ADMIN_TOKEN || "").trim();
+  const arenaAdminToken = String(env.ARENA_ADMIN_TOKEN || "").trim();
+  const judgeSecret = String(env.JUDGE_RUNNER_SECRET || "").trim();
+  const hasAny =
+    apiAdminToken.length >= 16 || arenaAdminToken.length >= 16 || judgeSecret.length >= 16;
+  if (!hasAny) {
+    return {
+      ok: false,
+      status: 503,
+      code: "ADMIN_AUTH_NOT_CONFIGURED",
+      error: "Neither API_ADMIN_TOKEN nor JUDGE_RUNNER_SECRET is configured on gateway",
+    };
+  }
+  const authHeader = String(req.headers.get("Authorization") || "").trim();
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (!match) {
+    return { ok: false, status: 401, code: "ADMIN_AUTH_REQUIRED", error: "Bearer secret required" };
+  }
+  const tok = match[1];
+  const okApiAdmin = apiAdminToken.length >= 16 && constantTimeStrEqual(tok, apiAdminToken);
+  const okArenaAdmin = arenaAdminToken.length >= 16 && constantTimeStrEqual(tok, arenaAdminToken);
+  const okJudge = judgeSecret.length >= 16 && constantTimeStrEqual(tok, judgeSecret);
+  if (!okApiAdmin && !okArenaAdmin && !okJudge) {
+    return { ok: false, status: 401, code: "ADMIN_AUTH_INVALID", error: "Invalid admin/judge Bearer secret" };
+  }
+  return { ok: true };
+}
+
+async function enqueueStandardJudgeJob(store, meta) {
+  if (!store || !meta || meta.privacyMode !== PRIVACY_MODE_STANDARD) return;
+  const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
+  const queue = Array.isArray(rawQueue) ? rawQueue : [];
+  if (queue.some((item) => item && item.submissionId === meta.submissionId)) return;
+  queue.push({
+    submissionId: meta.submissionId,
+    board: meta.board,
+    trackId: meta.trackId || null,
+    team: meta.team,
+    phase: meta.phase || "phase0_prep",
+    enqueuedAt: meta.receivedAt,
+    status: "queued",
+    claimedBy: null,
+    claimedAt: null,
+    leaseExpiresAt: 0,
+    attempts: 0,
+  });
+  await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(queue.slice(-MAX_JUDGE_QUEUE_LENGTH)));
+}
+
+async function removeSubmissionFromJudgeQueue(store, submissionId) {
+  if (!store || !submissionId) return;
+  const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
+  if (!Array.isArray(rawQueue) || rawQueue.length === 0) return;
+  const next = rawQueue.filter((item) => item && item.submissionId !== submissionId);
+  if (next.length !== rawQueue.length) {
+    await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(next));
+  }
+}
+
+const GITHUB_REPO_SLUG_RX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, payload) {
+  const repo = String(env.JUDGE_DISPATCH_REPO || "").trim();
+  const token = String(env.GITHUB_DISPATCH_TOKEN || "").trim();
+  if (!repo || !token || !GITHUB_REPO_SLUG_RX.test(repo)) return;
+  const eventType = String(env.JUDGE_DISPATCH_EVENT || "standard_submission_queued").trim() || "standard_submission_queued";
+  const url = `https://api.github.com/repos/${repo}/dispatches`;
+  const promise = Promise.resolve()
+    .then(() =>
+      fetchImpl(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+          "User-Agent": "rekart-arena-api",
+        },
+        body: JSON.stringify({
+          event_type: eventType,
+          client_payload: {
+            submissionId: payload.submissionId,
+            board: payload.board,
+            trackId: payload.trackId || null,
+            team: payload.team,
+          },
+        }),
+      })
+    )
+    .catch(() => {
+      // Non-fatal: cron fallback on the private ops runner will still drain judge_queue:standard.
+    });
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(promise);
+  }
+}
+
+function leaderboardStorageKey(phase, board, trackId) {
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  if (board === "single_tt") {
+    const cleanTrack = String(trackId || DEFAULT_SINGLE_TT_TRACK).trim();
+    return `lb:${cleanPhase}:single_tt:${cleanTrack}`;
+  }
+  return `lb:${cleanPhase}:${board}`;
+}
+
+function scoredTracksStorageKey(phase) {
+  return `lb_scored_tracks:${String(phase || "phase0_prep").trim()}`;
+}
+
+function normalizeTasTag(raw) {
+  const s = String(raw || "AI").trim().toUpperCase();
+  return s === "TAS" ? "TAS" : "AI";
+}
+
+function sanitizeTrackResultsSummary(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 160).map((item) => ({
+    trackId: String((item && item.trackId) || "").slice(0, 64),
+    finished: Boolean(item && item.finished === true),
+    finishTimeMs:
+      item && item.finished === true && Number.isFinite(Number(item.finishTimeMs)) && Number(item.finishTimeMs) > 0
+        ? Math.round(Number(item.finishTimeMs))
+        : null,
+    attempts: Number.isFinite(Number(item && item.attempts)) ? Math.max(0, Math.trunc(Number(item.attempts))) : null,
+    ...(item && item.reason ? { reason: String(item.reason).slice(0, 160) } : {}),
+  }));
+}
+
+async function resolveTeamDisplaySlug(store, teamLower, nowMs) {
+  try {
+    const reg = await loadTeamsRegistryKv(store, nowMs);
+    const hit = reg.teams.find((t) => String((t && t.teamSlug) || "").toLowerCase() === teamLower);
+    if (hit && hit.teamSlug) return String(hit.teamSlug);
+  } catch {
+    // Fallback to lowercase team slug
+  }
+  return teamLower;
+}
+
+async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs) {
+  if (!store || !TIME_TRIAL_BOARD_IDS.has(entry.board)) return null;
+  const key = leaderboardStorageKey(entry.phase, entry.board, entry.trackId);
+  const existingDoc = await kvReadJson(store, key);
+  const entries = existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries.slice() : [];
+  const normTeam = String(entry.team || "").toLowerCase();
+  const displayTeam = await resolveTeamDisplaySlug(store, normTeam, nowMs);
+  const idx = entries.findIndex((e) => String((e && e.teamKey) || (e && e.team) || "").toLowerCase() === normTeam);
+
+  const candidate = {
+    teamKey: normTeam,
+    team: displayTeam,
+    finishTimeMs: Math.round(Number(entry.finishTimeMs)),
+    tasTag: normalizeTasTag(entry.tasTag),
+    submissionId: entry.submissionId,
+    kartId: entry.kartId || null,
+    evaluatedAt: entry.evaluatedAt,
+  };
+
+  let updated = false;
+  if (idx === -1) {
+    entries.push(candidate);
+    updated = true;
+  } else {
+    const prev = entries[idx];
+    const prevMs = Number(prev.finishTimeMs);
+    if (!Number.isFinite(prevMs) || candidate.finishTimeMs < prevMs) {
+      entries[idx] = candidate;
+      updated = true;
+    } else if (prev.team !== displayTeam) {
+      entries[idx] = { ...prev, team: displayTeam };
+      updated = true;
+    }
+  }
+
+  entries.sort((a, b) => {
+    const dt = Number(a.finishTimeMs) - Number(b.finishTimeMs);
+    if (dt !== 0) return dt;
+    return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
+  });
+
+  const nextDoc = {
+    schema: LEADERBOARD_SCHEMA,
+    phase: entry.phase,
+    board: entry.board,
+    ...(entry.board === "single_tt" ? { trackId: entry.trackId || DEFAULT_SINGLE_TT_TRACK } : {}),
+    updatedAt: entry.evaluatedAt,
+    entries,
+  };
+  await store.put(key, JSON.stringify(nextDoc));
+
+  if (entry.board === "single_tt") {
+    const tKey = scoredTracksStorageKey(entry.phase);
+    const existingTracks = (await kvReadJson(store, tKey)) || [];
+    const set = new Set([DEFAULT_SINGLE_TT_TRACK, ...(Array.isArray(existingTracks) ? existingTracks : [])]);
+    set.add(entry.trackId || DEFAULT_SINGLE_TT_TRACK);
+    await store.put(tKey, JSON.stringify([...set]));
+  }
+
+  const ranked = assignLeaderboardTiers(entries).entries;
+  const myRow = ranked.find((r) => String(r.teamKey || r.team || "").toLowerCase() === normTeam) || null;
+  return {
+    updated,
+    rank: myRow ? myRow.rank : null,
+    tier: myRow ? myRow.tier : null,
+    totalEntries: ranked.length,
+  };
+}
+
+function createKvMultiPartStream(store, submissionId, partCount, initialChunk) {
+  let pendingFirst = initialChunk;
+  let nextPartIdx = 1;
+  return new ReadableStream({
+    start(controller) {
+      if (pendingFirst) {
+        const bytes = new Uint8Array(pendingFirst);
+        pendingFirst = null;
+        controller.enqueue(bytes);
+      }
+    },
+    async pull(controller) {
+      if (nextPartIdx >= partCount) {
+        controller.close();
+        return;
+      }
+      const idx = nextPartIdx;
+      nextPartIdx += 1;
+      const chunk = await store.get(`pkg_bin:${submissionId}:${idx}`, "arrayBuffer");
+      if (!chunk) {
+        controller.error(new Error(`Missing KV package chunk ${idx}`));
+        return;
+      }
+      controller.enqueue(new Uint8Array(chunk));
+    },
+  });
+}
+
+function buildPublicLeaderboardPayload({ boardDoc, seasonPhase, board, trackId, tasFilter, scoredSingleTrackIds }) {
+  const cleanPhase = String(seasonPhase || "phase0_prep").trim();
+  // Fail-closed: expose exact times ONLY when explicitly running in `phase1_live`.
+  const isWarmup = cleanPhase !== "phase1_live";
+  const rawEntries = boardDoc && Array.isArray(boardDoc.entries) ? boardDoc.entries : [];
+  const filtered = rawEntries
+    .filter((e) => {
+      if (!e || !Number.isFinite(Number(e.finishTimeMs)) || Number(e.finishTimeMs) <= 0) return false;
+      const tag = normalizeTasTag(e.tasTag);
+      if (tasFilter === "ai") return tag === "AI";
+      if (tasFilter === "tas") return tag === "TAS";
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      const dt = Number(a.finishTimeMs) - Number(b.finishTimeMs);
+      if (dt !== 0) return dt;
+      return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
+    });
+
+  const tiered = assignLeaderboardTiers(filtered).entries;
+  const publicEntries = tiered.map((row) =>
+    isWarmup
+      ? {
+          rank: row.rank,
+          tier: row.tier,
+          team: String(row.team || row.teamKey || ""),
+          tasTag: normalizeTasTag(row.tasTag),
+          evaluatedAt: row.evaluatedAt || null,
+        }
+      : {
+          rank: row.rank,
+          tier: row.tier,
+          team: String(row.team || row.teamKey || ""),
+          finishTimeMs: Math.round(Number(row.finishTimeMs)),
+          tasTag: normalizeTasTag(row.tasTag),
+          kartId: row.kartId || null,
+          submissionId: row.submissionId || null,
+          evaluatedAt: row.evaluatedAt || null,
+        }
+  );
+
+  const trackSet = new Set([DEFAULT_SINGLE_TT_TRACK, ...(Array.isArray(scoredSingleTrackIds) ? scoredSingleTrackIds : [])]);
+  return {
+    ok: true,
+    schema: LEADERBOARD_SCHEMA,
+    phase: seasonPhase,
+    warmupRankOnly: isWarmup,
+    board,
+    ...(board === "single_tt" ? { trackId: trackId || DEFAULT_SINGLE_TT_TRACK } : {}),
+    tasFilter,
+    updatedAt: (boardDoc && boardDoc.updatedAt) || null,
+    count: publicEntries.length,
+    entries: publicEntries,
+    scoredSingleTrackIds: [...trackSet],
+  };
+}
+
 function containsPlaintextLeakMarker(rawBody) {
   // Reject raw ZIP local file header or base64-encoded ZIP header inside non-ciphertext fields
   if (rawBody.includes("PK\x03\x04")) return "Raw ZIP plaintext magic detected";
   return null;
 }
 
-export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null, fetchImplOverride = null) {
+export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null, fetchImplOverride = null, ctx = null) {
   const nowMs = typeof nowMsOverride === "number" ? nowMsOverride : Date.now();
   const fetchImpl = typeof fetchImplOverride === "function" ? fetchImplOverride : fetch;
 
@@ -1632,8 +2003,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
   const store = env.ARENA_STORE || null;
   const r2Bucket = env.ARENA_R2 || null;
   const uploadCaps = resolveBinaryUploadCapabilities(env);
-  const enclaveMode = String(env.ENCLAVE_MODE || "gateway_prep");
-  const seasonPhase = String(env.SEASON_PHASE || "phase0_prep");
+  const enclaveMode = String(env.ENCLAVE_MODE || "gateway_prep").trim();
+  const seasonPhase = String(env.SEASON_PHASE || "phase0_prep").trim();
   const expectedMeas256 = String(env.TEE_MEASUREMENT_SHA256 || "").trim().toLowerCase();
   const expectedMeas384 = String(env.TEE_LAUNCH_MEASUREMENT_SHA384 || "").trim().toLowerCase();
   const githubClientId = String(env.GITHUB_OAUTH_CLIENT_ID || "").trim();
@@ -1654,6 +2025,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       r2Connected: uploadCaps.r2Connected,
       binaryUploadMode: uploadCaps.mode,
       privacyModes: PRIVACY_MODES,
+      confidentialChannelOpen: isConfidentialChannelOpen(env),
       confidentialBatchSchedule: CONFIDENTIAL_BATCH_SCHEDULE,
       zeroKnowledge: true,
       authRequired: true,
@@ -1683,6 +2055,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         rootKey: "/v1/attestation/root-key",
         submit: "/v1/submissions",
         submitUploads: "/v1/submissions/uploads",
+        leaderboard: "/v1/leaderboard",
         quota: "/v1/quota/:team",
         purgeTeam: "/v1/teams/:team/purge",
         teams: "/v1/teams",
@@ -2572,6 +2945,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
     const privacyMode = privacyRes.privacyMode;
     const isStandard = privacyMode === PRIVACY_MODE_STANDARD;
+    if (!isStandard && !isConfidentialChannelOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET",
+          error:
+            "Confidential hardware-encrypted channel opens in Stage 1; Stage 0 warmup currently accepts Standard Instant uploads (--privacy standard).",
+        },
+        503
+      );
+    }
 
     const board = String(body.board || "").trim();
     if (!Object.prototype.hasOwnProperty.call(BOARD_COSTS, board)) {
@@ -2896,6 +3280,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       const existing = (await kvReadJson(store, idxKey)) || [];
       existing.push(submissionId);
       await store.put(idxKey, JSON.stringify(existing.slice(-200)));
+      if (isStandard) {
+        await enqueueStandardJudgeJob(store, meta);
+        triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, meta);
+      }
     }
 
     return jsonResponse(
@@ -2955,6 +3343,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
     const privacyMode = privacyRes.privacyMode;
     const isStandard = privacyMode === PRIVACY_MODE_STANDARD;
+    if (!isStandard && !isConfidentialChannelOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET",
+          error:
+            "Confidential hardware-encrypted channel opens in Stage 1; Stage 0 warmup currently accepts Standard Instant uploads (--privacy standard).",
+        },
+        503
+      );
+    }
     const queueTier = isStandard ? QUEUE_TIER_STANDARD : QUEUE_TIER_CONFIDENTIAL;
 
     const board = String(body.board || "").trim();
@@ -3879,6 +4278,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
     // Delete upload session key immediately (staging `upload_part:`/`upload_bin:` keys also auto-expire in 1 h)
     await store.delete(`upload:${uploadId}`);
+    if (isStandard) {
+      await enqueueStandardJudgeJob(store, meta);
+      triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, meta);
+    }
 
     return jsonResponse(
       {
@@ -4003,11 +4406,482 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     return jsonResponse({ ok: true, team, purgedCount });
   }
 
+  // 8. Public Live Leaderboard (Stage 0 strictly strips exact finishTimeMs / trackResults server-side!)
+  if (req.method === "GET" && pathname === "/v1/leaderboard") {
+    const rawBoard = url.searchParams.get("board") || "single_tt";
+    const board = normalizeBoardId(rawBoard);
+    if (!board) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BOARD", error: `Invalid board "${rawBoard}"` },
+        400
+      );
+    }
+    let trackId = null;
+    if (board === "single_tt") {
+      const rawTrack = String(url.searchParams.get("track") || DEFAULT_SINGLE_TT_TRACK).trim();
+      const themePrefix = rawTrack.split("_")[0].toLowerCase();
+      if (!TRACK_ID_RX.test(rawTrack) || rawTrack.includes("..") || themePrefix === "transformer") {
+        return jsonResponse(
+          { ok: false, code: "INVALID_TRACK_ID", error: `Invalid trackId "${rawTrack}"` },
+          400
+        );
+      }
+      trackId = rawTrack;
+    }
+    const rawTas = String(url.searchParams.get("tas") || "all").trim().toLowerCase();
+    const tasFilter = rawTas === "ai" || rawTas === "tas" ? rawTas : "all";
+
+    const boardDoc = store ? await kvReadJson(store, leaderboardStorageKey(seasonPhase, board, trackId)) : null;
+    const scoredTracks = store ? await kvReadJson(store, scoredTracksStorageKey(seasonPhase)) : null;
+    const payload = buildPublicLeaderboardPayload({
+      boardDoc,
+      seasonPhase,
+      board,
+      trackId,
+      tasFilter,
+      scoredSingleTrackIds: scoredTracks,
+    });
+    return jsonResponse(payload, 200, { "Cache-Control": "no-store" });
+  }
+
+  // 9. Judge Runner — Claim next standard submission job (lease-based, auto-reclaims expired leases)
+  if (req.method === "POST" && pathname === "/v1/judge/claim") {
+    const jAuth = authenticateJudgeRunnerRequest(req, env);
+    if (!jAuth.ok) {
+      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    let body = {};
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (bounded.ok && bounded.text.trim()) {
+      try {
+        body = JSON.parse(bounded.text);
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid claim JSON body" }, 400);
+      }
+    }
+    const runnerId = String(body.runnerId || "standard-runner").trim().slice(0, 64) || "standard-runner";
+    const reqLease = Number(body.leaseMs);
+    const leaseMs = Number.isFinite(reqLease)
+      ? Math.max(MIN_JUDGE_LEASE_MS, Math.min(MAX_JUDGE_LEASE_MS, Math.trunc(reqLease)))
+      : DEFAULT_JUDGE_LEASE_MS;
+    const boardFilter = Array.isArray(body.boards) && body.boards.length > 0
+      ? new Set(body.boards.map((b) => normalizeBoardId(b)).filter(Boolean))
+      : null;
+
+    const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
+    const queue = Array.isArray(rawQueue) ? rawQueue.slice() : [];
+    const nextQueue = [];
+    let claimedJob = null;
+    let queueMutated = false;
+    // Cap per-claim KV scan ops strictly below Cloudflare Free-tier 50 subrequest limit
+    // so stale/expired backlogs drain incrementally without ever wedging the queue.
+    const MAX_CLAIM_SCAN_KV_OPS = 20;
+    let scanKvOps = 0;
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const entry = queue[i];
+      if (!entry || !entry.submissionId) {
+        queueMutated = true;
+        continue;
+      }
+      if (claimedJob || scanKvOps >= MAX_CLAIM_SCAN_KV_OPS) {
+        nextQueue.push(entry);
+        continue;
+      }
+      if (boardFilter && !boardFilter.has(entry.board)) {
+        nextQueue.push(entry);
+        continue;
+      }
+      const isAvailable =
+        entry.status === "queued" ||
+        (entry.status === "running" && Number(entry.leaseExpiresAt || 0) <= nowMs && (Number(entry.attempts) || 0) < MAX_JUDGE_ATTEMPTS);
+      if (!isAvailable) {
+        if (entry.status === "running" && Number(entry.leaseExpiresAt || 0) <= nowMs && (Number(entry.attempts) || 0) >= MAX_JUDGE_ATTEMPTS) {
+          scanKvOps += 1;
+          const staleMeta = await kvReadJson(store, `meta:${entry.submissionId}`);
+          if (staleMeta && staleMeta.status !== "scored" && staleMeta.status !== "failed") {
+            staleMeta.status = "failed";
+            staleMeta.evaluation = {
+              passed: false,
+              failureCode: "JUDGE_MAX_RETRIES_EXCEEDED",
+              failureReason: "Judge worker lease expired after maximum retry attempts",
+              evaluatedAt: new Date(nowMs).toISOString(),
+            };
+            const stalePutOpts = BATTLE_BOARD_IDS.has(staleMeta.board)
+              ? undefined
+              : { expirationTtl: RETENTION_TTL_SECONDS };
+            scanKvOps += 1;
+            await store.put(`meta:${entry.submissionId}`, JSON.stringify(staleMeta), stalePutOpts);
+          }
+          queueMutated = true;
+          continue;
+        }
+        nextQueue.push(entry);
+        continue;
+      }
+
+      scanKvOps += 1;
+      const meta = await kvReadJson(store, `meta:${entry.submissionId}`);
+      if (
+        !meta ||
+        meta.privacyMode !== PRIVACY_MODE_STANDARD ||
+        meta.status === "scored" ||
+        meta.status === "failed"
+      ) {
+        queueMutated = true;
+        continue;
+      }
+
+      const leaseExpiresAt = nowMs + leaseMs;
+      const updatedEntry = {
+        ...entry,
+        status: "running",
+        claimedBy: runnerId,
+        claimedAt: new Date(nowMs).toISOString(),
+        leaseExpiresAt,
+        attempts: (Number(entry.attempts) || 0) + 1,
+      };
+      nextQueue.push(updatedEntry);
+      queueMutated = true;
+
+      const updatedMeta = {
+        ...meta,
+        status: "running",
+        runnerId,
+        claimedAt: updatedEntry.claimedAt,
+        leaseExpiresAt,
+      };
+      const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
+        ? undefined
+        : { expirationTtl: RETENTION_TTL_SECONDS };
+      scanKvOps += 1;
+      await store.put(`meta:${entry.submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
+
+      claimedJob = {
+        submissionId: meta.submissionId,
+        board: meta.board,
+        trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
+        team: meta.team,
+        phase: meta.phase || seasonPhase,
+        kartId: meta.kartId || null,
+        engineId: meta.engineId || "rekart_phys",
+        packageBytes: meta.packageBytes,
+        packageSha256: meta.packageSha256,
+        storageBackend: meta.storageBackend,
+        partCount: Number(meta.partCount) || 1,
+        attempts: updatedEntry.attempts,
+        leaseExpiresAt,
+        packageUrl: `/v1/judge/submissions/${meta.submissionId}/package`,
+        resultUrl: `/v1/judge/submissions/${meta.submissionId}/result`,
+      };
+    }
+
+    if (queueMutated) {
+      await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(nextQueue));
+    }
+    return jsonResponse({ ok: true, job: claimedJob, queueRemaining: nextQueue.length });
+  }
+
+  // 10. Judge Runner — Stream/download standard .zip submission package (NEVER serves confidential ciphertext!)
+  const judgePkgMatch = pathname.match(/^\/v1\/judge\/submissions\/([^/]+)\/package$/);
+  if (req.method === "GET" && judgePkgMatch) {
+    const jAuth = authenticateJudgeRunnerRequest(req, env);
+    if (!jAuth.ok) {
+      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(judgePkgMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const meta = await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (meta.privacyMode !== PRIVACY_MODE_STANDARD || meta.payloadKind !== "standard_zip") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_PACKAGE_FORBIDDEN",
+          error: "Standard judge endpoint refuses confidential ciphertext payloads",
+        },
+        403
+      );
+    }
+
+    const baseHeaders = {
+      "Content-Type": "application/zip",
+      "X-Package-Sha256": String(meta.packageSha256 || ""),
+      "Cache-Control": "no-store",
+      ...corsHeaders(),
+    };
+    if (Number.isFinite(Number(meta.packageBytes)) && Number(meta.packageBytes) > 0) {
+      baseHeaders["Content-Length"] = String(Math.trunc(Number(meta.packageBytes)));
+    }
+
+    if (meta.storageBackend === "r2") {
+      if (!r2Bucket || !meta.r2Key) {
+        return jsonResponse({ ok: false, code: "R2_STORAGE_UNAVAILABLE", error: "ARENA_R2 unavailable" }, 503);
+      }
+      const obj = await r2Bucket.get(meta.r2Key);
+      if (!obj || !obj.body) {
+        return jsonResponse({ ok: false, code: "PACKAGE_BLOB_MISSING", error: "R2 package object missing" }, 404);
+      }
+      return new Response(obj.body, { status: 200, headers: baseHeaders });
+    }
+
+    const partCount = Math.max(1, Number(meta.partCount) || 1);
+    if (partCount === 1) {
+      const raw = await store.get(`pkg_bin:${submissionId}:0`, "arrayBuffer");
+      if (!raw) {
+        return jsonResponse({ ok: false, code: "PACKAGE_BLOB_MISSING", error: "KV package chunk 0 missing" }, 404);
+      }
+      return new Response(raw, { status: 200, headers: baseHeaders });
+    }
+
+    const firstChunk = await store.get(`pkg_bin:${submissionId}:0`, "arrayBuffer");
+    if (!firstChunk) {
+      return jsonResponse({ ok: false, code: "PACKAGE_BLOB_MISSING", error: "KV package chunk 0 missing" }, 404);
+    }
+    const stream = createKvMultiPartStream(store, submissionId, partCount, firstChunk);
+    return new Response(stream, { status: 200, headers: baseHeaders });
+  }
+
+  // 11. Judge Runner — Publish evaluation result & recompute leaderboard rankings + 6 adaptive tiers
+  const judgeResultMatch = pathname.match(/^\/v1\/judge\/submissions\/([^/]+)\/result$/);
+  if (req.method === "POST" && judgeResultMatch) {
+    const jAuth = authenticateJudgeRunnerRequest(req, env);
+    if (!jAuth.ok) {
+      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(judgeResultMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const meta = await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      await removeSubmissionFromJudgeQueue(store, submissionId);
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (meta.privacyMode !== PRIVACY_MODE_STANDARD || meta.payloadKind !== "standard_zip") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_PACKAGE_FORBIDDEN",
+          error: "Standard judge result endpoint refuses confidential ciphertext submissions",
+        },
+        403
+      );
+    }
+    if (meta.status === "scored" || meta.status === "failed") {
+      await removeSubmissionFromJudgeQueue(store, submissionId);
+      return jsonResponse(
+        {
+          ok: false,
+          code: "SUBMISSION_ALREADY_FINALIZED",
+          error: `Submission ${submissionId} is already finalized with status "${meta.status}"`,
+        },
+        409
+      );
+    }
+    const bounded = await readBoundedTextBody(req, 256 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Result payload exceeds 256 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    if (!body || typeof body !== "object" || typeof body.passed !== "boolean") {
+      return jsonResponse({ ok: false, code: "INVALID_RESULT", error: "Boolean field `passed` is required" }, 400);
+    }
+    const reqRunnerId = String(body.runnerId || "").trim().slice(0, 64);
+    if (meta.status === "running" && meta.runnerId && reqRunnerId && reqRunnerId !== meta.runnerId) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "JUDGE_LEASE_LOST",
+          error: `Submission lease is currently held by "${meta.runnerId}", not "${reqRunnerId}"`,
+        },
+        409
+      );
+    }
+
+    const passed = body.passed === true;
+    const finishTimeMs =
+      passed && Number.isFinite(Number(body.finishTimeMs)) && Number(body.finishTimeMs) > 0
+        ? Math.round(Number(body.finishTimeMs))
+        : null;
+    if (passed && finishTimeMs === null) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_FINISH_TIME", error: "Passed evaluation requires positive finishTimeMs" },
+        400
+      );
+    }
+
+    const tasTag = normalizeTasTag(body.tasTag);
+    const evaluatedAt = new Date(nowMs).toISOString();
+    const runnerId = String(body.runnerId || meta.runnerId || "standard-runner").trim().slice(0, 64);
+    const failureCode = passed ? null : String(body.failureCode || "EVALUATION_FAILED").trim().slice(0, 80);
+    const failureReason = passed ? null : String(body.failureReason || "Did not finish").trim().slice(0, 300);
+    const trackResults = sanitizeTrackResultsSummary(body.trackResults);
+    const metrics =
+      body.metrics && typeof body.metrics === "object"
+        ? {
+            ...(Number.isFinite(Number(body.metrics.samplerP99Ms)) ? { samplerP99Ms: Number(body.metrics.samplerP99Ms) } : {}),
+            ...(Number.isFinite(Number(body.metrics.e2eP99Ms)) ? { e2eP99Ms: Number(body.metrics.e2eP99Ms) } : {}),
+            ...(Number.isFinite(Number(body.metrics.macs)) ? { macs: Math.trunc(Number(body.metrics.macs)) } : {}),
+            ...(Number.isFinite(Number(body.metrics.obsBytes)) ? { obsBytes: Math.trunc(Number(body.metrics.obsBytes)) } : {}),
+          }
+        : null;
+
+    const updatedMeta = {
+      ...meta,
+      status: passed ? "scored" : "failed",
+      runnerId,
+      evaluation: {
+        passed,
+        finishTimeMs,
+        tasTag,
+        failureCode,
+        failureReason,
+        evaluatedAt,
+        runnerId,
+        trackResults,
+        ...(metrics ? { metrics } : {}),
+      },
+    };
+    const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
+      ? undefined
+      : { expirationTtl: RETENTION_TTL_SECONDS };
+    await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
+    await removeSubmissionFromJudgeQueue(store, submissionId);
+
+    let leaderboardUpdate = null;
+    if (passed && TIME_TRIAL_BOARD_IDS.has(meta.board)) {
+      leaderboardUpdate = await upsertTimeTrialLeaderboardEntry(
+        store,
+        {
+          phase: meta.phase || seasonPhase,
+          board: meta.board,
+          trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
+          team: meta.team,
+          finishTimeMs,
+          tasTag,
+          submissionId,
+          kartId: meta.kartId || null,
+          evaluatedAt,
+          trackResults,
+        },
+        nowMs
+      );
+    }
+
+    return jsonResponse({
+      ok: true,
+      submissionId,
+      status: updatedMeta.status,
+      passed,
+      tasTag,
+      finishTimeMs,
+      evaluatedAt,
+      leaderboard: leaderboardUpdate,
+    });
+  }
+
+  // 12. Admin / Judge — Idempotent Seed of Pre-Registered Teams (preserves existing real owners)
+  if (req.method === "POST" && pathname === "/v1/admin/teams/seed") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const bounded = await readBoundedTextBody(req, 64 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Seed body exceeds 64 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    if (!body || !Array.isArray(body.teams) || body.teams.length === 0 || body.teams.length > 100) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_SEED_PAYLOAD", error: "Provide `teams` array with 1..100 entries" },
+        400
+      );
+    }
+
+    const registry = await loadTeamsRegistryKv(store, nowMs);
+    const existingLower = new Set(registry.teams.map((t) => String((t && t.teamSlug) || "").toLowerCase()));
+    const added = [];
+    const skipped = [];
+
+    for (const rawEntry of body.teams) {
+      const slug = String(typeof rawEntry === "string" ? rawEntry : (rawEntry && rawEntry.teamSlug) || "").trim();
+      if (!isValidTeamSlug(slug)) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_TEAM_SLUG", error: `Invalid teamSlug "${slug}" in seed payload` },
+          400
+        );
+      }
+      const lower = slug.toLowerCase();
+      if (existingLower.has(lower)) {
+        skipped.push(slug);
+        continue;
+      }
+      existingLower.add(lower);
+      const regAt =
+        rawEntry && typeof rawEntry === "object" && rawEntry.registeredAt
+          ? String(rawEntry.registeredAt)
+          : new Date(nowMs).toISOString();
+      const bio =
+        rawEntry && typeof rawEntry === "object" && rawEntry.bio
+          ? String(rawEntry.bio).trim().slice(0, 140)
+          : "";
+      registry.teams.push({
+        teamSlug: slug,
+        bio,
+        status: "registered",
+        registeredAt: regAt,
+        updatedAt: regAt,
+        ownerHash: "00000000000000000000000000000000",
+        seeded: true,
+      });
+      added.push(slug);
+    }
+
+    registry.updatedAt = new Date(nowMs).toISOString();
+    await store.put(TEAMS_REGISTRY_KV_KEY, JSON.stringify(registry));
+
+    return jsonResponse({
+      ok: true,
+      addedCount: added.length,
+      skippedCount: skipped.length,
+      totalCount: registry.teams.length,
+      added,
+      skipped,
+    });
+  }
+
   return jsonResponse({ ok: false, error: "Endpoint not found" }, 404);
 }
 
 export default {
-  async fetch(request, env) {
-    return handleArenaApiRequest(request, env);
+  async fetch(request, env, ctx) {
+    return handleArenaApiRequest(request, env, null, null, ctx);
   },
 };

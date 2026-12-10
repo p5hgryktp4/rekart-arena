@@ -443,7 +443,13 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
   let framePtr = 0;
   let oppPtr = 0;
   let outPtr = 0;
-  const outCap = maxObsBytes;
+  let outCap = maxObsBytes;
+  const declaredObsBytes =
+    obsInputs && obsInputs.length > 0
+      ? obsInputs.reduce((sum, inp) => sum + (Number(inp.byteLength) || 0), 0)
+      : 0;
+  const minStaticOutBytes =
+    declaredObsBytes > 0 && declaredObsBytes <= maxObsBytes ? declaredObsBytes : 64;
 
   if (allocFn) {
     framePtr = safeAlloc(WASI_FRAME_BYTES, 4, "frame");
@@ -472,12 +478,13 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
     }
     if (typeof ex.arena_out_ptr === "function") {
       const p = ex.arena_out_ptr() >>> 0;
-      if (!checkWasmRange(p, outCap, 4)) {
+      if (!checkWasmRange(p, minStaticOutBytes, 4)) {
         const err = new Error(`WASI arena_out_ptr() returned invalid/OOB pointer ${p}`);
         err.code = "WASI_INVALID_POINTER";
         throw err;
       }
       outPtr = p;
+      outCap = Math.min(maxObsBytes, memory.buffer.byteLength - p);
     }
   }
 

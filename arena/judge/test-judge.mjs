@@ -113,6 +113,14 @@ import {
   sortTracksHardestFirst,
   updatePlackettLuceRatings,
 } from "./race-runner.mjs";
+import {
+  evaluateLocalStandardJob,
+  resolveBoardTrackIds,
+  runJudgeWorkerCycle,
+  safeReadNoFollowJson,
+} from "./judge-runner-cli.mjs";
+import { handleArenaApiRequest, mintTeamApiToken } from "../api/worker.mjs";
+import { submitSubmission } from "../cli/rekart-arena-submit.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOCKERFILE_PATH = path.join(__dirname, "Dockerfile.judge");
@@ -1861,7 +1869,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
   );
 }
 
-async function testPersistentSeasonKmsAndDailySixRoundBattle() {
+async function testPersistentSeasonKmsAndDailyFourRoundBattle() {
   // 1. Persistent Attested Season Key Vault (Cloud KMS / Managed HSM Key Release)
   //    proving asynchronous multi-day 8-car ciphertext retention across Spot VM restarts.
   const allowedSha256 = sha256Hex("rekart-judge-season1-reproducible-oci-image");
@@ -2009,7 +2017,7 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
   }
 
   // Day 3: Fresh Spot VM Enclave #2 boots with a brand-new ephemeral keypair for one of the
-  // 6 daily full-pool 8-car battle rounds, presents its fresh AMD SEV-SNP attestation report
+  // 4 daily full-pool 8-car battle rounds at 20:00 UTC+8, presents its fresh AMD SEV-SNP attestation report
   // to `seasonVault`, decrypts BOTH Team A (Day 1) and Team B (Day 2) strictly in RAM,
   // and zeroizes both plaintext buffers immediately after use (`diskWrites === 0`)!
   fakeNowMs = day3Ms;
@@ -2151,24 +2159,29 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
   rogueEnclave3b.destroy();
   rogueEnclave3c.destroy();
 
-  // 2. Daily 6-Round Full-Pool 8-Car Battle Cadence (`DAILY_BATTLE_ROUNDS === 6` & `planDailyBattleSchedule`)
-  assert.strictEqual(DAILY_BATTLE_ROUNDS, 6);
-  assert.strictEqual(LEDGER_DAILY_BATTLE_ROUNDS, 6);
+  // 2. Daily 4-Round Full-Pool 8-Car Battle Cadence (`DAILY_BATTLE_ROUNDS === 4` & `planDailyBattleSchedule`)
+  assert.strictEqual(DAILY_BATTLE_ROUNDS, 4);
+  assert.strictEqual(LEDGER_DAILY_BATTLE_ROUNDS, 4);
 
   const active8 = ledger.listActiveBattleModels(battleBoardId);
   assert.strictEqual(active8.length, 8);
 
   const daily8 = planDailyBattleSchedule(active8, { dayKey: "2026-12-11" });
   assert.strictEqual(daily8.schema, DAILY_BATTLE_SCHEDULE_SCHEMA);
+  assert.strictEqual(daily8.batchTimeUtc8, "20:00");
   assert.strictEqual(daily8.engineId, "rekart_phys");
-  assert.strictEqual(daily8.roundsPerDay, 6);
+  assert.strictEqual(daily8.roundsPerDay, 4);
   assert.strictEqual(daily8.slotsPerMatch, 8);
   assert.strictEqual(daily8.matchesPerRound, 1);
-  assert.strictEqual(daily8.totalMatches, 6);
-  assert.strictEqual(daily8.rounds.length, 6);
+  assert.strictEqual(daily8.totalMatches, 4);
+  assert.strictEqual(daily8.rounds.length, 4);
   assert.deepStrictEqual(
     daily8.rounds.map((r) => r.scheduledUtcHour),
-    [0, 4, 8, 12, 16, 20]
+    [12, 12, 12, 12]
+  );
+  assert.deepStrictEqual(
+    daily8.rounds.map((r) => r.scheduledUtc8Hour),
+    [20, 20, 20, 20]
   );
 
   for (const round of daily8.rounds) {
@@ -2183,14 +2196,14 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
   }
   for (let i = 1; i <= 8; i += 1) {
     const bal = daily8.slotBalanceByTeam[`team_${i}`];
-    assert.strictEqual(bal.appearances, 6);
-    assert.strictEqual(bal.distinctSlotsUsed, 6, `team_${i} must get 6 distinct grid slots across 6 daily rounds`);
+    assert.strictEqual(bal.appearances, 4);
+    assert.strictEqual(bal.distinctSlotsUsed, 4, `team_${i} must get 4 distinct grid slots across 4 daily rounds`);
     assert.ok(bal.slotCounts.every((c) => c <= 1));
     assert.strictEqual(bal.submissionId, `sub_team_${i}_v1`);
   }
 
-  // Team 1 updates its active battle model between Round 1 and Round 2 (costs 5 pts) —
-  // next scheduled round MUST immediately reflect `sub_team_1_v2`!
+  // Team 1 updates its active battle model (costs 5 pts) —
+  // next scheduled batch/round MUST include `sub_team_1_v2`!
   const envTeamAv2 = encryptSubmissionForSeasonVault(
     Buffer.from("team_1_improved_v2_weights", "utf8"),
     pubInfo,
@@ -2215,7 +2228,7 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
     startRoundOffset: 1,
     dayKey: "2026-12-11",
   });
-  assert.strictEqual(nextRoundsSchedule.rounds.length, 5);
+  assert.strictEqual(nextRoundsSchedule.rounds.length, 3);
   const team1NextRoundSlot = nextRoundsSchedule.rounds[0].matches[0].slots.find(
     (s) => s.teamId === "team_1"
   );
@@ -2223,12 +2236,12 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
   assert.strictEqual(
     team1NextRoundSlot.submissionId,
     "sub_team_1_v2",
-    "updated active battle model must immediately enter the very next round"
+    "updated active battle model must enter the next scheduled batch/round"
   );
   assert.strictEqual(nextRoundsSchedule.slotBalanceByTeam.team_1.submissionId, "sub_team_1_v2");
   assert.strictEqual(nextRoundsSchedule.slotBalanceByTeam.team_2.submissionId, "sub_team_2_v1");
 
-  // Full-pool 16-team 8-car schedule: 2 balanced 8-car matches/round, 6 distinct start slots/team,
+  // Full-pool 16-team 8-car schedule: 2 balanced 8-car matches/round, 4 distinct start slots/team,
   // and deterministic opponent mixing across rounds.
   const sixteenActive = Array.from({ length: 16 }, (_, i) => ({
     teamId: `pool_team_${i + 1}`,
@@ -2236,9 +2249,9 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
     engineId: "rekart_phys",
   }));
   const daily16 = planDailyBattleSchedule(sixteenActive, { dayKey: "2026-12-11" });
-  assert.strictEqual(daily16.rounds.length, 6);
+  assert.strictEqual(daily16.rounds.length, 4);
   assert.strictEqual(daily16.matchesPerRound, 2);
-  assert.strictEqual(daily16.totalMatches, 12);
+  assert.strictEqual(daily16.totalMatches, 8);
   const team1Opponents = new Set();
   for (const round of daily16.rounds) {
     assert.strictEqual(round.matches.length, 2);
@@ -2257,12 +2270,59 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
   }
   assert.ok(
     team1Opponents.size > 7,
-    `16-team 6-round schedule must mix opponents across matches (got ${team1Opponents.size} distinct opponents)`
+    `16-team 4-round schedule must mix opponents across matches (got ${team1Opponents.size} distinct opponents)`
   );
   for (const entry of sixteenActive) {
     const bal = daily16.slotBalanceByTeam[entry.teamId];
-    assert.strictEqual(bal.appearances, 6);
-    assert.strictEqual(bal.distinctSlotsUsed, 6, `${entry.teamId} must occupy 6 distinct 1..8 grid slots`);
+    assert.strictEqual(bal.appearances, 4);
+    assert.strictEqual(bal.distinctSlotsUsed, 4, `${entry.teamId} must occupy 4 distinct 1..8 grid slots`);
+  }
+
+  // Full 32-team 4-round schedule (4 parallel 8-car tables/round, 16 matches/day, 4 distinct slots/team)
+  // plus batchHourUtc8 wrap/validation edge cases.
+  const thirtyTwoActive = Array.from({ length: 32 }, (_, i) => ({
+    teamId: `pool32_team_${i + 1}`,
+    submissionId: `sub_pool32_${i + 1}`,
+    engineId: "rekart_phys",
+  }));
+  const daily32 = planDailyBattleSchedule(thirtyTwoActive, { dayKey: "2026-12-11" });
+  assert.strictEqual(daily32.rounds.length, 4);
+  assert.strictEqual(daily32.matchesPerRound, 4);
+  assert.strictEqual(daily32.totalMatches, 16);
+  assert.strictEqual(daily32.batchTimeUtc8, "20:00");
+  const pool32Opponents = new Set();
+  for (const round of daily32.rounds) {
+    assert.strictEqual(round.matches.length, 4);
+    for (const match of round.matches) {
+      assert.strictEqual(match.slots.length, 8);
+      const ids = match.slots.map((s) => s.teamId);
+      if (ids.includes("pool32_team_1")) {
+        for (const id of ids) {
+          if (id !== "pool32_team_1") pool32Opponents.add(id);
+        }
+      }
+    }
+  }
+  assert.ok(pool32Opponents.size >= 16, `32-team 4-round schedule must mix across tables (got ${pool32Opponents.size})`);
+  for (const entry of thirtyTwoActive) {
+    const bal = daily32.slotBalanceByTeam[entry.teamId];
+    assert.strictEqual(bal.appearances, 4);
+    assert.strictEqual(bal.distinctSlotsUsed, 4);
+  }
+
+  // Custom batchHourUtc8 UTC wrap (0 -> 16 UTC, 7 -> 23 UTC) and strict integer validation
+  const midnightBatch = planDailyBattleSchedule(active8, { batchHourUtc8: 0 });
+  assert.strictEqual(midnightBatch.batchTimeUtc8, "00:00");
+  assert.deepStrictEqual(midnightBatch.rounds.map((r) => r.scheduledUtcHour), [16, 16, 16, 16]);
+  assert.deepStrictEqual(midnightBatch.rounds.map((r) => r.scheduledUtc8Hour), [0, 0, 0, 0]);
+  const earlyBatch = planDailyBattleSchedule(active8, { batchHourUtc8: 7 });
+  assert.strictEqual(earlyBatch.batchTimeUtc8, "07:00");
+  assert.deepStrictEqual(earlyBatch.rounds.map((r) => r.scheduledUtcHour), [23, 23, 23, 23]);
+  for (const badHour of [-1, 24, 20.5, -0.5, NaN, null, "", false]) {
+    assert.throws(
+      () => planDailyBattleSchedule(active8, { batchHourUtc8: badHour }),
+      /batchHourUtc8 must be an integer in 0\.\.23/
+    );
   }
 
   // Fail-closed schedule checks: duplicate teamId & cross-engine mixing rejected
@@ -2292,7 +2352,7 @@ async function testPersistentSeasonKmsAndDailySixRoundBattle() {
   );
 
   console.log(
-    `  [10/10] PASS Persistent Season KMS TEE (multi-day async decrypt across Spot VM restart, diskWrites=0, 7 rogue/unattested denials) & Daily ${DAILY_BATTLE_ROUNDS}-Round Full-Pool 8-Car Schedule (8-team & 16-team balanced slots + next-round model update)`
+    `  [10/10] PASS Persistent Season KMS TEE (multi-day async decrypt across Spot VM restart, diskWrites=0, 7 rogue/unattested denials) & Daily ${DAILY_BATTLE_ROUNDS}-Round Full-Pool 8-Car Schedule (20:00 UTC+8 batch, 8-team & 16-team balanced slots + next-batch model update)`
   );
 }
 
@@ -2544,6 +2604,191 @@ async function testSixTiersAndThirtyTwoSlotPromotionGauntlet() {
   );
 }
 
+async function testStandardJudgeConsumerEndToEnd() {
+  assert.deepStrictEqual(resolveBoardTrackIds("single_tt", "village_R01"), ["village_R01"]);
+  assert.strictEqual(resolveBoardTrackIds("classic_tt").length, 12);
+  assert.strictEqual(resolveBoardTrackIds("hard_tt").length, 19);
+  assert.strictEqual(resolveBoardTrackIds("all_tt").length, 141);
+  assert.strictEqual(resolveBoardTrackIds("weekly_tt").length, 3);
+
+  const kvMap = new Map();
+  const memKv = {
+    async get(k, type = "text") {
+      if (!kvMap.has(k)) return null;
+      const v = kvMap.get(k);
+      if (type === "arrayBuffer") {
+        if (v instanceof ArrayBuffer) return v;
+        if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+        const enc = new TextEncoder().encode(String(v));
+        return enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength);
+      }
+      return typeof v === "string" ? v : new TextDecoder().decode(v);
+    },
+    async put(k, v) {
+      kvMap.set(k, v);
+    },
+    async delete(k) {
+      kvMap.delete(k);
+    },
+  };
+  const judgeSecret = "test-e2e-judge-runner-secret-0123456";
+  const signSecret = "test-e2e-team-signing-secret-0123456";
+  const apiEnv = {
+    ARENA_STORE: memKv,
+    SEASON_PHASE: "phase0_prep",
+    ENCLAVE_MODE: "gateway_prep",
+    API_TOKEN_SIGNING_SECRET: signSecret,
+    JUDGE_RUNNER_SECRET: judgeSecret,
+  };
+  const apiFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), apiEnv);
+  const teamToken = await mintTeamApiToken({
+    team: "apex-zero",
+    secret: signSecret,
+    expUnixSec: Math.floor(Date.now() / 1000) + 3600,
+  });
+
+  const ruleBotDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "starter-kit", "01_rule_bot");
+  const upRes = await submitSubmission({
+    inputPath: ruleBotDir,
+    privacy: "standard",
+    endpoint: "https://api.arena.rekart.racing",
+    board: "single_tt",
+    trackId: "village_R01",
+    team: "apex-zero",
+    token: teamToken,
+    skipVerify: true,
+    fetchImpl: apiFetch,
+  });
+  assert.strictEqual(upRes.ok, true, JSON.stringify(upRes.errors));
+  const subId = upRes.upload.receipt.submissionId;
+
+  const cycleRes = await runJudgeWorkerCycle({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: judgeSecret,
+    runnerId: "e2e-test-runner",
+    allowSynthetic: true,
+    attemptsPerTrack: 1,
+    concurrency: 1,
+    maxSteps: 180,
+    fetchImpl: apiFetch,
+  });
+  assert.strictEqual(cycleRes.ok, true);
+  assert.strictEqual(cycleRes.processedCount, 1);
+  assert.strictEqual(cycleRes.processed[0].submissionId, subId);
+
+  const subCheck = await (
+    await apiFetch(`https://api.arena.rekart.racing/v1/submissions/${subId}`, {
+      headers: { Authorization: `Bearer ${teamToken}` },
+    })
+  ).json();
+  assert.ok(subCheck.submission.status === "scored" || subCheck.submission.status === "failed");
+  assert.ok(subCheck.submission.evaluation && typeof subCheck.submission.evaluation.passed === "boolean");
+
+  // Negative security checks: fail-closed missing/mismatched SHA-256, O_NOFOLLOW symlink rejection,
+  // untrusted packageUrl rejection, and transient 503 download NOT permanently failing submission
+  const tmpSecDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-judge-sec-"));
+  try {
+    const dummyZip = path.join(tmpSecDir, "dummy.zip");
+    fs.writeFileSync(dummyZip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]));
+    const noShaRes = await evaluateLocalStandardJob({
+      job: { submissionId: "sub_nosha_0001", board: "single_tt", team: "apex-zero" },
+      zipPath: dummyZip,
+      allowSynthetic: true,
+    });
+    assert.strictEqual(noShaRes.passed, false);
+    assert.strictEqual(noShaRes.failureCode, "PACKAGE_SHA_MISSING");
+
+    const badShaRes = await evaluateLocalStandardJob({
+      job: { submissionId: "sub_badsha_0001", board: "single_tt", team: "apex-zero", packageSha256: "f".repeat(64) },
+      zipPath: dummyZip,
+      allowSynthetic: true,
+    });
+    assert.strictEqual(badShaRes.passed, false);
+    assert.strictEqual(badShaRes.failureCode, "PACKAGE_SHA_MISMATCH");
+
+    if (process.platform !== "win32") {
+      const targetJson = path.join(tmpSecDir, "secret.json");
+      const symJson = path.join(tmpSecDir, "result.json");
+      fs.writeFileSync(targetJson, '{"secret":"host-secret"}\n', "utf8");
+      fs.symlinkSync(targetJson, symJson);
+      assert.throws(() => safeReadNoFollowJson(symJson), /ELOOP|symlink/i);
+    }
+
+    // Untrusted packageUrl MUST be rejected BEFORE any fetch with Authorization header!
+    let evilFetched = false;
+    await assert.rejects(
+      () =>
+        runJudgeWorkerCycle({
+          endpoint: "https://api.arena.rekart.racing",
+          secret: judgeSecret,
+          fetchImpl: async (u) => {
+            if (String(u).endsWith("/v1/judge/claim")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    submissionId: "sub_evil_0001",
+                    board: "single_tt",
+                    team: "apex-zero",
+                    packageSha256: "a".repeat(64),
+                    packageUrl: "@attacker.example/steal",
+                    resultUrl: "/v1/judge/submissions/sub_evil_0001/result",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            evilFetched = true;
+            return new Response("no", { status: 500 });
+          },
+        }),
+      /Refusing untrusted job endpoint URLs/
+    );
+    assert.strictEqual(evilFetched, false);
+
+    // Transient HTTP 503 package download MUST throw (leaving lease to retry) instead of POSTing failed result
+    let postedPermanentFail = false;
+    await assert.rejects(
+      () =>
+        runJudgeWorkerCycle({
+          endpoint: "https://api.arena.rekart.racing",
+          secret: judgeSecret,
+          fetchImpl: async (u) => {
+            if (String(u).endsWith("/v1/judge/claim")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    submissionId: "sub_retry_0001",
+                    board: "single_tt",
+                    team: "apex-zero",
+                    packageSha256: "a".repeat(64),
+                    packageUrl: "/v1/judge/submissions/sub_retry_0001/package",
+                    resultUrl: "/v1/judge/submissions/sub_retry_0001/result",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            if (String(u).endsWith("/package")) {
+              return new Response("upstream busy", { status: 503 });
+            }
+            postedPermanentFail = true;
+            return new Response("{}", { status: 200 });
+          },
+        }),
+      /Transient package download HTTP 503/
+    );
+    assert.strictEqual(postedPermanentFail, false);
+  } finally {
+    fs.rmSync(tmpSecDir, { recursive: true, force: true });
+  }
+
+  console.log(
+    `  [13/13] PASS Standard-Channel Judge Consumer E2E (submit -> claim -> download -> verify + live rekart_phys -> result=${subCheck.submission.status}, SHA/symlink/URL/503 guards OK)`
+  );
+}
+
 async function main() {
   console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
   await testTeeAttestationEncryptionAndEgress();
@@ -2554,10 +2799,11 @@ async function main() {
   await testLiveRekartPhysCollisionAndDraftLockstep();
   await testRealDualComponentSubmissionBattle();
   await testTasAutoTaggingAndEgressSanitization();
-  await testPersistentSeasonKmsAndDailySixRoundBattle();
+  await testPersistentSeasonKmsAndDailyFourRoundBattle();
   await testTenAttemptTimeTrialAndEliminationBrackets();
   await testSixTiersAndThirtyTwoSlotPromotionGauntlet();
-  console.log("PASS test-judge (12/12 suites green)");
+  await testStandardJudgeConsumerEndToEnd();
+  console.log("PASS test-judge (13/13 suites green)");
 }
 
 main().catch((err) => {

@@ -4,9 +4,9 @@
  * Implements `D-REKART-ARENA-V2` + `D-REKART-ARENA-KARTSIM-ENGINE`:
  *   - Symmetric 1..8 grid-slot rotation (balanced Latin-square schedule so every
  *     competitor starts equally in every grid slot across a rotation cycle).
- *   - Daily 6-round full-pool 8-car battle cadence (`DAILY_BATTLE_ROUNDS = 6`,
- *     `planDailyBattleSchedule`), where teams may update their active battle model
- *     anytime before the next scheduled round.
+ *   - Daily 4-round full-pool 8-car battle cadence (`DAILY_BATTLE_ROUNDS = 4`,
+ *     `planDailyBattleSchedule`), run consecutively inside the daily 20:00 UTC+8 batch,
+ *     where teams may update their active battle model anytime before the next daily batch.
  *   - Staggered Z-up start-grid pose generation for up to 8 simultaneous cars.
  *   - Multi-player Plackett-Luce / Elo rating update (zero-sum, rank-monotonic,
  *     upset-aware, DNF tie-safe).
@@ -25,7 +25,9 @@ export const MAX_BATTLE_SLOTS = 8;
 export const MAX_ACTIVE_BATTLE_POOL = 32;
 export const RELEGATION_ZONE_SIZE = 8;
 export const MAX_DAILY_CHALLENGERS = 8;
-export const DAILY_BATTLE_ROUNDS = 6;
+export const DAILY_BATTLE_ROUNDS = 4;
+export const DAILY_BATTLE_BATCH_HOUR_UTC8 = 20;
+export const DAILY_BATTLE_BATCH_UTC_HOUR = (DAILY_BATTLE_BATCH_HOUR_UTC8 - 8 + 24) % 24; // 12:00 UTC === 20:00 UTC+8
 export const DAILY_BATTLE_SCHEDULE_SCHEMA = "rekart-arena-daily-battle-schedule/v1";
 export const ELIMINATION_TOURNAMENT_SCHEMA = "rekart-arena-elimination-tournament/v1";
 export const PROMOTION_GAUNTLET_SCHEMA = "rekart-arena-promotion-gauntlet/v1";
@@ -79,14 +81,14 @@ function roundMixOffset(rowIdx, roundIdx, matchCount) {
 }
 
 /**
- * Plan the daily full-pool 8-car battle schedule (default: `DAILY_BATTLE_ROUNDS = 6`
+ * Plan the daily full-pool 8-car battle schedule (default: `DAILY_BATTLE_ROUNDS = 4`
  * rounds per day, run consecutively inside the daily 24-hour batch window at 20:00 UTC+8)
  * with balanced match partitioning, opponent mixing, and symmetric 1..8 start grid-slot
  * rotation across all currently active battle models.
  *
  * Teams may update their single active battle model anytime (costing 5 compute points);
- * re-planning from the updated active pool immediately includes the new submission on
- * the very next round without waiting for a new day.
+ * re-planning from the updated active pool includes the new submission starting from
+ * the next scheduled 20:00 UTC+8 daily batch (or next round if re-planned mid-batch).
  */
 export function planDailyBattleSchedule(
   activeTeamEntries,
@@ -95,6 +97,7 @@ export function planDailyBattleSchedule(
     slotsPerMatch = MAX_BATTLE_SLOTS,
     dayKey = null,
     startRoundOffset = 0,
+    batchHourUtc8 = DAILY_BATTLE_BATCH_HOUR_UTC8,
   } = {}
 ) {
   if (!Array.isArray(activeTeamEntries) || activeTeamEntries.length < 2) {
@@ -114,6 +117,17 @@ export function planDailyBattleSchedule(
   if (!Number.isFinite(cleanOffset) || cleanOffset < 0) {
     throw new Error("matchmaker: startRoundOffset must be a non-negative integer");
   }
+  if (
+    typeof batchHourUtc8 !== "number" ||
+    !Number.isInteger(batchHourUtc8) ||
+    batchHourUtc8 < 0 ||
+    batchHourUtc8 > 23
+  ) {
+    throw new Error("matchmaker: batchHourUtc8 must be an integer in 0..23");
+  }
+  const cleanBatchHourUtc8 = batchHourUtc8 === 0 ? 0 : batchHourUtc8;
+  const scheduledUtcHour = (cleanBatchHourUtc8 - 8 + 24) % 24;
+  const batchTimeUtc8 = `${String(cleanBatchHourUtc8).padStart(2, "0")}:00`;
 
   let resolvedEngineId = null;
   const seenTeams = new Set();
@@ -242,7 +256,9 @@ export function planDailyBattleSchedule(
     rounds.push({
       roundIndex: r,
       roundNumber: r + 1,
-      scheduledUtcHour: Number(((r * 24) / cleanRounds).toFixed(2)),
+      scheduledUtcHour,
+      scheduledUtc8Hour: cleanBatchHourUtc8,
+      batchTimeUtc8,
       matches,
     });
   }
@@ -261,6 +277,7 @@ export function planDailyBattleSchedule(
   return {
     schema: DAILY_BATTLE_SCHEDULE_SCHEMA,
     dayKey: cleanDayKey,
+    batchTimeUtc8,
     engineId: resolvedEngineId,
     roundsPerDay: cleanRounds,
     slotsPerMatch: cleanSlots,
@@ -766,7 +783,7 @@ export function selectDailyChallengers(
 /**
  * Replace an already-active team's battle model in-place inside the 32-slot pool
  * without stealing a challenger slot, widening Plackett-Luce uncertainty `sigma`
- * so the updated model re-rates rapidly over the next daily 6-round cycle.
+ * so the updated model re-rates rapidly over the next daily 4-round cycle.
  */
 export function applyInPlaceModelUpdate(
   activePool,
@@ -863,7 +880,7 @@ function scoreHeatOrder(entries, rawResults, roundIndex, heatIndex) {
  *       * If `5 <= K <= 8`: 2-table 3-round Swiss gauntlet (`relegationSize = 8` bottom defenders
  *         + `K` challengers = `13..16` entrants, balanced `<= 8`-car tables) -> top `8` win slots 25..32.
  *   - Displaced defenders and unsuccessful challengers are moved to `reserve` (ciphertext retained
- *     long-term; never deleted) rather than occupying daily 6-round compute.
+ *     long-term; never deleted) rather than occupying daily 4-round compute.
  *   - Assigns adaptive 6-tier divisions (`challenger`..`bronze`) to the resulting active pool.
  */
 export async function runPromotionRelegationGauntlet({
@@ -1098,7 +1115,7 @@ export async function runPromotionRelegationGauntlet({
       const { role: _r, ...clean } = w;
       return {
         ...clean,
-        // Give newly promoted challengers high initial uncertainty so daily 6-round play rates them rapidly
+        // Give newly promoted challengers high initial uncertainty so daily 4-round play rates them rapidly
         sigma: !defenderIds.has(w.teamId) ? DEFAULT_INITIAL_SIGMA : clean.sigma,
         status: "active",
       };

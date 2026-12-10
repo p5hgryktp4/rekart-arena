@@ -1572,6 +1572,104 @@ a:hover code {
   font-size: 0.88rem;
 }
 
+.lb-rank-cell {
+  width: 68px;
+  white-space: nowrap;
+}
+
+.lb-rank-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 800;
+  background: var(--studio);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+}
+
+.lb-rank-num.is-top-1 {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #b45309;
+}
+
+.lb-rank-num.is-top-2 {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #0369a1;
+}
+
+.lb-rank-num.is-top-3 {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #0f766e;
+}
+
+.lb-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.lb-team-cell code {
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.lb-time-cell {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.lb-time-val {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.lb-time-hidden {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  background: var(--studio);
+  border: 1px solid var(--rule);
+}
+
+.lb-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(0, 68, 255, 0.08);
+  color: var(--cobalt);
+  border: 1px solid rgba(0, 68, 255, 0.22);
+}
+
+.lb-tag-pill.is-tas {
+  background: rgba(255, 38, 18, 0.08);
+  color: var(--vermilion);
+  border-color: rgba(255, 38, 18, 0.24);
+}
+
 .lb-stage-foot {
   display: flex;
   align-items: center;

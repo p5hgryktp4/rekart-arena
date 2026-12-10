@@ -762,7 +762,7 @@ async function run() {
       "32 强对抗池",
       "可选硬件加密、长期留存与未来人机对抗",
       "每日 20:00 UTC+8",
-      "每日 20:00 UTC+8 批次连跑",
+      "每日 20:00 UTC+8 批次连跑 4 轮",
       "rulesTracksSection",
       "rulesPoolCards",
       "跑哪些图 · 四大核心赛道池",
@@ -953,8 +953,8 @@ async function run() {
       "硬件签名验证",
       "开源原版镜像",
       "纯密文包",
-      "6 轮",
-      "每日 20:00 UTC+8 批次内连续打完",
+      "4 轮",
+      "每日 20:00 UTC+8 批次内连续打完 4 轮",
       "8 车对抗",
       "一键彻底销毁",
       `href="${defaultCfg.repoBlob("arena/judge/SECURITY-PROOF.md")}"`,
@@ -1629,7 +1629,7 @@ async function run() {
       assert.ok(rulesP0.includes('id="catalogSearchInput"') && rulesP0.includes('aria-label="'), `[${locale}] catalogSearchInput missing aria-label`);
       if (locale === "zh") {
         assert.equal(rulesP1.includes("剩余时间自动延至至少 3 天"), false, "phase1 rules must hide Stage 0 extension notice");
-        assert.ok(rulesP0.includes("每日 20:00 (UTC+8) 按 8 车分桌连打 6 轮（满 32 席时 4 桌同步）"));
+        assert.ok(rulesP0.includes("每日 20:00 (UTC+8) 按 8 车分桌连打 4 轮（满 32 席时 4 桌同步）"));
       }
       if (locale !== "en") {
         assert.equal(rulesP0.includes('aria-label="difficulty '), false, `[${locale}] difficulty aria-label must be localized`);
@@ -1731,6 +1731,54 @@ async function run() {
     }
     assertParity(zhBundle, enBundle, "en");
     assertParity(zhBundle, koBundle, "ko");
+
+    // Live leaderboard row rendering: Stage 0 hides exact times while Stage 1 renders mm:ss.mmm
+    const lbStage0Rows = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: Date.parse("2026-12-12T12:00:00+08:00"),
+      leaderboardExpanded: true,
+      leaderboardEntries: [
+        { rank: 1, tier: "challenger", team: "apex-zero", tasTag: "AI" },
+        { rank: 2, tier: "diamond", team: "drift-tensor", tasTag: "TAS" },
+      ],
+      siteConfig: cfg,
+    });
+    assert.ok(lbStage0Rows.includes("apex-zero") && lbStage0Rows.includes("#1") && lbStage0Rows.includes("热身隐藏"));
+    assert.ok(lbStage0Rows.includes("drift-tensor") && lbStage0Rows.includes("is-tas"));
+    assert.equal(lbStage0Rows.includes("leaderboardEmptyState"), false);
+
+    const lbStage1Rows = renderViewHtml("leaderboard", {
+      locale: "en",
+      nowMs: Date.parse("2026-12-25T12:00:00+08:00"),
+      leaderboardEntries: [
+        { rank: 1, tier: "challenger", team: "apex-zero", finishTimeMs: 92450, tasTag: "AI" },
+        { rank: null, tier: "diamond", team: "drift-tensor", finishTimeMs: null, tasTag: "AI" },
+      ],
+      siteConfig: cfg,
+    });
+    assert.ok(lbStage1Rows.includes("1:32.450") && lbStage1Rows.includes("Challenger"));
+    assert.ok(lbStage1Rows.includes("#2") && lbStage1Rows.includes("—"), "Stage 1 missing time must render '—' and sanitize rank");
+    assert.equal(lbStage1Rows.includes("#0"), false);
+    assert.equal(lbStage1Rows.includes("Hidden"), false, "Stage 1 missing time must not render warmup Hidden badge");
+
+    // Seeded ice-breaker teams in arena/registry/teams.json match the 9 approved slugs
+    const seededDoc = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "registry", "teams.json"), "utf8")
+    );
+    assert.deepEqual(
+      seededDoc.teams.map((t) => t.teamSlug),
+      [
+        "apex-zero",
+        "drift-tensor",
+        "veloce-rl",
+        "slipstream-lab",
+        "curb-clipper",
+        "xiao-pen-ai",
+        "wan-dao-chao-che",
+        "han-gang-drift",
+        "zero-brake-99",
+      ]
+    );
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);

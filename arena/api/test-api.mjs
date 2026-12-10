@@ -199,6 +199,8 @@ function makeMockEnv(kv) {
     ARENA_STORE: kv,
     SEASON_PHASE: "phase0_prep",
     ENCLAVE_MODE: "gateway_prep",
+    ALLOW_PREP_CONFIDENTIAL: "1",
+    JUDGE_RUNNER_SECRET: "test-judge-runner-secret-0123456789",
     TEE_PUBLIC_KEY_PEM: rsa.publicKey,
     TEE_MEASUREMENT_SHA256: "a".repeat(64),
     TEE_LAUNCH_MEASUREMENT_SHA384: "b".repeat(96),
@@ -2313,7 +2315,7 @@ async function main() {
     assert.equal(ok64Comp.status, 201);
     const ok64Body = await ok64Comp.json();
     assert.equal(ok64Body.sha256VerificationMode, "full_digest");
-    assert.ok(ok64Ops <= 35, `64 MiB kv_binary /complete success used ${ok64Ops} KV ops (must be <= 35)`);
+    assert.ok(ok64Ops <= 38, `64 MiB kv_binary /complete success used ${ok64Ops} KV ops (must be <= 38 < 50)`);
     assert.equal(budgetKv._inner._map.has(`pkg_bin:${ok64Init.submissionId}:7`), true);
 
     // (b) 64 MiB kv_binary SHA-256 mismatch rollback -> <= 40 KV ops (< 50), upload session closed & 0 pkg_bin leaked
@@ -2361,6 +2363,420 @@ async function main() {
         `Promoted pkg_bin chunk ${i} leaked after late quota 429 rollback`
       );
     }
+
+    // 21. Warmup Leaderboard, Judge Queue (claim / lease reclaim / multi-part package stream / result),
+    //     Stage 0 server-side time stripping, 503 CONFIDENTIAL_CHANNEL_NOT_OPEN_YET, repository_dispatch & team seeding
+    const warmKv = createMemoryKv();
+    const warmEnv = {
+      ...makeMockEnv(warmKv),
+      ALLOW_PREP_CONFIDENTIAL: "0",
+      JUDGE_DISPATCH_REPO: "p5hgryktp4/rekart-arena-ops",
+      GITHUB_DISPATCH_TOKEN: "ghp_test_dispatch_token_1234567890",
+    };
+    const dispatchCalls = [];
+    const mockOutboundFetch = async (u, init = {}) => {
+      dispatchCalls.push({ url: String(u), method: init.method, body: JSON.parse(String(init.body || "{}")) });
+      return new Response(null, { status: 204 });
+    };
+    const pendingWaits = [];
+    const mockCtx = { waitUntil: (p) => pendingWaits.push(p) };
+    let warmNow = Date.parse("2026-12-11T04:00:00+08:00");
+    const warmFetch = (u, init = {}) =>
+      handleArenaApiRequest(new Request(u, init), warmEnv, warmNow, mockOutboundFetch, mockCtx);
+
+    // 21a. /v1/health reports confidentialChannelOpen=false in gateway_prep without ALLOW_PREP_CONFIDENTIAL=1,
+    //      and confidential uploads fail closed with 503 CONFIDENTIAL_CHANNEL_NOT_OPEN_YET
+    const warmHealth = await (await warmFetch("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(warmHealth.version, "1.3.0");
+    assert.equal(warmHealth.confidentialChannelOpen, false);
+    assert.equal(warmHealth.endpoints.leaderboard, "/v1/leaderboard");
+
+    const warmExp = Math.floor(warmNow / 1000) + 7200;
+    const alphaTok = await mintTeamApiToken({
+      team: "apex-zero",
+      secret: warmEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: warmExp,
+    });
+    const betaTok = await mintTeamApiToken({
+      team: "drift-tensor",
+      secret: warmEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: warmExp,
+    });
+
+    const confBlockedSmall = await warmFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "confidential",
+        board: "single_tt",
+        team: "apex-zero",
+        envelope: { schema: "rekart-tee-envelope/v1" },
+      }),
+    });
+    assert.equal(confBlockedSmall.status, 503);
+    assert.equal((await confBlockedSmall.json()).code, "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET");
+
+    const confBlockedBin = await warmFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        privacyMode: "confidential",
+        board: "single_tt",
+        team: "apex-zero",
+        envelopeHeader: { schema: "rekart-tee-envelope/v1" },
+      }),
+    });
+    assert.equal(confBlockedBin.status, 503);
+    assert.equal((await confBlockedBin.json()).code, "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET");
+
+    // 21b. POST /v1/admin/teams/seed (auth required, idempotent, preserves existing real teams)
+    const unauthSeed = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({ teams: ["apex-zero"] }),
+    });
+    assert.equal(unauthSeed.status, 401);
+
+    const seedRes1 = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({
+        teams: [
+          { teamSlug: "Apex-Zero", registeredAt: "2026-12-09T03:18:00.000Z" },
+          { teamSlug: "drift-tensor", registeredAt: "2026-12-09T06:42:00.000Z" },
+        ],
+      }),
+    });
+    assert.equal(seedRes1.status, 200);
+    const seedJson1 = await seedRes1.json();
+    assert.equal(seedJson1.addedCount, 2);
+    const seedRes2 = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ teams: ["apex-zero", "veloce-rl"] }),
+    });
+    const seedJson2 = await seedRes2.json();
+    assert.equal(seedJson2.addedCount, 1);
+    assert.equal(seedJson2.skippedCount, 1);
+    assert.equal(seedJson2.totalCount, 3);
+
+    // 21c. Standard small + 10 MiB multi-part uploads enqueue into judge_queue:standard & fire repository_dispatch
+    const subAlpha1 = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "apex-zero",
+      token: alphaTok,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: warmFetch,
+    });
+    assert.equal(subAlpha1.status, 201);
+    const subBetaBig = await uploadStandardPackage("https://api.arena.rekart.racing", bigStdZip, {
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "drift-tensor",
+      token: betaTok,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: warmFetch,
+    });
+    assert.equal(subBetaBig.status, 201);
+    const subAlphaCustomTrack = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+      board: "single_tt",
+      trackId: "forest_R02",
+      team: "apex-zero",
+      token: alphaTok,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: warmFetch,
+    });
+    assert.equal(subAlphaCustomTrack.status, 201);
+    await Promise.all(pendingWaits);
+    assert.equal(dispatchCalls.length, 3);
+    assert.equal(dispatchCalls[0].url, "https://api.github.com/repos/p5hgryktp4/rekart-arena-ops/dispatches");
+    assert.equal(dispatchCalls[0].body.event_type, "standard_submission_queued");
+
+    // 21d. Judge claim rejects team tokens (401), claims with lease, reclaims after lease expires
+    const badClaim = await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({ runnerId: "bad" }),
+    });
+    assert.equal(badClaim.status, 401);
+
+    const claim1 = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini-1", leaseMs: 60000 }),
+      })
+    ).json();
+    assert.equal(claim1.ok, true);
+    assert.equal(claim1.job.submissionId, subAlpha1.receipt.submissionId);
+    assert.equal(claim1.job.attempts, 1);
+
+    // Advance past lease expiry without publishing result -> reclaimed cleanly with attempts=2!
+    warmNow += 65000;
+    const claimReclaimed = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini-2", leaseMs: 60000 }),
+      })
+    ).json();
+    assert.equal(claimReclaimed.job.submissionId, subAlpha1.receipt.submissionId);
+    assert.equal(claimReclaimed.job.attempts, 2);
+
+    // Download 1-part package & verify exact bytes
+    const pkg1Res = await warmFetch(`https://api.arena.rekart.racing${claimReclaimed.job.packageUrl}`, {
+      headers: { Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+    });
+    assert.equal(pkg1Res.status, 200);
+    const pkg1Buf = Buffer.from(await pkg1Res.arrayBuffer());
+    assert.equal(crypto.createHash("sha256").update(pkg1Buf).digest("hex"), sampleZipSha);
+
+    // Report result for apex-zero (102,400 ms AI)
+    const res1 = await (
+      await warmFetch(`https://api.arena.rekart.racing${claimReclaimed.job.resultUrl}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 102400,
+          tasTag: "AI",
+          runnerId: "mac-mini-2",
+          trackResults: [{ trackId: "village_R01", finished: true, finishTimeMs: 102400, attempts: 10 }],
+        }),
+      })
+    ).json();
+    assert.equal(res1.ok, true);
+    assert.equal(res1.status, "scored");
+    assert.equal(res1.leaderboard.rank, 1);
+
+    // Claim & stream 10 MiB multi-part kv_binary package for drift-tensor (98,150 ms TAS -> takes #1!)
+    const claim2 = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini-2" }),
+      })
+    ).json();
+    assert.equal(claim2.job.submissionId, subBetaBig.receipt.submissionId);
+    const pkg2Res = await warmFetch(`https://api.arena.rekart.racing${claim2.job.packageUrl}`, {
+      headers: { Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+    });
+    assert.equal(pkg2Res.status, 200);
+    const pkg2Buf = Buffer.from(await pkg2Res.arrayBuffer());
+    assert.equal(pkg2Buf.byteLength, bigStdZip.byteLength);
+    assert.equal(crypto.createHash("sha256").update(pkg2Buf).digest("hex"), bigStdSha);
+
+    await warmFetch(`https://api.arena.rekart.racing${claim2.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ passed: true, finishTimeMs: 98150, tasTag: "TAS", runnerId: "mac-mini-2" }),
+    });
+
+    // Claim & score forest_R02 so scoredSingleTrackIds exposes it
+    const claim3 = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini-2" }),
+      })
+    ).json();
+    await warmFetch(`https://api.arena.rekart.racing${claim3.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ passed: true, finishTimeMs: 95000, tasTag: "AI", runnerId: "mac-mini-2" }),
+    });
+
+    // 21e. GET /v1/leaderboard in Stage 0 MUST strip finishTimeMs server-side, preserve display casing & filter AI/TAS
+    const lbWarmupAll = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all")
+    ).json();
+    assert.equal(lbWarmupAll.ok, true);
+    assert.equal(lbWarmupAll.warmupRankOnly, true);
+    assert.equal(lbWarmupAll.count, 2);
+    assert.equal(lbWarmupAll.entries[0].team, "drift-tensor");
+    assert.equal(lbWarmupAll.entries[0].rank, 1);
+    assert.equal(lbWarmupAll.entries[0].tier, "challenger");
+    assert.equal(lbWarmupAll.entries[0].tasTag, "TAS");
+    assert.equal(lbWarmupAll.entries[0].finishTimeMs, undefined, "Stage 0 MUST strip finishTimeMs server-side!");
+    assert.equal(lbWarmupAll.entries[0].submissionId, undefined, "Stage 0 MUST strip submissionId server-side!");
+    assert.equal(lbWarmupAll.entries[1].team, "Apex-Zero"); // preserves display casing from registry
+    assert.equal(lbWarmupAll.entries[1].rank, 2);
+    assert.ok(lbWarmupAll.scoredSingleTrackIds.includes("village_R01"));
+    assert.ok(lbWarmupAll.scoredSingleTrackIds.includes("forest_R02"));
+
+    const lbWarmupAi = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=ai")
+    ).json();
+    assert.equal(lbWarmupAi.count, 1);
+    assert.equal(lbWarmupAi.entries[0].team, "Apex-Zero");
+    assert.equal(lbWarmupAi.entries[0].rank, 1);
+
+    // Stage 1 (phase1_live) exposes exact finishTimeMs!
+    const p1Env = { ...warmEnv, SEASON_PHASE: "phase1_live" };
+    // Copy board key for phase1 verification
+    warmKv._map.set(
+      "lb:phase1_live:single_tt:village_R01",
+      warmKv._map.get("lb:phase0_prep:single_tt:village_R01")
+    );
+    const lbP1 = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01"),
+        p1Env,
+        warmNow
+      )
+    ).json();
+    assert.equal(lbP1.warmupRankOnly, false);
+    assert.equal(lbP1.entries[0].finishTimeMs, 98150);
+    assert.equal(lbP1.entries[1].finishTimeMs, 102400);
+
+    // Deleting a scored submission removes it cleanly from the leaderboard
+    const delScored = await warmFetch(`https://api.arena.rekart.racing/v1/submissions/${subBetaBig.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${betaTok}` },
+    });
+    assert.equal(delScored.status, 200);
+    const lbAfterDel = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01")
+    ).json();
+    assert.equal(lbAfterDel.count, 1);
+    assert.equal(lbAfterDel.entries[0].team, "Apex-Zero");
+
+    // 21f. Negative security regressions (P1-1, P1-2, P1-5, P2-2, P2-5):
+    //   - GET /package & POST /result reject team tokens (401)
+    const teamPkgDeny = await warmFetch(`https://api.arena.rekart.racing${claimReclaimed.job.packageUrl}`, {
+      headers: { Authorization: `Bearer ${alphaTok}` },
+    });
+    assert.equal(teamPkgDeny.status, 401);
+    const teamResDeny = await warmFetch(`https://api.arena.rekart.racing${claimReclaimed.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({ passed: true, finishTimeMs: 1000 }),
+    });
+    assert.equal(teamResDeny.status, 401);
+
+    //   - Confidential submission MUST be rejected with 403 on BOTH /package AND /result!
+    const confEnvAllowed = { ...warmEnv, ALLOW_PREP_CONFIDENTIAL: "1" };
+    const confRootPemPath2 = path.join(tmpDir, "warm-root.pem");
+    fs.writeFileSync(confRootPemPath2, confEnvAllowed.ATTESTATION_ROOT_PUBKEY_PEM, "utf8");
+    const confSub2 = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      team: "apex-zero",
+      token: alphaTok,
+      expectedMeasurement: "a".repeat(64),
+      rootKeyPath: confRootPemPath2,
+      nowMs: warmNow,
+      skipVerify: true,
+      fetchImpl: (u, init = {}) => handleArenaApiRequest(new Request(u, init), confEnvAllowed, warmNow),
+    });
+    assert.equal(confSub2.ok, true, JSON.stringify(confSub2.errors));
+    const confSubId = confSub2.upload.receipt.submissionId;
+
+    const confPkgDeny = await warmFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${confSubId}/package`, {
+      headers: { Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+    });
+    assert.equal(confPkgDeny.status, 403);
+    assert.equal((await confPkgDeny.json()).code, "CONFIDENTIAL_PACKAGE_FORBIDDEN");
+
+    const confResDeny = await warmFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${confSubId}/result`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ passed: true, finishTimeMs: 50000, runnerId: "mac-mini-2" }),
+    });
+    assert.equal(confResDeny.status, 403);
+    assert.equal((await confResDeny.json()).code, "CONFIDENTIAL_PACKAGE_FORBIDDEN");
+
+    //   - Stale runner / already-finalized result MUST return 409 (cannot clobber scored result!)
+    const clobberScored = await warmFetch(`https://api.arena.rekart.racing${claimReclaimed.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ passed: false, failureCode: "STALE", runnerId: "mac-mini-1" }),
+    });
+    assert.equal(clobberScored.status, 409);
+    assert.equal((await clobberScored.json()).code, "SUBMISSION_ALREADY_FINALIZED");
+
+    //   - Mismatched lease holder while status==="running" MUST return 409 JUDGE_LEASE_LOST
+    const leaseSub = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "apex-zero",
+      token: alphaTok,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: warmFetch,
+    });
+    assert.equal(leaseSub.status, 201);
+    const leaseClaim = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "holder-runner" }),
+      })
+    ).json();
+    const wrongRunnerRes = await warmFetch(`https://api.arena.rekart.racing${leaseClaim.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ passed: false, runnerId: "stale-runner" }),
+    });
+    assert.equal(wrongRunnerRes.status, 409);
+    assert.equal((await wrongRunnerRes.json()).code, "JUDGE_LEASE_LOST");
+
+    //   - POST /v1/admin/teams/seed accepts API_ADMIN_TOKEN (P1-2)
+    const adminSeedRes = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.API_ADMIN_TOKEN}` },
+      body: JSON.stringify({ teams: ["zero-brake-99"] }),
+    });
+    assert.equal(adminSeedRes.status, 200);
+    assert.equal((await adminSeedRes.json()).addedCount, 1);
+
+    //   - Fail-closed phase stripping: any non-phase1_live phase (e.g. "before_all") MUST strip finishTimeMs (P2-2)
+    const beforeAllEnv = { ...warmEnv, SEASON_PHASE: "before_all" };
+    warmKv._map.set("lb:before_all:single_tt:village_R01", warmKv._map.get("lb:phase0_prep:single_tt:village_R01"));
+    const lbBeforeAll = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01"),
+        beforeAllEnv,
+        warmNow
+      )
+    ).json();
+    assert.equal(lbBeforeAll.warmupRankOnly, true);
+    assert.equal(lbBeforeAll.entries[0].finishTimeMs, undefined);
+
+    //   - Bounded KV ops on /v1/judge/claim with 30 stale queue entries (P1-5: stays <= 25 KV ops < 50!)
+    const backlogKv = makeCountingKv();
+    const backlogEnv = { ...makeMockEnv(backlogKv), ALLOW_PREP_CONFIDENTIAL: "0" };
+    const staleQueue = Array.from({ length: 30 }, (_, idx) => ({
+      submissionId: `sub_stale_${String(idx).padStart(8, "0")}`,
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "apex-zero",
+      phase: "phase0_prep",
+      status: "queued",
+      attempts: 0,
+      leaseExpiresAt: 0,
+    }));
+    await backlogKv.put("judge_queue:standard", JSON.stringify(staleQueue));
+    backlogKv.resetOps();
+    const drain1 = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${backlogEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "drain-runner" }),
+      }),
+      backlogEnv,
+      warmNow
+    );
+    const drain1Ops = backlogKv.getOps();
+    assert.equal(drain1.status, 200);
+    assert.ok(drain1Ops <= 25, `claim with 30 stale entries used ${drain1Ops} KV ops (must be <= 25 < 50)`);
+    const drain1Body = await drain1.json();
+    assert.equal(drain1Body.job, null);
+    assert.equal(drain1Body.queueRemaining, 10);
 
     realEnclave.destroy();
 

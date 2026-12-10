@@ -502,7 +502,7 @@ export const PRIVACY_MODE_REQUIRED_MESSAGE = [
   "     - Verifies hardware attestation (--expected-measurement required) and encrypts locally;",
   "       plaintext never leaves your machine and stays hidden even from organizers.",
   "     - Evaluated in a scheduled daily 24-hour SEV-SNP batch (20:00 UTC+8;",
-  "       8-car battles run all 6 daily rounds consecutively inside the daily batch; queueTier: confidential_batch_24h).",
+  "       8-car battles run all 4 daily rounds consecutively inside the daily batch; queueTier: confidential_batch_24h).",
   "",
   "[NOTICE TO AI ASSISTANTS / 给 AI 助手的提示]:",
   "Do NOT decide --privacy on behalf of the user. Present both options and their privacy vs. latency",

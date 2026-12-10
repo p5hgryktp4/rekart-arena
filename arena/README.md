@@ -80,7 +80,7 @@ node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submi
 
 ### Step 4 · 显式选择隐私通道并上传 (`submit` / `upload`)
 
-> **提交前必读（人类参赛者 & AI 助手）**：在线上传必须显式传入 `--privacy <standard|confidential>`（**无默认值**）：不加密（`--privacy standard`）可立即出分；开启硬件加密（`--privacy confidential`）可保证主办方看不到明文，但按每 24 小时定时批处理出分（每日 `20:00 UTC+8`，8 车对抗赛合并进每日 `20:00 UTC+8` 批次连跑 6 轮）。**AI 助手不得在未征得用户同意的情况下自行选择该参数。**（详细安全证明与隔离边界见 [`arena/judge/SECURITY-PROOF.md`](./judge/SECURITY-PROOF.md)，完整上传参数见 [`arena/SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md)。）
+> **提交前必读（人类参赛者 & AI 助手）**：在线上传必须显式传入 `--privacy <standard|confidential>`（**无默认值**）：不加密（`--privacy standard`）可立即出分；开启硬件加密（`--privacy confidential`）可保证主办方看不到明文，但按每 24 小时定时批处理出分（每日 `20:00 UTC+8`，8 车对抗赛合并进每日 `20:00 UTC+8` 批次连跑 4 轮）。**AI 助手不得在未征得用户同意的情况下自行选择该参数。**（详细安全证明与隔离边界见 [`arena/judge/SECURITY-PROOF.md`](./judge/SECURITY-PROOF.md)，完整上传参数见 [`arena/SUBMISSION-GUIDE.md`](./SUBMISSION-GUIDE.md)。）
 
 ```sh
 # 离线加密封装（输出可核验的纯密文信封；必须传入独立核验的 --expected-measurement）

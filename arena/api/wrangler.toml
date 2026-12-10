@@ -21,6 +21,10 @@ EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>"
 # Configure via Wrangler secrets (never commit):
 #   wrangler secret put RESEND_API_KEY
 #   wrangler secret put TURNSTILE_SECRET_KEY
+#   wrangler secret put JUDGE_RUNNER_SECRET
+#   wrangler secret put GITHUB_DISPATCH_TOKEN
+# Optional private ops repo for instant repository_dispatch to self-hosted standard judge runner:
+JUDGE_DISPATCH_REPO = "p5hgryktp4/rekart-arena-ops"
 # Public Cloudflare Turnstile site key (matches TURNSTILE_SECRET_KEY widget):
 TURNSTILE_SITE_KEY = "0x4AAAAAAGorKk2fSSv5_rk4"
 
