@@ -27,9 +27,13 @@
 
 import { assignLeaderboardTiers } from "../judge/tiers.mjs";
 
-export const API_VERSION = "1.3.0";
+export const API_VERSION = "1.4.0";
 export const JUDGE_QUEUE_STANDARD_KEY = "judge_queue:standard";
 export const LEADERBOARD_SCHEMA = "rekart-arena-leaderboard/v1";
+export const BATTLE_POOL_SCHEMA = "rekart-arena-battle-pool/v1";
+export const MAX_BLOB_REFS = 32;
+export const SINGLE_SYNC_ELIGIBLE_BOARDS = new Set(["weekly_tt", "classic_tt", "hard_tt"]);
+export const DEFAULT_SYNC_SINGLE_BOARDS = new Set(["weekly_tt"]);
 export const MAX_JUDGE_QUEUE_LENGTH = 500;
 export const DEFAULT_JUDGE_LEASE_MS = 10 * 60 * 1000;
 export const MIN_JUDGE_LEASE_MS = 60 * 1000;
@@ -1595,59 +1599,404 @@ async function cleanupUploadSession(
   }
 }
 
-async function deleteSubmissionFromStore(store, r2Bucket, submissionId) {
-  if (!store) return { ok: false, status: 503, code: "STORAGE_UNAVAILABLE", error: "KV storage unavailable" };
-  const meta = await kvReadJson(store, `meta:${submissionId}`);
-  if (!meta) return { ok: false, status: 404, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" };
+export function resolveSyncSingleTracks(board, rawFlag) {
+  if (!SINGLE_SYNC_ELIGIBLE_BOARDS.has(board)) return false;
+  if (rawFlag === true) return true;
+  if (rawFlag === false) return false;
+  return DEFAULT_SYNC_SINGLE_BOARDS.has(board);
+}
 
+function battlePoolStorageKey(phase, board) {
+  return `battle_pool:${String(phase || "phase0_prep").trim()}:${board}`;
+}
+
+async function loadBattlePoolDoc(store, phase, board) {
+  if (!store || !BATTLE_BOARD_IDS.has(board)) {
+    return { schema: BATTLE_POOL_SCHEMA, phase: String(phase || "phase0_prep").trim(), board, updatedAt: null, slots: {} };
+  }
+  const key = battlePoolStorageKey(phase, board);
+  const raw = await kvReadJson(store, key);
+  if (raw && typeof raw === "object" && raw.slots && typeof raw.slots === "object") {
+    return {
+      schema: BATTLE_POOL_SCHEMA,
+      phase: String(phase || "phase0_prep").trim(),
+      board,
+      updatedAt: raw.updatedAt || null,
+      slots: { ...raw.slots },
+    };
+  }
+  return { schema: BATTLE_POOL_SCHEMA, phase: String(phase || "phase0_prep").trim(), board, updatedAt: null, slots: {} };
+}
+
+async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, blobId, kartId, privacyMode, qualifierTimeMs, tasTag, activatedAt }, nowMs) {
+  if (!store || !BATTLE_BOARD_IDS.has(board)) return null;
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const normTeam = String(team || "").toLowerCase();
+  const displayTeam = await resolveTeamDisplaySlug(store, normTeam, nowMs);
+  const doc = await loadBattlePoolDoc(store, cleanPhase, board);
+  const prev = doc.slots[normTeam] || null;
+  const replacedSubmissionId = prev && prev.submissionId !== submissionId ? prev.submissionId : null;
+  doc.slots[normTeam] = {
+    teamKey: normTeam,
+    team: displayTeam,
+    submissionId,
+    blobId: blobId || submissionId,
+    kartId: kartId || null,
+    privacyMode: privacyMode || PRIVACY_MODE_STANDARD,
+    qualifierTimeMs: Number.isFinite(Number(qualifierTimeMs)) ? Math.round(Number(qualifierTimeMs)) : null,
+    tasTag: normalizeTasTag(tasTag),
+    activatedAt: activatedAt || new Date(nowMs).toISOString(),
+  };
+  doc.updatedAt = activatedAt || new Date(nowMs).toISOString();
+  await store.put(battlePoolStorageKey(cleanPhase, board), JSON.stringify(doc));
+  return {
+    board,
+    team: displayTeam,
+    submissionId,
+    replacedSubmissionId,
+    activeCount: Object.keys(doc.slots).length,
+  };
+}
+
+async function removeTeamFromBattlePool(store, { phase, board, team, expectedSubmissionId = null }, nowMs = Date.now()) {
+  if (!store || !BATTLE_BOARD_IDS.has(board)) return false;
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const normTeam = String(team || "").toLowerCase();
+  const doc = await loadBattlePoolDoc(store, cleanPhase, board);
+  const existing = doc.slots[normTeam];
+  if (!existing) return false;
+  if (expectedSubmissionId && existing.submissionId !== expectedSubmissionId) return false;
+  delete doc.slots[normTeam];
+  doc.updatedAt = new Date(nowMs).toISOString();
+  await store.put(battlePoolStorageKey(cleanPhase, board), JSON.stringify(doc));
+  return true;
+}
+
+async function verifyBackingBlobExists(store, r2Bucket, meta) {
+  const blobId = meta.blobId || meta.submissionId;
   if (meta.storageBackend === "r2") {
-    if (!r2Bucket || !meta.r2Key) {
-      return {
-        ok: false,
-        status: 503,
-        code: "R2_STORAGE_UNAVAILABLE",
-        error: "Cannot purge R2-backed submission: ARENA_R2 binding is unavailable",
-      };
-    }
-    await r2Bucket.delete(meta.r2Key);
+    if (!r2Bucket || !meta.r2Key) return { ok: false, status: 503, code: "R2_STORAGE_UNAVAILABLE", error: "ARENA_R2 binding unavailable" };
+    const head = await r2Bucket.head(meta.r2Key);
+    if (!head) return { ok: false, status: 404, code: "SOURCE_BLOB_MISSING", error: "Source model payload object no longer exists in R2" };
+    return { ok: true, blobId };
+  }
+  if (meta.storageBackend === "kv-binary") {
+    const binPrefix = meta.payloadKind === "standard_zip" ? "pkg_bin" : "cipher_bin";
+    const c0 = await store.get(`${binPrefix}:${blobId}:0`, "arrayBuffer");
+    if (!c0) return { ok: false, status: 404, code: "SOURCE_BLOB_MISSING", error: "Source model payload no longer exists (expired or deleted)" };
+    return { ok: true, blobId };
+  }
+  const c0 = await store.get(`cipher:${blobId}:0`);
+  if (!c0) return { ok: false, status: 404, code: "SOURCE_BLOB_MISSING", error: "Source ciphertext envelope no longer exists (expired or deleted)" };
+  return { ok: true, blobId };
+}
+
+function parseBlobRefsRecord(raw) {
+  if (!raw) return null;
+  if (Array.isArray(raw)) {
+    return { permanent: false, refs: raw.filter((id) => typeof id === "string" && id) };
+  }
+  if (typeof raw === "object" && Array.isArray(raw.refs)) {
+    return {
+      permanent: Boolean(raw.permanent),
+      refs: raw.refs.filter((id) => typeof id === "string" && id),
+    };
+  }
+  return null;
+}
+
+async function refreshOrPromoteBlobRetention(store, meta, { makePermanent = false, alreadyPermanent = false } = {}) {
+  if (!store) return;
+  if (alreadyPermanent) return;
+  const blobId = meta.blobId || meta.submissionId;
+  const putOpts = makePermanent ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
+
+  // Confidential R2 uploads still store their cryptographic decryption header in KV with TTL:
+  // ALWAYS promote/refresh `cipher_hdr:<blobId>` even when ciphertext payload is in R2!
+  if (meta.storageBackend === "r2") {
     if (meta.payloadKind !== "standard_zip") {
-      await store.delete(`cipher_hdr:${submissionId}`);
+      const hdrRaw = await store.get(`cipher_hdr:${blobId}`);
+      if (hdrRaw !== null) await store.put(`cipher_hdr:${blobId}`, hdrRaw, putOpts);
     }
-  } else if (meta.storageBackend === "kv-binary") {
-    const parts = Number(meta.partCount) || 1;
+    return;
+  }
+
+  if (meta.storageBackend === "kv-binary") {
+    const parts = Math.max(1, Number(meta.partCount) || 1);
     const binPrefix = meta.payloadKind === "standard_zip" ? "pkg_bin" : "cipher_bin";
     for (let i = 0; i < parts; i += 1) {
-      await store.delete(`${binPrefix}:${submissionId}:${i}`);
+      const buf = await store.get(`${binPrefix}:${blobId}:${i}`, "arrayBuffer");
+      if (buf) await store.put(`${binPrefix}:${blobId}:${i}`, buf, putOpts);
     }
     if (meta.payloadKind !== "standard_zip") {
-      await store.delete(`cipher_hdr:${submissionId}`);
+      const hdrRaw = await store.get(`cipher_hdr:${blobId}`);
+      if (hdrRaw !== null) await store.put(`cipher_hdr:${blobId}`, hdrRaw, putOpts);
     }
-  } else {
-    const chunks = Number(meta.cipherChunks) || 1;
-    for (let i = 0; i < chunks; i += 1) {
-      await store.delete(`cipher:${submissionId}:${i}`);
-    }
+    return;
   }
-  await store.delete(`meta:${submissionId}`);
-  await removeSubmissionFromJudgeQueue(store, submissionId);
-  if (TIME_TRIAL_BOARD_IDS.has(meta.board)) {
-    const lbKey = leaderboardStorageKey(meta.phase || "phase0_prep", meta.board, meta.trackId);
-    const lbDoc = await kvReadJson(store, lbKey);
-    if (lbDoc && Array.isArray(lbDoc.entries)) {
-      const nextEntries = lbDoc.entries.filter((e) => e && e.submissionId !== submissionId);
-      if (nextEntries.length !== lbDoc.entries.length) {
-        await store.put(lbKey, JSON.stringify({ ...lbDoc, entries: nextEntries }));
+
+  const chunks = Math.max(1, Number(meta.cipherChunks) || 1);
+  for (let i = 0; i < chunks; i += 1) {
+    const chunkText = await store.get(`cipher:${blobId}:${i}`);
+    if (chunkText !== null) await store.put(`cipher:${blobId}:${i}`, chunkText, putOpts);
+  }
+}
+
+async function removeManySubmissionsFromJudgeQueue(store, idsSet) {
+  if (!store || !idsSet || idsSet.size === 0) return;
+  const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
+  if (!Array.isArray(rawQueue) || rawQueue.length === 0) return;
+  const next = rawQueue.filter((item) => item && !idsSet.has(item.submissionId));
+  if (next.length !== rawQueue.length) {
+    await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(next));
+  }
+}
+
+function findBestRollbackCandidateFromMetas({ candidateMetas, phase, board, trackId, normTeam, displayTeam, targetTag }) {
+  let bestFallback = null;
+  const targetTrack = trackId || DEFAULT_SINGLE_TT_TRACK;
+  for (const cm of candidateMetas) {
+    if (!cm || (cm.phase || "phase0_prep") !== phase || cm.status !== "scored") continue;
+    const ev = cm.evaluation;
+    if (!ev || ev.passed !== true) continue;
+    if (normalizeTasTag(ev.tasTag) !== targetTag) continue;
+
+    let candTimeMs = null;
+    if (cm.board === board && (board !== "single_tt" || (cm.trackId || DEFAULT_SINGLE_TT_TRACK) === targetTrack)) {
+      if (Number.isFinite(Number(ev.finishTimeMs)) && Number(ev.finishTimeMs) > 0) {
+        candTimeMs = Math.round(Number(ev.finishTimeMs));
+      }
+    } else if (
+      board === "single_tt" &&
+      Array.isArray(ev.syncedSingleTracks) &&
+      ev.syncedSingleTracks.includes(targetTrack) &&
+      Array.isArray(ev.trackResults)
+    ) {
+      const hit = ev.trackResults.find(
+        (tr) => tr && tr.trackId === targetTrack && tr.finished && Number(tr.finishTimeMs) > 0
+      );
+      if (hit) candTimeMs = Math.round(Number(hit.finishTimeMs));
+    }
+
+    if (candTimeMs !== null) {
+      if (
+        !bestFallback ||
+        candTimeMs < bestFallback.finishTimeMs ||
+        (candTimeMs === bestFallback.finishTimeMs &&
+          String(ev.evaluatedAt || "") < String(bestFallback.evaluatedAt || ""))
+      ) {
+        bestFallback = {
+          teamKey: normTeam,
+          team: displayTeam,
+          finishTimeMs: candTimeMs,
+          tasTag: targetTag,
+          submissionId: cm.submissionId,
+          kartId: cm.kartId || null,
+          evaluatedAt: ev.evaluatedAt || cm.receivedAt || null,
+        };
       }
     }
   }
-  if (meta.team) {
+  return bestFallback;
+}
+
+async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {}) {
+  if (!store) return { ok: false, status: 503, code: "STORAGE_UNAVAILABLE", error: "KV storage unavailable" };
+  const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
+  const skipRollback = opts.skipLeaderboardRollback === true;
+  const skipTeamIndexUpdate = opts.skipTeamIndexUpdate === true;
+  const skipQueueUpdate = opts.skipQueueUpdate === true;
+  const skipBattlePoolUpdate = opts.skipBattlePoolUpdate === true;
+  const batchPurgeIds = opts.batchPurgeIds instanceof Set ? opts.batchPurgeIds : null;
+
+  let kvOps = 0;
+  const meta = await kvReadJson(store, `meta:${submissionId}`);
+  kvOps += 1;
+  if (!meta) return { ok: false, status: 404, code: "SUBMISSION_NOT_FOUND", error: "Submission not found", kvOps };
+
+  const blobId = meta.blobId || submissionId;
+  const refsKey = `blob_refs:${blobId}`;
+  const refsRec = parseBlobRefsRecord(await kvReadJson(store, refsKey));
+  kvOps += 1;
+  let shouldDeleteBlob = true;
+  if (refsRec && refsRec.refs.length > 0) {
+    const otherRefs = refsRec.refs.filter((id) => id && id !== submissionId && !(batchPurgeIds && batchPurgeIds.has(id)));
+    // Short-circuit as soon as 1 live other reference is found (preserving unchecked refs & monotonic permanent flag)
+    let keptRefs = [];
+    for (let i = 0; i < Math.min(otherRefs.length, MAX_BLOB_REFS); i += 1) {
+      const refId = otherRefs[i];
+      kvOps += 1;
+      if (await kvReadJson(store, `meta:${refId}`)) {
+        keptRefs = otherRefs.slice(i);
+        break;
+      }
+    }
+    if (keptRefs.length > 0) {
+      shouldDeleteBlob = false;
+      const keepPermanent = refsRec.permanent === true;
+      await store.put(
+        refsKey,
+        JSON.stringify({ permanent: keepPermanent, refs: keptRefs }),
+        keepPermanent ? undefined : { expirationTtl: RETENTION_TTL_SECONDS }
+      );
+      kvOps += 1;
+    } else {
+      await store.delete(refsKey);
+      kvOps += 1;
+    }
+  }
+
+  if (shouldDeleteBlob) {
+    if (meta.storageBackend === "r2") {
+      if (!r2Bucket || !meta.r2Key) {
+        return {
+          ok: false,
+          status: 503,
+          code: "R2_STORAGE_UNAVAILABLE",
+          error: "Cannot purge R2-backed submission: ARENA_R2 binding is unavailable",
+          kvOps,
+        };
+      }
+      await r2Bucket.delete(meta.r2Key);
+      kvOps += 1;
+      if (meta.payloadKind !== "standard_zip") {
+        await store.delete(`cipher_hdr:${blobId}`);
+        kvOps += 1;
+      }
+    } else if (meta.storageBackend === "kv-binary") {
+      const parts = Number(meta.partCount) || 1;
+      const binPrefix = meta.payloadKind === "standard_zip" ? "pkg_bin" : "cipher_bin";
+      for (let i = 0; i < parts; i += 1) {
+        await store.delete(`${binPrefix}:${blobId}:${i}`);
+        kvOps += 1;
+      }
+      if (meta.payloadKind !== "standard_zip") {
+        await store.delete(`cipher_hdr:${blobId}`);
+        kvOps += 1;
+      }
+    } else {
+      const chunks = Number(meta.cipherChunks) || 1;
+      for (let i = 0; i < chunks; i += 1) {
+        await store.delete(`cipher:${blobId}:${i}`);
+        kvOps += 1;
+      }
+    }
+  }
+
+  await store.delete(`meta:${submissionId}`);
+  kvOps += 1;
+  if (!skipQueueUpdate) {
+    await removeSubmissionFromJudgeQueue(store, submissionId);
+    kvOps += 2;
+  }
+
+  let remainingTeamSubIds = [];
+  if (meta.team && !skipTeamIndexUpdate) {
     const idxKey = `team_subs:${meta.team}`;
     const existing = (await kvReadJson(store, idxKey)) || [];
-    const filtered = existing.filter((id) => id !== submissionId);
+    kvOps += 1;
+    remainingTeamSubIds = existing.filter((id) => id !== submissionId);
     // Keep team_subs index without TTL so permanently retained battle models remain purgeable
-    await store.put(idxKey, JSON.stringify(filtered));
+    await store.put(idxKey, JSON.stringify(remainingTeamSubIds));
+    kvOps += 1;
   }
-  return { ok: true };
+
+  const phase = meta.phase || "phase0_prep";
+  const deletedTasTag = meta.evaluation && meta.evaluation.tasTag ? meta.evaluation.tasTag : null;
+  const affectedBoards = [];
+  const seenBoardKeys = new Set();
+  const pushAffected = (board, trackId) => {
+    const bk = `${board}:${trackId || ""}`;
+    if (seenBoardKeys.has(bk)) return;
+    seenBoardKeys.add(bk);
+    affectedBoards.push({ board, trackId });
+  };
+  if (TIME_TRIAL_BOARD_IDS.has(meta.board)) {
+    pushAffected(meta.board, meta.board === "single_tt" ? meta.trackId || DEFAULT_SINGLE_TT_TRACK : null);
+  }
+  if (meta.evaluation && Array.isArray(meta.evaluation.syncedSingleTracks)) {
+    for (const tid of meta.evaluation.syncedSingleTracks) {
+      if (tid) pushAffected("single_tt", tid);
+    }
+  }
+
+  // Phase 1: Read only affected leaderboard docs and identify boards where deletedSubmissionId actually held a row
+  const hitBoards = [];
+  for (const target of affectedBoards) {
+    const lbKey = leaderboardStorageKey(phase, target.board, target.trackId);
+    const lbDoc = await kvReadJson(store, lbKey);
+    kvOps += 1;
+    if (!lbDoc || !Array.isArray(lbDoc.entries)) continue;
+    const removedRows = lbDoc.entries.filter((e) => e && e.submissionId === submissionId);
+    if (removedRows.length === 0) continue;
+    hitBoards.push({ target, lbKey, lbDoc, removedRows });
+  }
+
+  // Phase 2: Load candidate team metas & displayTeam ONCE across all hit boards (strictly bounded under 50 KV ops!)
+  if (hitBoards.length > 0) {
+    const normTeam = String(meta.team || "").toLowerCase();
+    let displayTeam = normTeam;
+    const candidateMetas = [];
+    if (!skipRollback && remainingTeamSubIds.length > 0) {
+      const reserveForWrites = hitBoards.length + (BATTLE_BOARD_IDS.has(meta.board) && !skipBattlePoolUpdate ? 2 : 0) + 2;
+      const scanBudget = Math.max(0, Math.min(20, 44 - kvOps - reserveForWrites));
+      if (scanBudget > 0) {
+        displayTeam = await resolveTeamDisplaySlug(store, normTeam, nowMs);
+        kvOps += 1;
+        const scanIds = remainingTeamSubIds.slice(-scanBudget).reverse();
+        for (const candId of scanIds) {
+          if (!candId || candId === submissionId) continue;
+          const cm = await kvReadJson(store, `meta:${candId}`);
+          kvOps += 1;
+          if (cm) candidateMetas.push(cm);
+        }
+      }
+    }
+
+    for (const { target, lbKey, lbDoc, removedRows } of hitBoards) {
+      const nextEntries = lbDoc.entries.filter((e) => e && e.submissionId !== submissionId);
+      if (!skipRollback && candidateMetas.length > 0) {
+        const targetTag = normalizeTasTag(deletedTasTag || (removedRows[0] && removedRows[0].tasTag));
+        const fallback = findBestRollbackCandidateFromMetas({
+          candidateMetas,
+          phase,
+          board: target.board,
+          trackId: target.trackId,
+          normTeam,
+          displayTeam,
+          targetTag,
+        });
+        if (fallback) {
+          const alreadyExists = nextEntries.some(
+            (e) =>
+              String((e && e.teamKey) || (e && e.team) || "").toLowerCase() === normTeam &&
+              normalizeTasTag(e.tasTag) === targetTag
+          );
+          if (!alreadyExists) nextEntries.push(fallback);
+        }
+      }
+      nextEntries.sort((a, b) => {
+        const dt = Number(a.finishTimeMs) - Number(b.finishTimeMs);
+        if (dt !== 0) return dt;
+        const tagDiff = (normalizeTasTag(a.tasTag) === "AI" ? 0 : 1) - (normalizeTasTag(b.tasTag) === "AI" ? 0 : 1);
+        if (tagDiff !== 0) return tagDiff;
+        return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
+      });
+      await store.put(lbKey, JSON.stringify({ ...lbDoc, updatedAt: new Date(nowMs).toISOString(), entries: nextEntries }));
+      kvOps += 1;
+    }
+  }
+
+  if (BATTLE_BOARD_IDS.has(meta.board) && meta.team && !skipBattlePoolUpdate) {
+    await removeTeamFromBattlePool(
+      store,
+      { phase, board: meta.board, team: meta.team, expectedSubmissionId: submissionId },
+      nowMs
+    );
+    kvOps += 2;
+  }
+
+  return { ok: true, blobDeleted: shouldDeleteBlob, kvOps };
 }
 
 export function isConfidentialChannelOpen(env = {}) {
@@ -1835,20 +2184,26 @@ async function resolveTeamDisplaySlug(store, teamLower, nowMs) {
   return teamLower;
 }
 
-async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs) {
+async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
   if (!store || !TIME_TRIAL_BOARD_IDS.has(entry.board)) return null;
   const key = leaderboardStorageKey(entry.phase, entry.board, entry.trackId);
   const existingDoc = await kvReadJson(store, key);
   const entries = existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries.slice() : [];
   const normTeam = String(entry.team || "").toLowerCase();
-  const displayTeam = await resolveTeamDisplaySlug(store, normTeam, nowMs);
-  const idx = entries.findIndex((e) => String((e && e.teamKey) || (e && e.team) || "").toLowerCase() === normTeam);
+  const displayTeam = opts.displayTeam || (await resolveTeamDisplaySlug(store, normTeam, nowMs));
+  const candidateTag = normalizeTasTag(entry.tasTag);
+  // Key per-team best separately by (teamKey, tasTag) so AI and TAS records never overwrite each other!
+  const idx = entries.findIndex(
+    (e) =>
+      String((e && e.teamKey) || (e && e.team) || "").toLowerCase() === normTeam &&
+      normalizeTasTag(e && e.tasTag) === candidateTag
+  );
 
   const candidate = {
     teamKey: normTeam,
     team: displayTeam,
     finishTimeMs: Math.round(Number(entry.finishTimeMs)),
-    tasTag: normalizeTasTag(entry.tasTag),
+    tasTag: candidateTag,
     submissionId: entry.submissionId,
     kartId: entry.kartId || null,
     evaluatedAt: entry.evaluatedAt,
@@ -1873,6 +2228,8 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs) {
   entries.sort((a, b) => {
     const dt = Number(a.finishTimeMs) - Number(b.finishTimeMs);
     if (dt !== 0) return dt;
+    const tagDiff = (normalizeTasTag(a.tasTag) === "AI" ? 0 : 1) - (normalizeTasTag(b.tasTag) === "AI" ? 0 : 1);
+    if (tagDiff !== 0) return tagDiff;
     return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
   });
 
@@ -1884,9 +2241,11 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs) {
     updatedAt: entry.evaluatedAt,
     entries,
   };
-  await store.put(key, JSON.stringify(nextDoc));
+  if (!existingDoc || updated) {
+    await store.put(key, JSON.stringify(nextDoc));
+  }
 
-  if (entry.board === "single_tt") {
+  if (entry.board === "single_tt" && !opts.skipScoredTracksUpdate) {
     const tKey = scoredTracksStorageKey(entry.phase);
     const existingTracks = (await kvReadJson(store, tKey)) || [];
     const set = new Set([DEFAULT_SINGLE_TT_TRACK, ...(Array.isArray(existingTracks) ? existingTracks : [])]);
@@ -1894,10 +2253,20 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs) {
     await store.put(tKey, JSON.stringify([...set]));
   }
 
-  const ranked = assignLeaderboardTiers(entries).entries;
+  // Compute rank in the same-tag view and combined view
+  const bestPerTeam = [];
+  const seenTeams = new Set();
+  for (const row of entries) {
+    const tk = String((row && row.teamKey) || (row && row.team) || "").toLowerCase();
+    if (!tk || seenTeams.has(tk)) continue;
+    seenTeams.add(tk);
+    bestPerTeam.push(row);
+  }
+  const ranked = assignLeaderboardTiers(bestPerTeam).entries;
   const myRow = ranked.find((r) => String(r.teamKey || r.team || "").toLowerCase() === normTeam) || null;
   return {
     updated,
+    tasTag: candidateTag,
     rank: myRow ? myRow.rank : null,
     tier: myRow ? myRow.tier : null,
     totalEntries: ranked.length,
@@ -1937,7 +2306,7 @@ function buildPublicLeaderboardPayload({ boardDoc, seasonPhase, board, trackId, 
   // Fail-closed: expose exact times ONLY when explicitly running in `phase1_live`.
   const isWarmup = cleanPhase !== "phase1_live";
   const rawEntries = boardDoc && Array.isArray(boardDoc.entries) ? boardDoc.entries : [];
-  const filtered = rawEntries
+  const sortedMatches = rawEntries
     .filter((e) => {
       if (!e || !Number.isFinite(Number(e.finishTimeMs)) || Number(e.finishTimeMs) <= 0) return false;
       const tag = normalizeTasTag(e.tasTag);
@@ -1949,8 +2318,21 @@ function buildPublicLeaderboardPayload({ boardDoc, seasonPhase, board, trackId, 
     .sort((a, b) => {
       const dt = Number(a.finishTimeMs) - Number(b.finishTimeMs);
       if (dt !== 0) return dt;
+      const tagDiff = (normalizeTasTag(a.tasTag) === "AI" ? 0 : 1) - (normalizeTasTag(b.tasTag) === "AI" ? 0 : 1);
+      if (tagDiff !== 0) return tagDiff;
       return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
     });
+
+  // In combined "all" view, keep each team's single fastest record across AI & TAS (no duplicate teams).
+  // In "ai" or "tas" view, each team's best record for that track is preserved independently.
+  const filtered = [];
+  const seenTeamKeys = new Set();
+  for (const row of sortedMatches) {
+    const tk = String(row.teamKey || row.team || "").toLowerCase();
+    if (tk && seenTeamKeys.has(tk)) continue;
+    if (tk) seenTeamKeys.add(tk);
+    filtered.push(row);
+  }
 
   const tiered = assignLeaderboardTiers(filtered).entries;
   const publicEntries = tiered.map((row) =>
@@ -2062,6 +2444,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         rootKey: "/v1/attestation/root-key",
         submit: "/v1/submissions",
         submitUploads: "/v1/submissions/uploads",
+        enterSubmission: "/v1/submissions/:id/enter",
+        teamSubmissions: "/v1/teams/:team/submissions",
+        battleSlots: "/v1/teams/:team/battle-slots",
+        judgeBattlePool: "/v1/judge/battle-pool/:board",
         leaderboard: "/v1/leaderboard",
         quota: "/v1/quota/:team",
         purgeTeam: "/v1/teams/:team/purge",
@@ -3215,6 +3601,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const submissionId = `sub_${utc8Day.replace(/-/g, "")}_${randomHex(8)}`;
     const receivedAt = new Date(nowMs).toISOString();
     const isBattleBoard = BATTLE_BOARD_IDS.has(board);
+    const syncSingleTracks = resolveSyncSingleTracks(board, body.syncSingleTracks);
     const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
     const newUsed = prevUsed + costPoints;
 
@@ -3238,6 +3625,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         phase: seasonPhase,
         board,
         ...(trackId ? { trackId } : {}),
+        ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
         team,
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
@@ -3269,11 +3657,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         phase: seasonPhase,
         board,
         ...(trackId ? { trackId } : {}),
+        ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
         team,
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
         envelopeSchema: envelope.schema,
         measurementSha256: String(hdr.envMeas256 || ""),
+        ...(hdr.envMeas384 ? { launchMeasurementSha384: String(hdr.envMeas384) } : {}),
         ciphertextBytes: payloadBytesBuf.byteLength,
         ciphertextSha256: actualPayloadSha,
         storageBackend: "kv-json",
@@ -3565,6 +3955,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const expiresAtMs = nowMs + UPLOAD_SESSION_TTL_SECONDS * 1000;
     const expiresAt = new Date(expiresAtMs).toISOString();
 
+    const syncSingleTracks = resolveSyncSingleTracks(board, body.syncSingleTracks);
     const baseSession = {
       uploadId,
       submissionId,
@@ -3575,6 +3966,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       team,
       board,
       ...(trackId ? { trackId } : {}),
+      ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
       engineId: String(body.engineId || "rekart_phys"),
       kartId: body.kartId ? String(body.kartId) : null,
       payloadBytes: declaredPayloadBytes,
@@ -3589,6 +3981,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             envelopeHeader,
             envelopeSchema: envelopeHeader.schema,
             measurementSha256: hdr.envMeas256,
+            ...(hdr.envMeas384 ? { launchMeasurementSha384: String(hdr.envMeas384) } : {}),
             ciphertextBytes: declaredPayloadBytes,
             ciphertextSha256: declaredPayloadSha,
           }),
@@ -4266,6 +4659,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           phase: seasonPhase,
           board: session.board,
           ...(session.trackId ? { trackId: session.trackId } : {}),
+          ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(session.board)
+            ? { syncSingleTracks: resolveSyncSingleTracks(session.board, session.syncSingleTracks) }
+            : {}),
           team: session.team,
           engineId: session.engineId,
           kartId: session.kartId,
@@ -4294,11 +4690,15 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           phase: seasonPhase,
           board: session.board,
           ...(session.trackId ? { trackId: session.trackId } : {}),
+          ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(session.board)
+            ? { syncSingleTracks: resolveSyncSingleTracks(session.board, session.syncSingleTracks) }
+            : {}),
           team: session.team,
           engineId: session.engineId,
           kartId: session.kartId,
           envelopeSchema: session.envelopeSchema,
           measurementSha256: String(session.measurementSha256 || ""),
+          ...(session.launchMeasurementSha384 ? { launchMeasurementSha384: String(session.launchMeasurementSha384) } : {}),
           ciphertextBytes: declaredTotalBytes,
           ciphertextSha256: declaredTotalSha,
           storageBackend,
@@ -4397,12 +4797,495 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       return jsonResponse({ ok: true, submission: meta });
     }
     if (req.method === "DELETE") {
-      const delRes = await deleteSubmissionFromStore(store, r2Bucket, submissionId);
+      const delRes = await deleteSubmissionFromStore(store, r2Bucket, submissionId, { nowMs });
       if (!delRes.ok) {
         return jsonResponse({ ok: false, code: delRes.code, error: delRes.error }, delRes.status || 500);
       }
-      return jsonResponse({ ok: true, submissionId, purged: true });
+      return jsonResponse({ ok: true, submissionId, purged: true, blobDeleted: delRes.blobDeleted !== false });
     }
+  }
+
+  // 6b. Reuse an already-uploaded model package to enter another board / track (zero re-upload; refcounted blob)
+  const enterMatch = pathname.match(/^\/v1\/submissions\/([^/]+)\/enter$/);
+  if (req.method === "POST" && enterMatch) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const sourceSubmissionId = safeDecodePathParam(enterMatch[1]);
+    if (!sourceSubmissionId || !VALID_SUB_ID_RX.test(sourceSubmissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid source submissionId" }, 400);
+    }
+    const sourceMeta = await kvReadJson(store, `meta:${sourceSubmissionId}`);
+    if (!sourceMeta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Source submission not found" }, 404);
+    }
+    if (auth.role === "team" && sourceMeta.team !== auth.team) {
+      return jsonResponse(
+        { ok: false, code: "TEAM_FORBIDDEN", error: "Cannot reuse another team's submission" },
+        403
+      );
+    }
+
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Request body exceeds 16 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = bounded.text.trim() ? JSON.parse(bounded.text) : {};
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+
+    const board = String((body && body.board) || "").trim();
+    if (!Object.prototype.hasOwnProperty.call(BOARD_COSTS, board)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_BOARD",
+          error: `Invalid board "${board}" (allowed: ${Object.keys(BOARD_COSTS).join(", ")})`,
+        },
+        400
+      );
+    }
+    const isStandard = sourceMeta.privacyMode === PRIVACY_MODE_STANDARD;
+    if (!isStandard && !isConfidentialChannelOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET",
+          error:
+            "Confidential hardware-encrypted channel opens in Stage 1; Stage 0 warmup currently accepts Standard Instant uploads (--privacy standard).",
+        },
+        503
+      );
+    }
+    if (BATTLE_BOARD_IDS.has(board) && !isBattleBoardsOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+        },
+        503
+      );
+    }
+    if (!isStandard && HEX_64_RX.test(expectedMeas256)) {
+      const ok256 = constantTimeHexEqual(String(sourceMeta.measurementSha256 || ""), expectedMeas256);
+      const ok384 =
+        HEX_96_RX.test(expectedMeas384) &&
+        constantTimeHexEqual(String(sourceMeta.launchMeasurementSha384 || ""), expectedMeas384);
+      if (!ok256 && !ok384) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "MEASUREMENT_MISMATCH",
+            error: "Source confidential envelope TEE measurement does not match active judge enclave",
+          },
+          409
+        );
+      }
+    }
+
+    let trackId = null;
+    if (board === "single_tt") {
+      const rawTrack = String((body && body.trackId) || DEFAULT_SINGLE_TT_TRACK).trim();
+      const themePrefix = rawTrack.split("_")[0].toLowerCase();
+      if (!TRACK_ID_RX.test(rawTrack) || rawTrack.includes("..") || themePrefix === "transformer") {
+        return jsonResponse(
+          { ok: false, code: "INVALID_TRACK_ID", error: `Invalid or excluded trackId "${rawTrack}" for single_tt` },
+          400
+        );
+      }
+      trackId = rawTrack;
+    }
+
+    const blobCheck = await verifyBackingBlobExists(store, r2Bucket, sourceMeta);
+    if (!blobCheck.ok) {
+      return jsonResponse({ ok: false, code: blobCheck.code, error: blobCheck.error }, blobCheck.status);
+    }
+    const blobId = blobCheck.blobId;
+    const refsKey = `blob_refs:${blobId}`;
+    const existingRefsRec = parseBlobRefsRecord(await kvReadJson(store, refsKey));
+    const existingRefs = existingRefsRec ? existingRefsRec.refs : [sourceMeta.submissionId];
+    if (existingRefs.length >= MAX_BLOB_REFS) {
+      return jsonResponse(
+        { ok: false, code: "MAX_MODEL_REUSE_EXCEEDED", error: `Model payload reached max reuse limit (${MAX_BLOB_REFS})` },
+        409
+      );
+    }
+
+    const team = sourceMeta.team;
+    const costPoints = BOARD_COSTS[board];
+    const utc8Day = getUtc8DateKey(nowMs);
+    const quotaKey = `quota:${team}:${utc8Day}`;
+    const quotaRec = (await kvReadJson(store, quotaKey)) || { used: 0 };
+    const prevUsed = Number(quotaRec.used) || 0;
+    if (prevUsed + costPoints > DAILY_COMPUTE_POINTS_LIMIT) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "QUOTA_EXCEEDED",
+          error: `Daily compute-point quota exceeded (${prevUsed}/${DAILY_COMPUTE_POINTS_LIMIT}, board "${board}" requires ${costPoints} pts)`,
+          utc8Day,
+          usedPointsToday: prevUsed,
+          remainingPointsToday: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - prevUsed),
+        },
+        429
+      );
+    }
+
+    const isBattleBoard = BATTLE_BOARD_IDS.has(board);
+    const syncSingleTracks = resolveSyncSingleTracks(board, body && body.syncSingleTracks);
+    const submissionId = `sub_${utc8Day.replace(/-/g, "")}_${randomHex(8)}`;
+    const receivedAt = new Date(nowMs).toISOString();
+    const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
+    const newUsed = prevUsed + costPoints;
+
+    // Monotonic permanence: once any reference on this blob is permanent, blob & blob_refs NEVER downgrade back to TTL.
+    // On non-permanent TT->TT reuse, refresh KV backing blob & cipher_hdr TTL so blob lives as long as new meta!
+    const alreadyPermanent = Boolean(
+      (existingRefsRec && existingRefsRec.permanent) || sourceMeta.retentionPolicy === "permanent_until_purge"
+    );
+    const keepRefsPermanent = alreadyPermanent || isBattleBoard;
+    await refreshOrPromoteBlobRetention(store, sourceMeta, {
+      makePermanent: keepRefsPermanent,
+      alreadyPermanent,
+    });
+
+    const nextRefs = Array.from(new Set([...existingRefs, sourceMeta.submissionId, submissionId]));
+    await store.put(
+      refsKey,
+      JSON.stringify({ permanent: keepRefsPermanent, refs: nextRefs }),
+      keepRefsPermanent ? undefined : { expirationTtl: RETENTION_TTL_SECONDS }
+    );
+
+    const meta = {
+      submissionId,
+      sourceSubmissionId: sourceMeta.submissionId,
+      blobId,
+      status: isBattleBoard ? "queued_qualifier_tt" : isStandard ? "queued_standard_instant" : "queued_ciphertext",
+      privacyMode: sourceMeta.privacyMode,
+      queueTier: isStandard ? QUEUE_TIER_STANDARD : QUEUE_TIER_CONFIDENTIAL,
+      payloadKind: sourceMeta.payloadKind,
+      ...(isStandard ? { standardPrivacyAcknowledged: true } : { nextBatchAtUtc8: computeNextConfidentialBatchUtc8(nowMs) }),
+      enclaveMode,
+      phase: seasonPhase,
+      board,
+      ...(trackId ? { trackId } : {}),
+      ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
+      team,
+      engineId: sourceMeta.engineId || "rekart_phys",
+      kartId: sourceMeta.kartId || null,
+      ...(isStandard
+        ? { packageBytes: sourceMeta.packageBytes, packageSha256: sourceMeta.packageSha256 }
+        : {
+            envelopeSchema: sourceMeta.envelopeSchema,
+            measurementSha256: String(sourceMeta.measurementSha256 || ""),
+            ...(sourceMeta.launchMeasurementSha384
+              ? { launchMeasurementSha384: String(sourceMeta.launchMeasurementSha384) }
+              : {}),
+            ciphertextBytes: sourceMeta.ciphertextBytes,
+            ciphertextSha256: sourceMeta.ciphertextSha256,
+          }),
+      storageBackend: sourceMeta.storageBackend,
+      uploadMode: "model_reuse",
+      sha256VerificationMode: sourceMeta.sha256VerificationMode || "full_digest",
+      ...(sourceMeta.r2Key ? { r2Key: sourceMeta.r2Key } : {}),
+      ...(Number.isFinite(Number(sourceMeta.partCount)) ? { partCount: Number(sourceMeta.partCount) } : {}),
+      ...(Number.isFinite(Number(sourceMeta.cipherChunks)) ? { cipherChunks: Number(sourceMeta.cipherChunks) } : {}),
+      costPoints,
+      retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+      qualifierRequired: isBattleBoard,
+      utc8Day,
+      receivedAt,
+    };
+
+    await store.put(`meta:${submissionId}`, JSON.stringify(meta), metaPutOpts);
+    await store.put(quotaKey, JSON.stringify({ used: newUsed, updatedAt: receivedAt }), {
+      expirationTtl: 48 * 3600,
+    });
+    const idxKey = `team_subs:${team}`;
+    const existingSubs = (await kvReadJson(store, idxKey)) || [];
+    existingSubs.push(submissionId);
+    await store.put(idxKey, JSON.stringify(existingSubs.slice(-200)));
+
+    if (isStandard) {
+      await enqueueStandardJudgeJob(store, meta);
+      triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, meta);
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        reusedFrom: sourceMeta.submissionId,
+        ...meta,
+        usedPointsToday: newUsed,
+        remainingPointsToday: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - newUsed),
+      },
+      201
+    );
+  }
+
+  // 6c. List all live submissions & active battle slots for a team (authenticated + owner check)
+  const listSubsMatch = pathname.match(/^\/v1\/teams\/([^/]+)\/submissions$/);
+  if (req.method === "GET" && listSubsMatch) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const rawTeam = safeDecodePathParam(listSubsMatch[1]);
+    const cleanRawTeam = rawTeam ? rawTeam.trim() : "";
+    if (!cleanRawTeam || !isValidTeamSlug(cleanRawTeam)) {
+      return jsonResponse({ ok: false, error: "Invalid team slug" }, 400);
+    }
+    const team = cleanRawTeam.toLowerCase();
+    if (auth.role === "team" && team !== auth.team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot inspect another team's submissions" }, 403);
+    }
+    const boardFilterRaw = url.searchParams.get("board");
+    const boardFilter = boardFilterRaw ? normalizeBoardId(boardFilterRaw) : null;
+    if (boardFilterRaw && !boardFilter) {
+      return jsonResponse({ ok: false, code: "INVALID_BOARD", error: `Invalid board filter "${boardFilterRaw}"` }, 400);
+    }
+    const statusFilter = String(url.searchParams.get("status") || "").trim();
+    const limitParam = url.searchParams.get("limit");
+    const limitRaw = limitParam !== null && limitParam.trim() !== "" ? Number(limitParam) : NaN;
+    // Stay strictly under Cloudflare Workers Free-tier 50 subrequest cap (3 pools + 1 idx + <=40 metas = 44)
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(40, Math.trunc(limitRaw))) : 25;
+
+    const activeBattleSlots = {};
+    for (const b of BATTLE_BOARD_IDS) {
+      const poolDoc = await loadBattlePoolDoc(store, seasonPhase, b);
+      activeBattleSlots[b] = poolDoc.slots[team] || null;
+    }
+
+    const ids = (await kvReadJson(store, `team_subs:${team}`)) || [];
+    const recentIds = Array.isArray(ids) ? ids.slice(-limit).reverse() : [];
+    const submissions = [];
+    for (const id of recentIds) {
+      const m = await kvReadJson(store, `meta:${id}`);
+      if (!m) continue;
+      if (boardFilter && m.board !== boardFilter) continue;
+      if (statusFilter && m.status !== statusFilter) continue;
+      const isActiveBattle = Boolean(
+        BATTLE_BOARD_IDS.has(m.board) &&
+          activeBattleSlots[m.board] &&
+          activeBattleSlots[m.board].submissionId === m.submissionId
+      );
+      submissions.push({ ...m, isActiveBattle });
+    }
+
+    return jsonResponse({
+      ok: true,
+      team,
+      phase: seasonPhase,
+      count: submissions.length,
+      activeBattleSlots,
+      submissions,
+    });
+  }
+
+  // 6d. Team Battle Slots — inspect active 8-car battle assignments across all 3 battle boards
+  const battleSlotsListMatch = pathname.match(/^\/v1\/teams\/([^/]+)\/battle-slots$/);
+  if (req.method === "GET" && battleSlotsListMatch) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const rawTeam = safeDecodePathParam(battleSlotsListMatch[1]);
+    const cleanRawTeam = rawTeam ? rawTeam.trim() : "";
+    if (!cleanRawTeam || !isValidTeamSlug(cleanRawTeam)) {
+      return jsonResponse({ ok: false, error: "Invalid team slug" }, 400);
+    }
+    const team = cleanRawTeam.toLowerCase();
+    if (auth.role === "team" && team !== auth.team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot inspect another team's battle slots" }, 403);
+    }
+
+    const slots = {};
+    for (const b of BATTLE_BOARD_IDS) {
+      const poolDoc = await loadBattlePoolDoc(store, seasonPhase, b);
+      slots[b] = poolDoc.slots[team] || null;
+    }
+
+    const ids = (await kvReadJson(store, `team_subs:${team}`)) || [];
+    const eligibleByBoard = { battle_single: [], battle_classic: [], battle_hard: [] };
+    // Stay strictly under 50 subrequest cap (3 pools + 1 idx + <=40 metas = 44) and current phase only
+    for (const id of (Array.isArray(ids) ? ids.slice(-40).reverse() : [])) {
+      const m = await kvReadJson(store, `meta:${id}`);
+      if (
+        !m ||
+        (m.phase || "phase0_prep") !== seasonPhase ||
+        !BATTLE_BOARD_IDS.has(m.board) ||
+        m.status !== "scored" ||
+        !m.evaluation ||
+        m.evaluation.passed !== true
+      ) {
+        continue;
+      }
+      eligibleByBoard[m.board].push({
+        submissionId: m.submissionId,
+        kartId: m.kartId || null,
+        privacyMode: m.privacyMode,
+        qualifierTimeMs: m.evaluation.finishTimeMs,
+        tasTag: normalizeTasTag(m.evaluation.tasTag),
+        evaluatedAt: m.evaluation.evaluatedAt || m.receivedAt,
+        isActive: Boolean(slots[m.board] && slots[m.board].submissionId === m.submissionId),
+      });
+    }
+
+    return jsonResponse({
+      ok: true,
+      team,
+      phase: seasonPhase,
+      battleBoardsOpen: isBattleBoardsOpen(env),
+      slots,
+      eligibleByBoard,
+    });
+  }
+
+  // 6e. Switch or withdraw a team's active 8-car battle model for a specific battle board
+  const battleSlotBoardMatch = pathname.match(/^\/v1\/teams\/([^/]+)\/battle-slots\/([^/]+)$/);
+  if (battleSlotBoardMatch && (req.method === "PUT" || req.method === "DELETE")) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const rawTeam = safeDecodePathParam(battleSlotBoardMatch[1]);
+    const cleanRawTeam = rawTeam ? rawTeam.trim() : "";
+    if (!cleanRawTeam || !isValidTeamSlug(cleanRawTeam)) {
+      return jsonResponse({ ok: false, error: "Invalid team slug" }, 400);
+    }
+    const team = cleanRawTeam.toLowerCase();
+    if (auth.role === "team" && team !== auth.team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot modify another team's battle slot" }, 403);
+    }
+    const rawBoard = safeDecodePathParam(battleSlotBoardMatch[2]);
+    const board = normalizeBoardId(rawBoard);
+    if (!board || !BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_BOARD",
+          error: `Invalid battle board "${rawBoard}" (allowed: ${[...BATTLE_BOARD_IDS].join(", ")})`,
+        },
+        400
+      );
+    }
+
+    if (req.method === "DELETE") {
+      const removed = await removeTeamFromBattlePool(store, { phase: seasonPhase, board, team }, nowMs);
+      return jsonResponse({ ok: true, team, board, withdrawn: true, hadActiveModel: removed });
+    }
+
+    if (!isBattleBoardsOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: `Battle board "${board}" opens in Stage 1; battle slots cannot be activated during Stage 0 warmup.`,
+        },
+        503
+      );
+    }
+
+    const bounded = await readBoundedTextBody(req, 8 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Request body exceeds 8 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    const targetSubId = String((body && body.submissionId) || "").trim();
+    if (!targetSubId || !VALID_SUB_ID_RX.test(targetSubId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Valid submissionId is required" }, 400);
+    }
+    const targetMeta = await kvReadJson(store, `meta:${targetSubId}`);
+    if (!targetMeta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (targetMeta.team !== team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Submission belongs to another team" }, 403);
+    }
+    if ((targetMeta.phase || "phase0_prep") !== seasonPhase) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "PHASE_MISMATCH",
+          error: `Submission "${targetSubId}" belongs to phase "${targetMeta.phase || "phase0_prep"}", not active phase "${seasonPhase}"`,
+        },
+        409
+      );
+    }
+    if (targetMeta.privacyMode !== PRIVACY_MODE_STANDARD && !isConfidentialChannelOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_CHANNEL_NOT_OPEN_YET",
+          error:
+            "Confidential hardware-encrypted channel opens in Stage 1; cannot activate confidential battle model before channel opens.",
+        },
+        503
+      );
+    }
+    if (targetMeta.board !== board) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BOARD_MISMATCH",
+          error: `Submission "${targetSubId}" was evaluated for "${targetMeta.board}", not "${board}" — enter "${board}" first via POST /v1/submissions/${targetSubId}/enter`,
+        },
+        400
+      );
+    }
+    if (targetMeta.status !== "scored" || !targetMeta.evaluation || targetMeta.evaluation.passed !== true) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "QUALIFIER_NOT_PASSED",
+          error: `Submission "${targetSubId}" has not passed the "${board}" Time Trial qualifier yet (status="${targetMeta.status}")`,
+        },
+        409
+      );
+    }
+    const blobCheck = await verifyBackingBlobExists(store, r2Bucket, targetMeta);
+    if (!blobCheck.ok) {
+      return jsonResponse({ ok: false, code: blobCheck.code, error: blobCheck.error }, blobCheck.status);
+    }
+    const slotRes = await upsertBattlePoolSlot(
+      store,
+      {
+        phase: seasonPhase,
+        board,
+        team,
+        submissionId: targetMeta.submissionId,
+        blobId: blobCheck.blobId,
+        kartId: targetMeta.kartId || null,
+        privacyMode: targetMeta.privacyMode,
+        qualifierTimeMs: targetMeta.evaluation.finishTimeMs,
+        tasTag: targetMeta.evaluation.tasTag,
+        activatedAt: new Date(nowMs).toISOString(),
+      },
+      nowMs
+    );
+    return jsonResponse({ ok: true, slot: slotRes });
   }
 
   // 7. One-click irreversible purge for all ciphertexts of a team (authenticated + owner check)
@@ -4426,18 +5309,46 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
     const idxKey = `team_subs:${team}`;
     const ids = (await kvReadJson(store, idxKey)) || [];
+    const batchPurgeIds = new Set(Array.isArray(ids) ? ids : []);
     let purgedCount = 0;
+    const purgedIds = new Set();
     const failedIds = [];
-    for (const id of ids) {
-      const delRes = await deleteSubmissionFromStore(store, r2Bucket, id);
+    const deferredIds = [];
+    let purgeKvOps = 1; // team_subs read
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      // Reserve ~10 KV ops for batch queue cleanup, 3 battle pools, and final team_subs update
+      if (purgeKvOps >= 36) {
+        deferredIds.push(...ids.slice(i));
+        break;
+      }
+      const delRes = await deleteSubmissionFromStore(store, r2Bucket, id, {
+        nowMs,
+        skipLeaderboardRollback: true,
+        skipTeamIndexUpdate: true,
+        skipQueueUpdate: true,
+        skipBattlePoolUpdate: true,
+        batchPurgeIds,
+      });
+      purgeKvOps += Number(delRes.kvOps) || 3;
       if (delRes.ok) {
         purgedCount += 1;
+        purgedIds.add(id);
       } else if (delRes.status !== 404) {
         failedIds.push(id);
       }
     }
+    if (store) {
+      if (purgedIds.size > 0) {
+        await removeManySubmissionsFromJudgeQueue(store, purgedIds);
+      }
+      for (const b of BATTLE_BOARD_IDS) {
+        await removeTeamFromBattlePool(store, { phase: seasonPhase, board: b, team }, nowMs);
+      }
+    }
+    const remainingIds = [...failedIds, ...deferredIds];
     if (failedIds.length > 0) {
-      if (store) await store.put(idxKey, JSON.stringify(failedIds));
+      if (store) await store.put(idxKey, JSON.stringify(remainingIds));
       return jsonResponse(
         {
           ok: false,
@@ -4445,15 +5356,26 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           team,
           purgedCount,
           failedCount: failedIds.length,
+          remainingCount: remainingIds.length,
           error: "One or more R2-backed submissions could not be purged because ARENA_R2 is unavailable",
         },
         503
       );
     }
+    if (deferredIds.length > 0) {
+      if (store) await store.put(idxKey, JSON.stringify(deferredIds));
+      return jsonResponse({
+        ok: true,
+        team,
+        purgedCount,
+        remainingCount: deferredIds.length,
+        hasMore: true,
+      });
+    }
     if (store) {
       await store.delete(idxKey);
     }
-    return jsonResponse({ ok: true, team, purgedCount });
+    return jsonResponse({ ok: true, team, purgedCount, remainingCount: 0, hasMore: false });
   }
 
   // 8. Public Live Leaderboard (Stage 0 strictly strips exact finishTimeMs / trackResults server-side!)
@@ -4685,21 +5607,66 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       return new Response(obj.body, { status: 200, headers: baseHeaders });
     }
 
+    const blobId = meta.blobId || submissionId;
     const partCount = Math.max(1, Number(meta.partCount) || 1);
     if (partCount === 1) {
-      const raw = await store.get(`pkg_bin:${submissionId}:0`, "arrayBuffer");
+      const raw = await store.get(`pkg_bin:${blobId}:0`, "arrayBuffer");
       if (!raw) {
         return jsonResponse({ ok: false, code: "PACKAGE_BLOB_MISSING", error: "KV package chunk 0 missing" }, 404);
       }
       return new Response(raw, { status: 200, headers: baseHeaders });
     }
 
-    const firstChunk = await store.get(`pkg_bin:${submissionId}:0`, "arrayBuffer");
+    const firstChunk = await store.get(`pkg_bin:${blobId}:0`, "arrayBuffer");
     if (!firstChunk) {
       return jsonResponse({ ok: false, code: "PACKAGE_BLOB_MISSING", error: "KV package chunk 0 missing" }, 404);
     }
-    const stream = createKvMultiPartStream(store, submissionId, partCount, firstChunk);
+    const stream = createKvMultiPartStream(store, blobId, partCount, firstChunk);
     return new Response(stream, { status: 200, headers: baseHeaders });
+  }
+
+  // 10b. Judge Runner — Read active 8-car battle roster for daily 20:00 UTC+8 batch
+  const judgeBattlePoolMatch = pathname.match(/^\/v1\/judge\/battle-pool\/([^/]+)$/);
+  if (req.method === "GET" && judgeBattlePoolMatch) {
+    const jAuth = authenticateJudgeRunnerRequest(req, env);
+    if (!jAuth.ok) {
+      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const rawBoard = safeDecodePathParam(judgeBattlePoolMatch[1]);
+    const board = normalizeBoardId(rawBoard);
+    if (!board || !BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BOARD", error: `Invalid battle board "${rawBoard}"` },
+        400
+      );
+    }
+    const poolDoc = await loadBattlePoolDoc(store, seasonPhase, board);
+    const entries = Object.values(poolDoc.slots)
+      .filter((s) => s && s.submissionId)
+      .map((s) => ({
+        ...s,
+        ...(s.privacyMode === PRIVACY_MODE_STANDARD
+          ? { packageUrl: `/v1/judge/submissions/${s.submissionId}/package` }
+          : {}),
+      }))
+      .sort((a, b) => {
+        const ta = Number.isFinite(Number(a.qualifierTimeMs)) ? Number(a.qualifierTimeMs) : Infinity;
+        const tb = Number.isFinite(Number(b.qualifierTimeMs)) ? Number(b.qualifierTimeMs) : Infinity;
+        if (ta !== tb) return ta - tb;
+        return String(a.activatedAt || "").localeCompare(String(b.activatedAt || ""));
+      });
+    return jsonResponse({
+      ok: true,
+      schema: BATTLE_POOL_SCHEMA,
+      phase: seasonPhase,
+      board,
+      updatedAt: poolDoc.updatedAt,
+      count: entries.length,
+      entries,
+    });
   }
 
   // 11. Judge Runner — Publish evaluation result & recompute leaderboard rankings + 6 adaptive tiers
@@ -4814,15 +5781,20 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
       ? undefined
       : { expirationTtl: RETENTION_TTL_SECONDS };
-    await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
     await removeSubmissionFromJudgeQueue(store, submissionId);
 
     let leaderboardUpdate = null;
+    const syncedSingleTracks = [];
+    let battleSlotUpdate = null;
+    const effectivePhase = meta.phase || seasonPhase;
+
     if (passed && TIME_TRIAL_BOARD_IDS.has(meta.board)) {
+      // Hoist displayTeam resolution ONCE across primary board + all synced single tracks (keeps 19-track hard_tt < 50 KV ops!)
+      const displayTeam = await resolveTeamDisplaySlug(store, String(meta.team || "").toLowerCase(), nowMs);
       leaderboardUpdate = await upsertTimeTrialLeaderboardEntry(
         store,
         {
-          phase: meta.phase || seasonPhase,
+          phase: effectivePhase,
           board: meta.board,
           trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
           team: meta.team,
@@ -4833,9 +5805,85 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           evaluatedAt,
           trackResults,
         },
+        nowMs,
+        { displayTeam }
+      );
+
+      // Multi-track -> single_tt sync (default ON for weekly_tt per official rules, opt-in for classic_tt/hard_tt;
+      // opt-out via syncSingleTracks: false). Deduplicates trackIds and batches scoredSingleTrackIds into 1 KV put.
+      const shouldSyncSingle = resolveSyncSingleTracks(meta.board, meta.syncSingleTracks);
+      if (shouldSyncSingle && trackResults.length > 0) {
+        const bestByTrack = new Map();
+        for (const tr of trackResults) {
+          if (
+            !tr ||
+            tr.finished !== true ||
+            !Number.isFinite(Number(tr.finishTimeMs)) ||
+            Number(tr.finishTimeMs) <= 0 ||
+            !TRACK_ID_RX.test(String(tr.trackId || "")) ||
+            String(tr.trackId || "").includes("..") ||
+            String(tr.trackId || "").split("_")[0].toLowerCase() === "transformer"
+          ) {
+            continue;
+          }
+          const ms = Math.round(Number(tr.finishTimeMs));
+          const prevMs = bestByTrack.get(tr.trackId);
+          if (prevMs === undefined || ms < prevMs) {
+            bestByTrack.set(tr.trackId, ms);
+          }
+        }
+        const dedupedSyncRows = [...bestByTrack.entries()].slice(0, 19);
+        for (const [tid, bestMs] of dedupedSyncRows) {
+          await upsertTimeTrialLeaderboardEntry(
+            store,
+            {
+              phase: effectivePhase,
+              board: "single_tt",
+              trackId: tid,
+              team: meta.team,
+              finishTimeMs: bestMs,
+              tasTag,
+              submissionId,
+              kartId: meta.kartId || null,
+              evaluatedAt,
+            },
+            nowMs,
+            { skipScoredTracksUpdate: true, displayTeam }
+          );
+          syncedSingleTracks.push(tid);
+        }
+        if (syncedSingleTracks.length > 0) {
+          const tKey = scoredTracksStorageKey(effectivePhase);
+          const existingTracks = (await kvReadJson(store, tKey)) || [];
+          const set = new Set([
+            DEFAULT_SINGLE_TT_TRACK,
+            ...(Array.isArray(existingTracks) ? existingTracks : []),
+            ...syncedSingleTracks,
+          ]);
+          await store.put(tKey, JSON.stringify([...set]));
+          updatedMeta.evaluation.syncedSingleTracks = syncedSingleTracks;
+        }
+      }
+    } else if (passed && BATTLE_BOARD_IDS.has(meta.board)) {
+      battleSlotUpdate = await upsertBattlePoolSlot(
+        store,
+        {
+          phase: effectivePhase,
+          board: meta.board,
+          team: meta.team,
+          submissionId,
+          blobId: meta.blobId || submissionId,
+          kartId: meta.kartId || null,
+          privacyMode: meta.privacyMode,
+          qualifierTimeMs: finishTimeMs,
+          tasTag,
+          activatedAt: evaluatedAt,
+        },
         nowMs
       );
     }
+
+    await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
 
     return jsonResponse({
       ok: true,
@@ -4846,6 +5894,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       finishTimeMs,
       evaluatedAt,
       leaderboard: leaderboardUpdate,
+      ...(syncedSingleTracks.length > 0 ? { syncedSingleTracks } : {}),
+      ...(battleSlotUpdate ? { battleSlot: battleSlotUpdate } : {}),
     });
   }
 

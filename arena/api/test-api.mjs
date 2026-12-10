@@ -2389,10 +2389,14 @@ async function main() {
     // 21a. /v1/health reports confidentialChannelOpen=false in gateway_prep without ALLOW_PREP_CONFIDENTIAL=1,
     //      and confidential uploads fail closed with 503 CONFIDENTIAL_CHANNEL_NOT_OPEN_YET
     const warmHealth = await (await warmFetch("https://api.arena.rekart.racing/v1/health")).json();
-    assert.equal(warmHealth.version, "1.3.0");
+    assert.equal(warmHealth.version, "1.4.0");
     assert.equal(warmHealth.confidentialChannelOpen, false);
     assert.equal(warmHealth.battleBoardsOpen, false);
     assert.equal(warmHealth.endpoints.leaderboard, "/v1/leaderboard");
+    assert.equal(warmHealth.endpoints.teamSubmissions, "/v1/teams/:team/submissions");
+    assert.equal(warmHealth.endpoints.enterSubmission, "/v1/submissions/:id/enter");
+    assert.equal(warmHealth.endpoints.battleSlots, "/v1/teams/:team/battle-slots");
+    assert.equal(warmHealth.endpoints.judgeBattlePool, "/v1/judge/battle-pool/:board");
 
     const warmExp = Math.floor(warmNow / 1000) + 7200;
     const alphaTok = await mintTeamApiToken({
@@ -2906,6 +2910,468 @@ async function main() {
     const drain1Body = await drain1.json();
     assert.equal(drain1Body.job, null);
     assert.equal(drain1Body.queueRemaining, 10);
+
+    // 22. Multi-Model Freedom Suite:
+    //     (a) Dual-track AI & TAS non-overwrite per team per board
+    //     (b) weekly_tt -> single_tt auto-sync + opt-out (--no-sync-single)
+    //     (c) GET /v1/teams/:team/submissions + POST /v1/submissions/:id/enter refcounted reuse + DELETE rollback
+    //     (d) Persistent KV battle slots (auto-activate, switch, withdraw, delete cleanup, judge roster, Stage 0 guard)
+    const flexKv = createMemoryKv();
+    const flexNow = Date.parse("2026-12-22T10:00:00+08:00");
+    const flexEnv = {
+      ...makeMockEnv(flexKv),
+      SEASON_PHASE: "phase1_live",
+      ALLOW_PREP_CONFIDENTIAL: "0",
+      ALLOW_PREP_BATTLE: "0",
+    };
+    const flexFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), flexEnv, flexNow);
+    const flexExp = Math.floor(flexNow / 1000) + 7200;
+    const flexAlphaTok = await mintTeamApiToken({
+      team: "apex-zero",
+      secret: flexEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: flexExp,
+    });
+    const flexBetaTok = await mintTeamApiToken({
+      team: "drift-tensor",
+      secret: flexEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: flexExp,
+    });
+
+    const uploadStdZip = async (tok, team, board, payloadStr, extra = {}) => {
+      const buf = Buffer.from(`PK\x03\x04${String(payloadStr).padEnd(32, "_")}`);
+      const sha = crypto.createHash("sha256").update(buf).digest("hex");
+      const res = await flexFetch("https://api.arena.rekart.racing/v1/submissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+        body: JSON.stringify({
+          schema: UPLOAD_REQUEST_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board,
+          team,
+          kartId: extra.kartId || "demo_kart",
+          ...(extra.trackId ? { trackId: extra.trackId } : {}),
+          ...(typeof extra.syncSingleTracks === "boolean" ? { syncSingleTracks: extra.syncSingleTracks } : {}),
+          packageBase64: buf.toString("base64"),
+          packageSha256: sha,
+        }),
+      });
+      assert.equal(res.status, 201, `uploadStdZip failed for ${board}`);
+      return { receipt: await res.json(), buf, sha };
+    };
+    const scoreStdSub = async (subId, { passed = true, finishTimeMs = 100000, tasTag = "AI", trackResults = [] } = {}) => {
+      const res = await flexFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${subId}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ passed, finishTimeMs, tasTag, trackResults, runnerId: "flex-judge" }),
+      });
+      assert.equal(res.status, 200, `scoreStdSub failed for ${subId}`);
+      return res.json();
+    };
+
+    // 22a. AI & TAS dual-track preservation (no cross-overwrite!)
+    const aiSlow = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "ai-slow-v1", { trackId: "village_R01" });
+    await scoreStdSub(aiSlow.receipt.submissionId, { finishTimeMs: 120000, tasTag: "AI" });
+    const aiFast = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "ai-fast-v2", { trackId: "village_R01" });
+    await scoreStdSub(aiFast.receipt.submissionId, { finishTimeMs: 110000, tasTag: "AI" });
+    const tasFastest = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "tas-fastest-v1", { trackId: "village_R01" });
+    await scoreStdSub(tasFastest.receipt.submissionId, { finishTimeMs: 95000, tasTag: "TAS" });
+
+    const lbAll = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=all")).json();
+    assert.equal(lbAll.count, 1, "Combined tas=all view must dedupe to 1 fastest row per team");
+    assert.equal(lbAll.entries[0].finishTimeMs, 95000);
+    assert.equal(lbAll.entries[0].tasTag, "TAS");
+
+    const lbAi = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=ai")).json();
+    assert.equal(lbAi.count, 1, "Pure AI filter must still retain apex-zero AI record after faster TAS upload");
+    assert.equal(lbAi.entries[0].finishTimeMs, 110000);
+    assert.equal(lbAi.entries[0].tasTag, "AI");
+    assert.equal(lbAi.entries[0].submissionId, aiFast.receipt.submissionId);
+
+    const lbTas = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=tas")).json();
+    assert.equal(lbTas.count, 1);
+    assert.equal(lbTas.entries[0].finishTimeMs, 95000);
+    assert.equal(lbTas.entries[0].tasTag, "TAS");
+
+    // 22b. weekly_tt auto-syncs per-track times to single_tt by default, and respects syncSingleTracks: false opt-out
+    const wkSync = await uploadStdZip(flexAlphaTok, "apex-zero", "weekly_tt", "wk-sync-default");
+    assert.equal(wkSync.receipt.syncSingleTracks, true);
+    const wkSyncScore = await scoreStdSub(wkSync.receipt.submissionId, {
+      finishTimeMs: 198000,
+      tasTag: "AI",
+      trackResults: [
+        { trackId: "china_R06", finished: true, finishTimeMs: 61000, attempts: 10 },
+        { trackId: "camelot_R02", finished: true, finishTimeMs: 72000, attempts: 10 },
+        { trackId: "castle_R02", finished: true, finishTimeMs: 65000, attempts: 10 },
+      ],
+    });
+    assert.deepEqual(wkSyncScore.syncedSingleTracks, ["china_R06", "camelot_R02", "castle_R02"]);
+    const lbChina = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=china_R06")).json();
+    assert.equal(lbChina.count, 1);
+    assert.equal(lbChina.entries[0].finishTimeMs, 61000);
+    assert.ok(lbChina.scoredSingleTrackIds.includes("china_R06"));
+
+    const wkNoSync = await uploadStdZip(flexBetaTok, "drift-tensor", "weekly_tt", "wk-opt-out", { syncSingleTracks: false });
+    assert.equal(wkNoSync.receipt.syncSingleTracks, false);
+    const wkNoSyncScore = await scoreStdSub(wkNoSync.receipt.submissionId, {
+      finishTimeMs: 190000,
+      tasTag: "AI",
+      trackResults: [
+        { trackId: "china_R06", finished: true, finishTimeMs: 58000, attempts: 10 },
+        { trackId: "camelot_R02", finished: true, finishTimeMs: 68000, attempts: 10 },
+        { trackId: "castle_R02", finished: true, finishTimeMs: 64000, attempts: 10 },
+      ],
+    });
+    assert.equal(wkNoSyncScore.syncedSingleTracks, undefined);
+    const lbChinaAfterNoSync = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=china_R06")).json();
+    assert.equal(lbChinaAfterNoSync.count, 1, "syncSingleTracks=false must NOT touch single_tt leaderboard");
+
+    // 22c. List team submissions + zero-reupload POST /v1/submissions/:id/enter (refcounted blob) + DELETE rollback
+    const listDeny = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/submissions", {
+      headers: { Authorization: `Bearer ${flexBetaTok}` },
+    });
+    assert.equal(listDeny.status, 403);
+    const listAlpha = await (
+      await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/submissions", {
+        headers: { Authorization: `Bearer ${flexAlphaTok}` },
+      })
+    ).json();
+    assert.equal(listAlpha.ok, true);
+    assert.ok(listAlpha.count >= 4);
+
+    // Reuse aiSlow (120000ms) on classic_tt without re-uploading bytes!
+    const enterDenyOther = await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${aiSlow.receipt.submissionId}/enter`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexBetaTok}` },
+      body: JSON.stringify({ board: "classic_tt" }),
+    });
+    assert.equal(enterDenyOther.status, 403);
+
+    const enterClassicRes = await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${aiSlow.receipt.submissionId}/enter`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+      body: JSON.stringify({ board: "classic_tt" }),
+    });
+    assert.equal(enterClassicRes.status, 201);
+    const enterClassic = await enterClassicRes.json();
+    assert.equal(enterClassic.reusedFrom, aiSlow.receipt.submissionId);
+    assert.equal(enterClassic.uploadMode, "model_reuse");
+    assert.equal(enterClassic.costPoints, BOARD_COSTS.classic_tt);
+    assert.equal(enterClassic.blobId, aiSlow.receipt.submissionId);
+
+    // Judge package download for reused submission serves exact original ZIP bytes
+    const reusedPkgRes = await flexFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${enterClassic.submissionId}/package`, {
+      headers: { Authorization: `Bearer ${flexEnv.JUDGE_RUNNER_SECRET}` },
+    });
+    assert.equal(reusedPkgRes.status, 200);
+    const reusedPkgBytes = Buffer.from(await reusedPkgRes.arrayBuffer());
+    assert.equal(Buffer.compare(reusedPkgBytes, aiSlow.buf), 0);
+
+    // Deleting aiFast (110000ms) MUST automatically roll back single_tt:village_R01 AI record to aiSlow (120000ms)!
+    const delFastRes = await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${aiFast.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${flexAlphaTok}` },
+    });
+    assert.equal(delFastRes.status, 200);
+    assert.equal((await delFastRes.json()).blobDeleted, true);
+    const lbAiRolledBack = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=ai")).json();
+    assert.equal(lbAiRolledBack.count, 1, "Deleting fastest AI record must automatically restore next-best AI submission");
+    assert.equal(lbAiRolledBack.entries[0].submissionId, aiSlow.receipt.submissionId);
+    assert.equal(lbAiRolledBack.entries[0].finishTimeMs, 120000);
+
+    // Deleting source aiSlow while enterClassic still references the shared blob MUST preserve the blob!
+    const delSrcRes = await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${aiSlow.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${flexAlphaTok}` },
+    });
+    assert.equal(delSrcRes.status, 200);
+    assert.equal((await delSrcRes.json()).blobDeleted, false, "Shared blob must stay intact while reused submission exists");
+    const reusedPkgAfterSrcDel = await flexFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${enterClassic.submissionId}/package`, {
+      headers: { Authorization: `Bearer ${flexEnv.JUDGE_RUNNER_SECRET}` },
+    });
+    assert.equal(reusedPkgAfterSrcDel.status, 200);
+    assert.equal(Buffer.compare(Buffer.from(await reusedPkgAfterSrcDel.arrayBuffer()), aiSlow.buf), 0);
+
+    // Deleting the last referencing submission frees the blob cleanly
+    const delLastRefRes = await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${enterClassic.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${flexAlphaTok}` },
+    });
+    assert.equal(delLastRefRes.status, 200);
+    assert.equal((await delLastRefRes.json()).blobDeleted, true);
+    assert.equal(flexKv._map.has(`pkg_bin:${aiSlow.receipt.submissionId}:0`), false);
+
+    // 22d. Persistent Gateway Battle Slots: auto-activation, switch, withdraw, delete cleanup, judge roster & Stage 0 guard
+    const bat1 = await uploadStdZip(flexAlphaTok, "apex-zero", "battle_single", "battle-model-1", { kartId: "practicev1" });
+    const bat1Score = await scoreStdSub(bat1.receipt.submissionId, { finishTimeMs: 102000, tasTag: "AI" });
+    assert.equal(bat1Score.battleSlot.submissionId, bat1.receipt.submissionId);
+    assert.equal(bat1Score.battleSlot.replacedSubmissionId, null);
+
+    const bat2 = await uploadStdZip(flexAlphaTok, "apex-zero", "battle_single", "battle-model-2", { kartId: "demo_kart" });
+    const bat2Score = await scoreStdSub(bat2.receipt.submissionId, { finishTimeMs: 99000, tasTag: "AI" });
+    assert.equal(bat2Score.battleSlot.submissionId, bat2.receipt.submissionId);
+    assert.equal(bat2Score.battleSlot.replacedSubmissionId, bat1.receipt.submissionId);
+
+    // Switch back to bat1 without paying quota
+    const quotaBeforeSwitch = await (await flexFetch("https://api.arena.rekart.racing/v1/quota/apex-zero")).json();
+    const switchBackRes = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots/battle_single", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+      body: JSON.stringify({ submissionId: bat1.receipt.submissionId }),
+    });
+    assert.equal(switchBackRes.status, 200);
+    const switchBack = await switchBackRes.json();
+    assert.equal(switchBack.slot.submissionId, bat1.receipt.submissionId);
+    assert.equal(switchBack.slot.replacedSubmissionId, bat2.receipt.submissionId);
+    const quotaAfterSwitch = await (await flexFetch("https://api.arena.rekart.racing/v1/quota/apex-zero")).json();
+    assert.equal(quotaAfterSwitch.used, quotaBeforeSwitch.used, "Switching qualified battle slot must cost 0 points");
+
+    // Reject switching to wrong board (weekly_tt)
+    const wrongBoardSwitch = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots/battle_single", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+      body: JSON.stringify({ submissionId: wkSync.receipt.submissionId }),
+    });
+    assert.equal(wrongBoardSwitch.status, 400);
+    assert.equal((await wrongBoardSwitch.json()).code, "BOARD_MISMATCH");
+
+    // Judge battle-pool roster returns active standard model with packageUrl
+    const judgeRoster = await (
+      await flexFetch("https://api.arena.rekart.racing/v1/judge/battle-pool/battle_single", {
+        headers: { Authorization: `Bearer ${flexEnv.JUDGE_RUNNER_SECRET}` },
+      })
+    ).json();
+    assert.equal(judgeRoster.ok, true);
+    assert.equal(judgeRoster.count, 1);
+    assert.equal(judgeRoster.entries[0].submissionId, bat1.receipt.submissionId);
+    assert.equal(judgeRoster.entries[0].packageUrl, `/v1/judge/submissions/${bat1.receipt.submissionId}/package`);
+
+    // Withdraw from battle_single without affecting TT leaderboard
+    const withdrawRes = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots/battle_single", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${flexAlphaTok}` },
+    });
+    assert.equal(withdrawRes.status, 200);
+    assert.equal((await withdrawRes.json()).hadActiveModel, true);
+    const slotsAfterWithdraw = await (
+      await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots", {
+        headers: { Authorization: `Bearer ${flexAlphaTok}` },
+      })
+    ).json();
+    assert.equal(slotsAfterWithdraw.slots.battle_single, null);
+    assert.equal(slotsAfterWithdraw.eligibleByBoard.battle_single.length, 2);
+
+    // Stage 0 blocks battle slot activation with 503 BATTLE_BOARD_NOT_OPEN_YET
+    const stage0BattlePut = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots/battle_single", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+        body: JSON.stringify({ submissionId: bat1.receipt.submissionId }),
+      }),
+      { ...flexEnv, SEASON_PHASE: "phase0_prep" },
+      flexNow
+    );
+    assert.equal(stage0BattlePut.status, 503);
+    assert.equal((await stage0BattlePut.json()).code, "BATTLE_BOARD_NOT_OPEN_YET");
+
+    // 22e. Security & Free-tier 50-KV-op regressions from T2 review:
+    //   - Cross-team battle-slots 403, unqualified 409, cross-phase 409 PHASE_MISMATCH, Stage 0 POST /enter 503
+    const crossTeamSlots = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots", {
+      headers: { Authorization: `Bearer ${flexBetaTok}` },
+    });
+    assert.equal(crossTeamSlots.status, 403);
+    const unqualBat = await uploadStdZip(flexAlphaTok, "apex-zero", "battle_single", "unqualified-battle-model");
+    const unqualPut = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots/battle_single", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+      body: JSON.stringify({ submissionId: unqualBat.receipt.submissionId }),
+    });
+    assert.equal(unqualPut.status, 409);
+    assert.equal((await unqualPut.json()).code, "QUALIFIER_NOT_PASSED");
+
+    const phase0BatMeta = JSON.parse(flexKv._map.get(`meta:${bat1.receipt.submissionId}`));
+    flexKv._map.set(`meta:sub_20261210_phase0bat1`, JSON.stringify({ ...phase0BatMeta, submissionId: "sub_20261210_phase0bat1", phase: "phase0_prep" }));
+    const phaseMismatchPut = await flexFetch("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots/battle_single", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+      body: JSON.stringify({ submissionId: "sub_20261210_phase0bat1" }),
+    });
+    assert.equal(phaseMismatchPut.status, 409);
+    assert.equal((await phaseMismatchPut.json()).code, "PHASE_MISMATCH");
+
+    const stage0EnterBat = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/submissions/${wkSync.receipt.submissionId}/enter`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+        body: JSON.stringify({ board: "battle_single" }),
+      }),
+      { ...flexEnv, SEASON_PHASE: "phase0_prep" },
+      flexNow
+    );
+    assert.equal(stage0EnterBat.status, 503);
+    assert.equal((await stage0EnterBat.json()).code, "BATTLE_BOARD_NOT_OPEN_YET");
+
+    //   - Monotonic blob_refs.permanent: TT -> battle -> TT MUST stay permanent with NO TTL downgrade!
+    const ttBase = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "monotonic-perm-base", { trackId: "village_R01" });
+    const permEnterBat = await (
+      await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${ttBase.receipt.submissionId}/enter`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+        body: JSON.stringify({ board: "battle_single" }),
+      })
+    ).json();
+    assert.equal(permEnterBat.ok, true);
+    const permEnterTt2 = await (
+      await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${ttBase.receipt.submissionId}/enter`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexAlphaTok}` },
+        body: JSON.stringify({ board: "classic_tt" }),
+      })
+    ).json();
+    assert.equal(permEnterTt2.ok, true);
+    const refsKeyMonotonic = `blob_refs:${ttBase.receipt.submissionId}`;
+    const refsParsed = JSON.parse(flexKv._map.get(refsKeyMonotonic));
+    assert.equal(refsParsed.permanent, true, "blob_refs.permanent must remain monotonically true after subsequent TT reuse");
+    assert.equal(flexKv._putOpts.get(refsKeyMonotonic), null, "Permanent blob_refs must NOT have expirationTtl");
+
+    //   - Confidential R2 reuse onto battle_single promotes KV cipher_hdr:<blobId> to permanent (no expirationTtl)
+    const r2ConfKv = createMemoryKv();
+    const r2ConfBucket = createMemoryR2();
+    const r2ConfEnv = { ...makeMockEnv(r2ConfKv), ARENA_R2: r2ConfBucket, SEASON_PHASE: "phase1_live", ALLOW_PREP_CONFIDENTIAL: "1", ALLOW_PREP_BATTLE: "1" };
+    const r2ConfBlobId = "sub_20261222_r2conf01";
+    r2ConfBucket.putDirect(`cipher/${r2ConfBlobId}/payload.bin`, Buffer.from("cipher-bytes-r2-test"));
+    await r2ConfKv.put(`cipher_hdr:${r2ConfBlobId}`, JSON.stringify({ schema: "rekart-tee-envelope/v1" }), { expirationTtl: 3600 });
+    await r2ConfKv.put(
+      `meta:${r2ConfBlobId}`,
+      JSON.stringify({
+        submissionId: r2ConfBlobId,
+        privacyMode: "confidential",
+        payloadKind: "tee_ciphertext",
+        storageBackend: "r2",
+        r2Key: `cipher/${r2ConfBlobId}/payload.bin`,
+        team: "apex-zero",
+        board: "single_tt",
+        retentionPolicy: "ttl_45d",
+        measurementSha256: r2ConfEnv.TEE_MEASUREMENT_SHA256,
+        ciphertextBytes: 20,
+        ciphertextSha256: "c".repeat(64),
+        envelopeSchema: "rekart-tee-envelope/v1",
+      }),
+      { expirationTtl: 3600 }
+    );
+    const r2ConfTok = await mintTeamApiToken({ team: "apex-zero", secret: r2ConfEnv.API_TOKEN_SIGNING_SECRET, expUnixSec: flexExp });
+    const r2PromRes = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/submissions/${r2ConfBlobId}/enter`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${r2ConfTok}` },
+        body: JSON.stringify({ board: "battle_single" }),
+      }),
+      r2ConfEnv,
+      flexNow
+    );
+    assert.equal(r2PromRes.status, 201);
+    assert.equal(r2ConfKv._putOpts.get(`cipher_hdr:${r2ConfBlobId}`), null, "Confidential R2 cipher_hdr must be promoted to permanent on battle reuse");
+
+    //   - Bounded KV ops (< 50) across hard_tt 19-track sync, list submissions/battle-slots, DELETE rollback, and team purge
+    const flexBudgetKv = makeCountingKv();
+    const flexBudgetEnv = { ...makeMockEnv(flexBudgetKv), SEASON_PHASE: "phase1_live", ALLOW_PREP_CONFIDENTIAL: "0" };
+    const flexBudgetTok = await mintTeamApiToken({ team: "apex-zero", secret: flexBudgetEnv.API_TOKEN_SIGNING_SECRET, expUnixSec: flexExp });
+    const hardZip = Buffer.from("PK\x03\x04hard-tt-19-tracks-budget-check-00000000");
+    const hardSha = crypto.createHash("sha256").update(hardZip).digest("hex");
+    const hardUp = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexBudgetTok}` },
+          body: JSON.stringify({
+            schema: UPLOAD_REQUEST_SCHEMA,
+            privacyMode: "standard",
+            standardPrivacyAcknowledged: true,
+            board: "hard_tt",
+            team: "apex-zero",
+            syncSingleTracks: true,
+            packageBase64: hardZip.toString("base64"),
+            packageSha256: hardSha,
+          }),
+        }),
+        flexBudgetEnv,
+        flexNow
+      )
+    ).json();
+    const hard19Tracks = Array.from({ length: 19 }, (_, idx) => ({
+      trackId: `mine_R${String(idx + 1).padStart(2, "0")}`,
+      finished: true,
+      finishTimeMs: 70000 + idx * 100,
+      attempts: 10,
+    }));
+    flexBudgetKv.resetOps();
+    const hardRes = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/judge/submissions/${hardUp.submissionId}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${flexBudgetEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ passed: true, finishTimeMs: 1350000, tasTag: "AI", trackResults: hard19Tracks, runnerId: "budget-judge" }),
+      }),
+      flexBudgetEnv,
+      flexNow
+    );
+    const hardResOps = flexBudgetKv.getOps();
+    assert.equal(hardRes.status, 200);
+    assert.ok(hardResOps < 50, `hard_tt 19-track sync used ${hardResOps} KV ops (must be < 50)`);
+
+    // Seed 50 team submissions and verify list, battle-slots, DELETE rollback, and purge all stay < 50 KV ops
+    const fakeTeamSubs = [hardUp.submissionId];
+    for (let i = 0; i < 49; i += 1) {
+      const fid = `sub_20261222_many${String(i).padStart(4, "0")}`;
+      fakeTeamSubs.push(fid);
+      await flexBudgetKv.put(`meta:${fid}`, JSON.stringify({ submissionId: fid, team: "apex-zero", board: "single_tt", trackId: "village_R01", phase: "phase1_live", status: "scored", privacyMode: "standard", payloadKind: "standard_zip", storageBackend: "kv-binary", partCount: 1, evaluation: { passed: true, finishTimeMs: 120000 + i * 10, tasTag: "AI", evaluatedAt: "2026-12-22T02:00:00Z" } }));
+    }
+    await flexBudgetKv.put("team_subs:apex-zero", JSON.stringify(fakeTeamSubs));
+
+    flexBudgetKv.resetOps();
+    const listBudgetRes = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/teams/apex-zero/submissions", {
+        headers: { Authorization: `Bearer ${flexBudgetTok}` },
+      }),
+      flexBudgetEnv,
+      flexNow
+    );
+    assert.equal(listBudgetRes.status, 200);
+    assert.ok(flexBudgetKv.getOps() < 50, `GET /teams/:team/submissions used ${flexBudgetKv.getOps()} KV ops (must be < 50)`);
+
+    flexBudgetKv.resetOps();
+    const slotsBudgetRes = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/teams/apex-zero/battle-slots", {
+        headers: { Authorization: `Bearer ${flexBudgetTok}` },
+      }),
+      flexBudgetEnv,
+      flexNow
+    );
+    assert.equal(slotsBudgetRes.status, 200);
+    assert.ok(flexBudgetKv.getOps() < 50, `GET /teams/:team/battle-slots used ${flexBudgetKv.getOps()} KV ops (must be < 50)`);
+
+    flexBudgetKv.resetOps();
+    const delBudgetRes = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/submissions/${hardUp.submissionId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${flexBudgetTok}` },
+      }),
+      flexBudgetEnv,
+      flexNow
+    );
+    assert.equal(delBudgetRes.status, 200);
+    assert.ok(flexBudgetKv.getOps() < 50, `DELETE hard_tt with 19 synced tracks + 49 remaining subs used ${flexBudgetKv.getOps()} KV ops (must be < 50)`);
+
+    flexBudgetKv.resetOps();
+    const purgeBudgetRes = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/teams/apex-zero/purge", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${flexBudgetTok}` },
+      }),
+      flexBudgetEnv,
+      flexNow
+    );
+    assert.equal(purgeBudgetRes.status, 200);
+    assert.ok(flexBudgetKv.getOps() < 50, `POST /teams/:team/purge used ${flexBudgetKv.getOps()} KV ops (must be < 50)`);
 
     realEnclave.destroy();
 

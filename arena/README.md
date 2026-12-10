@@ -102,6 +102,12 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
   --endpoint https://api.arena.rekart.racing \
   --board classic_tt \
   --expected-measurement <reproducible-judge-measurement-hex>
+
+# 自由管理已上传模型：查看列表 / 零重复上传复用报名其他榜单 / 切换对抗出战槽位 / 删除（自动回滚次优成绩）
+node arena/cli/rekart-arena.mjs submissions
+node arena/cli/rekart-arena.mjs enter <submissionId> --board single_tt --track village_R01
+node arena/cli/rekart-arena.mjs battle-slot --list
+node arena/cli/rekart-arena.mjs delete <submissionId>
 ```
 
 ## Migrating an Existing KartSim Model to ReKart (Low Cost)

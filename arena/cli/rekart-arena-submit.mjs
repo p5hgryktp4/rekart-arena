@@ -811,6 +811,7 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
     privacyMode: "confidential",
     board: board || null,
     ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    ...(typeof opts.syncSingleTracks === "boolean" ? { syncSingleTracks: opts.syncSingleTracks } : {}),
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
@@ -881,6 +882,7 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
     privacyMode: "confidential",
     board: board || null,
     ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    ...(typeof opts.syncSingleTracks === "boolean" ? { syncSingleTracks: opts.syncSingleTracks } : {}),
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
@@ -960,6 +962,7 @@ export async function uploadStandardPackageBinary(endpointUrl, zipBytes, opts = 
     standardPrivacyAcknowledged: true,
     board: board || null,
     ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    ...(typeof opts.syncSingleTracks === "boolean" ? { syncSingleTracks: opts.syncSingleTracks } : {}),
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
@@ -1013,6 +1016,7 @@ export async function uploadStandardPackage(endpointUrl, zipBytes, opts = {}) {
     standardPrivacyAcknowledged: true,
     board: board || null,
     ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    ...(typeof opts.syncSingleTracks === "boolean" ? { syncSingleTracks: opts.syncSingleTracks } : {}),
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
@@ -1247,6 +1251,7 @@ export async function submitSubmission(opts = {}) {
         uploadResult = await uploadStandardPackage(opts.endpoint, validZip, {
           board: opts.board || "",
           trackId: opts.trackId || "",
+          ...(typeof opts.syncSingleTracks === "boolean" ? { syncSingleTracks: opts.syncSingleTracks } : {}),
           token: opts.token || "",
           team: manifestMeta.team,
           engineId: manifestMeta.engineId,
@@ -1375,6 +1380,7 @@ export async function submitSubmission(opts = {}) {
       uploadResult = await uploadEncryptedEnvelope(opts.endpoint, encRes.envelope, {
         board: opts.board || "",
         trackId: opts.trackId || "",
+        ...(typeof opts.syncSingleTracks === "boolean" ? { syncSingleTracks: opts.syncSingleTracks } : {}),
         token: opts.token || "",
         team: manifestMeta.team,
         engineId: manifestMeta.engineId,
@@ -1472,6 +1478,7 @@ function parseCliArgs(argv) {
     kartsimPath: null,
     skipVerify: false,
     dryRun: false,
+    syncSingleTracks: undefined,
     uploadTransport: null,
     json: false,
     help: false,
@@ -1482,6 +1489,8 @@ function parseCliArgs(argv) {
     else if (a === "--json") args.json = true;
     else if (a === "--skip-verify") args.skipVerify = true;
     else if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--sync-single") args.syncSingleTracks = true;
+    else if (a === "--no-sync-single") args.syncSingleTracks = false;
     else if (a === "--binary-upload") args.uploadTransport = "binary";
     else if (a === "--privacy") {
       if (!argv[i + 1] || argv[i + 1].startsWith("-") || !argv[i + 1].trim()) {
@@ -1556,6 +1565,8 @@ Options:
   --token <token>                Team Bearer token (env: REKART_ARENA_TOKEN)
   --board <key>                  Target board (${ARENA_UPLOAD_BOARDS.join(", ")})
   --track <trackId>              Optional speed track ID for --board single_tt (default: village_R01)
+  --sync-single / --no-sync-single
+                                 Control syncing per-track fastest times into single_tt (default ON for weekly_tt, opt-in for classic_tt/hard_tt)
   --expected-measurement <hex>   Required for confidential mode: reproducible judge measurement (64-hex SHA-256 or 96-hex SHA-384; env: REKART_ARENA_EXPECTED_MEASUREMENT)
   --expected-nonce <str>         Expected attestation nonce (confidential mode)
   --root-key <pem>               Optional trusted root public key PEM for attestation signature check (confidential mode)

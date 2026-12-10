@@ -1715,6 +1715,9 @@ async function run() {
     assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("빌리지 고가의 질주 `village_R01`") && koPrompt.includes("여러 트랙 주행을 먼저 권하지") && koPrompt.includes("--track village_R01") && koPrompt.includes("개선 제안"));
     assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));
     assert.ok(getLocaleBundle("ko").meta.description.includes("8인 대결"));
+    assert.ok(getLocaleBundle("zh").rules.coreRules[0].body.includes("自由选择不同模型和车型") && getLocaleBundle("zh").rules.coreRules[0].body.includes("分轨保留"));
+    assert.ok(getLocaleBundle("en").rules.coreRules[0].body.includes("freely choose different models and karts") && getLocaleBundle("en").rules.coreRules[0].body.includes("reused across boards"));
+    assert.ok(getLocaleBundle("ko").rules.coreRules[0].body.includes("서로 다른 모델과 카트를 자유롭게 선택") && getLocaleBundle("ko").rules.coreRules[0].body.includes("분리 보관"));
 
     // Recursive tri-locale key/type/array-length parity check
     const zhBundle = getLocaleBundle("zh");

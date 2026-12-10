@@ -497,7 +497,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "blue",
         name: "每周随机 3 图最速",
         pool: "每周一 00:00 (UTC+8) 自动抽选 3 张竞速图",
-        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），3 图每图跑 10 次取最快求和（任一图未完赛即失败）；周末封存周榜并同步刷新单图榜。",
+        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），3 图每图跑 10 次取最快求和（任一图未完赛即失败）；周末封存周榜并默认同步刷新对应单图榜（支持自选不同步）。",
         cost: "2 点 / 次",
       },
       {
@@ -553,8 +553,8 @@ const ZH_BUNDLE = Object.freeze({
     howSub: "以下 4 条口径适用于全部 8 个常驻赛项",
     coreRules: [
       {
-        title: "物理、速度档位与合法车型",
-        body: "统一 16 毫秒帧步长（62.5 Hz），开启氮气超载，固定官方默认速度档位；车型不限（仅禁用少数异常占位车；提交清单仅填官方 kartId，禁止自定义车辆参数）。",
+        title: "物理、合法车型与自由选模边界",
+        body: "统一 16 毫秒帧步长（62.5 Hz），开启氮气超载，固定官方默认速度档位；合法车型不限（禁止自定义车辆参数）。选手可按榜单与每张单图自由选择不同模型和车型（同队同榜的纯 AI 与 TAS 成绩分轨保留互不覆盖，已上传模型可直接复用报名其他榜单且可随时切换或撤下对抗出战模型）；多图综合榜则固定以单个提交包和单辆车跑完全池，考核跨图泛化能力。",
       },
       {
         title: "32 强对抗池 · 免费计时准入 + 升降级赛",
@@ -1365,7 +1365,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "blue",
         name: "Weekly Random 3 Tracks",
         pool: "3 speed tracks drawn every Monday 00:00 (UTC+8)",
-        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts per track taking each track's fastest time summed across the 3 (0/10 on any track fails); weekly archive + syncs single-track records.",
+        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts per track taking each track's fastest time summed across the 3 (0/10 on any track fails); weekly archive + syncs single-track records by default (opt-out supported).",
         cost: "2 pts / run",
       },
       {
@@ -1421,8 +1421,8 @@ const EN_BUNDLE = Object.freeze({
     howSub: "4 unified baselines applied across all 8 permanent events",
     coreRules: [
       {
-        title: "Physics, Speed Tier & Eligible Karts",
-        body: "Fixed 16 ms (62.5 Hz) physics step, Nitro Exceed enabled, and official default speed tier. Any regular racing kart is allowed except a small list of invalid placeholder karts (official kartId only; no custom kart params).",
+        title: "Physics, Eligible Karts & Model Selection Freedom",
+        body: "Fixed 16 ms (62.5 Hz) physics step, Nitro Exceed enabled, official default speed tier, and any regular legal kart (no custom kart params). Players freely choose different models and karts per board and per single track (pure AI and TAS records are kept separately per team without overwriting each other, uploaded models can be reused across boards without re-uploading, and active battle models can be switched or withdrawn anytime); multi-track pools evaluate one single package and one kart across the whole pool to test generalization.",
       },
       {
         title: "32-Slot Battle Pool · Free TT Qualifier + Gauntlet",
@@ -2233,7 +2233,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "blue",
         name: "주간 랜덤 3트랙 최속",
         pool: "매주 월요일 00:00 (UTC+8) 비복원 추첨 3트랙",
-        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 3트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 주간 아카이브 및 단일 트랙 기록 동기화.",
+        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 3트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 주간 아카이브 및 단일 트랙 기록 기본 동기화(미동기화 선택 가능).",
         cost: "2포인트 / 회",
       },
       {
@@ -2289,8 +2289,8 @@ const KO_BUNDLE = Object.freeze({
     howSub: "8개 상시 종목 전체에 동일하게 적용되는 4가지 기준",
     coreRules: [
       {
-        title: "물리·속도 채널 및 허용 카트",
-        body: "16밀리초(62.5 Hz) 고정 물리 스텝, 니트로 익시드 활성화, 공식 기본 속도 채널 고정. 소수의 비정상 더미 카트를 제외한 모든 일반 스피드 카트를 허용합니다(공식 kartId만 기재, 임의 차량 파라미터 불가).",
+        title: "물리·허용 카트 및 자유 모델 선택 범위",
+        body: "16밀리초(62.5 Hz) 고정 물리 스텝, 니트로 익시드 활성화, 공식 기본 속도 채널 고정, 정상 스피드 카트 자유 선택(임의 차량 파라미터 불가). 참가자는 종목별·단일 트랙별로 서로 다른 모델과 카트를 자유롭게 선택할 수 있습니다(동일 팀의 순수 AI 기록과 TAS 기록은 분리 보관되어 서로 덮어쓰지 않으며, 업로드한 모델을 재업로드 없이 타 종목에 재사용하거나 대결 출전 모델을 언제든 교체·철회할 수 있음). 다중 트랙 종합 종목은 단일 패키지·단일 카트로 전체 풀을 완주해 범용 성능을 평가합니다.",
       },
       {
         title: "32강 활성 풀 · 무료 타임어택 예선 + 8인 승강전",

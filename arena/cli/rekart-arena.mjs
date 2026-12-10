@@ -16,6 +16,10 @@
  *   rekart-arena pack <dir> --out <submission.zip> [--json]
  *                                    -> Pack deterministic submission.zip archive
  *   rekart-arena submit    [args...] -> Upload via required --privacy <standard|confidential> or offline TEE pack (alias: upload)
+ *   rekart-arena submissions [args...] -> List your team's uploaded models, scores & active battle slots
+ *   rekart-arena enter     [args...] -> Reuse an uploaded submission on another board/track without re-uploading
+ *   rekart-arena battle-slot [args...] -> View, switch, or withdraw your active 8-car battle model per board
+ *   rekart-arena delete    [args...] -> Delete a submission (with automatic Time Trial leaderboard rollback)
  *
  * Zero external npm dependencies; Node.js built-ins only.
  */
@@ -43,6 +47,9 @@ const SUBCOMMAND_SCRIPTS = Object.freeze({
   upload: path.resolve(__dirname, "rekart-arena-submit.mjs"),
 });
 
+const MANAGE_SUBCOMMANDS = new Set(["submissions", "enter", "battle-slot", "delete"]);
+const MANAGE_SCRIPT_PATH = path.resolve(__dirname, "rekart-arena-manage.mjs");
+
 function printHelp() {
   console.log(`ReKart Arena CLI (v0.9.0)
 
@@ -63,6 +70,10 @@ Commands:
   verify     Run static hygiene, ONNX audit, isolated live rollout & determinism replay
   pack       Pack a submission directory into a clean submission.zip archive
   submit     Upload via required --privacy <standard|confidential> (instant vs. daily 24h TEE batch) or offline TEE pack (alias: upload)
+  submissions List your team's uploaded submissions, scores, and active battle slots
+  enter      Reuse an already-uploaded model package on another board/track (zero re-upload)
+  battle-slot View, switch, or withdraw your team's active 8-car battle model per battle board
+  delete     Delete a submission (automatically rolls back Time Trial leaderboard to next-best model)
 
 Examples:
   node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot"
@@ -79,6 +90,9 @@ Examples:
   node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
   node arena/cli/rekart-arena.mjs upload ./my_bot --privacy standard --endpoint https://api.arena.rekart.racing --board classic_tt
   node arena/cli/rekart-arena.mjs upload ./my_bot --privacy confidential --endpoint https://api.arena.rekart.racing --board classic_tt --expected-measurement <hex>
+  node arena/cli/rekart-arena.mjs submissions
+  node arena/cli/rekart-arena.mjs enter sub_20261210_xxxx --board single_tt --track forest_R02
+  node arena/cli/rekart-arena.mjs battle-slot --list
 
 Local Config & Environment Variables (CLI > Env > .rekart-arena.local.json > Auto):
   REKART_ARENA_PACK_DIR   Default BYOA physics pack directory (shared by dashboard, train, replay)
@@ -173,6 +187,11 @@ async function main() {
 
   if (cmd === "pack") {
     await runPackSubcommand(rest);
+    return;
+  }
+
+  if (MANAGE_SUBCOMMANDS.has(cmd)) {
+    await forwardSubcommand(MANAGE_SCRIPT_PATH, [cmd, ...rest]);
     return;
   }
 

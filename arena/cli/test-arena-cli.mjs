@@ -1791,6 +1791,46 @@ export function sample(frameState, queries, _opponents, dynamicWorld) {
       assert.strictEqual(capturedBody.kartId, "practicev1");
     });
 
+    // 39. Model management CLI (submissions, enter, battle-slot, delete) & --no-sync-single forwarding
+    await runTest("rekart-arena-manage supports submissions, enter, battle-slot, delete & --no-sync-single", async () => {
+      const manage = await import("./rekart-arena-manage.mjs");
+      assert.strictEqual(
+        manage.extractTeamFromToken("rekart_v1.my-team.1900000000." + "a".repeat(64)),
+        "my-team"
+      );
+      const calls = [];
+      const mockFetch = async (url, init = {}) => {
+        calls.push({ url: String(url), method: init.method || "GET", body: init.body ? JSON.parse(init.body) : null });
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      };
+      const tok = "rekart_v1.my-team.1900000000." + "a".repeat(64);
+      await manage.listTeamSubmissions({ endpoint: "https://api.arena.rekart.racing", token: tok, board: "single_tt", fetchImpl: mockFetch });
+      await manage.enterSubmissionOnBoard({ endpoint: "https://api.arena.rekart.racing", token: tok, submissionId: "sub_20261210_abcd1234", board: "weekly_tt", syncSingleTracks: false, fetchImpl: mockFetch });
+      await manage.setBattleSlot({ endpoint: "https://api.arena.rekart.racing", token: tok, board: "battle_single", submissionId: "sub_20261210_abcd1234", fetchImpl: mockFetch });
+      await manage.withdrawBattleSlot({ endpoint: "https://api.arena.rekart.racing", token: tok, board: "battle_single", fetchImpl: mockFetch });
+      await manage.deleteSubmission({ endpoint: "https://api.arena.rekart.racing", token: tok, submissionId: "sub_20261210_abcd1234", fetchImpl: mockFetch });
+
+      assert.strictEqual(calls.length, 5);
+      assert.strictEqual(calls[0].url, "https://api.arena.rekart.racing/v1/teams/my-team/submissions?board=single_tt");
+      assert.strictEqual(calls[1].url, "https://api.arena.rekart.racing/v1/submissions/sub_20261210_abcd1234/enter");
+      assert.deepStrictEqual(calls[1].body, { board: "weekly_tt", syncSingleTracks: false });
+      assert.strictEqual(calls[2].method, "PUT");
+      assert.strictEqual(calls[2].url, "https://api.arena.rekart.racing/v1/teams/my-team/battle-slots/battle_single");
+      assert.strictEqual(calls[3].method, "DELETE");
+      assert.strictEqual(calls[4].url, "https://api.arena.rekart.racing/v1/submissions/sub_20261210_abcd1234");
+
+      const helpOut = execFileSync(process.execPath, [path.resolve(__dirname, "rekart-arena.mjs"), "--help"], { encoding: "utf8" });
+      for (const sub of ["submissions", "enter", "battle-slot", "delete"]) {
+        assert.ok(helpOut.includes(sub), `rekart-arena --help missing ${sub}`);
+      }
+      // Regression: parsing `submissions` without `--limit` MUST leave limit undefined (never `?limit=0`!)
+      const parsedDefault = manage.parseManageCliArgs(["submissions"]);
+      assert.strictEqual(parsedDefault.limit, undefined);
+      await manage.listTeamSubmissions({ ...parsedDefault, endpoint: "https://api.arena.rekart.racing", token: tok, fetchImpl: mockFetch });
+      assert.strictEqual(calls[calls.length - 1].url, "https://api.arena.rekart.racing/v1/teams/my-team/submissions");
+      assert.throws(() => manage.parseManageCliArgs(["battle-slot", "--board", "battle_single", "--set", "sub_12345678", "--withdraw"]), /mutually exclusive/);
+    });
+
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
