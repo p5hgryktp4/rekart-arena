@@ -38,6 +38,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 import {
   ARENA_LIMITS,
   ARENA_TEE_ATTESTATION_SCHEMA,
@@ -1048,6 +1049,31 @@ export async function uploadStandardPackage(endpointUrl, zipBytes, opts = {}) {
   };
 }
 
+function extractManifestMetaFromZip(zipBuf) {
+  if (!zipBuf || zipBuf.byteLength < 4) return null;
+  if (zipBuf[0] !== 0x50 || zipBuf[1] !== 0x4b || zipBuf[2] !== 0x03 || zipBuf[3] !== 0x04) return null;
+  if (zipBuf.byteLength > ARENA_LIMITS.MAX_PACKAGE_BYTES) return null;
+  try {
+    const files = unzipSync(new Uint8Array(zipBuf.buffer, zipBuf.byteOffset, zipBuf.byteLength), {
+      filter(file) {
+        const clean = String(file.name || "").replace(/^\/+/, "");
+        return clean === "manifest.json" && Number(file.originalSize || 0) <= 64 * 1024;
+      },
+    });
+    const raw = files["manifest.json"] || files["/manifest.json"];
+    if (!raw || raw.byteLength === 0) return null;
+    const m = JSON.parse(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8"));
+    if (!m || typeof m !== "object") return null;
+    return {
+      team: typeof m.team === "string" && m.team.trim() ? m.team.trim() : null,
+      engineId: typeof m.engineId === "string" && m.engineId.trim() ? m.engineId.trim() : null,
+      kartId: typeof m.kartId === "string" && m.kartId.trim() ? m.kartId.trim() : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function submitSubmission(opts = {}) {
   const isOnlineUpload = Boolean(opts.endpoint);
   const rawPrivacy = opts.privacy === undefined || opts.privacy === null ? "" : String(opts.privacy).trim();
@@ -1185,6 +1211,14 @@ export async function submitSubmission(opts = {}) {
       zipBytes = fs.readFileSync(tempZip);
     } else {
       zipBytes = fs.readFileSync(inputResolved);
+      const zipMeta = extractManifestMetaFromZip(zipBytes);
+      if (zipMeta) {
+        manifestMeta = {
+          team: opts.team || zipMeta.team || null,
+          engineId: opts.engineId || zipMeta.engineId || null,
+          kartId: opts.kartId || zipMeta.kartId || null,
+        };
+      }
     }
   } finally {
     if (tempDir) {

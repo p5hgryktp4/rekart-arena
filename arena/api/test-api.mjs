@@ -2510,6 +2510,56 @@ async function main() {
     ).json();
     assert.equal(p1Health.battleBoardsOpen, true, "Stage 1 phase1_live must automatically open battle boards");
 
+    // 21a3. Regression: standard upload with team: null MUST resolve to auth.team (team token) or
+    //       "anonymous-zip" (admin token), NEVER string "false" from nullish-coalesced (!isStandard && ...)!
+    const nullTeamZip = Buffer.from("PK\x03\x04null-team-regression");
+    const nullTeamSha = crypto.createHash("sha256").update(nullTeamZip).digest("hex");
+    const nullTeamSmall = await warmFetch("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        trackId: "village_R01",
+        team: null,
+        packageBase64: nullTeamZip.toString("base64"),
+        packageSha256: nullTeamSha,
+      }),
+    });
+    assert.equal(nullTeamSmall.status, 201, "Standard small upload with team:null must fall back to auth.team");
+    const nullTeamSmallJson = await nullTeamSmall.json();
+    assert.equal(nullTeamSmallJson.team, "apex-zero");
+    await warmFetch(`https://api.arena.rekart.racing/v1/submissions/${nullTeamSmallJson.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${alphaTok}` },
+    });
+
+    const nullTeamBinInit = await warmFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        privacyMode: "standard",
+        standardPrivacyAcknowledged: true,
+        board: "single_tt",
+        trackId: "village_R01",
+        team: null,
+        packageBytes: nullTeamZip.byteLength,
+        packageSha256: nullTeamSha,
+      }),
+    });
+    assert.equal(nullTeamBinInit.status, 201, "Standard binary upload init with team:null must fall back to auth.team");
+    const nullTeamBinJson = await nullTeamBinInit.json();
+    const nullTeamBinSession = JSON.parse(warmKv._map.get(`upload:${nullTeamBinJson.uploadId}`) || "{}");
+    assert.equal(nullTeamBinSession.team, "apex-zero");
+    // Clean up pending upload session & reset alpha quota/dispatch log for clean 21b+ assertions
+    warmKv._map.delete(`upload:${nullTeamBinJson.uploadId}`);
+    warmKv._map.delete(`quota:apex-zero:${getUtc8DateKey(warmNow)}`);
+    warmKv._map.delete("team_subs:apex-zero");
+    dispatchCalls.length = 0;
+
     // 21b. POST /v1/admin/teams/seed (auth required, idempotent, preserves existing real teams)
     const unauthSeed = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
       method: "POST",

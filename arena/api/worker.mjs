@@ -3162,9 +3162,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
 
     // Resolve team slug and enforce team-token ownership isolation
-    const explicitTeam = String(
-      body.team ?? (!isStandard && envelope && envelope.metadata && envelope.metadata.teamId) ?? ""
-    ).trim();
+    const rawExplicitTeam =
+      body.team ?? (!isStandard && envelope && envelope.metadata ? envelope.metadata.teamId : null);
+    const explicitTeam = rawExplicitTeam ? String(rawExplicitTeam).trim() : "";
     if (explicitTeam && !isValidTeamSlug(explicitTeam)) {
       return jsonResponse(
         {
@@ -3509,9 +3509,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       declaredPayloadSha = hdr.cipherShaClaim;
     }
 
-    const explicitTeam = String(
-      body.team ?? (!isStandard && envelopeHeader && envelopeHeader.metadata && envelopeHeader.metadata.teamId) ?? ""
-    ).trim();
+    const rawExplicitTeam =
+      body.team ??
+      (!isStandard && envelopeHeader && envelopeHeader.metadata ? envelopeHeader.metadata.teamId : null);
+    const explicitTeam = rawExplicitTeam ? String(rawExplicitTeam).trim() : "";
     if (explicitTeam && !isValidTeamSlug(explicitTeam)) {
       return jsonResponse(
         {

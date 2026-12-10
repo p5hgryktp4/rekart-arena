@@ -1744,6 +1744,53 @@ export function sample(frameState, queries, _opponents, dynamicWorld) {
       assert.strictEqual(verRes.ok, true, JSON.stringify(verRes.errors));
     });
 
+    // 38. Standard upload from pre-packed .zip extracts team, engineId & kartId from manifest.json inside zip
+    await runTest("upload from packed .zip extracts team, engineId, and kartId from inner manifest.json", async () => {
+      const zipSrcDir = makeTempSubmission(tmpRoot, "zip_meta_extract_src", {
+        manifest: {
+          ...VALID_MANIFEST_BASE,
+          team: "zip-team-alpha",
+          engineId: "rekart_phys",
+          kartId: "practicev1",
+        },
+        samplerCode: "export function sample() { return new Float32Array(16); }\n",
+        modelBytes: validLinearOnnx,
+      });
+      const packedZipPath = path.join(tmpRoot, "zip_meta_extract.zip");
+      packSubmissionZip(zipSrcDir, packedZipPath);
+
+      let capturedBody = null;
+      const mockFetch = async (_url, init) => {
+        capturedBody = JSON.parse(String(init.body || "{}"));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            submissionId: "sub_20261210_zipmeta01",
+            status: "queued_standard_instant",
+            privacyMode: "standard",
+            queueTier: "standard_instant",
+            team: capturedBody.team,
+            kartId: capturedBody.kartId,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      };
+
+      const upRes = await submitSubmission({
+        inputPath: packedZipPath,
+        privacy: "standard",
+        endpoint: "https://api.arena.rekart.racing",
+        board: "single_tt",
+        trackId: "village_R01",
+        token: "test-token",
+        fetchImpl: mockFetch,
+      });
+      assert.strictEqual(upRes.ok, true, JSON.stringify(upRes.errors));
+      assert.strictEqual(capturedBody.team, "zip-team-alpha");
+      assert.strictEqual(capturedBody.engineId, "rekart_phys");
+      assert.strictEqual(capturedBody.kartId, "practicev1");
+    });
+
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

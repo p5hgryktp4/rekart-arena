@@ -2337,6 +2337,7 @@ export function createDashboardServer({
           const imported = importKsvxToReplay({
             ksvxText,
             fileName: path.basename(fileName),
+            packDir: config.packDir || null,
             outDir: resolvedReplaysDir,
             replayId,
           });
