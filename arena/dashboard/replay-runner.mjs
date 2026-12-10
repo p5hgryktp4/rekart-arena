@@ -432,7 +432,7 @@ function loadTrackBundleForReplay({ packDir = null, trackId = null } = {}) {
           right: rgt,
           up,
           forward: fwd,
-          bodyToWorld: [rgt[0], fwd[0], up[0], rgt[1], fwd[1], up[1], rgt[2], fwd[2], up[2]],
+          bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
         };
 
         const routeSections = extractRouteSectionsFromGraph(graphJson, transform);
@@ -1441,6 +1441,7 @@ export async function recordReplay({
       stepDtMs: ARENA_STEP_DT_MS,
       durationMs,
       coordinateSpace: track.transform ? "web-track" : "raw-ksv",
+      coordinateFrame: track.transform && track.transform.mirrorX ? "web-mirrored" : "native",
       transform: track.transform ? { ...track.transform } : null,
       frameFields: [...REPLAY_FRAME_FIELDS],
       cars: finalizedCars,
@@ -1673,6 +1674,7 @@ export function importKsvToReplay({
     stepDtMs: 100,
     durationMs,
     coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
+    coordinateFrame: trackTransform && trackTransform.mirrorX ? "web-mirrored" : "native",
     transform: trackTransform ? { ...trackTransform } : null,
     frameFields: [...REPLAY_FRAME_FIELDS],
     cars,

@@ -308,11 +308,60 @@ function extractRouteSectionsFromGraph(graphJson, transform) {
     return rawPointToWorld([sx / pts.length, sy / pts.length, sz / pts.length], transform);
   };
 
+  const isWarpnextElement = (el) =>
+    Boolean(el && typeof el.name === "string" && (el.name === "warpnext" || el.name.startsWith("warpnext:")));
+
   const startIdx =
     Number.isInteger(graphJson.startElementId) && graphJson.startElementId >= 0 && graphJson.startElementId < elements.length
       ? graphJson.startElementId
       : 0;
+  const mainIds = [];
   const visited = new Set();
+  let cur = startIdx;
+  while (Number.isInteger(cur) && cur >= 0 && cur < elements.length && !visited.has(cur)) {
+    visited.add(cur);
+    mainIds.push(cur);
+    const el = elements[cur];
+    if (el && Array.isArray(el.next) && el.next.length > 0 && Number.isInteger(el.next[0])) {
+      cur = el.next[0];
+    } else if (el && Number.isInteger(el.childIndex) && !Array.isArray(el.next)) {
+      cur = el.childIndex;
+    } else {
+      cur = -1;
+    }
+  }
+  const trimmedPaths = new Map();
+  for (let i = 0; i < mainIds.length; i += 1) {
+    const el = elements[mainIds[i]];
+    if (!el || !Array.isArray(el.path) || el.path.length === 0) continue;
+    if (isWarpnextElement(el) && el.path.length > 1) {
+      trimmedPaths.set(mainIds[i], el.path.slice(0, 1));
+      continue;
+    }
+    if (i + 1 < mainIds.length) {
+      const nxt = elements[mainIds[i + 1]];
+      if (nxt && (el.roadIndex ?? 0) !== (nxt.roadIndex ?? 0) && Array.isArray(nxt.path) && nxt.path.length > 0) {
+        const nStart = rawPointToWorld(nxt.path[0], transform);
+        const eEnd = rawPointToWorld(el.path[el.path.length - 1], transform);
+        const endGap = Math.hypot(eEnd[0] - nStart[0], eEnd[1] - nStart[1], eEnd[2] - nStart[2]);
+        if (endGap > 30.0) {
+          let bestK = el.path.length - 1;
+          let bestD = endGap;
+          for (let k = 0; k < el.path.length; k += 1) {
+            const p = rawPointToWorld(el.path[k], transform);
+            const d = Math.hypot(p[0] - nStart[0], p[1] - nStart[1], p[2] - nStart[2]);
+            if (d < bestD) {
+              bestD = d;
+              bestK = k;
+            }
+          }
+          if (bestK < el.path.length - 1 && bestD < endGap * 0.75 && endGap - bestD > 20.0) {
+            trimmedPaths.set(mainIds[i], el.path.slice(0, bestK + 1));
+          }
+        }
+      }
+    }
+  }
   const points = [];
   const pushPoint = (pt) => {
     if (!pt) return;
@@ -322,12 +371,11 @@ function extractRouteSectionsFromGraph(graphJson, transform) {
     }
     points.push(pt);
   };
-  let cur = startIdx;
-  while (Number.isInteger(cur) && cur >= 0 && cur < elements.length && !visited.has(cur)) {
-    visited.add(cur);
-    const el = elements[cur];
-    if (el && Array.isArray(el.path) && el.path.length > 0) {
-      for (const rawPt of el.path) {
+  for (const id of mainIds) {
+    const el = elements[id];
+    const pathPts = trimmedPaths.has(id) ? trimmedPaths.get(id) : (el && Array.isArray(el.path) ? el.path : null);
+    if (pathPts && pathPts.length > 0) {
+      for (const rawPt of pathPts) {
         if (Array.isArray(rawPt) && rawPt.length >= 3) {
           pushPoint(rawPointToWorld(rawPt, transform));
         }
@@ -335,19 +383,12 @@ function extractRouteSectionsFromGraph(graphJson, transform) {
     } else {
       pushPoint(gateCenterWorld(el));
     }
-    if (el && Array.isArray(el.next) && el.next.length > 0 && Number.isInteger(el.next[0])) {
-      cur = el.next[0];
-    } else if (el && Number.isInteger(el.childIndex) && !Array.isArray(el.next)) {
-      cur = el.childIndex;
-    } else {
-      cur = -1;
-    }
   }
   if (points.length >= 2) {
     const first = points[0];
     const last = points[points.length - 1];
     const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]);
-    if (cur === startIdx || (closeDist > 0.5 && closeDist <= 25.0)) {
+    if (closeDist > 0.5 && closeDist <= 80.0) {
       points.push([...first]);
     }
   }
@@ -458,7 +499,7 @@ function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }
         right: rgt,
         up,
         forward: fwd,
-        bodyToWorld: [rgt[0], fwd[0], up[0], rgt[1], fwd[1], up[1], rgt[2], fwd[2], up[2]],
+        bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
       };
 
       const routeSections = extractRouteSectionsFromGraph(graphJson, transform);
@@ -477,6 +518,7 @@ function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }
         startPose,
         staticGeometry,
         laps,
+        transform,
         fromByoaPack: true,
       };
     }
@@ -535,6 +577,7 @@ export async function createLiveArenaTestEngine({
       engine,
       staticGeometry: trackBundle.staticGeometry,
       startPose: trackBundle.startPose,
+      transform: trackBundle.transform || null,
       trackId: trackBundle.trackId,
       kartId,
       kartFromPack,
@@ -573,6 +616,7 @@ export async function createLiveArenaTestEngine({
     engine,
     staticGeometry: trackBundle.staticGeometry,
     startPose: trackBundle.startPose,
+    transform: trackBundle.transform || null,
     trackId: trackBundle.trackId,
     kartId,
     kartFromPack,

@@ -126,16 +126,20 @@ export function assertSupportedArenaEngineId(engineId) {
 
 /**
  * Decode the unified 7-bit Arena control mask into `rekart_physBackend.setInput()` shape.
- * Convention: `LEFT -> steer = -1`, `RIGHT -> steer = +1` (aligned with `rekart_phys` input contract).
+ * Convention: native right-handed polarity (`LEFT -> steer = +1`, `RIGHT -> steer = -1`,
+ * flipped only when `mirrorX === true`).
  */
-export function decodeArenaInputMaskToRekartPhys(mask7Bit, { finished = false } = {}) {
+export function decodeArenaInputMaskToRekartPhys(mask7Bit, { finished = false, mirrorX = false } = {}) {
   const mask = (Number(mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
   const leftDown = Boolean(mask & ARENA_CONTROL_BITS.LEFT);
   const rightDown = Boolean(mask & ARENA_CONTROL_BITS.RIGHT);
+  const steer = mirrorX
+    ? (rightDown ? 1 : 0) - (leftDown ? 1 : 0)
+    : (leftDown ? 1 : 0) - (rightDown ? 1 : 0);
   return {
     throttle: Boolean(mask & ARENA_CONTROL_BITS.UP),
     reverse: Boolean(mask & ARENA_CONTROL_BITS.DOWN),
-    steer: (rightDown ? 1 : 0) - (leftDown ? 1 : 0),
+    steer,
     leftDown,
     rightDown,
     drift: Boolean(mask & ARENA_CONTROL_BITS.SHIFT),
@@ -466,7 +470,14 @@ export async function createArenaEngine(options = {}) {
       const b = requireBackend();
       const stepDt = Number(dtMs) > 0 ? Math.trunc(Number(dtMs)) : ARENA_STEP_DT_MS;
       if (typeof b.setInput === "function") {
-        b.setInput(decodeArenaInputMaskToRekartPhys(inputMask7Bit, stepOpts));
+        let resolvedOpts = stepOpts;
+        if (!stepOpts || stepOpts.mirrorX === undefined) {
+          const snap = typeof b.snapshot === "function" ? b.snapshot() : null;
+          if (snap && snap.coordinateFrame === "web-mirrored") {
+            resolvedOpts = { ...(stepOpts || {}), mirrorX: true };
+          }
+        }
+        b.setInput(decodeArenaInputMaskToRekartPhys(inputMask7Bit, resolvedOpts));
       }
       if (typeof b.step === "function") {
         b.step(stepDt);

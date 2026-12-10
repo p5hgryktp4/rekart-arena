@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { summarizeStaticUvSlots } from "../byoa/convert-unpacked.mjs";
 import { runReplayCli } from "./replay-cli.mjs";
 import { createDashboardServer } from "./serve-dashboard.mjs";
 
@@ -82,6 +83,7 @@ async function main() {
     assert.ok(htmlRes.text.includes("dashboardTabSwitch"), "HTML must include Training / 3D Replay tab switcher");
     assert.ok(htmlRes.text.includes("samplerSelect"), "HTML must include sampler preset selector");
     assert.ok(htmlRes.text.includes("replayViewport"), "HTML must include 3D replay viewport");
+    assert.ok(htmlRes.text.includes("replayFallbackNotice"), "HTML must include per-layer fallback notice");
     assert.ok(htmlRes.text.includes("/dashboard/replay-panel.js"), "HTML must import replay-panel.js");
     assert.ok(
       htmlRes.text.includes("로컬 학습 제어판") &&
@@ -96,6 +98,7 @@ async function main() {
       "/vendor/three.module.js",
       "/vendor/three.core.js",
       "/vendor/fflate.js",
+      "/engine/coord-frame.js",
       "/engine/rekart-phys-obstacles.js",
       "/dashboard/dds-decoder.js",
       "/dashboard/replay-viewer.js",
@@ -231,6 +234,17 @@ async function main() {
     assert.equal(recBattle.json.carCount, 2);
     assert.ok(recBattle.json.ksvBytes > 64);
 
+    const battleDocRes = await fetchJson(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(recBattle.json.replayId)}`
+    );
+    assert.equal(battleDocRes.status, 200);
+    assert.ok(
+      battleDocRes.json.coordinateFrame === "native" ||
+        battleDocRes.json.coordinateFrame === "web-mirrored",
+      `Expected coordinateFrame on recorded replay, got ${battleDocRes.json.coordinateFrame}`
+    );
+
     const recGhost = await fetchJson(baseUrl, "/api/replays/record", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -313,6 +327,22 @@ async function main() {
     assert.equal(texRes.status, 200);
     assert.equal(texRes.headers.get("content-type"), "image/png");
     assert.deepEqual(texRes.buf, fakePng);
+
+    const bundleRes = await fetchJson(baseUrl, "/api/art/track-bundle?track=demo_track");
+    assert.equal(bundleRes.status, 200);
+    assert.equal(typeof bundleRes.json.hasTrack1s, "boolean");
+    assert.equal(typeof bundleRes.json.meshUvTransforms, "object");
+    assert.equal(typeof bundleRes.json.skydomeUvTransforms, "object");
+    assert.ok(Array.isArray(bundleRes.json.missingTextures));
+    assert.equal(typeof bundleRes.json.textureStats.missing, "number");
+
+    // 6b. Static .1s 5-slot UV transform summarization invariants
+    assert.equal(summarizeStaticUvSlots([0, 0, 1, 1, 0]), true);
+    assert.equal(summarizeStaticUvSlots([0, 0, null, 1, 0]), null);
+    const scaledAffine = summarizeStaticUvSlots([0, 0, 2, 1, 0]);
+    assert.ok(Array.isArray(scaledAffine) && scaledAffine.length === 6);
+    assert.equal(scaledAffine[0], 2);
+    assert.equal(scaledAffine[3], -1);
 
     const missingTex = await fetchJson(baseUrl, "/api/art/texture?track=demo_track&name=does_not_exist");
     assert.equal(missingTex.status, 404);

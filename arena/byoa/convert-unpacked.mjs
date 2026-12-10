@@ -205,6 +205,48 @@ export function expandIndices(geo, recVer, flipWinding) {
   return tris;
 }
 
+function computeUvAffine(uOff, vOff, uScale, vScale, rot) {
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const m00 = uScale * c;
+  const m01 = -uScale * s;
+  const m10 = -vScale * s;
+  const m11 = -vScale * c;
+  const m20 = 0.5 - (0.5 + uOff) * uScale * c - (-0.5 - vOff) * vScale * s;
+  const m21 = 0.5 - (-0.5 - uOff) * uScale * s - (-0.5 - vOff) * vScale * c;
+  const r6 = (x) => {
+    const rounded = Math.round(x * 1e6) / 1e6;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
+  return [r6(m00), r6(m01), r6(m10), r6(m11), r6(m20), r6(m21)];
+}
+
+/**
+ * Summarize the 5 optional float-channel UV transform slots (`uOff, vOff, uScale, vScale, rot`)
+ * on a texture record into either `null` (inactive), `true` (identity V-flip `v' = 1 - v`),
+ * or a 6-float 2D affine matrix `[m00, m01, m10, m11, m20, m21]`.
+ */
+export function summarizeStaticUvSlots(uvSlots) {
+  if (!Array.isArray(uvSlots) || uvSlots.length !== 5) return null;
+  for (let i = 0; i < 5; i += 1) {
+    if (uvSlots[i] === null || uvSlots[i] === undefined) return null;
+  }
+  const vals = uvSlots.map((x) => Number(x));
+  if (!vals.every((x) => Number.isFinite(x))) return true;
+  const [uOff, vOff, uScale, vScale, rot] = vals;
+  if (Math.abs(uScale) < 1e-4 || Math.abs(vScale) < 1e-4) return true;
+  if (
+    Math.abs(uOff) <= 1e-4 &&
+    Math.abs(vOff) <= 1e-4 &&
+    Math.abs(uScale - 1.0) <= 1e-4 &&
+    Math.abs(vScale - 1.0) <= 1e-4 &&
+    Math.abs(rot) <= 1e-4
+  ) {
+    return true;
+  }
+  return computeUvAffine(uOff, vOff, uScale, vScale, rot);
+}
+
 // ---------------------------------------------------------------------------
 // Zero-Key Binary `.1s` Scene Graph Reader (Geometry + Properties Only)
 // ---------------------------------------------------------------------------
@@ -221,6 +263,7 @@ export class SceneGraphReader {
     this.sharedChan = new Map();
     this.sharedFloatChan = new Map();
     this.sharedMorph = new Map();
+    this.floatAnimsById = new Map();
     this.texPropsById = new Map();
     this.depthPropsById = new Map();
     this._prescanSharedTables();
@@ -408,21 +451,33 @@ export class SceneGraphReader {
     throw new Error(`Unsupported rotation channel kind ${kind}`);
   }
 
-  _skipFloatChannel(off) {
+  _readFloatChannel(off) {
     const tag = this.u16(off);
     const sid = this.u16(off + 2);
-    if (tag === SHARED_REF) return off + 4;
+    if (tag === SHARED_REF) {
+      const cached = this.sharedFloatChan.get(sid);
+      return { v0: cached ? cached.v0 : 0, off: off + 4 };
+    }
     if (tag !== SHARED_DEF) throw new Error(`Unexpected float channel tag ${tag}`);
     off += 4;
     const kind = this.u32(off);
     const cnt = this.u32(off + 4);
     off += 8;
+    let v0 = 0;
+    if (cnt > 0 && off + 8 <= this.len) {
+      const raw = this.f32(off + 4);
+      v0 = Number.isFinite(raw) ? raw : 0;
+    }
     if (kind === 0) off += cnt * 16;
     else if (kind === 1 || kind === 3) off += cnt * 8;
     else if (kind === 2) off += cnt * 28;
     else throw new Error(`Unsupported float channel kind ${kind}`);
-    this.sharedFloatChan.set(sid, true);
-    return off;
+    this.sharedFloatChan.set(sid, { v0 });
+    return { v0, off };
+  }
+
+  _skipFloatChannel(off) {
+    return this._readFloatChannel(off).off;
   }
 
   _skipVisAnim(off) {
@@ -441,13 +496,24 @@ export class SceneGraphReader {
     return off + 12 + cnt * 5;
   }
 
-  _skipFloatAnim(off) {
+  _readFloatAnim(off) {
     const tag = this.u16(off);
-    if (tag === TAG_REF) return off + 4;
+    if (tag === TAG_REF) {
+      const id = this.u16(off + 2);
+      const cached = this.floatAnimsById.get(id);
+      return { v0: cached ? cached.v0 : 0, off: off + 4 };
+    }
     if (tag !== TAG_DEF || this.u16(off + 2) !== REC_ANIM_FLOAT) {
       throw new Error(`Expected float animation record at offset ${off}`);
     }
-    return this._skipFloatChannel(off + 40);
+    const id = this.u16(off + 6);
+    const chRes = this._readFloatChannel(off + 40);
+    this.floatAnimsById.set(id, { v0: chRes.v0 });
+    return chRes;
+  }
+
+  _skipFloatAnim(off) {
+    return this._readFloatAnim(off).off;
   }
 
   _skipColorAnim(off) {
@@ -532,7 +598,7 @@ export class SceneGraphReader {
       const id = this.u16(off + 2);
       const cached = this.texPropsById.get(id);
       if (!cached) throw new Error(`Unresolved texture record ref ${id}`);
-      return { texture: cached.texture, prop: cached.prop, off: off + 4 };
+      return { texture: cached.texture, prop: cached.prop, uvTransform: cached.uvTransform, off: off + 4 };
     }
     if (tag !== TAG_DEF || this.u16(off + 2) !== REC_MAT_TEX) {
       throw new Error(`Expected texture record at offset ${off}`);
@@ -546,9 +612,15 @@ export class SceneGraphReader {
       off = tRes.off;
     }
     off += 24;
+    const uvSlotVals = [null, null, null, null, null];
     for (let i = 0; i < 5; i += 1) {
-      if (this.u8(off++)) off = this._skipFloatAnim(off);
+      if (this.u8(off++)) {
+        const faRes = this._readFloatAnim(off);
+        uvSlotVals[i] = faRes.v0;
+        off = faRes.off;
+      }
     }
+    const uvTransform = summarizeStaticUvSlots(uvSlotVals);
     off += 4; // baseAlpha
     if (this.u8(off++)) off = this._skipFloatAnim(off);
     let prop = null;
@@ -557,8 +629,8 @@ export class SceneGraphReader {
       prop = pRes.val;
       off = pRes.off;
     }
-    this.texPropsById.set(id, { texture, prop });
-    return { texture, prop, off };
+    this.texPropsById.set(id, { texture, prop, uvTransform });
+    return { texture, prop, uvTransform, off };
   }
 
   _readElementProps(off) {
@@ -568,10 +640,12 @@ export class SceneGraphReader {
     if (this.u8(off++)) off = this._skipMatB(off);
 
     let texture = null;
+    let uvTransform = null;
     const rawProps = [];
     if (this.u8(off++)) {
       const tRes = this._readTexProp(off);
       texture = tRes.texture;
+      uvTransform = tRes.uvTransform;
       if (tRes.prop) rawProps.push(tRes.prop);
       off = tRes.off;
     }
@@ -597,7 +671,7 @@ export class SceneGraphReader {
       }
     }
 
-    return { texture, rawProps, off };
+    return { texture, uvTransform, rawProps, off };
   }
 
   _readInlineGeo(off) {
@@ -768,6 +842,7 @@ export class SceneGraphReader {
         name: nameRes.val,
         transform: trRes.val,
         texture: props.texture,
+        uvTransform: props.uvTransform,
         rawProps: props.rawProps,
         children,
       },
@@ -812,6 +887,7 @@ export class SceneGraphReader {
         name: nameRes.val,
         transform: trRes.val,
         texture: props.texture,
+        uvTransform: props.uvTransform,
         rawProps: props.rawProps,
         geo: geoRes.val,
         children,
@@ -959,6 +1035,7 @@ export function convertOneSToKtrk(rawBytes) {
       : 12;
   const { val: root } = reader.readSceneNode(rootOffset);
   const meshes = [];
+  const meshUvTransforms = {};
 
   function walk(node, pmat, inhTex) {
     const cmat = mulMat4(pmat, rtsToMat4(node.transform));
@@ -997,6 +1074,10 @@ export function convertOneSToKtrk(rawBytes) {
         }
         const tex = node.texture || curTex || "";
         const flags = hasRoadProp(node.rawProps) ? 1 : 0;
+        const meshIdx = meshes.length;
+        if (node.uvTransform) {
+          meshUvTransforms[meshIdx] = node.uvTransform;
+        }
         meshes.push({
           name: node.name,
           texture: tex,
@@ -1004,6 +1085,7 @@ export function convertOneSToKtrk(rawBytes) {
           vertCount: vc,
           verts,
           indices,
+          uvTransform: node.uvTransform || null,
         });
       }
     }
@@ -1020,6 +1102,7 @@ export function convertOneSToKtrk(rawBytes) {
     ...buildKtrkBinary(meshes),
     root,
     meshes,
+    meshUvTransforms,
   };
 }
 

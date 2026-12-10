@@ -322,6 +322,7 @@ function recordDeterministicReplay({
   });
 
   const createdAt = new Date().toISOString();
+  const trackTransform = replayHandle && replayHandle.transform ? { ...replayHandle.transform } : null;
   const baseReplay = {
     schema: ARENA_REPLAY_SCHEMA,
     runId,
@@ -330,6 +331,9 @@ function recordDeterministicReplay({
     kartId,
     stepDtMs: ARENA_STEP_DT_MS,
     createdAt,
+    coordinateSpace: trackTransform ? "web-track" : "raw-ksv",
+    coordinateFrame: trackTransform && trackTransform.mirrorX ? "web-mirrored" : "native",
+    transform: trackTransform,
     cars: [
       {
         slot: 0,

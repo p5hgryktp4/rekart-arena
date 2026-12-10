@@ -42,6 +42,10 @@ import {
   fail,
 } from "./physics-gate.js";
 import {
+  COORDINATE_FRAME_NATIVE,
+  COORDINATE_FRAME_WEB_MIRRORED,
+} from "./coord-frame.js";
+import {
   decodeStepSnapshot,
   REKART_PHYS_STEP_CONTACT_LIMIT,
   REKART_PHYS_STEP_CONFIG_IO_FIELDS,
@@ -867,7 +871,7 @@ function normalizeStartPose(pose) {
  * `[right, -forward, up]` (kart body forward is local -Y), identical to
  * `test-rekart-phys-modern-parity.js` `bodyToWorldFromAxes`.
  */
-export function startPoseFromTrackStart(record) {
+export function startPoseFromTrackStart(record, options = null) {
   if (!isPlainObject(record)) {
     fail("start-pose-record", "track-start record: plain object required");
   }
@@ -880,11 +884,18 @@ export function startPoseFromTrackStart(record) {
           : ""),
     );
   }
-  const position = normalizeVec(record.position, 3, "trackStart.position");
-  const orientation = normalizeVec(record.orientation, 4, "trackStart.orientation");
-  const right = normalizeVec(record.right, 3, "trackStart.right");
-  const up = normalizeVec(record.up, 3, "trackStart.up");
-  const forward = normalizeVec(record.forward, 3, "trackStart.forward");
+  const wantNative = Boolean(
+    options && (options.native === true || options.coordinateFrame === COORDINATE_FRAME_NATIVE),
+  );
+  const src = wantNative ? record.native : record;
+  if (wantNative && !isPlainObject(src)) {
+    fail("start-pose-native", "track-start record: native pose block missing");
+  }
+  const position = normalizeVec(src.position, 3, "trackStart.position");
+  const orientation = normalizeVec(src.orientation, 4, "trackStart.orientation");
+  const right = normalizeVec(src.right, 3, "trackStart.right");
+  const up = normalizeVec(src.up, 3, "trackStart.up");
+  const forward = normalizeVec(src.forward, 3, "trackStart.forward");
   const pose = {
     position,
     orientation,
@@ -897,12 +908,17 @@ export function startPoseFromTrackStart(record) {
       right[2], -forward[2], up[2],
     ],
     velocity: [0, 0, 0],
+    ...(wantNative ? { coordinateFrame: COORDINATE_FRAME_NATIVE } : {}),
   };
   Object.defineProperty(pose, "groundSnapCoursePlane", {
     value: true,
     enumerable: false,
   });
   return pose;
+}
+
+export function nativeStartPoseFromTrackStart(record) {
+  return startPoseFromTrackStart(record, { native: true });
 }
 
 /* the optional sidecar v8 `elementGraphs[track]` record. Only the
@@ -2885,7 +2901,7 @@ export class rekart_physBackend {
       if (immediateRelease && standingGoTemplate) {
         fail("reset-options", "reset(options): immediateRelease and standingGoTemplate are mutually exclusive");
       }
-      const skipStartSnap = standingGoTemplate || Boolean(options && options.skipStartSnap === true);
+      const skipStartSnap = Boolean(options && options.skipStartSnap === true);
       this._startPose = customPose
         ? normalizeStartPose(options.startPose)
         : (skipStartSnap
@@ -3110,7 +3126,7 @@ export class rekart_physBackend {
     scratch.fill(0);
     scratch[0] = pos[0];
     scratch[1] = pos[1];
-    scratch[2] = pos[2] + 10.0;
+    scratch[2] = Math.fround(Math.fround(pos[2] + 0.05) + 10.0);
     scratch[3] = 0;
     scratch[4] = 0;
     scratch[5] = -1;
@@ -4402,6 +4418,12 @@ export class rekart_physBackend {
     });
     this._lastStep = stepSnapshot;
     mapped.legacy.kartScale = this.kartScale();
+    const trackMirror = typeof ex.rekart_phys_track_transform_mirror === "function"
+      ? toU32(ex.rekart_phys_track_transform_mirror()) === 1
+      : false;
+    mapped.legacy.coordinateFrame = trackMirror
+      ? COORDINATE_FRAME_WEB_MIRRORED
+      : COORDINATE_FRAME_NATIVE;
     this._lastLegacy = mapped.legacy;
     this._lastV1 = mapped.v1;
     this._lastPhysicsDev = mapped.physicsDev;

@@ -1637,7 +1637,8 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
     }
     const recKsvMeta = rec.ksvMeta || null;
     const isRawKsvRecord = Boolean(
-      recKsvMeta && recKsvMeta.coordinateSpace === "raw-ksv",
+      (recKsvMeta && recKsvMeta.coordinateSpace === "raw-ksv") ||
+      rec.coordinateFrame === "native",
     );
     const recTransform = isRawKsvRecord
       ? null

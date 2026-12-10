@@ -54,6 +54,13 @@ const STATIC_ESM_WHITELIST = Object.freeze({
   "/vendor/three.module.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.module.js"),
   "/vendor/three.core.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.core.js"),
   "/vendor/fflate.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "fflate.js"),
+  "/engine/coord-frame.js": path.resolve(
+    REPO_ROOT,
+    "WebClient",
+    "public",
+    "engine",
+    "coord-frame.js"
+  ),
   "/engine/rekart-phys-obstacles.js": path.resolve(
     REPO_ROOT,
     "WebClient",
@@ -1027,6 +1034,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
           </div>
 
           <div id="replayStageError" class="verify-box fail" style="display:none;margin-bottom:10px;"></div>
+          <div id="replayFallbackNotice" class="verify-box" style="display:none;margin-bottom:10px;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fde68a;"></div>
 
           <div class="viewport-shell" id="replayViewport">
             <div id="replayViewportCanvas"></div>

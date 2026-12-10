@@ -6,7 +6,7 @@
  * KartSim Option A BYOE secondary adapter (`D-REKART-ARENA-V2` + `D-REKART-ARENA-KARTSIM-ENGINE`):
  *   1. Z-up <-> Y-up right-handed vector & canonical `[w, x, y, z]` quaternion transforms
  *   2. Unified BYOA track & kart spec translation (`demo-pack/karts/demo_kart.json`)
- *   3. 7-bit control mask decoding for both `rekart_phys` (LEFT=-1, RIGHT=+1) and `kartsim`
+ *   3. 7-bit control mask decoding for both `rekart_phys` (native LEFT=+1, RIGHT=-1) and `kartsim`
  *   4. Option A BYOE fail-closed guard + dynamic external ESM module loading
  *   5. Full KartSim adapter lifecycle (`wxyz` & `xyzw` quatOrder) & Z-up PublicFrameState emission
  *   6. Strict leaderboard separation (`rekart_phys` vs `kartsim`)
@@ -185,7 +185,7 @@ async function main() {
   assert.deepStrictEqual(rpLeft, {
     throttle: true,
     reverse: false,
-    steer: -1,
+    steer: 1,
     leftDown: true,
     rightDown: false,
     drift: true,
@@ -193,7 +193,7 @@ async function main() {
     exceed: true,
     finished: false,
   });
-  assert.strictEqual(arenaMod.decodeArenaInputMaskToRekartPhys(bits.RIGHT).steer, 1);
+  assert.strictEqual(arenaMod.decodeArenaInputMaskToRekartPhys(bits.RIGHT).steer, -1);
 
   const fullCtrl = ksMod.decodeArenaInputMaskToKartSim(
     bits.UP | bits.LEFT | bits.SHIFT | bits.CTRL | bits.EXCEED_X
@@ -388,26 +388,26 @@ export async function createSession() {
   assert.strictEqual(cur.grounded, true);
   assert.ok(cur.orientation[0] > 0.99, `expected w ~= 1 on straight drive, got ${cur.orientation}`);
 
-  // Steer left + drift + exceed input must move along -right (`x < 0` when right=[1,0,0])
+  // Steer left + drift + exceed input: facing -Y with +Z up, driver's true left is +X (`+right`)
   const beforeTurnY = cur.position[1];
   for (let i = 0; i < 10; i += 1) {
     cur = primary.step(32, bits.UP | bits.LEFT | bits.SHIFT | bits.EXCEED_X);
   }
   assert.ok(cur.position[1] < beforeTurnY, "kart kept moving forward while turning left");
   assert.ok(Math.abs(cur.angularVelocity[2]) > 0.05, `expected yaw rate while turning left, got ${cur.angularVelocity}`);
-  assert.ok(cur.position[0] < -0.02, `expected left turn along -right (x < 0), got x=${cur.position[0]}`);
+  assert.ok(cur.position[0] > 0.02, `expected left turn along +X (driver left when facing -Y), got x=${cur.position[0]}`);
   const leftTurnX = cur.position[0];
   assert.strictEqual(typeof cur.miniBoostReady, "boolean");
   assert.strictEqual(typeof cur.exceedGauge, "number");
   assert.strictEqual(typeof cur.nitroSlots, "number");
 
-  // Symmetric right-turn check: reset + accelerate + turn right must move along +right (x > 0)
+  // Symmetric right-turn check: reset + accelerate + turn right must move along -X (driver right)
   primary.reset({ immediateRelease: true });
   for (let i = 0; i < 15; i += 1) primary.step(32, bits.UP);
   for (let i = 0; i < 10; i += 1) {
     cur = primary.step(32, bits.UP | bits.RIGHT | bits.SHIFT | bits.EXCEED_X);
   }
-  assert.ok(cur.position[0] > 0.02, `expected right turn along +right (x > 0), got x=${cur.position[0]}`);
+  assert.ok(cur.position[0] < -0.02, `expected right turn along -X (driver right when facing -Y), got x=${cur.position[0]}`);
   near(cur.position[0], -leftTurnX, 1e-4, "left/right steer mirror symmetry");
 
   // Live WASM geometry query primitives

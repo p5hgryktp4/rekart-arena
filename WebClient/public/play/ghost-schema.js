@@ -10,6 +10,15 @@
  * browser share the same validator.
  */
 
+import {
+  COORDINATE_FRAME_NATIVE,
+  COORDINATE_FRAME_WEB_MIRRORED,
+  isNativeTransform,
+  nativePointToRender,
+  mirrorOrientationQuat,
+  mirrorPolarVector,
+} from "../engine/coord-frame.js";
+
 export const GHOST_SCHEMA = "rekart-ghost-lap";
 export const GHOST_VERSION = 1;
 
@@ -364,6 +373,9 @@ export function createGhostRecord(metadata, samples, extra = {}) {
     sampleCount: frameCount(frameBuffer),
     recordedAt: metadata.recordedAt || new Date().toISOString(),
     standingStart: !!metadata.standingStart,
+    ...(typeof metadata.coordinateFrame === "string" && metadata.coordinateFrame
+      ? { coordinateFrame: metadata.coordinateFrame }
+      : {}),
     frameBuffer,
     ...extra,
   };
@@ -587,6 +599,11 @@ export function serializeTapeJson(record, overrides = {}) {
   if (Array.isArray(frameDtMs) && frameDtMs.length > 0) out.frameDtMs = frameDtMs;
   const holdUpPreGo = overrides.holdUpPreGo !== undefined ? overrides.holdUpPreGo : record.holdUpPreGo;
   if (typeof holdUpPreGo === "boolean") out.holdUpPreGo = holdUpPreGo;
+  const coordinateFrame = overrides.coordinateFrame !== undefined
+    ? overrides.coordinateFrame : record.coordinateFrame;
+  if (typeof coordinateFrame === "string" && coordinateFrame) {
+    out.coordinateFrame = coordinateFrame;
+  }
   if (overrides.aiMeta || record.aiMeta) out.aiMeta = overrides.aiMeta || record.aiMeta;
   if (overrides.ksvMeta || record.ksvMeta) out.ksvMeta = overrides.ksvMeta || record.ksvMeta;
   // X-072: preserve full-race tape metadata when exporting a per-driver stream.
@@ -667,6 +684,9 @@ export function parseTapeJson(raw, options = {}) {
   if (Array.isArray(raw.actions)) record.actions = raw.actions;
   if (Array.isArray(raw.frameDtMs)) record.frameDtMs = raw.frameDtMs;
   if (typeof raw.holdUpPreGo === "boolean") record.holdUpPreGo = raw.holdUpPreGo;
+  if (typeof raw.coordinateFrame === "string" && raw.coordinateFrame) {
+    record.coordinateFrame = raw.coordinateFrame;
+  }
   for (const key of ["raceReplayId", "raceReplayMode", "raceDriverStatus"]) {
     if (typeof raw[key] === "string" && raw[key]) record[key] = raw[key];
   }
@@ -724,9 +744,50 @@ export function stripForGhostStorage(record) {
   }
   if (parsed.metrics) clean.metrics = parsed.metrics;
   if (parsed.engine) clean.engine = parsed.engine;
+  if (typeof parsed.coordinateFrame === "string" && parsed.coordinateFrame) {
+    clean.coordinateFrame = parsed.coordinateFrame;
+  }
   const check = validateGhostRecord(clean);
   if (!check.ok) {
     throw new Error(`ghost-schema: storage record invalid (${check.reason})`);
   }
   return clean;
+}
+
+/**
+ * Convert a `"native"` ghost record's packed 56-byte `frameBuffer` into
+ * the centered/mirrored Three.js render coordinate space (`renderTransform`) for
+ * visual replay/camera/minimap consumers.
+ *
+ * Idempotent: returns `record` unchanged when it is already `"web-mirrored"`
+ * (legacy tapes) or when `renderTransform` is native/absent. Never mutates input.
+ */
+export function convertGhostRecordToRender(record, renderTransform) {
+  if (!record || typeof record !== "object" || !(record.frameBuffer instanceof ArrayBuffer)) {
+    return record;
+  }
+  if (record.coordinateFrame !== COORDINATE_FRAME_NATIVE) return record;
+  if (!renderTransform || isNativeTransform(renderTransform)) return record;
+
+  const mx = Boolean(renderTransform.mirrorX);
+  const count = frameCount(record.frameBuffer);
+  const samples = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    const f = readFrame(record.frameBuffer, i);
+    samples[i] = {
+      tMs: f.tMs,
+      position: nativePointToRender(f.position, renderTransform),
+      orientation: mirrorOrientationQuat(f.orientation, mx),
+      velocity: mirrorPolarVector(f.velocity, mx),
+      speed: f.speed,
+      steerAngle: mx ? -f.steerAngle : f.steerAngle,
+      flags: f.flags,
+      reserved: f.reserved,
+    };
+  }
+  return {
+    ...record,
+    coordinateFrame: mx ? COORDINATE_FRAME_WEB_MIRRORED : COORDINATE_FRAME_NATIVE,
+    frameBuffer: encodeFrames(samples),
+  };
 }

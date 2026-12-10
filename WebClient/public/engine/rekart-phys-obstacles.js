@@ -1161,7 +1161,8 @@ export function createTrackObstacles(obsData, transform, options = {}) {
   const uvAnims = Array.isArray(obsData.uvAnims) ? obsData.uvAnims : null;
   const matPropsTable = Array.isArray(obsData.matProps) ? obsData.matProps : null;
   const alphaAnims = Array.isArray(obsData.alphaAnims) ? obsData.alphaAnims : null;
-  const assetToThree = buildAssetToThreeMatrix(transform);
+  const renderTransform = (options && options.renderTransform) || transform;
+  const assetToThree = buildAssetToThreeMatrix(renderTransform);
   const movableTrackMap = options && options.movableTrackMeshes instanceof Map
     ? options.movableTrackMeshes
     : (options && options.movableTrackMeshes && typeof options.movableTrackMeshes === "object"
@@ -1410,6 +1411,12 @@ export function createTrackObstacles(obsData, transform, options = {}) {
       centerY: Number(transform && transform.centerY) || 0,
       groundZ: Number(transform && transform.groundZ) || 0,
       mirrorX: Boolean(transform && transform.mirrorX),
+    },
+    renderTransform: {
+      centerX: Number(renderTransform && renderTransform.centerX) || 0,
+      centerY: Number(renderTransform && renderTransform.centerY) || 0,
+      groundZ: Number(renderTransform && renderTransform.groundZ) || 0,
+      mirrorX: Boolean(renderTransform && renderTransform.mirrorX),
     },
     assetToThree,
     staticMeshIndices: getObstacleStaticMeshIndices(obsData),

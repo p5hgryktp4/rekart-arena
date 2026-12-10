@@ -463,18 +463,18 @@ async function main() {
 
   /* ---- R3-2 (A-2): discrete Left/Right key state & edge semantics ---- */
   check("R3-2 (A-2): discrete steer keys preserve drift/steer-boost across overlapping counter-steer", () => {
-    // 1) Overlapping Left -> Left+Right while Shift held:
+    // 1) Overlapping Left -> Left+Right while Shift held (native polarity: Left=+1, Right=-1):
     //    Left DOWN triggers steer-down(1); pressing Right while Left stays held triggers steer-down(1)
-    //    WITHOUT firing release(0), AND effective steer flips -1 -> +1!
+    //    WITHOUT firing release(0), AND effective steer flips +1 -> -1!
     h.seedBase({ vel: [0, 30, 0], grounded: 1 });
-    ex.rekart_phys_step_set_steer_keys(1, 1, 0); // Left DOWN
+    ex.rekart_phys_step_set_steer_keys(1, 1, 0); // Left DOWN (+1)
     const f1 = h.stepFrame(10, { throttle: 1, steer: 0, drift: 1 });
     assert.equal(f1.snap.drift.inputActive, true, "Left DOWN + Shift activates drift inputActive");
     const yawLeft = f1.snap.kart.angularVelocity[2];
     assert.ok(yawLeft > 0.01 || yawLeft < -0.01, "Left discrete steer turns kart");
 
     // Press Right while Left is STILL held (overlapping counter-steer)
-    ex.rekart_phys_step_set_steer_keys(1, 1, 1); // Both held: Right newly pressed -> +1
+    ex.rekart_phys_step_set_steer_keys(1, 1, 1); // Both held: Right newly pressed -> -1
     const f2 = h.stepFrame(10, { throttle: 1, steer: 0, drift: 1 });
     assert.equal(f2.snap.drift.inputActive, true,
       "overlapping Left->Left+Right MUST NOT fire release(0) (drift inputActive stays true)");
@@ -490,7 +490,7 @@ async function main() {
     assert.equal(f3.snap.drift.inputActive, false,
       "Left UP edge fires release(0) and clears drift inputActive");
 
-    // 2) Simultaneous fresh Left+Right from neutral picks +1 (Right processed after Left)
+    // 2) Simultaneous fresh Left+Right from neutral picks -1 (native Right processed after Left)
     h.seedBase({ vel: [0, 30, 0], grounded: 1 });
     ex.rekart_phys_step_set_steer_keys(1, 1, 1);
     const simBoth = h.stepFrame(10, { throttle: 1, steer: 0, drift: 0 });
@@ -500,18 +500,18 @@ async function main() {
     assert.equal(
       Buffer.compare(Buffer.from(simBoth.wire), Buffer.from(onlyRight.wire)),
       0,
-      "simultaneous fresh Left+Right matches pure Right (+1) to 0 ULP",
+      "simultaneous fresh Left+Right matches pure Right (-1) to 0 ULP",
     );
 
     // 3) rekart_phys_step_reset clears steer keys (active=0) -> scalar input->steer fallback 0-ULP identical
     h.seedBase({ vel: [0, 30, 0], grounded: 1 });
     ex.rekart_phys_step_set_steer_keys(1, 1, 0);
     h.seedBase({ vel: [0, 30, 0], grounded: 1 }); // calls rekart_phys_step_reset
-    const afterReset = h.stepFrame(10, { throttle: 1, steer: 1, drift: 0 });
+    const afterReset = h.stepFrame(10, { throttle: 1, steer: -1, drift: 0 });
     assert.equal(
       Buffer.compare(Buffer.from(afterReset.wire), Buffer.from(onlyRight.wire)),
       0,
-      "reset clears discrete steer keys back to scalar steer (+1) to 0 ULP",
+      "reset clears discrete steer keys back to native scalar steer (-1) to 0 ULP",
     );
   });
 

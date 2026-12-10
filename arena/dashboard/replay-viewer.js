@@ -2,15 +2,24 @@
  * ReKart Arena Dashboard — Browser 3D Replay Viewer
  *
  * Pure zero-dependency ES module importing only Three.js, the pure-JS DDS/TGA
- * decoder, and the dynamic track obstacle runtime evaluator.
+ * decoder, the native coordinate-frame adapter, and the dynamic track obstacle
+ * runtime evaluator.
  *
- * Coordinate frame: right-handed Z-up (`camera.up.set(0, 0, 1)`) matching the
- * physics world frame 1:1 (kart local: +X right, -Y forward, +Z up).
+ * Coordinate frame: centered, un-mirrored right-handed Z-up (`camera.up.set(0, 0, 1)`)
+ * matching the native physics world frame (`-Y` forward, `+X` driver's left,
+ * `-X` driver's right, `+Z` up) with standard right-handed perspective projection
+ * (zero camera projection mirror). Legacy `web-mirrored` (`mirrorX: true`) and
+ * raw `native` replays are transparently adapted into this display frame.
  */
 
 import * as THREE from "/vendor/three.module.js";
 import { decodeDds, decodeTga } from "./dds-decoder.js";
-import { createTrackObstacles, evaluateTrackObstacles } from "/engine/rekart-phys-obstacles.js";
+import { mirrorOrientationQuat } from "/engine/coord-frame.js";
+import {
+  createTrackObstacles,
+  evaluateTrackObstacles,
+  getObstacleStaticMeshIndices,
+} from "/engine/rekart-phys-obstacles.js";
 
 export const REPLAY_FRAME_FIELDS = Object.freeze([
   "tMs",
@@ -98,6 +107,261 @@ function normalizeTransform(tr) {
     groundZ: finiteOr(tr && tr.groundZ, 0),
     mirrorX: Boolean(tr && tr.mirrorX),
   };
+}
+
+function buildDisplayTransform(tr) {
+  return {
+    centerX: finiteOr(tr && tr.centerX, 0),
+    centerY: finiteOr(tr && tr.centerY, 0),
+    groundZ: finiteOr(tr && tr.groundZ, 0),
+    mirrorX: false,
+  };
+}
+
+function computeReplayToDisplayAdapter(replay, displayTransform, bundleTransform) {
+  const cx = finiteOr(displayTransform && displayTransform.centerX, 0);
+  const cy = finiteOr(displayTransform && displayTransform.centerY, 0);
+  const gz = finiteOr(displayTransform && displayTransform.groundZ, 0);
+
+  if (replay && replay.transform && typeof replay.transform === "object") {
+    const src = normalizeTransform(replay.transform);
+    return {
+      flipX: src.mirrorX,
+      offsetX: src.centerX - cx,
+      offsetY: src.centerY - cy,
+      offsetZ: src.groundZ - gz,
+      sourceFrame: src.mirrorX ? "web-mirrored" : "native",
+    };
+  }
+
+  const explicitFrame = replay && typeof replay.coordinateFrame === "string" ? replay.coordinateFrame : "";
+  const coordSpace = replay && typeof replay.coordinateSpace === "string" ? replay.coordinateSpace : "";
+
+  if (explicitFrame === "web-mirrored") {
+    return {
+      flipX: true,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      sourceFrame: "web-mirrored",
+    };
+  }
+
+  if (explicitFrame === "native" || coordSpace === "raw-ksv") {
+    let needsCenterShift = false;
+    if (cx !== 0 || cy !== 0 || gz !== 0) {
+      if (coordSpace === "raw-ksv") {
+        needsCenterShift = true;
+      } else if (coordSpace !== "web-track") {
+        const cars = replay && Array.isArray(replay.cars) ? replay.cars : [];
+        const f0 = cars.length > 0 && Array.isArray(cars[0] && cars[0].frames) ? cars[0].frames[0] : null;
+        if (f0) {
+          const x0 = finiteOr(f0[F_X], 0);
+          const y0 = finiteOr(f0[F_Y], 0);
+          const distToCenter = Math.hypot(x0 - cx, y0 - cy);
+          const distToOrigin = Math.hypot(x0, y0);
+          if (distToCenter < distToOrigin) {
+            needsCenterShift = true;
+          }
+        }
+      }
+    }
+    return {
+      flipX: false,
+      offsetX: needsCenterShift ? -cx : 0,
+      offsetY: needsCenterShift ? -cy : 0,
+      offsetZ: needsCenterShift ? -gz : 0,
+      sourceFrame: "native",
+    };
+  }
+
+  // Legacy replay payload without `transform` or `coordinateFrame` (e.g. older trainer snapshot)
+  const bundleMirrored = Boolean(bundleTransform && bundleTransform.mirrorX);
+  return {
+    flipX: bundleMirrored,
+    offsetX: 0,
+    offsetY: 0,
+    offsetZ: 0,
+    sourceFrame: bundleMirrored ? "web-mirrored" : "native",
+  };
+}
+
+function isMagentaChromaKey(r, g, b, a) {
+  return a > 0 && r >= 235 && b >= 235 && Math.abs(r - b) <= 8 && g <= 8;
+}
+
+function writeCompositedKartPixel(
+  out, i,
+  r0, g0, b0, a0,
+  detR, detG, detB, detA,
+  br, bg, bb,
+  hr, hg, hb
+) {
+  const dark = r0 <= 127 && g0 <= 127 && b0 <= 127;
+  const inv0 = 255 - a0;
+  const tR = dark ? r0 : hr;
+  const tG = dark ? g0 : hg;
+  const tB = dark ? b0 : hb;
+  let mR = Math.floor((inv0 * br) / 255) + Math.floor((a0 * tR) / 255);
+  let mG = Math.floor((inv0 * bg) / 255) + Math.floor((a0 * tG) / 255);
+  let mB = Math.floor((inv0 * bb) / 255) + Math.floor((a0 * tB) / 255);
+  if (mR > 255) mR = 255;
+  if (mG > 255) mG = 255;
+  if (mB > 255) mB = 255;
+  const inv1 = 255 - detA;
+  const oR = Math.floor((inv1 * mR) / 255) + Math.floor((detA * detR) / 255);
+  const oG = Math.floor((inv1 * mG) / 255) + Math.floor((detA * detG) / 255);
+  const oB = Math.floor((inv1 * mB) / 255) + Math.floor((detA * detB) / 255);
+  out[i] = oR > 255 ? 255 : oR;
+  out[i + 1] = oG > 255 ? 255 : oG;
+  out[i + 2] = oB > 255 ? 255 : oB;
+  out[i + 3] = 255;
+}
+
+function readImagePixelsCanvas(image, targetW = 0, targetH = 0) {
+  if (!image || typeof document === "undefined") return null;
+  const width = targetW || image.naturalWidth || image.width || 0;
+  const height = targetH || image.naturalHeight || image.height || 0;
+  if (width <= 0 || height <= 0) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0, width, height);
+  return { width, height, data: ctx.getImageData(0, 0, width, height).data };
+}
+
+function rgbFromHex(hex) {
+  return [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff];
+}
+
+function kartPaintForCar(paletteHex, useNeutral) {
+  if (useNeutral) {
+    return {
+      key: "neutral",
+      base: [230, 236, 245],
+      high: [255, 255, 255],
+      secondBase: [59, 130, 246],
+      secondHigh: [147, 197, 253],
+    };
+  }
+  const [r, g, b] = rgbFromHex(paletteHex || 0x3b82f6);
+  const base = [
+    Math.round(r * 0.85 + 28),
+    Math.round(g * 0.85 + 28),
+    Math.round(b * 0.85 + 28),
+  ];
+  const high = [
+    Math.min(255, base[0] + 64),
+    Math.min(255, base[1] + 64),
+    Math.min(255, base[2] + 64),
+  ];
+  return {
+    key: `hex_${(paletteHex >>> 0).toString(16)}`,
+    base,
+    high,
+    secondBase: [30, 41, 59],
+    secondHigh: [148, 163, 184],
+  };
+}
+
+function bakeKartCompositeCanvas({ img0, img1, img2, paint }) {
+  const refImg = img1 || img0;
+  if (!refImg || typeof document === "undefined") return null;
+  const width = refImg.naturalWidth || refImg.width || 0;
+  const height = refImg.naturalHeight || refImg.height || 0;
+  if (width <= 0 || height <= 0) return null;
+
+  const p0 = img0 ? readImagePixelsCanvas(img0, width, height) : null;
+  const p1 = img1 ? readImagePixelsCanvas(img1, width, height) : null;
+  const p2 = img2 ? readImagePixelsCanvas(img2, width, height) : null;
+  if (!p1 && !p0) return null;
+
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = width;
+  outCanvas.height = height;
+  const outCtx = outCanvas.getContext("2d");
+  if (!outCtx) return null;
+  const outImageData = outCtx.createImageData(width, height);
+  const out = outImageData.data;
+
+  const [br, bg, bb] = paint.base;
+  const [hr, hg, hb] = paint.high;
+  const [sbr, sbg, sbb] = paint.secondBase;
+  const [shr, shg, shb] = paint.secondHigh;
+
+  let chromaKeyedCount = 0;
+
+  if (p0 && p1) {
+    const d0 = p0.data;
+    const d1 = p1.data;
+    const d2 = p2 ? p2.data : null;
+    for (let i = 0; i < d1.length; i += 4) {
+      const r1 = d1[i];
+      const g1 = d1[i + 1];
+      const b1 = d1[i + 2];
+      const a1 = d1[i + 3];
+      if (isMagentaChromaKey(r1, g1, b1, a1)) {
+        out[i] = 0;
+        out[i + 1] = 0;
+        out[i + 2] = 0;
+        out[i + 3] = 0;
+        chromaKeyedCount += 1;
+        continue;
+      }
+      if (d2 && r1 === 0 && g1 === 255 && b1 === 255 && a1 === 255) {
+        writeCompositedKartPixel(
+          out, i,
+          d0[i], d0[i + 1], d0[i + 2], d0[i + 3],
+          d2[i], d2[i + 1], d2[i + 2], d2[i + 3],
+          sbr, sbg, sbb, shr, shg, shb
+        );
+        continue;
+      }
+      writeCompositedKartPixel(
+        out, i,
+        d0[i], d0[i + 1], d0[i + 2], d0[i + 3],
+        r1, g1, b1, a1,
+        br, bg, bb, hr, hg, hb
+      );
+    }
+  } else if (p1) {
+    // Fallback when only 1.png exists: still remove magenta chroma-key pixels cleanly
+    const d1 = p1.data;
+    for (let i = 0; i < d1.length; i += 4) {
+      const r1 = d1[i];
+      const g1 = d1[i + 1];
+      const b1 = d1[i + 2];
+      const a1 = d1[i + 3];
+      if (isMagentaChromaKey(r1, g1, b1, a1)) {
+        out[i] = 0;
+        out[i + 1] = 0;
+        out[i + 2] = 0;
+        out[i + 3] = 0;
+        chromaKeyedCount += 1;
+      } else {
+        out[i] = r1;
+        out[i + 1] = g1;
+        out[i + 2] = b1;
+        out[i + 3] = a1;
+      }
+    }
+  } else {
+    // Fallback when only 0.png exists
+    const d0 = p0.data;
+    for (let i = 0; i < d0.length; i += 4) {
+      writeCompositedKartPixel(
+        out, i,
+        d0[i], d0[i + 1], d0[i + 2], d0[i + 3],
+        0, 0, 0, 0,
+        br, bg, bb, hr, hg, hb
+      );
+    }
+  }
+
+  outCtx.putImageData(outImageData, 0, 0);
+  return { canvas: outCanvas, hasCutout: chromaKeyedCount > 0, chromaKeyedCount };
 }
 
 function transformAssetPoint(px, py, pz, tr, out = [0, 0, 0]) {
@@ -832,11 +1096,20 @@ export class ArenaReplayViewer {
     this._scene.add(this._carsRoot);
 
     // Per-load asset registries & caches
-    this._trackTransform = normalizeTransform(null);
+    this._trackTransform = buildDisplayTransform(null);
+    this._replayAdapter = {
+      flipX: false,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      sourceFrame: "native",
+    };
     this._trackMaterials = [];
+    this._obsStaticMeshes = [];
     this._sharedTextures = new Map();
     this._sharedGeometries = new Set();
     this._kartModelCache = new Map();
+    this._kartImageCache = new Map();
     this._kartTextureCache = new Map();
     this._obsRuntime = null;
     this._obsVisualEntries = [];
@@ -860,8 +1133,11 @@ export class ArenaReplayViewer {
     return {
       trackId,
       mode: "idle",
+      coordinateFrame: "native-unmirrored",
+      sourceCoordinateFrame: "native",
       hasKtkz: false,
       hasArtDir: false,
+      hasTrack1s: false,
       hasSkydome: false,
       skydomeLoaded: false,
       hasObstacles: false,
@@ -870,9 +1146,61 @@ export class ArenaReplayViewer {
       texturesTotal: 0,
       texturesLoaded: 0,
       texturesFailed: 0,
+      texturesMissingNames: [],
+      uvTransformsApplied: 0,
       kartsOfficialLoaded: 0,
+      kartsFallbackCount: 0,
+      kartsPending: 0,
       kartsTotal: 0,
+      fallbackKartIds: [],
+      fallbackLayers: [],
     };
+  }
+
+  _recomputeFallbackLayers() {
+    const a = this._artStatus;
+    if (!a || a.mode === "idle" || a.mode === "loading") {
+      if (a) a.fallbackLayers = [];
+      return;
+    }
+    const layers = [];
+    if (a.mode === "procedural" || !a.hasKtkz) {
+      layers.push("track_geometry");
+    }
+    if (!a.hasArtDir) {
+      layers.push("art_dir");
+    }
+    if (a.mode === "official" && a.texturesTotal > 0 && a.texturesFailed > 0) {
+      layers.push("track_textures");
+    }
+    if (a.mode === "official" && !a.hasSkydome) {
+      layers.push("skydome");
+    }
+    if (a.kartsTotal > 0 && a.kartsFallbackCount > 0) {
+      layers.push("kart_models");
+    }
+    a.fallbackLayers = layers;
+  }
+
+  _mapReplayPoint(x, y, z, out = [0, 0, 0]) {
+    const ad = this._replayAdapter;
+    out[0] = (ad.flipX ? -x : x) + ad.offsetX;
+    out[1] = y + ad.offsetY;
+    out[2] = z + ad.offsetZ;
+    return out;
+  }
+
+  _mapReplayVector(vx, vy, vz, out = [0, 0, 0]) {
+    out[0] = this._replayAdapter.flipX ? -vx : vx;
+    out[1] = vy;
+    out[2] = vz;
+    return out;
+  }
+
+  _mapReplayQuat(qw, qx, qy, qz, targetThreeQuat) {
+    const q = mirrorOrientationQuat([qw, qx, qy, qz], this._replayAdapter.flipX);
+    targetThreeQuat.set(q[1], q[2], q[3], q[0]).normalize();
+    return targetThreeQuat;
   }
 
   _apiUrl(endpointPath, params = {}) {
@@ -1021,6 +1349,7 @@ export class ArenaReplayViewer {
     this._sharedTextures.clear();
 
     this._trackMaterials = [];
+    this._obsStaticMeshes = [];
     this._cars = [];
     this._obsRuntime = null;
     this._obsVisualEntries = [];
@@ -1205,6 +1534,17 @@ export class ArenaReplayViewer {
     this._artStatus = this._createEmptyArtStatus(trackId);
     this._artStatus.mode = "loading";
     this._artStatus.kartsTotal = rawCars.length;
+    this._artStatus.kartsPending = rawCars.length;
+
+    // Seed initial un-mirrored display transform & replay adapter from replay metadata
+    const initialRawTransform = replay.transform ? normalizeTransform(replay.transform) : null;
+    this._trackTransform = buildDisplayTransform(initialRawTransform);
+    this._replayAdapter = computeReplayToDisplayAdapter(
+      replay,
+      this._trackTransform,
+      initialRawTransform
+    );
+    this._artStatus.sourceCoordinateFrame = this._replayAdapter.sourceFrame;
 
     // 1. Build car actors immediately with fallback 3D karts & trajectories
     const showLabels = rawCars.length > 1;
@@ -1252,23 +1592,57 @@ export class ArenaReplayViewer {
       return { ok: false, reason: "superseded" };
     }
 
-    const transform = normalizeTransform(
+    const rawBundleTransform =
       (bundle && bundle.transform) ||
       (sidecars && sidecars.entry && sidecars.entry.transform) ||
-      null
+      replay.transform ||
+      null;
+    const displayTransform = buildDisplayTransform(rawBundleTransform);
+    this._trackTransform = displayTransform;
+
+    const prevAdapter = this._replayAdapter;
+    const nextAdapter = computeReplayToDisplayAdapter(
+      replay,
+      displayTransform,
+      rawBundleTransform ? normalizeTransform(rawBundleTransform) : null
     );
-    this._trackTransform = transform;
+    this._replayAdapter = nextAdapter;
+    this._artStatus.sourceCoordinateFrame = nextAdapter.sourceFrame;
+
+    if (
+      prevAdapter.flipX !== nextAdapter.flipX ||
+      Math.abs(prevAdapter.offsetX - nextAdapter.offsetX) > 1e-4 ||
+      Math.abs(prevAdapter.offsetY - nextAdapter.offsetY) > 1e-4 ||
+      Math.abs(prevAdapter.offsetZ - nextAdapter.offsetZ) > 1e-4
+    ) {
+      disposeObject3D(this._trajectoryRoot, null, null);
+      this._trajectoryRoot.clear();
+      for (let ci = 0; ci < this._cars.length; ci += 1) {
+        this._cars[ci].trajectoryLine = null;
+        this._buildCarTrajectory(this._cars[ci], this._cars[ci].slot === this._focusedSlot);
+      }
+      this._debugCacheKey = "";
+      this._snapCamera = true;
+      this._applyStateAtTime(this._tMs, this._exactFrameIndex);
+    }
 
     this._artStatus.hasKtkz = Boolean(bundle && bundle.hasKtkz);
     this._artStatus.hasArtDir = Boolean(bundle && bundle.hasArtDir);
+    this._artStatus.hasTrack1s = Boolean(bundle && bundle.hasTrack1s);
     this._artStatus.hasSkydome = Boolean(bundle && bundle.hasSkydome);
     this._artStatus.hasGraph = Boolean((bundle && bundle.hasGraph) || (sidecars && sidecars.graph));
     this._artStatus.hasObstacles = Boolean((bundle && bundle.hasObs) || (sidecars && sidecars.obs));
+    this._artStatus.texturesMissingNames = Array.isArray(bundle && bundle.missingTextures)
+      ? bundle.missingTextures.slice(0, 20)
+      : [];
 
-    // 4. Build centerline & gate overlays from sidecars.graph
+    // 4. Build centerline & gate overlays from sidecars.graph (un-mirrored centered Z-up)
     if (sidecars && sidecars.graph) {
-      this._buildCenterlineAndGates(sidecars.graph, transform);
+      this._buildCenterlineAndGates(sidecars.graph, displayTransform);
     }
+
+    const obsStaticSkip =
+      sidecars && sidecars.obs ? getObstacleStaticMeshIndices(sidecars.obs) : null;
 
     // 5. Build official KTRK track or procedural fallback track
     let builtOfficialTrack = false;
@@ -1280,7 +1654,15 @@ export class ArenaReplayViewer {
           if (this._disposed || loadToken !== this._loadToken) {
             return { ok: false, reason: "superseded" };
           }
-          builtOfficialTrack = this._buildKtrkTrack(ktrkBuf, transform, bundle, trackId, pack, loadToken);
+          builtOfficialTrack = this._buildKtrkTrack(
+            ktrkBuf,
+            displayTransform,
+            bundle,
+            trackId,
+            pack,
+            loadToken,
+            obsStaticSkip
+          );
         }
       } catch {
         builtOfficialTrack = false;
@@ -1289,22 +1671,24 @@ export class ArenaReplayViewer {
 
     if (!builtOfficialTrack) {
       this._artStatus.mode = "procedural";
-      this._buildProceduralTrack(sidecars && sidecars.graph, transform);
+      this._buildProceduralTrack(sidecars && sidecars.graph, displayTransform);
     } else {
       this._artStatus.mode = "official";
     }
 
     // 6. Load official skydome if available
     if (bundle && bundle.hasSkydome) {
-      this._loadSkydome(trackId, transform, bundle, pack, loadToken).catch(() => {});
+      this._loadSkydome(trackId, displayTransform, bundle, pack, loadToken).catch(() => {});
     }
 
-    // 7. Build Phase 2 dynamic obstacles from sidecars.obs
+    // 7. Build Phase 2 dynamic obstacles from sidecars.obs (un-mirrored centered Z-up)
     if (sidecars && sidecars.obs) {
-      this._buildDynamicObstacles(sidecars.obs, transform, bundle, trackId, pack, loadToken);
+      this._buildDynamicObstacles(sidecars.obs, displayTransform, bundle, trackId, pack, loadToken);
+      this._syncObstacleStaticMeshVisibility();
       this._updateObstacles(this._tMs);
     }
 
+    this._recomputeFallbackLayers();
     this._emitUpdate();
     return { ok: true, artStatus: { ...this._artStatus } };
   }
@@ -1423,7 +1807,56 @@ export class ArenaReplayViewer {
     };
   }
 
-  async loadKartMesh(kartId, { pack = "", isGhost = false, fallbackColor = 0x3b82f6, loadToken = this._loadToken } = {}) {
+  async _loadKartSlotImage(kartId, slotKey, pack, loadToken) {
+    const cacheKey = `${kartId}::img::${slotKey}`;
+    if (this._kartImageCache.has(cacheKey)) {
+      return this._kartImageCache.get(cacheKey);
+    }
+    try {
+      const resp = await fetch(this._apiUrl("/api/art/kart-texture", {
+        kart: kartId,
+        slot: slotKey,
+        pack,
+      }));
+      if (!resp.ok) {
+        this._kartImageCache.set(cacheKey, null);
+        return null;
+      }
+      const buf = await resp.arrayBuffer();
+      if (this._disposed || loadToken !== this._loadToken) return null;
+      const blob = new Blob([buf], { type: "image/png" });
+      const img = await new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob);
+        const image = new Image();
+        image.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(image);
+        };
+        image.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error(`Failed to decode kart PNG ${kartId}/${slotKey}`));
+        };
+        image.src = url;
+      });
+      if (this._disposed || loadToken !== this._loadToken) return null;
+      this._kartImageCache.set(cacheKey, img);
+      return img;
+    } catch {
+      this._kartImageCache.set(cacheKey, null);
+      return null;
+    }
+  }
+
+  async loadKartMesh(
+    kartId,
+    {
+      pack = "",
+      isGhost = false,
+      fallbackColor = 0x3b82f6,
+      useNeutralPaint = true,
+      loadToken = this._loadToken,
+    } = {}
+  ) {
     if (!kartId || this._disposed) return null;
 
     let modelData = this._kartModelCache.get(kartId);
@@ -1448,51 +1881,52 @@ export class ArenaReplayViewer {
     if (!modelData || this._disposed || loadToken !== this._loadToken) return null;
 
     const availableSlots = Array.isArray(modelData.availableTextures)
-      ? modelData.availableTextures
+      ? modelData.availableTextures.map((s) => Number(s))
       : [];
-    const slotTextures = new Map();
+    const kartFlipY = modelData.uvFlipY !== undefined ? Boolean(modelData.uvFlipY) : false;
+    const maxAniso = Math.min(4, this._renderer.capabilities.getMaxAnisotropy() || 1);
 
-    const kartFlipY = modelData.uvFlipY !== undefined ? Boolean(modelData.uvFlipY) : true;
-    const loadSlotTex = async (slotKey, flipY = kartFlipY) => {
-      const cacheKey = `${kartId}::slot::${slotKey}::flip${flipY ? 1 : 0}`;
-      if (this._kartTextureCache.has(cacheKey)) {
-        return this._kartTextureCache.get(cacheKey);
-      }
-      try {
-        const resp = await fetch(this._apiUrl("/api/art/kart-texture", {
-          kart: kartId,
-          slot: slotKey,
-          pack,
-        }));
-        if (!resp.ok) {
-          this._kartTextureCache.set(cacheKey, null);
-          return null;
-        }
-        const buf = await resp.arrayBuffer();
-        if (this._disposed || loadToken !== this._loadToken) return null;
-        const decoded = await this._decodeTextureBytes(buf, `${slotKey}.png`, "png", { flipY });
-        if (this._disposed || loadToken !== this._loadToken) {
-          decoded.texture.dispose();
-          return null;
-        }
-        this._kartTextureCache.set(cacheKey, decoded.texture);
-        return decoded.texture;
-      } catch {
-        this._kartTextureCache.set(cacheKey, null);
-        return null;
-      }
-    };
+    const paint = kartPaintForCar(fallbackColor, useNeutralPaint);
+    const bakeCacheKey = `${kartId}::baked::${paint.key}::flip${kartFlipY ? 1 : 0}`;
+    let bakedEntry = this._kartTextureCache.get(bakeCacheKey);
 
-    await Promise.all(
-      availableSlots.map(async (slotKey) => {
-        const tex = await loadSlotTex(slotKey);
-        if (tex) slotTextures.set(Number(slotKey), tex);
-      })
-    );
-    if (this._disposed || loadToken !== this._loadToken) return null;
+    if (bakedEntry === undefined && availableSlots.length > 0) {
+      const [img0, img1, img2] = await Promise.all([
+        availableSlots.includes(0) ? this._loadKartSlotImage(kartId, 0, pack, loadToken) : Promise.resolve(null),
+        availableSlots.includes(1) ? this._loadKartSlotImage(kartId, 1, pack, loadToken) : Promise.resolve(null),
+        availableSlots.includes(2) ? this._loadKartSlotImage(kartId, 2, pack, loadToken) : Promise.resolve(null),
+      ]);
+      if (this._disposed || loadToken !== this._loadToken) return null;
+
+      const composited = bakeKartCompositeCanvas({ img0, img1, img2, paint });
+      if (composited) {
+        const tex = new THREE.CanvasTexture(composited.canvas);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.flipY = kartFlipY;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.generateMipmaps = true;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.anisotropy = maxAniso;
+        tex.needsUpdate = true;
+        tex.userData = {
+          __arenaKartCutout: composited.hasCutout,
+          __arenaChromaKeyed: composited.chromaKeyedCount,
+        };
+        bakedEntry = tex;
+        this._kartTextureCache.set(bakeCacheKey, tex);
+      } else {
+        bakedEntry = null;
+        this._kartTextureCache.set(bakeCacheKey, null);
+      }
+    }
 
     const officialGroup = new THREE.Group();
     officialGroup.name = `official_kart_${kartId}`;
+
+    const tex = bakedEntry || null;
+    const hasCutout = Boolean(tex && tex.userData && tex.userData.__arenaKartCutout);
 
     let builtAny = false;
     for (const m of modelData.meshes) {
@@ -1511,14 +1945,13 @@ export class ArenaReplayViewer {
         geo.computeVertexNormals();
       }
 
-      const slotNum = Number.isInteger(m.matSlot) ? m.matSlot : 0;
-      const tex = slotTextures.get(slotNum) || slotTextures.get(0) || null;
       const mat = new THREE.MeshStandardMaterial({
         map: tex,
         color: tex ? 0xffffff : fallbackColor,
         roughness: 0.42,
         metalness: 0.16,
         side: THREE.DoubleSide,
+        alphaTest: hasCutout ? 127 / 255 : 0,
         transparent: isGhost,
         opacity: isGhost ? 0.55 : 1.0,
       });
@@ -1533,7 +1966,23 @@ export class ArenaReplayViewer {
     // Optional ground shadow quad if model declares hasShadow
     const bbox = normalizeBbox(modelData.bbox);
     if (modelData.hasShadow) {
-      const shadowTex = await loadSlotTex("shadow", true);
+      const shadowCacheKey = `${kartId}::slot::shadow::flip0`;
+      let shadowTex = this._kartTextureCache.get(shadowCacheKey);
+      if (shadowTex === undefined) {
+        const shadowImg = await this._loadKartSlotImage(kartId, "shadow", pack, loadToken);
+        if (shadowImg && !this._disposed && loadToken === this._loadToken) {
+          shadowTex = new THREE.Texture(shadowImg);
+          shadowTex.wrapS = THREE.ClampToEdgeWrapping;
+          shadowTex.wrapT = THREE.ClampToEdgeWrapping;
+          shadowTex.flipY = false;
+          shadowTex.colorSpace = THREE.SRGBColorSpace;
+          shadowTex.needsUpdate = true;
+          this._kartTextureCache.set(shadowCacheKey, shadowTex);
+        } else {
+          shadowTex = null;
+          this._kartTextureCache.set(shadowCacheKey, null);
+        }
+      }
       if (shadowTex && !this._disposed && loadToken === this._loadToken) {
         const w = bbox ? Math.max(1.2, (bbox.max[0] - bbox.min[0]) * 1.15) : 1.9;
         const l = bbox ? Math.max(1.8, (bbox.max[1] - bbox.min[1]) * 1.15) : 2.6;
@@ -1558,9 +2007,21 @@ export class ArenaReplayViewer {
       pack,
       isGhost: actor.isGhost,
       fallbackColor: actor.palette.hex,
+      useNeutralPaint: this._cars.length <= 1,
       loadToken,
     });
-    if (!loaded || this._disposed || loadToken !== this._loadToken) return;
+    if (this._disposed || loadToken !== this._loadToken) return;
+
+    this._artStatus.kartsPending = Math.max(0, this._artStatus.kartsPending - 1);
+    if (!loaded) {
+      this._artStatus.kartsFallbackCount += 1;
+      if (actor.kartId && !this._artStatus.fallbackKartIds.includes(actor.kartId)) {
+        this._artStatus.fallbackKartIds.push(actor.kartId);
+      }
+      this._recomputeFallbackLayers();
+      this._emitUpdate();
+      return;
+    }
 
     const { group: officialGroup, bbox } = loaded;
 
@@ -1587,6 +2048,7 @@ export class ArenaReplayViewer {
     actor.modelHolder.add(officialGroup);
 
     this._artStatus.kartsOfficialLoaded += 1;
+    this._recomputeFallbackLayers();
     this._emitUpdate();
   }
 
@@ -1598,13 +2060,15 @@ export class ArenaReplayViewer {
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const rgb = [0, 0, 0];
+    const pt = [0, 0, 0];
 
     for (let i = 0; i < count; i += 1) {
       const f = frames[i];
       const i3 = i * 3;
-      positions[i3] = finiteOr(f[F_X], 0);
-      positions[i3 + 1] = finiteOr(f[F_Y], 0);
-      positions[i3 + 2] = finiteOr(f[F_Z], 0) + 0.18;
+      this._mapReplayPoint(finiteOr(f[F_X], 0), finiteOr(f[F_Y], 0), finiteOr(f[F_Z], 0), pt);
+      positions[i3] = pt[0];
+      positions[i3 + 1] = pt[1];
+      positions[i3 + 2] = pt[2] + 0.18;
 
       speedToColorRgb(finiteOr(f[F_SPEED_KMH], 0), rgb);
       colors[i3] = rgb[0];
@@ -1629,11 +2093,23 @@ export class ArenaReplayViewer {
     this._trajectoryRoot.add(line);
   }
 
-  _buildKtrkTrack(ktrkBuf, transform, bundle, trackId, pack, loadToken) {
+  _syncObstacleStaticMeshVisibility() {
+    if (!this._obsStaticMeshes.length) return;
+    const hideStatic = Boolean(this._toggles.showObstacles && this._obsVisualEntries.length > 0);
+    for (let i = 0; i < this._obsStaticMeshes.length; i += 1) {
+      this._obsStaticMeshes[i].visible = !hideStatic;
+    }
+  }
+
+  _buildKtrkTrack(ktrkBuf, transform, bundle, trackId, pack, loadToken, obsStaticSkip = null) {
     const parsed = parseKtrkZUp(ktrkBuf, transform);
     if (!parsed.meshes.length) return false;
 
     const textureTable = (bundle && bundle.textures) || {};
+    const meshUvTransforms = (bundle && bundle.meshUvTransforms && typeof bundle.meshUvTransforms === "object")
+      ? bundle.meshUvTransforms
+      : null;
+    let uvTransformsApplied = 0;
     const materialsByTex = new Map();
     const wireMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
@@ -1652,7 +2128,16 @@ export class ArenaReplayViewer {
 
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
-      geo.setAttribute("uv", new THREE.BufferAttribute(m.uvs, 2));
+      const uvXf = meshUvTransforms ? (meshUvTransforms[i] ?? meshUvTransforms[String(i)]) : null;
+      let uvsBuf = m.uvs;
+      if (uvXf) {
+        const transformed = applyUvTransform(m.uvs, uvXf);
+        if (transformed) {
+          uvsBuf = transformed;
+          uvTransformsApplied += 1;
+        }
+      }
+      geo.setAttribute("uv", new THREE.BufferAttribute(uvsBuf, 2));
       geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
       geo.computeVertexNormals();
       this._sharedGeometries.add(geo);
@@ -1679,7 +2164,13 @@ export class ArenaReplayViewer {
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = m.name || `track_mesh_${i}`;
+      mesh.userData.ktrkMeshIndex = i;
+      mesh.userData.textureName = m.texture || "";
+      mesh.userData.uvTransformApplied = Boolean(uvXf);
       this._trackRoot.add(mesh);
+      if (obsStaticSkip && obsStaticSkip.has(i)) {
+        this._obsStaticMeshes.push(mesh);
+      }
 
       if (isCollidable) {
         const wireMesh = new THREE.Mesh(geo, wireMat);
@@ -1697,6 +2188,8 @@ export class ArenaReplayViewer {
         bucket.push(entry);
       }
     }
+
+    this._artStatus.uvTransformsApplied = uvTransformsApplied;
 
     // Async texture loading with bounded concurrency
     const texNames = [...materialsByTex.keys()];
@@ -1755,6 +2248,7 @@ export class ArenaReplayViewer {
       }
       await Promise.all(workers);
       if (!this._disposed && loadToken === this._loadToken) {
+        this._recomputeFallbackLayers();
         this._emitUpdate();
       }
     };
@@ -1795,7 +2289,7 @@ export class ArenaReplayViewer {
       centerX: 0,
       centerY: 0,
       groundZ: 0,
-      mirrorX: transform.mirrorX,
+      mirrorX: false,
     };
     const parsed = parseKtrkZUp(buf, skyTransform);
     if (!parsed.meshes.length) return;
@@ -1806,6 +2300,9 @@ export class ArenaReplayViewer {
     const skyTextures = (bundle && bundle.skydomeTextures && !Array.isArray(bundle.skydomeTextures))
       ? bundle.skydomeTextures
       : ((bundle && bundle.textures) || {});
+    const skyUvTransforms = (bundle && bundle.skydomeUvTransforms && typeof bundle.skydomeUvTransforms === "object")
+      ? bundle.skydomeUvTransforms
+      : null;
     const matsByTex = new Map();
 
     // Compute bounds to center and normalize radius cleanly inside camera far plane
@@ -1828,7 +2325,9 @@ export class ArenaReplayViewer {
 
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
-      geo.setAttribute("uv", new THREE.BufferAttribute(m.uvs, 2));
+      const skyUvXf = skyUvTransforms ? (skyUvTransforms[i] ?? skyUvTransforms[String(i)]) : null;
+      const skyUvs = (skyUvXf ? applyUvTransform(m.uvs, skyUvXf) : null) || m.uvs;
+      geo.setAttribute("uv", new THREE.BufferAttribute(skyUvs, 2));
       geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
 
       const mat = new THREE.MeshBasicMaterial({
@@ -1857,7 +2356,7 @@ export class ArenaReplayViewer {
 
     if (skyGroup.children.length === 0) return;
 
-    const offsetX = transform.mirrorX ? centerX : -centerX;
+    const offsetX = -centerX;
     const offsetY = -centerY;
     const offsetZ = -centerZ;
     skyGroup.scale.setScalar(scale);
@@ -1930,7 +2429,8 @@ export class ArenaReplayViewer {
     for (const actor of this._cars) {
       for (let i = 0; i < actor.frames.length; i += 2) {
         const f = actor.frames[i];
-        expandPoint(finiteOr(f[F_X], 0), finiteOr(f[F_Y], 0), finiteOr(f[F_Z], 0));
+        this._mapReplayPoint(finiteOr(f[F_X], 0), finiteOr(f[F_Y], 0), finiteOr(f[F_Z], 0), tmp);
+        expandPoint(tmp[0], tmp[1], tmp[2]);
       }
     }
 
@@ -1968,7 +2468,8 @@ export class ArenaReplayViewer {
       const fr = this._cars[0].frames;
       const step = Math.max(1, Math.floor(fr.length / 240));
       for (let i = 0; i < fr.length; i += step) {
-        ribbonPts.push([finiteOr(fr[i][F_X], 0), finiteOr(fr[i][F_Y], 0), finiteOr(fr[i][F_Z], 0)]);
+        this._mapReplayPoint(finiteOr(fr[i][F_X], 0), finiteOr(fr[i][F_Y], 0), finiteOr(fr[i][F_Z], 0), tmp);
+        ribbonPts.push([tmp[0], tmp[1], tmp[2]]);
       }
     }
 
@@ -2346,32 +2847,42 @@ export class ArenaReplayViewer {
       alpha = br.alpha;
     }
 
-    const x = f0[F_X] + (f1[F_X] - f0[F_X]) * alpha;
-    const y = f0[F_Y] + (f1[F_Y] - f0[F_Y]) * alpha;
-    const z = f0[F_Z] + (f1[F_Z] - f0[F_Z]) * alpha;
+    const rawX = f0[F_X] + (f1[F_X] - f0[F_X]) * alpha;
+    const rawY = f0[F_Y] + (f1[F_Y] - f0[F_Y]) * alpha;
+    const rawZ = f0[F_Z] + (f1[F_Z] - f0[F_Z]) * alpha;
+    const dispPos = this._mapReplayPoint(rawX, rawY, rawZ);
+    const x = dispPos[0];
+    const y = dispPos[1];
+    const z = dispPos[2];
 
-    this._tmpQuatA.set(
+    this._mapReplayQuat(
+      finiteOr(f0[F_QW], 1),
       finiteOr(f0[F_QX], 0),
       finiteOr(f0[F_QY], 0),
       finiteOr(f0[F_QZ], 0),
-      finiteOr(f0[F_QW], 1)
-    ).normalize();
+      this._tmpQuatA
+    );
 
     if (alpha > 1e-6 && f0 !== f1) {
-      this._tmpQuatB.set(
+      this._mapReplayQuat(
+        finiteOr(f1[F_QW], 1),
         finiteOr(f1[F_QX], 0),
         finiteOr(f1[F_QY], 0),
         finiteOr(f1[F_QZ], 0),
-        finiteOr(f1[F_QW], 1)
-      ).normalize();
+        this._tmpQuatB
+      );
       this._tmpQuatOut.copy(this._tmpQuatA).slerp(this._tmpQuatB, alpha);
     } else {
       this._tmpQuatOut.copy(this._tmpQuatA);
     }
 
-    const vx = finiteOr(f0[F_VX], 0) + (finiteOr(f1[F_VX], 0) - finiteOr(f0[F_VX], 0)) * alpha;
-    const vy = finiteOr(f0[F_VY], 0) + (finiteOr(f1[F_VY], 0) - finiteOr(f0[F_VY], 0)) * alpha;
-    const vz = finiteOr(f0[F_VZ], 0) + (finiteOr(f1[F_VZ], 0) - finiteOr(f0[F_VZ], 0)) * alpha;
+    const rawVx = finiteOr(f0[F_VX], 0) + (finiteOr(f1[F_VX], 0) - finiteOr(f0[F_VX], 0)) * alpha;
+    const rawVy = finiteOr(f0[F_VY], 0) + (finiteOr(f1[F_VY], 0) - finiteOr(f0[F_VY], 0)) * alpha;
+    const rawVz = finiteOr(f0[F_VZ], 0) + (finiteOr(f1[F_VZ], 0) - finiteOr(f0[F_VZ], 0)) * alpha;
+    const dispVel = this._mapReplayVector(rawVx, rawVy, rawVz);
+    const vx = dispVel[0];
+    const vy = dispVel[1];
+    const vz = dispVel[2];
     const speedKmh = finiteOr(f0[F_SPEED_KMH], 0) + (finiteOr(f1[F_SPEED_KMH], 0) - finiteOr(f0[F_SPEED_KMH], 0)) * alpha;
     const driftGauge = finiteOr(f0[F_DRIFT_GAUGE], 0) + (finiteOr(f1[F_DRIFT_GAUGE], 0) - finiteOr(f0[F_DRIFT_GAUGE], 0)) * alpha;
     const exceedGauge = finiteOr(f0[F_EXCEED_GAUGE], 0) + (finiteOr(f1[F_EXCEED_GAUGE], 0) - finiteOr(f0[F_EXCEED_GAUGE], 0)) * alpha;
@@ -2470,12 +2981,14 @@ export class ArenaReplayViewer {
         if (!p || typeof p !== "object") continue;
 
         if (p.kind === "ray" && Array.isArray(p.origin) && Array.isArray(p.dir)) {
-          const ox = finiteOr(p.origin[0], 0);
-          const oy = finiteOr(p.origin[1], 0);
-          const oz = finiteOr(p.origin[2], 0);
-          let dx = finiteOr(p.dir[0], 0);
-          let dy = finiteOr(p.dir[1], 0);
-          let dz = finiteOr(p.dir[2], 0);
+          const orig = this._mapReplayPoint(finiteOr(p.origin[0], 0), finiteOr(p.origin[1], 0), finiteOr(p.origin[2], 0));
+          const ox = orig[0];
+          const oy = orig[1];
+          const oz = orig[2];
+          const dir = this._mapReplayVector(finiteOr(p.dir[0], 0), finiteOr(p.dir[1], 0), finiteOr(p.dir[2], 0));
+          let dx = dir[0];
+          let dy = dir[1];
+          let dz = dir[2];
           const dLen = Math.hypot(dx, dy, dz) || 1;
           dx /= dLen; dy /= dLen; dz /= dLen;
           const dist = Math.max(0, finiteOr(p.distance, 10));
@@ -2509,15 +3022,18 @@ export class ArenaReplayViewer {
             pointSphereGeo,
             new THREE.MeshBasicMaterial({ color: colorHex })
           );
-          m.position.set(finiteOr(p.pos[0], 0), finiteOr(p.pos[1], 0), finiteOr(p.pos[2], 0));
+          const pt = this._mapReplayPoint(finiteOr(p.pos[0], 0), finiteOr(p.pos[1], 0), finiteOr(p.pos[2], 0));
+          m.position.set(pt[0], pt[1], pt[2]);
           m.scale.setScalar(radius);
           m.renderOrder = 11;
           this._debugRoot.add(m);
         } else if (p.kind === "polyline" && Array.isArray(p.points) && p.points.length >= 2) {
           const verts = [];
+          const tmpPt = [0, 0, 0];
           for (const pt of p.points) {
             if (Array.isArray(pt) && pt.length >= 3) {
-              verts.push(finiteOr(pt[0], 0), finiteOr(pt[1], 0), finiteOr(pt[2], 0));
+              this._mapReplayPoint(finiteOr(pt[0], 0), finiteOr(pt[1], 0), finiteOr(pt[2], 0), tmpPt);
+              verts.push(tmpPt[0], tmpPt[1], tmpPt[2]);
             }
           }
           if (verts.length >= 6) {
@@ -2539,9 +3055,10 @@ export class ArenaReplayViewer {
           boxGeo.dispose();
           const mat = new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 });
           const wire = new THREE.LineSegments(edgesGeo, mat);
-          wire.position.set(finiteOr(p.center[0], 0), finiteOr(p.center[1], 0), finiteOr(p.center[2], 0));
+          const ctr = this._mapReplayPoint(finiteOr(p.center[0], 0), finiteOr(p.center[1], 0), finiteOr(p.center[2], 0));
+          wire.position.set(ctr[0], ctr[1], ctr[2]);
           if (Array.isArray(p.quat) && p.quat.length === 4) {
-            wire.quaternion.set(p.quat[1], p.quat[2], p.quat[3], p.quat[0]).normalize();
+            this._mapReplayQuat(p.quat[0], p.quat[1], p.quat[2], p.quat[3], wire.quaternion);
           }
           wire.renderOrder = 10;
           this._debugRoot.add(wire);
@@ -2954,6 +3471,7 @@ export class ArenaReplayViewer {
     this._toggles.showObstacles = Boolean(enabled);
     this._obstaclesRoot.visible = this._toggles.showObstacles;
     this._obstaclesFallbackRoot.visible = this._toggles.showObstacles;
+    this._syncObstacleStaticMeshVisibility();
   }
 
   setShowTrajectory(enabled) {
@@ -3058,6 +3576,7 @@ export class ArenaReplayViewer {
       if (tex && typeof tex.dispose === "function") tex.dispose();
     }
     this._kartTextureCache.clear();
+    this._kartImageCache.clear();
     this._kartModelCache.clear();
 
     if (this._fallbackSkyMesh) {

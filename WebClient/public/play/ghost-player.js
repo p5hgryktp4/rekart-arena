@@ -17,6 +17,10 @@
  */
 
 import {
+  COORDINATE_FRAME_NATIVE,
+  COORDINATE_FRAME_WEB_MIRRORED,
+} from "../engine/coord-frame.js";
+import {
   frameCount,
   flagsToSnapshot,
   GHOST_FRAME_STRIDE,
@@ -160,6 +164,9 @@ export class GhostPlayback {
     this.trackId = record.trackId;
     this.physicsBackend = record.physicsBackend;
     this.lapTimeMs = record.lapTimeMs;
+    this.coordinateFrame = typeof record.coordinateFrame === "string" && record.coordinateFrame
+      ? record.coordinateFrame
+      : COORDINATE_FRAME_WEB_MIRRORED;
     const count = frameCount(record.frameBuffer);
     this.count = count;
     this.times = new Uint32Array(count);
@@ -264,7 +271,9 @@ export class GhostPlayback {
     const angVel = new Float32Array(n * 3);
     const smoothSteer = this._isKsvRecord ? new Float32Array(n) : null;
     const ksvTf = this.record && this.record.ksvMeta && this.record.ksvMeta.trackTransform;
-    const steerYawSign = (ksvTf && ksvTf.mirrorX !== false) ? 1 : -1;
+    const steerYawSign = this.coordinateFrame === COORDINATE_FRAME_NATIVE
+      ? -1
+      : ((ksvTf && ksvTf.mirrorX !== false) ? 1 : -1);
 
     let segStart = 0;
     while (segStart < n) {
@@ -600,6 +609,7 @@ export class GhostPlayback {
 
     return {
       tMs: clamped,
+      coordinateFrame: this.coordinateFrame,
       position,
       orientation,
       velocity,

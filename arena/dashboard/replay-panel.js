@@ -71,7 +71,15 @@ const REPLAY_I18N = {
     hudAir: "腾空",
     hudBoost: "氮气",
     artBadgeOfficial: "官方美术",
+    artBadgePartial: "部分白模回退",
     artBadgeProcedural: "白模模式",
+    fbTrackGeom: "赛道几何缺失 (.ktkz) → 程序网格路面",
+    fbArtDir: "未配置本地解包美术目录 → 全部贴图与车型使用白模",
+    fbTrackTex: "赛道贴图缺失",
+    fbTrackTexSuffix: "→ 对应网格显示灰白模",
+    fbSkydome: "缺少 skydome.1s → 渐变天空",
+    fbKartModels: "车型模型缺失 (kart_/<id>/model.1s)",
+    fbKartModelsSuffix: "→ 占位车模",
     texUnit: "贴图",
     kartUnit: "车型",
     skyTag: "天空盒",
@@ -136,7 +144,15 @@ const REPLAY_I18N = {
     hudAir: "AIR",
     hudBoost: "NITRO",
     artBadgeOfficial: "Official Art",
+    artBadgePartial: "Partial White-Box",
     artBadgeProcedural: "White-Box",
+    fbTrackGeom: "Track geometry missing (.ktkz) → procedural road ribbon",
+    fbArtDir: "Unpacked local art dir not configured → untextured white-box",
+    fbTrackTex: "Missing track textures",
+    fbTrackTexSuffix: "→ affected meshes show untextured gray",
+    fbSkydome: "skydome.1s missing → gradient sky",
+    fbKartModels: "Kart model missing (kart_/<id>/model.1s)",
+    fbKartModelsSuffix: "→ stylized placeholder kart",
     texUnit: "tex",
     kartUnit: "karts",
     skyTag: "Sky",
@@ -201,7 +217,15 @@ const REPLAY_I18N = {
     hudAir: "공중",
     hudBoost: "부스터",
     artBadgeOfficial: "공식 아트",
+    artBadgePartial: "부분 화이트박스",
     artBadgeProcedural: "화이트박스",
+    fbTrackGeom: "트랙 지오메트리 없음 (.ktkz) → 절차적 노면",
+    fbArtDir: "로컬 언팩 아트 폴더 미설정 → 전체 화이트박스",
+    fbTrackTex: "누락된 트랙 텍스처",
+    fbTrackTexSuffix: "→ 해당 메시 회색 화이트박스 표시",
+    fbSkydome: "skydome.1s 없음 → 그라데이션 하늘",
+    fbKartModels: "카트 모델 없음 (kart_/<id>/model.1s)",
+    fbKartModelsSuffix: "→ 기본 카트 모델",
     texUnit: "텍스처",
     kartUnit: "카트",
     skyTag: "스카이",
@@ -544,24 +568,60 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       btn.classList.toggle("active", btn.getAttribute("data-cam") === snap.cameraMode);
     });
 
-    // Art status badge
+    // Art status badge & per-layer partial fallback notice
     const artBadge = $("replayArtStageBadge");
+    const fbNotice = $("replayFallbackNotice");
     if (artBadge && snap.artStatus) {
       const a = snap.artStatus;
+      const fbLayers = Array.isArray(a.fallbackLayers) ? a.fallbackLayers : [];
       if (a.mode === "official") {
-        const parts = [`${d.artBadgeOfficial}`];
+        const isPartial = fbLayers.length > 0;
+        const parts = [isPartial ? d.artBadgePartial : d.artBadgeOfficial];
         if (a.texturesTotal > 0) parts.push(`${a.texturesLoaded}/${a.texturesTotal} ${d.texUnit}`);
         if (a.skydomeLoaded) parts.push(d.skyTag);
         if (a.obstacleCount > 0) parts.push(`${a.obstacleCount} ${d.obsTag}`);
         if (a.kartsTotal > 0) parts.push(`${a.kartsOfficialLoaded}/${a.kartsTotal} ${d.kartUnit}`);
         artBadge.textContent = parts.join(" · ");
-        artBadge.className = "pill pill-completed";
+        artBadge.className = isPartial ? "pill pill-running" : "pill pill-completed";
       } else if (a.mode === "procedural") {
         artBadge.textContent = `${d.artBadgeProcedural} · ${a.trackId || ""}`;
         artBadge.className = "pill pill-stopped";
       } else {
         artBadge.textContent = d.loadingReplay;
         artBadge.className = "pill pill-running";
+      }
+
+      if (fbNotice) {
+        if (a.mode === "idle" || a.mode === "loading" || fbLayers.length === 0) {
+          fbNotice.style.display = "none";
+          fbNotice.textContent = "";
+        } else {
+          const items = [];
+          if (fbLayers.includes("track_geometry")) {
+            items.push(d.fbTrackGeom);
+          }
+          if (fbLayers.includes("art_dir")) {
+            items.push(d.fbArtDir);
+          } else {
+            if (fbLayers.includes("track_textures")) {
+              const sample = Array.isArray(a.texturesMissingNames) && a.texturesMissingNames.length > 0
+                ? ` [${a.texturesMissingNames.slice(0, 3).join(", ")}${a.texturesMissingNames.length > 3 ? "…" : ""}]`
+                : "";
+              items.push(`${d.fbTrackTex} (${a.texturesFailed}/${a.texturesTotal}${sample}) ${d.fbTrackTexSuffix}`);
+            }
+            if (fbLayers.includes("skydome")) {
+              items.push(d.fbSkydome);
+            }
+            if (fbLayers.includes("kart_models")) {
+              const missingKarts = Array.isArray(a.fallbackKartIds) && a.fallbackKartIds.length > 0
+                ? ` [${a.fallbackKartIds.slice(0, 3).join(", ")}]`
+                : "";
+              items.push(`${d.fbKartModels} (${a.kartsFallbackCount}/${a.kartsTotal}${missingKarts}) ${d.fbKartModelsSuffix}`);
+            }
+          }
+          fbNotice.textContent = items.join(" · ");
+          fbNotice.style.display = items.length > 0 ? "block" : "none";
+        }
       }
     }
 

@@ -1278,6 +1278,21 @@ function buildStartPoseRecord(startInfo, cMin, cMax, cGroundZ, mirrorX) {
   const bounds = computeWorldBounds(center, cMin, cMax, mirrorX);
   const insideBounds = isPointInsideBounds(bounds, position, 1e-3);
 
+  const nativeDir = [f32(direction[0]), f32(direction[1]), f32(direction[2])];
+  const nativeBackward = f32Scale(nativeDir, -1.0);
+  const nativeRight = f32Normalize(f32Cross(nativeBackward, [0.0, 0.0, 1.0]));
+  const nativeUp = f32Normalize(f32Cross(nativeRight, nativeBackward));
+  const nativePos = f32Add(
+    [f32(point[0]), f32(point[1]), f32(point[2])],
+    f32Scale(nativeBackward, f32(START_BACKWARD_OFFSET_M))
+  );
+  const nativeBasis = [
+    [nativeRight[0], nativeBackward[0], nativeUp[0]],
+    [nativeRight[1], nativeBackward[1], nativeUp[1]],
+    [nativeRight[2], nativeBackward[2], nativeUp[2]],
+  ];
+  const nativeOrientation = quaternionFromBasisF32(nativeBasis);
+
   return {
     status: insideBounds ? "official" : "partial",
     mirrorX: Boolean(mirrorX),
@@ -1286,6 +1301,14 @@ function buildStartPoseRecord(startInfo, cMin, cMax, cGroundZ, mirrorX) {
     right: [cleanF32(right[0]), cleanF32(right[1]), cleanF32(right[2])],
     up: [cleanF32(up[0]), cleanF32(up[1]), cleanF32(up[2])],
     orientation,
+    native: {
+      position: [cleanF32(nativePos[0]), cleanF32(nativePos[1]), cleanF32(nativePos[2])],
+      forward: [cleanF32(nativeDir[0]), cleanF32(nativeDir[1]), cleanF32(nativeDir[2])],
+      right: [cleanF32(nativeRight[0]), cleanF32(nativeRight[1]), cleanF32(nativeRight[2])],
+      up: [cleanF32(nativeUp[0]), cleanF32(nativeUp[1]), cleanF32(nativeUp[2])],
+      orientation: nativeOrientation,
+      groundZ: cleanF32(nativePos[2]),
+    },
   };
 }
 

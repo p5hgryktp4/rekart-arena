@@ -30,13 +30,83 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
 4. **One-Click Pre-Flight Verify**: runs `rekart-arena verify` directly on `<runDir>/submission` and displays PASS/FAIL, MACs, P99 latency, and determinism status.
 
 ### 3D Replay Studio Tab (On-Demand Local Official Art)
-- **Zero Commercial Assets in Repo**: when you configure your own locally unpacked directory (either automatically via `<packDir>/.local-art-source.json`, `--art-dir`, `REKART_ARENA_ART_DIR`, or the UI form), the local server streams track `.dds`/`.png`/`.tga` textures, `skydome.1s`, and kart `model.1s` + PNG textures on demand in memory—strictly refusing encrypted archive directories. Without local art, it falls back cleanly to procedural white-box geometry.
+- **Zero Commercial Assets in Repo**: when you configure your own locally unpacked directory (either automatically via `<packDir>/.local-art-source.json`, `--art-dir`, `REKART_ARENA_ART_DIR`, or the UI form), the local server streams track `.dds`/`.png`/`.tga` textures, `skydome.1s`, and kart `model.1s` + PNG textures on demand in memory—strictly refusing encrypted archive directories. Without local art, it falls back cleanly per layer to procedural white-box geometry and surfaces exact fallback status in the UI.
 - **Modes**: 1-car Time Trial (`tt`), 2–8 AI real-collision/draft Battle (`battle`), 2–8 AI synchronized Ghost comparison (`ghost`), and `.ksv` drag-and-drop import / `.ksv` export.
 - **3D Playback & Inspection**:
   - Cameras: **Chase** (`1`), **Top-Down** (`2`), **Free Orbit** (`3` + drag/scroll/pan), Reset (`R`), Cycle Car (`C`).
   - Transport: Play/Pause (`Space`), exact ±32 ms single-frame stepping (`←` / `→`), timeline scrubber, `0.25×`–`4×` speed.
   - Live HUD: speedometer, lap progress, drift/nitro/exceed gauges, `MINI`/`DUAL` boost window lights, live 7-key input matrix (`↑↓←→ SHIFT CTRL X`), and standings / ghost time delta.
   - Overlays: Official Art toggle, Skydome, live animated dynamic obstacles (`obs_*.obsz`), speed-colored 3D trajectory ribbon, centerline & checkpoint gates (`graph_*.json`), collision wireframe, and **sampler-agnostic `debugPrimitives`**.
+
+## Local Unpacked Art Directory Layout (`--art-dir`)
+
+Point `--art-dir` (or `REKART_ARENA_ART_DIR`, `<packDir>/.local-art-source.json`, or the Replay tab form) to the root of your **already-unpacked** local asset directory (containing zero encrypted archive files):
+
+```text
+<art-dir>/
+├── track/<trackId>/                 # (also searched under track_/<trackId>/)
+│   ├── track.1s                     # Track scene (physics geometry + per-mesh UV transforms)
+│   ├── skydome.1s                   # Optional: official 3D sky dome scene
+│   └── *.dds / *.png / *.tga / *.jpg  # Track-specific textures
+├── track/
+│   └── track@zz.{xml,bml}           # Optional: folder-alias & common track metadata
+├── theme/
+│   ├── <theme>/texture/             # Shared theme textures (<theme> = prefix before `_`, e.g. village, beach)
+│   │   └── *.dds / *.png / *.tga
+│   └── common/texture/              # Shared banners/signs/start-gate textures (e.g. ad_start, arrows)
+│       └── *.dds / *.png / *.tga
+└── kart_/<kartId>/                  # (also searched under kart/<kartId>/)
+    ├── model.1s                     # Official 3D kart mesh hierarchy
+    ├── 0.png                        # Layer 0: paint / highlight / shading mask
+    ├── 1.png                        # Layer 1: surface detail decals + #FF00FF cutout chroma-key
+    ├── 2.png                        # Optional Layer 2: secondary paint zone (keyed by #00FFFF in 1.png)
+    └── shadow.png                   # Optional: ground contact shadow quad
+```
+
+| Use Case | Required Subdirectories & Files |
+|---|---|
+| **Physics-only training (`convert` → `init --pack`)** | `track/<id>/track.1s` (or `track_/<id>/track.1s`), optional `track/track@zz.{xml,bml}`, and `kart_/<id>/param*.{xml,kml,bml,eml}` + `model.1s` (collision bounds). Textures & `theme/` are not needed for headless physics. |
+| **Full Official 3D Replay (`dashboard` / `replay`)** | Everything above **plus**: track textures in `track/<id>/`, `theme/<theme>/texture/`, and `theme/common/texture/`; `track/<id>/skydome.1s`; and kart visuals in `kart_/<id>/{model.1s, 0.png, 1.png, 2.png?, shadow.png?}`. |
+
+**Track texture search order** (case-insensitive, supports `@xx` locale-suffix fallback):
+`track/<id>/` → `track_/<id>/` → optional `folder=` alias → `theme/<theme>/texture/` → `theme/<theme>/` → `theme/common/texture/` → `theme/common/`.
+
+## Partial-Asset Fallback Matrix & UI Indicators
+
+Fallbacks are strictly **per layer**—missing one file never breaks unrelated layers. Whenever any layer falls back, the Replay Studio header badge (`#replayArtStageBadge`) switches from green (`Official Art`) to amber (`Partial White-Box`) or neutral (`White-Box`), and the warning bar (`#replayFallbackNotice`) right above the 3D canvas lists the exact missing layer(s) and sample missing names:
+
+| Missing Local Asset | What Falls Back to White-Box | Remaining Official Layers | UI Indicator |
+|---|---|---|---|
+| No `.ktkz` for track (e.g. Demo Pack) | Entire track uses procedural grid floor + synthesized asphalt road ribbon | Official kart models (if `artDir` has `kart_/<id>/`) | Badge: `White-Box · <trackId>`; Notice: `Track geometry missing (.ktkz)` |
+| No `--art-dir` configured (only `.ktkz` pack) | All track meshes render untextured gray; gradient sky; placeholder karts | Exact official `.ktkz` 3D track geometry, dynamic obstacles, centerline & gates | Badge: `Partial White-Box · 0/N tex · 0/M karts`; Notice: `Unpacked local art dir not configured` |
+| Missing `theme/<theme>/texture/` or `theme/common/texture/` | Only meshes referencing the missing textures render untextured gray | All found track textures, skydome, obstacles, and kart models | Badge: `Partial White-Box · found/total tex`; Notice lists missing count + first 3 missing texture names |
+| Missing `track/<id>/track.1s` (`.ktkz` present, textures present) | Track renders textured, but per-mesh `.1s` 5-slot UV transforms (`meshUvTransforms`) cannot be read | Track `.ktkz` geometry, textures, skydome, karts | `bundle.hasTrack1s === false` in `/api/art/track-bundle` |
+| Missing `track/<id>/skydome.1s` | Procedural zenith-to-horizon gradient sky dome | Official textured track, obstacles, and kart models | Badge omits `Sky`; Notice: `skydome.1s missing → gradient sky` |
+| Missing `kart_/<id>/model.1s` (e.g. `demo_kart`) | That car renders as a stylized 3D placeholder kart with wheels, spoiler & driver | Official track, skydome, obstacles, and any other car whose `model.1s` exists | Badge: `loaded/total karts`; Notice lists missing kart ID(s) |
+| Missing `kart_/<id>/0.png` (only `1.png` exists) | Kart still renders its official 3D mesh with `1.png` decals and `#FF00FF` cutouts removed (no base paint tint layer) | Official kart 3D mesh & cutout transparency | Seamless degradation (no magenta blocks) |
+
+## Original Assets ↔ Browser WebGL Orientation & Compatibility
+
+When integrating unpacked classic-client assets into a browser WebGL / Three.js renderer (whether using the built-in Replay Studio or writing your own viewer), five coordinate/texture rules govern visual correctness:
+
+1. **Right-Handed Z-Up & Un-Mirrored Display Frame (`WebClient/public/engine/coord-frame.js`)**
+   - Native physics, `.1s` track meshes, and kart `model.1s` meshes are **right-handed Z-up** (`camera.up.set(0, 0, 1)`): kart nose points along `-Y`, driver's **left** is `+X`, driver's **right** is `-X`, and up is `+Z`. Native steering polarity is `LEFT = +1`, `RIGHT = -1`.
+   - Older BYOA packs set `mirrorX: true` (`wx = centerX - x`) in `tracks.json` / `track-start.json` for legacy WebGL pipelines that compensated by flipping `camera.projectionMatrix.elements[0] *= -1`. Rendering a `mirrorX: true` mesh *without* a mirrored camera projection flips every turn, billboard, and license plate left-to-right.
+   - The Replay Studio always renders in **centered, un-mirrored native Z-up space** (`displayTransform = { centerX, centerY, groundZ, mirrorX: false }`) with a standard right-handed WebGL projection (no negative projection scale, no inverted triangle winding, normals, or orbit controls).
+   - Incoming replays are adapted automatically:
+     - `coordinateFrame === "web-mirrored"` (or `replay.transform.mirrorX === true`): positions negate `x -> -x`, velocities negate `vx -> -vx`, and orientation quaternions reflect via `mirrorOrientationQuat([qw, qx, qy, qz], true) = [qw, qx, -qy, -qz]`. `debugPrimitives` are adapted identically.
+     - `coordinateFrame === "native"` / raw `.ksv` coordinates: translated by `(-centerX, -centerY, -groundZ)` with zero X-flip.
+2. **Direct3D Top-Down Texture UVs (`flipY = false`)**
+   - All `.1s` / KTRK track meshes, skydomes, dynamic obstacles, and kart `model.1s` meshes store Direct3D top-left UVs (`v = 0` at image top).
+   - Both `/api/art/kart-model` (`uvFlipY: false`) and `/api/art/track-ktrk` emit raw top-left UVs, and `replay-viewer.js` uploads every `.dds`, `.tga`, `.png`, `.jpg`, and composited `<canvas>` texture with `tex.flipY = false`.
+3. **Per-Mesh `.1s` Static UV Transforms (`meshUvTransforms` & `skydomeUvTransforms`)**
+   - Many vertical track signs, banners, and start arches carry 5 float-channel UV transform slots `(uOff, vOff, uScale, vScale, rot)` on their `.1s` texture record. For identity `(0, 0, 1, 1, 0)` this flips `v' = 1 - v`; otherwise it applies the 2×3 affine matrix `[m00, m01, m10, m11, m20, m21]` (`u' = u*m00 + v*m10 + m20`, `v' = u*m01 + v*m11 + m21`).
+   - `art-bridge.mjs` extracts `meshUvTransforms` from `<artDir>/track/<id>/track.1s` (and `skydomeUvTransforms` from `skydome.1s`) **without modifying `.ktkz` physics bytes**, and `replay-viewer.js` applies them to mesh UV buffers before rendering.
+4. **Kart Multi-Layer Compositing & `#FF00FF` Chroma-Key**
+   - Official kart textures split body paint/shading (`0.png`), decals + `#FF00FF` cutout mask (`1.png`), and optional secondary paint (`2.png`, keyed where `1.png == #00FFFF`). Rendering `1.png` raw produces solid bright-magenta patches and ignores paint shading.
+   - `replay-viewer.js` composites `0.png` + `1.png` (+ optional `2.png`) onto an offscreen `<canvas>`, clears near-magenta chroma-key pixels (`r >= 235, b >= 235, |r - b| <= 8, g <= 8, a > 0`) to `alpha = 0`, and sets `alphaTest = 127 / 255` when cutout pixels exist.
+5. **Dynamic Obstacles (`obs_*.obsz`) Y-Up → Z-Up Alignment**
+   - `WebClient/public/engine/rekart-phys-obstacles.js` evaluates each obstacle's `threeMatrix` in Three.js Y-up space using `buildAssetToThreeMatrix(displayTransform)` (`mirrorX = false`). Rotating the obstacle group by `rotation.x = +Math.PI / 2` maps `(tx, ty, tz)` back to centered Z-up `(asset.x - cx, asset.y - cy, asset.z - gz)` 1:1, and static KTRK duplicates listed in `obs.staticMeshIndices` are hidden while live obstacles are active.
 
 ### Sampler-Agnostic 3D Debug Overlay (`debugPrimitives`)
 
@@ -81,4 +151,18 @@ Any external training script (PyTorch PPO, behavioral cloning, evolutionary sear
 | `/api/replays/import-ksv` | `POST` | Import raw binary or base64 JSON `.ksv` replay into the studio |
 | `/api/replays/:id` | `GET` | Full `rekart-arena-replay/v1` JSON frame payload |
 | `/api/replays/:id/ksv` | `GET` | Download official-client-compatible `.ksv` replay file |
-| `/api/art/*` | `GET` | On-demand local art endpoints (`track-bundle`, `track-ktrk`, `skydome`, `texture`, `track-sidecars`, `kart-model`, `kart-texture`) |
+| `/api/art/*` | `GET` | On-demand local art bridge endpoints (detailed query parameter reference below) |
+
+### `/api/art/*` Endpoint & Query Parameter Reference
+
+All `/api/art/*` routes are `GET`-only, enforce strict ID & path containment validation (`400` on invalid/traversal parameters, `404` when an optional local asset is absent), and accept optional `?pack=<packDir>` and `?artDir=<artDir>` query overrides (defaulting to the active dashboard config):
+
+| Endpoint | Required Query Params | Optional Params | Response (`200 OK`) |
+|---|---|---|---|
+| `/api/art/track-bundle` | `track` (`<trackId>`) | `pack`, `artDir` | `application/json` — `{ trackId, procedural, hasKtkz, hasArtDir, hasTrack1s, artSource, transform, entry, textures, meshUvTransforms, textureStats: { total, found, missing }, missingTextures, hasSkydome, skydomeTextures, skydomeUvTransforms, skydomeMissingTextures, hasGraph, hasObs }` |
+| `/api/art/track-ktrk` | `track` (`<trackId>`) | `pack` | `application/octet-stream` — uncompressed canonical `KTRK v2` track geometry bytes |
+| `/api/art/skydome` | `track` (`<trackId>`) | `artDir` | `application/octet-stream` — uncompressed `KTRK v2` geometry converted on demand from `<artDir>/track/<trackId>/skydome.1s` |
+| `/api/art/texture` | `track` (`<trackId>`), `name` (`<textureName>`) | `artDir` | Raw texture bytes (`image/png`, `image/jpeg`, or `application/octet-stream` for `.dds`/`.tga`) + header `X-ReKart-Texture-Format: dds\|png\|tga\|jpeg` |
+| `/api/art/track-sidecars` | `track` (`<trackId>`) | `pack` | `application/json` — `{ startPose, graph, obs, properties, entry }` (with `obs_<trackId>.obsz` inflated to JSON) |
+| `/api/art/kart-model` | `kart` (`<kartId>`) | `artDir` | `application/json` — `{ kartId, uvFlipY: false, meshes: [{ name, matSlot, positions, normals, uvs, indices }], availableTextures: [0, 1, ...], hasShadow, bbox: { min, max } }` |
+| `/api/art/kart-texture` | `kart` (`<kartId>`), `slot` (`0` \| `1` \| `2` \| `shadow`) | `artDir` | `image/png` — raw PNG bytes for `<artDir>/kart_/<kartId>/<slot>.png` |

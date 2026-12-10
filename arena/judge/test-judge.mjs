@@ -1131,7 +1131,7 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
         racerId: "car_a",
         teamId: "team_a",
         slotIndex: 0,
-        botSpec: { kind: "builtin", policy: "steer_left", params: { turnAfterStep: 2 } },
+        botSpec: { kind: "builtin", policy: "steer_right", params: { turnAfterStep: 2 } },
       },
     ],
   });
@@ -1151,13 +1151,13 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
         racerId: "car_a",
         teamId: "team_a",
         slotIndex: 0,
-        botSpec: { kind: "builtin", policy: "steer_left", params: { turnAfterStep: 2 } },
+        botSpec: { kind: "builtin", policy: "steer_right", params: { turnAfterStep: 2 } },
       },
       {
         racerId: "car_b",
         teamId: "team_b",
         slotIndex: 1,
-        botSpec: { kind: "builtin", policy: "steer_right", params: { turnAfterStep: 2 } },
+        botSpec: { kind: "builtin", policy: "steer_left", params: { turnAfterStep: 2 } },
       },
     ],
   });

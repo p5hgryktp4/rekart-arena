@@ -68,6 +68,7 @@ const commonMetaCache = new Map();
 const trackDirLookupCache = new Map();
 const textureIndexCache = new Map();
 const ktrkBytesCache = new Map();
+const trackUvCache = new Map();
 const skydomeKtrkCache = new Map();
 const kartDirIndexCache = new Map();
 const kartModelCache = new Map();
@@ -90,6 +91,7 @@ export function clearArtBridgeCaches() {
   trackDirLookupCache.clear();
   textureIndexCache.clear();
   ktrkBytesCache.clear();
+  trackUvCache.clear();
   skydomeKtrkCache.clear();
   kartDirIndexCache.clear();
   kartModelCache.clear();
@@ -345,7 +347,7 @@ export function listAvailablePackAssets(packDirOrOpts = null) {
 // KTRK v2 Mesh Texture Header Scanner
 // ---------------------------------------------------------------------------
 
-function scanKtrkTextureNames(rawKtrk) {
+function scanKtrkMeshHeaders(rawKtrk) {
   if (!Buffer.isBuffer(rawKtrk) || rawKtrk.byteLength < 44) return [];
   if (
     rawKtrk[0] !== 0x4b ||
@@ -356,21 +358,33 @@ function scanKtrkTextureNames(rawKtrk) {
     return [];
   }
   const meshCount = rawKtrk.readUInt32LE(8);
-  const names = new Set();
+  const headers = [];
   let off = 44;
   for (let m = 0; m < meshCount; m += 1) {
     if (off + 204 > rawKtrk.byteLength) break;
-    // Texture name field sits at mesh header bytes 96..192 (NUL-terminated UTF-8)
-    let end = off + 96;
-    const limit = off + 192;
-    while (end < limit && rawKtrk[end] !== 0) end += 1;
-    if (end > off + 96) {
-      const texName = rawKtrk.subarray(off + 96, end).toString("utf8");
-      if (texName.trim()) names.add(texName);
-    }
+    let nameEnd = off;
+    const nameLimit = off + 96;
+    while (nameEnd < nameLimit && rawKtrk[nameEnd] !== 0) nameEnd += 1;
+    const name = nameEnd > off ? rawKtrk.subarray(off, nameEnd).toString("utf8") : "";
+
+    let texEnd = off + 96;
+    const texLimit = off + 192;
+    while (texEnd < texLimit && rawKtrk[texEnd] !== 0) texEnd += 1;
+    const texture = texEnd > off + 96 ? rawKtrk.subarray(off + 96, texEnd).toString("utf8") : "";
+
     const vertCount = rawKtrk.readUInt32LE(off + 196);
     const indexCount = rawKtrk.readUInt32LE(off + 200);
+    headers.push({ index: m, name, texture });
     off += 204 + vertCount * 20 + indexCount * 4;
+  }
+  return headers;
+}
+
+function scanKtrkTextureNames(rawKtrk) {
+  const headers = scanKtrkMeshHeaders(rawKtrk);
+  const names = new Set();
+  for (let i = 0; i < headers.length; i += 1) {
+    if (headers[i].texture.trim()) names.add(headers[i].texture);
   }
   return Array.from(names).sort(compareAscii);
 }
@@ -527,7 +541,8 @@ function lookupTextureInIndex(index, texName) {
     index.stemMap.get(rawKey) ||
     index.exactMap.get(trimmedKey) ||
     index.stemMap.get(trimmedKey) ||
-    index.localeFallbackMap.get(trimmedKey);
+    index.localeFallbackMap.get(trimmedKey) ||
+    index.stemMap.get(`${trimmedKey}00`);
   if (hit) return hit;
   // Also try stripping an explicit extension from the requested name
   const ext = path.extname(trimmedKey);
@@ -543,7 +558,7 @@ function lookupTextureInIndex(index, texName) {
   return null;
 }
 
-function findSkydomeFile(artDir, trackId) {
+function findTrackSceneFile(artDir, trackId, fileNameLower) {
   const trackDirs = resolveTrackArtDirectories(artDir, trackId);
   for (const dir of trackDirs) {
     let entries;
@@ -553,7 +568,7 @@ function findSkydomeFile(artDir, trackId) {
       continue;
     }
     for (const ent of entries) {
-      if (ent.isFile() && ent.name.toLowerCase() === "skydome.1s") {
+      if (ent.isFile() && ent.name.toLowerCase() === fileNameLower) {
         const candidate = path.join(dir, ent.name);
         const verified = verifyRealPathContained(artDir, candidate);
         if (verified) return verified;
@@ -561,6 +576,80 @@ function findSkydomeFile(artDir, trackId) {
     }
   }
   return null;
+}
+
+function findSkydomeFile(artDir, trackId) {
+  return findTrackSceneFile(artDir, trackId, "skydome.1s");
+}
+
+function findTrackOneSFile(artDir, trackId) {
+  return findTrackSceneFile(artDir, trackId, "track.1s");
+}
+
+function readTrackMeshUvTransforms({ trackId, artDir, ktrkBytes = null }) {
+  if (!isSafeId(trackId)) return { hasTrack1s: false, meshUvTransforms: {} };
+  const safeArtDir = validateUsableArtDir(artDir);
+  if (!safeArtDir) return { hasTrack1s: false, meshUvTransforms: {} };
+
+  const track1sPath = findTrackOneSFile(safeArtDir, trackId);
+  if (!track1sPath) return { hasTrack1s: false, meshUvTransforms: {} };
+  const st = safeStat(track1sPath);
+  if (!st || !st.isFile()) return { hasTrack1s: false, meshUvTransforms: {} };
+
+  const cacheKey = `${track1sPath}:${st.mtimeMs}:${st.size}`;
+  let cached = trackUvCache.get(cacheKey);
+  if (!cached) {
+    try {
+      const built = convertOneSToKtrk(fs.readFileSync(track1sPath));
+      const meshMeta = Array.isArray(built.meshes)
+        ? built.meshes.map((m) => ({
+            name: m.name || "",
+            texture: m.texture || "",
+            uvTransform: m.uvTransform || null,
+          }))
+        : [];
+      cached = {
+        meshCount: meshMeta.length,
+        meshes: meshMeta,
+        meshUvTransforms: built.meshUvTransforms || {},
+      };
+      setBoundedCache(trackUvCache, cacheKey, cached, 16);
+    } catch {
+      return { hasTrack1s: true, meshUvTransforms: {} };
+    }
+  }
+
+  if (!ktrkBytes) {
+    return { hasTrack1s: true, meshUvTransforms: cached.meshUvTransforms };
+  }
+
+  const ktrkHeaders = scanKtrkMeshHeaders(ktrkBytes);
+  if (ktrkHeaders.length === cached.meshCount) {
+    return { hasTrack1s: true, meshUvTransforms: cached.meshUvTransforms };
+  }
+
+  // Fallback alignment by (name, texture) order when KTKZ & unpacked track.1s came from different client builds
+  const buckets = new Map();
+  for (let i = 0; i < cached.meshes.length; i += 1) {
+    const m = cached.meshes[i];
+    const key = `${m.name}\0${m.texture}`;
+    let q = buckets.get(key);
+    if (!q) {
+      q = [];
+      buckets.set(key, q);
+    }
+    q.push(m.uvTransform);
+  }
+  const aligned = {};
+  for (let i = 0; i < ktrkHeaders.length; i += 1) {
+    const h = ktrkHeaders[i];
+    const q = buckets.get(`${h.name}\0${h.texture}`);
+    if (q && q.length > 0) {
+      const xf = q.shift();
+      if (xf) aligned[i] = xf;
+    }
+  }
+  return { hasTrack1s: true, meshUvTransforms: aligned };
 }
 
 function computeTrackTransformSafe(entry) {
@@ -636,22 +725,14 @@ export function readTrackKtrkBytes(optsOrTrackId, maybePackDir = null) {
   }
 }
 
-/**
- * Parse a track's unpacked `skydome.1s` into uncompressed `KTRK v2` bytes
- * (cached in memory; returns `null` if absent, invalid, or artDir is unsafe).
- */
-export function readTrackSkydomeKtrk(optsOrTrackId, maybeArtDir = null) {
-  const opts =
-    optsOrTrackId && typeof optsOrTrackId === "object"
-      ? optsOrTrackId
-      : { trackId: optsOrTrackId, artDir: maybeArtDir };
-  const trackId = String(opts.trackId || "").trim();
-  if (!isSafeId(trackId)) return null;
+function readTrackSkydomeArt({ trackId, artDir }) {
+  const cleanId = String(trackId || "").trim();
+  if (!isSafeId(cleanId)) return null;
 
-  const safeArtDir = validateUsableArtDir(opts.artDir);
+  const safeArtDir = validateUsableArtDir(artDir);
   if (!safeArtDir) return null;
 
-  const skyPath = findSkydomeFile(safeArtDir, trackId);
+  const skyPath = findSkydomeFile(safeArtDir, cleanId);
   if (!skyPath) return null;
   const st = safeStat(skyPath);
   if (!st || !st.isFile()) return null;
@@ -663,11 +744,28 @@ export function readTrackSkydomeKtrk(optsOrTrackId, maybeArtDir = null) {
     const raw1s = fs.readFileSync(skyPath);
     const built = convertOneSToKtrk(raw1s);
     if (!built || !Buffer.isBuffer(built.rawKtrk)) return null;
-    setBoundedCache(skydomeKtrkCache, cacheKey, built.rawKtrk, 16);
-    return built.rawKtrk;
+    const entry = {
+      rawKtrk: built.rawKtrk,
+      meshUvTransforms: built.meshUvTransforms || {},
+    };
+    setBoundedCache(skydomeKtrkCache, cacheKey, entry, 16);
+    return entry;
   } catch {
     return null;
   }
+}
+
+/**
+ * Parse a track's unpacked `skydome.1s` into uncompressed `KTRK v2` bytes
+ * (cached in memory; returns `null` if absent, invalid, or artDir is unsafe).
+ */
+export function readTrackSkydomeKtrk(optsOrTrackId, maybeArtDir = null) {
+  const opts =
+    optsOrTrackId && typeof optsOrTrackId === "object"
+      ? optsOrTrackId
+      : { trackId: optsOrTrackId, artDir: maybeArtDir };
+  const entry = readTrackSkydomeArt({ trackId: opts.trackId, artDir: opts.artDir });
+  return entry ? entry.rawKtrk : null;
 }
 
 /**
@@ -784,6 +882,7 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
   const texIndex = artInfo.available ? getTrackTextureIndex(artInfo.artDir, trackId) : null;
 
   const textures = {};
+  const missingTextures = [];
   let foundCount = 0;
   for (const texName of texNames) {
     const hit = texIndex ? lookupTextureInIndex(texIndex, texName) : null;
@@ -795,6 +894,7 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
         url: `${urlPrefix}/texture?track=${encodeURIComponent(trackId)}&name=${encodeURIComponent(texName)}`,
       };
     } else {
+      missingTextures.push(texName);
       textures[texName] = {
         found: false,
         format: null,
@@ -803,19 +903,29 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
     }
   }
 
-  const skyKtrk = artInfo.available ? readTrackSkydomeKtrk({ trackId, artDir: artInfo.artDir }) : null;
+  const uvInfo =
+    artInfo.available && ktrkBytes
+      ? readTrackMeshUvTransforms({ trackId, artDir: artInfo.artDir, ktrkBytes })
+      : { hasTrack1s: false, meshUvTransforms: {} };
+
+  const skyArt = artInfo.available ? readTrackSkydomeArt({ trackId, artDir: artInfo.artDir }) : null;
+  const skyKtrk = skyArt ? skyArt.rawKtrk : null;
   const hasSkydome = Boolean(skyKtrk);
   const skydomeTextures = {};
+  const skydomeMissingTextures = [];
   if (skyKtrk) {
     for (const texName of scanKtrkTextureNames(skyKtrk)) {
       const hit = texIndex ? lookupTextureInIndex(texIndex, texName) : null;
-      skydomeTextures[texName] = hit
-        ? {
-            found: true,
-            format: hit.format,
-            url: `${urlPrefix}/texture?track=${encodeURIComponent(trackId)}&name=${encodeURIComponent(texName)}`,
-          }
-        : { found: false, format: null, url: null };
+      if (hit) {
+        skydomeTextures[texName] = {
+          found: true,
+          format: hit.format,
+          url: `${urlPrefix}/texture?track=${encodeURIComponent(trackId)}&name=${encodeURIComponent(texName)}`,
+        };
+      } else {
+        skydomeMissingTextures.push(texName);
+        skydomeTextures[texName] = { found: false, format: null, url: null };
+      }
     }
   }
 
@@ -824,16 +934,22 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
     procedural,
     hasKtkz,
     hasArtDir: artInfo.available,
+    hasTrack1s: uvInfo.hasTrack1s,
     artSource: artInfo.source,
     transform,
     entry,
     textures,
+    meshUvTransforms: uvInfo.meshUvTransforms,
     textureStats: {
       total: texNames.length,
       found: foundCount,
+      missing: missingTextures.length,
     },
+    missingTextures: missingTextures.slice(0, 40),
     hasSkydome,
     skydomeTextures,
+    skydomeUvTransforms: skyArt ? skyArt.meshUvTransforms : {},
+    skydomeMissingTextures: skydomeMissingTextures.slice(0, 20),
     hasGraph,
     hasObs,
   };
@@ -949,9 +1065,10 @@ function computeSmoothNormals(positions, indices) {
 
 /**
  * Parse a kart's unpacked `model.1s` into local Z-up right-handed meshes
- * (`+X = right`, `-Y = forward`, `+Z = up`) with computed smooth normals,
- * OpenGL bottom-left UVs (`(u, 1 - v)`, matching default `THREE.TextureLoader`
- * with `flipY = true`), material texture slot (`0`, `1`, `2`), and exact mesh bbox.
+ * (`-Y = forward`, `+X = driver's left`, `-X = driver's right`, `+Z = up`) with
+ * computed smooth normals, native top-left Direct3D UVs (`(u, v)`, `uvFlipY: false`,
+ * matching track/skydome/obstacle textures uniformly), material texture slot
+ * (`0`, `1`, `2`), and exact mesh bbox.
  *
  * Cached in memory; returns `null` cleanly if not found or invalid.
  */
@@ -1082,11 +1199,11 @@ export function readKartArtModel(optsOrKartId, maybeArtDir = null) {
           positions[3 * i + 1] = round6(wy);
           positions[3 * i + 2] = round6(wz);
 
-          // Convert raw top-left V to OpenGL bottom-left (1 - v) for standard TextureLoader (flipY = true)
+          // Preserve raw Direct3D top-left UVs (`uvFlipY: false`) so all track/skydome/kart textures load uniformly
           const rawU = rawUvs && 2 * i + 1 < rawUvs.length && Number.isFinite(rawUvs[2 * i]) ? rawUvs[2 * i] : 0;
           const rawV = rawUvs && 2 * i + 1 < rawUvs.length && Number.isFinite(rawUvs[2 * i + 1]) ? rawUvs[2 * i + 1] : 0;
           uvs[2 * i] = round6(rawU);
-          uvs[2 * i + 1] = round6(1.0 - rawV);
+          uvs[2 * i + 1] = round6(rawV);
         }
 
         const normals = computeSmoothNormals(positions, indices);
@@ -1118,7 +1235,7 @@ export function readKartArtModel(optsOrKartId, maybeArtDir = null) {
 
   const result = {
     kartId: kartId.toLowerCase(),
-    uvFlipY: true,
+    uvFlipY: false,
     meshes,
     availableTextures,
     hasShadow,

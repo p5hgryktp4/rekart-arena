@@ -518,6 +518,7 @@ export function buildTrackSidecar({
   meshProperties = null,
   playable = true,
   isDefault = false,
+  transform: customTransform = null,
 } = {}) {
   if (!isPlainObject(entry)) {
     throw new TypeError("buildTrackSidecar: entry must be an object");
@@ -543,7 +544,14 @@ export function buildTrackSidecar({
     min: vector3(entry.bounds.min, "entry.bounds.min"),
     max: vector3(entry.bounds.max, "entry.bounds.max"),
   };
-  const transform = trackTransform(entry);
+  const transform = customTransform && isPlainObject(customTransform)
+    ? {
+        centerX: Math.fround(Number(customTransform.centerX) || 0),
+        centerY: Math.fround(Number(customTransform.centerY) || 0),
+        groundZ: Math.fround(Number(customTransform.groundZ) || 0),
+        mirrorX: Boolean(customTransform.mirrorX),
+      }
+    : trackTransform(entry);
   const props = normaliseProperties(properties);
   const meshRecords = normaliseMeshProperties(meshProperties, meshCount);
 

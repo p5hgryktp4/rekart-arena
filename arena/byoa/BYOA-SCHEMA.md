@@ -368,6 +368,11 @@ node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena
 # node arena/cli/rekart-arena.mjs init --pack ./my-unpacked-dir --out ./.rekart-arena-cache
 ```
 
+#### Unpacked Files Needed for Physics vs Optional Local 3D Replay Art
+
+- **Physics-only training cache (`convert` → `init --pack`)**: requires only `track/<id>/track.1s` (or `track_/<id>/track.1s`), optional `track/track@zz.{xml,bml}`, and `kart_/<id>/param*.{xml,kml,bml,eml}` + `model.1s`. All textures and visual files are excluded from the verified physics cache.
+- **Optional Local 3D Replay Studio (`rekart-arena dashboard --art-dir ./my-unpacked-dir`)**: to render official visuals locally (instead of falling back per layer to white-box geometry), keep the unpacked visual directories intact alongside `track.1s` — specifically `track/<id>/{track.1s, skydome.1s, *.dds|png|tga}`, `theme/<theme>/texture/`, `theme/common/texture/`, and `kart_/<id>/{model.1s, 0.png, 1.png, 2.png?, shadow.png?}`. See [`arena/dashboard/README.md`](../dashboard/README.md) for the full partial-fallback matrix, `/api/art/*` query parameters (`track`, `kart`, `slot`, `name`), and WebGL Z-up / UV orientation rules.
+
 ### Contract Guarantees
 
 1. **Zero bundled keys or extractors**: ReKart Arena ships zero proprietary archive decoders or decryption keys. If `--client-dir` does not already contain an extracted `tracks.json` / `karts/` layout and `--extractor` is omitted, `init` fails closed.
