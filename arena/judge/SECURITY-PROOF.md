@@ -12,8 +12,8 @@
 |---|---|---|
 | **激活门槛（严禁静默降级）** | 必须显式传 CLI `--privacy standard` 且请求体显式携带 `privacyMode: "standard"` + 布尔 `standardPrivacyAcknowledged: true` | 必须显式传 CLI `--privacy confidential`（旧版省略 `privacyMode` 的客户端亦**强制按 `confidential` 处理**，绝不静默当明文接收） |
 | **网关与存储隔离** | 校验合法 `.zip` 头（`PK\x03\x04`）与 `packageSha256`，落盘至独立前缀 `standard/<submissionId>/submission.zip` 或 `pkg_bin:<id>:<idx>` | 100% fail-closed 拒收任何明文 ZIP（含 JSON 载荷、分块 Part 0 与 R2 前 4 字节范围校验），落盘至独立前缀 `cipher/<submissionId>/payload.bin` 或 `cipher_bin:<id>:<idx>` |
-| **执行硬件与出分时效** | 普通标准 CPU 评测机，**提交即排队跑分**（`queueTier: standard_instant`）；主办方服务器可接触模型（承诺不外泄、不二次分发，但无硬件级防窥证明） | 按需拉起多核 AMD SEV-SNP 机密 VM，**每 8 小时定时批处理**（每日 3 批：`04:00` / `12:00` / `20:00 UTC+8`，`queueTier: confidential_batch_8h`）；向不可变 Season Key Vault / Managed HSM 提交硬件证明按需解封，仅在加密内存中解密运行，批次结束立即内存清零并销毁机密 VM |
-| **8 车对抗赛与公平性** | 与机密通道共用**同一榜单、同一开源 Judge 镜像、同一 `rekart_phys.wasm` 与锁定版 `onnxruntime-node`（`intraOpNumThreads=1`）**，同榜同分；8 车对抗赛合并至每日 3 个 8 小时窗口（每次连跑 2 轮 × 3 批 = 每日 6 轮） | 只要同场 8 车中含 **≥ 1 辆** `confidential` 模型，**整局自动在 SEV-SNP 机密批次内运行**（同场未加密模型一并进入隔离单车沙箱参赛），严禁将机密模型拉出加密内存 |
+| **执行硬件与出分时效** | 普通标准 CPU 评测机，**提交即排队跑分**（`queueTier: standard_instant`）；主办方服务器可接触模型（承诺不外泄、不二次分发，但无硬件级防窥证明） | 按需拉起多核 AMD SEV-SNP 机密 VM，**每 24 小时定时批处理**（每日 1 批：`20:00 UTC+8`，`queueTier: confidential_batch_24h`）；向不可变 Season Key Vault / Managed HSM 提交硬件证明按需解封，仅在加密内存中解密运行，批次结束立即内存清零并销毁机密 VM |
+| **8 车对抗赛与公平性** | 与机密通道共用**同一榜单、同一开源 Judge 镜像、同一 `rekart_phys.wasm` 与锁定版 `onnxruntime-node`（`intraOpNumThreads=1`）**，同榜同分；8 车对抗赛合并至每日 `20:00 UTC+8` 批次连跑 6 轮 | 只要同场 8 车中含 **≥ 1 辆** `confidential` 模型，**整局自动在 SEV-SNP 机密批次内运行**（同场未加密模型一并进入隔离单车沙箱参赛），严禁将机密模型拉出加密内存 |
 | **删除与清零** | 随时支持 `DELETE /v1/submissions/:id` 或 `POST /v1/teams/:team/purge` 一键彻底删除 | 随时支持 `DELETE /v1/submissions/:id` 或 `POST /v1/teams/:team/purge` 一键永久销毁密文包 |
 
 > **AI 助手防误传护栏**：`rekart-arena upload` 严禁设置 `--privacy` 默认值或环境变量隐式回退；省略时必以 `PRIVACY_MODE_REQUIRED` 报错退出，强制提示 AI 助手先征求参赛者确认。
@@ -53,12 +53,12 @@
    - 只要主办方修改了评测机哪怕 1 个字节，芯片签出的 `measurement` 立即变化，本地验证直接失败。
 
 2. **不可变 HSM 密钥释放策略证明（防攻击 B：防主办方事后改 KMS 策略解历史密文）**
-   - 机密通道采用**每 8 小时定时批处理**（每日 `04:00` / `12:00` / `20:00 UTC+8`）按需拉起多核 AMD SEV-SNP 机密 VM，统一跑完该批次的机密计时赛与 2 轮 8 车对抗赛（每日 3 批 × 2 轮 = 6 轮）后立即内存清零并销毁机密 VM；平时对象存储（R2）仅保留各队纯密文包。
+   - 机密通道采用**每 24 小时定时批处理**（每日 `20:00 UTC+8`）按需拉起多核 AMD SEV-SNP 机密 VM，统一跑完该批次的机密计时赛与全部 6 轮 8 车对抗赛后立即内存清零并销毁机密 VM；平时对象存储（R2）仅保留各队纯密文包。
    - 赛季密钥对 `(PK_season, SK_season)` 生成于轻量常驻密钥服务 / 云端硬件安全模块（Season Key Vault / Azure Managed HSM），并在创建时设置**不可导出 + 不可变释放策略**：
      - `exportable = false`（私钥永不离开 HSM 硬件）
      - `releasePolicy.immutable = true`（策略一旦锁定，连云账号超级管理员也无法放宽或修改）
      - `releasePolicy.allowedMeasurement == 第 1 步算出的开源评测机官方指纹`
-   - 每次 8 小时批处理拉起的新机密 VM 都必须向 HSM / Season Key Vault 出示新鲜的 AMD SEV-SNP 硬件芯片证明，校验度量值一致且关闭调试后才按需解封会话密钥；每季讨论期结束、开源镜像指纹冻结后，主办方公开由 HSM 硬件签发的密钥属性证明（Key Attestation），参赛者核对 `immutable === true` 且绑定指纹与自己构建的指纹一致后，才使用 `PK_season` 在本地加密上传。
+   - 每次 24 小时批处理拉起的新机密 VM 都必须向 HSM / Season Key Vault 出示新鲜的 AMD SEV-SNP 硬件芯片证明，校验度量值一致且关闭调试后才按需解封会话密钥；每季讨论期结束、开源镜像指纹冻结后，主办方公开由 HSM 硬件签发的密钥属性证明（Key Attestation），参赛者核对 `immutable === true` 且绑定指纹与自己构建的指纹一致后，才使用 `PK_season` 在本地加密上传。
 
 ### 第 3 步：本地零知识加密封装与随时销毁
 - 本地命令行先生成一次性随机 256 位 AES-256-GCM 会话密钥加密 `submission.zip`，并用已验证的公钥（RSA-OAEP-SHA256）封装会话密钥，随后立即清零本地临时对称密钥。

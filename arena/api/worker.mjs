@@ -11,7 +11,7 @@
  *      - `confidential` (default when legacy clients omit `privacyMode`): fail-closed
  *        ciphertext-only intake; rejects unencrypted payloads, ZIP magic (`PK\x03\x04`),
  *        invalid envelope schemas, mismatched measurements, or corrupted ciphertext SHA-256;
- *        queued into scheduled 8-hour SEV-SNP batches (`04:00` / `12:00` / `20:00 UTC+8`).
+ *        queued into scheduled 24-hour SEV-SNP batches (once daily at `20:00 UTC+8`).
  *      - `standard` (explicit opt-in ONLY: requires `privacyMode: "standard"` AND
  *        `standardPrivacyAcknowledged: true`): accepts valid `.zip` (`PK\x03\x04`) over HTTPS
  *        for immediate standard-CPU evaluation under isolated `standard/` / `pkg_bin:` storage.
@@ -30,12 +30,12 @@ export const PRIVACY_MODE_STANDARD = "standard";
 export const PRIVACY_MODE_CONFIDENTIAL = "confidential";
 export const PRIVACY_MODES = Object.freeze([PRIVACY_MODE_STANDARD, PRIVACY_MODE_CONFIDENTIAL]);
 export const QUEUE_TIER_STANDARD = "standard_instant";
-export const QUEUE_TIER_CONFIDENTIAL = "confidential_batch_8h";
-export const CONFIDENTIAL_BATCH_HOURS_UTC8 = Object.freeze([4, 12, 20]);
+export const QUEUE_TIER_CONFIDENTIAL = "confidential_batch_24h";
+export const CONFIDENTIAL_BATCH_HOURS_UTC8 = Object.freeze([20]);
 export const CONFIDENTIAL_BATCH_SCHEDULE = Object.freeze({
-  intervalHours: 8,
+  intervalHours: 24,
   timezone: "UTC+8",
-  dailyRunsUtc8: Object.freeze(["04:00", "12:00", "20:00"]),
+  dailyRunsUtc8: Object.freeze(["20:00"]),
 });
 export const MIN_ZIP_BYTES = 22;
 export const TEE_ATTESTATION_SCHEMA = "rekart-tee-attestation/v1";
@@ -1270,9 +1270,9 @@ export function getUtc8DateKey(nowMs = Date.now()) {
 }
 
 /**
- * Compute the next scheduled 8-hour confidential SEV-SNP batch timestamp in UTC+8
- * (`04:00`, `12:00`, `20:00` UTC+8; strict `>` so an exact boundary timestamp advances
- * to the following 8-hour window).
+ * Compute the next scheduled 24-hour confidential SEV-SNP batch timestamp in UTC+8
+ * (once daily at `20:00` UTC+8; strict `>` so an exact `20:00` boundary timestamp
+ * advances to the next day's `20:00` window).
  */
 export function computeNextConfidentialBatchUtc8(nowMs = Date.now()) {
   const baseMs = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();

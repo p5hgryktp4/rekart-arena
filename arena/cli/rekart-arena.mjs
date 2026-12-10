@@ -59,7 +59,7 @@ Commands:
   prepare    Assemble a submission directory from --sampler + --model and auto-generate manifest.json (alias: scaffold)
   verify     Run static hygiene, ONNX audit, isolated live rollout & determinism replay
   pack       Pack a submission directory into a clean submission.zip archive
-  submit     Upload via required --privacy <standard|confidential> (instant vs. 8h TEE batch) or offline TEE pack (alias: upload)
+  submit     Upload via required --privacy <standard|confidential> (instant vs. daily 24h TEE batch) or offline TEE pack (alias: upload)
 
 Examples:
   node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot"

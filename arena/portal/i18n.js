@@ -181,7 +181,7 @@ const ZH_BUNDLE = Object.freeze({
     highlights: [
       {
         title: "可选硬件加密防盗",
-        description: "提交时由选手自选：不加密提交可立即出分；开启硬件加密则本地加密上传、主办方全程看不到明文，按每 8 小时定时批量跑分，随时可一键彻底销毁。",
+        description: "提交时由选手自选：不加密提交可立即出分；开启硬件加密则本地加密上传、主办方全程看不到明文，按每 24 小时（每日 20:00 UTC+8）定时批量跑分，随时可一键彻底销毁。",
         href: "#/security",
         linkText: "查看模型安全",
         tone: "emerald",
@@ -477,7 +477,7 @@ const ZH_BUNDLE = Object.freeze({
     whenRuleNoteDiscord: "Discord 频道",
     whenRuleNoteEnd: "。",
     whatTitle: "比什么 · 两大模式共 8 个常驻赛项",
-    whatSub: "离线计时赛支持标准提交即跑或硬件加密每 8 小时批处理，在线 8 车对抗赛每项 32 强活跃池每日分 3 批各打 2 轮共 6 轮",
+    whatSub: "离线计时赛支持标准提交即跑或硬件加密每 24 小时批处理（每日 20:00 UTC+8），在线 8 车对抗赛每项 32 强活跃池每日 20:00 UTC+8 连打 6 轮",
     colEvent: "模式与赛项",
     colTrackPool: "赛道范围",
     colScoring: "跑法、入池与排名规则",
@@ -488,7 +488,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "blue",
         name: "单图最速（主推高速 + 任意竞速图）",
         pool: "城镇高速公路主推 · 支持全部 141 张竞速图",
-        scoring: "标准提交即跑（开启硬件加密按每 8 小时批处理），连跑 10 次取最快完赛时间；按 6 档段位排名，允许 TAS 并自动打标。",
+        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），连跑 10 次取最快完赛时间；按 6 档段位排名，允许 TAS 并自动打标。",
         cost: "1 点 / 次",
       },
       {
@@ -496,7 +496,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "blue",
         name: "每周随机 3 图最速",
         pool: "每周一 00:00 (UTC+8) 自动抽选 3 张竞速图",
-        scoring: "标准提交即跑（开启硬件加密按每 8 小时批处理），3 图每图跑 10 次取最快求和（任一图未完赛即失败）；周末封存周榜并同步刷新单图榜。",
+        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），3 图每图跑 10 次取最快求和（任一图未完赛即失败）；周末封存周榜并同步刷新单图榜。",
         cost: "2 点 / 次",
       },
       {
@@ -504,7 +504,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "blue",
         name: "经典竞速随机最速",
         pool: "经典竞速随机（12 图）",
-        scoring: "标准提交即跑（开启硬件加密按每 8 小时批处理），每图跑 10 次取最快求和（任一图未完赛即失败）；6 档段位，TAS 自动打标。",
+        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），每图跑 10 次取最快求和（任一图未完赛即失败）；6 档段位，TAS 自动打标。",
         cost: "5 点 / 次",
       },
       {
@@ -512,7 +512,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "blue",
         name: "困难图随机最速",
         pool: "困难图随机（19 图）",
-        scoring: "标准提交即跑（开启硬件加密按每 8 小时批处理），每图跑 10 次取最快求和（任一图未完赛即失败）；6 档段位，TAS 自动打标。",
+        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），每图跑 10 次取最快求和（任一图未完赛即失败）；6 档段位，TAS 自动打标。",
         cost: "5 点 / 次",
       },
       {
@@ -520,7 +520,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "blue",
         name: "全竞速图最速",
         pool: "全部竞速赛道（141 图）",
-        scoring: "标准提交即跑（开启硬件加密按每 8 小时批处理），每图跑 10 次取最快求和（任一图未完赛即失败）；6 档段位，TAS 自动打标。",
+        scoring: "标准提交即跑（开启硬件加密按每 24 小时批处理），每图跑 10 次取最快求和（任一图未完赛即失败）；6 档段位，TAS 自动打标。",
         cost: "20 点 / 次",
       },
       {
@@ -528,7 +528,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "orange",
         name: "单图 8 车对抗",
         pool: "城镇高速公路（1 图）",
-        scoring: "最多 32 强活跃池，每日按 8 车分桌混打 6 轮（满 32 席时 4 桌同步；分 3 个 8 小时窗口各跑 2 轮）；新提交先免费跑计时赛评估，满 32 席时由池尾守擂打 8 车升降级赛。",
+        scoring: "最多 32 强活跃池，每日 20:00 (UTC+8) 按 8 车分桌连打 6 轮（满 32 席时 4 桌同步）；新提交先免费跑计时赛评估，满 32 席时由池尾守擂打 8 车升降级赛。",
         cost: "5 点 / 次",
       },
       {
@@ -536,7 +536,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "orange",
         name: "经典 12 图 8 车对抗",
         pool: "经典竞速随机（12 图轮换）",
-        scoring: "最多 32 强活跃池，每日分 3 个 8 小时窗口各打 2 轮共 6 轮；新提交免费跑 12 图计时准入，满 32 席触发尾席守擂升降级赛，模型长期留存。",
+        scoring: "最多 32 强活跃池，每日 20:00 (UTC+8) 批次连打 6 轮；新提交免费跑 12 图计时准入，满 32 席触发尾席守擂升降级赛，模型长期留存。",
         cost: "5 点 / 次",
       },
       {
@@ -544,7 +544,7 @@ const ZH_BUNDLE = Object.freeze({
         tone: "orange",
         name: "困难 19 图 8 车对抗",
         pool: "困难图随机（19 图轮换）",
-        scoring: "最多 32 强活跃池，每日分 3 个 8 小时窗口各打 2 轮共 6 轮；新提交免费跑 19 图计时准入，满 32 席触发尾席守擂升降级赛，模型长期留存。",
+        scoring: "最多 32 强活跃池，每日 20:00 (UTC+8) 批次连打 6 轮；新提交免费跑 19 图计时准入，满 32 席触发尾席守擂升降级赛，模型长期留存。",
         cost: "5 点 / 次",
       },
     ],
@@ -561,7 +561,7 @@ const ZH_BUNDLE = Object.freeze({
       },
       {
         title: "可选硬件加密、长期留存与未来人机对抗",
-        body: "上传时由选手自选：不加密提交可立即出分；开启硬件加密则本地加密上传、主办方全程看不到明文，按每 8 小时定时批量跑分（04:00 / 12:00 / 20:00 UTC+8；8 车对抗维持每日 6 轮，分 3 个窗口各跑 2 轮，含任一加密模型时整局自动在硬件加密批次内运行）。两者同榜同分且随时可一键销毁；未来若举办人类顶级玩家 vs 顶级 AI 表演赛，仅在作者显式同意后于隔离沙箱内接入。",
+        body: "上传时由选手自选：不加密提交可立即出分；开启硬件加密则本地加密上传、主办方全程看不到明文，按每 24 小时定时批量跑分（每日 20:00 UTC+8；8 车对抗维持每日 6 轮并在每日 20:00 UTC+8 批次连跑，含任一加密模型时整局自动在硬件加密批次内运行）。两者同榜同分且随时可一键销毁；未来若举办人类顶级玩家 vs 顶级 AI 表演赛，仅在作者显式同意后于隔离沙箱内接入。",
       },
       {
         title: "匿名报名、每日 100 点与在线观赛",
@@ -659,7 +659,7 @@ const ZH_BUNDLE = Object.freeze({
       { title: "① 准备本地赛道数据", sub: "演示包或官方客户端解析" },
       { title: "② 本地训练策略模型", sub: "ReKart 高速无头核心" },
       { title: "③ 本地一键检查", sub: "体积、耗时与格式预检" },
-      { title: "④ 自选加密提交评测", sub: "不加密即跑 · 硬件加密每 8h 批处理" },
+      { title: "④ 自选加密提交评测", sub: "不加密即跑 · 硬件加密每 24h 批处理" },
     ],
     clientVersionCallout: {
       badge: "官方客户端兼容基线 · 2026-11-26",
@@ -676,7 +676,7 @@ const ZH_BUNDLE = Object.freeze({
         "2. 检查本机 Node.js 环境，先执行 `node arena/cli/rekart-arena.mjs init --demo` 跑通内置演示包；然后主动询问我本机是否已安装兼容的原版经典 PC 客户端——若尚未安装，请严格按根目录 README.md 顶部的兼容与免责声明，明确告知我对应的免费经典 PC 端游戏名称并引导我自行前往官方正版网站下载安装（注意区分经典 PC 端与其他衍生/手游版本），同时说明安装后如何按 `arena/byoa/BYOA-SCHEMA.md` 准备本地纯物理赛道数据（以及可在 Discord / GitHub Discussions 求助）；",
         "3. 执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 验证格式、算力预算与确定性闭环（注意：`verify` 仅跑 128 步约 2 秒预检，不代表能跑完全程；在我做出自定义/训练好的提交后，请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track <赛道ID> --steps 18000 --no-serve --json` 在多条正式赛道验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
         "4. 如需直观查看本地训练进度与 3D 回放，可启动控制面板 `node arena/cli/rekart-arena.mjs dashboard`（浏览器打开 http://127.0.0.1:4180/ ；内置 `train` 为极简流程脚手架而非强基线，控制面板也兼容自定义 PyTorch 脚本写入 `metrics.jsonl`，并在配置本地已解包目录后支持官方美术 3D 回放，缺失 `model.1s` 的车型会在下拉框自动标注白模）；",
-        `5. 跑通后，向我简明说明采样函数的输入与模型的输出边界（不预设算法路线），引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取），协助我完成模型训练、\`prepare\` 组装与多图完赛校验；在帮我上传提交前，请先询问并让我选择「标准提交（不加密，立即出分）」还是「硬件加密提交（主办方看不到明文，每 8 小时统一批处理出分）」，不要替我默认选择。`,
+        `5. 跑通后，向我简明说明采样函数的输入与模型的输出边界（不预设算法路线），引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取），协助我完成模型训练、\`prepare\` 组装与多图完赛校验；在帮我上传提交前，请先询问并让我选择「标准提交（不加密，立即出分）」还是「硬件加密提交（主办方看不到明文，每 24 小时于每日 20:00 UTC+8 统一批处理出分）」，不要替我默认选择。`,
       ].join("\n"),
     workbench: {
       title: "本地训练长什么样？内置控制面板 + 3D 回放工坊",
@@ -762,7 +762,7 @@ const ZH_BUNDLE = Object.freeze({
     ],
     submitGuide: {
       title: "如何提交成绩？直接让本地 AI 助手代劳",
-      body: "训练导出模型后，完整的打包、本地预检与双通道提交步骤（标准即时提交 vs 硬件加密每 8 小时批处理）均已写在 GitHub 仓库的 arena/SUBMISSION-GUIDE.md 中；先到榜单页匿名报名并保存凭证，然后直接让你的本地 AI 助手按仓库文档并在征得你的隐私模式确认后代劳提交即可。",
+      body: "训练导出模型后，完整的打包、本地预检与双通道提交步骤（标准即时提交 vs 硬件加密每 24 小时批处理）均已写在 GitHub 仓库的 arena/SUBMISSION-GUIDE.md 中；先到榜单页匿名报名并保存凭证，然后直接让你的本地 AI 助手按仓库文档并在征得你的隐私模式确认后代劳提交即可。",
       leaderboardLink: "前往榜单页完成报名 →",
       guideLink: "查看 GitHub 提交指南 ↗",
     },
@@ -796,7 +796,7 @@ const ZH_BUNDLE = Object.freeze({
   },
   security: {
     pageTitle: "模型安全",
-    pageSub: "支持可选硬件加密——提交时由选手自选：不加密提交可立即出分；开启硬件加密则本地加密上传、主办方全程看不到明文，按每 8 小时定时批量跑分（04:00 / 12:00 / 20:00 UTC+8）。两种模式同榜同分、共用同一开源评测机，且随时可一键彻底销毁。",
+    pageSub: "支持可选硬件加密——提交时由选手自选：不加密提交可立即出分；开启硬件加密则本地加密上传、主办方全程看不到明文，按每 24 小时定时批量跑分（每日 20:00 UTC+8）。两种模式同榜同分、共用同一开源评测机，且随时可一键彻底销毁。",
     flowAria: "模型安全流程：自选标准即跑或本地硬件加密、独立断网沙盒或硬件加密内存运行、仅输出成绩与回放、长期留存且支持随时一键销毁",
     flowSteps: [
       { title: "① 自选隐私通道上传", sub: "不加密即跑 · 或本地加密仅传密文" },
@@ -818,7 +818,7 @@ const ZH_BUNDLE = Object.freeze({
       {
         number: "03",
         title: "可选硬件级加密托管，主办方也看不到明文",
-        body: "提交时由选手显式二选一（无默认值）：不加密提交由普通评测机立即出分（承诺不外泄但无硬件级防窥证明）；选择硬件加密则在本地加密后仅传密文，仅在经硬件签名校验的加密内存中按每 8 小时定时批处理解密运行，硬盘与管理员均无法接触明文，两者均支持随时一键永久销毁。",
+        body: "提交时由选手显式二选一（无默认值）：不加密提交由普通评测机立即出分（承诺不外泄但无硬件级防窥证明）；选择硬件加密则在本地加密后仅传密文，仅在经硬件签名校验的加密内存中按每 24 小时定时批处理解密运行，硬盘与管理员均无法接触明文，两者均支持随时一键永久销毁。",
       },
     ],
     verifyTitle: "开启硬件加密时，参赛者如何 3 步自行验证？",
@@ -841,8 +841,8 @@ const ZH_BUNDLE = Object.freeze({
       },
     ],
     asyncNote: {
-      title: "每 8 小时批处理 + 加密长期留存，无缝支撑常驻 32 强对抗",
-      body: "密钥由云端硬件安全模块托管且永不导出，仅在云端评测机通过硬件签名验证为开源原版镜像时才在加密内存中按需临时解封；硬件加密提交每日按 3 个 8 小时窗口（04:00 / 12:00 / 20:00 UTC+8）批量跑分，8 车对抗赛维持每日 6 轮（每窗口连跑 2 轮），只要同场 8 车含任意 1 辆硬件加密模型，整局自动在加密批次内运行（未加密模型一同进入独立沙箱同场竞技）。各队纯密文包可安全长期留存，随时支持覆盖更新或一键彻底销毁。",
+      title: "每 24 小时批处理 + 加密长期留存，无缝支撑常驻 32 强对抗",
+      body: "密钥由云端硬件安全模块托管且永不导出，仅在云端评测机通过硬件签名验证为开源原版镜像时才在加密内存中按需临时解封；硬件加密提交每日按 24 小时窗口（20:00 UTC+8）批量跑分，8 车对抗赛维持每日 6 轮并在每日 20:00 UTC+8 批次内连续打完，只要同场 8 车含任意 1 辆硬件加密模型，整局自动在加密批次内运行（未加密模型一同进入独立沙箱同场竞技）。各队纯密文包可安全长期留存，随时支持覆盖更新或一键彻底销毁。",
     },
     docBannerBefore: "完整双通道隔离边界、芯片证书链与不可变密钥策略校验方法，请查阅 GitHub 仓库 ",
     docBannerAnd: " 与 ",
@@ -1050,7 +1050,7 @@ const EN_BUNDLE = Object.freeze({
     highlights: [
       {
         title: "Optional Hardware-Encrypted Protection",
-        description: "Choose per upload: submit unencrypted for immediate scoring, or enable hardware encryption so models encrypt locally, stay hidden even from organizers, and run in scheduled 8-hour batches—with one-click purge anytime.",
+        description: "Choose per upload: submit unencrypted for immediate scoring, or enable hardware encryption so models encrypt locally, stay hidden even from organizers, and run in a scheduled daily 24-hour batch (20:00 UTC+8)—with one-click purge anytime.",
         href: "#/security",
         linkText: "Explore Model Security",
         tone: "emerald",
@@ -1271,7 +1271,7 @@ const EN_BUNDLE = Object.freeze({
     ksvShortAfter: " downloads",
     submitGuide: {
       title: "How to Submit Scores? Let Your Local AI Assistant Handle It",
-      body: "After registering above and saving your upload token, you do not need to run commands by hand—the complete packing, verification, and dual-channel upload guide (instant standard vs. 8-hour hardware-encrypted) lives in our GitHub repo (arena/SUBMISSION-GUIDE.md). Simply point your local AI assistant (Cursor, Claude Code, Codex, Antigravity, etc.) at the repo and let it submit after confirming your privacy choice.",
+      body: "After registering above and saving your upload token, you do not need to run commands by hand—the complete packing, verification, and dual-channel upload guide (instant standard vs. daily 24-hour hardware-encrypted) lives in our GitHub repo (arena/SUBMISSION-GUIDE.md). Simply point your local AI assistant (Cursor, Claude Code, Codex, Antigravity, etc.) at the repo and let it submit after confirming your privacy choice.",
       promptLink: "Copy Prompt on Start Training →",
       guideLink: "GitHub Submission Guide ↗",
     },
@@ -1344,7 +1344,7 @@ const EN_BUNDLE = Object.freeze({
     whenRuleNoteDiscord: "Discord",
     whenRuleNoteEnd: ".",
     whatTitle: "What · 2 Formats Across 8 Permanent Events",
-    whatSub: "Offline Time Trials run immediately on standard upload (or in 8-hour batches with hardware encryption); Online 8-Car Battles run 2 rounds per 8-hour window (6 daily rounds) in 32-slot active pools",
+    whatSub: "Offline Time Trials run immediately on standard upload (or in a daily 24-hour batch at 20:00 UTC+8 with hardware encryption); Online 8-Car Battles run 6 consecutive daily rounds at 20:00 UTC+8 in 32-slot active pools",
     colEvent: "Format & Event",
     colTrackPool: "Track Pool",
     colScoring: "Format, Qualification & Ranking Rules",
@@ -1355,7 +1355,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "blue",
         name: "Single Track Best (Featured + Any Speed Track)",
         pool: "Featured Village Expressway · All 141 Speed Tracks",
-        scoring: "Runs immediately on standard upload (or every 8h with hardware encryption): 10 attempts on the chosen track, fastest finish counts; 6-tier ladder; TAS allowed and auto-labeled.",
+        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts on the chosen track, fastest finish counts; 6-tier ladder; TAS allowed and auto-labeled.",
         cost: "1 pt / run",
       },
       {
@@ -1363,7 +1363,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "blue",
         name: "Weekly Random 3 Tracks",
         pool: "3 speed tracks drawn every Monday 00:00 (UTC+8)",
-        scoring: "Runs immediately on standard upload (or every 8h with hardware encryption): 10 attempts per track taking each track's fastest time summed across the 3 (0/10 on any track fails); weekly archive + syncs single-track records.",
+        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts per track taking each track's fastest time summed across the 3 (0/10 on any track fails); weekly archive + syncs single-track records.",
         cost: "2 pts / run",
       },
       {
@@ -1371,7 +1371,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "blue",
         name: "Classic Speed Random",
         pool: "Classic Speed Random (12 tracks)",
-        scoring: "Runs immediately on standard upload (or every 8h with hardware encryption): 10 attempts per track taking each track's fastest time summed across all 12 (0/10 on any track fails); 6 tiers; TAS auto-labeled.",
+        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts per track taking each track's fastest time summed across all 12 (0/10 on any track fails); 6 tiers; TAS auto-labeled.",
         cost: "5 pts / run",
       },
       {
@@ -1379,7 +1379,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "blue",
         name: "Hard Speed Random",
         pool: "Hard Speed Random (19 tracks)",
-        scoring: "Runs immediately on standard upload (or every 8h with hardware encryption): 10 attempts per track taking each track's fastest time summed across all 19 (0/10 on any track fails); 6 tiers; TAS auto-labeled.",
+        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts per track taking each track's fastest time summed across all 19 (0/10 on any track fails); 6 tiers; TAS auto-labeled.",
         cost: "5 pts / run",
       },
       {
@@ -1387,7 +1387,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "blue",
         name: "All Speed Tracks",
         pool: "All Speed Tracks (141 tracks)",
-        scoring: "Runs immediately on standard upload (or every 8h with hardware encryption): 10 attempts per track taking each track's fastest time summed across all 141 (0/10 on any track fails); 6 tiers; TAS auto-labeled.",
+        scoring: "Runs immediately on standard upload (or every 24h with hardware encryption): 10 attempts per track taking each track's fastest time summed across all 141 (0/10 on any track fails); 6 tiers; TAS auto-labeled.",
         cost: "20 pts / run",
       },
       {
@@ -1395,7 +1395,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "orange",
         name: "Single Track 8-Car Battle",
         pool: "Village Expressway (1 track)",
-        scoring: "Up to 32 active models, 6 daily rounds grouped into 8-car tables across 3 daily 8-hour windows (2 rounds each; 4 parallel tables at full 32 slots); new models pass a free TT qualifier first, and when full (32) bottom defenders face challengers in an 8-car gauntlet.",
+        scoring: "Up to 32 active models, 6 consecutive daily rounds grouped into 8-car tables at 20:00 (UTC+8) (4 parallel tables at full 32 slots); new models pass a free TT qualifier first, and when full (32) bottom defenders face challengers in an 8-car gauntlet.",
         cost: "5 pts / submit",
       },
       {
@@ -1403,7 +1403,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "orange",
         name: "Classic 12-Track 8-Car Battle",
         pool: "Classic Speed Random (12-track rotation)",
-        scoring: "Up to 32 active models, 6 daily rounds across 3 daily 8-hour windows (2 rounds each) with symmetric grid starts; free 12-track TT qualifier + promotion/relegation gauntlet when full; models retained long-term.",
+        scoring: "Up to 32 active models, 6 consecutive daily rounds at 20:00 (UTC+8) with symmetric grid starts; free 12-track TT qualifier + promotion/relegation gauntlet when full; models retained long-term.",
         cost: "5 pts / submit",
       },
       {
@@ -1411,7 +1411,7 @@ const EN_BUNDLE = Object.freeze({
         tone: "orange",
         name: "Hard 19-Track 8-Car Battle",
         pool: "Hard Speed Random (19-track rotation)",
-        scoring: "Up to 32 active models, 6 daily rounds across 3 daily 8-hour windows (2 rounds each) with symmetric grid starts; free 19-track TT qualifier + promotion/relegation gauntlet when full; models retained long-term.",
+        scoring: "Up to 32 active models, 6 consecutive daily rounds at 20:00 (UTC+8) with symmetric grid starts; free 19-track TT qualifier + promotion/relegation gauntlet when full; models retained long-term.",
         cost: "5 pts / submit",
       },
     ],
@@ -1428,7 +1428,7 @@ const EN_BUNDLE = Object.freeze({
       },
       {
         title: "Optional Hardware Encryption, Retention & Future Showcases",
-        body: "Choose per upload: standard uploads score immediately; hardware-encrypted uploads encrypt locally, stay hidden even from organizers, and run in scheduled 8-hour batches (04:00 / 12:00 / 20:00 UTC+8; 8-car battles keep 6 daily rounds via 2 rounds per window, and any match containing an encrypted model runs inside the hardware-encrypted batch). Both share identical boards and one-click purge anytime; any future human-vs-AI showcase requires explicit author opt-in.",
+        body: "Choose per upload: standard uploads score immediately; hardware-encrypted uploads encrypt locally, stay hidden even from organizers, and run in a scheduled daily 24-hour batch (20:00 UTC+8; 8-car battles keep 6 consecutive daily rounds inside that daily batch, and any match containing an encrypted model runs inside the hardware-encrypted batch). Both share identical boards and one-click purge anytime; any future human-vs-AI showcase requires explicit author opt-in.",
       },
       {
         title: "Anonymous Signup, 100 Daily Pts & Online Replays",
@@ -1526,7 +1526,7 @@ const EN_BUNDLE = Object.freeze({
       { title: "1. Prepare Track Data", sub: "Demo pack or Official Client parse" },
       { title: "2. Train Your Model", sub: "ReKart high-speed headless core" },
       { title: "3. Local Pre-Flight", sub: "Size, speed & format checks" },
-      { title: "4. Choose Privacy & Upload", sub: "Instant standard or 8h encrypted" },
+      { title: "4. Choose Privacy & Upload", sub: "Instant standard or 24h encrypted" },
     ],
     clientVersionCallout: {
       badge: "Official Client Compatibility · 2026-11-26",
@@ -1543,7 +1543,7 @@ const EN_BUNDLE = Object.freeze({
         "2. Check local Node.js and run `node arena/cli/rekart-arena.mjs init --demo` first. Then proactively ask whether I already have the compatible classic PC client installed—if I do not, follow the Compatibility Notice at the top of root README.md to clearly tell me the exact free classic PC game edition and guide me to download and install it from its official publisher website (distinguishing the classic PC edition from newer spin-offs/mobile), explain the local official-track physics conversion flow (`arena/byoa/BYOA-SCHEMA.md`), and note that community setup help is available on Discord and GitHub Discussions;",
         "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to verify format, compute-budget, and determinism checks (note: `verify` is a 128-step / ~2s smoke check only, not a full-lap finish test; once we build or train a real submission, validate full-race completion across multiple official tracks via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track <trackId> --steps 18000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
         "4. Optionally launch the Local Training Control Panel & 3D Replay Studio via `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/ — note built-in `train` is a minimal workflow scaffold rather than a competitive baseline; the dashboard also auto-discovers custom PyTorch `metrics.jsonl` runs and marks karts missing `model.1s` as (white-box) when local art is configured);",
-        `5. Briefly explain the sampler inputs and model outputs (without prescribing a model architecture), guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux), and help me train a model, run \`prepare\`, and verify full-lap completion. Before uploading any submission, ALWAYS ask me to choose between "Standard upload (unencrypted, scored immediately)" and "Hardware-encrypted upload (plaintext stays hidden even from organizers, scored in scheduled 8-hour batches)"—do not choose a default for me.`,
+        `5. Briefly explain the sampler inputs and model outputs (without prescribing a model architecture), guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux), and help me train a model, run \`prepare\`, and verify full-lap completion. Before uploading any submission, ALWAYS ask me to choose between "Standard upload (unencrypted, scored immediately)" and "Hardware-encrypted upload (plaintext stays hidden even from organizers, scored in a scheduled daily 24-hour batch at 20:00 UTC+8)"—do not choose a default for me.`,
       ].join("\n"),
     workbench: {
       title: "What Does Local Training Look Like? Built-In Dashboard + 3D Replay Studio",
@@ -1629,7 +1629,7 @@ const EN_BUNDLE = Object.freeze({
     ],
     submitGuide: {
       title: "How to Submit Scores? Hand It to Your Local AI Assistant",
-      body: "Once your model is ready, complete packing, pre-flight check, and dual-channel upload steps (instant standard vs. 8-hour hardware-encrypted) live in arena/SUBMISSION-GUIDE.md in our GitHub repo. Register on the Leaderboards page, save your token, and let your local AI assistant follow the repo docs and confirm your privacy choice before submitting.",
+      body: "Once your model is ready, complete packing, pre-flight check, and dual-channel upload steps (instant standard vs. daily 24-hour hardware-encrypted) live in arena/SUBMISSION-GUIDE.md in our GitHub repo. Register on the Leaderboards page, save your token, and let your local AI assistant follow the repo docs and confirm your privacy choice before submitting.",
       leaderboardLink: "Register & View Leaderboards →",
       guideLink: "GitHub Submission Guide ↗",
     },
@@ -1663,7 +1663,7 @@ const EN_BUNDLE = Object.freeze({
   },
   security: {
     pageTitle: "Model Security",
-    pageSub: "Optional hardware encryption—choose per upload: submit unencrypted for immediate scoring, or choose hardware encryption so weights encrypt locally, stay blind even to organizers, and run in scheduled 8-hour batches (04:00 / 12:00 / 20:00 UTC+8). Both channels share identical boards, the same open-source judge, and one-click purge anytime.",
+    pageSub: "Optional hardware encryption—choose per upload: submit unencrypted for immediate scoring, or choose hardware encryption so weights encrypt locally, stay blind even to organizers, and run in a scheduled daily 24-hour batch (20:00 UTC+8). Both channels share identical boards, the same open-source judge, and one-click purge anytime.",
     flowAria: "Model security flow: Choose standard instant or local hardware encryption, Run in offline per-car sandbox or encrypted memory, Output scores and replays only, Retain or purge anytime",
     flowSteps: [
       { title: "1. Choose Privacy Mode", sub: "Instant standard or local encryption" },
@@ -1685,7 +1685,7 @@ const EN_BUNDLE = Object.freeze({
       {
         number: "03",
         title: "Optional Hardware-Encrypted Hosting: Blind Even to Organizers",
-        body: "Explicitly choose per upload (no default): unencrypted standard uploads score immediately on regular workers (no redistribution, without hardware anti-inspection proof); hardware-encrypted uploads encrypt locally and decrypt only inside hardware-attested encrypted memory in scheduled 8-hour batches so neither disks nor administrators see plaintext. Both support one-click permanent purge anytime.",
+        body: "Explicitly choose per upload (no default): unencrypted standard uploads score immediately on regular workers (no redistribution, without hardware anti-inspection proof); hardware-encrypted uploads encrypt locally and decrypt only inside hardware-attested encrypted memory in a scheduled daily 24-hour batch so neither disks nor administrators see plaintext. Both support one-click permanent purge anytime.",
       },
     ],
     verifyTitle: "How Competitors Verify This in 3 Steps",
@@ -1708,8 +1708,8 @@ const EN_BUNDLE = Object.freeze({
       },
     ],
     asyncNote: {
-      title: "8-Hour Batches + Encrypted Long-Term Retention Power Ongoing 32-Slot Battles",
-      body: "The season key stays permanently inside a non-exportable cloud hardware security module and is released on demand only to verified open-source judge images inside encrypted memory. Hardware-encrypted submissions run in 3 daily 8-hour batches (04:00 / 12:00 / 20:00 UTC+8), while 8-car battles keep 6 daily rounds (2 rounds per window)—and whenever any car in a match uses hardware encryption, the entire match runs inside the encrypted batch with unencrypted models joining in isolated per-car sandboxes. Overwrite or destroy your bundle anytime.",
+      title: "Daily 24-Hour Batches + Encrypted Long-Term Retention Power Ongoing 32-Slot Battles",
+      body: "The season key stays permanently inside a non-exportable cloud hardware security module and is released on demand only to verified open-source judge images inside encrypted memory. Hardware-encrypted submissions run in a daily 24-hour batch (20:00 UTC+8), while 8-car battles keep 6 consecutive daily rounds inside that batch—and whenever any car in a match uses hardware encryption, the entire match runs inside the encrypted batch with unencrypted models joining in isolated per-car sandboxes. Overwrite or destroy your bundle anytime.",
     },
     docBannerBefore: "Full dual-channel isolation boundaries, chip certificate chain, and immutable key-policy verification steps live in GitHub: ",
     docBannerAnd: " and ",
@@ -1917,7 +1917,7 @@ const KO_BUNDLE = Object.freeze({
     highlights: [
       {
         title: "선택형 하드웨어 암호화 도용 방지",
-        description: "업로드마다 자유롭게 선택하세요: 암호화 없이 제출하면 즉시 채점되고, 하드웨어 암호화를 켜면 로컬 암호화 후 주최측도 평문을 볼 수 없는 상태로 8시간 주기 일괄 심사되며 언제든 영구 삭제할 수 있습니다.",
+        description: "업로드마다 자유롭게 선택하세요: 암호화 없이 제출하면 즉시 채점되고, 하드웨어 암호화를 켜면 로컬 암호화 후 주최측도 평문을 볼 수 없는 상태로 24시간 주기(매일 20:00 UTC+8) 일괄 심사되며 언제든 영구 삭제할 수 있습니다.",
         href: "#/security",
         linkText: "모델 보안 보기",
         tone: "emerald",
@@ -2138,7 +2138,7 @@ const KO_BUNDLE = Object.freeze({
     ksvShortAfter: " 다운로드 동시 제공",
     submitGuide: {
       title: "기록은 어떻게 제출하나요? 로컬 AI 도우미에게 맡기세요",
-      body: "위에서 참가 신청 후 업로드 토큰을 저장했다면 명령어를 직접 입력할 필요가 없습니다. 패키징·사전 검증·이중 채널 업로드(표준 즉시 채점 vs 하드웨어 암호화 8시간 일괄 처리) 안내가 GitHub 저장소(arena/SUBMISSION-GUIDE.md)에 정리되어 있으니 로컬 AI 도우미(Cursor, Claude Code, Codex, Antigravity 등)에 저장소 주소를 넘겨 보안 방식을 확인받은 뒤 제출을 맡기세요.",
+      body: "위에서 참가 신청 후 업로드 토큰을 저장했다면 명령어를 직접 입력할 필요가 없습니다. 패키징·사전 검증·이중 채널 업로드(표준 즉시 채점 vs 하드웨어 암호화 24시간 일괄 처리) 안내가 GitHub 저장소(arena/SUBMISSION-GUIDE.md)에 정리되어 있으니 로컬 AI 도우미(Cursor, Claude Code, Codex, Antigravity 등)에 저장소 주소를 넘겨 보안 방식을 확인받은 뒤 제출을 맡기세요.",
       promptLink: "훈련 시작에서 프롬프트 복사 →",
       guideLink: "GitHub 제출 가이드 ↗",
     },
@@ -2211,7 +2211,7 @@ const KO_BUNDLE = Object.freeze({
     whenRuleNoteDiscord: "Discord 채널",
     whenRuleNoteEnd: "에서 함께하세요.",
     whatTitle: "무엇을 · 2개 방식 8개 상시 종목",
-    whatSub: "오프라인 타임어택은 표준 제출 시 즉시 실행(하드웨어 암호화 선택 시 8시간 주기 일괄 처리)되며, 온라인 8인 대결은 32강 활성 풀에서 매일 3개 8시간 창 × 2라운드(총 6라운드)로 진행됩니다",
+    whatSub: "오프라인 타임어택은 표준 제출 시 즉시 실행(하드웨어 암호화 선택 시 매일 20:00 UTC+8 24시간 일괄 처리)되며, 온라인 8인 대결은 32강 활성 풀에서 매일 20:00 UTC+8에 6라운드 연속 진행됩니다",
     colEvent: "방식 및 종목",
     colTrackPool: "트랙 범위",
     colScoring: "진행 · 예선 및 순위 산정 방식",
@@ -2222,7 +2222,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "blue",
         name: "단일 트랙 최속 (추천 + 임의 스피드 트랙)",
         pool: "빌리지 고가의 질주 추천 · 전체 141 스피드 트랙",
-        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 8시간 주기 일괄 처리), 선택한 트랙 10회 주행 중 최고 기록 채택. 6단계 티어 적용, TAS 허용 및 자동 태그.",
+        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 선택한 트랙 10회 주행 중 최고 기록 채택. 6단계 티어 적용, TAS 허용 및 자동 태그.",
         cost: "1포인트 / 회",
       },
       {
@@ -2230,7 +2230,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "blue",
         name: "주간 랜덤 3트랙 최속",
         pool: "매주 월요일 00:00 (UTC+8) 비복원 추첨 3트랙",
-        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 8시간 주기 일괄 처리), 3트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 주간 아카이브 및 단일 트랙 기록 동기화.",
+        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 3트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 주간 아카이브 및 단일 트랙 기록 동기화.",
         cost: "2포인트 / 회",
       },
       {
@@ -2238,7 +2238,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "blue",
         name: "클래식 스피드 랜덤 최속",
         pool: "클래식 스피드 랜덤 (12트랙)",
-        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 8시간 주기 일괄 처리), 12트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 6단계 티어, TAS 자동 태그.",
+        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 12트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 6단계 티어, TAS 자동 태그.",
         cost: "5포인트 / 회",
       },
       {
@@ -2246,7 +2246,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "blue",
         name: "어려움 랜덤 최속",
         pool: "어려움 랜덤 (19트랙)",
-        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 8시간 주기 일괄 처리), 19트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 6단계 티어, TAS 자동 태그.",
+        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 19트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 6단계 티어, TAS 자동 태그.",
         cost: "5포인트 / 회",
       },
       {
@@ -2254,7 +2254,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "blue",
         name: "전체 스피드 트랙 최속",
         pool: "전체 스피드 트랙 (141트랙)",
-        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 8시간 주기 일괄 처리), 141트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 6단계 티어, TAS 자동 태그.",
+        scoring: "표준 제출 즉시 실행(하드웨어 암호화 시 24시간 주기 일괄 처리), 141트랙 각 10회 최고 기록 합산(한 트랙이라도 미완주 시 실패). 6단계 티어, TAS 자동 태그.",
         cost: "20포인트 / 회",
       },
       {
@@ -2262,7 +2262,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "orange",
         name: "단일 트랙 8인 대결",
         pool: "빌리지 고가의 질주 (1트랙)",
-        scoring: "최대 32강 활성 풀, 매일 3개 8시간 창에서 각 2라운드씩 총 6라운드 진행(32석 만석 시 4테이블 동시 진행). 신규 제출은 무료 타임어택 예선을 통과하며, 만석 시 하위 수비 팀과 8인 승강전을 치릅니다.",
+        scoring: "최대 32강 활성 풀, 매일 20:00 (UTC+8) 일괄 배치에서 8인 테이블 6라운드 연속 진행(32석 만석 시 4테이블 동시 진행). 신규 제출은 무료 타임어택 예선을 통과하며, 만석 시 하위 수비 팀과 8인 승강전을 치릅니다.",
         cost: "5포인트 / 회",
       },
       {
@@ -2270,7 +2270,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "orange",
         name: "클래식 12트랙 8인 대결",
         pool: "클래식 스피드 랜덤 (12트랙 순환)",
-        scoring: "최대 32강 활성 풀, 매일 3개 8시간 창 × 2라운드(총 6라운드) 대칭 순환. 무료 12트랙 타임어택 예선 + 32석 만석 시 승강전, 모델 장기 보관.",
+        scoring: "최대 32강 활성 풀, 매일 20:00 (UTC+8) 일괄 배치에서 6라운드 연속 대칭 순환. 무료 12트랙 타임어택 예선 + 32석 만석 시 승강전, 모델 장기 보관.",
         cost: "5포인트 / 회",
       },
       {
@@ -2278,7 +2278,7 @@ const KO_BUNDLE = Object.freeze({
         tone: "orange",
         name: "어려움 19트랙 8인 대결",
         pool: "어려움 랜덤 (19트랙 순환)",
-        scoring: "최대 32강 활성 풀, 매일 3개 8시간 창 × 2라운드(총 6라운드) 대칭 순환. 무료 19트랙 타임어택 예선 + 32석 만석 시 승강전, 모델 장기 보관.",
+        scoring: "최대 32강 활성 풀, 매일 20:00 (UTC+8) 일괄 배치에서 6라운드 연속 대칭 순환. 무료 19트랙 타임어택 예선 + 32석 만석 시 승강전, 모델 장기 보관.",
         cost: "5포인트 / 회",
       },
     ],
@@ -2295,7 +2295,7 @@ const KO_BUNDLE = Object.freeze({
       },
       {
         title: "선택형 하드웨어 암호화 · 장기 보관 및 향후 이벤트전",
-        body: "업로드 시 참가자가 직접 선택합니다: 암호화 없는 표준 제출은 즉시 채점되며, 하드웨어 암호화 제출은 로컬 암호화 후 주최측도 평문을 볼 수 없는 상태로 8시간 주기 일괄 심사(04:00 / 12:00 / 20:00 UTC+8; 8인 대결은 매일 3개 창 × 2라운드 = 6라운드 유지, 암호화 모델이 1대라도 포함되면 해당 경기 전체가 암호화 배치에서 실행)됩니다. 두 방식은 동일한 순위표와 즉시 삭제 기능을 공유하며, 향후 인간 vs AI 이벤트전은 제작자 명시적 동의 시에만 진행됩니다.",
+        body: "업로드 시 참가자가 직접 선택합니다: 암호화 없는 표준 제출은 즉시 채점되며, 하드웨어 암호화 제출은 로컬 암호화 후 주최측도 평문을 볼 수 없는 상태로 24시간 주기 일괄 심사(매일 20:00 UTC+8; 8인 대결은 매일 6라운드 연속 진행, 암호화 모델이 1대라도 포함되면 해당 경기 전체가 암호화 배치에서 실행)됩니다. 두 방식은 동일한 순위표와 즉시 삭제 기능을 공유하며, 향후 인간 vs AI 이벤트전은 제작자 명시적 동의 시에만 진행됩니다.",
       },
       {
         title: "익명 신청 · 일일 100포인트 · 온라인 관전",
@@ -2393,7 +2393,7 @@ const KO_BUNDLE = Object.freeze({
       { title: "① 로컬 트랙 데이터 준비", sub: "데모 팩 또는 공식 클라이언트 파싱" },
       { title: "② 로컬 모델 훈련", sub: "ReKart 고속 헤드리스 코어" },
       { title: "③ 로컬 원클릭 점검", sub: "용량·지연·포맷 사전 검증" },
-      { title: "④ 보안 방식 선택 및 제출", sub: "표준 즉시 채점 · 암호화 8시간 배치" },
+      { title: "④ 보안 방식 선택 및 제출", sub: "표준 즉시 채점 · 암호화 24시간 배치" },
     ],
     clientVersionCallout: {
       badge: "공식 클라이언트 호환 기준 · 2026-11-26",
@@ -2410,7 +2410,7 @@ const KO_BUNDLE = Object.freeze({
         "2. 로컬 Node.js 환경을 점검하고 먼저 `node arena/cli/rekart-arena.mjs init --demo` 로 데모 데이터를 초기화한 뒤, 호환되는 클래식 PC 클라이언트가 설치되어 있는지 물어봐 주세요. 아직 없다면 루트 README.md 상단의 호환 안내에 따라 정확한 무료 클래식 PC 버전 게임명을 알려주고 공식 배급사 웹사이트에서 직접 다운로드·설치하도록 안내해 주세요(신작/모바일 버전과 구분). 설치 후 `arena/byoa/BYOA-SCHEMA.md` 절차 및 Discord/GitHub Discussions 도움 채널도 함께 안내해 주세요.",
         "3. `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 를 실행해 형식·예산·결정성 사전 검증을 확인해 주세요(참고: `verify`는 128스텝·약 2초 스모크 테스트이며 완주 검증이 아닙니다. 직접 모델을 훈련하거나 구성한 뒤에는 `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track <트랙ID> --steps 18000 --no-serve --json` 으로 여러 공식 트랙 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
         "4. 훈련 진행률과 3D 리플레이를 보려면 `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/) 로컬 훈련 제어판을 실행할 수 있습니다(내장 `train`은 경쟁용 기준선이 아닌 최소 워크플로우 스캐폴드이며, 커스텀 PyTorch `metrics.jsonl`과 로컬 언팩 아트 기반 3D 리플레이를 지원하고 `model.1s`가 없는 카트는 드롭다운에 화이트박스로 표시됩니다).",
-        `5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고(알고리즘/모델 구조는 제한하지 않음), 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내한 뒤(Windows/macOS/Linux 자동 인식), 모델 훈련, \`prepare\` 패키징, 다중 트랙 완주 검증을 도와주세요. 업로드를 실행하기 전에는 반드시 저에게 「표준 제출(암호화 없음, 즉시 채점)」과 「하드웨어 암호화 제출(주최측도 평문 열람 불가, 8시간 주기 일괄 채점)」 중 어떤 방식을 쓸지 먼저 물어보고 확인을 받아 주세요(임의로 기본값을 선택하지 마세요).`,
+        `5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고(알고리즘/모델 구조는 제한하지 않음), 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내한 뒤(Windows/macOS/Linux 자동 인식), 모델 훈련, \`prepare\` 패키징, 다중 트랙 완주 검증을 도와주세요. 업로드를 실행하기 전에는 반드시 저에게 「표준 제출(암호화 없음, 즉시 채점)」과 「하드웨어 암호화 제출(주최측도 평문 열람 불가, 매일 20:00 UTC+8 24시간 주기 일괄 채점)」 중 어떤 방식을 쓸지 먼저 물어보고 확인을 받아 주세요(임의로 기본값을 선택하지 마세요).`,
       ].join("\n"),
     workbench: {
       title: "로컬 훈련은 어떻게 생겼을까요? 내장 제어판 + 3D 리플레이 스튜디오",
@@ -2496,7 +2496,7 @@ const KO_BUNDLE = Object.freeze({
     ],
     submitGuide: {
       title: "기록은 어떻게 제출하나요? 로컬 AI 도우미에게 바로 맡기세요",
-      body: "모델 훈련을 마쳤다면 패키징·사전 검증·이중 채널 업로드(표준 즉시 채점 vs 하드웨어 암호화 8시간 일괄 처리) 절차는 GitHub 저장소의 arena/SUBMISSION-GUIDE.md에 모두 정리되어 있습니다. 순위표 페이지에서 참가 신청 후 토큰을 저장하고, 로컬 AI 도우미가 보안 방식을 확인받은 뒤 저장소 문서를 따라 제출을 대신 수행하게 하세요.",
+      body: "모델 훈련을 마쳤다면 패키징·사전 검증·이중 채널 업로드(표준 즉시 채점 vs 하드웨어 암호화 24시간 일괄 처리) 절차는 GitHub 저장소의 arena/SUBMISSION-GUIDE.md에 모두 정리되어 있습니다. 순위표 페이지에서 참가 신청 후 토큰을 저장하고, 로컬 AI 도우미가 보안 방식을 확인받은 뒤 저장소 문서를 따라 제출을 대신 수행하게 하세요.",
       leaderboardLink: "순위표 페이지에서 참가 신청 →",
       guideLink: "GitHub 제출 가이드 ↗",
     },
@@ -2530,7 +2530,7 @@ const KO_BUNDLE = Object.freeze({
   },
   security: {
     pageTitle: "모델 보안",
-    pageSub: "선택형 하드웨어 암호화 — 업로드 시 직접 선택하세요: 암호화 없이 표준 제출하면 즉시 채점되고, 하드웨어 암호화를 선택하면 로컬 암호화 후 주최측도 평문을 볼 수 없는 상태로 8시간 주기 일괄 심사(04:00 / 12:00 / 20:00 UTC+8)됩니다. 두 방식 모두 동일한 순위표·오픈소스 심판기·언제든 영구 삭제를 지원합니다.",
+    pageSub: "선택형 하드웨어 암호화 — 업로드 시 직접 선택하세요: 암호화 없이 표준 제출하면 즉시 채점되고, 하드웨어 암호화를 선택하면 로컬 암호화 후 주최측도 평문을 볼 수 없는 상태로 24시간 주기 일괄 심사(매일 20:00 UTC+8)됩니다. 두 방식 모두 동일한 순위표·오픈소스 심판기·언제든 영구 삭제를 지원합니다.",
     flowAria: "모델 보안 흐름: 표준 즉시 또는 로컬 암호화 선택, 차량별 오프라인 샌드박스 또는 하드웨어 보안 메모리 실행, 기록 및 리플레이만 출력, 장기 보관 및 언제든 원클릭 파기",
     flowSteps: [
       { title: "① 보안 방식 선택 업로드", sub: "표준 즉시 채점 · 로컬 암호화 선택" },
@@ -2552,7 +2552,7 @@ const KO_BUNDLE = Object.freeze({
       {
         number: "03",
         title: "선택형 하드웨어 암호화 호스팅: 주최측도 평문 열람 불가",
-        body: "제출 시 기본값 없이 직접 선택합니다: 표준 제출은 일반 평가기에서 즉시 채점되며(비유출 약속, 하드웨어 열람 방지 증명 없음), 하드웨어 암호화 제출은 로컬 암호화 후 8시간 주기 일괄 배치에서 하드웨어 서명 검증을 통과한 암호화 메모리에서만 임시 복호화되어 디스크나 관리자도 평문에 접근할 수 없습니다. 두 방식 모두 언제든 영구 삭제할 수 있습니다.",
+        body: "제출 시 기본값 없이 직접 선택합니다: 표준 제출은 일반 평가기에서 즉시 채점되며(비유출 약속, 하드웨어 열람 방지 증명 없음), 하드웨어 암호화 제출은 로컬 암호화 후 24시간 주기 일괄 배치에서 하드웨어 서명 검증을 통과한 암호화 메모리에서만 임시 복호화되어 디스크나 관리자도 평문에 접근할 수 없습니다. 두 방식 모두 언제든 영구 삭제할 수 있습니다.",
       },
     ],
     verifyTitle: "참가자가 직접 3단계로 검증하는 방법",
@@ -2575,8 +2575,8 @@ const KO_BUNDLE = Object.freeze({
       },
     ],
     asyncNote: {
-      title: "8시간 배치 + 암호문 장기 보관으로 상시 32강 대결 완벽 지원",
-      body: "시즌 키는 외부 추출이 불가능한 클라우드 하드웨어 보안 모듈에 보관되며, 오픈소스 정품 이미지임이 하드웨어 서명으로 검증된 평가기 메모리에만 필요 시 임시 해제됩니다. 하드웨어 암호화 제출은 매일 3개 8시간 창(04:00 / 12:00 / 20:00 UTC+8)으로 일괄 심사되며, 8인 대결은 매일 6라운드(창당 2라운드)를 유지하고 경기 내 암호화 모델이 1대라도 포함되면 전체 경기가 암호화 배치에서 진행됩니다(비암호화 모델도 동일 격리 샌드박스로 합류). 언제든 덮어쓰거나 즉시 파기할 수 있습니다.",
+      title: "24시간 배치 + 암호문 장기 보관으로 상시 32강 대결 완벽 지원",
+      body: "시즌 키는 외부 추출이 불가능한 클라우드 하드웨어 보안 모듈에 보관되며, 오픈소스 정품 이미지임이 하드웨어 서명으로 검증된 평가기 메모리에만 필요 시 임시 해제됩니다. 하드웨어 암호화 제출은 매일 1회 24시간 창(20:00 UTC+8)으로 일괄 심사되며, 8인 대결은 매일 6라운드를 해당 배치에서 연속 진행하고 경기 내 암호화 모델이 1대라도 포함되면 전체 경기가 암호화 배치에서 진행됩니다(비암호화 모델도 동일 격리 샌드박스로 합류). 언제든 덮어쓰거나 즉시 파기할 수 있습니다.",
     },
     docBannerBefore: "이중 채널 격리 경계, 상세 암호학적 증명 및 불변 키 정책 검증 절차는 GitHub 저장소 ",
     docBannerAnd: " 및 ",

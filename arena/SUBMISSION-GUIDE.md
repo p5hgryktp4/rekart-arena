@@ -1,6 +1,6 @@
 # ReKart Arena 模型与采样函数提交与上传指南 (`arena/SUBMISSION-GUIDE.md`)
 
-本指南面向参赛开发者及本地 AI 编程助手，提供将自研 **采样函数 (`sampler.mjs` / WASI `sampler.wasm`)**、**ONNX 策略模型 (`model.onnx`)** 与可选 **每赛道一次性预计算模型 (`precompute.onnx`)** 组装、本地预检、打包并按显式选择的隐私模式（**标准即时通道** vs **TEE 硬件加密 8 小时批处理通道**）完成上传的完整工具与接口规范。
+本指南面向参赛开发者及本地 AI 编程助手，提供将自研 **采样函数 (`sampler.mjs` / WASI `sampler.wasm`)**、**ONNX 策略模型 (`model.onnx`)** 与可选 **每赛道一次性预计算模型 (`precompute.onnx`)** 组装、本地预检、打包并按显式选择的隐私模式（**标准即时通道** vs **TEE 硬件加密每 24 小时批处理通道**）完成上传的完整工具与接口规范。
 
 <!-- COMPATIBILITY-NOTICE:START -->
 > **兼容性与非官方免责声明（Compatibility & Non-Affiliation Notice）**
@@ -79,7 +79,7 @@ node arena/cli/rekart-arena.mjs pack ./my_submission --out ./submission.zip
 >
 > 在线上传（`--endpoint` 模式）**必须**在命令行显式传入 `--privacy <standard|confidential>`（不设默认值，也不从环境变量隐式读取；省略时 CLI 会以错误码 `PRIVACY_MODE_REQUIRED` 拒绝上传并退出）：
 > - `--privacy standard`（**标准即时通道**）：通过 HTTPS 直接上传未加密 `.zip`，由普通 CPU 评测机**立即排队出分**（无需 `--expected-measurement`；主办方服务器可接触模型，承诺不外泄但无硬件级防窥证明，仍支持随时一键删除/销毁）。
-> - `--privacy confidential`（**机密硬件加密通道**）：在本地核验硬件证明并加密后**仅上传密文**，仅在 AMD SEV-SNP 加密内存中解密运行，主办方与主机均不可见明文；按**每 8 小时定时批处理**出分（每日 3 批：`04:00` / `12:00` / `20:00 UTC+8`；8 车对抗赛合并进每日 3 批各连跑 2 轮 = 每日 6 轮，同场含 ≥1 辆机密模型时整局自动在 SEV-SNP 批次内运行）。
+> - `--privacy confidential`（**机密硬件加密通道**）：在本地核验硬件证明并加密后**仅上传密文**，仅在 AMD SEV-SNP 加密内存中解密运行，主办方与主机均不可见明文；按**每 24 小时定时批处理**出分（每日 1 批：`20:00 UTC+8`；8 车对抗赛合并进每日 `20:00 UTC+8` 批次连跑 6 轮，同场含 ≥1 辆机密模型时整局自动在 SEV-SNP 批次内运行）。
 > - **给 AI 助手的硬性要求：提交前请务必确认是否开启硬件加密——AI 助手不得在未征得用户同意的情况下自行选择 `--privacy` 参数；必须先向参赛者说明两项权衡并获得明确确认后再执行上传。**
 
 #### A. 开赛后在线上传（`--endpoint` 模式，必填 `--privacy`）
@@ -97,7 +97,7 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
   --endpoint https://api.arena.rekart.racing \
   --board classic_tt
 
-# 通道 2 · 硬件加密提交（本地验明指纹后仅传密文，每 8 小时批处理：04:00 / 12:00 / 20:00 UTC+8）
+# 通道 2 · 硬件加密提交（本地验明指纹后仅传密文，每 24 小时批处理：每日 20:00 UTC+8）
 export REKART_ARENA_EXPECTED_MEASUREMENT="<64-hex-sha256-or-96-hex-sha384>"
 node arena/cli/rekart-arena.mjs upload ./my_submission \
   --privacy confidential \
@@ -108,7 +108,7 @@ node arena/cli/rekart-arena.mjs upload ./my_submission \
 
 - 加 `--dry-run` 可在本地跑完预检、打包与（机密模式下的）远端证明核验和加密流程，但**不发出上传 POST 请求**，方便上线前自测。
 - 除本机 `http://127.0.0.1` / `http://localhost` 调试地址外，强制要求 `https://`；`confidential` 通道若硬件指纹核验失败当场拒传（fail-closed），绝不静默降级为明文。
-- 上传回执会明确输出 `privacyMode`、`queueTier`（`standard_instant` 或 `confidential_batch_8h`）以及机密通道的下一批预计运行时间 `nextBatchAtUtc8`。
+- 上传回执会明确输出 `privacyMode`、`queueTier`（`standard_instant` 或 `confidential_batch_24h`）以及机密通道的下一批预计运行时间 `nextBatchAtUtc8`。
 
 #### B. 离线加密封装（筹备期 / 自建评测机验证，仅限机密 TEE 模式）
 
@@ -308,6 +308,6 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 | `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS/WASI 数学运算、传入的纯物理赛道数据与沙箱内只读 `queries` 工具 |
 | `E2E_STEP_P99_EXCEEDED` / `E2E_STEP_HARD_KILL` | 采样 + 推理统一端到端 P99 超过 `5.0 ms`（或单步超时 `15.0 ms`） | 使用 `packed: true` WASM SIMD BVH 批量查询、复用预分配 TypedArray、或将重计算移至 `precompute` / `sampler.wasm` / `precompute.onnx` |
 | `BANNED_KART_ID` / `UNKNOWN_KART_ID` | 使用了禁用车型或未登记车型编号 | 更换为 `official-hashes.json` 中的合法车型编号（试跑用 `demo_kart`） |
-| `PRIVACY_MODE_REQUIRED` | 在线上传未显式传入 `--privacy` | 确认是否需要硬件加密后，显式传入 `--privacy standard`（不加密即跑）或 `--privacy confidential`（硬件加密每 8 小时批处理）；AI 助手不得自行代选 |
+| `PRIVACY_MODE_REQUIRED` | 在线上传未显式传入 `--privacy` | 确认是否需要硬件加密后，显式传入 `--privacy standard`（不加密即跑）或 `--privacy confidential`（硬件加密每 24 小时批处理）；AI 助手不得自行代选 |
 | `STANDARD_PRIVACY_ACK_REQUIRED` | 直接调用网关 API 走 `standard` 但未传 `standardPrivacyAcknowledged: true` | 使用官方 CLI `--privacy standard` 或在请求体显式传 `standardPrivacyAcknowledged: true` |
 | `TEE_MEASUREMENT_MISMATCH` | 云端证明指纹与 `--expected-measurement` 不一致 | **立即停止上传**；核对开源评测机版本与 `arena/judge/SECURITY-PROOF.md` |

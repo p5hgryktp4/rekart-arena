@@ -233,9 +233,9 @@ async function main() {
     assert.deepEqual(health.privacyModes, PRIVACY_MODES);
     assert.deepEqual(health.confidentialBatchSchedule, CONFIDENTIAL_BATCH_SCHEDULE);
     assert.deepEqual(health.confidentialBatchSchedule, {
-      intervalHours: 8,
+      intervalHours: 24,
       timezone: "UTC+8",
-      dailyRunsUtc8: ["04:00", "12:00", "20:00"],
+      dailyRunsUtc8: ["20:00"],
     });
     assert.equal(health.boards.all_tt, 20);
     assert.equal(health.limits.dailyComputePoints, DAILY_COMPUTE_POINTS_LIMIT);
@@ -320,11 +320,11 @@ async function main() {
     assert.equal(up256.ok, true, `SHA-256 upload failed: ${JSON.stringify(up256.errors)}`);
     assert.equal(up256.uploaded, true);
     assert.equal(up256.privacyMode, "confidential");
-    assert.equal(up256.queueTier, "confidential_batch_8h");
-    assert.match(String(up256.nextBatchAtUtc8 || ""), /^\d{4}-\d{2}-\d{2}T(04|12|20):00:00\+08:00$/);
+    assert.equal(up256.queueTier, "confidential_batch_24h");
+    assert.match(String(up256.nextBatchAtUtc8 || ""), /^\d{4}-\d{2}-\d{2}T20:00:00\+08:00$/);
     assert.equal(up256.upload.status, 201);
     assert.equal(up256.upload.receipt.privacyMode, "confidential");
-    assert.equal(up256.upload.receipt.queueTier, "confidential_batch_8h");
+    assert.equal(up256.upload.receipt.queueTier, "confidential_batch_24h");
     assert.equal(up256.upload.receipt.payloadKind, "tee_ciphertext");
     assert.equal(up256.upload.receipt.costPoints, BOARD_COSTS.single_tt);
     assert.equal(up256.upload.receipt.remainingPointsToday, 99);
@@ -1742,31 +1742,31 @@ async function main() {
     decSeason.zeroize();
     vault.destroy();
 
-    // 20. Dual-Channel Privacy Isolation (`standard` instant vs `confidential` 8h batch) + UTC+8 Batch Boundaries
-    // 20a. Exact nextBatchAtUtc8 boundary verification (03:59 / 04:00 / 12:00 / 20:00 / 23:59 + year rollover)
+    // 20. Dual-Channel Privacy Isolation (`standard` instant vs `confidential` 24h batch) + UTC+8 Batch Boundaries
+    // 20a. Exact nextBatchAtUtc8 boundary verification (00:00 / 03:59 / 19:59 / 20:00 / 23:59 + year rollover)
+    assert.equal(
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T00:00:00+08:00")),
+      "2026-12-10T20:00:00+08:00"
+    );
     assert.equal(
       computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T03:59:00+08:00")),
-      "2026-12-10T04:00:00+08:00"
+      "2026-12-10T20:00:00+08:00"
     );
     assert.equal(
-      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T04:00:00+08:00")),
-      "2026-12-10T12:00:00+08:00"
-    );
-    assert.equal(
-      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T12:00:00+08:00")),
+      computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T19:59:59+08:00")),
       "2026-12-10T20:00:00+08:00"
     );
     assert.equal(
       computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T20:00:00+08:00")),
-      "2026-12-11T04:00:00+08:00"
+      "2026-12-11T20:00:00+08:00"
     );
     assert.equal(
       computeNextConfidentialBatchUtc8(Date.parse("2026-12-10T23:59:00+08:00")),
-      "2026-12-11T04:00:00+08:00"
+      "2026-12-11T20:00:00+08:00"
     );
     assert.equal(
       computeNextConfidentialBatchUtc8(Date.parse("2026-12-31T20:00:00+08:00")),
-      "2027-01-01T04:00:00+08:00"
+      "2027-01-01T20:00:00+08:00"
     );
 
     const dualKv = createMemoryKv();
@@ -1966,7 +1966,7 @@ async function main() {
     assert.equal(dualKv._map.has(`pkg_bin:${stdBigKv.receipt.submissionId}:0`), true);
     assert.equal(dualKv._map.has(`pkg_bin:${stdBigKv.receipt.submissionId}:1`), true);
 
-    // Confidential submission at 03:59 UTC+8 returns exact nextBatchAtUtc8 = 04:00 UTC+8
+    // Confidential submission at 03:59 UTC+8 returns exact nextBatchAtUtc8 = 20:00 UTC+8 (same day)
     const dualRootPemPath = path.join(tmpDir, "dual-root.pem");
     fs.writeFileSync(dualRootPemPath, dualEnvKv.ATTESTATION_ROOT_PUBKEY_PEM, "utf8");
     const confTimed = await submitSubmission({
@@ -1984,9 +1984,9 @@ async function main() {
     });
     assert.equal(confTimed.ok, true, JSON.stringify(confTimed.errors));
     assert.equal(confTimed.privacyMode, "confidential");
-    assert.equal(confTimed.queueTier, "confidential_batch_8h");
-    assert.equal(confTimed.nextBatchAtUtc8, "2026-12-10T04:00:00+08:00");
-    assert.equal(confTimed.upload.receipt.nextBatchAtUtc8, "2026-12-10T04:00:00+08:00");
+    assert.equal(confTimed.queueTier, "confidential_batch_24h");
+    assert.equal(confTimed.nextBatchAtUtc8, "2026-12-10T20:00:00+08:00");
+    assert.equal(confTimed.upload.receipt.nextBatchAtUtc8, "2026-12-10T20:00:00+08:00");
 
     // GET + DELETE single standard submission + /purge wipes remaining standard & confidential submissions cleanly
     const getStd = await dualKvFetch(`https://api.arena.rekart.racing/v1/submissions/${stdSmall.upload.receipt.submissionId}`, {
@@ -2364,7 +2364,7 @@ async function main() {
 
     realEnclave.destroy();
 
-    console.log("PASS arena/api (health + dual privacyModes & 8h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 8h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

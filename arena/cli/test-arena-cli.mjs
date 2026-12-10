@@ -1178,7 +1178,8 @@ export async function createSession() {
         const noPrivMsg = noPrivRes.errors[0].message;
         assert.ok(noPrivMsg.includes("--privacy standard"), "PRIVACY_MODE_REQUIRED must explain --privacy standard");
         assert.ok(noPrivMsg.includes("--privacy confidential"), "PRIVACY_MODE_REQUIRED must explain --privacy confidential");
-        assert.ok(noPrivMsg.includes("04:00 / 12:00 / 20:00 UTC+8"), "PRIVACY_MODE_REQUIRED must state 8-hour batch windows");
+        assert.ok(noPrivMsg.includes("20:00 UTC+8"), "PRIVACY_MODE_REQUIRED must state daily 24-hour batch window");
+        assert.ok(noPrivMsg.includes("24-hour"), "PRIVACY_MODE_REQUIRED must state 24-hour interval");
         assert.ok(noPrivMsg.includes("Do NOT decide --privacy on behalf of the user"), "PRIVACY_MODE_REQUIRED must warn AI assistants");
         assert.strictEqual(receivedUploads.length, 0, "Missing --privacy must never trigger upload POST");
 
@@ -1247,7 +1248,7 @@ export async function createSession() {
         });
         assert.strictEqual(dryRes.ok, true, JSON.stringify(dryRes.errors));
         assert.strictEqual(dryRes.privacyMode, "confidential");
-        assert.strictEqual(dryRes.queueTier, "confidential_batch_8h");
+        assert.strictEqual(dryRes.queueTier, "confidential_batch_24h");
         assert.strictEqual(dryRes.uploaded, false);
         assert.strictEqual(dryRes.dryRun, true);
         assert.strictEqual(receivedUploads.length, 0);
@@ -1280,7 +1281,7 @@ export async function createSession() {
         const uploadJson = JSON.parse(uploadStdout);
         assert.strictEqual(uploadJson.ok, true);
         assert.strictEqual(uploadJson.privacyMode, "confidential");
-        assert.strictEqual(uploadJson.queueTier, "confidential_batch_8h");
+        assert.strictEqual(uploadJson.queueTier, "confidential_batch_24h");
         assert.strictEqual(uploadJson.uploaded, true);
         assert.strictEqual(uploadJson.packedFromDir, true);
         assert.strictEqual(uploadJson.attestationSource, "remote");

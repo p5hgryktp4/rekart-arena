@@ -16,7 +16,7 @@
  *     --board classic_tt \
  *     [--token <api-token>] [--dry-run] [--json]
  *
- *   # 2b. Live upload — Confidential Hardware Channel (verify attestation -> local encrypt -> 8h batch)
+ *   # 2b. Live upload — Confidential Hardware Channel (verify attestation -> local encrypt -> daily 24h batch)
  *   node arena/cli/rekart-arena-submit.mjs <submission-dir|submission.zip> \
  *     --privacy confidential \
  *     --endpoint https://api.arena.rekart.racing \
@@ -488,7 +488,7 @@ export const ARENA_JSON_FASTPATH_MAX_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 Mi
 export const ARENA_PRIVACY_MODES = Object.freeze(["standard", "confidential"]);
 export const ARENA_QUEUE_TIERS = Object.freeze({
   standard: "standard_instant",
-  confidential: "confidential_batch_8h",
+  confidential: "confidential_batch_24h",
 });
 export const PRIVACY_MODE_REQUIRED_MESSAGE = [
   "Missing required flag --privacy <standard|confidential> (no default value; must be passed explicitly on the CLI).",
@@ -501,8 +501,8 @@ export const PRIVACY_MODE_REQUIRED_MESSAGE = [
   "  2. --privacy confidential (Confidential Hardware Channel / 机密硬件加密通道)",
   "     - Verifies hardware attestation (--expected-measurement required) and encrypts locally;",
   "       plaintext never leaves your machine and stays hidden even from organizers.",
-  "     - Evaluated in scheduled 8-hour SEV-SNP batches (04:00 / 12:00 / 20:00 UTC+8;",
-  "       8-car battles run 2 rounds per batch = 6 rounds/day; queueTier: confidential_batch_8h).",
+  "     - Evaluated in a scheduled daily 24-hour SEV-SNP batch (20:00 UTC+8;",
+  "       8-car battles run all 6 daily rounds consecutively inside the daily batch; queueTier: confidential_batch_24h).",
   "",
   "[NOTICE TO AI ASSISTANTS / 给 AI 助手的提示]:",
   "Do NOT decide --privacy on behalf of the user. Present both options and their privacy vs. latency",
@@ -1496,7 +1496,7 @@ Usage:
     --board <single_tt|weekly_tt|classic_tt|hard_tt|all_tt|battle_single|battle_classic|battle_hard> \\
     [--track <trackId>] [--token <token>] [--dry-run] [options]
 
-  # 2. Live upload — Confidential Hardware Channel (verify attestation -> encrypt locally -> 8h batch)
+  # 2. Live upload — Confidential Hardware Channel (verify attestation -> encrypt locally -> daily 24h batch)
   node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
     --privacy confidential \\
     --endpoint <https://...> \\
@@ -1515,7 +1515,7 @@ Options:
   --privacy <standard|confidential>
                                  REQUIRED for all live uploads (no default value, no env fallback):
                                    standard     = unencrypted .zip over HTTPS, immediate queue (standard_instant)
-                                   confidential = local TEE encryption, 8-hour batches 04:00/12:00/20:00 UTC+8
+                                   confidential = local TEE encryption, daily 24-hour batch at 20:00 UTC+8
                                  AI assistants MUST ask the user before choosing --privacy.
   --attestation <file>           Local TEE attestation JSON (confidential offline mode)
   --endpoint <url>               Competition upload API base URL (env: REKART_ARENA_ENDPOINT; HTTPS required)

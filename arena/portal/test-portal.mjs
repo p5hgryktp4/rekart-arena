@@ -260,7 +260,7 @@ async function run() {
       "同一套键盘",
       "可选硬件加密防盗",
       "不加密提交可立即出分",
-      "每 8 小时定时批量跑分",
+      "每 24 小时（每日 20:00 UTC+8）定时批量跑分",
       "赛程一览",
       "flex: 10 0 0",
       "flex: 32 0 0",
@@ -761,8 +761,8 @@ async function run() {
       "6 档段位分组",
       "32 强对抗池",
       "可选硬件加密、长期留存与未来人机对抗",
-      "04:00 / 12:00 / 20:00 UTC+8",
-      "分 3 个窗口各跑 2 轮",
+      "每日 20:00 UTC+8",
+      "每日 20:00 UTC+8 批次连跑",
       "rulesTracksSection",
       "rulesPoolCards",
       "跑哪些图 · 四大核心赛道池",
@@ -864,7 +864,7 @@ async function run() {
       "本地一键检查",
       "自选加密提交评测",
       "标准提交（不加密，立即出分）",
-      "硬件加密提交（主办方看不到明文，每 8 小时统一批处理出分）",
+      "硬件加密提交（主办方看不到明文，每 24 小时于每日 20:00 UTC+8 统一批处理出分）",
       "不要替我默认选择",
       "node arena/cli/rekart-arena.mjs init --demo",
       "node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot",
@@ -937,19 +937,19 @@ async function run() {
       "单车独立沙盒，全程物理断网",
       "评测程序完全开源可核验",
       "可选硬件级加密托管，主办方也看不到明文",
-      "04:00 / 12:00 / 20:00 UTC+8",
+      "每日 20:00 UTC+8",
       "securityVerifySteps",
       "开启硬件加密时，参赛者如何 3 步自行验证",
       "自己审代码并算出唯一指纹",
       "释放策略永久锁死不可修改",
       "完全吻合后才在本地加密上传",
-      "每 8 小时批处理 + 加密长期留存，无缝支撑常驻 32 强对抗",
+      "每 24 小时批处理 + 加密长期留存，无缝支撑常驻 32 强对抗",
       "硬件安全模块",
       "硬件签名验证",
       "开源原版镜像",
       "纯密文包",
       "6 轮",
-      "每窗口连跑 2 轮",
+      "每日 20:00 UTC+8 批次内连续打完",
       "8 车对抗",
       "一键彻底销毁",
       `href="${defaultCfg.repoBlob("arena/judge/SECURITY-PROOF.md")}"`,
@@ -1488,7 +1488,7 @@ async function run() {
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "UTC+8", "Point Cost (100 pts/team/day)", "2 pts / run", "20 pts / run", "5 pts / submit", "32-Slot Battle Pool", "Classic Speed Random (12 Tracks)", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
           quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "What Do You Actually Submit?", "quickstartSubmitGuide", "How to Submit Scores? Hand It to Your Local AI Assistant", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "https://discord.gg/drfAbpUkv2", "minimal_state", "High-Speed Headless Core", "Already Have a KartSim Model?"],
-          security: ["Model Security", "Optional hardware encryption", "04:00 / 12:00 / 20:00 UTC+8", "How Competitors Verify This in 3 Steps", "8-Hour Batches + Encrypted Long-Term Retention Power Ongoing 32-Slot Battles", ".ksvx / .ksv"],
+          security: ["Model Security", "Optional hardware encryption", "20:00 UTC+8", "How Competitors Verify This in 3 Steps", "Daily 24-Hour Batches + Encrypted Long-Term Retention Power Ongoing 32-Slot Battles", ".ksvx / .ksv"],
           engine: ["Physics Engine", "engineRekartSection", "ReKart High-Speed Training Engine", "High-Speed Compiled Headless Core", "~2,702×", "~20,812×", "engineKsvxVerifySection", "Open .ksvx Format &amp; Compliant Official Comparison Mechanism", ".ksvx", "compare-ksvx", "Already Have a KartSim Model?"],
         },
       ],
@@ -1500,7 +1500,7 @@ async function run() {
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "UTC+8", "포인트 소모 (팀당 1일 100포인트 제한)", "2포인트 / 회", "20포인트 / 회", "5포인트 / 회", "32강 활성 풀", "클래식 스피드 랜덤 (12개 트랙)", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx 및 .ksv 다운로드 동시 제공", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
           quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "무엇을 제출하나요?", "quickstartSubmitGuide", "로컬 AI 도우미에게 바로 맡기세요", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "https://discord.gg/drfAbpUkv2", "minimal_state", "고속 컴파일형 헤드리스 코어", "기존 KartSim 모델이 있나요?"],
-          security: ["모델 보안", "선택형 하드웨어 암호화", "04:00 / 12:00 / 20:00 UTC+8", "참가자가 직접 3단계로 검증하는 방법", "8시간 배치 + 암호문 장기 보관으로 상시 32강 대결", ".ksvx / .ksv"],
+          security: ["모델 보안", "선택형 하드웨어 암호화", "20:00 UTC+8", "참가자가 직접 3단계로 검증하는 방법", "24시간 배치 + 암호문 장기 보관으로 상시 32강 대결", ".ksvx / .ksv"],
           engine: ["물리 엔진", "engineRekartSection", "ReKart 초고속 훈련 엔진", "고속 컴파일형 헤드리스 훈련 코어", "~2,702×", "~20,812×", "engineKsvxVerifySection", "개방형 .ksvx 규격 및 합법적 공식 비교 메커니즘", ".ksvx", "compare-ksvx", "기존 KartSim 모델이 있나요?"],
         },
       ],
@@ -1624,7 +1624,7 @@ async function run() {
       assert.ok(rulesP0.includes('id="catalogSearchInput"') && rulesP0.includes('aria-label="'), `[${locale}] catalogSearchInput missing aria-label`);
       if (locale === "zh") {
         assert.equal(rulesP1.includes("剩余时间自动延至至少 3 天"), false, "phase1 rules must hide Stage 0 extension notice");
-        assert.ok(rulesP0.includes("每日按 8 车分桌混打 6 轮（满 32 席时 4 桌同步；分 3 个 8 小时窗口各跑 2 轮）"));
+        assert.ok(rulesP0.includes("每日 20:00 (UTC+8) 按 8 车分桌连打 6 轮（满 32 席时 4 桌同步）"));
       }
       if (locale !== "en") {
         assert.equal(rulesP0.includes('aria-label="difficulty '), false, `[${locale}] difficulty aria-label must be localized`);
