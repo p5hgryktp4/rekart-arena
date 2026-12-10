@@ -222,15 +222,9 @@ const ZH_BUNDLE = Object.freeze({
   engines: {
     rekart: {
       id: "rekart",
-      buttonLabel: "ReKart 引擎（主榜）",
+      buttonLabel: "ReKart 引擎",
       shortName: "ReKart 引擎",
-      note: "主榜采用 ReKart 物理引擎，与 KartSim 严格分榜、绝不混排。",
-    },
-    kartsim: {
-      id: "kartsim",
-      buttonLabel: "KartSim 引擎（独立分榜，不混排）",
-      shortName: "KartSim 引擎",
-      note: "独立分榜采用 KartSim 物理引擎，单独计分展示，绝不与主榜混排。",
+      note: "赛事统一采用 ReKart 无头物理核心运行评测，并开放 .ksvx 对比工具接受社区校准。",
     },
   },
   tasFilters: [
@@ -337,7 +331,7 @@ const ZH_BUNDLE = Object.freeze({
     registrationRules: [
       "无需 GitHub 账号：使用常用邮箱收 6 位验证码即可报名（也可选择 GitHub 授权登录），不设账号注册时长限制，邮箱与账号绝不会公开展示。",
       "只需设置全赛唯一的队伍标识（team），并与后续提交模型清单中的 team 字段保持一致。",
-      "报名时无需选定物理引擎，提交模型时可按清单自由参与 ReKart 主榜或 KartSim 独立分榜。",
+      "支持随时覆盖更新模型，或一键永久销毁已上传密文包。",
     ],
     registerEmailLabel: "常用邮箱（免 GitHub 账号）",
     registerEmailPlaceholder: "you@example.com",
@@ -380,7 +374,7 @@ const ZH_BUNDLE = Object.freeze({
     registerAuthErrorGeneric: "验证未完成或网关尚未配置对应登录服务，请稍后重试。",
     registerEmailErrorGeneric: "验证码发送或校验失败，请确认邮箱格式与验证码后重试。",
     boardsTitle: "榜单总览",
-    boardsSub: "选择下方赛项查看对应榜单（ReKart 主榜与 KartSim 独立分榜严格隔离）",
+    boardsSub: "选择下方赛项查看对应榜单（离线计时赛 5 项 · 在线 8 车对抗赛 3 项）",
     engineSwitchAria: "切换物理引擎榜单",
     boardSwitchAria: "切换竞赛榜单",
     groupLabelTt: "计时赛",
@@ -482,7 +476,7 @@ const ZH_BUNDLE = Object.freeze({
     colEvent: "模式与赛项",
     colTrackPool: "赛道范围",
     colScoring: "跑法、入池与排名规则",
-    colCost: "提交消耗",
+    colCost: "提交消耗（每人每天 100 点限制）",
     events: [
       {
         stage: "离线计时",
@@ -530,7 +524,7 @@ const ZH_BUNDLE = Object.freeze({
         name: "单图 8 车对抗",
         pool: "城镇高速公路（1 图）",
         scoring: "最多 32 强活跃池，每日 4 桌 × 8 车混打 6 轮；新提交先免费跑计时赛评估，满 32 席时由池尾 8 席守擂打 8 车升降级赛。",
-        cost: "更新模型 5 点（免费计时准入）",
+        cost: "更新模型 5 点",
       },
       {
         stage: "在线 8 车对抗",
@@ -538,7 +532,7 @@ const ZH_BUNDLE = Object.freeze({
         name: "经典 12 图 8 车对抗",
         pool: "经典竞速随机（12 图轮换）",
         scoring: "最多 32 强活跃池，每日 6 轮对称换位；新提交免费跑 12 图计时准入，满 32 席触发尾 8 守擂升降级赛，密文长期留存。",
-        cost: "更新模型 5 点（免费计时准入）",
+        cost: "更新模型 5 点",
       },
       {
         stage: "在线 8 车对抗",
@@ -546,7 +540,7 @@ const ZH_BUNDLE = Object.freeze({
         name: "困难 19 图 8 车对抗",
         pool: "困难图随机（19 图轮换）",
         scoring: "最多 32 强活跃池，每日 6 轮对称换位；新提交免费跑 19 图计时准入，满 32 席触发尾 8 守擂升降级赛，密文长期留存。",
-        cost: "更新模型 5 点（免费计时准入）",
+        cost: "更新模型 5 点",
       },
     ],
     howTitle: "怎么比 · 全局统一规则与 32 强对抗升降级",
@@ -557,8 +551,8 @@ const ZH_BUNDLE = Object.freeze({
         body: "统一 32 毫秒帧步长，开启氮气超载，固定官方默认速度档位。",
       },
       {
-        title: "车型与双引擎分榜",
-        body: "车型不限（仅禁用少数异常占位车，不提交自定义车辆参数）；ReKart 主榜与 KartSim 独立分榜严格隔离、绝不混排。",
+        title: "车型与车辆参数规则",
+        body: "车型不限（仅禁用少数异常占位车；提交清单仅填官方 kartId，禁止自定义车辆参数）。",
       },
       {
         title: "6 档段位分组（样本少时就高不就低）",
@@ -656,10 +650,10 @@ const ZH_BUNDLE = Object.freeze({
   quickstart: {
     pageTitle: "开始训练",
     pageSub: "免费参赛、普通家用电脑可跑、不限框架（导出标准 ONNX 即可）。复制下方 Prompt 给本地 AI 助手，约 10 分钟即可搭好环境、打开训练面板并跑通起步模板。",
-    flowAria: "四步训练与参赛流程：准备本地赛道数据、选择引擎训练模型、本地一键检查、加密提交评测",
+    flowAria: "四步训练与参赛流程：准备本地赛道数据、本地训练策略模型、本地一键检查、加密提交评测",
     flowSteps: [
       { title: "① 准备本地赛道数据", sub: "演示包或官方客户端解析" },
-      { title: "② 选择引擎训练模型", sub: "ReKart 主榜 / KartSim 分榜" },
+      { title: "② 本地训练策略模型", sub: "ReKart 高速无头核心" },
       { title: "③ 本地一键检查", sub: "体积、耗时与格式预检" },
       { title: "④ 加密提交评测", sub: "本地加密，云端运行出榜" },
     ],
@@ -678,7 +672,7 @@ const ZH_BUNDLE = Object.freeze({
         "2. 检查本机 Node.js 环境，先执行 `node arena/cli/rekart-arena.mjs init --demo` 跑通内置演示包；然后主动询问我本机是否已安装兼容的原版经典 PC 客户端——若尚未安装，请严格按根目录 README.md 顶部的兼容与免责声明，明确告知我对应的免费经典 PC 端游戏名称并引导我自行前往官方正版网站下载安装（注意区分经典 PC 端与其他衍生/手游版本），同时说明安装后如何按 `arena/byoa/BYOA-SCHEMA.md` 准备本地纯物理赛道数据（以及可在 Discord / GitHub Discussions 求助）；",
         "3. 执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 验证格式、算力预算与确定性闭环（注意：`verify` 仅跑 64 步预检，不代表能跑完全程；在我做出自定义/训练好的提交后，请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track <赛道ID> --steps 9000 --no-serve --json` 在多条正式赛道验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
         "4. 如需直观查看本地训练进度与 3D 回放，可启动控制面板 `node arena/cli/rekart-arena.mjs dashboard`（浏览器打开 http://127.0.0.1:4180/ ；内置 `train` 为极简流程脚手架而非强基线，控制面板也兼容自定义 PyTorch 脚本写入 `metrics.jsonl`，并在配置本地已解包目录后支持官方美术 3D 回放，缺失 `model.1s` 的车型会在下拉框自动标注白模）；",
-        `5. 跑通后，向我简明说明采样函数的输入与模型的输出边界（不预设算法路线），并引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取），协助我完成自研/训练模型（或迁移已有 KartSim 模型）、\`prepare\` 组装、多图完赛校验与本地加密上传准备。`,
+        `5. 跑通后，向我简明说明采样函数的输入与模型的输出边界（不预设算法路线），并引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取），协助我完成模型训练、\`prepare\` 组装、多图完赛校验与本地加密上传准备。`,
       ].join("\n"),
     workbench: {
       title: "本地训练长什么样？内置控制面板 + 3D 回放工坊",
@@ -701,21 +695,13 @@ const ZH_BUNDLE = Object.freeze({
       overlayTag: "感知叠层 · 7 键遥测",
     },
     engineSpeedCallout: {
-      title: "快约 50 倍且持续校准：本地优先使用 ReKart 引擎迭代",
-      body: "ReKart 物理引擎运行速度约为开源版 KartSim 的 50 倍（普通家用电脑即可快速迭代），并持续面向经典原版桌面客户端校准。需要说明：官方客户端才是唯一权威物理基准，ReKart 不自称绝对零误差，我们同步开放了 .ksvx 录像格式与对比工具供你对照原版或评估自研引擎；建议优先在本地用 ReKart 参与主榜，也可按需外接 KartSim 参与独立分榜。",
-      linkText: "查看引擎定位、.ksvx 对比机制与差异说明 →",
-    },
-    speedChart: {
-      title: "同等训练步数 · 耗时对比示意",
-      badge: "快约 50×",
-      rekartLabel: "ReKart",
-      rekartValue: "约 1 小时",
-      kartsimLabel: "KartSim",
-      kartsimValue: "约 50 小时（约 2 天）",
+      title: "高速编译型无头核心 · 开放 .ksvx 对照官方客户端持续校准",
+      body: "ReKart 物理引擎专为高并发无头强化学习与策略训练优化，普通家用电脑即可快速迭代，并持续面向经典原版桌面客户端校准。需要说明：官方客户端才是唯一权威物理基准，ReKart 不自称绝对零误差，我们同步开放了 .ksvx 录像格式与合规对比工具，方便你对照原版客户端或评估自研引擎。",
+      linkText: "查看物理引擎与开放 .ksvx 对比机制 →",
     },
     migration: {
       title: "已有 KartSim 模型？迁移到 ReKart 的代价非常小",
-      summary: "如果你手头已有在 KartSim 上训练好的模型，无需从零重来，只需极小改动即可迁移至 ReKart 主榜：",
+      summary: "如果你手头已有在 KartSim 上训练好的模型，无需从零重来，只需极小改动即可迁移至 ReKart：",
       reasons: [
         {
           title: "接口与按键空间一致",
@@ -726,11 +712,11 @@ const ZH_BUNDLE = Object.freeze({
           body: "两者同源经典赛车物理（起步、转向、漂移集气、小喷、氮气与超载逻辑相通），已有 KartSim 权重可直接作为起点热启动迁移。",
         },
         {
-          title: "快约 50 倍，短时微调即可适应",
-          body: "借助 ReKart 约 50 倍的训练速度，拿原有权重在本地做极短时间微调，即可快速抹平局部细节差异并继续冲高成绩。",
+          title: "高速无头仿真，短时微调即可适应",
+          body: "借助 ReKart 的高速并行训练吞吐，拿原有权重在本地做极短时间微调，即可快速抹平局部细节差异并继续冲高成绩。",
         },
       ],
-      linkToEngine: "查看两套引擎大致差异 →",
+      linkToEngine: "查看物理引擎与 .ksvx 对比机制 →",
       linkToTrain: "复制 AI Prompt 快速起步 →",
     },
     limitsTitle: "最终提交什么？采样、模型接口边界与算力上限",
@@ -799,7 +785,7 @@ const ZH_BUNDLE = Object.freeze({
         summary: "高速并行训练环境，内置精简车态（minimal_state）、一维测距（lidar_1d）、俯视网格（grid_2d）及自定义采样接口，任意替换不锁死路线。",
       },
     ],
-    docBannerBefore: "完整命令行操作步骤（初始化、组装、检查、打包与加密上传）、采样与模型提交规范、本地客户端资产格式与 KartSim 接入文档，均已收录于 GitHub 仓库：",
+    docBannerBefore: "完整命令行操作步骤（初始化、组装、检查、打包与加密上传）、采样与模型提交规范及本地客户端资产格式，均已收录于 GitHub 仓库：",
     docBannerSep: "、",
     docBannerEnd: "。",
   },
@@ -859,23 +845,50 @@ const ZH_BUNDLE = Object.freeze({
   },
   engine: {
     pageTitle: "物理引擎",
-    pageSub: "官方原版客户端是唯一的物理权威基准；ReKart 是面向高速训练优化（快约 50 倍）、持续校准的主榜引擎，而非绝对权威——参赛选手可能拥有更准的物理引擎。我们同步开放 .ksvx 录像格式与跨引擎对比工具，欢迎所有人公开评估与纠偏。",
+    pageSub: "官方原版客户端是唯一的物理权威基准；ReKart 是面向高速无头训练优化、持续校准的赛事物理核心，而非绝对权威——参赛选手可能拥有更准的物理引擎。我们重点开放 .ksvx 录像格式与合规对比机制，欢迎所有人公开评估与纠偏。",
+    ksvxHero: {
+      badge: "核心机制 · ksvx/v1.0 · 官方客户端为唯一权威基准",
+      title: "开放 .ksvx 格式与合规官方对比机制",
+      lead: "传统 .ksv 仅含 100 毫秒粗位姿（缺按键输入、3D 速度与集气/小喷/超载状态），不作可靠物理依据、仅作观众辅助复播。我们正式开放内置版本号（schema: ksvx/v1.0）、支持任意采样频率与变步长的全量 JSON 格式 .ksvx 及中立跨引擎对比工具——不公开引擎源码、不触碰游戏内存，任何人都能合规量化对比官方客户端、ReKart 与自研引擎。",
+      pillars: [
+        {
+          num: "01",
+          title: "24 列全量遥测 · 任意频率",
+          body: "完整记录浮点位姿/四元数/3D 速度、7 键按键掩码、漂移集气、氮气槽、小喷/双喷窗口与 V1 超载；支持 32 ms 赛场步长及 60 Hz / 100 Hz / 变步长轨迹，跨频率对比自动按 tMs 时间对齐。",
+        },
+        {
+          num: "02",
+          title: "中立对拍 · 零源码零挂钩",
+          body: "既可直接对比任意两份 .ksvx 文件（任意编程语言或原版客户端采集），也可提取 .ksvx 按键时间轴同步驱动 ReKart 与参赛者外接引擎（--compare-engine），输出结构化逐帧误差报告。",
+        },
+        {
+          num: "03",
+          title: "3D 幽灵叠影 · 公开提交纠偏",
+          body: "通过 --emit-ghost-ksvx 一键合成多车幽灵对比文件，拖入本地 3D 回放工坊即可逐帧定位轨迹分叉点与状态差异，并向仓库提交纯数值差异报告共同校准 ReKart。",
+        },
+      ],
+      commands: [
+        {
+          label: "方式一 · 直接对比任意两份 .ksvx（支持跨频率自动对齐）",
+          cmd: "node arena/cli/rekart-arena.mjs compare-ksvx --ref ./official.ksvx --candidate ./my-engine.ksvx --emit-ghost-ksvx ./diff.ksvx",
+        },
+        {
+          label: "方式二 · 用同一份 .ksvx 按键序列同步驱动 ReKart 与自研引擎三方对拍",
+          cmd: "node arena/cli/rekart-arena.mjs compare-ksvx --ref ./reference.ksvx --byoa-pack ./.rekart-arena-cache --compare-engine ./my-engine-adapter.mjs --emit-ghost-ksvx ./three-way.ksvx",
+        },
+      ],
+      sampleLink: "导出示例 .ksvx →",
+    },
     cards: [
       {
         id: "speed",
-        title: "快约 50 倍的高速训练核心",
-        body: "ReKart 物理引擎专为无头并行训练优化，运行速度约为开源版 KartSim 的 50 倍，普通家用电脑即可高效迭代强化学习与策略模型，并持续面向经典原版桌面客户端逐帧校准。",
+        title: "高速编译型无头训练核心",
+        body: "ReKart 物理引擎专为无头并行训练优化，编译型核心在普通家用电脑上即可高效迭代强化学习与策略模型，并内置单车计时与 8 车碰撞对抗环境，开箱即用。",
       },
       {
         id: "parity",
         title: "ReKart 不是权威基准 · 欢迎更准引擎对比",
-        body: "只有官方原版客户端是唯一权威物理基准，ReKart 不自称零误差——参赛选手完全可能掌握与原版更贴近的引擎实现或发现边界差异。不同引擎表现并不完全一致，因此 ReKart 与 KartSim 严格分榜、绝不混排，且欢迎通过公开 .ksvx 对比报告持续纠偏。",
-      },
-      {
-        id: "verify",
-        title: "开放 .ksvx 格式与合规官方对比机制",
-        body: "传统 .ksv 数据过于有限（仅作观众辅助复播，不作可靠物理依据）。项目正式发布内置版本标识（ksvx/v1.0）、支持任意频率与变步长的开放 JSON 格式 .ksvx（比赛按 32 毫秒运行，但格式不锁定频率，含 7 键输入、位姿、速度、集气、小喷/双喷与超载 24 列状态）及对比工具，不公开源码也不触碰游戏内存，任何人均可基于 .ksvx 对比官方客户端、ReKart 与自研引擎：",
-        command: "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
+        body: "只有官方原版客户端是唯一权威物理基准，ReKart 持续逐帧校准但不自称零误差——参赛选手完全可能掌握与原版更贴近的引擎实现或发现边界差异，欢迎通过公开 .ksvx 对比报告持续纠偏。",
       },
       {
         id: "compliance",
@@ -885,50 +898,9 @@ const ZH_BUNDLE = Object.freeze({
     ],
     verifyFeedbackLink: "提交物理差异反馈 →",
     verifyPackLink: "查看评估工具 →",
-    ksvxSpecLink: "阅读 .ksvx 格式规格 →",
-    diffTitle: "ReKart 与 KartSim 大致差异说明",
-    diffSub: "两套引擎在底层实现、校准目标与接入方式上存在差异，因此平台严格分榜、绝不混排",
-    diffScopeNote: {
-      date: "2026-12-09",
-      label: "对比范围说明",
-      body: "以下对比仅针对截至 2026-12-09 的 GitHub 开源版本 KartSim，并非与 KartSim 项目原作者版本的对比。",
-    },
-    colAspect: "对比维度",
-    colRekart: "ReKart（主榜默认 · 持续校准）",
-    colKartsim: "KartSim（独立分榜）",
-    diffRows: [
-      {
-        aspect: "核心实现与训练速度",
-        rekart: "编译型物理核心，专为后台高速并行训练优化，运行速度约为开源版 KartSim 的 50 倍，普通家用电脑即可快速迭代。",
-        kartsim: "车辆动力学与碰撞由浏览器脚本实现，在脚本层按 2 毫秒切片推进，后台批量训练吞吐明显更低。",
-      },
-      {
-        aspect: "校准目标与权威定位",
-        rekart: "持续面向本赛事目标经典原版桌面客户端校准，但不自称绝对权威，全面开放 .ksvx 对比机制接受社区评估与纠偏。",
-        kartsim: "重建自不同代际的网页发行版本，版本基线与参数规则不同，与目标经典原版桌面客户端存在已知差异。",
-      },
-      {
-        aspect: "覆盖的物理范围",
-        rekart: "覆盖直行转向、连漂集气、小喷/双喷、氮气超载、腾空、3D 轨道、特殊路面、周期性动态障碍物与多车碰撞。",
-        kartsim: "以网页发行包脚本迁移与浏览器实玩为主，未针对本赛事目标桌面客户端做逐帧校准。",
-      },
-      {
-        aspect: "参数来源与接入方式",
-        rekart: "直接读取选手本地提取的官方客户端参数，仓库内置后台单车与 8 车对抗环境，开箱即用。",
-        kartsim: "采用网页版参数合成与不同坐标系，需由选手在本地自行外接后台运行环境，并经适配层转换坐标与接口。",
-      },
-      {
-        aspect: "榜单归属与 .ksvx 评估",
-        rekart: "进入主榜排名；支持导出与导入开放 .ksvx 录像，并可在本地 3D 回放工坊与其他引擎同屏叠影比对。",
-        kartsim: "归入独立分榜（严禁与主榜混排）；支持用同一套 .ksvx 对比工具和复验包实测与原版、ReKart 的逐帧差异。",
-      },
-    ],
-    compareTipBeforeCode: "想把自己的任意物理引擎接入同一套 .ksvx 对比并导出 3D 幽灵叠影文件，在对比命令中传入 ",
-    compareTipCode: "--compare-engine <你的引擎适配模块路径> --emit-ghost-ksvx ./diff.ksvx",
-    compareTipAfterCode: " 即可生成纯数值差异报告与可视化对比录像。",
+    ksvxSpecLink: "阅读 .ksvx 完整规格 →",
     docBanner1: "开放 .ksvx 规格与跨引擎对比流程见 GitHub 仓库 ",
-    docBannerKsvx: "、",
-    docBanner2: "；外部引擎接入规范见 ",
+    docBannerKsvx: " 与 ",
     docBanner3: "；发现与官方客户端的差异请直接前往 ",
     docBannerFeedbackLink: "提交物理差异反馈",
     docBannerEnd: "。",
@@ -1091,15 +1063,9 @@ const EN_BUNDLE = Object.freeze({
   engines: {
     rekart: {
       id: "rekart",
-      buttonLabel: "ReKart Engine (Primary)",
+      buttonLabel: "ReKart Engine",
       shortName: "ReKart Engine",
-      note: "Primary leaderboard running the ReKart physics engine—strictly separated from KartSim with zero cross-ranking.",
-    },
-    kartsim: {
-      id: "kartsim",
-      buttonLabel: "KartSim Engine (Separate Board)",
-      shortName: "KartSim Engine",
-      note: "Dedicated separate leaderboard running KartSim—scored independently and never mixed with the primary board.",
+      note: "All competition boards run on the ReKart headless physics core, with open .ksvx evaluation tools for community calibration.",
     },
   },
   tasFilters: [
@@ -1206,7 +1172,7 @@ const EN_BUNDLE = Object.freeze({
     registrationRules: [
       "No GitHub account required: sign up with a 6-digit email verification code (or sign in with GitHub optionally). Neither your email nor GitHub username is ever shown on the site.",
       "Pick a unique team ID (team) that matches the team field in your submission manifest.",
-      "No need to pick a physics engine at signup—choose ReKart (primary) or KartSim (separate) per submission.",
+      "Overwrite your model anytime or permanently wipe uploaded ciphertexts in one click.",
     ],
     registerEmailLabel: "Email Address (No GitHub Needed)",
     registerEmailPlaceholder: "you@example.com",
@@ -1249,7 +1215,7 @@ const EN_BUNDLE = Object.freeze({
     registerAuthErrorGeneric: "Verification was cancelled or the selected auth provider is not yet configured on the gateway.",
     registerEmailErrorGeneric: "Could not send or verify the email code—please check your address and code and try again.",
     boardsTitle: "Leaderboard Overview",
-    boardsSub: "Select an event below to view its standings (ReKart primary and KartSim separate boards never mix)",
+    boardsSub: "Select an event below to view its standings (5 Time Trial boards · 3 Online 8-Car Battle boards)",
     engineSwitchAria: "Switch physics engine leaderboard",
     boardSwitchAria: "Switch competition leaderboard",
     groupLabelTt: "Time Trial",
@@ -1351,7 +1317,7 @@ const EN_BUNDLE = Object.freeze({
     colEvent: "Format & Event",
     colTrackPool: "Track Pool",
     colScoring: "Format, Qualification & Ranking Rules",
-    colCost: "Point Cost",
+    colCost: "Point Cost (100 pts/day limit)",
     events: [
       {
         stage: "Time Trial",
@@ -1399,7 +1365,7 @@ const EN_BUNDLE = Object.freeze({
         name: "Single Track 8-Car Battle",
         pool: "Village Expressway (1 track)",
         scoring: "Up to 32 active models, 4 tables × 8 cars × 6 daily rounds; new models pass a free TT qualifier first, and when full (32) the bottom 8 defend via an 8-car relegation gauntlet.",
-        cost: "5 pts / update (free TT qualifier)",
+        cost: "5 pts / update",
       },
       {
         stage: "8-Car Battle",
@@ -1407,7 +1373,7 @@ const EN_BUNDLE = Object.freeze({
         name: "Classic 12-Track 8-Car Battle",
         pool: "Classic Speed Random (12-track rotation)",
         scoring: "Up to 32 active models, 6 daily rounds with symmetric grid starts; free 12-track TT qualifier + bottom-8 relegation gauntlet when full; ciphertexts retained long-term.",
-        cost: "5 pts / update (free TT qualifier)",
+        cost: "5 pts / update",
       },
       {
         stage: "8-Car Battle",
@@ -1415,7 +1381,7 @@ const EN_BUNDLE = Object.freeze({
         name: "Hard 19-Track 8-Car Battle",
         pool: "Hard Speed Random (19-track rotation)",
         scoring: "Up to 32 active models, 6 daily rounds with symmetric grid starts; free 19-track TT qualifier + bottom-8 relegation gauntlet when full; ciphertexts retained long-term.",
-        cost: "5 pts / update (free TT qualifier)",
+        cost: "5 pts / update",
       },
     ],
     howTitle: "How · Global Rules & 32-Slot Battle Promotion/Relegation",
@@ -1426,8 +1392,8 @@ const EN_BUNDLE = Object.freeze({
         body: "Fixed 32 ms physics step, nitro Exceed enabled, and official default speed tier.",
       },
       {
-        title: "Karts & Separate Engine Boards",
-        body: "Any regular racing kart is allowed except a small list of invalid placeholder karts (specify official kartId only; no custom kart params). ReKart and KartSim stay strictly separated.",
+        title: "Karts & Official Parameters",
+        body: "Any regular racing kart is allowed except a small list of invalid placeholder karts (specify official kartId only; no custom kart params).",
       },
       {
         title: "6-Tier Adaptive Divisions (Top-Down Fill)",
@@ -1525,10 +1491,10 @@ const EN_BUNDLE = Object.freeze({
   quickstart: {
     pageTitle: "Start Training",
     pageSub: "Free to enter, runs on a regular desktop PC, and framework-agnostic (export standard ONNX). Copy the prompt below into your local AI assistant to set up your environment, launch the local workbench, and pass your first template in ~10 minutes.",
-    flowAria: "Four-step training and submission flow: Prepare local track data, Train on your chosen engine, Run local pre-flight checks, Encrypt and upload",
+    flowAria: "Four-step training and submission flow: Prepare local track data, Train your model locally, Run local pre-flight checks, Encrypt and upload",
     flowSteps: [
       { title: "1. Prepare Track Data", sub: "Demo pack or Official Client parse" },
-      { title: "2. Train Your Model", sub: "ReKart primary / KartSim board" },
+      { title: "2. Train Your Model", sub: "ReKart high-speed headless core" },
       { title: "3. Local Pre-Flight", sub: "Size, speed & format checks" },
       { title: "4. Encrypted Upload", sub: "Local encryption, cloud judging" },
     ],
@@ -1547,7 +1513,7 @@ const EN_BUNDLE = Object.freeze({
         "2. Check local Node.js and run `node arena/cli/rekart-arena.mjs init --demo` first. Then proactively ask whether I already have the compatible classic PC client installed—if I do not, follow the Compatibility Notice at the top of root README.md to clearly tell me the exact free classic PC game edition and guide me to download and install it from its official publisher website (distinguishing the classic PC edition from newer spin-offs/mobile), explain the local official-track physics conversion flow (`arena/byoa/BYOA-SCHEMA.md`), and note that community setup help is available on Discord and GitHub Discussions;",
         "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to verify format, compute-budget, and determinism checks (note: `verify` is a 64-step smoke check only, not a full-lap finish test; once we build or train a real submission, validate full-race completion across multiple official tracks via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track <trackId> --steps 9000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
         "4. Optionally launch the Local Training Control Panel & 3D Replay Studio via `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/ — note built-in `train` is a minimal workflow scaffold rather than a competitive baseline; the dashboard also auto-discovers custom PyTorch `metrics.jsonl` runs and marks karts missing `model.1s` as `(white-box)` when local art is configured);",
-        `5. Briefly explain the sampler inputs and model outputs (without prescribing a model architecture), guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux), and help me train a model (or migrate an existing KartSim model), run \`prepare\`, verify full-lap completion, and prepare for encrypted upload.`,
+        `5. Briefly explain the sampler inputs and model outputs (without prescribing a model architecture), guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux), and help me train a model, run \`prepare\`, verify full-lap completion, and prepare for encrypted upload.`,
       ].join("\n"),
     workbench: {
       title: "What Does Local Training Look Like? Built-In Dashboard + 3D Replay Studio",
@@ -1570,21 +1536,13 @@ const EN_BUNDLE = Object.freeze({
       overlayTag: "Sensor Overlay · 7-Key HUD",
     },
     engineSpeedCallout: {
-      title: "~50× Faster & Continuously Calibrated: Iterate Locally on ReKart First",
-      body: "The ReKart physics engine runs roughly 50× faster than open-source KartSim on an everyday desktop PC and is continuously calibrated against the classic original client. Note: the Official Client is the sole authoritative physics ground truth—ReKart is not an infallible oracle, and we ship the open .ksvx replay format & diff tools so anyone can compare against the original client or their own engine.",
-      linkText: "Explore Engine Positioning, .ksvx Comparison & Differences →",
-    },
-    speedChart: {
-      title: "Same Training Steps · Wall-Clock Time",
-      badge: "~50× faster",
-      rekartLabel: "ReKart",
-      rekartValue: "~1 hr",
-      kartsimLabel: "KartSim",
-      kartsimValue: "~50 hrs (~2 days)",
+      title: "High-Speed Headless Core · Continuously Calibrated with Open .ksvx Evaluation",
+      body: "The ReKart compiled physics core is built for fast parallel training on everyday desktop PCs and undergoes ongoing calibration against the classic original client. Note: the Official Client is the sole authoritative physics ground truth—ReKart is not an infallible oracle, and we ship the open .ksvx replay format & compliant diff tools so anyone can compare against the original client or their own engine.",
+      linkText: "Explore Physics Engine & Open .ksvx Comparison →",
     },
     migration: {
       title: "Already Have a KartSim Model? Migrating to ReKart Costs Very Little",
-      summary: "If you already trained a model on KartSim, there is no need to start over—three reasons make moving to the primary ReKart board nearly effortless:",
+      summary: "If you already trained a model on KartSim, there is no need to start over—three reasons make moving to ReKart nearly effortless:",
       reasons: [
         {
           title: "Same Interface & 7-Key Action Space",
@@ -1595,11 +1553,11 @@ const EN_BUNDLE = Object.freeze({
           body: "Both share classic kart-racing mechanics (launch, steering, drift charge, mini-boost, nitro, and Exceed), letting your existing KartSim weights warm-start directly.",
         },
         {
-          title: "~50× Speed Makes Fine-Tuning Fast",
-          body: "With ~50× faster simulation throughput in ReKart, a brief local fine-tuning pass on your existing weights quickly adapts to minor feel differences and pushes scores higher.",
+          title: "Fast Headless Fine-Tuning",
+          body: "With ReKart's high-throughput headless simulation, a brief local fine-tuning pass on your existing weights quickly adapts to minor feel differences and pushes scores higher.",
         },
       ],
-      linkToEngine: "Compare Engine Differences →",
+      linkToEngine: "Explore Physics Engine & .ksvx Evaluation →",
       linkToTrain: "Copy AI Prompt to Start →",
     },
     limitsTitle: "What Do You Actually Submit? Sampler, Model I/O & Compute Caps",
@@ -1668,7 +1626,7 @@ const EN_BUNDLE = Object.freeze({
         summary: "High-speed parallel local training with minimal state (minimal_state), 1D rays (lidar_1d), top-down grid (grid_2d), or any custom sampler you write.",
       },
     ],
-    docBannerBefore: "Complete CLI steps (init, prepare, verify, pack & encrypted upload), sampler/model schemas, local asset layout, and KartSim integration docs are in GitHub: ",
+    docBannerBefore: "Complete CLI steps (init, prepare, verify, pack & encrypted upload), sampler/model schemas, and local asset layout docs are in GitHub: ",
     docBannerSep: ", ",
     docBannerEnd: ".",
   },
@@ -1728,23 +1686,50 @@ const EN_BUNDLE = Object.freeze({
   },
   engine: {
     pageTitle: "Physics Engine",
-    pageSub: "The Official Client is the sole authoritative physics ground truth. ReKart is a ~50× faster, continuously calibrated primary-board engine—not an infallible authority—and competitors may own engines even closer to the original game. We release the open .ksvx format and comparison tools alongside the engine for transparent evaluation.",
+    pageSub: "The Official Client is the sole authoritative physics ground truth. ReKart is a high-speed, continuously calibrated headless physics core—not an infallible authority—and competitors may own engines even closer to the original game. We spotlight our open .ksvx format and compliant official comparison tools for transparent evaluation.",
+    ksvxHero: {
+      badge: "Core Mechanism · ksvx/v1.0 · Official Client Ground Truth",
+      title: "Open .ksvx Format & Compliant Official Comparison Mechanism",
+      lead: "Legacy .ksv carries only 100 ms coarse poses (missing key inputs, 3D velocities, and drift/boost/Exceed states), so it is kept strictly for casual classic-client viewing rather than physics judging. We publish the open versioned JSON format .ksvx (schema: ksvx/v1.0, arbitrary fixed or variable sampling frequencies) plus neutral evaluation tools—zero engine source leaks, zero memory hooks—so anyone can benchmark the Official Client, ReKart, and custom engines fairly.",
+      pillars: [
+        {
+          num: "01",
+          title: "24-Field Telemetry · Any Frequency",
+          body: "Records full float pose/quaternion/3D velocity, 7-key input mask, drift gauge, nitro slots, mini/double-boost windows, and V1 Exceed; supports 32 ms competition ticks as well as 60 Hz, 100 Hz, or variable-dt captures with automatic tMs time alignment.",
+        },
+        {
+          num: "02",
+          title: "Neutral Diffing · Zero Source / Hooks",
+          body: "Compare any two .ksvx files directly (from any language or Official Client capture), or replay a reference .ksvx input timeline through ReKart and your own engine adapter (--compare-engine) for structured per-frame error reports.",
+        },
+        {
+          num: "03",
+          title: "3D Ghost Overlays · Open Calibration",
+          body: "Export synchronized multi-car ghost replays via --emit-ghost-ksvx, inspect exact divergence points frame-by-frame in the local 3D Replay Studio, and file pure-data diff reports to help calibrate ReKart.",
+        },
+      ],
+      commands: [
+        {
+          label: "Mode 1 · Direct .ksvx vs .ksvx comparison (auto time-aligned across frequencies)",
+          cmd: "node arena/cli/rekart-arena.mjs compare-ksvx --ref ./official.ksvx --candidate ./my-engine.ksvx --emit-ghost-ksvx ./diff.ksvx",
+        },
+        {
+          label: "Mode 2 · Replay one .ksvx input timeline on ReKart + your own engine adapter",
+          cmd: "node arena/cli/rekart-arena.mjs compare-ksvx --ref ./reference.ksvx --byoa-pack ./.rekart-arena-cache --compare-engine ./my-engine-adapter.mjs --emit-ghost-ksvx ./three-way.ksvx",
+        },
+      ],
+      sampleLink: "Export Sample .ksvx →",
+    },
     cards: [
       {
         id: "speed",
-        title: "~50× Faster Headless Training Core",
-        body: "ReKart is engineered for high-throughput headless training (~50× faster than open-source KartSim on an everyday desktop PC) while undergoing continuous frame-by-frame calibration against the classic desktop client.",
+        title: "High-Speed Compiled Headless Core",
+        body: "ReKart is engineered for high-throughput headless parallel training on everyday desktop PCs, with built-in solo time-trial and 8-car collision battle runners out of the box.",
       },
       {
         id: "parity",
         title: "Not an Authoritative Oracle · Open to Better Engines",
-        body: "Only the Official Client is the authoritative ground truth; ReKart does not claim zero error, and competitors may have engines that match the original client even better on specific edge cases. Because engines behave differently, ReKart and KartSim stay on strictly separate boards, and open .ksvx diff reports drive ongoing calibration.",
-      },
-      {
-        id: "verify",
-        title: "Open .ksvx Format & Compliant Engine Evaluation",
-        body: "Legacy .ksv carries too little data for reliable physics judging (kept strictly for casual classic-client viewing). We publish the open .ksvx JSON format with built-in schema versioning (ksvx/v1.0) and arbitrary-frequency / variable-dt support (competition runs at 32 ms, while .ksvx is frequency-agnostic with full 24-field state + 7-key inputs) plus zero-hook comparison tools so anyone can evaluate ReKart against the original client or their own engine without engine source code:",
-        command: "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
+        body: "Only the Official Client is the authoritative ground truth; ReKart is calibrated frame-by-frame without claiming zero error—competitors may own engines closer to the original client on edge cases, and open .ksvx diff reports drive ongoing calibration.",
       },
       {
         id: "compliance",
@@ -1754,50 +1739,9 @@ const EN_BUNDLE = Object.freeze({
     ],
     verifyFeedbackLink: "Submit Physics Diff Report →",
     verifyPackLink: "Browse Evaluation Tools →",
-    ksvxSpecLink: "Read .ksvx Format Spec →",
-    diffTitle: "ReKart vs KartSim: Key Differences",
-    diffSub: "Implementation architecture, target release baseline, and integration workflows differ—so leaderboards stay strictly separate",
-    diffScopeNote: {
-      date: "2026-12-09",
-      label: "Comparison Scope Notice",
-      body: "This comparison applies strictly to the open-source GitHub version of KartSim as of 2026-12-09, and is NOT a comparison against the original KartSim author's own version.",
-    },
-    colAspect: "Dimension",
-    colRekart: "ReKart (Primary · Calibrated)",
-    colKartsim: "KartSim (Separate Board)",
-    diffRows: [
-      {
-        aspect: "Core & Training Speed",
-        rekart: "Compiled native physics core optimized for fast headless parallel training—~50× faster than open-source KartSim on everyday desktop hardware.",
-        kartsim: "Vehicle dynamics and collision implemented in browser scripting with 2 ms internal slicing, yielding much lower batch training throughput.",
-      },
-      {
-        aspect: "Calibration Target & Authority",
-        rekart: "Continuously calibrated against the target classic desktop client without claiming infallibility; open .ksvx diffing welcomes community audits and fixes.",
-        kartsim: "Rebuilt from a different-generation web release with different baseline parameters; known differences against the target desktop client exist.",
-      },
-      {
-        aspect: "Physics Coverage",
-        rekart: "Covers steering, chain drifting, mini/double boost, Exceed, airtime, 3D rails, special surfaces, periodic moving obstacles, and multi-car collisions.",
-        kartsim: "Focused on web-bundle script migration and browser play rather than frame-by-frame calibration against the target desktop client.",
-      },
-      {
-        aspect: "Parameters & Setup",
-        rekart: "Consumes locally extracted official client physics directly; ships built-in headless single-car and 8-car battle runners out of the box.",
-        kartsim: "Uses web-edition parameter synthesis and a different coordinate convention; requires attaching an external local runner through an adapter layer.",
-      },
-      {
-        aspect: "Leaderboard & .ksvx Evaluation",
-        rekart: "Competes on the primary leaderboard; exports/imports open .ksvx replays for quantitative diffing and 3D ghost overlays against other engines.",
-        kartsim: "Competes on an isolated separate board (never mixed with primary); supports identical .ksvx & vector checks against ReKart and custom engines.",
-      },
-    ],
-    compareTipBeforeCode: "To benchmark ANY custom physics engine on the same .ksvx sequence and export a 3D ghost diff, pass ",
-    compareTipCode: "--compare-engine <path-to-adapter> --emit-ghost-ksvx ./diff.ksvx",
-    compareTipAfterCode: " to generate a numeric diff report and visual ghost comparison file.",
+    ksvxSpecLink: "Read Full .ksvx Spec →",
     docBanner1: "Open .ksvx spec and cross-engine evaluation live in ",
     docBannerKsvx: " and ",
-    docBanner2: "; external engine adapter docs live in ",
     docBanner3: "; report discrepancies against the Official Client via ",
     docBannerFeedbackLink: "Submit Physics Diff Report",
     docBannerEnd: ".",
@@ -1960,15 +1904,9 @@ const KO_BUNDLE = Object.freeze({
   engines: {
     rekart: {
       id: "rekart",
-      buttonLabel: "ReKart 엔진 (메인 순위표)",
+      buttonLabel: "ReKart 엔진",
       shortName: "ReKart 엔진",
-      note: "ReKart 물리 엔진 기반 메인 순위표입니다. KartSim 순위표와 엄격히 분리되어 혼합 집계하지 않습니다.",
-    },
-    kartsim: {
-      id: "kartsim",
-      buttonLabel: "KartSim 엔진 (독립 순위표)",
-      shortName: "KartSim 엔진",
-      note: "KartSim 물리 엔진 전용 독립 순위표입니다. 단독 집계되며 메인 순위표와 절대 혼합되지 않습니다.",
+      note: "모든 대회 순위표는 ReKart 고속 물리 코어에서 실행되며 개방형 .ksvx 비교 도구로 지속 보정합니다.",
     },
   },
   tasFilters: [
@@ -2075,7 +2013,7 @@ const KO_BUNDLE = Object.freeze({
     registrationRules: [
       "GitHub 계정 없이도 일반 이메일 6자리 인증 코드로 바로 참가할 수 있습니다(GitHub 로그인도 선택 가능). 이메일과 계정은 웹사이트에 절대 공개되지 않습니다.",
       "대회 전체에서 고유한 팀 식별자(team)만 설정하면 되며, 추후 모델 제출 매니페스트의 team 필드와 일치해야 합니다.",
-      "신청 시 물리 엔진을 미리 고정할 필요 없이, 모델 제출 시 ReKart 메인 순위표나 KartSim 독립 순위표를 자유롭게 선택할 수 있습니다.",
+      "언제든 새 모델로 덮어쓰거나 업로드된 암호문을 원클릭으로 영구 파기할 수 있습니다.",
     ],
     registerEmailLabel: "이메일 주소 (GitHub 불필요)",
     registerEmailPlaceholder: "you@example.com",
@@ -2118,7 +2056,7 @@ const KO_BUNDLE = Object.freeze({
     registerAuthErrorGeneric: "인증이 취소되었거나 게이트웨이에 해당 로그인 설정이 아직 완료되지 않았습니다.",
     registerEmailErrorGeneric: "이메일 인증 코드 전송 또는 확인에 실패했습니다. 주소와 코드를 확인 후 다시 시도해 주세요.",
     boardsTitle: "순위표 개요",
-    boardsSub: "아래에서 종목을 선택해 해당 순위표를 확인하세요 (ReKart와 KartSim은 엄격 분리)",
+    boardsSub: "아래에서 종목을 선택해 해당 순위표를 확인하세요 (타임어택 5종 · 8인 대결 3종)",
     engineSwitchAria: "물리 엔진 순위표 전환",
     boardSwitchAria: "대회 순위표 전환",
     groupLabelTt: "타임어택",
@@ -2220,7 +2158,7 @@ const KO_BUNDLE = Object.freeze({
     colEvent: "방식 및 종목",
     colTrackPool: "트랙 범위",
     colScoring: "진행 · 예선 및 순위 산정 방식",
-    colCost: "포인트 소모",
+    colCost: "포인트 소모 (1일 100포인트 제한)",
     events: [
       {
         stage: "타임어택",
@@ -2268,7 +2206,7 @@ const KO_BUNDLE = Object.freeze({
         name: "단일 트랙 8인 대결",
         pool: "빌리지 고가의 질주 (1트랙)",
         scoring: "최대 32강 활성 풀, 매일 4테이블 × 8대 × 6라운드. 신규 제출은 무료 타임어택 예선 통과 후 32석 만석 시 하위 8석과 8인 승강전 진행.",
-        cost: "모델 갱신 5포인트 (무료 예선)",
+        cost: "모델 갱신 5포인트",
       },
       {
         stage: "8인 대결",
@@ -2276,7 +2214,7 @@ const KO_BUNDLE = Object.freeze({
         name: "클래식 12트랙 8인 대결",
         pool: "클래식 스피드 랜덤 (12트랙 순환)",
         scoring: "최대 32강 활성 풀, 매일 6라운드 대칭 순환. 무료 12트랙 타임어택 예선 + 32석 만석 시 하위 8석 승강전, 암호문 장기 보관.",
-        cost: "모델 갱신 5포인트 (무료 예선)",
+        cost: "모델 갱신 5포인트",
       },
       {
         stage: "8인 대결",
@@ -2284,7 +2222,7 @@ const KO_BUNDLE = Object.freeze({
         name: "어려움 19트랙 8인 대결",
         pool: "어려움 랜덤 (19트랙 순환)",
         scoring: "최대 32강 활성 풀, 매일 6라운드 대칭 순환. 무료 19트랙 타임어택 예선 + 32석 만석 시 하위 8석 승강전, 암호문 장기 보관.",
-        cost: "모델 갱신 5포인트 (무료 예선)",
+        cost: "모델 갱신 5포인트",
       },
     ],
     howTitle: "어떻게 · 공통 규정 및 32강 대결 승강전",
@@ -2295,8 +2233,8 @@ const KO_BUNDLE = Object.freeze({
         body: "32밀리초 고정 물리 스텝, 부스터 익시드 활성화, 공식 기본 속도 채널 고정.",
       },
       {
-        title: "카트 및 엔진 분리 순위표",
-        body: "소수의 비정상 더미 카트를 제외한 모든 일반 스피드 카트 허용(공식 kartId만 기재, 임의 차량 파라미터 불가). ReKart 메인 순위표와 KartSim 독립 순위표는 절대 혼합하지 않습니다.",
+        title: "카트 및 공식 파라미터 규정",
+        body: "소수의 비정상 더미 카트를 제외한 모든 일반 스피드 카트 허용(공식 kartId만 기재, 임의 차량 파라미터 불가).",
       },
       {
         title: "6단계 적응형 티어 (표본 소수 시 상위 우선)",
@@ -2394,10 +2332,10 @@ const KO_BUNDLE = Object.freeze({
   quickstart: {
     pageTitle: "훈련 시작",
     pageSub: "참가비 무료, 일반 PC에서 실행 가능하며 표준 ONNX로 내보낼 수 있다면 프레임워크 제한이 없습니다. 아래 프롬프트를 로컬 AI 코딩 도구에 붙여넣으면 약 10분 만에 환경 구축과 로컬 작업대 실행까지 완료할 수 있습니다.",
-    flowAria: "4단계 훈련 및 제출 절차: 로컬 트랙 데이터 준비, 엔진 선택 및 모델 훈련, 로컬 사전 점검, 암호화 업로드",
+    flowAria: "4단계 훈련 및 제출 절차: 로컬 트랙 데이터 준비, 로컬 모델 훈련, 로컬 사전 점검, 암호화 업로드",
     flowSteps: [
       { title: "① 로컬 트랙 데이터 준비", sub: "데모 팩 또는 공식 클라이언트 파싱" },
-      { title: "② 엔진 선택 및 훈련", sub: "ReKart 메인 / KartSim 독립" },
+      { title: "② 로컬 모델 훈련", sub: "ReKart 고속 헤드리스 코어" },
       { title: "③ 로컬 원클릭 점검", sub: "용량·지연·포맷 사전 검증" },
       { title: "④ 암호화 제출 평가", sub: "로컬 암호화 후 클라우드 평가" },
     ],
@@ -2416,7 +2354,7 @@ const KO_BUNDLE = Object.freeze({
         "2. 로컬 Node.js 환경을 점검하고 먼저 `node arena/cli/rekart-arena.mjs init --demo` 로 데모 데이터를 초기화한 뒤, 호환되는 클래식 PC 클라이언트가 설치되어 있는지 물어봐 주세요. 아직 없다면 루트 README.md 상단의 호환 안내에 따라 정확한 무료 클래식 PC 버전 게임명을 알려주고 공식 배급사 웹사이트에서 직접 다운로드·설치하도록 안내해 주세요(신작/모바일 버전과 구분). 설치 후 `arena/byoa/BYOA-SCHEMA.md` 절차 및 Discord/GitHub Discussions 도움 채널도 함께 안내해 주세요.",
         "3. `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 를 실행해 형식·예산·결정성 사전 검증을 확인해 주세요(참고: `verify`는 64스텝 스모크 테스트이며 완주 검증이 아닙니다. 직접 모델을 훈련하거나 구성한 뒤에는 `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track <트랙ID> --steps 9000 --no-serve --json` 으로 여러 공식 트랙 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
         "4. 훈련 진행률과 3D 리플레이를 보려면 `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/) 로컬 훈련 제어판을 실행할 수 있습니다(내장 `train`은 경쟁용 기준선이 아닌 최소 워크플로우 스캐폴드이며, 커스텀 PyTorch `metrics.jsonl`과 로컬 언팩 아트 기반 3D 리플레이를 지원하고 `model.1s`가 없는 카트는 드롭다운에 화이트박스로 표시됩니다).",
-        `5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고(알고리즘/모델 구조는 제한하지 않음), 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내한 뒤(Windows/macOS/Linux 자동 인식), 모델 훈련(또는 기존 KartSim 모델 이식), \`prepare\` 패키징, 다중 트랙 완주 검증 및 암호화 업로드 준비를 도와주세요.`,
+        `5. 통과 후 샘플러 입력과 모델 출력 경계를 간략히 설명하고(알고리즘/모델 구조는 제한하지 않음), 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내한 뒤(Windows/macOS/Linux 자동 인식), 모델 훈련, \`prepare\` 패키징, 다중 트랙 완주 검증 및 암호화 업로드 준비를 도와주세요.`,
       ].join("\n"),
     workbench: {
       title: "로컬 훈련은 어떻게 생겼을까요? 내장 제어판 + 3D 리플레이 스튜디오",
@@ -2439,21 +2377,13 @@ const KO_BUNDLE = Object.freeze({
       overlayTag: "센서 오버레이 · 7키 HUD",
     },
     engineSpeedCallout: {
-      title: "약 50배 빠르고 지속 보정되는 엔진: 로컬에서는 ReKart 우선 반복 권장",
-      body: "ReKart 물리 엔진은 일반 PC에서도 오픈소스 KartSim 대비 약 50배 빠르게 동작하며 클래식 원본 클라이언트에 맞춰 지속적으로 보정됩니다. 단, 공식 원본 클라이언트가 유일한 권위 물리 기준이며 ReKart는 절대적 권위를 자처하지 않습니다—개방형 .ksvx 비교 도구로 원본이나 자체 엔진과 직접 대조할 수 있습니다.",
-      linkText: "엔진 위상, .ksvx 비교 도구 및 차이점 보기 →",
-    },
-    speedChart: {
-      title: "동일 훈련 스텝 · 소요 시간 비교 예시",
-      badge: "약 50× 빠름",
-      rekartLabel: "ReKart",
-      rekartValue: "약 1시간",
-      kartsimLabel: "KartSim",
-      kartsimValue: "약 50시간 (약 2일)",
+      title: "고속 컴파일형 헤드리스 코어 · 개방형 .ksvx로 공식 클라이언트 지속 보정",
+      body: "ReKart 물리 엔진은 일반 PC에서도 고속 병렬 강화학습·전략 훈련을 돌릴 수 있도록 최적화되었으며 클래식 원본 클라이언트에 맞춰 지속적으로 보정됩니다. 단, 공식 원본 클라이언트가 유일한 권위 물리 기준이며 ReKart는 절대적 권위를 자처하지 않습니다—개방형 .ksvx 비교 도구로 원본이나 자체 엔진과 직접 대조할 수 있습니다.",
+      linkText: "물리 엔진 및 개방형 .ksvx 비교 메커니즘 보기 →",
     },
     migration: {
       title: "기존 KartSim 모델이 있나요? ReKart로 이식하는 비용은 매우 작습니다",
-      summary: "이미 KartSim에서 훈련한 모델이 있다면 처음부터 다시 만들 필요가 없습니다. 아래 3가지 이유로 매우 가볍게 ReKart 메인 순위표로 옮길 수 있습니다:",
+      summary: "이미 KartSim에서 훈련한 모델이 있다면 처음부터 다시 만들 필요가 없습니다. 아래 3가지 이유로 매우 가볍게 ReKart로 옮길 수 있습니다:",
       reasons: [
         {
           title: "동일한 인터페이스와 7키 액션 공간",
@@ -2464,11 +2394,11 @@ const KO_BUNDLE = Object.freeze({
           body: "출발, 조향, 드리프트 게이지, 순부, 부스터, 익시드 등 핵심 메커니즘이 같은 뿌리에서 출발하므로 기존 KartSim 가중치를 그대로 초기값(웜스타트)으로 활용할 수 있습니다.",
         },
         {
-          title: "약 50배 속도로 짧은 미세조정만 거치면 적응",
-          body: "ReKart의 약 50배 빠른 훈련 처리량 덕분에 기존 가중치를 로컬에서 짧게 미세조정(파인튜닝)하기만 해도 세부 감각 차이를 빠르게 메우고 기록을 더 끌어올릴 수 있습니다.",
+          title: "고속 헤드리스 시뮬레이션으로 단기 미세조정 완료",
+          body: "ReKart의 고속 병렬 훈련 처리량 덕분에 기존 가중치를 로컬에서 짧게 미세조정(파인튜닝)하기만 해도 세부 감각 차이를 빠르게 메우고 기록을 더 끌어올릴 수 있습니다.",
         },
       ],
-      linkToEngine: "엔진 차이점 자세히 보기 →",
+      linkToEngine: "물리 엔진 및 .ksvx 비교 메커니즘 보기 →",
       linkToTrain: "AI 프롬프트 복사해 바로 시작 →",
     },
     limitsTitle: "무엇을 제출하나요? 샘플러·모델 입출력 경계 및 연산 상한",
@@ -2537,7 +2467,7 @@ const KO_BUNDLE = Object.freeze({
         summary: "최소 상태(minimal_state), 1D 거리 레이(lidar_1d), 탑다운 그리드(grid_2d) 및 사용자 정의 샘플러를 자유롭게 교체할 수 있는 고속 병렬 훈련 환경입니다.",
       },
     ],
-    docBannerBefore: "전체 명령어 단계(초기화·조립·검증·패키징·암호화 업로드), 제출 스키마, 로컬 클라이언트 자산 규격 및 KartSim 연동 문서는 GitHub 저장소에 수록되어 있습니다: ",
+    docBannerBefore: "전체 명령어 단계(초기화·조립·검증·패키징·암호화 업로드), 제출 스키마 및 로컬 클라이언트 자산 규격 문서는 GitHub 저장소에 수록되어 있습니다: ",
     docBannerSep: ", ",
     docBannerEnd: ".",
   },
@@ -2597,23 +2527,50 @@ const KO_BUNDLE = Object.freeze({
   },
   engine: {
     pageTitle: "물리 엔진",
-    pageSub: "공식 원본 클라이언트가 유일한 권위 물리 기준입니다. ReKart는 약 50배 빠른 고속 훈련과 지속 보정에 초점을 맞춘 메인 순위표 엔진이며 절대적 권위가 아닙니다—참가자가 더 정확한 엔진을 보유할 수도 있습니다. 개방형 .ksvx 규격과 비교 도구를 엔진과 함께 공개합니다.",
+    pageSub: "공식 원본 클라이언트가 유일한 권위 물리 기준입니다. ReKart는 고속 헤드리스 훈련과 지속 보정에 초점을 맞춘 대회 물리 코어이며 절대적 권위가 아닙니다—참가자가 더 정확한 엔진을 보유할 수도 있습니다. 개방형 .ksvx 규격과 합법적 공식 비교 메커니즘을 중심에 두고 전면 공개합니다.",
+    ksvxHero: {
+      badge: "핵심 메커니즘 · ksvx/v1.0 · 공식 클라이언트 유일 권위",
+      title: "개방형 .ksvx 규격 및 합법적 공식 비교 메커니즘",
+      lead: "기존 .ksv는 100ms 저빈도 위치만 담아(키 입력·3D 속도·게이지·부스터 상태 누락) 물리 검증 근거로 쓰지 않으며 관전 보조 용도에 한합니다. 본 프로젝트는 내장 버전(schema: ksvx/v1.0)과 임의 샘플링 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx 및 중립 비교 도구를 공개하여 소스 공개나 메모리 후킹 없이 누구나 공식 클라이언트·ReKart·자체 엔진을 정량 평가할 수 있습니다.",
+      pillars: [
+        {
+          num: "01",
+          title: "24개 전체 물리 필드 · 임의 주파수",
+          body: "부동소수점 위치·사원수·3D 속도, 7키 입력 마스크, 드리프트 게이지, 부스터 슬롯, 순부/더블부스터 창 및 V1 익시드를 기록하며 32ms뿐 아니라 60Hz·100Hz·가변 스텝도 tMs 기준으로 자동 정렬 비교합니다.",
+        },
+        {
+          num: "02",
+          title: "중립 교차 비교 · 무소스·무후킹",
+          body: "임의의 두 .ksvx 파일을 직접 대조하거나(언어/엔진 무관), 기준 .ksvx의 키 입력 타임라인으로 ReKart와 자체 엔진 어댑터(--compare-engine)를 동시 주행시켜 프레임별 정량 오차 보고서를 생성합니다.",
+        },
+        {
+          num: "03",
+          title: "3D 고스트 겹쳐보기 · 커뮤니티 보정",
+          body: "--emit-ghost-ksvx로 다중 차량 고스트 비교 파일을 내보내 로컬 3D 리플레이 스튜디오에서 분기 지점을 프레임 단위로 확인하고 순수 수치 차이 보고서로 ReKart 보정에 기여할 수 있습니다.",
+        },
+      ],
+      commands: [
+        {
+          label: "방식 1 · 임의의 두 .ksvx 직접 비교 (주파수 상이 시 시간 자동 정렬)",
+          cmd: "node arena/cli/rekart-arena.mjs compare-ksvx --ref ./official.ksvx --candidate ./my-engine.ksvx --emit-ghost-ksvx ./diff.ksvx",
+        },
+        {
+          label: "방식 2 · 동일 .ksvx 키 입력으로 ReKart와 자체 엔진 동시 비교",
+          cmd: "node arena/cli/rekart-arena.mjs compare-ksvx --ref ./reference.ksvx --byoa-pack ./.rekart-arena-cache --compare-engine ./my-engine-adapter.mjs --emit-ghost-ksvx ./three-way.ksvx",
+        },
+      ],
+      sampleLink: "샘플 .ksvx 내보내기 →",
+    },
     cards: [
       {
         id: "speed",
-        title: "약 50배 빠른 고속 훈련 코어",
-        body: "ReKart 물리 엔진은 백그라운드 병렬 훈련에 최적화되어 오픈소스 KartSim 대비 약 50배 빠르게 동작하며, 클래식 원본 데스크톱 클라이언트에 맞춰 지속적으로 보정됩니다.",
+        title: "고속 컴파일형 헤드리스 훈련 코어",
+        body: "ReKart 물리 엔진은 백그라운드 병렬 훈련에 최적화되어 일반 PC에서도 빠르게 강화학습·전략 모델을 반복 학습할 수 있으며, 단일 타임어택과 8인 충돌 대결 환경을 기본 내장합니다.",
       },
       {
         id: "parity",
         title: "절대 권위가 아님 · 더 정확한 엔진과의 비교 환영",
-        body: "공식 원본 클라이언트만이 유일한 권위 물리 기준이며, ReKart는 무오류를 자처하지 않습니다. 참가자가 특정 구간에서 더 정확한 자체 엔진을 보유하거나 편차를 발견할 수 있으므로 KartSim과 순위표를 엄격히 분리하고 개방형 .ksvx 비교 제보를 통해 지속 보정합니다.",
-      },
-      {
-        id: "verify",
-        title: "개방형 .ksvx 규격 및 합법적 교차 평가 메커니즘",
-        body: "기존 .ksv는 정보가 지나치게 제한적이어서 물리 검증 근거로 삼지 않으며 관전 보조 용도로만 제공합니다. 대신 내장 버전(ksvx/v1.0)과 임의 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx(대회는 32ms 기준이나 포맷 자체는 주파수 비고정, 24개 전체 물리 필드 + 7키 입력)와 비교 도구를 공개해 소스 공개나 메모리 후킹 없이도 원본 클라이언트·ReKart·자체 엔진을 정량 평가할 수 있습니다:",
-        command: "node arena/verify-physics/compare-ksvx.mjs --ref ./reference.ksvx",
+        body: "공식 원본 클라이언트만이 유일한 권위 물리 기준이며, ReKart는 무오류를 자처하지 않습니다. 참가자가 특정 구간에서 더 정확한 자체 엔진을 보유하거나 편차를 발견할 수 있으며 개방형 .ksvx 비교 제보를 통해 지속 보정합니다.",
       },
       {
         id: "compliance",
@@ -2623,50 +2580,9 @@ const KO_BUNDLE = Object.freeze({
     ],
     verifyFeedbackLink: "물리 차이 제보하기 →",
     verifyPackLink: "평가 도구 살펴보기 →",
-    ksvxSpecLink: ".ksvx 규격 문서 보기 →",
-    diffTitle: "ReKart와 KartSim의 개략적 차이 안내",
-    diffSub: "구현 구조, 보정 기준, 연동 방식에 차이가 있으므로 두 엔진의 순위표를 엄격히 분리 운영합니다",
-    diffScopeNote: {
-      date: "2026-12-09",
-      label: "비교 범위 안내",
-      body: "아래 비교는 2026-12-09 기준 GitHub 오픈소스 버전 KartSim을 대상으로 한 것이며, KartSim 프로젝트 원작자 버전과의 비교가 아닙니다.",
-    },
-    colAspect: "비교 항목",
-    colRekart: "ReKart (메인 기본 · 지속 보정)",
-    colKartsim: "KartSim (독립 순위표)",
-    diffRows: [
-      {
-        aspect: "핵심 구현 및 훈련 속도",
-        rekart: "백그라운드 고속 병렬 훈련에 최적화된 컴파일형 물리 코어로, 일반 PC에서도 오픈소스 KartSim 대비 약 50배 빠르게 반복 훈련할 수 있습니다.",
-        kartsim: "차량 동역학 및 충돌이 브라우저 스크립트로 구현되어 2 ms 슬라이스로 순환 실행되므로 배치 훈련 처리량이 현저히 낮습니다.",
-      },
-      {
-        aspect: "보정 대상 및 권위 위상",
-        rekart: "목표 클래식 데스크톱 클라이언트에 맞춰 지속적으로 보정되나 절대 권위를 자처하지 않으며, 개방형 .ksvx 비교 도구로 커뮤니티 검증과 수정을 환영합니다.",
-        kartsim: "다른 세대의 웹 배포 버전을 기반으로 재구현되어 기준 파라미터가 다르며, 목표 데스크톱 원본 클라이언트와 알려진 차이가 존재합니다.",
-      },
-      {
-        aspect: "지원 물리 범위",
-        rekart: "직진·조향, 연속 드리프트 게이지, 순부/듀얼부스터, 익시드, 점프·체공, 3D 레일, 특수 노면, 주기적 이동 장애물, 다중 차량 충돌 지원.",
-        kartsim: "웹 번들 스크립트 이식과 브라우저 플레이 경험에 초점을 맞추었으며, 목표 데스크톱 클라이언트 기준 프레임 보정 대상은 아닙니다.",
-      },
-      {
-        aspect: "파라미터 및 연동 방식",
-        rekart: "로컬 공식 클라이언트에서 추출한 물리 데이터를 직접 소비하며, 저장소 내장 단일·8인 대결 백그라운드 러너를 즉시 사용할 수 있습니다.",
-        kartsim: "웹 버전 파라미터 합성과 다른 좌표계를 사용하므로 로컬에 외부 러너를 별도 연결해 어댑터 계층에서 좌표와 인터페이스를 변환해야 합니다.",
-      },
-      {
-        aspect: "순위표 및 .ksvx 평가",
-        rekart: "메인 순위표에 집계되며, 개방형 .ksvx 가져오기·내보내기 및 3D 고스트 겹쳐보기로 타 엔진과 직접 대조할 수 있습니다.",
-        kartsim: "독립 순위표에 별도 집계(메인 혼입 금지)되며, 동일한 .ksvx 비교 도구와 검증 팩으로 ReKart 및 자체 엔진과의 차이를 측정할 수 있습니다.",
-      },
-    ],
-    compareTipBeforeCode: "자체 물리 엔진을 동일 .ksvx 입력으로 비교하고 3D 고스트 겹쳐보기 파일을 출력하려면 ",
-    compareTipCode: "--compare-engine <로컬 어댑터 경로> --emit-ghost-ksvx ./diff.ksvx",
-    compareTipAfterCode: " 옵션을 추가해 수치 보고서와 비교 리플레이를 생성하세요.",
+    ksvxSpecLink: ".ksvx 전체 규격 보기 →",
     docBanner1: "개방형 .ksvx 규격 및 교차 평가 절차는 ",
     docBannerKsvx: " 및 ",
-    docBanner2: ", 외부 엔진 연동 방법은 ",
     docBanner3: "에서 확인하며, 공식 클라이언트와의 차이 발견 시 ",
     docBannerFeedbackLink: "물리 차이 제보하기",
     docBannerEnd: "로 제출해 주세요.",

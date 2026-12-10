@@ -281,24 +281,8 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
       : lb.emptyOfficial;
 
   const boardBodyHtml = `
-      <div class="lb-toolbar">
-        <div class="segmented" role="tablist" aria-label="${esc(lb.engineSwitchAria)}">
-          <button
-            type="button"
-            role="tab"
-            class="seg-btn ${engine.id === "rekart" ? "is-active" : ""}"
-            data-engine="rekart"
-            aria-selected="${engine.id === "rekart" ? "true" : "false"}"
-          >${esc(t.engines.rekart.buttonLabel)}</button>
-          <button
-            type="button"
-            role="tab"
-            class="seg-btn ${engine.id === "kartsim" ? "is-active is-kartsim" : ""}"
-            data-engine="kartsim"
-            aria-selected="${engine.id === "kartsim" ? "true" : "false"}"
-          >${esc(t.engines.kartsim.buttonLabel)}</button>
-        </div>
-        ${isTimeTrial ? `
+      ${isTimeTrial ? `
+        <div class="lb-toolbar">
           <div class="segmented" role="tablist" aria-label="${esc(lb.tasFilterAria)}">
             ${t.tasFilters.map((f) => `
               <button
@@ -310,8 +294,8 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
               >${esc(f.label)}</button>
             `).join("")}
           </div>
-        ` : ""}
-      </div>
+        </div>
+      ` : ""}
 
       <div class="lb-board-nav" role="tablist" aria-label="${esc(lb.boardSwitchAria)}">
         <div class="lb-board-row">
@@ -350,7 +334,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         </div>
       </div>
 
-      <div class="lb-stage${engine.id === "kartsim" ? " is-kartsim" : ""}" id="activeLeaderboardStage" data-active-board="${esc(activeBoard.id)}">
+      <div class="lb-stage" id="activeLeaderboardStage" data-active-board="${esc(activeBoard.id)}">
         <div class="lb-stage-head">
           <div>
             <h3 class="lb-stage-title">${esc(activeBoard.name)}</h3>
@@ -1449,39 +1433,6 @@ function renderKartsimMigrationSection(id, actionHtml, t) {
   `;
 }
 
-function renderSpeedBarChartHtml(t, variant = "dark", id = "speedTimeChart") {
-  const sc = t.quickstart && t.quickstart.speedChart;
-  if (!sc) return "";
-  return `
-    <div class="speed-chart is-${esc(variant)}" id="${esc(id)}" role="img" aria-label="${esc(sc.title)}: ${esc(sc.rekartLabel)} ${esc(sc.rekartValue)}, ${esc(sc.kartsimLabel)} ${esc(sc.kartsimValue)}">
-      <div class="speed-chart-head">
-        <span class="speed-chart-title">${esc(sc.title)}</span>
-        <span class="speed-chart-badge">${esc(sc.badge)}</span>
-      </div>
-      <div class="speed-chart-rows">
-        <div class="speed-chart-row">
-          <div class="speed-chart-meta">
-            <span class="speed-chart-engine is-rekart">${esc(sc.rekartLabel)}</span>
-            <span class="speed-chart-val is-rekart">${esc(sc.rekartValue)}</span>
-          </div>
-          <div class="speed-chart-track">
-            <div class="speed-chart-bar is-rekart" data-bar-engine="rekart" style="width: 2%;"></div>
-          </div>
-        </div>
-        <div class="speed-chart-row">
-          <div class="speed-chart-meta">
-            <span class="speed-chart-engine is-kartsim">${esc(sc.kartsimLabel)}</span>
-            <span class="speed-chart-val is-kartsim">${esc(sc.kartsimValue)}</span>
-          </div>
-          <div class="speed-chart-track">
-            <div class="speed-chart-bar is-kartsim" data-bar-engine="kartsim" style="width: 100%;"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
 function renderWorkbenchPreviewSection(t) {
   const wb = t.quickstart && t.quickstart.workbench;
   if (!wb) return "";
@@ -1725,15 +1676,12 @@ function renderQuickstartView(siteConfig, t) {
       ` : ""}
 
       <section class="section" id="engineSpeedCallout">
-        <div class="callout-card callout-card-stacked tone-blue">
-          <div class="callout-card-top">
-            <div>
-              <h2>${esc(q.engineSpeedCallout.title)}</h2>
-              <p>${esc(q.engineSpeedCallout.body)}</p>
-            </div>
-            <a class="card-link" href="#/engine">${esc(q.engineSpeedCallout.linkText)}</a>
+        <div class="callout-card tone-blue">
+          <div>
+            <h2>${esc(q.engineSpeedCallout.title)}</h2>
+            <p>${esc(q.engineSpeedCallout.body)}</p>
           </div>
-          ${renderSpeedBarChartHtml(t, "dark", "quickstartSpeedChart")}
+          <a class="card-link" href="#/engine">${esc(q.engineSpeedCallout.linkText)}</a>
         </div>
       </section>
 
@@ -1754,7 +1702,7 @@ function renderQuickstartView(siteConfig, t) {
 
         <div class="doc-banner">
           ${esc(q.docBannerBefore)}
-          ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), "<code>arena/SUBMISSION-GUIDE.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/README.md"), "<code>arena/README.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/byoa/BYOA-SCHEMA.md"), "<code>arena/byoa/BYOA-SCHEMA.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), "<code>arena/starter-kit/KARTSIM-BYOE.md</code>")}${esc(q.docBannerEnd)}
+          ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), "<code>arena/SUBMISSION-GUIDE.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/README.md"), "<code>arena/README.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/byoa/BYOA-SCHEMA.md"), "<code>arena/byoa/BYOA-SCHEMA.md</code>")}${esc(q.docBannerEnd)}
         </div>
       </section>
     </div>
@@ -1830,7 +1778,7 @@ function renderSecurityView(siteConfig, t) {
 
 function renderEngineView(siteConfig, t) {
   const eng = t.engine;
-  const colon = t.locale === "zh" ? "：" : ": ";
+  const kh = eng.ksvxHero;
   return `
     <section class="page-hero">
       <div class="container">
@@ -1842,65 +1790,59 @@ function renderEngineView(siteConfig, t) {
     </section>
 
     <div class="container page-body">
-      <section class="grid-2">
-        ${eng.cards.map((card) => `
-          <article class="card engine-card ${card.id === "speed" || card.id === "verify" ? "is-featured" : ""}">
-            <div>
+      ${kh ? `
+        <section class="section" id="engineKsvxVerifySection">
+          <div class="card ksvx-verify-hero">
+            <span class="ksvx-verify-badge">${esc(kh.badge)}</span>
+            <h2 class="ksvx-verify-title">${esc(kh.title)}</h2>
+            <p class="ksvx-verify-lead">${esc(kh.lead)}</p>
+
+            <div class="ksvx-verify-pillars">
+              ${kh.pillars.map((p) => `
+                <article class="ksvx-pillar">
+                  <div class="step-head">
+                    <span class="step-num">${esc(p.num)}</span>
+                    <h3>${esc(p.title)}</h3>
+                  </div>
+                  <p>${esc(p.body)}</p>
+                </article>
+              `).join("")}
+            </div>
+
+            <div class="ksvx-verify-cmds">
+              ${kh.commands.map((c) => `
+                <div class="ksvx-verify-cmd-item">
+                  <div class="ksvx-verify-cmd-label">${esc(c.label)}</div>
+                  ${renderCodeBox(c.cmd, t.common.verifyCommandLabel, t.common.copy)}
+                </div>
+              `).join("")}
+            </div>
+
+            <div class="ksvx-verify-links">
+              ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(eng.ksvxSpecLink), "card-link")}
+              ${extLink(siteConfig.repoTree("arena/verify-physics"), esc(eng.verifyPackLink), "card-link")}
+              <a class="card-link" href="#/replays">${esc(kh.sampleLink)}</a>
+              ${extLink(siteConfig.issuesUrl, esc(eng.verifyFeedbackLink), "card-link")}
+            </div>
+          </div>
+        </section>
+      ` : ""}
+
+      <section class="section" id="engineCoreCards">
+        <div class="grid-3">
+          ${eng.cards.map((card) => `
+            <article class="card engine-card">
               <h2>${esc(card.title)}</h2>
               <p>${esc(card.body)}</p>
-            </div>
-            ${card.id === "speed" ? renderSpeedBarChartHtml(t, "light", "engineSpeedChart") : ""}
-            ${card.command ? renderCodeBox(card.command, t.common.verifyCommandLabel, t.common.copy) : ""}
-            ${card.id === "verify" ? `
-              <div class="card-actions">
-                ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(eng.ksvxSpecLink || "arena/KSVX-SPEC.md"), "card-link")}
-                ${extLink(siteConfig.repoTree("arena/verify-physics"), esc(eng.verifyPackLink), "card-link")}
-                ${extLink(siteConfig.issuesUrl, esc(eng.verifyFeedbackLink), "card-link")}
-              </div>
-            ` : ""}
-          </article>
-        `).join("")}
-      </section>
-
-      <section class="section" id="engineDiffSection">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">${esc(eng.diffTitle)}</h2>
-            <p class="section-sub">${esc(eng.diffSub)}</p>
-          </div>
+            </article>
+          `).join("")}
         </div>
-        <div class="engine-note is-kartsim" id="engineDiffScopeNote" role="note">
-          <strong>${esc(eng.diffScopeNote.label)}${colon}</strong>${esc(eng.diffScopeNote.body)}
-        </div>
-        <div class="table-card">
-          <table class="simple-table compare-table">
-            <thead>
-              <tr>
-                <th scope="col">${esc(eng.colAspect)}</th>
-                <th scope="col" class="col-rekart">${esc(eng.colRekart)}</th>
-                <th scope="col" class="col-kartsim">${esc(eng.colKartsim)}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${eng.diffRows.map((row) => `
-                <tr>
-                  <th scope="row">${esc(row.aspect)}</th>
-                  <td>${esc(row.rekart)}</td>
-                  <td>${esc(row.kartsim)}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
-        <p class="schedule-rule-note">
-          ${esc(eng.compareTipBeforeCode)}<code>${esc(eng.compareTipCode)}</code>${esc(eng.compareTipAfterCode)}
-        </p>
       </section>
 
       ${renderKartsimMigrationSection("engineMigrationSection", `<a class="card-link" href="#/quickstart">${esc(t.quickstart.migration.linkToTrain)}</a>`, t)}
 
       <div class="doc-banner">
-        ${esc(eng.docBanner1)}${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), "<code>arena/KSVX-SPEC.md</code>")}${esc(eng.docBannerKsvx || " / ")}${extLink(siteConfig.repoBlob("arena/verify-physics/README.md"), "<code>arena/verify-physics/README.md</code>")}${esc(eng.docBanner2)}${extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), "<code>arena/starter-kit/KARTSIM-BYOE.md</code>")}${esc(eng.docBanner3)}${extLink(siteConfig.issuesUrl, esc(eng.docBannerFeedbackLink))}${esc(eng.docBannerEnd)}
+        ${esc(eng.docBanner1)}${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), "<code>arena/KSVX-SPEC.md</code>")}${esc(eng.docBannerKsvx || " / ")}${extLink(siteConfig.repoBlob("arena/verify-physics/README.md"), "<code>arena/verify-physics/README.md</code>")}${esc(eng.docBanner3)}${extLink(siteConfig.issuesUrl, esc(eng.docBannerFeedbackLink))}${esc(eng.docBannerEnd)}
       </div>
     </div>
   `;

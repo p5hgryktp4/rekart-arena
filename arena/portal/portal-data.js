@@ -173,5 +173,4 @@ export const SECURITY_GUARANTEES = Object.freeze(ZH.security.guarantees);
 export const SECURITY_VERIFY_STEPS = Object.freeze(ZH.security.verifySteps);
 export const SECURITY_ASYNC_BATTLE_NOTE = Object.freeze(ZH.security.asyncNote);
 export const ENGINE_CARDS = Object.freeze(ZH.engine.cards);
-export const ENGINE_DIFF_SCOPE_NOTE = Object.freeze(ZH.engine.diffScopeNote);
-export const ENGINE_DIFF_ROWS = Object.freeze(ZH.engine.diffRows);
+export const ENGINE_KSVX_HERO = Object.freeze(ZH.engine.ksvxHero);
