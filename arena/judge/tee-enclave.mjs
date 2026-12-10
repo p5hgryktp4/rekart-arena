@@ -313,7 +313,14 @@ export function createTeeEnclave({
     const wrappedKey = Buffer.from(String(envelope.wrappedKeyBase64 || ""), "base64");
     const iv = Buffer.from(String(envelope.ivBase64 || ""), "base64");
     const authTag = Buffer.from(String(envelope.authTagBase64 || ""), "base64");
-    const ciphertext = Buffer.from(String(envelope.ciphertextBase64 || ""), "base64");
+    const ciphertext =
+      envelope.ciphertextBuffer instanceof Uint8Array
+        ? Buffer.from(
+            envelope.ciphertextBuffer.buffer,
+            envelope.ciphertextBuffer.byteOffset,
+            envelope.ciphertextBuffer.byteLength
+          )
+        : Buffer.from(String(envelope.ciphertextBase64 || ""), "base64");
     if (iv.length !== 12 || authTag.length !== 16 || wrappedKey.length === 0) {
       throw new Error("tee-enclave: malformed envelope cryptographic parameters");
     }
@@ -445,7 +452,14 @@ export function createTeeEnclave({
     const wrappedKey = Buffer.from(String(envelope.wrappedKeyBase64 || ""), "base64");
     const iv = Buffer.from(String(envelope.ivBase64 || ""), "base64");
     const authTag = Buffer.from(String(envelope.authTagBase64 || ""), "base64");
-    const ciphertext = Buffer.from(String(envelope.ciphertextBase64 || ""), "base64");
+    const ciphertext =
+      envelope.ciphertextBuffer instanceof Uint8Array
+        ? Buffer.from(
+            envelope.ciphertextBuffer.buffer,
+            envelope.ciphertextBuffer.byteOffset,
+            envelope.ciphertextBuffer.byteLength
+          )
+        : Buffer.from(String(envelope.ciphertextBase64 || ""), "base64");
     if (iv.length !== 12 || authTag.length !== 16 || wrappedKey.length === 0) {
       throw new Error("tee-enclave: malformed envelope cryptographic parameters");
     }

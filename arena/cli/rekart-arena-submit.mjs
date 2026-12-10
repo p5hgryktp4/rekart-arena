@@ -473,6 +473,8 @@ export const ARENA_UPLOAD_BOARDS = Object.freeze([
 ]);
 
 export const ARENA_UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
+export const ARENA_BINARY_UPLOAD_INIT_SCHEMA = "rekart-arena-binary-upload-init/v1";
+export const ARENA_JSON_FASTPATH_MAX_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 MiB JSON fast-path; larger uses binary / R2 presigned PUT
 
 function isLoopbackHost(hostname) {
   const h = String(hostname || "").toLowerCase();
@@ -520,6 +522,263 @@ export async function fetchRemoteAttestation(endpointUrl, opts = {}) {
   return res.json();
 }
 
+export function extractEnvelopeBinaryParts(envelope) {
+  if (!envelope || typeof envelope !== "object") {
+    throw new Error("extractEnvelopeBinaryParts requires a valid ciphertext envelope object");
+  }
+  const schema = envelope.schema;
+  if (schema === JUDGE_TEE_ENVELOPE_SCHEMA) {
+    const ciphertextBuffer =
+      envelope.ciphertextBuffer instanceof Uint8Array
+        ? Buffer.from(
+            envelope.ciphertextBuffer.buffer,
+            envelope.ciphertextBuffer.byteOffset,
+            envelope.ciphertextBuffer.byteLength
+          )
+        : Buffer.from(String(envelope.ciphertextBase64 || ""), "base64");
+    const envelopeHeader = { ...envelope };
+    delete envelopeHeader.ciphertextBase64;
+    delete envelopeHeader.ciphertextBuffer;
+    envelopeHeader.ciphertextBytes = ciphertextBuffer.byteLength;
+    return { envelopeHeader, ciphertextBuffer };
+  }
+  if (schema === ARENA_TEE_ENVELOPE_SCHEMA) {
+    const payload = envelope.payload && typeof envelope.payload === "object" ? envelope.payload : {};
+    const ciphertextBuffer =
+      envelope.ciphertextBuffer instanceof Uint8Array
+        ? Buffer.from(
+            envelope.ciphertextBuffer.buffer,
+            envelope.ciphertextBuffer.byteOffset,
+            envelope.ciphertextBuffer.byteLength
+          )
+        : Buffer.from(String(payload.ciphertextBase64 || ""), "base64");
+    const payloadHeader = { ...payload };
+    delete payloadHeader.ciphertextBase64;
+    payloadHeader.ciphertextBytes = ciphertextBuffer.byteLength;
+    const envelopeHeader = { ...envelope, payload: payloadHeader };
+    delete envelopeHeader.ciphertextBuffer;
+    return { envelopeHeader, ciphertextBuffer };
+  }
+  throw new Error(`Refusing to upload unencrypted or unrecognized payload schema "${String(schema)}"`);
+}
+
+function validatePresignedPutUrl(rawUrl, gatewayBaseUrl) {
+  let putParsed;
+  let gwParsed;
+  try {
+    putParsed = new URL(String(rawUrl || "").trim());
+    gwParsed = new URL(String(gatewayBaseUrl || "").trim());
+  } catch {
+    throw new Error(`Invalid presigned putUrl "${rawUrl}"`);
+  }
+  const gwIsLoopback = isLoopbackHost(gwParsed.hostname);
+  const putIsLoopback = isLoopbackHost(putParsed.hostname);
+  if (putParsed.protocol === "https:") {
+    if (!gwIsLoopback && putIsLoopback) {
+      throw new Error(`Refusing loopback presigned putUrl "${putParsed.origin}" from remote gateway`);
+    }
+    return putParsed.href;
+  }
+  if (putParsed.protocol === "http:" && gwIsLoopback && putIsLoopback) {
+    return putParsed.href;
+  }
+  throw new Error(`Insecure presigned putUrl "${putParsed.href}": HTTPS is required`);
+}
+
+function buildSanitizedPutHeaders(rawHeaders) {
+  const hdrs = new Headers();
+  if (rawHeaders && typeof rawHeaders === "object") {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (v === undefined || v === null) continue;
+      hdrs.set(k, String(v));
+    }
+  }
+  if (!hdrs.has("content-type")) {
+    hdrs.set("content-type", "application/octet-stream");
+  }
+  // Never forward any Authorization token to a presigned object-storage URL
+  hdrs.delete("authorization");
+  return hdrs;
+}
+
+function resolveGatewayRelativePath(base, relPath, label) {
+  const s = String(relPath || "").trim();
+  if (!s.startsWith("/") || s.startsWith("//")) {
+    throw new Error(`Invalid gateway ${label} path "${s}" (must be origin-relative)`);
+  }
+  return `${base}${s}`;
+}
+
+async function fetchWithTransientRetry(fetchImpl, url, init, maxAttempts = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(url, init);
+      if (res.status >= 500 && attempt < maxAttempts) {
+        await res.text().catch(() => "");
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts) throw err;
+    }
+  }
+  throw lastErr || new Error(`Request failed for ${url}`);
+}
+
+export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts = {}) {
+  const base = validateEndpointUrl(endpointUrl);
+  const { envelopeHeader, ciphertextBuffer } = extractEnvelopeBinaryParts(envelope);
+  if (ciphertextBuffer.byteLength === 0) {
+    throw new Error("Refusing to upload empty ciphertext payload");
+  }
+
+  const board = String(opts.board || "").trim();
+  if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
+    throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
+  }
+
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Global fetch() is unavailable; Node.js 22+ is required for live upload");
+  }
+
+  const authHeaders = { Accept: "application/json" };
+  if (opts.token) {
+    authHeaders.Authorization = `Bearer ${opts.token}`;
+  }
+
+  // 1. Initialize binary upload session (tiny ~1.5 KB JSON header ONLY, zero base64 ciphertext)
+  const initUrl = `${base}/v1/submissions/uploads`;
+  const initBody = {
+    schema: ARENA_BINARY_UPLOAD_INIT_SCHEMA,
+    board: board || null,
+    ...(opts.trackId ? { trackId: String(opts.trackId).trim() } : {}),
+    team: opts.team || null,
+    engineId: opts.engineId || null,
+    kartId: opts.kartId || null,
+    envelopeHeader,
+  };
+  const initRes = await fetchImpl(initUrl, {
+    method: "POST",
+    headers: { ...authHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify(initBody),
+  });
+  const initText = await initRes.text().catch(() => "");
+  let initJson = null;
+  try {
+    initJson = initText ? JSON.parse(initText) : null;
+  } catch {
+    initJson = null;
+  }
+  if (!initRes.ok || !initJson || !initJson.ok) {
+    const detail = (initJson && (initJson.error || initJson.message)) || initText.slice(0, 200);
+    throw new Error(`Binary upload init failed at ${initUrl} (HTTP ${initRes.status}): ${detail}`);
+  }
+
+  const abortPath = initJson.abortUrl || `/v1/submissions/uploads/${initJson.uploadId}`;
+  const completePath = initJson.completeUrl || `/v1/submissions/uploads/${initJson.uploadId}/complete`;
+  const abortFullUrl = resolveGatewayRelativePath(base, abortPath, "abortUrl");
+  const completeFullUrl = resolveGatewayRelativePath(base, completePath, "completeUrl");
+
+  try {
+    if (initJson.uploadMode === "r2_presigned_put") {
+      // Direct client -> R2 raw binary PUT (never attach gateway Bearer token to presigned S3 URL!)
+      const putUrl = validatePresignedPutUrl(initJson.putUrl, base);
+      const putHeaders = buildSanitizedPutHeaders(initJson.putHeaders);
+      const putRes = await fetchWithTransientRetry(fetchImpl, putUrl, {
+        method: "PUT",
+        headers: putHeaders,
+        body: ciphertextBuffer,
+      });
+      if (!putRes.ok) {
+        const errText = await putRes.text().catch(() => "");
+        throw new Error(`Direct R2 presigned PUT failed (HTTP ${putRes.status}): ${errText.slice(0, 200)}`);
+      }
+    } else {
+      const chunkSize = Number(initJson.chunkSizeBytes);
+      const partCount = Number(initJson.partCount);
+      const expectedPartCount =
+        Number.isSafeInteger(chunkSize) && chunkSize > 0
+          ? Math.ceil(ciphertextBuffer.byteLength / chunkSize)
+          : -1;
+      if (
+        !Number.isSafeInteger(chunkSize) ||
+        chunkSize <= 0 ||
+        !Number.isSafeInteger(partCount) ||
+        partCount <= 0 ||
+        partCount > 1024 ||
+        partCount !== expectedPartCount
+      ) {
+        throw new Error("Gateway binary upload init returned invalid chunkSizeBytes/partCount");
+      }
+      const partTemplate = String(
+        initJson.partUrlTemplate || `/v1/submissions/uploads/${initJson.uploadId}/parts/{partIndex}`
+      );
+      for (let partIndex = 0; partIndex < partCount; partIndex += 1) {
+        const start = partIndex * chunkSize;
+        const end = Math.min(ciphertextBuffer.byteLength, start + chunkSize);
+        const chunk = ciphertextBuffer.subarray(start, end);
+        const chunkSha = sha256Hex(chunk);
+        const partRel = partTemplate.replace("{partIndex}", String(partIndex));
+        const partUrl = resolveGatewayRelativePath(base, partRel, "partUrl");
+        const partRes = await fetchWithTransientRetry(fetchImpl, partUrl, {
+          method: "PUT",
+          headers: {
+            ...authHeaders,
+            "Content-Type": "application/octet-stream",
+            "X-Chunk-Sha256": chunkSha,
+          },
+          body: chunk,
+        });
+        const partText = await partRes.text().catch(() => "");
+        let partJson = null;
+        try {
+          partJson = partText ? JSON.parse(partText) : null;
+        } catch {
+          partJson = null;
+        }
+        if (!partRes.ok || !partJson || !partJson.ok) {
+          const detail = (partJson && (partJson.error || partJson.message)) || partText.slice(0, 200);
+          throw new Error(
+            `Binary upload part ${partIndex}/${partCount} failed at ${partUrl} (HTTP ${partRes.status}): ${detail}`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    // Best-effort abort so partial R2/KV chunks are cleaned up immediately
+    await fetchImpl(abortFullUrl, { method: "DELETE", headers: authHeaders }).catch(() => {});
+    throw err;
+  }
+
+  // Finalize upload & receive submission receipt
+  const compRes = await fetchImpl(completeFullUrl, {
+    method: "POST",
+    headers: authHeaders,
+  });
+  const compText = await compRes.text().catch(() => "");
+  let compJson = null;
+  try {
+    compJson = compText ? JSON.parse(compText) : null;
+  } catch {
+    compJson = null;
+  }
+  if (!compRes.ok || !compJson || !compJson.ok) {
+    const detail = (compJson && (compJson.error || compJson.message)) || compText.slice(0, 200);
+    throw new Error(`Binary upload finalize failed at ${completeFullUrl} (HTTP ${compRes.status}): ${detail}`);
+  }
+
+  return {
+    endpoint: completeFullUrl,
+    status: compRes.status,
+    uploadMode: initJson.uploadMode,
+    partCount: Number(initJson.partCount) || 1,
+    receipt: compJson,
+  };
+}
+
 export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) {
   const base = validateEndpointUrl(endpointUrl);
   if (!envelope || typeof envelope !== "object") {
@@ -532,6 +791,30 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
   const board = String(opts.board || "").trim();
   if (board && !ARENA_UPLOAD_BOARDS.includes(board)) {
     throw new Error(`Invalid --board "${board}" (allowed: ${ARENA_UPLOAD_BOARDS.join(", ")})`);
+  }
+
+  const hasCipherBase64 =
+    schema === JUDGE_TEE_ENVELOPE_SCHEMA
+      ? Boolean(envelope.ciphertextBase64)
+      : Boolean(envelope.payload && envelope.payload.ciphertextBase64);
+  const hasCipherBufferOnly = envelope.ciphertextBuffer instanceof Uint8Array && !hasCipherBase64;
+  const cipherBytesEst =
+    schema === JUDGE_TEE_ENVELOPE_SCHEMA
+      ? Number(envelope.ciphertextBytes) ||
+        (envelope.ciphertextBuffer instanceof Uint8Array
+          ? envelope.ciphertextBuffer.byteLength
+          : Math.floor((String(envelope.ciphertextBase64 || "").length * 3) / 4))
+      : Number(envelope.payload && envelope.payload.ciphertextBytes) ||
+        (envelope.ciphertextBuffer instanceof Uint8Array
+          ? envelope.ciphertextBuffer.byteLength
+          : Math.floor((String((envelope.payload && envelope.payload.ciphertextBase64) || "").length * 3) / 4));
+
+  if (
+    opts.uploadTransport === "binary" ||
+    hasCipherBufferOnly ||
+    cipherBytesEst > ARENA_JSON_FASTPATH_MAX_CIPHERTEXT_BYTES
+  ) {
+    return uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts);
   }
 
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
@@ -570,6 +853,9 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
   } catch {
     parsed = null;
   }
+  if (res.status === 413 && parsed && parsed.code === "USE_BINARY_UPLOAD") {
+    return uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts);
+  }
   if (!res.ok) {
     const detail = (parsed && (parsed.error || parsed.message)) || text.slice(0, 200);
     throw new Error(`Encrypted submission upload failed at ${url} (HTTP ${res.status}): ${detail}`);
@@ -577,6 +863,7 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
   return {
     endpoint: url,
     status: res.status,
+    uploadMode: "json_small",
     receipt: parsed || { ok: true },
   };
 }
@@ -720,6 +1007,7 @@ export async function submitSubmission(opts = {}) {
         team: manifestMeta.team,
         engineId: manifestMeta.engineId,
         kartId: manifestMeta.kartId,
+        uploadTransport: opts.uploadTransport || null,
         fetchImpl: opts.fetchImpl,
       });
     } catch (err) {
@@ -806,6 +1094,7 @@ function parseCliArgs(argv) {
     kartsimPath: null,
     skipVerify: false,
     dryRun: false,
+    uploadTransport: null,
     json: false,
     help: false,
   };
@@ -815,6 +1104,7 @@ function parseCliArgs(argv) {
     else if (a === "--json") args.json = true;
     else if (a === "--skip-verify") args.skipVerify = true;
     else if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--binary-upload") args.uploadTransport = "binary";
     else if (a === "--attestation" && argv[i + 1]) args.attestationPath = argv[++i];
     else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
     else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
@@ -862,6 +1152,7 @@ Options:
   --root-key <pem>               Optional trusted root public key PEM for attestation signature check
   --out <file>                   Write encrypted ciphertext envelope JSON locally
   --skip-verify                  Skip pre-flight verify when input is a submission directory
+  --binary-upload                Force binary / R2 presigned upload even for packages <= 4 MiB
   --dry-run                      Verify attestation & encrypt locally without sending HTTP POST
   --max-age-ms <ms>              Max attestation age in milliseconds (default: 900000)
   --json                         Emit JSON summary to stdout

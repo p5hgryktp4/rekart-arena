@@ -23,3 +23,20 @@ EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>"
 #   wrangler secret put TURNSTILE_SECRET_KEY
 # Public Cloudflare Turnstile site key (matches TURNSTILE_SECRET_KEY widget):
 TURNSTILE_SITE_KEY = "0x4AAAAAAGorKk2fSSv5_rk4"
+
+# Optional R2 storage for zero-RAM / zero-CPU direct binary ciphertext uploads up to 64 MiB.
+# Without R2 enabled, POST /v1/submissions/uploads automatically uses 8 MiB raw binary KV chunks
+# staged under TTL-bounded `upload_bin:` keys and promoted to `cipher_bin:` only on /complete
+# (keeping Worker peak RAM <= 10 MiB and total KV subrequests <= 33 for a 64 MiB package).
+#
+# To activate R2 once enabled in Cloudflare Dashboard:
+#   1. npx wrangler r2 bucket create rekart-arena-ciphertexts
+#   2. Configure an R2 bucket lifecycle rule to abort incomplete multipart uploads after 1 day.
+#   3. Uncomment [[r2_buckets]] below and deploy (immediately activates 8 MiB R2 multipart binary upload).
+#   4. For direct client -> R2 presigned PUT (0 MB Worker RAM, 0 ms Worker CPU, Content-Length & SHA-256 bound), also set:
+#      - [vars]: R2_ACCOUNT_ID = "<cf-account-id>", R2_BUCKET_NAME = "rekart-arena-ciphertexts"
+#      - secrets: wrangler secret put R2_ACCESS_KEY_ID && wrangler secret put R2_SECRET_ACCESS_KEY
+#
+# [[r2_buckets]]
+# binding = "ARENA_R2"
+# bucket_name = "rekart-arena-ciphertexts"

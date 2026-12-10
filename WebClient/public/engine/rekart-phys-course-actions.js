@@ -811,6 +811,7 @@ export function evaluateWarpnextCameraPose(cameraSpec, transform, elapsedMs = 0)
     forward: fwdWorld,
     up: upWorld,
     fov,
+    fovMode: "horizontal",
   };
 }
 

@@ -15,32 +15,168 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  BINARY_UPLOAD_INIT_SCHEMA,
   BOARD_COSTS,
   DAILY_COMPUTE_POINTS_LIMIT,
+  KV_BINARY_CHUNK_BYTES,
+  MAX_JSON_CIPHERTEXT_BYTES,
+  MAX_PACKAGE_BYTES,
+  R2_MULTIPART_CHUNK_BYTES,
   UPLOAD_REQUEST_SCHEMA,
   canonicalizeEmail,
+  createR2PresignedPutUrl,
+  createStreamingSha256,
   getUtc8DateKey,
   handleArenaApiRequest,
   isValidTeamSlug,
   mintTeamApiToken,
 } from "./worker.mjs";
-import { submitSubmission } from "../cli/rekart-arena-submit.mjs";
+import {
+  encryptSubmissionForTee,
+  submitSubmission,
+  uploadEncryptedEnvelope,
+} from "../cli/rekart-arena-submit.mjs";
+import {
+  createAttestedSeasonKeyVault,
+  createTeeEnclave,
+  encryptSubmissionForSeasonVault,
+} from "../judge/tee-enclave.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
 
 function createMemoryKv() {
   const map = new Map();
+  const putOpts = new Map();
   return {
     _map: map,
-    async get(k) {
-      return map.has(k) ? map.get(k) : null;
+    _putOpts: putOpts,
+    async get(k, type = "text") {
+      if (!map.has(k)) return null;
+      const v = map.get(k);
+      if (type === "arrayBuffer") {
+        if (v instanceof ArrayBuffer) return v.slice(0);
+        if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+        return new TextEncoder().encode(String(v)).buffer;
+      }
+      if (v instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(v));
+      if (ArrayBuffer.isView(v)) return new TextDecoder().decode(v);
+      return String(v);
     },
-    async put(k, v) {
-      map.set(k, String(v));
+    async put(k, v, opts = undefined) {
+      if (v instanceof ArrayBuffer) {
+        map.set(k, v.slice(0));
+      } else if (ArrayBuffer.isView(v)) {
+        map.set(k, v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
+      } else {
+        map.set(k, String(v));
+      }
+      putOpts.set(k, opts || null);
     },
     async delete(k) {
       map.delete(k);
+      putOpts.delete(k);
+    },
+  };
+}
+
+function createMemoryR2() {
+  const objects = new Map(); // key -> { bytes: Uint8Array, sha256: Uint8Array | null }
+  const multiparts = new Map(); // uploadId -> { key, parts: Map<partNumber, { bytes: Uint8Array, etag: string }> }
+  let seq = 0;
+
+  function makeStream(bytes) {
+    return new ReadableStream({
+      start(controller) {
+        const step = 1024 * 1024;
+        for (let off = 0; off < bytes.byteLength; off += step) {
+          controller.enqueue(bytes.subarray(off, Math.min(bytes.byteLength, off + step)));
+        }
+        controller.close();
+      },
+    });
+  }
+
+  return {
+    _objects: objects,
+    _multiparts: multiparts,
+    putDirect(key, bytes, sha256Bytes = null) {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      objects.set(key, { bytes: copy, sha256: sha256Bytes ? new Uint8Array(sha256Bytes) : null });
+    },
+    async head(key) {
+      const rec = objects.get(key);
+      if (!rec) return null;
+      return {
+        key,
+        size: rec.bytes.byteLength,
+        checksums: rec.sha256 ? { sha256: rec.sha256.buffer.slice(0) } : {},
+      };
+    },
+    async get(key, opts = {}) {
+      const rec = objects.get(key);
+      if (!rec) return null;
+      let slice = rec.bytes;
+      if (opts && opts.range && typeof opts.range === "object") {
+        const off = Math.max(0, Number(opts.range.offset) || 0);
+        const len = Math.max(0, Number(opts.range.length) || 0);
+        slice = rec.bytes.subarray(off, Math.min(rec.bytes.byteLength, off + len));
+      }
+      return {
+        key,
+        size: slice.byteLength,
+        body: makeStream(slice),
+        async arrayBuffer() {
+          return slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
+        },
+      };
+    },
+    async delete(key) {
+      objects.delete(key);
+    },
+    async createMultipartUpload(key) {
+      const uploadId = `r2mpu_${++seq}`;
+      multiparts.set(uploadId, { key, parts: new Map() });
+      return { key, uploadId };
+    },
+    resumeMultipartUpload(key, uploadId) {
+      return {
+        async uploadPart(partNumber, data) {
+          const mp = multiparts.get(uploadId);
+          if (!mp || mp.key !== key) throw new Error("R2 multipart session not found");
+          const arr = data instanceof Uint8Array ? data : new Uint8Array(data);
+          const copy = new Uint8Array(arr.byteLength);
+          copy.set(arr);
+          const etag = `"${crypto.createHash("md5").update(copy).digest("hex")}"`;
+          mp.parts.set(partNumber, { bytes: copy, etag });
+          return { partNumber, etag };
+        },
+        async complete(uploadedParts) {
+          const mp = multiparts.get(uploadId);
+          if (!mp || mp.key !== key) throw new Error("R2 multipart session not found");
+          const sorted = [...uploadedParts].sort((a, b) => a.partNumber - b.partNumber);
+          let total = 0;
+          for (const p of sorted) {
+            const stored = mp.parts.get(p.partNumber);
+            if (!stored || stored.etag !== p.etag) throw new Error(`Missing/mismatched R2 part ${p.partNumber}`);
+            total += stored.bytes.byteLength;
+          }
+          const combined = new Uint8Array(total);
+          let off = 0;
+          for (const p of sorted) {
+            const stored = mp.parts.get(p.partNumber);
+            combined.set(stored.bytes, off);
+            off += stored.bytes.byteLength;
+          }
+          objects.set(key, { bytes: combined, sha256: null });
+          multiparts.delete(uploadId);
+          return { key, size: combined.byteLength };
+        },
+        async abort() {
+          multiparts.delete(uploadId);
+        },
+      };
     },
   };
 }
@@ -856,7 +992,729 @@ async function main() {
     assert.equal(r5.status, 429);
     assert.equal((await r5.json()).code, "OTP_TOO_MANY_ATTEMPTS");
 
-    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
+    // 13. Pure-JS streaming SHA-256 parity against Node crypto (empty, boundary blocks, 9 MiB multi-chunk)
+    for (const sample of [
+      Buffer.alloc(0),
+      Buffer.from("abc"),
+      Buffer.alloc(55, 0x61),
+      Buffer.alloc(56, 0x62),
+      Buffer.alloc(64, 0x63),
+      Buffer.alloc(128, 0x64),
+    ]) {
+      const expected = crypto.createHash("sha256").update(sample).digest("hex");
+      const h = createStreamingSha256();
+      await h.update(sample.subarray(0, Math.floor(sample.length / 2)));
+      await h.update(sample.subarray(Math.floor(sample.length / 2)));
+      assert.equal(await h.digestHex(), expected, `streaming SHA-256 mismatch for len=${sample.length}`);
+    }
+
+    // 14. AWS SigV4 R2 Presigned PUT URL structure, content-length binding & independent HMAC vector verification
+    const sampleSha = crypto.createHash("sha256").update(Buffer.from("ciphertext-sample")).digest("hex");
+    const sigRes = await createR2PresignedPutUrl({
+      accountId: "acct1234567890",
+      bucketName: "rekart-arena-ciphertexts",
+      objectKey: "cipher/sub_20261210_deadbeef/payload.bin",
+      accessKeyId: "AKIA_TEST_KEY",
+      secretAccessKey: "SECRET_TEST_KEY_0123456789",
+      contentLength: 17,
+      sha256HexDigest: sampleSha,
+      expiresSec: 900,
+      nowMs: Date.parse("2026-12-10T09:00:00Z"),
+    });
+    const sigUrl = new URL(sigRes.putUrl);
+    assert.equal(sigUrl.hostname, "acct1234567890.r2.cloudflarestorage.com");
+    assert.equal(sigUrl.pathname, "/rekart-arena-ciphertexts/cipher/sub_20261210_deadbeef/payload.bin");
+    assert.equal(sigUrl.searchParams.get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256");
+    assert.equal(sigUrl.searchParams.get("X-Amz-Date"), "20261210T090000Z");
+    assert.equal(sigUrl.searchParams.get("X-Amz-Expires"), "900");
+    assert.equal(sigUrl.searchParams.get("X-Amz-SignedHeaders"), "content-length;content-type;host;x-amz-checksum-sha256");
+    assert.equal(sigRes.putHeaders["Content-Type"], "application/octet-stream");
+    assert.equal(sigRes.putHeaders["Content-Length"], "17");
+    assert.equal(sigRes.putHeaders["x-amz-checksum-sha256"], Buffer.from(sampleSha, "hex").toString("base64"));
+    // Independently recompute SigV4 via node:crypto HMAC-SHA256 to prove bit-exact spec conformance
+    const indepCanQuery =
+      "X-Amz-Algorithm=AWS4-HMAC-SHA256" +
+      "&X-Amz-Credential=" + encodeURIComponent("AKIA_TEST_KEY/20261210/auto/s3/aws4_request") +
+      "&X-Amz-Date=20261210T090000Z" +
+      "&X-Amz-Expires=900" +
+      "&X-Amz-SignedHeaders=" + encodeURIComponent("content-length;content-type;host;x-amz-checksum-sha256");
+    const indepCanReq = [
+      "PUT",
+      "/rekart-arena-ciphertexts/cipher/sub_20261210_deadbeef/payload.bin",
+      indepCanQuery,
+      `content-length:17\ncontent-type:application/octet-stream\nhost:acct1234567890.r2.cloudflarestorage.com\nx-amz-checksum-sha256:${Buffer.from(sampleSha, "hex").toString("base64")}\n`,
+      "content-length;content-type;host;x-amz-checksum-sha256",
+      "UNSIGNED-PAYLOAD",
+    ].join("\n");
+    const indepSts = [
+      "AWS4-HMAC-SHA256",
+      "20261210T090000Z",
+      "20261210/auto/s3/aws4_request",
+      crypto.createHash("sha256").update(indepCanReq).digest("hex"),
+    ].join("\n");
+    const hMac = (k, d) => crypto.createHmac("sha256", k).update(d).digest();
+    const expectedSig = crypto
+      .createHmac("sha256", hMac(hMac(hMac(hMac("AWS4SECRET_TEST_KEY_0123456789", "20261210"), "auto"), "s3"), "aws4_request"))
+      .update(indepSts)
+      .digest("hex");
+    assert.equal(sigUrl.searchParams.get("X-Amz-Signature"), expectedSig, "AWS SigV4 signature mismatch");
+
+    // 15. Legacy JSON POST /v1/submissions hard-capped at 4 MiB ciphertext -> 413 USE_BINARY_UPLOAD
+    const binTeamToken = await mintTeamApiToken({
+      team: "large-pkg-team",
+      secret: env.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: expFuture,
+    });
+    const overJsonBytes = new Uint8Array(MAX_JSON_CIPHERTEXT_BYTES + 1024);
+    overJsonBytes[0] = 0xab; // non-ZIP ciphertext
+    const overJsonRes = await fetchImpl("https://api.arena.rekart.racing/v1/submissions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${binTeamToken}`,
+      },
+      body: JSON.stringify({
+        schema: UPLOAD_REQUEST_SCHEMA,
+        board: "single_tt",
+        team: "large-pkg-team",
+        envelope: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBase64: Buffer.from(overJsonBytes).toString("base64"),
+          ciphertextSha256: crypto.createHash("sha256").update(overJsonBytes).digest("hex"),
+        },
+      }),
+    });
+    assert.equal(overJsonRes.status, 413);
+    assert.equal((await overJsonRes.json()).code, "USE_BINARY_UPLOAD");
+
+    // 16. Mode 1 (kv_binary — works without R2): 12 MiB real TEE-encrypted submission (3 x 4 MiB binary chunks)
+    //     + full streaming SHA-256 + TEE enclave binary decryption roundtrip (zero base64!) + purge
+    const realEnclave = createTeeEnclave({ measurementSha256: "a".repeat(64) });
+    const realAtt = realEnclave.getAttestationReport({ nonce: "bin_roundtrip_nonce_01" });
+    const fakeZip12M = Buffer.alloc(12 * 1024 * 1024 + 321, 0x5a);
+    fakeZip12M[0] = 0x50; fakeZip12M[1] = 0x4b; fakeZip12M[2] = 0x03; fakeZip12M[3] = 0x04;
+    const enc12M = encryptSubmissionForTee(fakeZip12M, realAtt, {
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "bin_roundtrip_nonce_01",
+      trustedRootPublicKeyPem: realEnclave.rootPublicKeyPem,
+    });
+    assert.equal(enc12M.ok, true, `encrypt 12 MiB failed: ${JSON.stringify(enc12M.errors)}`);
+
+    const kvBinKv = createMemoryKv();
+    const kvBinEnv = makeMockEnv(kvBinKv);
+    const kvBinFetch = makeFetchAdapter(kvBinEnv);
+    const kvBinHealth = await (await kvBinFetch("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(kvBinHealth.r2Connected, false);
+    assert.equal(kvBinHealth.binaryUploadMode, "kv_binary");
+    assert.equal(kvBinHealth.limits.maxJsonCiphertextBytes, MAX_JSON_CIPHERTEXT_BYTES);
+    assert.equal(kvBinHealth.limits.binaryChunkBytes, KV_BINARY_CHUNK_BYTES);
+
+    // Auto-selects binary upload because 12 MiB > 4 MiB JSON fast-path cap!
+    const upKvBin = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", enc12M.envelope, {
+      board: "classic_tt",
+      team: "large-pkg-team",
+      token: binTeamToken,
+      fetchImpl: kvBinFetch,
+    });
+    assert.equal(upKvBin.status, 201);
+    assert.equal(upKvBin.uploadMode, "kv_binary");
+    assert.equal(upKvBin.partCount, 2); // ceil((12 MiB + 321 B) / 8 MiB) = 2 parts
+    assert.equal(upKvBin.receipt.storageBackend, "kv-binary");
+    assert.equal(upKvBin.receipt.sha256VerificationMode, "full_digest");
+    assert.equal(upKvBin.receipt.ciphertextBytes, enc12M.envelope.ciphertextBytes);
+
+    // Reassemble raw binary KV chunks + header and decrypt directly in TEE Enclave RAM (ZERO Base64!)
+    const subIdKvBin = upKvBin.receipt.submissionId;
+    const storedHdr = JSON.parse(await kvBinKv.get(`cipher_hdr:${subIdKvBin}`));
+    const reassembled = Buffer.concat(
+      await Promise.all(
+        Array.from({ length: upKvBin.partCount }, async (_, idx) =>
+          Buffer.from(await kvBinKv.get(`cipher_bin:${subIdKvBin}:${idx}`, "arrayBuffer"))
+        )
+      )
+    );
+    assert.equal(reassembled.byteLength, fakeZip12M.byteLength);
+    const decHandle = realEnclave.decryptSubmissionInMemory({
+      ...storedHdr,
+      ciphertextBuffer: reassembled,
+    });
+    assert.equal(Buffer.compare(decHandle.plaintextBuffer, fakeZip12M), 0, "TEE binary roundtrip mismatch");
+    decHandle.zeroize();
+
+    // Negative checks on binary upload protocol: plaintext ZIP in part 0, bad chunk SHA, missing part, abort, purge
+    const plainZipBuf = Buffer.alloc(64 * 1024, 0x41);
+    plainZipBuf[0] = 0x50; plainZipBuf[1] = 0x4b; plainZipBuf[2] = 0x03; plainZipBuf[3] = 0x04;
+    const plainSha = crypto.createHash("sha256").update(plainZipBuf).digest("hex");
+    const badInitRes = await kvBinFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${binTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "single_tt",
+        team: "large-pkg-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBytes: plainZipBuf.byteLength,
+          ciphertextSha256: plainSha,
+        },
+      }),
+    });
+    assert.equal(badInitRes.status, 201);
+    const badInit = await badInitRes.json();
+    const plainPartRes = await kvBinFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${badInit.uploadId}/parts/0`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${binTeamToken}`,
+        "Content-Type": "application/octet-stream",
+        "X-Chunk-Sha256": plainSha,
+      },
+      body: plainZipBuf,
+    });
+    assert.equal(plainPartRes.status, 400);
+    assert.equal((await plainPartRes.json()).code, "PLAINTEXT_REJECTED");
+
+    // Incomplete upload cannot complete
+    const incComp = await kvBinFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${badInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(incComp.status, 400);
+    assert.equal((await incComp.json()).code, "UPLOAD_INCOMPLETE");
+
+    // Abort cleans up session
+    const abortRes = await kvBinFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${badInit.uploadId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(abortRes.status, 200);
+    assert.equal(kvBinKv._map.has(`upload:${badInit.uploadId}`), false);
+
+    // Concurrent multi-part upload (Promise.all) succeeds with zero race conditions!
+    const concPayload = Buffer.alloc(KV_BINARY_CHUNK_BYTES * 2 + 123, 0x99);
+    const concSha = crypto.createHash("sha256").update(concPayload).digest("hex");
+    const concInitRes = await kvBinFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${binTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "single_tt",
+        team: "large-pkg-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 3).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 4).toString("base64"),
+          ciphertextBytes: concPayload.byteLength,
+          ciphertextSha256: concSha,
+        },
+      }),
+    });
+    assert.equal(concInitRes.status, 201);
+    const concInit = await concInitRes.json();
+    assert.equal(concInit.partCount, 3);
+    const partResList = await Promise.all(
+      [0, 1, 2].map((idx) => {
+        const chunk = concPayload.subarray(
+          idx * KV_BINARY_CHUNK_BYTES,
+          Math.min(concPayload.byteLength, (idx + 1) * KV_BINARY_CHUNK_BYTES)
+        );
+        return kvBinFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${concInit.uploadId}/parts/${idx}`, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${binTeamToken}`,
+            "Content-Type": "application/octet-stream",
+            "X-Chunk-Sha256": crypto.createHash("sha256").update(chunk).digest("hex"),
+          },
+          body: chunk,
+        });
+      })
+    );
+    for (const pr of partResList) assert.equal(pr.status, 200);
+    const concComp = await kvBinFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${concInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(concComp.status, 201);
+    // Replay of /complete MUST fail (404)
+    const concReplay = await kvBinFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${concInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(concReplay.status, 404);
+
+    // Purge wipes ALL KV binary chunks + headers + metadata
+    const purgeKvBin = await kvBinFetch("https://api.arena.rekart.racing/v1/teams/large-pkg-team/purge", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(purgeKvBin.status, 200);
+    assert.equal((await purgeKvBin.json()).purgedCount, 2);
+    for (const k of kvBinKv._map.keys()) {
+      assert.equal(k.startsWith("cipher_bin:"), false, `Unpurged binary KV chunk: ${k}`);
+      assert.equal(k.startsWith("cipher_hdr:"), false, `Unpurged cipher header: ${k}`);
+    }
+
+    // 17. Mode 2 (r2_multipart — R2 binding only, 8 MiB parts): 18 MiB upload + streaming full SHA-256 + delete
+    const r2MpuKv = createMemoryKv();
+    const r2MpuBucket = createMemoryR2();
+    const r2MpuEnv = {
+      ...makeMockEnv(r2MpuKv),
+      ARENA_R2: r2MpuBucket,
+      VERIFY_MULTIPART_FULL_SHA256: "1",
+    };
+    const r2MpuFetch = makeFetchAdapter(r2MpuEnv);
+    const r2MpuHealth = await (await r2MpuFetch("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(r2MpuHealth.r2Connected, true);
+    assert.equal(r2MpuHealth.binaryUploadMode, "r2_multipart");
+    assert.equal(r2MpuHealth.limits.binaryChunkBytes, R2_MULTIPART_CHUNK_BYTES);
+
+    const payload18M = Buffer.alloc(18 * 1024 * 1024 + 77, 0x3c);
+    const sha18M = crypto.createHash("sha256").update(payload18M).digest("hex");
+    const upR2Mpu = await uploadEncryptedEnvelope(
+      "https://api.arena.rekart.racing",
+      {
+        schema: "rekart-tee-envelope/v1",
+        measurementSha256: "a".repeat(64),
+        wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+        ivBase64: Buffer.alloc(12, 5).toString("base64"),
+        authTagBase64: Buffer.alloc(16, 6).toString("base64"),
+        ciphertextBytes: payload18M.byteLength,
+        ciphertextSha256: sha18M,
+        ciphertextBuffer: payload18M,
+      },
+      {
+        board: "battle_classic",
+        team: "large-pkg-team",
+        token: binTeamToken,
+        fetchImpl: r2MpuFetch,
+      }
+    );
+    assert.equal(upR2Mpu.status, 201);
+    assert.equal(upR2Mpu.uploadMode, "r2_multipart");
+    assert.equal(upR2Mpu.partCount, 3);
+    assert.equal(upR2Mpu.receipt.storageBackend, "r2");
+    assert.equal(upR2Mpu.receipt.sha256VerificationMode, "full_digest");
+    assert.equal(r2MpuBucket._objects.has(upR2Mpu.receipt.r2Key), true);
+    const delR2Mpu = await r2MpuFetch(`https://api.arena.rekart.racing/v1/submissions/${upR2Mpu.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(delR2Mpu.status, 200);
+    assert.equal(r2MpuBucket._objects.has(upR2Mpu.receipt.r2Key), false);
+
+    // 18. Mode 3 (r2_presigned_put — direct client -> R2, 0 MB Worker RAM, 0 ms Worker CPU):
+    //     Full 64 MiB (MAX_PACKAGE_BYTES exact boundary!) + zero Authorization leak + R2 checksum enforcement + delete
+    const r2PreKv = createMemoryKv();
+    const r2PreBucket = createMemoryR2();
+    const r2PreEnv = {
+      ...makeMockEnv(r2PreKv),
+      ARENA_R2: r2PreBucket,
+      R2_ACCOUNT_ID: "e529fc6bdd9d27765ecb431aeeeb8d17",
+      R2_BUCKET_NAME: "rekart-arena-ciphertexts",
+      R2_ACCESS_KEY_ID: "r2_test_access_key",
+      R2_SECRET_ACCESS_KEY: "r2_test_secret_access_key_0123456789",
+    };
+    let sawR2Put = 0;
+    const r2PreFetch = async (urlStr, init = {}) => {
+      const u = new URL(String(urlStr));
+      if (u.hostname === "e529fc6bdd9d27765ecb431aeeeb8d17.r2.cloudflarestorage.com") {
+        sawR2Put += 1;
+        assert.equal(init.method, "PUT");
+        // Security invariant: gateway Bearer token MUST NEVER be sent to R2 presigned PUT URL!
+        const hdrs = new Headers(init.headers || {});
+        assert.equal(hdrs.get("Authorization"), null, "Bearer token must NEVER leak to R2 presigned URL");
+        assert.equal(u.searchParams.get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256");
+        assert.ok(u.searchParams.get("X-Amz-Signature"));
+        const expectedB64 = hdrs.get("x-amz-checksum-sha256");
+        assert.ok(expectedB64, "x-amz-checksum-sha256 header required");
+        const bodyBuf = Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body);
+        const actualShaBytes = crypto.createHash("sha256").update(bodyBuf).digest();
+        if (actualShaBytes.toString("base64") !== expectedB64) {
+          return new Response("BadDigest", { status: 400 });
+        }
+        const key = decodeURIComponent(u.pathname.replace(/^\/rekart-arena-ciphertexts\//, ""));
+        r2PreBucket.putDirect(key, bodyBuf, actualShaBytes);
+        return new Response(null, { status: 200 });
+      }
+      return handleArenaApiRequest(new Request(urlStr, init), r2PreEnv);
+    };
+
+    const r2PreHealth = await (await r2PreFetch("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(r2PreHealth.r2Connected, true);
+    assert.equal(r2PreHealth.binaryUploadMode, "r2_presigned_put");
+
+    // Full 64 MiB exact Route A limit upload!
+    const payload64M = Buffer.alloc(MAX_PACKAGE_BYTES, 0x77);
+    payload64M[0] = 0xde; payload64M[1] = 0xad; payload64M[2] = 0xbe; payload64M[3] = 0xef;
+    const sha64M = crypto.createHash("sha256").update(payload64M).digest("hex");
+    const up64M = await uploadEncryptedEnvelope(
+      "https://api.arena.rekart.racing",
+      {
+        schema: "rekart-tee-envelope/v1",
+        measurementSha256: "a".repeat(64),
+        wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+        ivBase64: Buffer.alloc(12, 7).toString("base64"),
+        authTagBase64: Buffer.alloc(16, 8).toString("base64"),
+        ciphertextBytes: MAX_PACKAGE_BYTES,
+        ciphertextSha256: sha64M,
+        ciphertextBuffer: payload64M,
+      },
+      {
+        board: "all_tt",
+        team: "large-pkg-team",
+        token: binTeamToken,
+        fetchImpl: r2PreFetch,
+      }
+    );
+    assert.equal(sawR2Put, 1);
+    assert.equal(up64M.status, 201);
+    assert.equal(up64M.uploadMode, "r2_presigned_put");
+    assert.equal(up64M.receipt.storageBackend, "r2");
+    assert.equal(up64M.receipt.sha256VerificationMode, "r2_checksum");
+    assert.equal(up64M.receipt.ciphertextBytes, MAX_PACKAGE_BYTES);
+    assert.equal(r2PreBucket._objects.has(up64M.receipt.r2Key), true);
+
+    // Delete removes 64 MiB R2 object cleanly
+    const del64M = await r2PreFetch(`https://api.arena.rekart.racing/v1/submissions/${up64M.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(del64M.status, 200);
+    assert.equal(r2PreBucket._objects.has(up64M.receipt.r2Key), false);
+
+    // Tampered checksum during direct R2 PUT triggers 400 + automatic CLI abort cleanup
+    await assert.rejects(
+      () =>
+        uploadEncryptedEnvelope(
+          "https://api.arena.rekart.racing",
+          {
+            schema: "rekart-tee-envelope/v1",
+            measurementSha256: "a".repeat(64),
+            wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+            ivBase64: Buffer.alloc(12, 7).toString("base64"),
+            authTagBase64: Buffer.alloc(16, 8).toString("base64"),
+            ciphertextBytes: 1024,
+            ciphertextSha256: "f".repeat(64), // wrong SHA!
+            ciphertextBuffer: Buffer.alloc(1024, 0x22),
+          },
+          {
+            board: "single_tt",
+            team: "large-pkg-team",
+            token: binTeamToken,
+            uploadTransport: "binary",
+            fetchImpl: r2PreFetch,
+          }
+        ),
+      /Direct R2 presigned PUT failed \(HTTP 400\)/
+    );
+    for (const k of r2PreKv._map.keys()) {
+      assert.equal(k.startsWith("upload:"), false, `CLI abort must clean up failed upload session: ${k}`);
+    }
+
+    // 19. Security & Race-Condition Regressions (T2 Review P1-1..P1-4 & P2-1..P2-4)
+    // 19a. Abandoned battle_classic kv_binary upload stages ONLY in TTL-bounded upload_bin:* (ZERO cipher_bin:* leak)
+    const secKv = createMemoryKv();
+    const secEnv = makeMockEnv(secKv);
+    let secNowMs = Date.parse("2026-12-10T10:00:00Z");
+    const secFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), secEnv, secNowMs);
+    const battleStageBuf = Buffer.alloc(1024, 0xaa);
+    const battleStageSha = crypto.createHash("sha256").update(battleStageBuf).digest("hex");
+    const battleInitRes = await secFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${binTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "battle_classic",
+        team: "large-pkg-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBytes: battleStageBuf.byteLength,
+          ciphertextSha256: battleStageSha,
+        },
+      }),
+    });
+    assert.equal(battleInitRes.status, 201);
+    const battleInit = await battleInitRes.json();
+
+    // Rival team MUST get 403 on PUT /parts, POST /complete, and DELETE /uploads/:id
+    const rivalPart = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${battleInit.uploadId}/parts/0`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${rivalToken}`, "Content-Type": "application/octet-stream", "X-Chunk-Sha256": battleStageSha },
+      body: battleStageBuf,
+    });
+    assert.equal(rivalPart.status, 403);
+    const rivalComp = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${battleInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${rivalToken}` },
+    });
+    assert.equal(rivalComp.status, 403);
+    const rivalAbort = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${battleInit.uploadId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${rivalToken}` },
+    });
+    assert.equal(rivalAbort.status, 403);
+
+    // Owner uploads part 0 for battle_classic -> MUST go to upload_bin:* with expirationTtl, NOT cipher_bin:*!
+    const battlePut = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${battleInit.uploadId}/parts/0`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${binTeamToken}`, "Content-Type": "application/octet-stream", "X-Chunk-Sha256": battleStageSha },
+      body: battleStageBuf,
+    });
+    assert.equal(battlePut.status, 200);
+    assert.equal(secKv._map.has(`upload_bin:${battleInit.uploadId}:0`), true);
+    assert.ok(secKv._putOpts.get(`upload_bin:${battleInit.uploadId}:0`)?.expirationTtl > 0, "staging chunk must have TTL");
+    assert.equal(secKv._map.has(`cipher_bin:${battleInit.submissionId}:0`), false, "uncommitted battle part must not write cipher_bin");
+
+    // Expired session -> 410 UPLOAD_EXPIRED + cleans up upload_bin:* staging keys
+    secNowMs += 3700 * 1000;
+    const expRes = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${battleInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(expRes.status, 410);
+    assert.equal((await expRes.json()).code, "UPLOAD_EXPIRED");
+    assert.equal(secKv._map.has(`upload_bin:${battleInit.uploadId}:0`), false);
+
+    // 19b. Committed submission MUST survive stale post-complete PUT /parts & DELETE /uploads/:id (409 UPLOAD_ALREADY_COMPLETED)
+    const staleInitRes = await secFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${binTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "battle_classic",
+        team: "large-pkg-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBytes: battleStageBuf.byteLength,
+          ciphertextSha256: battleStageSha,
+        },
+      }),
+    });
+    const staleInit = await staleInitRes.json();
+    const savedSessionRaw = secKv._map.get(`upload:${staleInit.uploadId}`);
+    assert.equal((await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${staleInit.uploadId}/parts/0`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${binTeamToken}`, "Content-Type": "application/octet-stream", "X-Chunk-Sha256": battleStageSha },
+      body: battleStageBuf,
+    })).status, 200);
+    assert.equal((await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${staleInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    })).status, 201);
+    // Simulate KV eventual consistency where stale upload:${uploadId} is still visible after /complete
+    secKv._map.set(`upload:${staleInit.uploadId}`, savedSessionRaw);
+    const postCompletePut = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${staleInit.uploadId}/parts/0`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${binTeamToken}`, "Content-Type": "application/octet-stream", "X-Chunk-Sha256": battleStageSha },
+      body: battleStageBuf,
+    });
+    assert.equal(postCompletePut.status, 409);
+    assert.equal((await postCompletePut.json()).code, "UPLOAD_ALREADY_COMPLETED");
+    secKv._map.set(`upload:${staleInit.uploadId}`, savedSessionRaw);
+    const postCompleteDel = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${staleInit.uploadId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(postCompleteDel.status, 409);
+    assert.equal((await postCompleteDel.json()).code, "UPLOAD_ALREADY_COMPLETED");
+    assert.equal(secKv._map.has(`cipher_bin:${staleInit.submissionId}:0`), true, "Committed ciphertext must remain intact");
+
+    // Deleting a single TT submission MUST NOT attach 45-day expirationTtl to team_subs:${team} (P1-4)
+    const ttRes = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
+      schema: "rekart-tee-envelope/v1",
+      measurementSha256: "a".repeat(64),
+      wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+      ivBase64: Buffer.alloc(12, 1).toString("base64"),
+      authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+      ciphertextBytes: battleStageBuf.byteLength,
+      ciphertextSha256: battleStageSha,
+      ciphertextBuffer: battleStageBuf, // small ciphertextBuffer-only envelope auto-routes to binary (P2-3)
+    }, {
+      board: "single_tt",
+      team: "large-pkg-team",
+      token: binTeamToken,
+      fetchImpl: secFetch,
+    });
+    assert.equal(ttRes.status, 201);
+    assert.equal(ttRes.uploadMode, "kv_binary");
+    assert.equal((await secFetch(`https://api.arena.rekart.racing/v1/submissions/${ttRes.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    })).status, 200);
+    assert.equal(secKv._putOpts.get("team_subs:large-pkg-team"), null, "team_subs index must remain permanent without TTL");
+
+    // 19c. Quota 429 re-check at /complete when quota is exhausted between init and complete
+    const qInitRes = await secFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${binTeamToken}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "all_tt",
+        team: "large-pkg-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBytes: battleStageBuf.byteLength,
+          ciphertextSha256: battleStageSha,
+        },
+      }),
+    });
+    const qInit = await qInitRes.json();
+    await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${qInit.uploadId}/parts/0`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${binTeamToken}`, "Content-Type": "application/octet-stream", "X-Chunk-Sha256": battleStageSha },
+      body: battleStageBuf,
+    });
+    // Exhaust daily quota before /complete
+    const secUtc8Day = getUtc8DateKey(secNowMs);
+    await secKv.put(`quota:large-pkg-team:${secUtc8Day}`, JSON.stringify({ used: 95 }));
+    const qComp = await secFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${qInit.uploadId}/complete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(qComp.status, 429);
+    assert.equal((await qComp.json()).code, "QUOTA_EXCEEDED");
+
+    // 19d. R2 presigned PUT: plaintext ZIP rejected & deleted on /complete + missing ARENA_R2 fails closed with 503 on DELETE
+    const zipPlain1K = Buffer.alloc(1024, 0x33);
+    zipPlain1K[0] = 0x50; zipPlain1K[1] = 0x4b; zipPlain1K[2] = 0x03; zipPlain1K[3] = 0x04;
+    const zipPlainSha = crypto.createHash("sha256").update(zipPlain1K).digest("hex");
+    await assert.rejects(
+      () =>
+        uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: "a".repeat(64),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 7).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 8).toString("base64"),
+          ciphertextBytes: zipPlain1K.byteLength,
+          ciphertextSha256: zipPlainSha,
+          ciphertextBuffer: zipPlain1K,
+        }, {
+          board: "single_tt",
+          team: "large-pkg-team",
+          token: binTeamToken,
+          fetchImpl: r2PreFetch,
+        }),
+      /Unencrypted ZIP bytes detected/
+    );
+    assert.equal(r2PreBucket._objects.size, 0, "Plaintext ZIP R2 object must be deleted on /complete rejection");
+
+    // Re-upload valid R2 object then simulate missing ARENA_R2 on DELETE -> MUST return 503 (never lie purged: true!)
+    const okR2Sub = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
+      schema: "rekart-tee-envelope/v1",
+      measurementSha256: "a".repeat(64),
+      wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+      ivBase64: Buffer.alloc(12, 7).toString("base64"),
+      authTagBase64: Buffer.alloc(16, 8).toString("base64"),
+      ciphertextBytes: battleStageBuf.byteLength,
+      ciphertextSha256: battleStageSha,
+      ciphertextBuffer: battleStageBuf,
+    }, {
+      board: "single_tt",
+      team: "large-pkg-team",
+      token: binTeamToken,
+      fetchImpl: r2PreFetch,
+    });
+    assert.equal(okR2Sub.status, 201);
+    const brokenR2Env = { ...r2PreEnv, ARENA_R2: null };
+    const brokenDel = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/submissions/${okR2Sub.receipt.submissionId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${binTeamToken}` },
+      }),
+      brokenR2Env
+    );
+    assert.equal(brokenDel.status, 503);
+    assert.equal((await brokenDel.json()).code, "R2_STORAGE_UNAVAILABLE");
+    assert.equal(r2PreKv._map.has(`meta:${okR2Sub.receipt.submissionId}`), true, "meta must not be deleted when R2 delete failed");
+
+    // 19e. Malformed percent-encoding returns HTTP 400 (never uncaught URIError 500)
+    const badPct1 = await secFetch("https://api.arena.rekart.racing/v1/submissions/%ZZ", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(badPct1.status, 400);
+    const badPct2 = await secFetch("https://api.arena.rekart.racing/v1/submissions/uploads/%ZZ/complete", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${binTeamToken}` },
+    });
+    assert.equal(badPct2.status, 400);
+
+    // 19f. CLI auto-fallback on HTTP 413 USE_BINARY_UPLOAD + SeasonKeyVault decryptWithSeasonKeyVault(ciphertextBuffer)
+    let forced413Calls = 0;
+    const fallbackFetch = async (u, init = {}) => {
+      const parsed = new URL(String(u));
+      if (init.method === "POST" && parsed.pathname === "/v1/submissions") {
+        forced413Calls += 1;
+        return new Response(JSON.stringify({ ok: false, code: "USE_BINARY_UPLOAD", error: "Use binary upload" }), {
+          status: 413,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return secFetch(u, init);
+    };
+    const fallbackRes = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
+      schema: "rekart-tee-envelope/v1",
+      measurementSha256: "a".repeat(64),
+      wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+      ivBase64: Buffer.alloc(12, 1).toString("base64"),
+      authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+      ciphertextBase64: battleStageBuf.toString("base64"),
+      ciphertextBytes: battleStageBuf.byteLength,
+      ciphertextSha256: battleStageSha,
+    }, {
+      board: "single_tt",
+      team: "large-pkg-team",
+      token: binTeamToken,
+      fetchImpl: fallbackFetch,
+    });
+    assert.equal(forced413Calls, 1);
+    assert.equal(fallbackRes.status, 201);
+    assert.equal(fallbackRes.uploadMode, "kv_binary");
+
+    // SeasonKeyVault raw ciphertextBuffer decryption roundtrip (zero base64!)
+    const vault = createAttestedSeasonKeyVault({
+      seasonId: "s1_2026",
+      allowedMeasurementSha256: "a".repeat(64),
+      trustedRootPublicKeyPem: realEnclave.rootPublicKeyPem,
+    });
+    const seasonZip = Buffer.from("PK\x03\x04season-binary-payload-0123456789", "latin1");
+    const seasonEnv = encryptSubmissionForSeasonVault(seasonZip, vault.getPublicKeyInfo(), {});
+    const seasonRawBuf = Buffer.from(seasonEnv.ciphertextBase64, "base64");
+    const seasonHdrOnly = { ...seasonEnv };
+    delete seasonHdrOnly.ciphertextBase64;
+    const decSeason = realEnclave.decryptWithSeasonKeyVault(
+      { ...seasonHdrOnly, ciphertextBuffer: seasonRawBuf },
+      vault
+    );
+    assert.equal(Buffer.compare(decSeason.plaintextBuffer, seasonZip), 0);
+    decSeason.zeroize();
+    vault.destroy();
+
+    realEnclave.destroy();
+
+    console.log("PASS arena/api (health, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

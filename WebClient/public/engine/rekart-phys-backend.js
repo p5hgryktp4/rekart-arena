@@ -892,6 +892,9 @@ function normalizeStartPose(pose) {
   const velocity = pose.velocity === undefined || pose.velocity === null
     ? [0, 0, 0]
     : normalizeVec(pose.velocity, 3, "startPose.velocity");
+  const coordinateFrame = typeof pose.coordinateFrame === "string" && pose.coordinateFrame
+    ? pose.coordinateFrame
+    : null;
   return {
     position,
     orientation,
@@ -901,6 +904,7 @@ function normalizeStartPose(pose) {
     forward,
     bodyToWorld,
     driveAxis: crossAxes(right, up),
+    ...(coordinateFrame ? { coordinateFrame } : {}),
   };
 }
 

@@ -19,17 +19,25 @@
  *      on Cloudflare Workers and Node.js 22+ tests).
  */
 
-export const API_VERSION = "1.0.0";
+export const API_VERSION = "1.1.0";
 export const TEE_ATTESTATION_SCHEMA = "rekart-tee-attestation/v1";
 export const TEE_ENVELOPE_SCHEMA = "rekart-tee-envelope/v1";
 export const LEGACY_TEE_ENVELOPE_SCHEMA = "rekart-arena-tee-envelope/v1";
 export const UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
+export const BINARY_UPLOAD_INIT_SCHEMA = "rekart-arena-binary-upload-init/v1";
 export const TEE_PLATFORM_AMD_SEV_SNP = "amd-sev-snp";
 
 export const DAILY_COMPUTE_POINTS_LIMIT = 100;
 export const MAX_PACKAGE_BYTES = 67_108_864; // 64 MB (Route A)
-export const MAX_BODY_BYTES = 96 * 1024 * 1024; // 96 MB JSON (covers base64 of 64 MB ciphertext)
-export const KV_CHUNK_CHARS = 16 * 1024 * 1024; // 16 MiB per KV chunk (< 25 MiB KV cap)
+export const MAX_JSON_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 MiB max on legacy JSON POST /v1/submissions (prevents 128 MB isolate OOM)
+export const MAX_JSON_BODY_BYTES = 6 * 1024 * 1024; // 6 MiB max JSON envelope body (covers 4 MiB base64 + header)
+export const MAX_BODY_BYTES = MAX_JSON_BODY_BYTES; // Backward-compatible export alias
+export const MAX_UPLOAD_INIT_BODY_BYTES = 64 * 1024; // 64 KiB max binary upload init metadata JSON
+export const KV_BINARY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per KV part (64 MiB = 8 parts; <= 33 KV subreqs on complete, ~8-10 MiB peak RAM)
+export const R2_MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per R2 multipart part (>= 5 MiB S3 minimum)
+export const UPLOAD_SESSION_TTL_SECONDS = 3600; // 1 hour to complete uncommitted binary upload
+export const R2_PRESIGNED_TTL_SECONDS = 900; // 15 minutes for direct R2 presigned PUT URL
+export const MULTIPART_AUTO_FULL_SHA256_MAX_BYTES = 16 * 1024 * 1024; // Stream-verify full multi-part SHA-256 automatically up to 16 MiB (or always when VERIFY_MULTIPART_FULL_SHA256=1)
 export const RETENTION_TTL_SECONDS = 45 * 24 * 3600; // 45 days for TT submissions; battle models retained long-term until purge
 export const MAX_ACTIVE_BATTLE_POOL = 32;
 export const DEFAULT_SINGLE_TT_TRACK = "village_R01";
@@ -59,6 +67,7 @@ export function isValidTeamSlug(slug) {
 const HEX_64_RX = /^[0-9a-f]{64}$/;
 const HEX_96_RX = /^[0-9a-f]{96}$/;
 const VALID_SUB_ID_RX = /^sub_[a-z0-9_-]{8,64}$/;
+const VALID_UPLOAD_ID_RX = /^upl_[a-z0-9_-]{8,64}$/;
 const TOKEN_PREFIX = "rekart_v1";
 const SESSION_TOKEN_PREFIX = "rekart_sess_v1";
 const OWNER_HASH_RX = /^[0-9a-f]{32}$/;
@@ -655,8 +664,8 @@ async function authenticateBearerRequest(req, env, nowMs) {
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Arena-Nonce",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Arena-Nonce, X-Chunk-Sha256",
     "Cache-Control": "no-store",
     ...extra,
   };
@@ -705,6 +714,527 @@ async function sha256Hex(input) {
   const data = typeof input === "string" ? textEncoder.encode(input) : input;
   const digest = await crypto.subtle.digest("SHA-256", data);
   return bytesToHex(new Uint8Array(digest));
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || "").trim().toLowerCase();
+  if (clean.length % 2 !== 0 || !/^[0-9a-f]*$/.test(clean)) {
+    throw new Error("Invalid hex string");
+  }
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function hmacSha256Raw(keyBytes, message) {
+  const rawKey = typeof keyBytes === "string" ? textEncoder.encode(keyBytes) : keyBytes;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    rawKey,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const data = typeof message === "string" ? textEncoder.encode(message) : message;
+  const sig = await crypto.subtle.sign("HMAC", key, data);
+  return new Uint8Array(sig);
+}
+
+// Pure-JS FIPS 180-4 incremental SHA-256 (O(1) RAM, zero Node imports — fallback when crypto.DigestStream is absent)
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function toUint8Array(chunk) {
+  if (chunk instanceof Uint8Array) return chunk;
+  if (ArrayBuffer.isView(chunk)) {
+    return new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  }
+  return new Uint8Array(chunk);
+}
+
+function safeDecodePathParam(raw) {
+  try {
+    return decodeURIComponent(String(raw || ""));
+  } catch {
+    return null;
+  }
+}
+
+export function createStreamingSha256() {
+  if (typeof crypto !== "undefined" && typeof crypto.DigestStream === "function") {
+    const stream = new crypto.DigestStream("SHA-256");
+    // Prevent unhandled rejection in workerd if stream is aborted before digest is awaited
+    stream.digest.catch(() => {});
+    const writer = stream.getWriter();
+    let finalized = false;
+    return {
+      async update(chunk) {
+        if (finalized) throw new Error("Streaming SHA-256 already finalized");
+        if (!chunk) return;
+        const view = toUint8Array(chunk);
+        if (view.byteLength > 0) {
+          await writer.write(view);
+        }
+      },
+      async abort() {
+        if (finalized) return;
+        finalized = true;
+        await writer.abort().catch(() => {});
+      },
+      async digestHex() {
+        if (finalized) throw new Error("Streaming SHA-256 already finalized");
+        finalized = true;
+        await writer.close();
+        const buf = await stream.digest;
+        return bytesToHex(new Uint8Array(buf));
+      },
+    };
+  }
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const block = new Uint8Array(64);
+  const w = new Uint32Array(64);
+  let blockLen = 0;
+  let totalBytes = 0;
+  let finalized = false;
+
+  function compress(buf, off) {
+    for (let i = 0; i < 16; i += 1) {
+      const j = off + i * 4;
+      w[i] = ((buf[j] << 24) | (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3]) >>> 0;
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const v0 = w[i - 15];
+      const s0 = ((v0 >>> 7) | (v0 << 25)) ^ ((v0 >>> 18) | (v0 << 14)) ^ (v0 >>> 3);
+      const v1 = w[i - 2];
+      const s1 = ((v1 >>> 17) | (v1 << 15)) ^ ((v1 >>> 19) | (v1 << 13)) ^ (v1 >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return {
+    async update(chunk) {
+      if (finalized) throw new Error("Streaming SHA-256 already finalized");
+      if (!chunk) return;
+      const data = toUint8Array(chunk);
+      let off = 0;
+      const len = data.byteLength;
+      totalBytes += len;
+      if (blockLen > 0) {
+        const take = Math.min(64 - blockLen, len);
+        block.set(data.subarray(0, take), blockLen);
+        blockLen += take;
+        off += take;
+        if (blockLen === 64) {
+          compress(block, 0);
+          blockLen = 0;
+        }
+      }
+      while (off + 64 <= len) {
+        compress(data, off);
+        off += 64;
+      }
+      if (off < len) {
+        block.set(data.subarray(off), 0);
+        blockLen = len - off;
+      }
+    },
+    async abort() {
+      finalized = true;
+    },
+    async digestHex() {
+      if (finalized) throw new Error("Streaming SHA-256 already finalized");
+      finalized = true;
+      block[blockLen++] = 0x80;
+      if (blockLen > 56) {
+        block.fill(0, blockLen, 64);
+        compress(block, 0);
+        blockLen = 0;
+      }
+      block.fill(0, blockLen, 56);
+      const bitLenHi = Math.floor(totalBytes / 0x20000000) >>> 0;
+      const bitLenLo = (totalBytes * 8) >>> 0;
+      const dv = new DataView(block.buffer, block.byteOffset, 64);
+      dv.setUint32(56, bitLenHi, false);
+      dv.setUint32(60, bitLenLo, false);
+      compress(block, 0);
+      const out = new Uint8Array(32);
+      const odv = new DataView(out.buffer);
+      odv.setUint32(0, h0, false);
+      odv.setUint32(4, h1, false);
+      odv.setUint32(8, h2, false);
+      odv.setUint32(12, h3, false);
+      odv.setUint32(16, h4, false);
+      odv.setUint32(20, h5, false);
+      odv.setUint32(24, h6, false);
+      odv.setUint32(28, h7, false);
+      return bytesToHex(out);
+    },
+  };
+}
+
+async function hashReadableStreamSha256Hex(readable) {
+  if (typeof crypto !== "undefined" && typeof crypto.DigestStream === "function") {
+    const digestStream = new crypto.DigestStream("SHA-256");
+    digestStream.digest.catch(() => {});
+    await readable.pipeTo(digestStream);
+    return bytesToHex(new Uint8Array(await digestStream.digest));
+  }
+  const hasher = createStreamingSha256();
+  const reader = readable.getReader();
+  let completed = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) await hasher.update(value);
+    }
+    completed = true;
+    return await hasher.digestHex();
+  } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+      await hasher.abort().catch(() => {});
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function rfc3986Encode(str) {
+  return encodeURIComponent(String(str)).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function encodeS3PathSegments(keyPath) {
+  return String(keyPath || "")
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((seg) => rfc3986Encode(seg))
+    .join("/");
+}
+
+/**
+ * Pure WebCrypto AWS Signature Version 4 presigned PUT URL signer for Cloudflare R2 S3 API.
+ * Signs `content-length`, `content-type`, `host`, and `x-amz-checksum-sha256` (so R2 enforces
+ * exact byte length <= 64 MiB and exact ciphertext SHA-256 during ingress with ZERO Worker RAM/CPU).
+ */
+export async function createR2PresignedPutUrl({
+  accountId,
+  bucketName,
+  objectKey,
+  accessKeyId,
+  secretAccessKey,
+  contentLength,
+  sha256HexDigest,
+  contentType = "application/octet-stream",
+  expiresSec = R2_PRESIGNED_TTL_SECONDS,
+  nowMs = Date.now(),
+  s3Endpoint = "",
+}) {
+  const cleanAccount = String(accountId || "").trim();
+  const cleanEndpoint = String(s3Endpoint || "").trim().replace(/\/+$/, "");
+  const cleanBucket = String(bucketName || "").trim();
+  const cleanKey = String(objectKey || "").replace(/^\/+/, "");
+  const cleanAccess = String(accessKeyId || "").trim();
+  const cleanSecret = String(secretAccessKey || "").trim();
+  const cleanSha = String(sha256HexDigest || "").trim().toLowerCase();
+  const exactLen = typeof contentLength === "number" ? contentLength : Number.NaN;
+  if (
+    (!cleanAccount && !cleanEndpoint) ||
+    !cleanBucket ||
+    !cleanKey ||
+    !cleanAccess ||
+    !cleanSecret ||
+    !HEX_64_RX.test(cleanSha) ||
+    !Number.isSafeInteger(exactLen) ||
+    exactLen <= 0 ||
+    exactLen > MAX_PACKAGE_BYTES
+  ) {
+    throw new Error("Invalid parameters for R2 presigned PUT URL");
+  }
+  const rawExp = Number(expiresSec);
+  const clampedExpiresSec = Number.isFinite(rawExp)
+    ? Math.max(60, Math.min(3600, Math.trunc(rawExp)))
+    : R2_PRESIGNED_TTL_SECONDS;
+
+  const endpointRaw = cleanEndpoint || `https://${cleanAccount}.r2.cloudflarestorage.com`;
+  const parsedOrigin = new URL(endpointRaw);
+  const host = parsedOrigin.host;
+  const canonicalUri = `/${encodeS3PathSegments(cleanBucket)}/${encodeS3PathSegments(cleanKey)}`;
+  const sha256B64 = bytesToBase64(hexToBytes(cleanSha));
+
+  const d = new Date(nowMs);
+  const dateStamp = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(
+    d.getUTCDate()
+  ).padStart(2, "0")}`;
+  const amzDate = `${dateStamp}T${String(d.getUTCHours()).padStart(2, "0")}${String(
+    d.getUTCMinutes()
+  ).padStart(2, "0")}${String(d.getUTCSeconds()).padStart(2, "0")}Z`;
+  const region = "auto";
+  const service = "s3";
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const signedHeaders = "content-length;content-type;host;x-amz-checksum-sha256";
+
+  const queryPairs = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${cleanAccess}/${credentialScope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(clampedExpiresSec)],
+    ["X-Amz-SignedHeaders", signedHeaders],
+  ];
+  const canonicalQuery = queryPairs
+    .map(([k, v]) => `${rfc3986Encode(k)}=${rfc3986Encode(v)}`)
+    .join("&");
+
+  const canonicalHeaders =
+    `content-length:${exactLen}\n` +
+    `content-type:${contentType}\n` +
+    `host:${host}\n` +
+    `x-amz-checksum-sha256:${sha256B64}\n`;
+
+  const canonicalRequest = [
+    "PUT",
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    await sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = await hmacSha256Raw(`AWS4${cleanSecret}`, dateStamp);
+  const kRegion = await hmacSha256Raw(kDate, region);
+  const kService = await hmacSha256Raw(kRegion, service);
+  const kSigning = await hmacSha256Raw(kService, "aws4_request");
+  const sigHex = bytesToHex(await hmacSha256Raw(kSigning, stringToSign));
+
+  return {
+    putUrl: `${parsedOrigin.origin}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${sigHex}`,
+    putHeaders: {
+      "Content-Type": contentType,
+      "Content-Length": String(exactLen),
+      "x-amz-checksum-sha256": sha256B64,
+    },
+    expiresAt: new Date(nowMs + clampedExpiresSec * 1000).toISOString(),
+    amzDate,
+    signedHeaders,
+  };
+}
+
+function resolveBinaryUploadCapabilities(env) {
+  const r2Bucket = env.ARENA_R2 || null;
+  const r2AccountId = String(env.R2_ACCOUNT_ID || "").trim();
+  const r2AccessKeyId = String(env.R2_ACCESS_KEY_ID || "").trim();
+  const r2SecretAccessKey = String(env.R2_SECRET_ACCESS_KEY || "").trim();
+  const r2BucketName = String(env.R2_BUCKET_NAME || "").trim();
+  const r2S3Endpoint = String(env.R2_S3_ENDPOINT || "").trim();
+
+  if (r2Bucket && r2AccessKeyId && r2SecretAccessKey && r2BucketName && (r2AccountId || r2S3Endpoint)) {
+    return {
+      mode: "r2_presigned_put",
+      r2Connected: true,
+      chunkBytes: MAX_PACKAGE_BYTES,
+      r2Config: {
+        accountId: r2AccountId,
+        accessKeyId: r2AccessKeyId,
+        secretAccessKey: r2SecretAccessKey,
+        bucketName: r2BucketName,
+        s3Endpoint: r2S3Endpoint,
+      },
+    };
+  }
+  if (r2Bucket) {
+    return {
+      mode: "r2_multipart",
+      r2Connected: true,
+      chunkBytes: R2_MULTIPART_CHUNK_BYTES,
+      r2Config: null,
+    };
+  }
+  return {
+    mode: "kv_binary",
+    r2Connected: false,
+    chunkBytes: KV_BINARY_CHUNK_BYTES,
+    r2Config: null,
+  };
+}
+
+function isRawZipMagicBytes(bytes) {
+  return (
+    bytes &&
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04
+  );
+}
+
+/**
+ * Shared fail-closed validator for TEE envelope cryptographic headers
+ * (used by both legacy <= 4 MiB JSON upload and binary upload init).
+ */
+function parseAndValidateEnvelopeHeader(envelope, { requireCipherBase64 = false, forbidCipherBase64 = false } = {}) {
+  if (
+    !envelope ||
+    typeof envelope !== "object" ||
+    Array.isArray(envelope) ||
+    (envelope.schema !== TEE_ENVELOPE_SCHEMA && envelope.schema !== LEGACY_TEE_ENVELOPE_SCHEMA)
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: "UNENCRYPTED_PAYLOAD_REJECTED",
+      error: "Submission must contain a valid encrypted TEE envelope",
+    };
+  }
+
+  const isJudgeSchema = envelope.schema === TEE_ENVELOPE_SCHEMA;
+  const cipherB64 = isJudgeSchema
+    ? envelope.ciphertextBase64
+    : envelope.payload && envelope.payload.ciphertextBase64;
+  if (forbidCipherBase64 && cipherB64) {
+    return {
+      ok: false,
+      status: 400,
+      code: "MALFORMED_ENVELOPE",
+      error: "Binary upload init envelopeHeader must omit ciphertextBase64 (send raw binary ciphertext instead)",
+    };
+  }
+  if (requireCipherBase64 && !cipherB64) {
+    return {
+      ok: false,
+      status: 400,
+      code: "MALFORMED_ENVELOPE",
+      error: "Encrypted envelope missing ciphertextBase64",
+    };
+  }
+
+  const cipherShaClaim = isJudgeSchema
+    ? envelope.ciphertextSha256
+    : envelope.payload && envelope.payload.ciphertextSha256;
+  const cipherBytesClaim = isJudgeSchema
+    ? envelope.ciphertextBytes
+    : envelope.payload && envelope.payload.ciphertextBytes;
+  const wrappedKeyB64 = isJudgeSchema
+    ? envelope.wrappedKeyBase64
+    : envelope.crypto && envelope.crypto.wrappedKeyBase64;
+  const ivB64 = isJudgeSchema
+    ? envelope.ivBase64
+    : envelope.crypto && envelope.crypto.ivBase64;
+  const tagB64 = isJudgeSchema
+    ? envelope.authTagBase64
+    : envelope.crypto && envelope.crypto.authTagBase64;
+  const envMeas256 = isJudgeSchema
+    ? envelope.measurementSha256
+    : envelope.tee && envelope.tee.measurementSha256;
+  const envMeas384 = isJudgeSchema
+    ? envelope.launchMeasurementSha384 || envelope.measurementSha384 || ""
+    : "";
+
+  if (!wrappedKeyB64 || !ivB64 || !tagB64 || !HEX_64_RX.test(String(cipherShaClaim || ""))) {
+    return {
+      ok: false,
+      status: 400,
+      code: "MALFORMED_ENVELOPE",
+      error: "Encrypted envelope missing required cryptographic fields",
+    };
+  }
+
+  try {
+    const wrappedBytes = base64ToBytes(wrappedKeyB64);
+    const ivBytes = base64ToBytes(ivB64);
+    const tagBytes = base64ToBytes(tagB64);
+    if (wrappedBytes.byteLength === 0 || ivBytes.byteLength !== 12 || tagBytes.byteLength !== 16) {
+      return {
+        ok: false,
+        status: 400,
+        code: "MALFORMED_ENVELOPE",
+        error: "Envelope wrappedKey must be non-empty, IV 12 bytes, and GCM tag 16 bytes",
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      code: "MALFORMED_ENVELOPE",
+      error: "Envelope contains invalid base64 fields",
+    };
+  }
+
+  return {
+    ok: true,
+    isJudgeSchema,
+    cipherB64: cipherB64 || null,
+    cipherShaClaim: String(cipherShaClaim).toLowerCase(),
+    cipherBytesClaim:
+      typeof cipherBytesClaim === "number" && Number.isSafeInteger(cipherBytesClaim)
+        ? cipherBytesClaim
+        : null,
+    envMeas256: String(envMeas256 || ""),
+    envMeas384: String(envMeas384 || ""),
+  };
 }
 
 function randomHex(byteLen = 16) {
@@ -852,39 +1382,138 @@ async function kvReadJson(store, key) {
   }
 }
 
+async function readBoundedBinaryBody(req, maxBytes) {
+  const rawLen = req.headers.get("content-length");
+  if (rawLen !== null && rawLen !== "") {
+    const cl = Number(rawLen);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      return { ok: false, overflow: true, bytes: null };
+    }
+  }
+  if (!req.body) {
+    const ab = await req.arrayBuffer();
+    if (ab.byteLength > maxBytes) return { ok: false, overflow: true, bytes: null };
+    return { ok: true, overflow: false, bytes: new Uint8Array(ab) };
+  }
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, overflow: true, bytes: null };
+      }
+      chunks.push(value instanceof Uint8Array ? value : new Uint8Array(value));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  if (chunks.length === 0) return { ok: true, overflow: false, bytes: new Uint8Array(0) };
+  if (chunks.length === 1 && chunks[0].byteOffset === 0 && chunks[0].byteLength === chunks[0].buffer.byteLength) {
+    return { ok: true, overflow: false, bytes: chunks[0] };
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return { ok: true, overflow: false, bytes: out };
+}
+
+async function readBoundedTextBody(req, maxBytes) {
+  const res = await readBoundedBinaryBody(req, maxBytes);
+  if (!res.ok) return { ok: false, overflow: res.overflow, text: "" };
+  return { ok: true, overflow: false, text: new TextDecoder("utf-8").decode(res.bytes) };
+}
+
 async function storeCiphertextEnvelope(store, submissionId, envelopeJson, { permanent = false } = {}) {
   if (!store) return 0;
   const putOpts = permanent ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
-  if (envelopeJson.length <= KV_CHUNK_CHARS) {
-    await store.put(`cipher:${submissionId}:0`, envelopeJson, putOpts);
-    return 1;
-  }
-  const chunks = Math.ceil(envelopeJson.length / KV_CHUNK_CHARS);
-  for (let i = 0; i < chunks; i += 1) {
-    const slice = envelopeJson.slice(i * KV_CHUNK_CHARS, (i + 1) * KV_CHUNK_CHARS);
-    await store.put(`cipher:${submissionId}:${i}`, slice, putOpts);
-  }
-  return chunks;
+  await store.put(`cipher:${submissionId}:0`, envelopeJson, putOpts);
+  return 1;
 }
 
-async function deleteSubmissionFromStore(store, submissionId) {
-  if (!store) return false;
+async function cleanupUploadSession(store, r2Bucket, session, { deleteR2Object = false } = {}) {
+  if (!session) return;
+  // Never delete committed R2 objects if a concurrent /complete already finalized meta:${submissionId}
+  const alreadyCommitted =
+    store && session.submissionId ? Boolean(await kvReadJson(store, `meta:${session.submissionId}`)) : false;
+
+  if (r2Bucket && !alreadyCommitted) {
+    if (!deleteR2Object && session.uploadMode === "r2_multipart" && session.r2Key && session.r2UploadId) {
+      try {
+        const mpu = r2Bucket.resumeMultipartUpload(session.r2Key, session.r2UploadId);
+        await mpu.abort();
+      } catch {
+        // Ignore already-aborted/completed multipart
+      }
+    } else if (session.r2Key) {
+      try {
+        await r2Bucket.delete(session.r2Key);
+      } catch {
+        // Ignore missing R2 object
+      }
+    }
+  }
+  if (store) {
+    const partCount = Number(session.partCount) || 0;
+    for (let i = 0; i < partCount; i += 1) {
+      await store.delete(`upload_part:${session.uploadId}:${i}`);
+      if (session.uploadMode === "kv_binary") {
+        await store.delete(`upload_bin:${session.uploadId}:${i}`);
+      }
+    }
+    await store.delete(`upload:${session.uploadId}`);
+  }
+}
+
+async function deleteSubmissionFromStore(store, r2Bucket, submissionId) {
+  if (!store) return { ok: false, status: 503, code: "STORAGE_UNAVAILABLE", error: "KV storage unavailable" };
   const meta = await kvReadJson(store, `meta:${submissionId}`);
-  if (!meta) return false;
-  const chunks = Number(meta.cipherChunks) || 1;
-  for (let i = 0; i < chunks; i += 1) {
-    await store.delete(`cipher:${submissionId}:${i}`);
+  if (!meta) return { ok: false, status: 404, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" };
+
+  if (meta.storageBackend === "r2") {
+    if (!r2Bucket || !meta.r2Key) {
+      return {
+        ok: false,
+        status: 503,
+        code: "R2_STORAGE_UNAVAILABLE",
+        error: "Cannot purge R2-backed ciphertext: ARENA_R2 binding is unavailable",
+      };
+    }
+    await r2Bucket.delete(meta.r2Key);
+    await store.delete(`cipher_hdr:${submissionId}`);
+  } else if (meta.storageBackend === "kv-binary") {
+    const parts = Number(meta.partCount) || 1;
+    for (let i = 0; i < parts; i += 1) {
+      await store.delete(`cipher_bin:${submissionId}:${i}`);
+    }
+    await store.delete(`cipher_hdr:${submissionId}`);
+  } else {
+    const chunks = Number(meta.cipherChunks) || 1;
+    for (let i = 0; i < chunks; i += 1) {
+      await store.delete(`cipher:${submissionId}:${i}`);
+    }
   }
   await store.delete(`meta:${submissionId}`);
   if (meta.team) {
     const idxKey = `team_subs:${meta.team}`;
     const existing = (await kvReadJson(store, idxKey)) || [];
     const filtered = existing.filter((id) => id !== submissionId);
-    await store.put(idxKey, JSON.stringify(filtered), {
-      expirationTtl: RETENTION_TTL_SECONDS,
-    });
+    // Keep team_subs index without TTL so permanently retained battle models remain purgeable
+    await store.put(idxKey, JSON.stringify(filtered));
   }
-  return true;
+  return { ok: true };
 }
 
 function containsPlaintextLeakMarker(rawBody) {
@@ -904,6 +1533,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
   const url = new URL(req.url);
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
   const store = env.ARENA_STORE || null;
+  const r2Bucket = env.ARENA_R2 || null;
+  const uploadCaps = resolveBinaryUploadCapabilities(env);
   const enclaveMode = String(env.ENCLAVE_MODE || "gateway_prep");
   const seasonPhase = String(env.SEASON_PHASE || "phase0_prep");
   const expectedMeas256 = String(env.TEE_MEASUREMENT_SHA256 || "").trim().toLowerCase();
@@ -923,6 +1554,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       phase: seasonPhase,
       enclaveMode,
       storageConnected: Boolean(store),
+      r2Connected: uploadCaps.r2Connected,
+      binaryUploadMode: uploadCaps.mode,
       zeroKnowledge: true,
       authRequired: true,
       emailOtpConfigured: Boolean(resendApiKey),
@@ -941,6 +1574,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       limits: {
         dailyComputePoints: DAILY_COMPUTE_POINTS_LIMIT,
         maxPackageBytes: MAX_PACKAGE_BYTES,
+        maxJsonCiphertextBytes: MAX_JSON_CIPHERTEXT_BYTES,
+        binaryChunkBytes: uploadCaps.chunkBytes,
         maxTeamsPerOwner: MAX_TEAMS_PER_OWNER,
         quotaTimezone: "UTC+8",
       },
@@ -948,6 +1583,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         attestation: "/v1/attestation",
         rootKey: "/v1/attestation/root-key",
         submit: "/v1/submissions",
+        submitUploads: "/v1/submissions/uploads",
         quota: "/v1/quota/:team",
         purgeTeam: "/v1/teams/:team/purge",
         teams: "/v1/teams",
@@ -1782,22 +2418,30 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     });
   }
 
-  // 5. Ciphertext-only encrypted submission intake (authenticated)
+  // 5. Ciphertext-only encrypted submission intake — small JSON fast-path (<= 4 MiB ciphertext)
+  //    Packages > 4 MiB MUST use POST /v1/submissions/uploads (binary chunked / direct R2 presigned PUT)
+  //    so Cloudflare Workers isolates stay well below the 128 MB RAM limit.
   if (req.method === "POST" && pathname === "/v1/submissions") {
     const auth = await authenticateBearerRequest(req, env, nowMs);
     if (!auth.ok) {
       return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
     }
 
-    const contentLen = Number(req.headers.get("content-length") || 0);
-    if (contentLen > MAX_BODY_BYTES) {
-      return jsonResponse({ ok: false, error: "Request body exceeds maximum size limit" }, 413);
+    const bounded = await readBoundedTextBody(req, MAX_JSON_BODY_BYTES);
+    if (!bounded.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "USE_BINARY_UPLOAD",
+          maxJsonBodyBytes: MAX_JSON_BODY_BYTES,
+          maxJsonCiphertextBytes: MAX_JSON_CIPHERTEXT_BYTES,
+          binaryUploadEndpoint: "/v1/submissions/uploads",
+          error: `JSON submission body exceeds ${Math.round(MAX_JSON_BODY_BYTES / (1024 * 1024))} MiB limit — use binary upload at POST /v1/submissions/uploads for packages up to ${Math.round(MAX_PACKAGE_BYTES / (1024 * 1024))} MiB`,
+        },
+        413
+      );
     }
-
-    const rawText = await req.text();
-    if (rawText.length > MAX_BODY_BYTES) {
-      return jsonResponse({ ok: false, error: "Request body exceeds maximum size limit" }, 413);
-    }
+    const rawText = bounded.text;
 
     const leakReason = containsPlaintextLeakMarker(rawText);
     if (leakReason) {
@@ -1852,89 +2496,42 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
 
     const envelope = body.envelope;
-    if (
-      !envelope ||
-      typeof envelope !== "object" ||
-      (envelope.schema !== TEE_ENVELOPE_SCHEMA && envelope.schema !== LEGACY_TEE_ENVELOPE_SCHEMA)
-    ) {
-      return jsonResponse(
-        {
-          ok: false,
-          code: "UNENCRYPTED_PAYLOAD_REJECTED",
-          error: "Submission must contain a valid encrypted TEE envelope",
-        },
-        400
-      );
-    }
-
-    // Validate cryptographic envelope structure & ciphertext integrity
-    const isJudgeSchema = envelope.schema === TEE_ENVELOPE_SCHEMA;
-    const cipherB64 = isJudgeSchema
-      ? envelope.ciphertextBase64
-      : envelope.payload && envelope.payload.ciphertextBase64;
-    const cipherShaClaim = isJudgeSchema
-      ? envelope.ciphertextSha256
-      : envelope.payload && envelope.payload.ciphertextSha256;
-    const wrappedKeyB64 = isJudgeSchema
-      ? envelope.wrappedKeyBase64
-      : envelope.crypto && envelope.crypto.wrappedKeyBase64;
-    const ivB64 = isJudgeSchema
-      ? envelope.ivBase64
-      : envelope.crypto && envelope.crypto.ivBase64;
-    const tagB64 = isJudgeSchema
-      ? envelope.authTagBase64
-      : envelope.crypto && envelope.crypto.authTagBase64;
-    const envMeas256 = isJudgeSchema
-      ? envelope.measurementSha256
-      : envelope.tee && envelope.tee.measurementSha256;
-    const envMeas384 = isJudgeSchema
-      ? envelope.launchMeasurementSha384 || envelope.measurementSha384 || ""
-      : "";
-
-    if (!cipherB64 || !wrappedKeyB64 || !ivB64 || !tagB64 || !HEX_64_RX.test(String(cipherShaClaim || ""))) {
-      return jsonResponse(
-        { ok: false, code: "MALFORMED_ENVELOPE", error: "Encrypted envelope missing required cryptographic fields" },
-        400
-      );
+    const hdr = parseAndValidateEnvelopeHeader(envelope, { requireCipherBase64: true });
+    if (!hdr.ok) {
+      return jsonResponse({ ok: false, code: hdr.code, error: hdr.error }, hdr.status);
     }
 
     let cipherBytes;
     try {
-      cipherBytes = base64ToBytes(cipherB64);
-      const ivBytes = base64ToBytes(ivB64);
-      const tagBytes = base64ToBytes(tagB64);
-      if (ivBytes.byteLength !== 12 || tagBytes.byteLength !== 16) {
-        return jsonResponse(
-          { ok: false, code: "MALFORMED_ENVELOPE", error: "Envelope IV must be 12 bytes and GCM tag 16 bytes" },
-          400
-        );
-      }
+      cipherBytes = base64ToBytes(hdr.cipherB64);
     } catch {
       return jsonResponse(
-        { ok: false, code: "MALFORMED_ENVELOPE", error: "Envelope contains invalid base64 fields" },
+        { ok: false, code: "MALFORMED_ENVELOPE", error: "Envelope contains invalid base64 ciphertext" },
         400
       );
     }
 
-    if (cipherBytes.byteLength === 0 || cipherBytes.byteLength > MAX_PACKAGE_BYTES) {
+    if (cipherBytes.byteLength === 0) {
+      return jsonResponse(
+        { ok: false, code: "CIPHERTEXT_SIZE_INVALID", error: "Ciphertext cannot be empty" },
+        400
+      );
+    }
+    if (cipherBytes.byteLength > MAX_JSON_CIPHERTEXT_BYTES) {
       return jsonResponse(
         {
           ok: false,
-          code: "CIPHERTEXT_SIZE_INVALID",
-          error: `Ciphertext size (${cipherBytes.byteLength} bytes) outside allowed (1..${MAX_PACKAGE_BYTES})`,
+          code: "USE_BINARY_UPLOAD",
+          maxJsonCiphertextBytes: MAX_JSON_CIPHERTEXT_BYTES,
+          binaryUploadEndpoint: "/v1/submissions/uploads",
+          error: `Ciphertext (${cipherBytes.byteLength} bytes) exceeds ${Math.round(MAX_JSON_CIPHERTEXT_BYTES / (1024 * 1024))} MiB JSON fast-path cap — use POST /v1/submissions/uploads`,
         },
         413
       );
     }
 
     // Refuse raw ZIP magic disguised inside ciphertextBytes
-    if (
-      cipherBytes.byteLength >= 4 &&
-      cipherBytes[0] === 0x50 &&
-      cipherBytes[1] === 0x4b &&
-      cipherBytes[2] === 0x03 &&
-      cipherBytes[3] === 0x04
-    ) {
+    if (isRawZipMagicBytes(cipherBytes)) {
       return jsonResponse(
         { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected inside ciphertext field" },
         400
@@ -1942,7 +2539,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
 
     const actualCipherSha = await sha256Hex(cipherBytes);
-    if (!constantTimeHexEqual(actualCipherSha, cipherShaClaim)) {
+    if (!constantTimeHexEqual(actualCipherSha, hdr.cipherShaClaim)) {
       return jsonResponse(
         { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
         400
@@ -1951,8 +2548,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
     // Verify envelope measurement matches active gateway enclave measurement when configured
     if (HEX_64_RX.test(expectedMeas256)) {
-      const ok256 = constantTimeHexEqual(envMeas256, expectedMeas256);
-      const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(envMeas384, expectedMeas384);
+      const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
+      const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
       if (!ok256 && !ok384) {
         return jsonResponse(
           {
@@ -2036,9 +2633,12 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       engineId: String(body.engineId || "rekart_phys"),
       kartId: body.kartId ? String(body.kartId) : null,
       envelopeSchema: envelope.schema,
-      measurementSha256: String(envMeas256 || ""),
+      measurementSha256: String(hdr.envMeas256 || ""),
       ciphertextBytes: cipherBytes.byteLength,
       ciphertextSha256: actualCipherSha,
+      storageBackend: "kv-json",
+      uploadMode: "json_small",
+      sha256VerificationMode: "full_digest",
       cipherChunks,
       costPoints,
       retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
@@ -2070,6 +2670,816 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     );
   }
 
+  // 5a. Binary / R2 Presigned Upload — Init Session (supports 1 B .. 64 MiB with <= 8 MiB Worker RAM)
+  if (req.method === "POST" && pathname === "/v1/submissions/uploads") {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+
+    const bounded = await readBoundedTextBody(req, MAX_UPLOAD_INIT_BODY_BYTES);
+    if (!bounded.ok) {
+      return jsonResponse(
+        { ok: false, code: "INIT_BODY_TOO_LARGE", error: "Binary upload init metadata exceeds 64 KiB limit" },
+        413
+      );
+    }
+    const leakReason = containsPlaintextLeakMarker(bounded.text);
+    if (leakReason) {
+      return jsonResponse({ ok: false, code: "PLAINTEXT_REJECTED", error: leakReason }, 400);
+    }
+
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+
+    if (!body || typeof body !== "object" || body.schema !== BINARY_UPLOAD_INIT_SCHEMA) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_UPLOAD_SCHEMA",
+          error: `Expected schema "${BINARY_UPLOAD_INIT_SCHEMA}"`,
+        },
+        400
+      );
+    }
+
+    const board = String(body.board || "").trim();
+    if (!Object.prototype.hasOwnProperty.call(BOARD_COSTS, board)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_BOARD",
+          error: `Invalid board "${board}" (allowed: ${Object.keys(BOARD_COSTS).join(", ")})`,
+        },
+        400
+      );
+    }
+
+    let trackId = null;
+    if (board === "single_tt") {
+      const rawTrack = String(body.trackId || DEFAULT_SINGLE_TT_TRACK).trim();
+      const themePrefix = rawTrack.split("_")[0].toLowerCase();
+      if (!TRACK_ID_RX.test(rawTrack) || rawTrack.includes("..") || themePrefix === "transformer") {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_TRACK_ID",
+            error: `Invalid or excluded trackId "${rawTrack}" for single_tt`,
+          },
+          400
+        );
+      }
+      trackId = rawTrack;
+    }
+
+    const envelopeHeader = body.envelopeHeader;
+    const hdr = parseAndValidateEnvelopeHeader(envelopeHeader, { forbidCipherBase64: true });
+    if (!hdr.ok) {
+      return jsonResponse({ ok: false, code: hdr.code, error: hdr.error }, hdr.status);
+    }
+
+    const ciphertextBytes = hdr.cipherBytesClaim;
+    if (!Number.isSafeInteger(ciphertextBytes) || ciphertextBytes <= 0 || ciphertextBytes > MAX_PACKAGE_BYTES) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CIPHERTEXT_SIZE_INVALID",
+          error: `ciphertextBytes (${String(ciphertextBytes)}) outside allowed range (1..${MAX_PACKAGE_BYTES})`,
+        },
+        ciphertextBytes > MAX_PACKAGE_BYTES ? 413 : 400
+      );
+    }
+
+    if (HEX_64_RX.test(expectedMeas256)) {
+      const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
+      const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
+      if (!ok256 && !ok384) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "MEASUREMENT_MISMATCH",
+            error: "Envelope TEE measurement does not match active judge enclave",
+          },
+          409
+        );
+      }
+    }
+
+    const explicitTeam = String(
+      body.team ?? (envelopeHeader.metadata && envelopeHeader.metadata.teamId) ?? ""
+    ).trim();
+    if (explicitTeam && !isValidTeamSlug(explicitTeam)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_TEAM_SLUG",
+          error: 'Invalid team slug (must match /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/ without "..")',
+        },
+        400
+      );
+    }
+    const team = explicitTeam
+      ? explicitTeam.toLowerCase()
+      : auth.role === "team"
+        ? auth.team
+        : "anonymous-zip";
+    if (auth.role === "team" && team !== auth.team) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "TEAM_FORBIDDEN",
+          error: `Token for team "${auth.team}" cannot submit on behalf of "${team}"`,
+        },
+        403
+      );
+    }
+
+    // Pre-check daily quota BEFORE accepting binary transfer (re-checked & deducted atomically on /complete)
+    const costPoints = BOARD_COSTS[board];
+    const utc8Day = getUtc8DateKey(nowMs);
+    const quotaKey = `quota:${team}:${utc8Day}`;
+    const quotaRec = (await kvReadJson(store, quotaKey)) || { used: 0 };
+    const prevUsed = Number(quotaRec.used) || 0;
+    if (prevUsed + costPoints > DAILY_COMPUTE_POINTS_LIMIT) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "QUOTA_EXCEEDED",
+          error: `Daily compute-point quota exceeded (${prevUsed}/${DAILY_COMPUTE_POINTS_LIMIT}, board "${board}" requires ${costPoints} pts)`,
+          utc8Day,
+          usedPointsToday: prevUsed,
+          remainingPointsToday: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - prevUsed),
+        },
+        429
+      );
+    }
+
+    const dayCompact = utc8Day.replace(/-/g, "");
+    const uploadId = `upl_${dayCompact}_${randomHex(10)}`;
+    const submissionId = `sub_${dayCompact}_${randomHex(8)}`;
+    const expiresAtMs = nowMs + UPLOAD_SESSION_TTL_SECONDS * 1000;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+
+    const baseSession = {
+      uploadId,
+      submissionId,
+      uploadMode: uploadCaps.mode,
+      team,
+      board,
+      ...(trackId ? { trackId } : {}),
+      engineId: String(body.engineId || "rekart_phys"),
+      kartId: body.kartId ? String(body.kartId) : null,
+      envelopeHeader,
+      envelopeSchema: envelopeHeader.schema,
+      measurementSha256: hdr.envMeas256,
+      ciphertextBytes,
+      ciphertextSha256: hdr.cipherShaClaim,
+      costPoints,
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAtMs,
+    };
+
+    if (uploadCaps.mode === "r2_presigned_put") {
+      const r2Key = `cipher/${submissionId}/payload.bin`;
+      const presigned = await createR2PresignedPutUrl({
+        accountId: uploadCaps.r2Config.accountId,
+        bucketName: uploadCaps.r2Config.bucketName,
+        objectKey: r2Key,
+        accessKeyId: uploadCaps.r2Config.accessKeyId,
+        secretAccessKey: uploadCaps.r2Config.secretAccessKey,
+        contentLength: ciphertextBytes,
+        sha256HexDigest: hdr.cipherShaClaim,
+        expiresSec: R2_PRESIGNED_TTL_SECONDS,
+        nowMs,
+        s3Endpoint: uploadCaps.r2Config.s3Endpoint,
+      });
+      await store.put(
+        `upload:${uploadId}`,
+        JSON.stringify({ ...baseSession, r2Key, partCount: 1 }),
+        { expirationTtl: UPLOAD_SESSION_TTL_SECONDS }
+      );
+      return jsonResponse(
+        {
+          ok: true,
+          uploadId,
+          submissionId,
+          uploadMode: "r2_presigned_put",
+          putUrl: presigned.putUrl,
+          putHeaders: presigned.putHeaders,
+          completeUrl: `/v1/submissions/uploads/${uploadId}/complete`,
+          abortUrl: `/v1/submissions/uploads/${uploadId}`,
+          expiresAt: presigned.expiresAt,
+        },
+        201
+      );
+    }
+
+    const chunkSizeBytes = uploadCaps.chunkBytes;
+    const partCount = Math.ceil(ciphertextBytes / chunkSizeBytes);
+    let r2Key = null;
+    let r2UploadId = null;
+    if (uploadCaps.mode === "r2_multipart") {
+      r2Key = `cipher/${submissionId}/payload.bin`;
+      try {
+        const mpu = await r2Bucket.createMultipartUpload(r2Key, {
+          httpMetadata: { contentType: "application/octet-stream" },
+          customMetadata: {
+            submissionId,
+            team,
+            ciphertextSha256: hdr.cipherShaClaim,
+          },
+        });
+        r2UploadId = mpu.uploadId;
+      } catch (err) {
+        return jsonResponse(
+          { ok: false, code: "R2_MULTIPART_INIT_FAILED", error: `Failed to initialize R2 multipart upload: ${err.message || err}` },
+          502
+        );
+      }
+    }
+
+    await store.put(
+      `upload:${uploadId}`,
+      JSON.stringify({
+        ...baseSession,
+        ...(r2Key ? { r2Key, r2UploadId } : {}),
+        chunkSizeBytes,
+        partCount,
+      }),
+      { expirationTtl: UPLOAD_SESSION_TTL_SECONDS }
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        uploadId,
+        submissionId,
+        uploadMode: uploadCaps.mode,
+        chunkSizeBytes,
+        partCount,
+        partUrlTemplate: `/v1/submissions/uploads/${uploadId}/parts/{partIndex}`,
+        completeUrl: `/v1/submissions/uploads/${uploadId}/complete`,
+        abortUrl: `/v1/submissions/uploads/${uploadId}`,
+        expiresAt,
+      },
+      201
+    );
+  }
+
+  // 5b. Binary Chunked Upload — PUT Raw Binary Part (8 MiB KV staging / 8 MiB R2 multipart, zero Base64)
+  const partMatch = pathname.match(/^\/v1\/submissions\/uploads\/([^/]+)\/parts\/(\d+)$/);
+  if (req.method === "PUT" && partMatch) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const uploadId = safeDecodePathParam(partMatch[1]);
+    const partIndex = Number(partMatch[2]);
+    if (!uploadId || !VALID_UPLOAD_ID_RX.test(uploadId) || !Number.isSafeInteger(partIndex) || partIndex < 0) {
+      return jsonResponse({ ok: false, code: "INVALID_UPLOAD_PART", error: "Invalid uploadId or partIndex" }, 400);
+    }
+
+    const session = await kvReadJson(store, `upload:${uploadId}`);
+    if (!session) {
+      return jsonResponse({ ok: false, code: "UPLOAD_NOT_FOUND", error: "Upload session not found or expired" }, 404);
+    }
+    if (auth.role === "team" && session.team !== auth.team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot upload parts for another team" }, 403);
+    }
+    // Check committed state FIRST so stale/post-complete PUTs never mutate or clean up committed data
+    if (await kvReadJson(store, `meta:${session.submissionId}`)) {
+      await store.delete(`upload:${uploadId}`);
+      return jsonResponse({ ok: false, code: "UPLOAD_ALREADY_COMPLETED", error: "Upload already finalized" }, 409);
+    }
+    if (Number(session.expiresAtMs) <= nowMs) {
+      await cleanupUploadSession(store, r2Bucket, session);
+      return jsonResponse({ ok: false, code: "UPLOAD_EXPIRED", error: "Upload session has expired" }, 410);
+    }
+    if (session.uploadMode === "r2_presigned_put") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "WRONG_UPLOAD_MODE",
+          error: "This session uses direct r2_presigned_put; upload directly to putUrl instead of /parts",
+        },
+        400
+      );
+    }
+    if (partIndex >= Number(session.partCount)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_PART_INDEX", error: `partIndex ${partIndex} out of range 0..${session.partCount - 1}` },
+        400
+      );
+    }
+
+    const chunkSize = Number(session.chunkSizeBytes);
+    const expectedPartBytes =
+      partIndex === Number(session.partCount) - 1
+        ? Number(session.ciphertextBytes) - partIndex * chunkSize
+        : chunkSize;
+
+    const bounded = await readBoundedBinaryBody(req, chunkSize);
+    if (!bounded.ok) {
+      return jsonResponse(
+        { ok: false, code: "PART_TOO_LARGE", error: `Part exceeds max chunk size (${chunkSize} bytes)` },
+        413
+      );
+    }
+    const partBuf = bounded.bytes;
+    if (partBuf.byteLength !== expectedPartBytes) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "PART_SIZE_MISMATCH",
+          error: `Part ${partIndex} expected ${expectedPartBytes} bytes, received ${partBuf.byteLength}`,
+        },
+        400
+      );
+    }
+
+    // Refuse raw unencrypted ZIP plaintext header in part 0
+    if (partIndex === 0 && isRawZipMagicBytes(partBuf)) {
+      return jsonResponse(
+        { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected in binary part 0" },
+        400
+      );
+    }
+
+    const actualPartSha = await sha256Hex(partBuf);
+    const claimedPartSha = String(req.headers.get("X-Chunk-Sha256") || "").trim().toLowerCase();
+    if (claimedPartSha) {
+      if (!HEX_64_RX.test(claimedPartSha) || !constantTimeHexEqual(actualPartSha, claimedPartSha)) {
+        return jsonResponse(
+          { ok: false, code: "PART_SHA_MISMATCH", error: `Part ${partIndex} SHA-256 mismatch` },
+          400
+        );
+      }
+    }
+    if (Number(session.partCount) === 1 && !constantTimeHexEqual(actualPartSha, session.ciphertextSha256)) {
+      return jsonResponse(
+        { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+        400
+      );
+    }
+
+    let etag = null;
+    if (session.uploadMode === "r2_multipart") {
+      if (!r2Bucket || !session.r2Key || !session.r2UploadId) {
+        return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "R2 bucket unavailable" }, 503);
+      }
+      try {
+        const mpu = r2Bucket.resumeMultipartUpload(session.r2Key, session.r2UploadId);
+        const uploaded = await mpu.uploadPart(partIndex + 1, partBuf);
+        etag = uploaded && uploaded.etag ? String(uploaded.etag) : null;
+      } catch (err) {
+        return jsonResponse(
+          { ok: false, code: "R2_PART_UPLOAD_FAILED", error: `Failed to store R2 part ${partIndex}: ${err.message || err}` },
+          502
+        );
+      }
+    } else {
+      // Always stage uncommitted binary parts under TTL-bounded `upload_bin:` (never permanent before /complete!)
+      await store.put(`upload_bin:${uploadId}:${partIndex}`, partBuf.buffer, {
+        expirationTtl: UPLOAD_SESSION_TTL_SECONDS,
+      });
+    }
+
+    // Per-part receipt stored in its own KV key (zero read-modify-write races under concurrent part PUTs)
+    await store.put(
+      `upload_part:${uploadId}:${partIndex}`,
+      JSON.stringify({
+        partIndex,
+        bytes: partBuf.byteLength,
+        sha256: actualPartSha,
+        ...(etag ? { etag } : {}),
+      }),
+      { expirationTtl: UPLOAD_SESSION_TTL_SECONDS }
+    );
+
+    return jsonResponse({
+      ok: true,
+      uploadId,
+      partIndex,
+      bytes: partBuf.byteLength,
+      sha256: actualPartSha,
+      ...(etag ? { etag } : {}),
+    });
+  }
+
+  // 5c. Binary / R2 Upload — Finalize & Commit Submission
+  const completeMatch = pathname.match(/^\/v1\/submissions\/uploads\/([^/]+)\/complete$/);
+  if (req.method === "POST" && completeMatch) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const uploadId = safeDecodePathParam(completeMatch[1]);
+    if (!uploadId || !VALID_UPLOAD_ID_RX.test(uploadId)) {
+      return jsonResponse({ ok: false, code: "INVALID_UPLOAD_ID", error: "Invalid uploadId" }, 400);
+    }
+
+    const session = await kvReadJson(store, `upload:${uploadId}`);
+    if (!session) {
+      return jsonResponse({ ok: false, code: "UPLOAD_NOT_FOUND", error: "Upload session not found or already completed" }, 404);
+    }
+    if (auth.role === "team" && session.team !== auth.team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot complete another team's upload" }, 403);
+    }
+
+    // Guard against duplicate completion replays BEFORE checking expiry or running any cleanup
+    const existingMeta = await kvReadJson(store, `meta:${session.submissionId}`);
+    if (existingMeta) {
+      await store.delete(`upload:${uploadId}`);
+      return jsonResponse({ ok: false, code: "UPLOAD_ALREADY_COMPLETED", error: "Upload already finalized" }, 409);
+    }
+    if (Number(session.expiresAtMs) <= nowMs) {
+      await cleanupUploadSession(store, r2Bucket, session);
+      return jsonResponse({ ok: false, code: "UPLOAD_EXPIRED", error: "Upload session has expired" }, 410);
+    }
+
+    // Re-check UTC+8 daily quota before verification & promotion
+    const utc8Day = getUtc8DateKey(nowMs);
+    const quotaKey = `quota:${session.team}:${utc8Day}`;
+    const quotaRec = (await kvReadJson(store, quotaKey)) || { used: 0 };
+    const prevUsed = Number(quotaRec.used) || 0;
+    const costPoints = Number(session.costPoints) || BOARD_COSTS[session.board];
+    if (prevUsed + costPoints > DAILY_COMPUTE_POINTS_LIMIT) {
+      await cleanupUploadSession(store, r2Bucket, session);
+      return jsonResponse(
+        {
+          ok: false,
+          code: "QUOTA_EXCEEDED",
+          error: `Daily compute-point quota exceeded (${prevUsed}/${DAILY_COMPUTE_POINTS_LIMIT}, board "${session.board}" requires ${costPoints} pts)`,
+          utc8Day,
+          usedPointsToday: prevUsed,
+          remainingPointsToday: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - prevUsed),
+        },
+        429
+      );
+    }
+
+    const verifyFullMultipart =
+      Number(session.ciphertextBytes) <= MULTIPART_AUTO_FULL_SHA256_MAX_BYTES ||
+      String(env.VERIFY_MULTIPART_FULL_SHA256 || "") === "1";
+
+    const isBattleBoard = BATTLE_BOARD_IDS.has(session.board);
+    const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
+    let storageBackend = "kv-binary";
+    let sha256VerificationMode = "full_digest";
+    let partSha256s = null;
+    const partCount = Number(session.partCount) || 1;
+
+    if (session.uploadMode === "r2_presigned_put") {
+      if (!r2Bucket || !session.r2Key) {
+        return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "R2 bucket unavailable" }, 503);
+      }
+      storageBackend = "r2";
+      const head = await r2Bucket.head(session.r2Key);
+      if (!head) {
+        return jsonResponse(
+          { ok: false, code: "UPLOAD_INCOMPLETE", error: "Ciphertext object has not been uploaded to R2 putUrl yet" },
+          400
+        );
+      }
+      if (Number(head.size) !== Number(session.ciphertextBytes)) {
+        await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+        return jsonResponse(
+          {
+            ok: false,
+            code: "CIPHERTEXT_SIZE_INVALID",
+            error: `Uploaded R2 object size (${head.size} bytes) does not match declared ${session.ciphertextBytes} bytes`,
+          },
+          400
+        );
+      }
+
+      // Range-read strictly the first 4 bytes to reject raw unencrypted ZIP magic (4 bytes RAM!)
+      const prefixObj = await r2Bucket.get(session.r2Key, { range: { offset: 0, length: 4 } });
+      if (!prefixObj) {
+        return jsonResponse(
+          { ok: false, code: "UPLOAD_INCOMPLETE", error: "Unable to inspect uploaded R2 object header" },
+          400
+        );
+      }
+      const prefixBytes = new Uint8Array(await prefixObj.arrayBuffer());
+      if (isRawZipMagicBytes(prefixBytes)) {
+        await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+        return jsonResponse(
+          { ok: false, code: "PLAINTEXT_REJECTED", error: "Unencrypted ZIP bytes detected in uploaded R2 object" },
+          400
+        );
+      }
+
+      if (head.checksums && head.checksums.sha256) {
+        const r2ShaHex = bytesToHex(new Uint8Array(head.checksums.sha256));
+        if (!constantTimeHexEqual(r2ShaHex, session.ciphertextSha256)) {
+          await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+          return jsonResponse(
+            { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "R2 object SHA-256 checksum mismatch" },
+            400
+          );
+        }
+        sha256VerificationMode = "r2_checksum";
+      } else if (verifyFullMultipart) {
+        const obj = await r2Bucket.get(session.r2Key);
+        if (!obj || !obj.body) {
+          return jsonResponse({ ok: false, code: "UPLOAD_INCOMPLETE", error: "Unable to read R2 object body" }, 400);
+        }
+        const actualSha = await hashReadableStreamSha256Hex(obj.body);
+        if (!constantTimeHexEqual(actualSha, session.ciphertextSha256)) {
+          await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+          return jsonResponse(
+            { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "R2 object SHA-256 integrity mismatch" },
+            400
+          );
+        }
+        sha256VerificationMode = "full_digest";
+      } else {
+        sha256VerificationMode = "r2_sigv4_checksum";
+      }
+    } else {
+      // Collect & verify all part receipts for r2_multipart or kv_binary
+      const missingParts = [];
+      const partRecs = [];
+      let totalBytes = 0;
+      for (let i = 0; i < partCount; i += 1) {
+        const rec = await kvReadJson(store, `upload_part:${uploadId}:${i}`);
+        if (!rec) {
+          missingParts.push(i);
+        } else {
+          partRecs.push(rec);
+          totalBytes += Number(rec.bytes) || 0;
+        }
+      }
+      if (missingParts.length > 0) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "UPLOAD_INCOMPLETE",
+            missingParts,
+            error: `Missing ${missingParts.length} upload part(s): ${missingParts.slice(0, 8).join(", ")}`,
+          },
+          400
+        );
+      }
+      if (totalBytes !== Number(session.ciphertextBytes)) {
+        await cleanupUploadSession(store, r2Bucket, session);
+        return jsonResponse(
+          {
+            ok: false,
+            code: "CIPHERTEXT_SIZE_INVALID",
+            error: `Combined part size (${totalBytes} bytes) does not match declared ${session.ciphertextBytes} bytes`,
+          },
+          400
+        );
+      }
+      partSha256s = partRecs.map((r) => r.sha256);
+
+      if (session.uploadMode === "r2_multipart") {
+        if (!r2Bucket || !session.r2Key || !session.r2UploadId) {
+          return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "R2 bucket unavailable" }, 503);
+        }
+        storageBackend = "r2";
+        try {
+          const mpu = r2Bucket.resumeMultipartUpload(session.r2Key, session.r2UploadId);
+          await mpu.complete(
+            partRecs.map((r, idx) => ({
+              partNumber: idx + 1,
+              etag: r.etag,
+            }))
+          );
+        } catch (err) {
+          if (await kvReadJson(store, `meta:${session.submissionId}`)) {
+            await store.delete(`upload:${uploadId}`);
+            return jsonResponse({ ok: false, code: "UPLOAD_ALREADY_COMPLETED", error: "Upload already finalized" }, 409);
+          }
+          return jsonResponse(
+            { ok: false, code: "R2_MULTIPART_COMPLETE_FAILED", error: `Failed to complete R2 multipart upload: ${err.message || err}` },
+            502
+          );
+        }
+        const head = await r2Bucket.head(session.r2Key);
+        if (!head || Number(head.size) !== Number(session.ciphertextBytes)) {
+          await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+          return jsonResponse(
+            { ok: false, code: "CIPHERTEXT_SIZE_INVALID", error: "Completed R2 multipart size mismatch" },
+            400
+          );
+        }
+        if (partCount === 1) {
+          if (!constantTimeHexEqual(partRecs[0].sha256, session.ciphertextSha256)) {
+            await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+            return jsonResponse(
+              { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+              400
+            );
+          }
+          sha256VerificationMode = "full_digest";
+        } else if (verifyFullMultipart) {
+          const obj = await r2Bucket.get(session.r2Key);
+          if (!obj || !obj.body) {
+            await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+            return jsonResponse(
+              { ok: false, code: "UPLOAD_INCOMPLETE", error: "Unable to read completed R2 object body" },
+              400
+            );
+          }
+          const actualSha = await hashReadableStreamSha256Hex(obj.body);
+          if (!constantTimeHexEqual(actualSha, session.ciphertextSha256)) {
+            await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: true });
+            return jsonResponse(
+              { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+              400
+            );
+          }
+          sha256VerificationMode = "full_digest";
+        } else {
+          sha256VerificationMode = "per_part_verified_tee_gcm";
+        }
+      } else {
+        // kv_binary: single-pass streaming read from TTL-bounded `upload_bin:` -> promote to `cipher_bin:`
+        // (Peak Worker RAM <= 8 MiB; total KV ops for 64 MiB = 33, safe under Free-tier 50 subrequest cap!)
+        storageBackend = "kv-binary";
+        if (partCount === 1 && !constantTimeHexEqual(partRecs[0].sha256, session.ciphertextSha256)) {
+          await cleanupUploadSession(store, r2Bucket, session);
+          return jsonResponse(
+            { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+            400
+          );
+        }
+        const needMultiPartHash = partCount > 1 && verifyFullMultipart;
+        const hasher = needMultiPartHash ? createStreamingSha256() : null;
+        let promotedCount = 0;
+        let hashOk = true;
+        try {
+          for (let i = 0; i < partCount; i += 1) {
+            const rawChunk = await store.get(`upload_bin:${uploadId}:${i}`, "arrayBuffer");
+            if (!rawChunk) {
+              hashOk = false;
+              if (hasher) await hasher.abort();
+              if (!(await kvReadJson(store, `meta:${session.submissionId}`))) {
+                for (let j = 0; j < promotedCount; j += 1) {
+                  await store.delete(`cipher_bin:${session.submissionId}:${j}`);
+                }
+              }
+              await cleanupUploadSession(store, r2Bucket, session);
+              return jsonResponse(
+                { ok: false, code: "UPLOAD_INCOMPLETE", error: `KV staging binary chunk ${i} missing` },
+                400
+              );
+            }
+            if (hasher) await hasher.update(new Uint8Array(rawChunk));
+            await store.put(`cipher_bin:${session.submissionId}:${i}`, rawChunk, metaPutOpts);
+            promotedCount += 1;
+          }
+          if (hasher) {
+            const actualSha = await hasher.digestHex();
+            if (!constantTimeHexEqual(actualSha, session.ciphertextSha256)) {
+              hashOk = false;
+              if (!(await kvReadJson(store, `meta:${session.submissionId}`))) {
+                for (let j = 0; j < promotedCount; j += 1) {
+                  await store.delete(`cipher_bin:${session.submissionId}:${j}`);
+                }
+              }
+              await cleanupUploadSession(store, r2Bucket, session);
+              return jsonResponse(
+                { ok: false, code: "CIPHERTEXT_SHA_MISMATCH", error: "Ciphertext SHA-256 integrity mismatch" },
+                400
+              );
+            }
+          }
+        } catch (err) {
+          if (hasher && hashOk) await hasher.abort().catch(() => {});
+          throw err;
+        }
+        sha256VerificationMode = partCount === 1 || needMultiPartHash ? "full_digest" : "per_part_verified_tee_gcm";
+      }
+    }
+
+    // Final re-check of duplicate commit & quota right before committing (shrinks concurrent KV race window)
+    if (await kvReadJson(store, `meta:${session.submissionId}`)) {
+      await store.delete(`upload:${uploadId}`);
+      return jsonResponse({ ok: false, code: "UPLOAD_ALREADY_COMPLETED", error: "Upload already finalized" }, 409);
+    }
+    const freshQuotaRec = (await kvReadJson(store, quotaKey)) || { used: 0 };
+    const freshUsed = Number(freshQuotaRec.used) || 0;
+    if (freshUsed + costPoints > DAILY_COMPUTE_POINTS_LIMIT) {
+      if (storageBackend === "kv-binary" && !(await kvReadJson(store, `meta:${session.submissionId}`))) {
+        for (let i = 0; i < partCount; i += 1) {
+          await store.delete(`cipher_bin:${session.submissionId}:${i}`);
+        }
+      }
+      await cleanupUploadSession(store, r2Bucket, session, { deleteR2Object: storageBackend === "r2" });
+      return jsonResponse(
+        {
+          ok: false,
+          code: "QUOTA_EXCEEDED",
+          error: `Daily compute-point quota exceeded (${freshUsed}/${DAILY_COMPUTE_POINTS_LIMIT}, board "${session.board}" requires ${costPoints} pts)`,
+          utc8Day,
+          usedPointsToday: freshUsed,
+          remainingPointsToday: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - freshUsed),
+        },
+        429
+      );
+    }
+
+    const receivedAt = new Date(nowMs).toISOString();
+    const newUsed = freshUsed + costPoints;
+
+    const meta = {
+      submissionId: session.submissionId,
+      status: isBattleBoard ? "queued_qualifier_tt" : "queued_ciphertext",
+      enclaveMode,
+      phase: seasonPhase,
+      board: session.board,
+      ...(session.trackId ? { trackId: session.trackId } : {}),
+      team: session.team,
+      engineId: session.engineId,
+      kartId: session.kartId,
+      envelopeSchema: session.envelopeSchema,
+      measurementSha256: String(session.measurementSha256 || ""),
+      ciphertextBytes: Number(session.ciphertextBytes),
+      ciphertextSha256: session.ciphertextSha256,
+      storageBackend,
+      uploadMode: session.uploadMode,
+      sha256VerificationMode,
+      ...(session.r2Key ? { r2Key: session.r2Key } : {}),
+      partCount,
+      ...(partSha256s ? { partSha256s } : {}),
+      costPoints,
+      retentionPolicy: isBattleBoard ? "permanent_until_purge" : "ttl_45d",
+      qualifierRequired: isBattleBoard,
+      utc8Day,
+      receivedAt,
+    };
+
+    await store.put(`cipher_hdr:${session.submissionId}`, JSON.stringify(session.envelopeHeader), metaPutOpts);
+    await store.put(`meta:${session.submissionId}`, JSON.stringify(meta), metaPutOpts);
+    await store.put(quotaKey, JSON.stringify({ used: newUsed, updatedAt: receivedAt }), {
+      expirationTtl: 48 * 3600,
+    });
+    const idxKey = `team_subs:${session.team}`;
+    const existing = (await kvReadJson(store, idxKey)) || [];
+    existing.push(session.submissionId);
+    await store.put(idxKey, JSON.stringify(existing.slice(-200)));
+
+    // Delete upload session key immediately (staging `upload_part:`/`upload_bin:` keys also auto-expire in 1 h)
+    await store.delete(`upload:${uploadId}`);
+
+    return jsonResponse(
+      {
+        ok: true,
+        ...meta,
+        usedPointsToday: newUsed,
+        remainingPointsToday: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - newUsed),
+      },
+      201
+    );
+  }
+
+  // 5d. Binary / R2 Upload — Abort Uncommitted Session & Clean Up Partial Storage
+  const abortMatch = pathname.match(/^\/v1\/submissions\/uploads\/([^/]+)$/);
+  if (req.method === "DELETE" && abortMatch) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (!auth.ok) {
+      return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const uploadId = safeDecodePathParam(abortMatch[1]);
+    if (!uploadId || !VALID_UPLOAD_ID_RX.test(uploadId)) {
+      return jsonResponse({ ok: false, code: "INVALID_UPLOAD_ID", error: "Invalid uploadId" }, 400);
+    }
+    const session = await kvReadJson(store, `upload:${uploadId}`);
+    if (!session) {
+      return jsonResponse({ ok: false, code: "UPLOAD_NOT_FOUND", error: "Upload session not found" }, 404);
+    }
+    if (auth.role === "team" && session.team !== auth.team) {
+      return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot abort another team's upload" }, 403);
+    }
+    // Never abort or delete an already-committed submission under KV eventual consistency
+    if (await kvReadJson(store, `meta:${session.submissionId}`)) {
+      await store.delete(`upload:${uploadId}`);
+      return jsonResponse({ ok: false, code: "UPLOAD_ALREADY_COMPLETED", error: "Upload already finalized" }, 409);
+    }
+    await cleanupUploadSession(store, r2Bucket, session);
+    return jsonResponse({ ok: true, uploadId, aborted: true });
+  }
+
   // 6. Submission metadata receipt & one-click delete (authenticated + owner check)
   const subMatch = pathname.match(/^\/v1\/submissions\/([^/]+)$/);
   if (subMatch) {
@@ -2077,8 +3487,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (!auth.ok) {
       return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
     }
-    const submissionId = decodeURIComponent(subMatch[1]);
-    if (!VALID_SUB_ID_RX.test(submissionId)) {
+    const submissionId = safeDecodePathParam(subMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
       return jsonResponse({ ok: false, error: "Invalid submissionId" }, 400);
     }
     const meta = await kvReadJson(store, `meta:${submissionId}`);
@@ -2093,7 +3503,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       return jsonResponse({ ok: true, submission: meta });
     }
     if (req.method === "DELETE") {
-      await deleteSubmissionFromStore(store, submissionId);
+      const delRes = await deleteSubmissionFromStore(store, r2Bucket, submissionId);
+      if (!delRes.ok) {
+        return jsonResponse({ ok: false, code: delRes.code, error: delRes.error }, delRes.status || 500);
+      }
       return jsonResponse({ ok: true, submissionId, purged: true });
     }
   }
@@ -2105,16 +3518,12 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (!auth.ok) {
       return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
     }
-    let rawTeam;
-    try {
-      rawTeam = decodeURIComponent(purgeMatch[1]).trim();
-    } catch {
+    const rawTeam = safeDecodePathParam(purgeMatch[1]);
+    const cleanRawTeam = rawTeam ? rawTeam.trim() : "";
+    if (!cleanRawTeam || !isValidTeamSlug(cleanRawTeam)) {
       return jsonResponse({ ok: false, error: "Invalid team slug" }, 400);
     }
-    if (!isValidTeamSlug(rawTeam)) {
-      return jsonResponse({ ok: false, error: "Invalid team slug" }, 400);
-    }
-    const team = rawTeam.toLowerCase();
+    const team = cleanRawTeam.toLowerCase();
     if (auth.role === "team" && team !== auth.team) {
       return jsonResponse(
         { ok: false, code: "TEAM_FORBIDDEN", error: "Cannot purge another team's submissions" },
@@ -2124,10 +3533,28 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const idxKey = `team_subs:${team}`;
     const ids = (await kvReadJson(store, idxKey)) || [];
     let purgedCount = 0;
+    const failedIds = [];
     for (const id of ids) {
-      if (await deleteSubmissionFromStore(store, id)) {
+      const delRes = await deleteSubmissionFromStore(store, r2Bucket, id);
+      if (delRes.ok) {
         purgedCount += 1;
+      } else if (delRes.status !== 404) {
+        failedIds.push(id);
       }
+    }
+    if (failedIds.length > 0) {
+      if (store) await store.put(idxKey, JSON.stringify(failedIds));
+      return jsonResponse(
+        {
+          ok: false,
+          code: "PURGE_INCOMPLETE",
+          team,
+          purgedCount,
+          failedCount: failedIds.length,
+          error: "One or more R2-backed ciphertexts could not be purged because ARENA_R2 is unavailable",
+        },
+        503
+      );
     }
     if (store) {
       await store.delete(idxKey);

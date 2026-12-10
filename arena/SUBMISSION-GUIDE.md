@@ -282,6 +282,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 
 - 对抗赛新提交免费跑对应计时赛评估（全图完赛即获入池候选资格，未完赛直接拒收不占对抗算力）；已在 32 强内的队伍提交新模型则原地替换并放宽不确定度快速重定级。
 - 单图计时指定非默认赛道示例：`node arena/cli/rekart-arena.mjs upload ./my_submission --board single_tt --track forest_R02 --endpoint https://api.arena.rekart.racing --expected-measurement <hex>`。
+- **大包二进制直传（4–64 MB 自动启用）**：小于等于 `4 MB` 的密文包走 `POST /v1/submissions` 快速通道；超过 `4 MB`（最高 `64 MB`）时 CLI 自动切换至 `POST /v1/submissions/uploads` 零 Base64 二进制分块直传或 R2 预签名 PUT（全程仅传密文，断网可按块重试，也可用 `--binary-upload` 强制测试）。
 
 ---
 
