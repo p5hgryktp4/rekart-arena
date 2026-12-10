@@ -13,6 +13,7 @@
  */
 
 import { ArenaReplayViewer } from "./replay-viewer.js";
+import { parseDebugQueryParams } from "./geometry-normals.js";
 
 const REPLAY_I18N = {
   zh: {
@@ -24,7 +25,10 @@ const REPLAY_I18N = {
     artDirLabel: "本地已解包美术目录",
     applyConfigBtn: "应用路径",
     applyingBtn: "应用中…",
+    saveDefaultConfigBtn: "保存为默认",
+    savingDefaultBtn: "保存中…",
     configSaved: "已应用本地路径配置",
+    configPersisted: "已保存到 .rekart-arena.local.json（重启后生效）",
     launcherTitle: "录制 AI 回放 / 对抗赛",
     modeLabel: "比赛模式",
     modeTt: "单车计时 (1 AI)",
@@ -63,6 +67,12 @@ const REPLAY_I18N = {
     togCenter: "中心线/门",
     togWire: "碰撞线框",
     togDebug: "采样调试",
+    diagStandard: "标准",
+    diagNormals: "法线调试",
+    diagLitWhite: "亮度诊断",
+    togFrontSide: "FrontSide",
+    labelExposure: "曝光",
+    labelHemi: "半球光",
     hudSpeed: "km/h",
     hudLap: "圈",
     hudDrift: "集气",
@@ -100,7 +110,10 @@ const REPLAY_I18N = {
     artDirLabel: "Local Unpacked Art Dir",
     applyConfigBtn: "Apply Paths",
     applyingBtn: "Applying…",
+    saveDefaultConfigBtn: "Save as Default",
+    savingDefaultBtn: "Saving…",
     configSaved: "Local paths updated",
+    configPersisted: "Saved to .rekart-arena.local.json (persists across restarts)",
     launcherTitle: "Record AI Replay / Battle",
     modeLabel: "Mode",
     modeTt: "Time Trial (1 AI)",
@@ -139,6 +152,12 @@ const REPLAY_I18N = {
     togCenter: "Centerline",
     togWire: "Wireframe",
     togDebug: "Sampler Debug",
+    diagStandard: "Standard",
+    diagNormals: "Normals",
+    diagLitWhite: "Brightness Diag",
+    togFrontSide: "FrontSide",
+    labelExposure: "Exposure",
+    labelHemi: "Hemi",
     hudSpeed: "km/h",
     hudLap: "LAP",
     hudDrift: "DRIFT",
@@ -176,7 +195,10 @@ const REPLAY_I18N = {
     artDirLabel: "언팩된 로컬 아트 경로",
     applyConfigBtn: "경로 적용",
     applyingBtn: "적용 중…",
+    saveDefaultConfigBtn: "기본값으로 저장",
+    savingDefaultBtn: "저장 중…",
     configSaved: "로컬 경로가 적용되었습니다",
+    configPersisted: ".rekart-arena.local.json에 저장됨 (재시작 후 유지)",
     launcherTitle: "AI 리플레이 / 대전 녹화",
     modeLabel: "모드",
     modeTt: "타임어택 (1 AI)",
@@ -215,6 +237,12 @@ const REPLAY_I18N = {
     togCenter: "중심선/게이트",
     togWire: "충돌 와이어",
     togDebug: "샘플러 디버그",
+    diagStandard: "표준",
+    diagNormals: "노멀 디버그",
+    diagLitWhite: "밝기 진단",
+    togFrontSide: "FrontSide",
+    labelExposure: "노출",
+    labelHemi: "반구광",
     hudSpeed: "km/h",
     hudLap: "LAP",
     hudDrift: "드리프트",
@@ -328,15 +356,49 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     }
   }
 
+  function syncDiagControlsFromState(diag) {
+    if (!diag) return;
+    document.querySelectorAll("#replayDebugModeGroup .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-debug-mode") === diag.mode);
+    });
+    const fsCb = $("togFrontSide");
+    if (fsCb) fsCb.checked = Boolean(diag.forceFrontSide);
+    const expSlider = $("sliderExposure");
+    const expVal = $("exposureValText");
+    if (expSlider && document.activeElement !== expSlider) {
+      expSlider.value = Number(diag.exposure).toFixed(2);
+    }
+    if (expVal) expVal.textContent = Number(diag.exposure).toFixed(2);
+    const hemiSlider = $("sliderHemi");
+    const hemiVal = $("hemiValText");
+    if (hemiSlider && document.activeElement !== hemiSlider) {
+      hemiSlider.value = Number(diag.hemiIntensity).toFixed(2);
+    }
+    if (hemiVal) hemiVal.textContent = Number(diag.hemiIntensity).toFixed(2);
+  }
+
   function ensureViewer() {
     if (viewer) return viewer;
     const container = $("replayViewportCanvas");
     if (!container) return null;
+    const queryDebug = typeof window !== "undefined" && window.location
+      ? parseDebugQueryParams(window.location.search)
+      : { mode: "standard", forceFrontSide: false };
+    const activeModeBtn = document.querySelector("#replayDebugModeGroup .seg-btn.active");
+    const uiMode = activeModeBtn ? activeModeBtn.getAttribute("data-debug-mode") : "";
+    const fsCb = $("togFrontSide");
+    const expSlider = $("sliderExposure");
+    const hemiSlider = $("sliderHemi");
     viewer = new ArenaReplayViewer(container, {
       apiBase: "",
       packDir: configData && configData.packDir ? configData.packDir : "",
+      debugRenderMode: uiMode || queryDebug.mode,
+      forceFrontSide: fsCb ? fsCb.checked : queryDebug.forceFrontSide,
+      exposure: expSlider ? Number(expSlider.value) : undefined,
+      hemiIntensity: hemiSlider ? Number(hemiSlider.value) : undefined,
       onUpdate: (snap) => updateHud(snap),
     });
+    syncDiagControlsFromState(viewer.getDebugRenderState());
     // Expose viewer hook for programmatic diagnostics & automated E2E tests
     window.__rekartReplayViewer = viewer;
     return viewer;
@@ -584,6 +646,9 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     document.querySelectorAll("#replayCamGroup .seg-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-cam") === snap.cameraMode);
     });
+    if (snap.debugRender) {
+      syncDiagControlsFromState(snap.debugRender);
+    }
 
     // Art status badge & per-layer partial fallback notice
     const artBadge = $("replayArtStageBadge");
@@ -823,42 +888,77 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     }
   }
 
-  async function handleSaveConfig(ev) {
-    ev.preventDefault();
+  async function submitConfig({ persist = false } = {}) {
     const d = tr();
-    const btn = $("applyConfigBtn");
+    const applyBtn = $("applyConfigBtn");
+    const saveBtn = $("saveDefaultConfigBtn");
     const statusBox = $("artConfigMessage");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = d.applyingBtn;
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      if (!persist) applyBtn.textContent = d.applyingBtn;
+    }
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      if (persist) saveBtn.textContent = d.savingDefaultBtn;
     }
     showBanner(statusBox, "");
     try {
       const packDir = ($("replayPackInput") && $("replayPackInput").value.trim()) || "";
       const artDir = ($("replayArtInput") && $("replayArtInput").value.trim()) || "";
+      const payload = { packDir, artDir, persist: Boolean(persist) };
+      if (persist) {
+        const teamEl = $("teamInput");
+        const samplerEl = $("samplerSelect");
+        const stepsEl = $("stepsInput");
+        const envsEl = $("envsInput");
+        const kartEl = $("kartInput");
+        const trackEl = $("trackInput");
+        if (teamEl || samplerEl || stepsEl || envsEl || kartEl || trackEl) {
+          payload.defaults = {
+            team: teamEl ? teamEl.value.trim() : undefined,
+            sampler: samplerEl ? samplerEl.value : undefined,
+            steps: stepsEl ? Number(stepsEl.value) : undefined,
+            envs: envsEl ? Number(envsEl.value) : undefined,
+            kartId: kartEl ? kartEl.value.trim() : undefined,
+            trackId: trackEl ? trackEl.value.trim() : undefined,
+          };
+        }
+      }
       const res = await fetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packDir, artDir }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       configData = data;
+      if (typeof window.__rekartApplyTrainDefaults === "function") {
+        window.__rekartApplyTrainDefaults(data);
+      }
       renderArtConfigStatus();
       populateAssetSelectors();
       renderRacerRows();
-      showBanner(statusBox, d.configSaved, "ok");
+      showBanner(statusBox, persist ? d.configPersisted : d.configSaved, "ok");
       if (activeReplayId) {
         await openReplay(activeReplayId, { autoplay: false });
       }
     } catch (err) {
       showBanner(statusBox, d.errPrefix + (err.message || err), "fail");
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = d.applyConfigBtn;
+      if (applyBtn) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = d.applyConfigBtn;
+      }
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = d.saveDefaultConfigBtn;
       }
     }
+  }
+
+  async function handleSaveConfig(ev) {
+    ev.preventDefault();
+    await submitConfig({ persist: false });
   }
 
   async function handleRecordReplay(ev) {
@@ -962,6 +1062,11 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
     const configForm = $("artConfigForm");
     if (configForm) configForm.addEventListener("submit", handleSaveConfig);
 
+    const saveDefBtn = $("saveDefaultConfigBtn");
+    if (saveDefBtn) {
+      saveDefBtn.addEventListener("click", () => submitConfig({ persist: true }));
+    }
+
     const modeSel = $("replayModeSelect");
     if (modeSel) modeSel.addEventListener("change", () => renderRacerRows());
 
@@ -1057,6 +1162,54 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
           if (viewer) viewer.setOption(optName, cb.checked);
         });
       }
+    }
+
+    // 3D Normal / Winding / Lighting diagnostic controls
+    const initialDiag = typeof window !== "undefined" && window.location
+      ? parseDebugQueryParams(window.location.search)
+      : { mode: "standard", forceFrontSide: false };
+    syncDiagControlsFromState({
+      mode: initialDiag.mode,
+      forceFrontSide: initialDiag.forceFrontSide,
+      exposure: Number(($("sliderExposure") && $("sliderExposure").value) || 1.15),
+      hemiIntensity: Number(($("sliderHemi") && $("sliderHemi").value) || 1.65),
+    });
+
+    document.querySelectorAll("#replayDebugModeGroup .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-debug-mode") || "standard";
+        document.querySelectorAll("#replayDebugModeGroup .seg-btn").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        if (viewer) viewer.setDebugRenderMode(mode);
+      });
+    });
+
+    const fsToggle = $("togFrontSide");
+    if (fsToggle) {
+      fsToggle.addEventListener("change", () => {
+        if (viewer) viewer.setForceFrontSide(fsToggle.checked);
+      });
+    }
+
+    const expSlider = $("sliderExposure");
+    if (expSlider) {
+      expSlider.addEventListener("input", () => {
+        const val = Number(expSlider.value);
+        const out = $("exposureValText");
+        if (out && Number.isFinite(val)) out.textContent = val.toFixed(2);
+        if (viewer) viewer.setExposure(val);
+      });
+    }
+
+    const hemiSlider = $("sliderHemi");
+    if (hemiSlider) {
+      hemiSlider.addEventListener("input", () => {
+        const val = Number(hemiSlider.value);
+        const out = $("hemiValText");
+        if (out && Number.isFinite(val)) out.textContent = val.toFixed(2);
+        if (viewer) viewer.setHemiIntensity(val);
+      });
     }
 
     // Keyboard shortcuts when Replay tab is active and user isn't typing in an input

@@ -7,9 +7,48 @@ Zero-dependency local web dashboard, starter policy trainer, and integrated **Lo
 ```sh
 # 1. Start the Local Training Control Panel & 3D Replay Studio (http://127.0.0.1:4180/)
 node arena/cli/rekart-arena.mjs dashboard
-# Auto-detects ./.rekart-arena-cache and its local unpacked art hint if present.
+# Reads paths in strict priority: CLI > Env > .rekart-arena.local.json > Auto-detect.
 # Or point explicitly to a BYOA pack and your locally unpacked art directory:
 # node arena/cli/rekart-arena.mjs dashboard --pack ./.rekart-arena-cache --art-dir ./my-unpacked-dir
+```
+
+## Persistent Local Config (`.rekart-arena.local.json`) & Environment Variables
+
+`dashboard`, `train`, and `replay` share a single gitignored workspace configuration file at repo root: **`.rekart-arena.local.json`**:
+
+```json
+{
+  "packDir": "/path/to/official-cache",
+  "artDir": "/path/to/unpacked-art",
+  "runsDir": "/path/to/.rekart-arena-runs",
+  "replaysDir": "/path/to/.rekart-arena-replays",
+  "defaults": {
+    "team": "starter-team",
+    "trackId": "village_R01",
+    "kartId": "demo_kart",
+    "sampler": "minimal_state",
+    "envs": 4,
+    "steps": 4096
+  }
+}
+```
+
+**Resolution priority** (identical across `dashboard`, `train`, and `replay`):
+1. **CLI flags (`cli`)**: `--pack`, `--art-dir`, `--runs-dir`, `--replays-dir`, `--team`, `--track`, `--kart-id`, `--sampler`, `--envs`, `--steps`
+2. **Environment variables (`env`)**:
+   - `REKART_ARENA_PACK_DIR` — default local BYOA physics pack directory
+   - `REKART_ARENA_ART_DIR` — default local already-unpacked official art directory
+3. **Local config file (`config`)**: `./.rekart-arena.local.json`
+4. **Auto-detect (`auto`)**: `./.rekart-arena-cache` (if `tracks.json` exists), `<packDir>/.local-art-source.json`, `./.rekart-arena-runs`, `./.rekart-arena-replays`, and built-in defaults
+
+**Three ways to persist your local paths once** (so `node arena/cli/rekart-arena.mjs dashboard` needs zero flags afterwards):
+- Pass `--save-config` to `convert --in <unpacked> --out <pack> --save-config` or `init --pack <src> --out <cache> [--art-dir <unpacked>] --save-config` (both also write `<out>/.local-art-source.json` automatically).
+- In the **3D Replay** tab's **Local Official Art & Pack** card, fill in your paths and click **Save as Default** (`POST /api/config` with `persist: true`).
+- Edit `.rekart-arena.local.json` directly.
+
+On startup, `dashboard`, `train`, and `replay` log every effective path alongside its resolved source (`cli` / `env` / `config` / `auto`) and emit explicit `WARN:` lines if a configured directory does not exist or is missing required files.
+
+```sh
 
 # 2. Run starter training directly from CLI with any sampler preset (or custom .mjs path)
 node arena/cli/rekart-arena.mjs train --team my-team --sampler minimal_state --steps 4096 --envs 4
@@ -38,6 +77,10 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
   - Transport: Play/Pause (`Space`), exact ±32 ms single-frame stepping (`←` / `→`), timeline scrubber, `0.25×`–`4×` speed.
   - Live HUD: speedometer, lap progress, drift/nitro/exceed gauges, `MINI`/`DUAL` boost window lights, live 7-key input matrix (`↑↓←→ SHIFT CTRL X`), and standings / ghost time delta.
   - Overlays: Official Art toggle, Skydome, live animated dynamic obstacles (`obs_*.obsz`), speed-colored 3D trajectory ribbon, centerline & checkpoint gates (`graph_*.json`), collision wireframe, and **sampler-agnostic `debugPrimitives`**.
+  - **Normal / Winding / Lighting Diagnostics**:
+    - URL query switches: `?debug=normals` (`MeshNormalMaterial` across track, obstacles & karts; `+Z` upward roads appear blue/violet), `?debug=frontside` (`side: THREE.FrontSide` culling so any inverted winding vanishes immediately), `?debug=litwhite` (white matte diffuse + sun light only to isolate directional shading), or combined (`?debug=normals,frontside`).
+    - Diagnostic bar in UI: **Standard / Normals / Brightness Diag** mode selector, **FrontSide** culling toggle, **ACES Exposure** slider (`0.40–2.20`, default `1.15`), and **Hemisphere Light** intensity slider (`0.00–3.00`, default `1.65`).
+    - All geometry pipelines (track KTRK, skydome, obstacles, and kart `model.1s` via shared `geometry-normals.js`) normalize triangles to canonical right-handed CCW winding (synchronizing index swaps with `mirrorX` and light X alignment) before computing smooth vertex normals.
 
 ## Local Unpacked Art Directory Layout (`--art-dir`)
 
@@ -141,7 +184,7 @@ Any external training script (PyTorch PPO, behavioral cloning, evolutionary sear
 |---|---|---|
 | `/` | `GET` | Browser Training Control Panel & 3D Replay Studio UI (supports `?tab=replay&replay=<id>`) |
 | `/api/health` | `GET` | Server health, configured directories, art readiness & active process count |
-| `/api/config` | `GET` / `POST` | Inspect or update local `packDir` / `artDir` (refuses encrypted archive dirs) and list pack tracks/karts/submissions |
+| `/api/config` | `GET` / `POST` | Inspect or update local `packDir` / `artDir` / `defaults` (pass `persist: true` to save `.rekart-arena.local.json`; returns effective `sources`, `defaults` & `warnings`; refuses encrypted archive dirs) |
 | `/api/runs` | `GET` | List all training runs with live status & progress % |
 | `/api/runs/start` | `POST` | Launch starter training (`team`, `sampler`, `steps`, `envs`, `evalSteps`, `packDir`, `trackId`, `kartId`) |
 | `/api/runs/:id` | `GET` | Full run status, `metrics.jsonl` history, replay IDs & cached verify result |
@@ -167,5 +210,5 @@ All `/api/art/*` routes are `GET`-only, enforce strict ID & path containment val
 | `/api/art/skydome` | `track` (`<trackId>`) | `artDir` | `application/octet-stream` — uncompressed `KTRK v2` geometry converted on demand from `<artDir>/track/<trackId>/skydome.1s` |
 | `/api/art/texture` | `track` (`<trackId>`), `name` (`<textureName>`) | `artDir` | Raw texture bytes (`image/png`, `image/jpeg`, or `application/octet-stream` for `.dds`/`.tga`) + header `X-ReKart-Texture-Format: dds\|png\|tga\|jpeg` |
 | `/api/art/track-sidecars` | `track` (`<trackId>`) | `pack` | `application/json` — `{ startPose, graph, obs, properties, entry }` (with `obs_<trackId>.obsz` inflated to JSON) |
-| `/api/art/kart-model` | `kart` (`<kartId>`) | `artDir` | `application/json` — `{ kartId, uvFlipY: false, meshes: [{ name, matSlot, positions, normals, uvs, indices }], availableTextures: [0, 1, ...], hasShadow, bbox: { min, max } }` |
+| `/api/art/kart-model` | `kart` (`<kartId>`) | `artDir` | `application/json` — `{ kartId, uvFlipY: false, normalsFrame: "local-zup-ccw", winding: "ccw", meshes: [{ name, matSlot, positions, normals, uvs, indices }], availableTextures: [0, 1, ...], hasShadow, bbox: { min, max } }` |
 | `/api/art/kart-texture` | `kart` (`<kartId>`), `slot` (`0` \| `1` \| `2` \| `shadow`) | `artDir` | `image/png` — raw PNG bytes for `<artDir>/kart_/<kartId>/<slot>.png` |

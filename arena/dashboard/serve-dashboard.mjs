@@ -20,6 +20,16 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  DEFAULT_TRAINING_DEFAULTS,
+  formatResolvedPathsLog,
+  getLocalConfigPath,
+  inspectLocalPathWarnings,
+  normalizeTrainingDefaults,
+  readLocalConfig,
+  resolveLocalEnvironment,
+  writeLocalConfig,
+} from "../cli/local-config.mjs";
 import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
 import {
   clearArtBridgeCaches,
@@ -71,6 +81,7 @@ const STATIC_ESM_WHITELIST = Object.freeze({
     "rekart-phys-obstacles.js"
   ),
   "/dashboard/dds-decoder.js": path.resolve(__dirname, "dds-decoder.js"),
+  "/dashboard/geometry-normals.js": path.resolve(__dirname, "geometry-normals.js"),
   "/dashboard/replay-viewer.js": path.resolve(__dirname, "replay-viewer.js"),
   "/dashboard/replay-panel.js": path.resolve(__dirname, "replay-panel.js"),
 });
@@ -400,7 +411,7 @@ function renderDashboardHtml(runsDir) {
     }
     .tab-btn.active { background: #fff; color: var(--blue); box-shadow: 0 1px 3px rgba(15,23,42,0.1); }
     .header-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .header-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+    .header-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); max-width: 100%; overflow-wrap: anywhere; }
     .lang-switch { display: inline-flex; gap: 4px; background: #f1f5f9; padding: 3px; border-radius: 8px; }
     .lang-btn {
       border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
@@ -415,12 +426,16 @@ function renderDashboardHtml(runsDir) {
     .tab-pane { display: none; }
     .tab-pane.active {
       display: grid;
-      grid-template-columns: 330px 1fr;
+      grid-template-columns: 330px minmax(0, 1fr);
       gap: 20px;
       align-items: start;
     }
-    @media (max-width: 960px) {
-      .tab-pane.active { grid-template-columns: 1fr; }
+    .tab-pane > aside,
+    .tab-pane > section {
+      min-width: 0;
+    }
+    @media (max-width: 1100px) {
+      .tab-pane.active { grid-template-columns: minmax(0, 1fr); }
     }
     .card {
       background: var(--card);
@@ -428,6 +443,7 @@ function renderDashboardHtml(runsDir) {
       border-radius: 12px;
       padding: 16px 18px;
       margin-bottom: 16px;
+      min-width: 0;
     }
     .card h2 {
       margin: 0 0 12px;
@@ -485,7 +501,8 @@ function renderDashboardHtml(runsDir) {
       width: 100%;
     }
     .run-item.active { border-color: var(--blue); background: var(--blue-soft); }
-    .run-item-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+    .run-item-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; min-width: 0; }
+    .run-item-top > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .replay-id-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
     .run-item-sub { font-size: 12px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
     .ksv-link { color: var(--blue); font-weight: 700; text-decoration: none; font-family: var(--mono); }
@@ -522,29 +539,30 @@ function renderDashboardHtml(runsDir) {
     }
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 12px;
       margin-bottom: 16px;
     }
-    @media (max-width: 720px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
     .stat {
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 12px;
       background: #fafcff;
+      min-width: 0;
     }
     .stat-label { font-size: 12px; color: var(--muted); }
     .stat-val { font-size: 18px; font-weight: 800; margin-top: 4px; font-family: var(--mono); }
-    .stat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: var(--mono); }
-    .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
-    @media (max-width: 760px) { .charts-grid { grid-template-columns: 1fr; } }
+    .stat-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: var(--mono); overflow-wrap: anywhere; }
+    .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+    @media (max-width: 760px) { .charts-grid { grid-template-columns: minmax(0, 1fr); } }
     .chart-box {
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 12px;
       background: #fff;
+      min-width: 0;
     }
-    .chart-title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; }
+    .chart-title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
     .chart-svg { width: 100%; height: 150px; display: block; }
     .actions-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
     .verify-box {
@@ -566,8 +584,26 @@ function renderDashboardHtml(runsDir) {
       border-radius: 8px;
       font-size: 12px;
       font-family: var(--mono);
+      max-width: 100%;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    #cliCommandsText {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .table-scroll {
+      width: 100%;
+      max-width: 100%;
       overflow-x: auto;
     }
+    .config-btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .config-btn-row .btn { width: 100%; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; font-family: var(--mono); }
     th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; }
     th:first-child, td:first-child { text-align: left; }
@@ -771,6 +807,41 @@ function renderDashboardHtml(runsDir) {
       user-select: none;
     }
     .toggle-chip input { accent-color: var(--blue); margin: 0; }
+    .diag-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+    }
+    .diag-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .diag-slider-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .diag-slider-group input[type="range"] {
+      width: 92px;
+      accent-color: var(--blue);
+    }
+    .diag-slider-val {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text);
+      min-width: 30px;
+      text-align: right;
+    }
   </style>
 </head>
 <body>
@@ -916,7 +987,7 @@ function renderDashboardHtml(runsDir) {
           </div>
 
           <h2 style="margin-top:6px;" data-i18n="telemetryTitle">Recent Iterations (Telemetry)</h2>
-          <div style="overflow-x:auto;">
+          <div class="table-scroll">
             <table>
               <thead>
                 <tr>
@@ -976,7 +1047,10 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
               <label for="replayArtInput" data-ri18n="artDirLabel">Local Unpacked Art Dir</label>
               <input id="replayArtInput" placeholder="./my-unpacked-dir" />
             </div>
-            <button id="applyConfigBtn" type="submit" class="btn btn-primary" data-ri18n="applyConfigBtn">Apply Paths</button>
+            <div class="config-btn-row">
+              <button id="applyConfigBtn" type="submit" class="btn btn-primary" data-ri18n="applyConfigBtn">Apply Paths</button>
+              <button id="saveDefaultConfigBtn" type="button" class="btn btn-accent" data-ri18n="saveDefaultConfigBtn">Save as Default</button>
+            </div>
             <div id="artConfigMessage" class="verify-box" style="display:none;"></div>
           </form>
         </section>
@@ -1121,6 +1195,29 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
               <label class="toggle-chip"><input id="togCenterline" type="checkbox" /><span data-ri18n="togCenter">Centerline</span></label>
               <label class="toggle-chip"><input id="togWireframe" type="checkbox" /><span data-ri18n="togWire">Wireframe</span></label>
               <label class="toggle-chip"><input id="togDebugPrimitives" type="checkbox" checked /><span data-ri18n="togDebug">Sampler Debug</span></label>
+            </div>
+          </div>
+
+          <div class="diag-bar" id="replayDiagBar">
+            <div class="diag-controls">
+              <div id="replayDebugModeGroup" class="seg-group">
+                <button type="button" class="seg-btn active" data-debug-mode="standard" data-ri18n="diagStandard">Standard</button>
+                <button type="button" class="seg-btn" data-debug-mode="normals" data-ri18n="diagNormals">Normals</button>
+                <button type="button" class="seg-btn" data-debug-mode="litwhite" data-ri18n="diagLitWhite">Brightness Diag</button>
+              </div>
+              <label class="toggle-chip"><input id="togFrontSide" type="checkbox" /><span data-ri18n="togFrontSide">FrontSide</span></label>
+            </div>
+            <div class="diag-controls">
+              <label class="diag-slider-group">
+                <span data-ri18n="labelExposure">Exposure</span>
+                <input id="sliderExposure" type="range" min="0.4" max="2.2" step="0.05" value="1.15" />
+                <span id="exposureValText" class="diag-slider-val">1.15</span>
+              </label>
+              <label class="diag-slider-group">
+                <span data-ri18n="labelHemi">Hemi</span>
+                <input id="sliderHemi" type="range" min="0" max="3" step="0.05" value="1.65" />
+                <span id="hemiValText" class="diag-slider-val">1.65</span>
+              </label>
             </div>
           </div>
         </div>
@@ -1625,13 +1722,55 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       if (replayId) switchTab("replay", { replayId });
     });
 
-    applyStaticLocale();
+    const touchedStartFields = new Set();
+    for (const fid of ["teamInput", "samplerSelect", "stepsInput", "envsInput", "kartInput", "packInput", "trackInput"]) {
+      const el = document.getElementById(fid);
+      if (el) {
+        el.addEventListener("input", () => touchedStartFields.add(fid));
+        el.addEventListener("change", () => touchedStartFields.add(fid));
+      }
+    }
 
-    // Honor initial ?tab=replay&replay=<id> deep-link (e.g., from 'rekart-arena replay')
+    function applyConfigToTrainForm(cfg) {
+      if (!cfg) return;
+      const d = cfg.defaults || {};
+      const setIfUntouched = (id, val) => {
+        if (touchedStartFields.has(id)) return;
+        const el = document.getElementById(id);
+        if (!el || document.activeElement === el) return;
+        if (val !== undefined && val !== null && String(val) !== "") {
+          el.value = String(val);
+        }
+      };
+      setIfUntouched("teamInput", d.team);
+      setIfUntouched("samplerSelect", d.sampler);
+      setIfUntouched("stepsInput", d.steps);
+      setIfUntouched("envsInput", d.envs);
+      setIfUntouched("kartInput", d.kartId);
+      setIfUntouched("trackInput", d.trackId);
+      setIfUntouched("packInput", cfg.packDir);
+    }
+
+    window.__rekartApplyTrainDefaults = applyConfigToTrainForm;
+
+    async function loadInitialConfig() {
+      try {
+        const res = await fetch("/api/config");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        applyConfigToTrainForm(cfg);
+      } catch {}
+    }
+
+    applyStaticLocale();
+    loadInitialConfig();
+
+    // Honor initial ?tab=replay&replay=<id> or ?debug=... deep-link
     const initQs = new URLSearchParams(window.location.search);
     const initTab = initQs.get("tab");
     const initReplay = initQs.get("replay");
-    if (initTab === "replay" || initReplay) {
+    const initDebug = initQs.get("debug");
+    if (initTab === "replay" || initReplay || initDebug) {
       switchTab("replay", { replayId: initReplay || null });
     }
 
@@ -1654,15 +1793,40 @@ export function createDashboardServer({
   replaysDir = path.join(process.cwd(), ".rekart-arena-replays"),
   packDir = null,
   artDir = null,
+  configArtDir = null,
+  configPath = null,
+  cwd = process.cwd(),
+  defaults = null,
+  sources = null,
+  warnings = null,
 } = {}) {
   const resolvedRunsDir = path.resolve(runsDir);
   const resolvedReplaysDir = path.resolve(replaysDir);
+  const resolvedConfigPath = configPath ? path.resolve(configPath) : getLocalConfigPath(cwd);
   fs.mkdirSync(resolvedRunsDir, { recursive: true });
   fs.mkdirSync(resolvedReplaysDir, { recursive: true });
+
+  const diskCfg = readLocalConfig({ cwd, configPath: resolvedConfigPath });
+  const initialDefaults = normalizeTrainingDefaults(
+    defaults || (diskCfg.config && diskCfg.config.defaults) || DEFAULT_TRAINING_DEFAULTS
+  );
 
   const config = {
     packDir: packDir ? path.resolve(packDir) : null,
     artDir: artDir ? path.resolve(artDir) : null,
+    configArtDir: configArtDir
+      ? path.resolve(configArtDir)
+      : (diskCfg.config && diskCfg.config.artDir ? diskCfg.config.artDir : null),
+    defaults: initialDefaults,
+    configPath: resolvedConfigPath,
+    sources: {
+      packDir: (sources && sources.packDir) || (packDir ? "cli" : "none"),
+      artDir: (sources && sources.artDir) || (artDir ? "cli" : "none"),
+      runsDir: (sources && sources.runsDir) || "auto",
+      replaysDir: (sources && sources.replaysDir) || "auto",
+      defaults: (sources && sources.defaults) || (diskCfg.config && diskCfg.config.defaults ? "config" : "auto"),
+    },
+    startupWarnings: Array.isArray(warnings) ? [...warnings] : (diskCfg.error ? [diskCfg.error] : []),
   };
 
   const activeRuns = new Map();
@@ -1675,21 +1839,46 @@ export function createDashboardServer({
     return bannedKartsCache;
   }
 
-  function buildConfigResponse() {
-    const artInfo = resolveArtSource({
+  function resolveEffectiveArt(packOverride = config.packDir) {
+    return resolveArtSource({
       explicitArtDir: config.artDir,
-      packDir: config.packDir,
+      configArtDir: config.configArtDir,
+      packDir: packOverride,
     });
+  }
+
+  function buildConfigResponse() {
+    const artInfo = resolveEffectiveArt(config.packDir);
+    const effectiveArtSource =
+      config.artDir
+        ? config.sources.artDir
+        : artInfo.source === "pack-hint"
+          ? "auto"
+          : artInfo.source;
+    const liveWarnings = inspectLocalPathWarnings({
+      packDir: config.packDir,
+      packSource: config.sources.packDir,
+      artDir: config.artDir || artInfo.artDir || config.configArtDir,
+      artSource: effectiveArtSource,
+    });
+    const combinedWarnings = [...new Set([...config.startupWarnings, ...liveWarnings])];
     return {
       ok: true,
       runsDir: resolvedRunsDir,
       replaysDir: resolvedReplaysDir,
       packDir: config.packDir,
       artDir: artInfo.available ? artInfo.artDir : null,
-      configuredArtDir: config.artDir,
+      configuredArtDir: config.artDir || config.configArtDir || null,
       artAvailable: artInfo.available,
       artSource: artInfo.source,
       artReason: artInfo.reason || null,
+      defaults: { ...config.defaults },
+      sources: {
+        ...config.sources,
+        artDir: effectiveArtSource,
+      },
+      configPath: config.configPath,
+      warnings: combinedWarnings,
       assets: listAvailablePackAssets({
         packDir: config.packDir,
         artDir: artInfo.available ? artInfo.artDir : null,
@@ -1700,9 +1889,11 @@ export function createDashboardServer({
 
   function resolveRequestPackAndArt(urlObj) {
     const reqPack = urlObj.searchParams.get("pack");
+    const reqArt = urlObj.searchParams.get("artDir");
     const effectivePackDir = reqPack && reqPack.trim() ? path.resolve(reqPack.trim()) : config.packDir;
     const artInfo = resolveArtSource({
-      explicitArtDir: config.artDir,
+      explicitArtDir: reqArt && reqArt.trim() ? reqArt.trim() : config.artDir,
+      configArtDir: config.configArtDir,
       packDir: effectivePackDir,
     });
     return {
@@ -1838,7 +2029,7 @@ export function createDashboardServer({
 
       // 2. Health & Runtime Config
       if (req.method === "GET" && pathname === "/api/health") {
-        const artInfo = resolveArtSource({ explicitArtDir: config.artDir, packDir: config.packDir });
+        const artInfo = resolveEffectiveArt(config.packDir);
         sendJson(res, 200, {
           ok: true,
           runsDir: resolvedRunsDir,
@@ -1859,8 +2050,14 @@ export function createDashboardServer({
         const body = await readJsonBody(req);
         let nextPackDir = config.packDir;
         let nextArtDir = config.artDir;
+        let nextConfigArtDir = config.configArtDir;
+        let nextDefaults = config.defaults;
+        let packUpdated = false;
+        let artUpdated = false;
+        let defaultsUpdated = false;
 
         if (body.packDir !== undefined) {
+          packUpdated = true;
           const rawPack = String(body.packDir || "").trim();
           if (!rawPack) {
             nextPackDir = null;
@@ -1875,9 +2072,11 @@ export function createDashboardServer({
         }
 
         if (body.artDir !== undefined) {
+          artUpdated = true;
           const rawArt = String(body.artDir || "").trim();
           if (!rawArt) {
             nextArtDir = null;
+            nextConfigArtDir = null;
           } else {
             const check = resolveArtSource({ explicitArtDir: rawArt, packDir: nextPackDir });
             if (!check.available) {
@@ -1888,10 +2087,51 @@ export function createDashboardServer({
           }
         }
 
+        if (body.defaults && typeof body.defaults === "object" && !Array.isArray(body.defaults)) {
+          defaultsUpdated = true;
+          nextDefaults = normalizeTrainingDefaults({
+            ...config.defaults,
+            ...body.defaults,
+          });
+        }
+
         config.packDir = nextPackDir;
         config.artDir = nextArtDir;
+        config.configArtDir = nextConfigArtDir;
+        config.defaults = nextDefaults;
+        if (packUpdated) config.sources.packDir = nextPackDir ? (body.persist ? "config" : "cli") : "none";
+        if (artUpdated) config.sources.artDir = nextArtDir ? (body.persist ? "config" : "cli") : "none";
+        if (defaultsUpdated) config.sources.defaults = body.persist ? "config" : config.sources.defaults;
+        config.startupWarnings = [];
         clearArtBridgeCaches();
-        sendJson(res, 200, buildConfigResponse());
+
+        let persisted = false;
+        let savedPath = config.configPath;
+        if (body.persist === true) {
+          const effArt = resolveEffectiveArt(config.packDir);
+          const saved = writeLocalConfig(
+            {
+              packDir: config.packDir,
+              artDir: config.artDir || (effArt.available ? effArt.artDir : null),
+              runsDir: resolvedRunsDir,
+              replaysDir: resolvedReplaysDir,
+              defaults: config.defaults,
+            },
+            { configPath: config.configPath }
+          );
+          config.configArtDir = saved.config.artDir;
+          if (config.packDir) config.sources.packDir = "config";
+          if (saved.config.artDir) config.sources.artDir = "config";
+          config.sources.defaults = "config";
+          persisted = true;
+          savedPath = saved.path;
+        }
+
+        sendJson(res, 200, {
+          ...buildConfigResponse(),
+          persisted,
+          configPath: savedPath,
+        });
         return;
       }
 
@@ -2335,8 +2575,8 @@ function parseCliArgs(argv) {
   const opts = {
     host: "127.0.0.1",
     port: 4180,
-    runsDir: path.join(process.cwd(), ".rekart-arena-runs"),
-    replaysDir: path.join(process.cwd(), ".rekart-arena-replays"),
+    runsDir: null,
+    replaysDir: null,
     packDir: null,
     artDir: null,
     help: false,
@@ -2366,26 +2606,37 @@ Usage:
 Options:
   --host <addr>        Bind host (default: 127.0.0.1)
   --port <port>        Bind port (default: 4180)
-  --runs-dir <dir>     Runs telemetry folder (default: ./.rekart-arena-runs)
-  --replays-dir <dir>  Replays storage folder (default: ./.rekart-arena-replays)
-  --pack <dir>         Local BYOA physics pack dir (auto-detects ./.rekart-arena-cache if present)
-  --art-dir <dir>      Local already-unpacked official art directory`);
+  --runs-dir <dir>     Runs telemetry folder (default: config or ./.rekart-arena-runs)
+  --replays-dir <dir>  Replays storage folder (default: config or ./.rekart-arena-replays)
+  --pack <dir>         Local BYOA physics pack dir (overrides env / config / auto-detect)
+  --art-dir <dir>      Local already-unpacked official art directory (overrides env / config / pack hint)
+
+Environment & Local Config (CLI > Env > .rekart-arena.local.json > Auto):
+  REKART_ARENA_PACK_DIR   Default BYOA physics pack directory
+  REKART_ARENA_ART_DIR    Default locally unpacked official art directory
+  .rekart-arena.local.json Persisted packDir, artDir, runsDir, replaysDir & defaults`);
     return;
   }
 
-  let effectivePackDir = opts.packDir;
-  if (!effectivePackDir) {
-    const autoCache = path.join(process.cwd(), ".rekart-arena-cache");
-    if (fs.existsSync(path.join(autoCache, "tracks.json"))) {
-      effectivePackDir = autoCache;
-    }
-  }
+  const resolvedEnv = resolveLocalEnvironment({
+    cli: {
+      packDir: opts.packDir,
+      artDir: opts.artDir,
+      runsDir: opts.runsDir,
+      replaysDir: opts.replaysDir,
+    },
+  });
 
   const handle = createDashboardServer({
-    runsDir: opts.runsDir,
-    replaysDir: opts.replaysDir,
-    packDir: effectivePackDir,
-    artDir: opts.artDir,
+    runsDir: resolvedEnv.runsDir,
+    replaysDir: resolvedEnv.replaysDir,
+    packDir: resolvedEnv.packDir,
+    artDir: opts.artDir ? resolvedEnv.artDir : null,
+    configArtDir: resolvedEnv.sources.artDir === "config" ? resolvedEnv.artDir : null,
+    configPath: resolvedEnv.configPath,
+    defaults: resolvedEnv.defaults,
+    sources: resolvedEnv.sources,
+    warnings: resolvedEnv.warnings,
   });
   await new Promise((resolve, reject) => {
     handle.server.once("error", reject);
@@ -2395,12 +2646,19 @@ Options:
   const actualPort = typeof addr === "object" && addr ? addr.port : opts.port;
   const artInfo = resolveArtSource({
     explicitArtDir: handle.config.artDir,
+    configArtDir: handle.config.configArtDir,
     packDir: handle.config.packDir,
   });
   console.log(
-    `ReKart Arena Control Panel & 3D Replay Studio listening at http://${opts.host}:${actualPort}/ ` +
-      `(runsDir=${handle.runsDir}, replaysDir=${handle.replaysDir}, art=${artInfo.available ? artInfo.source : "procedural"})`
+    `ReKart Arena Control Panel & 3D Replay Studio listening at http://${opts.host}:${actualPort}/`
   );
+  console.log(`  ${formatResolvedPathsLog(resolvedEnv)}  art=${artInfo.available ? artInfo.source : "procedural"}`);
+  for (const w of resolvedEnv.warnings) {
+    console.warn(`  WARN: ${w}`);
+  }
+  if (!artInfo.available && resolvedEnv.artDir && artInfo.reason) {
+    console.warn(`  WARN: artDir unavailable — ${artInfo.reason}`);
+  }
 
   const shutdown = () => {
     handle.closeAll().finally(() => process.exit(0));

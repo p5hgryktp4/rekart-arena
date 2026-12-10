@@ -35,6 +35,10 @@ import { encodeGhostTapesToKsv } from "../../WebClient/public/play/ksv-codec.js"
 import { buildMinimalValidOnnxLinearModel } from "../cli/onnx-static-audit.mjs";
 import { createLiveArenaTestEngine } from "../cli/rekart-arena-verify.mjs";
 import { ARENA_SUBMISSION_SCHEMA } from "../cli/submission-spec.mjs";
+import {
+  formatResolvedPathsLog,
+  resolveLocalEnvironment,
+} from "../cli/local-config.mjs";
 import { buildGhostRecordFromFrames } from "../judge/race-runner.mjs";
 import {
   createArenaVecEnv,
@@ -767,16 +771,16 @@ export async function runStarterTraining(options = {}) {
 
 function parseCliArgs(argv) {
   const opts = {
-    team: "starter-team",
-    steps: 4096,
-    envs: 4,
+    team: null,
+    steps: null,
+    envs: null,
     evalSteps: 64,
     seed: 42,
     packDir: null,
     trackId: null,
-    kartId: "demo_kart",
-    sampler: "minimal_state",
-    runsDir: path.join(process.cwd(), ".rekart-arena-runs"),
+    kartId: null,
+    sampler: null,
+    runsDir: null,
     runId: "",
     stepDelayMs: 0,
     json: false,
@@ -811,20 +815,24 @@ Usage:
   node arena/cli/rekart-arena.mjs train [options]
 
 Options:
-  --team <slug>           Team slug for exported manifest.json (default: starter-team)
+  --team <slug>           Team slug for exported manifest.json (default: config or starter-team)
   --sampler <preset|path> Sampler preset (minimal_state, lidar_1d, waypoints_ego, grid_2d)
-                          or custom .mjs sampler path (default: minimal_state)
-  --steps <N>             Target total environment steps (default: 4096)
-  --envs <N>              Parallel rekart_phys.wasm environments (default: 4)
+                          or custom .mjs sampler path (default: config or minimal_state)
+  --steps <N>             Target total environment steps (default: config or 4096)
+  --envs <N>              Parallel rekart_phys.wasm environments (default: config or 4)
   --eval-steps <N>        Steps per evaluation rollout per iteration (default: 64; minimal workflow scaffold)
   --pack <dir>            Optional verified BYOA AssetPack cache directory
   --track <id>            Optional track ID inside BYOA pack
-  --kart-id <id>          Kart ID (default: demo_kart)
-  --runs-dir <dir>        Output runs directory read by dashboard (default: ./.rekart-arena-runs)
+  --kart-id <id>          Kart ID (default: config or demo_kart)
+  --runs-dir <dir>        Output runs directory read by dashboard (default: config or ./.rekart-arena-runs)
   --run-id <id>           Explicit run ID folder name
   --seed <N>              Deterministic PRNG seed (default: 42)
   --step-delay-ms <ms>    Optional delay between iterations (default: 0)
-  --json                  Print final structured JSON summary`);
+  --json                  Print final structured JSON summary
+
+Environment & Local Config (CLI > Env > .rekart-arena.local.json > Auto):
+  REKART_ARENA_PACK_DIR   Default BYOA physics pack directory
+  .rekart-arena.local.json Persisted packDir, runsDir & defaults.{team,trackId,kartId,sampler,envs,steps}`);
 }
 
 async function main() {
@@ -834,8 +842,36 @@ async function main() {
     return;
   }
 
-  const res = await runStarterTraining({
+  const resolvedEnv = resolveLocalEnvironment({
+    cli: {
+      packDir: opts.packDir,
+      runsDir: opts.runsDir,
+    },
+  });
+  const effectivePackDir = resolvedEnv.packDir;
+  const effectiveRunsDir = resolvedEnv.runsDir;
+  const d = resolvedEnv.defaults;
+  const effectiveOpts = {
     ...opts,
+    packDir: effectivePackDir,
+    runsDir: effectiveRunsDir,
+    team: opts.team || d.team,
+    steps: opts.steps ?? d.steps,
+    envs: opts.envs ?? d.envs,
+    kartId: opts.kartId || d.kartId,
+    sampler: opts.sampler || d.sampler,
+    trackId: opts.trackId || (d.trackId || null),
+  };
+
+  if (!opts.json) {
+    console.log(`[train] ${formatResolvedPathsLog(resolvedEnv)}`);
+    for (const w of resolvedEnv.warnings) {
+      console.warn(`[train] WARN: ${w}`);
+    }
+  }
+
+  const res = await runStarterTraining({
+    ...effectiveOpts,
     onProgress(metric) {
       if (!opts.json) {
         console.log(

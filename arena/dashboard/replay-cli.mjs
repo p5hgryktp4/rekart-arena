@@ -14,6 +14,10 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import {
+  formatResolvedPathsLog,
+  resolveLocalEnvironment,
+} from "../cli/local-config.mjs";
 import { resolveArtSource } from "./art-bridge.mjs";
 import { importKsvToReplay, importKsvxToReplay, recordReplay } from "./replay-runner.mjs";
 
@@ -36,7 +40,7 @@ export function parseReplayCliArgs(argv) {
     ksvx: "",
     pack: "",
     artDir: "",
-    replaysDir: path.join(process.cwd(), DEFAULT_REPLAYS_DIR),
+    replaysDir: "",
     outId: null,
     port: DEFAULT_DASHBOARD_PORT,
     noServe: false,
@@ -109,13 +113,18 @@ Options:
   --ksvx <file>             Import an open .ksvx (ksvx/v1.0) full-telemetry replay file
   --ksv <file>              Import an auxiliary single-car or multi-car .ksv replay file
   --pack <dir>              Local BYOA physics pack directory
-  --art-dir <dir>           Local already-unpacked art directory (overrides pack hint / env)
-  --replays-dir <dir>       Output replays directory (default: ./${DEFAULT_REPLAYS_DIR})
+  --art-dir <dir>           Local already-unpacked art directory (overrides env / config / pack hint)
+  --replays-dir <dir>       Output replays directory (default: config or ./${DEFAULT_REPLAYS_DIR})
   --out-id <id>             Explicit replay ID slug
   --port <port>             Dashboard HTTP port (default: ${DEFAULT_DASHBOARD_PORT})
   --no-serve                Save replay and exit without starting dashboard server
   --json                    Print structured JSON summary
   --help, -h                Show this help text
+
+Environment & Local Config (CLI > Env > .rekart-arena.local.json > Auto):
+  REKART_ARENA_PACK_DIR     Default BYOA physics pack directory
+  REKART_ARENA_ART_DIR      Default locally unpacked official art directory
+  .rekart-arena.local.json  Persisted packDir, artDir, replaysDir & defaults.{trackId,kartId}
 
 Examples:
   node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 300 --no-serve
@@ -229,12 +238,29 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
     return { ok: false, exitCode: 1 };
   }
 
-  const packDir = opts.pack ? path.resolve(opts.pack) : null;
-  const replaysDir = path.resolve(opts.replaysDir);
+  const resolvedEnv = resolveLocalEnvironment({
+    cli: {
+      packDir: opts.pack || null,
+      artDir: opts.artDir || null,
+      replaysDir: opts.replaysDir || null,
+    },
+  });
+  const packDir = resolvedEnv.packDir;
+  const replaysDir = resolvedEnv.replaysDir;
+  const effectiveTrack = opts.track || (resolvedEnv.defaults.trackId || null);
+  const effectiveKart = opts.kart || (resolvedEnv.defaults.kartId && opts.kart === null ? null : opts.kart);
   const artInfo = resolveArtSource({
     explicitArtDir: opts.artDir || null,
+    configArtDir: resolvedEnv.sources.artDir === "config" ? resolvedEnv.artDir : null,
     packDir,
   });
+
+  if (!opts.json) {
+    console.log(`[replay] ${formatResolvedPathsLog(resolvedEnv)}`);
+    for (const w of resolvedEnv.warnings) {
+      console.warn(`[replay] WARN: ${w}`);
+    }
+  }
 
   let result;
   if (hasKsvx) {
@@ -267,8 +293,8 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
     result = await recordReplay({
       mode: resolvedMode,
       entries: opts.submissions,
-      trackId: opts.track,
-      kartId: opts.kart,
+      trackId: effectiveTrack,
+      kartId: effectiveKart,
       packDir,
       maxSteps: opts.steps,
       outDir: replaysDir,

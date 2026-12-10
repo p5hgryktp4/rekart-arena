@@ -35,6 +35,12 @@ import {
 } from "../byoa/convert-unpacked.mjs";
 import { loadCommonTrackMetadata } from "../byoa/converters/track-sidecars.mjs";
 import { normalizeTrackMode } from "../byoa/official-hashes.mjs";
+import {
+  KART_NORMALS_FRAME_ZUP_CCW,
+  computeSignedVolume,
+  computeSmoothNormalsCcw,
+  swapTriangleWindingInPlace,
+} from "./geometry-normals.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_DEMO_PACK_DIR = path.resolve(
@@ -198,25 +204,28 @@ function validateUsableArtDir(artDir) {
 
 /**
  * Resolve the user's local already-unpacked art directory by priority:
- *   1. `explicitArtDir`
- *   2. `<packDir>/.local-art-source.json` (`unpackedDir`)
- *   3. `process.env.REKART_ARENA_ART_DIR`
- *   4. `null`
+ *   1. `explicitArtDir` (CLI flag or runtime override)
+ *   2. `process.env.REKART_ARENA_ART_DIR` (environment variable)
+ *   3. `configArtDir` (`.rekart-arena.local.json`)
+ *   4. `<packDir>/.local-art-source.json` (`unpackedDir`, auto-detected pack hint)
+ *   5. `null`
  *
  * Refuses missing directories and any directory containing encrypted archive files.
  */
 export function resolveArtSource(optsOrExplicit = {}, maybePackDir = null) {
   let explicitArtDir = null;
+  let configArtDir = null;
   let packDir = null;
   if (optsOrExplicit && typeof optsOrExplicit === "object") {
     explicitArtDir = optsOrExplicit.explicitArtDir ?? optsOrExplicit.artDir ?? null;
+    configArtDir = optsOrExplicit.configArtDir ?? null;
     packDir = optsOrExplicit.packDir ?? null;
   } else {
     explicitArtDir = optsOrExplicit ?? null;
     packDir = maybePackDir ?? null;
   }
 
-  // 1. Explicit override
+  // 1. Explicit override (CLI / runtime UI)
   if (typeof explicitArtDir === "string" && explicitArtDir.trim()) {
     const check = checkDirectorySafeUnencrypted(explicitArtDir.trim());
     if (!check.ok) {
@@ -225,7 +234,30 @@ export function resolveArtSource(optsOrExplicit = {}, maybePackDir = null) {
     return { available: true, artDir: check.resolved, source: "explicit" };
   }
 
-  // 2. Pack-local non-hashed hint (`<packDir>/.local-art-source.json`)
+  // 2. Environment variable (`REKART_ARENA_ART_DIR`)
+  const envDir = process.env.REKART_ARENA_ART_DIR;
+  if (typeof envDir === "string" && envDir.trim()) {
+    const check = checkDirectorySafeUnencrypted(envDir.trim());
+    if (!check.ok) {
+      return { available: false, artDir: null, source: "env", reason: check.reason };
+    }
+    return { available: true, artDir: check.resolved, source: "env" };
+  }
+
+  // 3. Local workspace config (`.rekart-arena.local.json`)
+  let configFailureReason = null;
+  if (typeof configArtDir === "string" && configArtDir.trim()) {
+    const check = checkDirectorySafeUnencrypted(configArtDir.trim());
+    if (check.ok) {
+      return { available: true, artDir: check.resolved, source: "config" };
+    }
+    if (check.reason && check.reason.startsWith("Refused:")) {
+      return { available: false, artDir: null, source: "config", reason: check.reason };
+    }
+    configFailureReason = check.reason;
+  }
+
+  // 4. Pack-local non-hashed hint (`<packDir>/.local-art-source.json`)
   let hintFailureReason = null;
   if (typeof packDir === "string" && packDir.trim()) {
     const resolvedPack = path.resolve(packDir.trim());
@@ -243,21 +275,11 @@ export function resolveArtSource(optsOrExplicit = {}, maybePackDir = null) {
     }
   }
 
-  // 3. Environment variable fallback
-  const envDir = process.env.REKART_ARENA_ART_DIR;
-  if (typeof envDir === "string" && envDir.trim()) {
-    const check = checkDirectorySafeUnencrypted(envDir.trim());
-    if (!check.ok) {
-      return { available: false, artDir: null, source: "env", reason: check.reason };
-    }
-    return { available: true, artDir: check.resolved, source: "env" };
-  }
-
   return {
     available: false,
     artDir: null,
     source: "none",
-    reason: hintFailureReason || "No local unpacked art directory configured",
+    reason: configFailureReason || hintFailureReason || "No local unpacked art directory configured",
   };
 }
 
@@ -1052,52 +1074,7 @@ function round6(v) {
 }
 
 function computeSmoothNormals(positions, indices) {
-  const vc = Math.floor(positions.length / 3);
-  const normals = new Float64Array(vc * 3);
-  for (let i = 0; i + 2 < indices.length; i += 3) {
-    const i0 = indices[i];
-    const i1 = indices[i + 1];
-    const i2 = indices[i + 2];
-    if (i0 >= vc || i1 >= vc || i2 >= vc) continue;
-    const p0x = positions[i0 * 3];
-    const p0y = positions[i0 * 3 + 1];
-    const p0z = positions[i0 * 3 + 2];
-    const e1x = positions[i1 * 3] - p0x;
-    const e1y = positions[i1 * 3 + 1] - p0y;
-    const e1z = positions[i1 * 3 + 2] - p0z;
-    const e2x = positions[i2 * 3] - p0x;
-    const e2y = positions[i2 * 3 + 1] - p0y;
-    const e2z = positions[i2 * 3 + 2] - p0z;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    normals[i0 * 3] += nx;
-    normals[i0 * 3 + 1] += ny;
-    normals[i0 * 3 + 2] += nz;
-    normals[i1 * 3] += nx;
-    normals[i1 * 3 + 1] += ny;
-    normals[i1 * 3 + 2] += nz;
-    normals[i2 * 3] += nx;
-    normals[i2 * 3 + 1] += ny;
-    normals[i2 * 3 + 2] += nz;
-  }
-  const out = new Array(vc * 3);
-  for (let v = 0; v < vc; v += 1) {
-    const nx = normals[v * 3];
-    const ny = normals[v * 3 + 1];
-    const nz = normals[v * 3 + 2];
-    const len = Math.hypot(nx, ny, nz);
-    if (len > 1e-12) {
-      out[v * 3] = round6(nx / len);
-      out[v * 3 + 1] = round6(ny / len);
-      out[v * 3 + 2] = round6(nz / len);
-    } else {
-      out[v * 3] = 0;
-      out[v * 3 + 1] = 0;
-      out[v * 3 + 2] = 1;
-    }
-  }
-  return out;
+  return computeSmoothNormalsCcw(positions, indices, { asArray: true, roundDigits: 6 });
 }
 
 /**
@@ -1243,6 +1220,10 @@ export function readKartArtModel(optsOrKartId, maybeArtDir = null) {
           uvs[2 * i + 1] = round6(rawV);
         }
 
+        // Canonicalize closed submeshes with negative signed volume to outward CCW before computing normals
+        if (computeSignedVolume(positions, indices) < -1e-5) {
+          swapTriangleWindingInPlace(indices);
+        }
         const normals = computeSmoothNormals(positions, indices);
         meshes.push({
           name: curName || `mesh_${meshes.length}`,
@@ -1273,6 +1254,8 @@ export function readKartArtModel(optsOrKartId, maybeArtDir = null) {
   const result = {
     kartId: kartId.toLowerCase(),
     uvFlipY: false,
+    normalsFrame: KART_NORMALS_FRAME_ZUP_CCW,
+    winding: "ccw",
     meshes,
     availableTextures,
     hasShadow,

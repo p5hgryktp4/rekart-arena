@@ -20,9 +20,30 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { summarizeStaticUvSlots } from "../byoa/convert-unpacked.mjs";
+import { initFromExtractedPack } from "../byoa/rekart-arena-init.mjs";
+import {
+  ENV_ART_DIR,
+  ENV_PACK_DIR,
+  LOCAL_CONFIG_FILENAME,
+  formatResolvedPathsLog,
+  readLocalConfig,
+  resolveLocalEnvironment,
+  writeLocalConfig,
+  writePackArtSourceHint,
+} from "../cli/local-config.mjs";
+import { readKartArtModel } from "./art-bridge.mjs";
+import {
+  KART_NORMALS_FRAME_ZUP_CCW,
+  alignLightPositionForMirrorX,
+  computeSignedVolume,
+  normalizeMeshGeometryCcw,
+  parseDebugQueryParams,
+  transformNormalInverseTranspose,
+} from "./geometry-normals.js";
 import { runReplayCli } from "./replay-cli.mjs";
 import { createDashboardServer } from "./serve-dashboard.mjs";
 
@@ -93,6 +114,30 @@ async function main() {
     );
     assert.equal(htmlRes.text.includes("Malgun Gothic"), false, "Dashboard CSS must not include Malgun Gothic");
 
+    // 1a. Task 2 CSS layout overflow guards & Task 1/3 UI controls contract
+    assert.ok(
+      htmlRes.text.includes("grid-template-columns: 330px minmax(0, 1fr)"),
+      "Dashboard CSS must use minmax(0, 1fr) on two-column tab grid"
+    );
+    assert.ok(
+      htmlRes.text.includes(".tab-pane > section") && htmlRes.text.includes("min-width: 0"),
+      "Dashboard CSS must enforce min-width: 0 on grid section column"
+    );
+    assert.ok(
+      htmlRes.text.includes("repeat(auto-fit, minmax(220px, 1fr))"),
+      "Dashboard .stats-grid must use responsive auto-fit minmax(220px, 1fr)"
+    );
+    assert.ok(
+      htmlRes.text.includes("@media (max-width: 1100px)"),
+      "Dashboard CSS must collapse to single column below 1100px"
+    );
+    assert.ok(htmlRes.text.includes("table-scroll"), "Dashboard iterations table must have scroll container");
+    assert.ok(htmlRes.text.includes("saveDefaultConfigBtn"), "Dashboard UI must include Save as Default button");
+    assert.ok(htmlRes.text.includes("replayDebugModeGroup"), "Replay UI must include normal/brightness debug controls");
+    assert.ok(htmlRes.text.includes("togFrontSide"), "Replay UI must include FrontSide culling toggle");
+    assert.ok(htmlRes.text.includes("sliderExposure"), "Replay UI must include ACES exposure slider");
+    assert.ok(htmlRes.text.includes("sliderHemi"), "Replay UI must include hemisphere light slider");
+
     // 1b. Whitelisted static browser ESM modules
     for (const modPath of [
       "/vendor/three.module.js",
@@ -101,6 +146,7 @@ async function main() {
       "/engine/coord-frame.js",
       "/engine/rekart-phys-obstacles.js",
       "/dashboard/dds-decoder.js",
+      "/dashboard/geometry-normals.js",
       "/dashboard/replay-viewer.js",
       "/dashboard/replay-panel.js",
     ]) {
@@ -526,8 +572,344 @@ async function main() {
     }
     assert.equal(stoppedStatus, "stopped", "Stopped training run did not transition to status=stopped");
 
+    // 10. Task 1: Persistent local config (.rekart-arena.local.json), precedence chain & restart reload
+    const cfgSandbox = path.join(tmpDir, "cfg-sandbox");
+    const autoCacheDir = path.join(cfgSandbox, ".rekart-arena-cache");
+    const packFromConfig = path.join(cfgSandbox, "pack-config");
+    const packFromEnv = path.join(cfgSandbox, "pack-env");
+    const packFromCli = path.join(cfgSandbox, "pack-cli");
+    const artFromHint = path.join(cfgSandbox, "art-hint");
+    const artFromConfig = path.join(cfgSandbox, "art-config");
+    const artFromEnv = path.join(cfgSandbox, "art-env");
+    const artFromCli = path.join(cfgSandbox, "art-cli");
+
+    for (const pDir of [autoCacheDir, packFromConfig, packFromEnv, packFromCli]) {
+      fs.mkdirSync(path.join(pDir, "karts"), { recursive: true });
+      fs.writeFileSync(path.join(pDir, "tracks.json"), JSON.stringify({ default: "demo_R01", tracks: {} }), "utf8");
+    }
+    for (const aDir of [artFromHint, artFromConfig, artFromEnv, artFromCli]) {
+      fs.mkdirSync(path.join(aDir, "track"), { recursive: true });
+    }
+    writePackArtSourceHint(autoCacheDir, artFromHint);
+
+    // 10a. Auto-detect fallback when no CLI / Env / Config present
+    const resAuto = resolveLocalEnvironment({ cli: {}, env: {}, cwd: cfgSandbox });
+    assert.equal(resAuto.packDir, autoCacheDir);
+    assert.equal(resAuto.sources.packDir, "auto");
+    assert.equal(resAuto.artDir, artFromHint);
+    assert.equal(resAuto.sources.artDir, "auto");
+    assert.equal(resAuto.warnings.length, 0);
+
+    // 10b. Config beats Auto
+    const localCfgFile = path.join(cfgSandbox, LOCAL_CONFIG_FILENAME);
+    writeLocalConfig(
+      {
+        packDir: packFromConfig,
+        artDir: artFromConfig,
+        runsDir: path.join(cfgSandbox, "custom-runs"),
+        replaysDir: path.join(cfgSandbox, "custom-replays"),
+        defaults: {
+          team: "cfg-team",
+          trackId: "village_R01",
+          kartId: "cottonX",
+          sampler: "waypoints_ego",
+          envs: 8,
+          steps: 8192,
+        },
+      },
+      { configPath: localCfgFile }
+    );
+    const resCfg = resolveLocalEnvironment({ cli: {}, env: {}, cwd: cfgSandbox });
+    assert.equal(resCfg.packDir, packFromConfig);
+    assert.equal(resCfg.sources.packDir, "config");
+    assert.equal(resCfg.artDir, artFromConfig);
+    assert.equal(resCfg.sources.artDir, "config");
+    assert.equal(resCfg.runsDir, path.join(cfgSandbox, "custom-runs"));
+    assert.equal(resCfg.sources.runsDir, "config");
+    assert.equal(resCfg.defaults.team, "cfg-team");
+    assert.equal(resCfg.defaults.trackId, "village_R01");
+    assert.equal(resCfg.defaults.kartId, "cottonX");
+    assert.equal(resCfg.defaults.sampler, "waypoints_ego");
+    assert.equal(resCfg.defaults.envs, 8);
+    assert.equal(resCfg.defaults.steps, 8192);
+    assert.ok(formatResolvedPathsLog(resCfg).includes("(config)"));
+
+    // 10c. Env beats Config
+    const resEnv = resolveLocalEnvironment({
+      cli: {},
+      env: { [ENV_PACK_DIR]: packFromEnv, [ENV_ART_DIR]: artFromEnv },
+      cwd: cfgSandbox,
+    });
+    assert.equal(resEnv.packDir, packFromEnv);
+    assert.equal(resEnv.sources.packDir, "env");
+    assert.equal(resEnv.artDir, artFromEnv);
+    assert.equal(resEnv.sources.artDir, "env");
+
+    // 10d. CLI beats Env & Config
+    const resCli = resolveLocalEnvironment({
+      cli: { packDir: packFromCli, artDir: artFromCli },
+      env: { [ENV_PACK_DIR]: packFromEnv, [ENV_ART_DIR]: artFromEnv },
+      cwd: cfgSandbox,
+    });
+    assert.equal(resCli.packDir, packFromCli);
+    assert.equal(resCli.sources.packDir, "cli");
+    assert.equal(resCli.artDir, artFromCli);
+    assert.equal(resCli.sources.artDir, "cli");
+
+    // 10e. Missing path diagnostics emit explicit warnings
+    const resMissing = resolveLocalEnvironment({
+      cli: {
+        packDir: path.join(cfgSandbox, "does-not-exist-pack"),
+        artDir: path.join(cfgSandbox, "does-not-exist-art"),
+      },
+      env: {},
+      cwd: cfgSandbox,
+    });
+    assert.ok(
+      resMissing.warnings.some((w) => w.includes("packDir (cli) does not exist")),
+      `Expected missing packDir warning, got: ${JSON.stringify(resMissing.warnings)}`
+    );
+    assert.ok(
+      resMissing.warnings.some((w) => w.includes("artDir (cli) does not exist")),
+      `Expected missing artDir warning, got: ${JSON.stringify(resMissing.warnings)}`
+    );
+
+    // 10f. POST /api/config { persist: true } persists & survives full server restart
+    const persistCfgPath = path.join(cfgSandbox, "restart-local.json");
+    const srv1 = createDashboardServer({
+      runsDir: path.join(cfgSandbox, "r1"),
+      replaysDir: path.join(cfgSandbox, "rep1"),
+      configPath: persistCfgPath,
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        srv1.server.once("error", reject);
+        srv1.server.listen(0, "127.0.0.1", resolve);
+      });
+      const url1 = `http://127.0.0.1:${srv1.server.address().port}`;
+      const pRes = await fetchJson(url1, "/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          packDir: packFromConfig,
+          artDir: artFromConfig,
+          persist: true,
+          defaults: { team: "persisted-team", trackId: "village_R01", kartId: "cottonX", sampler: "grid_2d", envs: 6, steps: 2048 },
+        }),
+      });
+      assert.equal(pRes.status, 200, `Persist config failed: ${pRes.text}`);
+      assert.equal(pRes.json.persisted, true);
+      assert.equal(pRes.json.defaults.team, "persisted-team");
+      assert.equal(pRes.json.defaults.sampler, "grid_2d");
+      assert.ok(fs.existsSync(persistCfgPath), "Persisted .rekart-arena.local.json must exist on disk");
+    } finally {
+      await srv1.closeAll();
+    }
+
+    const reloaded = resolveLocalEnvironment({ cli: {}, env: {}, cwd: cfgSandbox, configPath: persistCfgPath });
+    assert.equal(reloaded.packDir, packFromConfig);
+    assert.equal(reloaded.artDir, artFromConfig);
+    assert.equal(reloaded.defaults.team, "persisted-team");
+    assert.equal(reloaded.defaults.sampler, "grid_2d");
+    const srv2 = createDashboardServer({
+      runsDir: reloaded.runsDir,
+      replaysDir: reloaded.replaysDir,
+      packDir: reloaded.packDir,
+      configArtDir: reloaded.artDir,
+      configPath: persistCfgPath,
+      defaults: reloaded.defaults,
+      sources: reloaded.sources,
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        srv2.server.once("error", reject);
+        srv2.server.listen(0, "127.0.0.1", resolve);
+      });
+      const url2 = `http://127.0.0.1:${srv2.server.address().port}`;
+      const cfgAfterRestart = await fetchJson(url2, "/api/config");
+      assert.equal(cfgAfterRestart.status, 200);
+      assert.equal(cfgAfterRestart.json.packDir, packFromConfig);
+      assert.equal(cfgAfterRestart.json.artDir, artFromConfig);
+      assert.equal(cfgAfterRestart.json.defaults.team, "persisted-team");
+      assert.equal(cfgAfterRestart.json.defaults.steps, 2048);
+      assert.equal(cfgAfterRestart.json.sources.packDir, "config");
+      assert.equal(cfgAfterRestart.json.sources.artDir, "config");
+    } finally {
+      await srv2.closeAll();
+    }
+
+    // 10g. CLI --help documents REKART_ARENA_PACK_DIR & REKART_ARENA_ART_DIR
+    const dashHelp = execFileSync(process.execPath, [path.join(__dirname, "serve-dashboard.mjs"), "--help"], {
+      encoding: "utf8",
+    });
+    assert.ok(dashHelp.includes("REKART_ARENA_PACK_DIR"), "dashboard --help must mention REKART_ARENA_PACK_DIR");
+    assert.ok(dashHelp.includes("REKART_ARENA_ART_DIR"), "dashboard --help must mention REKART_ARENA_ART_DIR");
+    assert.ok(dashHelp.includes(".rekart-arena.local.json"), "dashboard --help must mention .rekart-arena.local.json");
+
+    // 10h. initFromExtractedPack writes <out>/.local-art-source.json & persists .rekart-arena.local.json with --save-config
+    const initArtDir = path.join(cfgSandbox, "init-unpacked-art");
+    const initPackSrc = path.join(cfgSandbox, "init-pack-src");
+    const initOutDir = path.join(cfgSandbox, "init-pack-out");
+    const initCfgPath = path.join(cfgSandbox, "init-local.json");
+    fs.mkdirSync(path.join(initArtDir, "track"), { recursive: true });
+    fs.mkdirSync(path.join(initPackSrc, "karts"), { recursive: true });
+    fs.copyFileSync(
+      path.resolve(__dirname, "..", "..", "WebClient", "public", "assets", "demo-pack", "karts", "demo_kart.json"),
+      path.join(initPackSrc, "karts", "demo_kart.json")
+    );
+    fs.writeFileSync(
+      path.join(initPackSrc, "tracks.json"),
+      JSON.stringify({ default: "demo_R01", mirrorX: false, tracks: {} }, null, 2),
+      "utf8"
+    );
+    const initRes = initFromExtractedPack({
+      packDir: initPackSrc,
+      outDir: initOutDir,
+      artDir: initArtDir,
+      saveConfig: true,
+      configPath: initCfgPath,
+    });
+    assert.equal(initRes.ok, true);
+    assert.equal(initRes.artHintDir, initArtDir);
+    assert.equal(initRes.localConfigPath, initCfgPath);
+    const writtenHint = JSON.parse(fs.readFileSync(path.join(initOutDir, ".local-art-source.json"), "utf8"));
+    assert.equal(writtenHint.unpackedDir, initArtDir);
+    const writtenLocal = readLocalConfig({ configPath: initCfgPath });
+    assert.equal(writtenLocal.exists, true);
+    assert.equal(writtenLocal.config.packDir, initOutDir);
+    assert.equal(writtenLocal.config.artDir, initArtDir);
+
+    // 11. Task 3: Canonical CCW winding & Z-up normal unit tests (both mirrorX=false and mirrorX=true)
+    // Known CW horizontal ground quad in Z-up: raw (v1-v0) x (v2-v0) points -Z!
+    const cwQuadPositions = new Float32Array([
+      0, 0, 0,
+      0, 10, 0,
+      10, 10, 0,
+      10, 0, 0,
+    ]);
+    const cwQuadIndices = new Uint32Array([0, 1, 2, 0, 2, 3]);
+
+    const normNoMirror = normalizeMeshGeometryCcw({
+      positions: cwQuadPositions,
+      indices: cwQuadIndices,
+      mirrorX: false,
+      ensureUpwardZ: true,
+    });
+    assert.equal(normNoMirror.flippedForCanonicalCcw, true, "CW quad must be flipped to CCW");
+    for (let v = 0; v < 4; v += 1) {
+      assert.ok(
+        normNoMirror.normals[v * 3 + 2] > 0.99,
+        `Unmirrored CW ground quad vertex ${v} normal Z must be > 0, got ${normNoMirror.normals[v * 3 + 2]}`
+      );
+    }
+
+    const normMirrored = normalizeMeshGeometryCcw({
+      positions: cwQuadPositions,
+      indices: cwQuadIndices,
+      mirrorX: true,
+      centerX: 5,
+      ensureUpwardZ: true,
+    });
+    assert.equal(normMirrored.flippedForMirror, true);
+    for (let v = 0; v < 4; v += 1) {
+      assert.ok(
+        normMirrored.normals[v * 3 + 2] > 0.99,
+        `Mirrored CW ground quad vertex ${v} normal Z must be > 0, got ${normMirrored.normals[v * 3 + 2]}`
+      );
+    }
+
+    // Already-CCW horizontal ground quad must ALSO point +Z in both mirrorX=false and mirrorX=true
+    const ccwQuadIndices = new Uint32Array([0, 3, 2, 0, 2, 1]);
+    for (const mirrorFlag of [false, true]) {
+      const resQuad = normalizeMeshGeometryCcw({
+        positions: cwQuadPositions,
+        indices: ccwQuadIndices,
+        mirrorX: mirrorFlag,
+        centerX: 5,
+        ensureUpwardZ: false,
+      });
+      for (let v = 0; v < 4; v += 1) {
+        assert.ok(
+          resQuad.normals[v * 3 + 2] > 0.99,
+          `CCW ground quad (mirrorX=${mirrorFlag}) vertex ${v} normal Z must stay > 0, got ${resQuad.normals[v * 3 + 2]}`
+        );
+      }
+    }
+
+    // Closed CW cube must normalize to positive signed volume (> 0) for both mirrorX=false and mirrorX=true
+    const cubePos = new Float32Array([
+      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+      0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+    ]);
+    // Intentionally inward (CW) cube indices
+    const cwCubeIdx = new Uint32Array([
+      4, 7, 6, 4, 6, 5, // top (CW)
+      0, 1, 2, 0, 2, 3, // bottom (CW)
+      0, 4, 5, 0, 5, 1, // -Y (CW)
+      2, 6, 7, 2, 7, 3, // +Y (CW)
+      1, 5, 6, 1, 6, 2, // +X (CW)
+      3, 7, 4, 3, 4, 0, // -X (CW)
+    ]);
+    assert.ok(computeSignedVolume(cubePos, cwCubeIdx) < -0.99);
+    for (const mirrorFlag of [false, true]) {
+      const fixedCube = normalizeMeshGeometryCcw({
+        positions: cubePos,
+        indices: cwCubeIdx,
+        mirrorX: mirrorFlag,
+        ensureOutwardClosed: true,
+      });
+      assert.ok(fixedCube.signedVolume > 0.99, `Closed cube (mirrorX=${mirrorFlag}) must have positive outward volume`);
+    }
+
+    // Inverse-transpose normal transform orthogonality under non-uniform scale & reflection
+    const nonUniformReflect = [
+      -2, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 0.5, 0,
+      0, 0, 0, 1,
+    ];
+    // Original tangent (1, 0, 1), original normal (1, 0, -1)/sqrt(2)
+    const tTransformed = [-2 * 1, 0, 0.5 * 1];
+    const nTransformed = transformNormalInverseTranspose(nonUniformReflect, Math.SQRT1_2, 0, -Math.SQRT1_2);
+    const orthoDot = tTransformed[0] * nTransformed[0] + tTransformed[1] * nTransformed[1] + tTransformed[2] * nTransformed[2];
+    assert.ok(Math.abs(orthoDot) < 1e-6, `Transformed normal must remain orthogonal to tangent, dot=${orthoDot}`);
+
+    // Mirror-aligned lighting helper & debug URL query parser
+    assert.deepEqual(alignLightPositionForMirrorX([90, -110, 180], false), [90, -110, 180]);
+    assert.deepEqual(alignLightPositionForMirrorX([90, -110, 180], true), [-90, -110, 180]);
+    assert.deepEqual(parseDebugQueryParams("?debug=normals"), {
+      hasDebugParam: true,
+      mode: "normals",
+      forceFrontSide: false,
+    });
+    assert.deepEqual(parseDebugQueryParams("?debug=normals,frontside"), {
+      hasDebugParam: true,
+      mode: "normals",
+      forceFrontSide: true,
+    });
+    assert.deepEqual(parseDebugQueryParams("?debug=litwhite"), {
+      hasDebugParam: true,
+      mode: "litwhite",
+      forceFrontSide: false,
+    });
+
+    // Optional real unpacked kart verification when caller supplies REKART_ARENA_TEST_ART_DIR
+    const optTestArtDir = String(process.env.REKART_ARENA_TEST_ART_DIR || "").trim();
+    if (optTestArtDir && fs.existsSync(path.join(optTestArtDir, "kart_", "cottonX", "model.1s"))) {
+      for (const kid of ["cottonX", "brushX"]) {
+        const km = readKartArtModel({ kartId: kid, artDir: optTestArtDir });
+        assert.ok(km, `Expected kart model for ${kid}`);
+        assert.equal(km.normalsFrame, KART_NORMALS_FRAME_ZUP_CCW);
+        assert.equal(km.winding, "ccw");
+        for (const m of km.meshes) {
+          const vol = computeSignedVolume(m.positions, m.indices);
+          assert.ok(vol >= -1e-5, `Kart ${kid}/${m.name} must not have inward negative volume (${vol})`);
+        }
+      }
+    }
+
     console.log(
-      `PASS arena/dashboard (live progress=${sawIntermediate ? "mid-run+100%" : "100%"}, sampler=lidar_1d, verify=OK [688 MACs], replays=tt+battle+ghost+ksv-import, art-bridge=OK, external_jsonl=OK, stop=OK)`
+      `PASS arena/dashboard (live progress=${sawIntermediate ? "mid-run+100%" : "100%"}, sampler=lidar_1d, verify=OK [688 MACs], replays=tt+battle+ghost+ksv-import, art-bridge=OK, local-config=OK, layout-css=OK, normals-ccw=OK, external_jsonl=OK, stop=OK)`
     );
   } finally {
     await handle.closeAll();

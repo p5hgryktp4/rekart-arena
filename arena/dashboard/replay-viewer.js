@@ -14,6 +14,13 @@
 
 import * as THREE from "/vendor/three.module.js";
 import { decodeDds, decodeTga } from "./dds-decoder.js";
+import {
+  KART_NORMALS_FRAME_ZUP_CCW,
+  alignLightPositionForMirrorX,
+  computeSignedVolume,
+  parseDebugQueryParams,
+  swapTriangleWindingInPlace,
+} from "./geometry-normals.js";
 import { mirrorOrientationQuat } from "/engine/coord-frame.js";
 import {
   createTrackObstacles,
@@ -518,26 +525,12 @@ function parseKtrkZUp(rawBuffer, transform) {
     }
 
     const indices = new Uint32Array(indexCount);
+    for (let i = 0; i < indexCount; i += 1) {
+      indices[i] = dv.getUint32(o, true);
+      o += 4;
+    }
     if (mirrorX) {
-      let i = 0;
-      for (; i + 2 < indexCount; i += 3) {
-        const i0 = dv.getUint32(o, true);
-        const i1 = dv.getUint32(o + 4, true);
-        const i2 = dv.getUint32(o + 8, true);
-        o += 12;
-        indices[i] = i0;
-        indices[i + 1] = i2;
-        indices[i + 2] = i1;
-      }
-      for (; i < indexCount; i += 1) {
-        indices[i] = dv.getUint32(o, true);
-        o += 4;
-      }
-    } else {
-      for (let i = 0; i < indexCount; i += 1) {
-        indices[i] = dv.getUint32(o, true);
-        o += 4;
-      }
+      swapTriangleWindingInPlace(indices);
     }
 
     meshes.push({ name, texture, flags, positions, uvs, indices });
@@ -719,6 +712,12 @@ function makeCheckeredStripTexture() {
 
 function buildFallbackSkyDome() {
   const geo = new THREE.SphereGeometry(1600, 28, 18);
+  // Flip sphere indices inward so both fallback and official skydome are FrontSide-visible from inside.
+  if (geo.index && geo.index.array) {
+    swapTriangleWindingInPlace(geo.index.array);
+    geo.index.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
   const pos = geo.getAttribute("position");
   const colors = new Float32Array(pos.count * 3);
   const cZenith = new THREE.Color("#0f2a52");
@@ -745,7 +744,7 @@ function buildFallbackSkyDome() {
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   const mat = new THREE.MeshBasicMaterial({
     vertexColors: true,
-    side: THREE.BackSide,
+    side: THREE.FrontSide,
     depthWrite: false,
     depthTest: false,
     fog: false,
@@ -754,6 +753,62 @@ function buildFallbackSkyDome() {
   mesh.renderOrder = -100;
   mesh.frustumCulled = false;
   return mesh;
+}
+
+const DEFAULT_EXPOSURE = 1.15;
+const DEFAULT_HEMI_INTENSITY = 1.65;
+const DEFAULT_AMBIENT_INTENSITY = 0.45;
+const DEFAULT_SUN_INTENSITY = 2.2;
+const DEFAULT_FILL_INTENSITY = 0.85;
+const BASE_SUN_POSITION = Object.freeze([90, -110, 180]);
+const BASE_FILL_POSITION = Object.freeze([-100, 90, 70]);
+
+function buildProceduralEnvMap(renderer) {
+  if (!renderer || typeof THREE.PMREMGenerator !== "function") return null;
+  try {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0xc8dcf0);
+
+    const domeGeo = new THREE.SphereGeometry(20, 16, 12);
+    const pos = domeGeo.getAttribute("position");
+    const cols = new Float32Array(pos.count * 3);
+    const cSky = new THREE.Color(0xdbeafe);
+    const cHorizon = new THREE.Color(0xf8fafc);
+    const cGround = new THREE.Color(0x64748b);
+    const tmp = new THREE.Color();
+    for (let i = 0; i < pos.count; i += 1) {
+      const yNorm = clamp(pos.getY(i) / 20, -1, 1);
+      if (yNorm >= 0) {
+        tmp.copy(cHorizon).lerp(cSky, yNorm);
+      } else {
+        tmp.copy(cHorizon).lerp(cGround, clamp(-yNorm * 1.4, 0, 1));
+      }
+      cols[i * 3] = tmp.r;
+      cols[i * 3 + 1] = tmp.g;
+      cols[i * 3 + 2] = tmp.b;
+    }
+    domeGeo.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+    const domeMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+    envScene.add(new THREE.Mesh(domeGeo, domeMat));
+
+    const sunDisc = new THREE.Mesh(
+      new THREE.SphereGeometry(2.5, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xfff8e6 })
+    );
+    sunDisc.position.set(8, 14, -6);
+    envScene.add(sunDisc);
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    domeGeo.dispose();
+    domeMat.dispose();
+    sunDisc.geometry.dispose();
+    sunDisc.material.dispose();
+    pmrem.dispose();
+    return rt;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1009,6 +1064,21 @@ export class ArenaReplayViewer {
     const initW = Math.max(1, container.clientWidth || 800);
     const initH = Math.max(1, container.clientHeight || 450);
 
+    const queryDebug = typeof window !== "undefined" && window.location
+      ? parseDebugQueryParams(window.location.search)
+      : { hasDebugParam: false, mode: "standard", forceFrontSide: false };
+    this._debugRenderMode =
+      options.debugRenderMode === "normals" || options.debugRenderMode === "litwhite"
+        ? options.debugRenderMode
+        : queryDebug.mode;
+    this._forceFrontSide =
+      options.forceFrontSide !== undefined
+        ? Boolean(options.forceFrontSide)
+        : queryDebug.forceFrontSide;
+    this._exposure = clamp(finiteOr(options.exposure, DEFAULT_EXPOSURE), 0.4, 2.2);
+    this._hemiIntensity = clamp(finiteOr(options.hemiIntensity, DEFAULT_HEMI_INTENSITY), 0, 3.0);
+    this._lightingMirrorX = Boolean(options.lightingMirrorX);
+
     this._renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -1019,7 +1089,7 @@ export class ArenaReplayViewer {
     this._renderer.setSize(initW, initH, false);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.08;
+    this._renderer.toneMappingExposure = this._exposure;
 
     const canvas = this._renderer.domElement;
     canvas.style.width = "100%";
@@ -1030,24 +1100,41 @@ export class ArenaReplayViewer {
 
     this._scene = new THREE.Scene();
     this._scene.background = new THREE.Color(0x0f172a);
+    this._envMapRT = buildProceduralEnvMap(this._renderer);
+    if (this._envMapRT && this._envMapRT.texture) {
+      this._scene.environment = this._envMapRT.texture;
+    }
 
     this._camera = new THREE.PerspectiveCamera(58, initW / initH, 0.2, 4500);
     this._camera.up.set(0, 0, 1);
     this._camera.position.set(0, 12, 8);
     this._camera.lookAt(0, 0, 0);
 
-    // Lights (Z-up sun + hemisphere + subtle fill)
-    this._hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.95);
+    // Calibrated Z-up daylight rig (matches physically-based BRDF_Lambert / PI scaling)
+    this._ambientLight = new THREE.AmbientLight(0xffffff, DEFAULT_AMBIENT_INTENSITY);
+    this._scene.add(this._ambientLight);
+
+    this._hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, this._hemiIntensity);
     this._hemiLight.position.set(0, 0, 100);
     this._scene.add(this._hemiLight);
 
-    this._sunLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
-    this._sunLight.position.set(90, -110, 180);
+    this._sunLight = new THREE.DirectionalLight(0xfff5e4, DEFAULT_SUN_INTENSITY);
     this._scene.add(this._sunLight);
 
-    this._fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
-    this._fillLight.position.set(-100, 90, 70);
+    this._fillLight = new THREE.DirectionalLight(0xc7ddff, DEFAULT_FILL_INTENSITY);
     this._scene.add(this._fillLight);
+
+    // Shared diagnostic override materials (reused across reloads, disposed in dispose())
+    this._debugNormalMat = new THREE.MeshNormalMaterial({
+      side: this._effectiveMaterialSide(),
+    });
+    this._debugLitWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.0,
+      side: this._effectiveMaterialSide(),
+    });
+    this._syncLightingRig();
 
     // Scene layer roots
     this._skydomeRoot = new THREE.Group();
@@ -1304,7 +1391,100 @@ export class ArenaReplayViewer {
     window.addEventListener("resize", this._onWindowResize);
   }
 
+  _effectiveMaterialSide() {
+    return this._forceFrontSide ? THREE.FrontSide : THREE.DoubleSide;
+  }
+
+  _syncLightingRig() {
+    const sunPos = alignLightPositionForMirrorX(BASE_SUN_POSITION, this._lightingMirrorX);
+    const fillPos = alignLightPositionForMirrorX(BASE_FILL_POSITION, this._lightingMirrorX);
+    this._sunLight.position.set(sunPos[0], sunPos[1], sunPos[2]);
+    this._fillLight.position.set(fillPos[0], fillPos[1], fillPos[2]);
+    this._renderer.toneMappingExposure = this._exposure;
+
+    if (this._debugRenderMode === "litwhite") {
+      // Brightness diagnostic mode: pure white diffuse + sun light only
+      this._sunLight.intensity = DEFAULT_SUN_INTENSITY;
+      this._hemiLight.intensity = 0;
+      this._ambientLight.intensity = 0;
+      this._fillLight.intensity = 0;
+      this._scene.environment = null;
+    } else {
+      this._sunLight.intensity = DEFAULT_SUN_INTENSITY;
+      this._hemiLight.intensity = this._hemiIntensity;
+      this._ambientLight.intensity = DEFAULT_AMBIENT_INTENSITY;
+      this._fillLight.intensity = DEFAULT_FILL_INTENSITY;
+      this._scene.environment = this._envMapRT && this._envMapRT.texture ? this._envMapRT.texture : null;
+    }
+  }
+
+  _restoreOriginalMaterials(root) {
+    if (!root) return;
+    root.traverse((obj) => {
+      if (obj && obj.isMesh && obj.userData && obj.userData.__arenaOrigMaterial) {
+        obj.material = obj.userData.__arenaOrigMaterial;
+        delete obj.userData.__arenaOrigMaterial;
+      }
+    });
+  }
+
+  _applyDebugMaterialsToRoot(root) {
+    if (!root) return;
+    const side = this._effectiveMaterialSide();
+    root.traverse((obj) => {
+      if (!obj || !obj.isMesh || !obj.material) return;
+      if (obj.userData && obj.userData.__arenaSkipDebugOverride) return;
+      if (!obj.userData) obj.userData = {};
+      if (!obj.userData.__arenaOrigMaterial) {
+        obj.userData.__arenaOrigMaterial = obj.material;
+      }
+      const orig = obj.userData.__arenaOrigMaterial;
+      if (this._debugRenderMode === "normals") {
+        obj.material = this._debugNormalMat;
+      } else if (this._debugRenderMode === "litwhite") {
+        obj.material = this._debugLitWhiteMat;
+      } else {
+        obj.material = orig;
+        delete obj.userData.__arenaOrigMaterial;
+        const mats = Array.isArray(orig) ? orig : [orig];
+        for (const mat of mats) {
+          if (mat && mat.side !== side) {
+            mat.side = side;
+            mat.needsUpdate = true;
+          }
+        }
+      }
+    });
+  }
+
+  _syncDebugMaterials() {
+    const side = this._effectiveMaterialSide();
+    if (this._debugNormalMat.side !== side) {
+      this._debugNormalMat.side = side;
+      this._debugNormalMat.needsUpdate = true;
+    }
+    if (this._debugLitWhiteMat.side !== side) {
+      this._debugLitWhiteMat.side = side;
+      this._debugLitWhiteMat.needsUpdate = true;
+    }
+    this._syncLightingRig();
+    this._applyDebugMaterialsToRoot(this._trackRoot);
+    this._applyDebugMaterialsToRoot(this._obstaclesRoot);
+    this._applyDebugMaterialsToRoot(this._obstaclesFallbackRoot);
+    for (const actor of this._cars) {
+      this._applyDebugMaterialsToRoot(actor.modelHolder);
+    }
+  }
+
   _clearLoadedScene() {
+    // Restore original materials before disposal so shared debug materials remain valid
+    this._restoreOriginalMaterials(this._trackRoot);
+    this._restoreOriginalMaterials(this._obstaclesRoot);
+    this._restoreOriginalMaterials(this._obstaclesFallbackRoot);
+    for (const actor of this._cars) {
+      this._restoreOriginalMaterials(actor.modelHolder);
+    }
+
     const sharedTexSet = new Set(this._sharedTextures.values());
     for (const tex of this._kartTextureCache.values()) {
       if (tex) sharedTexSet.add(tex);
@@ -1604,6 +1784,8 @@ export class ArenaReplayViewer {
       null;
     const displayTransform = buildDisplayTransform(rawBundleTransform);
     this._trackTransform = displayTransform;
+    this._lightingMirrorX = Boolean(displayTransform.mirrorX);
+    this._syncLightingRig();
 
     const prevAdapter = this._replayAdapter;
     const nextAdapter = computeReplayToDisplayAdapter(
@@ -1693,6 +1875,7 @@ export class ArenaReplayViewer {
       this._updateObstacles(this._tMs);
     }
 
+    this._syncDebugMaterials();
     this._recomputeFallbackLayers();
     this._emitUpdate();
     return { ok: true, artStatus: { ...this._artStatus } };
@@ -1934,17 +2117,31 @@ export class ArenaReplayViewer {
     const hasCutout = Boolean(tex && tex.userData && tex.userData.__arenaKartCutout);
 
     let builtAny = false;
+    const trustedNormalsFrame = modelData.normalsFrame === KART_NORMALS_FRAME_ZUP_CCW;
     for (const m of modelData.meshes) {
       if (!m || !Array.isArray(m.positions) || m.positions.length < 9) continue;
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(m.positions, 3));
+      const posArr = new Float32Array(m.positions);
+      geo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
       if (Array.isArray(m.uvs) && m.uvs.length >= (m.positions.length / 3) * 2) {
         geo.setAttribute("uv", new THREE.Float32BufferAttribute(m.uvs, 2));
       }
+      let idxArr = null;
+      let flippedClosed = false;
       if (Array.isArray(m.indices) && m.indices.length >= 3) {
-        geo.setIndex(m.indices);
+        idxArr = new Uint32Array(m.indices);
+        if (!trustedNormalsFrame && computeSignedVolume(posArr, idxArr) < -1e-5) {
+          swapTriangleWindingInPlace(idxArr);
+          flippedClosed = true;
+        }
+        geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
       }
-      if (Array.isArray(m.normals) && m.normals.length === m.positions.length) {
+      if (
+        trustedNormalsFrame &&
+        !flippedClosed &&
+        Array.isArray(m.normals) &&
+        m.normals.length === m.positions.length
+      ) {
         geo.setAttribute("normal", new THREE.Float32BufferAttribute(m.normals, 3));
       } else {
         geo.computeVertexNormals();
@@ -1955,7 +2152,7 @@ export class ArenaReplayViewer {
         color: tex ? 0xffffff : fallbackColor,
         roughness: 0.42,
         metalness: 0.16,
-        side: THREE.DoubleSide,
+        side: this._effectiveMaterialSide(),
         alphaTest: hasCutout ? 127 / 255 : 0,
         transparent: isGhost,
         opacity: isGhost ? 0.55 : 1.0,
@@ -2000,6 +2197,7 @@ export class ArenaReplayViewer {
         });
         const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
         shadowMesh.position.set(0, 0, 0.03);
+        shadowMesh.userData.__arenaSkipDebugOverride = true;
         officialGroup.add(shadowMesh);
       }
     }
@@ -2044,6 +2242,7 @@ export class ArenaReplayViewer {
     }
 
     // Swap fallback model cleanly for official 3D kart model
+    this._restoreOriginalMaterials(actor.modelHolder);
     const preservedTexSet = new Set(this._sharedTextures.values());
     for (const tex of this._kartTextureCache.values()) {
       if (tex) preservedTexSet.add(tex);
@@ -2051,6 +2250,7 @@ export class ArenaReplayViewer {
     disposeObject3D(actor.modelHolder, preservedTexSet, null);
     actor.modelHolder.clear();
     actor.modelHolder.add(officialGroup);
+    this._applyDebugMaterialsToRoot(actor.modelHolder);
 
     this._artStatus.kartsOfficialLoaded += 1;
     this._recomputeFallbackLayers();
@@ -2154,7 +2354,7 @@ export class ArenaReplayViewer {
         color: untexturedColor,
         roughness: isCollidable ? 0.85 : 0.78,
         metalness: 0.06,
-        side: THREE.DoubleSide,
+        side: this._effectiveMaterialSide(),
       });
 
       const entry = {
@@ -2333,11 +2533,16 @@ export class ArenaReplayViewer {
       const skyUvXf = skyUvTransforms ? (skyUvTransforms[i] ?? skyUvTransforms[String(i)]) : null;
       const skyUvs = (skyUvXf ? applyUvTransform(m.uvs, skyUvXf) : null) || m.uvs;
       geo.setAttribute("uv", new THREE.BufferAttribute(skyUvs, 2));
-      geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
+      // Official skydome triangles face inward toward the interior camera; normalize any outward dome inward
+      const skyIdx = new Uint32Array(m.indices);
+      if (computeSignedVolume(m.positions, skyIdx) > 1e-4) {
+        swapTriangleWindingInPlace(skyIdx);
+      }
+      geo.setIndex(new THREE.BufferAttribute(skyIdx, 1));
 
       const mat = new THREE.MeshBasicMaterial({
         color: 0x93c5fd,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         fog: false,
         depthWrite: false,
         depthTest: false,
@@ -2460,7 +2665,7 @@ export class ArenaReplayViewer {
       map: gridTex,
       roughness: 0.9,
       metalness: 0.05,
-      side: THREE.DoubleSide,
+      side: this._effectiveMaterialSide(),
     });
     const slab = new THREE.Mesh(slabGeo, slabMat);
     slab.position.set(cx, cy, baseZ);
@@ -2522,7 +2727,7 @@ export class ArenaReplayViewer {
         color: 0x334155,
         roughness: 0.82,
         metalness: 0.08,
-        side: THREE.DoubleSide,
+        side: this._effectiveMaterialSide(),
       });
       const roadMesh = new THREE.Mesh(roadGeo, roadMat);
       this._trackRoot.add(roadMesh);
@@ -2580,7 +2785,11 @@ export class ArenaReplayViewer {
             geo.setAttribute("uv", new THREE.BufferAttribute(transformedUvs, 2));
           }
         }
-        geo.setIndex(Array.from(geoSrc.indices));
+        const obsIdx = new Uint32Array(geoSrc.indices);
+        if (computeSignedVolume(posArr, obsIdx) < -1e-5) {
+          swapTriangleWindingInPlace(obsIdx);
+        }
+        geo.setIndex(new THREE.BufferAttribute(obsIdx, 1));
         geo.computeVertexNormals();
 
         const untexturedColor = vm.collidable ? 0xf59e0b : 0x38bdf8;
@@ -2589,7 +2798,7 @@ export class ArenaReplayViewer {
           color: untexturedColor,
           roughness: 0.48,
           metalness: 0.18,
-          side: THREE.DoubleSide,
+          side: this._effectiveMaterialSide(),
           transparent: baseOpacity < 0.999,
           opacity: baseOpacity,
         });
@@ -2654,7 +2863,7 @@ export class ArenaReplayViewer {
         color: 0xf59e0b,
         roughness: 0.45,
         metalness: 0.15,
-        side: THREE.DoubleSide,
+        side: this._effectiveMaterialSide(),
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = "obstacle_collidable_fallback";
@@ -3321,6 +3530,7 @@ export class ArenaReplayViewer {
       leaderboard,
       splitDeltaMs,
       artStatus: { ...this._artStatus },
+      debugRender: this.getDebugRenderState(),
     });
   }
 
@@ -3510,6 +3720,53 @@ export class ArenaReplayViewer {
     this._updateDebugPrimitives(this._tMs);
   }
 
+  setDebugRenderMode(mode) {
+    const next = mode === "normals" || mode === "litwhite" ? mode : "standard";
+    if (this._debugRenderMode === next) return;
+    this._debugRenderMode = next;
+    this._syncDebugMaterials();
+    this._emitUpdate();
+  }
+
+  setForceFrontSide(enabled) {
+    const next = Boolean(enabled);
+    if (this._forceFrontSide === next) return;
+    this._forceFrontSide = next;
+    this._syncDebugMaterials();
+    this._emitUpdate();
+  }
+
+  setExposure(value) {
+    const next = clamp(finiteOr(value, DEFAULT_EXPOSURE), 0.4, 2.2);
+    this._exposure = next;
+    this._syncLightingRig();
+    this._emitUpdate();
+  }
+
+  setHemiIntensity(value) {
+    const next = clamp(finiteOr(value, DEFAULT_HEMI_INTENSITY), 0, 3.0);
+    this._hemiIntensity = next;
+    this._syncLightingRig();
+    this._emitUpdate();
+  }
+
+  setLightingMirrorX(mirrorX) {
+    this._lightingMirrorX = Boolean(mirrorX);
+    this._syncLightingRig();
+  }
+
+  getDebugRenderState() {
+    return {
+      mode: this._debugRenderMode,
+      forceFrontSide: this._forceFrontSide,
+      exposure: this._exposure,
+      hemiIntensity: this._hemiIntensity,
+      lightingMirrorX: this._lightingMirrorX,
+      sunPosition: [this._sunLight.position.x, this._sunLight.position.y, this._sunLight.position.z],
+      fillPosition: [this._fillLight.position.x, this._fillLight.position.y, this._fillLight.position.z],
+    };
+  }
+
   setOption(name, value) {
     switch (name) {
       case "showOfficialTextures": this.setShowOfficialTextures(value); break;
@@ -3519,6 +3776,10 @@ export class ArenaReplayViewer {
       case "showCenterline": this.setShowCenterline(value); break;
       case "showCollisionWireframe": this.setShowCollisionWireframe(value); break;
       case "showDebugPrimitives": this.setShowDebugPrimitives(value); break;
+      case "debugRenderMode": this.setDebugRenderMode(value); break;
+      case "forceFrontSide": this.setForceFrontSide(value); break;
+      case "exposure": this.setExposure(value); break;
+      case "hemiIntensity": this.setHemiIntensity(value); break;
       case "cameraMode": this.setCameraMode(value); break;
       case "speed": this.setSpeed(value); break;
       case "loop": this._loop = Boolean(value); break;
@@ -3542,6 +3803,7 @@ export class ArenaReplayViewer {
       cameraMode: this._cameraMode,
       focusedSlot: this._focusedSlot,
       toggles: { ...this._toggles },
+      debugRender: this.getDebugRenderState(),
       artStatus: { ...this._artStatus },
     };
   }
@@ -3601,6 +3863,19 @@ export class ArenaReplayViewer {
     if (this._fallbackSkyMesh) {
       disposeObject3D(this._fallbackSkyMesh, null, null);
       this._fallbackSkyMesh = null;
+    }
+    if (this._envMapRT) {
+      this._envMapRT.dispose();
+      this._envMapRT = null;
+      this._scene.environment = null;
+    }
+    if (this._debugNormalMat) {
+      this._debugNormalMat.dispose();
+      this._debugNormalMat = null;
+    }
+    if (this._debugLitWhiteMat) {
+      this._debugLitWhiteMat.dispose();
+      this._debugLitWhiteMat = null;
     }
 
     this._renderer.dispose();

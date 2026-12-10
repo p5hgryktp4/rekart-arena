@@ -40,6 +40,10 @@ import {
   sha256File,
 } from "./canonical-hash.mjs";
 import {
+  writeLocalConfig,
+  writePackArtSourceHint,
+} from "../cli/local-config.mjs";
+import {
   convertUnpackedDirectory,
   detectEncryptedArchives,
 } from "./convert-unpacked.mjs";
@@ -336,6 +340,9 @@ function isStructurallyValidKtkzFile(filePath) {
 export function initFromExtractedPack({
   packDir,
   outDir,
+  artDir = null,
+  saveConfig = false,
+  configPath = null,
   hashesPath = DEFAULT_HASHES_PATH,
   blacklistPath = DEFAULT_BLACKLIST_PATH,
   trackPoolsPath = DEFAULT_TRACK_POOLS_PATH,
@@ -811,22 +818,51 @@ export function initFromExtractedPack({
     const arenaPackPath = path.join(resolvedOut, "arena-pack.json");
     writeJson(arenaPackPath, arenaPack);
 
-    // Propagate non-hashed local art source hint (ignored by official-hashes.mjs)
+    // Propagate or write non-hashed local art source hint (ignored by official-hashes.mjs)
     const outArtHintPath = path.join(resolvedOut, ".local-art-source.json");
-    if (autoConverted) {
-      writeJson(outArtHintPath, {
-        unpackedDir: resolvedPackInput,
-        updatedAt: new Date().toISOString(),
-      });
+    let resolvedArtHintDir = null;
+    if (typeof artDir === "string" && artDir.trim()) {
+      const explicitArt = path.resolve(artDir.trim());
+      if (!fs.existsSync(explicitArt) || !fs.statSync(explicitArt).isDirectory()) {
+        throw new Error(`--art-dir directory does not exist: ${explicitArt}`);
+      }
+      if (detectEncryptedArchives(explicitArt)) {
+        throw new Error(
+          `Refused: --art-dir "${explicitArt}" contains encrypted archive files. ` +
+            "Point --art-dir to an already-unpacked directory."
+        );
+      }
+      writePackArtSourceHint(resolvedOut, explicitArt);
+      resolvedArtHintDir = explicitArt;
+    } else if (autoConverted) {
+      writePackArtSourceHint(resolvedOut, resolvedPackInput);
+      resolvedArtHintDir = resolvedPackInput;
     } else {
       const srcArtHintPath = path.join(resolvedPack, ".local-art-source.json");
       if (
         fs.existsSync(srcArtHintPath) &&
-        fs.statSync(srcArtHintPath).isFile() &&
-        path.resolve(srcArtHintPath) !== path.resolve(outArtHintPath)
+        fs.statSync(srcArtHintPath).isFile()
       ) {
-        fs.copyFileSync(srcArtHintPath, outArtHintPath);
+        try {
+          const hintDoc = readJson(srcArtHintPath);
+          if (hintDoc && typeof hintDoc.unpackedDir === "string" && hintDoc.unpackedDir.trim()) {
+            resolvedArtHintDir = path.resolve(hintDoc.unpackedDir.trim());
+          }
+        } catch {
+          // ignore unreadable hint
+        }
+        if (path.resolve(srcArtHintPath) !== path.resolve(outArtHintPath)) {
+          fs.copyFileSync(srcArtHintPath, outArtHintPath);
+        }
       }
+    }
+
+    let localConfigPath = null;
+    if (saveConfig) {
+      const patch = { packDir: resolvedOut };
+      if (resolvedArtHintDir) patch.artDir = resolvedArtHintDir;
+      const saved = writeLocalConfig(patch, { configPath });
+      localConfigPath = saved.path;
     }
 
     // 4. Re-verify stripped output directory end-to-end (idempotence + zero-banned guarantee)
@@ -856,6 +892,8 @@ export function initFromExtractedPack({
       verifiedExact: exactVerifiedAll,
       sourceDir: resolvedPackInput,
       outDir: resolvedOut,
+      artHintDir: resolvedArtHintDir,
+      localConfigPath,
       arenaPackPath,
       tracksVerified: postVerify.tracksVerified,
       tracksExact,
@@ -892,6 +930,9 @@ export function initFromExtractedPack({
 export function initFromClientDir({
   clientDir,
   outDir,
+  artDir = null,
+  saveConfig = false,
+  configPath = null,
   extractorCmd = "",
   hashesPath = DEFAULT_HASHES_PATH,
   blacklistPath = DEFAULT_BLACKLIST_PATH,
@@ -920,6 +961,9 @@ export function initFromClientDir({
       return initFromExtractedPack({
         packDir: resolvedClientDir,
         outDir,
+        artDir,
+        saveConfig,
+        configPath,
         hashesPath,
         blacklistPath,
         trackPoolsPath,
@@ -967,6 +1011,9 @@ export function initFromClientDir({
     const report = initFromExtractedPack({
       packDir: stagingDir,
       outDir,
+      artDir,
+      saveConfig,
+      configPath,
       hashesPath,
       blacklistPath,
       trackPoolsPath,
@@ -1012,6 +1059,12 @@ export function formatInitReport(report) {
   if (report.arenaPackPath) {
     lines.push(`  manifest        : ${report.arenaPackPath}`);
   }
+  if (report.artHintDir) {
+    lines.push(`  art hint        : ${report.artHintDir} (.local-art-source.json)`);
+  }
+  if (report.localConfigPath) {
+    lines.push(`  local config    : ${report.localConfigPath} (saved)`);
+  }
   if (report.trackMismatches && report.trackMismatches.length > 0) {
     lines.push(`  track drifted   : ${report.trackMismatches.length}`);
     for (const m of report.trackMismatches.slice(0, 5)) {
@@ -1051,6 +1104,8 @@ function parseCliArgs(argv) {
     clientDir: "",
     extractor: "",
     out: "",
+    artDir: "",
+    saveConfig: false,
     hashes: "",
     blacklist: "",
     pool: "",
@@ -1069,6 +1124,8 @@ function parseCliArgs(argv) {
     else if (a === "--client-dir" && argv[i + 1]) opts.clientDir = argv[++i];
     else if (a === "--extractor" && argv[i + 1]) opts.extractor = argv[++i];
     else if (a === "--out" && argv[i + 1]) opts.out = argv[++i];
+    else if (a === "--art-dir" && argv[i + 1]) opts.artDir = argv[++i];
+    else if (a === "--save-config") opts.saveConfig = true;
     else if (a === "--hashes" && argv[i + 1]) opts.hashes = argv[++i];
     else if (a === "--blacklist" && argv[i + 1]) opts.blacklist = argv[++i];
     else if (a === "--pool" && argv[i + 1]) opts.pool = argv[++i];
@@ -1101,6 +1158,8 @@ function runCli() {
         "",
         "Options:",
         `  --out <dir>                    Destination physics-only cache (default: ${DEFAULT_OUT_DIR})`,
+        "  --art-dir <dir>                Write <out>/.local-art-source.json pointing to an unpacked art directory",
+        "  --save-config                  Persist resolved packDir (+ artDir if known) to .rekart-arena.local.json",
         "  --strict                       Require 100% exact hash match (reject version-drifted / newer-client items)",
         "  --verify-hashes                Explicitly enforce SHA-256 verification (enabled by default)",
         "  --extractor <cmd>              User-supplied local extractor command ({clientDir}, {outDir})",
@@ -1129,10 +1188,16 @@ function runCli() {
       demoSrcDir: opts.demoSrc || DEFAULT_DEMO_PACK_DIR,
       hashesPath: opts.hashes || DEFAULT_HASHES_PATH,
     });
+    if (opts.saveConfig) {
+      const saved = writeLocalConfig({ packDir: report.outDir });
+      report.localConfigPath = saved.path;
+    }
   } else if (opts.pack) {
     report = initFromExtractedPack({
       packDir: opts.pack,
       outDir: resolvedOut,
+      artDir: opts.artDir || null,
+      saveConfig: opts.saveConfig,
       hashesPath: opts.hashes || DEFAULT_HASHES_PATH,
       blacklistPath: opts.blacklist || DEFAULT_BLACKLIST_PATH,
       pool: opts.pool || null,
@@ -1144,6 +1209,8 @@ function runCli() {
     report = initFromClientDir({
       clientDir: opts.clientDir,
       outDir: resolvedOut,
+      artDir: opts.artDir || null,
+      saveConfig: opts.saveConfig,
       extractorCmd: opts.extractor,
       hashesPath: opts.hashes || DEFAULT_HASHES_PATH,
       blacklistPath: opts.blacklist || DEFAULT_BLACKLIST_PATH,

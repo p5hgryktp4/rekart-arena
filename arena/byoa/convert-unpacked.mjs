@@ -38,6 +38,7 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { canonicalStringify, extractCanonicalTrackBinary, sha256Hex } from "./canonical-hash.mjs";
+import { writeLocalConfig, writePackArtSourceHint } from "../cli/local-config.mjs";
 import { isExcludedCrossoverTrack } from "./official-hashes.mjs";
 import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
 import {
@@ -1672,16 +1673,13 @@ export function convertUnpackedDirectory({
   }
 
   // Write non-hashed local art source hint (ignored by official-hashes.mjs)
-  fs.writeFileSync(
-    path.join(resolvedOut, ".local-art-source.json"),
-    JSON.stringify({ unpackedDir: resolvedIn, updatedAt: new Date().toISOString() }, null, 2) + "\n",
-    "utf8"
-  );
+  writePackArtSourceHint(resolvedOut, resolvedIn);
 
   return {
     ok: true,
     inDir: resolvedIn,
     outDir: resolvedOut,
+    artHintPath: path.join(resolvedOut, ".local-art-source.json"),
     tracksConverted: converted.length,
     kartsConverted,
     kartsCopied,
@@ -1703,6 +1701,7 @@ function parseCliArgs(argv) {
     compressionLevel: 6,
     includeCrossover: false,
     skipKarts: false,
+    saveConfig: false,
     json: false,
     help: false,
   };
@@ -1713,6 +1712,7 @@ function parseCliArgs(argv) {
     else if (a === "--no-mirror-x") opts.mirrorX = false;
     else if (a === "--include-crossover") opts.includeCrossover = true;
     else if (a === "--skip-karts") opts.skipKarts = true;
+    else if (a === "--save-config") opts.saveConfig = true;
     else if (a === "--in" && argv[i + 1]) opts.inDir = argv[++i];
     else if (a === "--out" && argv[i + 1]) opts.outDir = argv[++i];
     else if (a === "--tracks" && argv[i + 1]) {
@@ -1749,6 +1749,7 @@ Options:
   --no-mirror-x        Set default mirrorX=false for tracks lacking tracks.json
   --include-crossover  Include excluded third-party crossover themes during conversion
   --skip-karts         Skip vehicle parameter conversion
+  --save-config        Save packDir (--out) & artDir (--in) into .rekart-arena.local.json
   --json               Print structured JSON summary`);
 }
 
@@ -1768,6 +1769,10 @@ function main() {
     includeCrossover: opts.includeCrossover,
     skipKarts: opts.skipKarts,
   });
+  if (opts.saveConfig) {
+    const saved = writeLocalConfig({ packDir: res.outDir, artDir: res.inDir });
+    res.localConfigPath = saved.path;
+  }
   if (opts.json) {
     console.log(JSON.stringify(res, null, 2));
   } else {
@@ -1783,6 +1788,9 @@ function main() {
     }
     if (res.skippedKarts.length > 0) {
       parts.push(`skippedKarts=${res.skippedKarts.length}`);
+    }
+    if (res.localConfigPath) {
+      parts.push(`config=${res.localConfigPath}`);
     }
     console.log(`PASS convert ${parts.join(" ")} out=${res.outDir}`);
   }

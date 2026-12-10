@@ -5,6 +5,7 @@ WebClient/node_modules/
 .rekart-arena-runs/
 .rekart-arena-replays/
 .rekart-arena-cache/
+.rekart-arena.local.json
 .rekart-arena.env
 __pycache__/
 *.pyc

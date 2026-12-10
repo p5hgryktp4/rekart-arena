@@ -75,6 +75,11 @@ Examples:
   node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
   node arena/cli/rekart-arena.mjs upload ./my_bot --endpoint https://api.arena.rekart.racing --board classic_tt --expected-measurement <hex>
 
+Local Config & Environment Variables (CLI > Env > .rekart-arena.local.json > Auto):
+  REKART_ARENA_PACK_DIR   Default BYOA physics pack directory (shared by dashboard, train, replay)
+  REKART_ARENA_ART_DIR    Default locally unpacked official art directory (dashboard, replay)
+  .rekart-arena.local.json Repo-root local config persisted via --save-config or Dashboard UI
+
 Run \`rekart-arena <command> --help\` for command-specific options.`);
 }
 
