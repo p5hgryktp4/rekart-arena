@@ -129,6 +129,10 @@ COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/rekart_phys.wasm /
 COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/arena_bvh.wasm /app/WebClient/public/assets/arena_bvh.wasm
 COPY --chown=root:rekart --chmod=0444 WebClient/public/assets/demo-pack/ /app/WebClient/public/assets/demo-pack/
 
+# Ensure every copied subdirectory keeps +x (0555) for non-root UID 65532 traversal while files stay 0444.
+RUN find /app -type d -exec chmod 0555 {} + \
+ && find /app -type f -exec chmod 0444 {} +
+
 USER 65532:65532
 
 # Always enforce `ulimit -c 0` (disable core dumps) before starting Node.
