@@ -54,9 +54,17 @@ ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH} \
 
 # Create dedicated unprivileged judge user (UID/GID 65532) with no login shell,
 # immutable mount points, and pinned native `onnxruntime-node` CPU EP runtime layer.
+#
+# Hardware AMD SEV-SNP attestation note:
+#   - On GCP Confidential Space (recommended Stage 1 production image), the hardened host
+#     launcher runs `/dev/sev-guest` SNP_GET_REPORT and mounts the Google-signed OIDC
+#     attestation token at `/run/container_launcher/attestation_verifier_claims_token`.
+#   - On plain `cos-stable` SEV-SNP CVMs, either bake a reproducible `snpguest` binary at
+#     `/usr/local/bin/snpguest` or mount a host-collected report at `SEV_SNP_REPORT_PATH`;
+#     `judge-confidential-cli.mjs` fails closed with `SNPGUEST_BINARY_MISSING` if absent.
 RUN groupadd --gid 65532 rekart \
  && useradd --uid 65532 --gid 65532 --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home rekart \
- && mkdir -p /app/arena/judge /app/arena/cli /app/arena/byoa /app/WebClient/public/engine /app/WebClient/public/play /app/WebClient/public/vendor /app/WebClient/public/assets /opt/rekart-runtimes/onnxruntime /opt/rekart-runtimes/wasi /run/submission \
+ && mkdir -p /app/arena/judge /app/arena/cli /app/arena/byoa /app/arena/registry /app/WebClient/public/engine /app/WebClient/public/play /app/WebClient/public/vendor /app/WebClient/public/assets /opt/rekart-runtimes/onnxruntime /opt/rekart-runtimes/wasi /run/submission /run/pack \
  && if [ "${INSTALL_ONNXRUNTIME}" = "1" ]; then \
       cd /opt/rekart-runtimes/onnxruntime && \
       npm init -y >/dev/null 2>&1 && \
@@ -69,13 +77,34 @@ RUN groupadd --gid 65532 rekart \
 WORKDIR /app
 
 # Copy strictly the judge modules, ONNX audit/runtime bridge, WASI sampler runtime,
-# headless physics/geometry/KSV contracts, and SIMD128 BVH + physics WASM binaries.
-COPY --chown=root:rekart --chmod=0444 arena/judge/ /app/arena/judge/
+# BYOA metadata/hashes/track runtime, weekly track registry, headless physics/geometry/KSV
+# contracts, and SIMD128 BVH + physics WASM binaries (zero secrets, zero tests, zero api/).
+COPY --chown=root:rekart --chmod=0444 arena/judge/judge-confidential-cli.mjs /app/arena/judge/judge-confidential-cli.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/judge-runner-cli.mjs /app/arena/judge/judge-runner-cli.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/matchmaker.mjs /app/arena/judge/matchmaker.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/quota-ledger.mjs /app/arena/judge/quota-ledger.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/race-runner.mjs /app/arena/judge/race-runner.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/sandbox-host.mjs /app/arena/judge/sandbox-host.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/sandbox-spec.mjs /app/arena/judge/sandbox-spec.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/sandbox-worker.mjs /app/arena/judge/sandbox-worker.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/scheduler.mjs /app/arena/judge/scheduler.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/tas-detector.mjs /app/arena/judge/tas-detector.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/tee-enclave.mjs /app/arena/judge/tee-enclave.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/tiers.mjs /app/arena/judge/tiers.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/whitelist-egress.mjs /app/arena/judge/whitelist-egress.mjs
 COPY --chown=root:rekart --chmod=0444 arena/cli/onnx-static-audit.mjs /app/arena/cli/onnx-static-audit.mjs
 COPY --chown=root:rekart --chmod=0444 arena/cli/onnx-runtime-bridge.mjs /app/arena/cli/onnx-runtime-bridge.mjs
 COPY --chown=root:rekart --chmod=0444 arena/cli/wasi-sampler-runtime.mjs /app/arena/cli/wasi-sampler-runtime.mjs
 COPY --chown=root:rekart --chmod=0444 arena/cli/submission-spec.mjs /app/arena/cli/submission-spec.mjs
+COPY --chown=root:rekart --chmod=0444 arena/cli/rekart-arena-verify.mjs /app/arena/cli/rekart-arena-verify.mjs
+COPY --chown=root:rekart --chmod=0444 arena/cli/verify-sampler-worker.mjs /app/arena/cli/verify-sampler-worker.mjs
 COPY --chown=root:rekart --chmod=0444 arena/byoa/canonical-hash.mjs /app/arena/byoa/canonical-hash.mjs
+COPY --chown=root:rekart --chmod=0444 arena/byoa/official-hashes.mjs /app/arena/byoa/official-hashes.mjs
+COPY --chown=root:rekart --chmod=0444 arena/byoa/official-hashes.json /app/arena/byoa/official-hashes.json
+COPY --chown=root:rekart --chmod=0444 arena/byoa/banned-karts.json /app/arena/byoa/banned-karts.json
+COPY --chown=root:rekart --chmod=0444 arena/byoa/track-runtime.mjs /app/arena/byoa/track-runtime.mjs
+COPY --chown=root:rekart --chmod=0444 arena/byoa/track-pools.json /app/arena/byoa/track-pools.json
+COPY --chown=root:rekart --chmod=0444 arena/registry/weekly-tracks.json /app/arena/registry/weekly-tracks.json
 COPY --chown=root:rekart --chmod=0444 WebClient/public/engine/ /app/WebClient/public/engine/
 COPY --chown=root:rekart --chmod=0444 WebClient/public/play/ /app/WebClient/public/play/
 COPY --chown=root:rekart --chmod=0444 WebClient/public/vendor/ /app/WebClient/public/vendor/

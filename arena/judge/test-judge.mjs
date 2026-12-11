@@ -121,8 +121,26 @@ import {
   runJudgeWorkerCycle,
   safeReadNoFollowJson,
 } from "./judge-runner-cli.mjs";
+import {
+  assertTmpfsBackedDir,
+  auditPlaintextSubmissionInMemory,
+  createGcpCloudKmsUnwrapper,
+  decryptConfidentialEnvelopeInMemory,
+  exchangeConfidentialSpaceTokenForGcpAccessToken,
+  parseRawSnpReport,
+  publishConfidentialAttestation,
+  runConfidentialJudgeCycle,
+  runLocalSimConfidentialSelfTest,
+  validateDockerImageDigestRef,
+  validateEndpointUrl,
+} from "./judge-confidential-cli.mjs";
 import { handleArenaApiRequest, mintTeamApiToken } from "../api/worker.mjs";
-import { submitSubmission } from "../cli/rekart-arena-submit.mjs";
+import {
+  encryptSubmissionForTee,
+  submitSubmission,
+  uploadEncryptedEnvelopeBinary,
+} from "../cli/rekart-arena-submit.mjs";
+import { packSubmissionZip } from "../cli/rekart-arena-verify.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOCKERFILE_PATH = path.join(__dirname, "Dockerfile.judge");
@@ -2898,7 +2916,734 @@ async function testStandardJudgeConsumerEndToEnd() {
   }
 
   console.log(
-    `  [13/13] PASS Standard-Channel Judge Consumer E2E (submit -> claim -> download -> verify + live rekart_phys -> result=${subCheck.submission.status}, SHA/symlink/URL/503 guards OK)`
+    `  [13/14] PASS Standard-Channel Judge Consumer E2E (submit -> claim -> download -> verify + live rekart_phys -> result=${subCheck.submission.status}, SHA/symlink/URL/503 guards OK)`
+  );
+}
+
+async function testConfidentialJudgeConsumerEndToEnd() {
+  // 1. Self-contained local-sim full E2E loop (`publishAttestation -> CLI --privacy confidential -> worker -> judge-confidential-cli -> RAM decrypt -> rekart_phys -> leaderboard`)
+  const selfTest = await runLocalSimConfidentialSelfTest({
+    inputPath: RULE_BOT_DIR,
+    board: "single_tt",
+    trackId: "village_R01",
+    team: "sev-local-sim",
+    attemptsPerTrack: 1,
+    maxSteps: 180,
+  });
+  assert.strictEqual(selfTest.ok, true);
+  assert.strictEqual(selfTest.cycle.processedCount, 1);
+  assert.strictEqual(selfTest.cycle.diskWrites, 0);
+  assert.strictEqual(selfTest.cycle.processed[0].passed, true);
+  assert.ok(selfTest.cycle.processed[0].finishTimeMs > 0);
+  assert.strictEqual(selfTest.cycle.processed[0].unwrapMode, TEE_SEASON_KEY_MODE);
+  assert.strictEqual(selfTest.enclaveStats.diskWrites, 0);
+  assert.strictEqual(selfTest.enclaveStats.decryptedCount, 1);
+  assert.strictEqual(selfTest.vaultStats.unwrapCount, 1);
+  assert.strictEqual(selfTest.vaultStats.deniedCount, 0);
+  assert.strictEqual(selfTest.leaderboard.count, 1);
+  assert.strictEqual(selfTest.leaderboard.entries[0].team, "sev-local-sim");
+  assert.strictEqual(selfTest.leaderboard.entries[0].rank, 1);
+  assert.strictEqual(selfTest.leaderboard.entries[0].tier, "challenger");
+
+  // 2. Multi-backend (`kv-json` + `kv-binary` + `r2`) confidential consumer E2E + buffer zeroization + shared leaderboard
+  const kvMap = new Map();
+  const memKv = {
+    async get(k, type = "text") {
+      if (!kvMap.has(k)) return null;
+      const v = kvMap.get(k);
+      if (type === "arrayBuffer") {
+        if (v instanceof ArrayBuffer) return v.slice(0);
+        if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+        const enc = new TextEncoder().encode(String(v));
+        return enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength);
+      }
+      return typeof v === "string" ? v : new TextDecoder().decode(v);
+    },
+    async put(k, v) {
+      kvMap.set(k, v);
+    },
+    async delete(k) {
+      kvMap.delete(k);
+    },
+  };
+  const r2Objects = new Map();
+  const r2Mp = new Map();
+  let r2Seq = 0;
+  const memR2 = {
+    async head(key) {
+      const rec = r2Objects.get(key);
+      return rec ? { key, size: rec.byteLength, checksums: {} } : null;
+    },
+    async get(key, opts = {}) {
+      const rec = r2Objects.get(key);
+      if (!rec) return null;
+      const slice =
+        opts && opts.range
+          ? rec.subarray(opts.range.offset, opts.range.offset + opts.range.length)
+          : rec;
+      return {
+        key,
+        size: slice.byteLength,
+        body: new ReadableStream({
+          start(c) {
+            c.enqueue(slice);
+            c.close();
+          },
+        }),
+        async arrayBuffer() {
+          return slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
+        },
+      };
+    },
+    async delete(key) {
+      r2Objects.delete(key);
+    },
+    async createMultipartUpload(key) {
+      const uploadId = `mpu_${++r2Seq}`;
+      r2Mp.set(uploadId, { key, parts: new Map() });
+      return { key, uploadId };
+    },
+    resumeMultipartUpload(key, uploadId) {
+      return {
+        async uploadPart(partNumber, data) {
+          const arr = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data);
+          const etag = `"${crypto.createHash("md5").update(arr).digest("hex")}"`;
+          r2Mp.get(uploadId).parts.set(partNumber, { bytes: arr, etag });
+          return { partNumber, etag };
+        },
+        async complete(parts) {
+          const mp = r2Mp.get(uploadId);
+          const sorted = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+          const total = sorted.reduce((acc, p) => acc + mp.parts.get(p.partNumber).bytes.byteLength, 0);
+          const out = new Uint8Array(total);
+          let off = 0;
+          for (const p of sorted) {
+            const b = mp.parts.get(p.partNumber).bytes;
+            out.set(b, off);
+            off += b.byteLength;
+          }
+          r2Objects.set(key, out);
+          r2Mp.delete(uploadId);
+          return { key, size: out.byteLength };
+        },
+        async abort() {
+          r2Mp.delete(uploadId);
+        },
+      };
+    },
+  };
+
+  const allowedSha256 = sha256Hex("rekart-judge-conf-e2e-image-v2");
+  const allowedSha384 = sha384Hex("rekart-judge-conf-e2e-sev-snp-launch");
+  const hwSigner = createSimulatedSevSnpSigner({ keyId: "amd-sev-snp-e2e-v2" });
+  const seasonVault = createAttestedSeasonKeyVault({
+    seasonId: "rekart-season-e2e",
+    allowedMeasurementSha256: allowedSha256,
+    allowedLaunchMeasurementSha384: allowedSha384,
+    trustedRootPublicKeyPem: hwSigner.rootPublicKeyPem,
+  });
+  const enclave = createTeeEnclave({
+    measurementSha256: allowedSha256,
+    launchMeasurementSha384: allowedSha384,
+    attestationSigner: hwSigner,
+  });
+  const gwEd = crypto.generateKeyPairSync("ed25519", {
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "der" },
+  });
+  const confSecret = "test-confidential-judge-secret-9876543210";
+  const signSecret = "test-conf-e2e-signing-secret-0123456789";
+  const baseApiEnv = {
+    ARENA_STORE: memKv,
+    SEASON_PHASE: "phase1_live",
+    ENCLAVE_MODE: "sev_snp_live",
+    CONFIDENTIAL_JUDGE_SECRET: confSecret,
+    JUDGE_RUNNER_SECRET: "test-standard-judge-secret-111111111111",
+    ATTESTATION_SIGNER_PKCS8_B64: Buffer.from(gwEd.privateKey).toString("base64"),
+    ATTESTATION_ROOT_PUBKEY_PEM: gwEd.publicKey,
+    API_TOKEN_SIGNING_SECRET: signSecret,
+  };
+  const kvFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), baseApiEnv);
+  const r2Fetch = (u, init = {}) =>
+    handleArenaApiRequest(new Request(u, init), { ...baseApiEnv, ARENA_R2: memR2 });
+
+  const tmpConfDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-conf-e2e-"));
+  try {
+    // Build & parse synthetic 1184-byte AMD SEV-SNP raw hardware report
+    const snpBuf = Buffer.alloc(1184, 0);
+    snpBuf.writeUInt32LE(2, 0);
+    snpBuf.writeUInt32LE(0x30000, 8); // debug bit 19 == 0 -> debugDisabled=true
+    Buffer.from(allowedSha384, "hex").copy(snpBuf, 144);
+    const parsedSnp = parseRawSnpReport(snpBuf);
+    assert.strictEqual(parsedSnp.policyFlags.debugDisabled, true);
+    assert.strictEqual(parsedSnp.launchMeasurementSha384, allowedSha384);
+
+    // Debug-bit set in raw SNP report MUST decode debugDisabled=false!
+    const badSnpBuf = Buffer.from(snpBuf);
+    badSnpBuf.writeUInt32LE(0x30000 | (1 << 19), 8);
+    assert.strictEqual(parseRawSnpReport(badSnpBuf).policyFlags.debugDisabled, false);
+
+    // Publish hardware attestation snapshot with verbatim snpReportBase64 + vcekCertChainPem + pkSeasonPem
+    const mockVcek = "-----BEGIN CERTIFICATE-----\nMIIBVCEKSIME2E\n-----END CERTIFICATE-----";
+    await publishConfidentialAttestation({
+      endpoint: "https://api.arena.rekart.racing",
+      secret: confSecret,
+      attestationPayload: {
+        platform: "amd-sev-snp",
+        measurementSha256: allowedSha256,
+        launchMeasurementSha384: allowedSha384,
+        publicKeyPem: seasonVault.pkSeasonPem,
+        snpReportBase64: snpBuf.toString("base64"),
+        vcekCertChainPem: mockVcek,
+        seasonId: seasonVault.seasonId,
+        keyMode: TEE_SEASON_KEY_MODE,
+        policyFlags: parsedSnp.policyFlags,
+      },
+      fetchImpl: kvFetch,
+    });
+
+    const teamTok = await mintTeamApiToken({
+      team: "sev-multi-backend",
+      secret: signSecret,
+      expUnixSec: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const packedZipPath = path.join(tmpConfDir, "rule-bot.zip");
+    packSubmissionZip(RULE_BOT_DIR, packedZipPath);
+    const ruleBotZipBytes = fs.readFileSync(packedZipPath);
+
+    // Fetch live gateway attestation & encrypt rule-bot.zip locally
+    const liveAtt = await (
+      await kvFetch("https://api.arena.rekart.racing/v1/attestation?nonce=multi_backend_nonce_01")
+    ).json();
+    assert.strictEqual(liveAtt.snpReportBase64, snpBuf.toString("base64"));
+    assert.strictEqual(liveAtt.vcekCertChainPem, mockVcek);
+
+    const encRes = encryptSubmissionForTee(ruleBotZipBytes, liveAtt, {
+      expectedMeasurementSha256: allowedSha256,
+      expectedLaunchMeasurementSha384: allowedSha384,
+      expectedNonce: liveAtt.nonce,
+      trustedRootPublicKeyPem: gwEd.publicKey,
+    });
+    assert.strictEqual(encRes.ok, true);
+
+    // Upload #1 via kv-binary & Upload #2 via r2
+    const binUp = await uploadEncryptedEnvelopeBinary(
+      "https://api.arena.rekart.racing",
+      encRes.envelope,
+      {
+        board: "single_tt",
+        trackId: "village_R01",
+        team: "sev-multi-backend",
+        token: teamTok,
+        fetchImpl: kvFetch,
+      }
+    );
+    assert.strictEqual(binUp.receipt.storageBackend, "kv-binary");
+    const r2Up = await uploadEncryptedEnvelopeBinary(
+      "https://api.arena.rekart.racing",
+      encRes.envelope,
+      {
+        board: "single_tt",
+        trackId: "forest_R02",
+        team: "sev-multi-backend",
+        token: teamTok,
+        fetchImpl: r2Fetch,
+      }
+    );
+    assert.strictEqual(r2Up.receipt.storageBackend, "r2");
+
+    // Drain BOTH kv-binary and r2 confidential jobs through judge-confidential-cli in RAM (diskWrites === 0)!
+    const multiCycle = await runConfidentialJudgeCycle({
+      mode: "local-sim",
+      endpoint: "https://api.arena.rekart.racing",
+      secret: confSecret,
+      runnerId: "sev-cvm-multi",
+      enclave,
+      seasonKeyVault: seasonVault,
+      allowSynthetic: true,
+      attemptsPerTrack: 1,
+      concurrency: 1,
+      maxSteps: 180,
+      fetchImpl: r2Fetch,
+    });
+    assert.strictEqual(multiCycle.ok, true);
+    assert.strictEqual(multiCycle.processedCount, 2);
+    assert.strictEqual(multiCycle.diskWrites, 0);
+    assert.strictEqual(multiCycle.processed[0].storageBackend, "kv-binary");
+    assert.strictEqual(multiCycle.processed[0].passed, true);
+    assert.strictEqual(multiCycle.processed[1].storageBackend, "r2");
+    assert.strictEqual(multiCycle.processed[1].passed, true);
+    assert.strictEqual(enclave.stats.diskWrites, 0);
+    assert.strictEqual(enclave.stats.decryptedCount, 2);
+    assert.strictEqual(seasonVault.stats.unwrapCount, 2);
+
+    // Confirm teeAttestationSummary persisted on scored confidential submission metadata
+    const scoredMeta = await (
+      await r2Fetch(`https://api.arena.rekart.racing/v1/submissions/${r2Up.receipt.submissionId}`, {
+        headers: { Authorization: `Bearer ${teamTok}` },
+      })
+    ).json();
+    assert.strictEqual(scoredMeta.submission.status, "scored");
+    assert.strictEqual(scoredMeta.submission.evaluation.teeAttestationSummary.platform, "amd-sev-snp");
+    assert.strictEqual(scoredMeta.submission.evaluation.teeAttestationSummary.unwrapMode, TEE_SEASON_KEY_MODE);
+
+    // 3. Explicit RAM buffer zeroization proof & GCP Cloud KMS REST asymmetricDecrypt unwrapper test
+    const kmsRsa = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const kmsResource =
+      "projects/rekart-test-proj/locations/asia-east1/keyRings/rekart/cryptoKeys/season/cryptoKeyVersions/1";
+    assert.throws(
+      () => createGcpCloudKmsUnwrapper({ kmsKeyVersion: "invalid/kms/path" }),
+      /invalid GCP Cloud KMS/i
+    );
+    const kmsUnwrapper = createGcpCloudKmsUnwrapper({
+      kmsKeyVersion: kmsResource,
+      accessTokenProvider: async () => "mock-wif-gcp-access-token",
+      fetchImpl: async (u, init = {}) => {
+        assert.strictEqual(init.headers.Authorization, "Bearer mock-wif-gcp-access-token");
+        if (String(u).endsWith("/publicKey")) {
+          return new Response(
+            JSON.stringify({
+              pem: kmsRsa.publicKey,
+              algorithm: "RSA_DECRYPT_OAEP_2048_SHA256",
+              protectionLevel: "HSM",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (String(u).endsWith(":asymmetricDecrypt")) {
+          const reqBody = JSON.parse(String(init.body || "{}"));
+          const pt = crypto.privateDecrypt(
+            {
+              key: kmsRsa.privateKey,
+              padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+              oaepHash: "sha256",
+            },
+            Buffer.from(reqBody.ciphertext, "base64")
+          );
+          return new Response(JSON.stringify({ plaintext: pt.toString("base64") }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const kmsPub = await kmsUnwrapper.getPublicKeyInfo();
+    assert.strictEqual(kmsPub.protectionLevel, "HSM");
+    const kmsEnv = encryptSubmissionForSeasonVault(ruleBotZipBytes, {
+      seasonId: "rekart-kms-test",
+      pkSeasonPem: kmsPub.publicKeyPem,
+      pkSeasonSha256: kmsPub.publicKeySha256,
+      allowedMeasurementSha256: allowedSha256,
+      allowedLaunchMeasurementSha384: allowedSha384,
+    });
+    const kmsDec = await decryptConfidentialEnvelopeInMemory({
+      envelope: kmsEnv,
+      gcpKmsUnwrapper: kmsUnwrapper,
+      expectedMeasurementSha256: allowedSha256,
+      expectedLaunchMeasurementSha384: allowedSha384,
+    });
+    assert.strictEqual(kmsDec.unwrapMode, "gcp-cloud-kms-sev-snp");
+    assert.strictEqual(kmsDec.diskWrites, 0);
+    assert.strictEqual(Buffer.compare(kmsDec.plaintextBuffer, ruleBotZipBytes), 0);
+    kmsDec.zeroize();
+    assert.strictEqual(
+      kmsDec.plaintextBuffer.every((b) => b === 0),
+      true,
+      "zeroize() MUST overwrite every plaintext byte in RAM to 0x00"
+    );
+
+    // 4. Negative security guards: untrusted envelopeUrl rejected before fetch; transient 503 throws without permanent fail;
+    //    rogue enclave measurement rejected by seasonKeyVault (KMS_ATTESTATION_DENIED)
+    let leakedAuthFetch = false;
+    await assert.rejects(
+      () =>
+        runConfidentialJudgeCycle({
+          mode: "local-sim",
+          endpoint: "https://api.arena.rekart.racing",
+          secret: confSecret,
+          enclave,
+          seasonKeyVault: seasonVault,
+          fetchImpl: async (u) => {
+            if (String(u).endsWith("/v1/judge/confidential/claim")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    submissionId: "sub_evil_conf01",
+                    board: "single_tt",
+                    team: "sev-team",
+                    ciphertextSha256: "a".repeat(64),
+                    envelopeUrl: "@evil.example/steal-secret",
+                    resultUrl: "/v1/judge/confidential/submissions/sub_evil_conf01/result",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            leakedAuthFetch = true;
+            return new Response("no", { status: 500 });
+          },
+        }),
+      /Refusing untrusted confidential job URLs/
+    );
+    assert.strictEqual(leakedAuthFetch, false);
+
+    let postedFailOn503 = false;
+    await assert.rejects(
+      () =>
+        runConfidentialJudgeCycle({
+          mode: "local-sim",
+          endpoint: "https://api.arena.rekart.racing",
+          secret: confSecret,
+          enclave,
+          seasonKeyVault: seasonVault,
+          fetchImpl: async (u) => {
+            if (String(u).endsWith("/v1/judge/confidential/claim")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    submissionId: "sub_503_conf01",
+                    board: "single_tt",
+                    team: "sev-team",
+                    ciphertextSha256: "a".repeat(64),
+                    envelopeUrl: "/v1/judge/confidential/submissions/sub_503_conf01/envelope",
+                    resultUrl: "/v1/judge/confidential/submissions/sub_503_conf01/result",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            if (String(u).endsWith("/envelope")) {
+              return new Response("retry later", { status: 503 });
+            }
+            postedFailOn503 = true;
+            return new Response("{}", { status: 200 });
+          },
+        }),
+      /Transient confidential envelope download HTTP 503/
+    );
+    assert.strictEqual(postedFailOn503, false);
+
+    const rogueEnclave = createTeeEnclave({
+      measurementSha256: sha256Hex("tampered-rogue-cvm-image"),
+      launchMeasurementSha384: allowedSha384,
+      attestationSigner: hwSigner,
+    });
+    try {
+      await assert.rejects(
+        () =>
+          decryptConfidentialEnvelopeInMemory({
+            envelope: encRes.envelope,
+            enclave: rogueEnclave,
+            seasonKeyVault: seasonVault,
+          }),
+        (err) => err && (err.code === "MEASUREMENT_MISMATCH" || err.code === "KMS_ATTESTATION_DENIED")
+      );
+      assert.strictEqual(rogueEnclave.stats.decryptedCount, 0);
+    } finally {
+      rogueEnclave.destroy();
+    }
+
+    // 5. T2 Security Review Regressions (P0-1, P0-2, P0-3, P1-3, P1-4, P2-3, P2-4)
+    // P0-1: Dockerfile.judge MUST bundle all runtime/registry/confidential-cli dependencies for cos-stable containerized execution
+    const dockerfileText = fs.readFileSync(DOCKERFILE_PATH, "utf8");
+    for (const reqCopy of [
+      "arena/byoa/official-hashes.mjs",
+      "arena/byoa/track-runtime.mjs",
+      "arena/byoa/track-pools.json",
+      "arena/registry/weekly-tracks.json",
+      "arena/judge/judge-confidential-cli.mjs",
+    ]) {
+      assert.ok(
+        dockerfileText.includes(reqCopy),
+        `Dockerfile.judge must COPY ${reqCopy} for self-contained cos-stable execution`
+      );
+    }
+
+    // P0-2: validateDockerImageDigestRef rejects mutable tags, leading '-', commas, spaces, shell metachars
+    assert.strictEqual(
+      validateDockerImageDigestRef(`ghcr.io/rekart/judge@sha256:${"a".repeat(64)}`),
+      `ghcr.io/rekart/judge@sha256:${"a".repeat(64)}`
+    );
+    for (const badRef of [
+      "ghcr.io/rekart/judge:latest",
+      `-v@sha256:${"a".repeat(64)}`,
+      `ghcr.io/rekart/judge@sha256:${"a".repeat(64)},enable-oslogin=TRUE`,
+      `ghcr.io/rekart/judge@sha256:${"a".repeat(64)};id`,
+      `ghcr.io/rekart/judge@sha256:${"a".repeat(63)}`,
+      "",
+    ]) {
+      assert.throws(
+        () => validateDockerImageDigestRef(badRef),
+        (err) => err && err.code === "INVALID_DOCKER_IMAGE",
+        `Must reject unsafe docker image ref "${badRef}"`
+      );
+    }
+
+    // P0-3: Independent AND measurement enforcement + authenticated AAD binding against outer-header rewrite!
+    // (a) SHA-256 matches, SHA-384 mismatches -> MUST fail closed
+    await assert.rejects(
+      () =>
+        decryptConfidentialEnvelopeInMemory({
+          envelope: kmsEnv,
+          gcpKmsUnwrapper: kmsUnwrapper,
+          expectedMeasurementSha256: allowedSha256,
+          expectedLaunchMeasurementSha384: "0".repeat(96),
+        }),
+      (err) => err && err.code === "MEASUREMENT_MISMATCH"
+    );
+    // (b) SHA-256 unset, SHA-384 mismatches -> MUST STILL enforce SHA-384!
+    await assert.rejects(
+      () =>
+        decryptConfidentialEnvelopeInMemory({
+          envelope: kmsEnv,
+          gcpKmsUnwrapper: kmsUnwrapper,
+          expectedMeasurementSha256: "",
+          expectedLaunchMeasurementSha384: "0".repeat(96),
+        }),
+      (err) => err && err.code === "MEASUREMENT_MISMATCH"
+    );
+    // (c) Untrusted gateway rewrites outer measurement headers to match active enclave, while authenticated AAD still carries old/other measurement!
+    const rogueMeas256 = sha256Hex("old-untrusted-judge-image");
+    const forgedAadEnv = encryptSubmissionForSeasonVault(ruleBotZipBytes, {
+      seasonId: "rekart-kms-test",
+      pkSeasonPem: kmsPub.publicKeyPem,
+      pkSeasonSha256: kmsPub.publicKeySha256,
+      allowedMeasurementSha256: rogueMeas256,
+      allowedLaunchMeasurementSha384: allowedSha384,
+    });
+    const rewrittenOuterEnv = {
+      ...forgedAadEnv,
+      measurementSha256: allowedSha256,
+      allowedMeasurementSha256: allowedSha256,
+    };
+    await assert.rejects(
+      () =>
+        decryptConfidentialEnvelopeInMemory({
+          envelope: rewrittenOuterEnv,
+          gcpKmsUnwrapper: kmsUnwrapper,
+          expectedMeasurementSha256: allowedSha256,
+          expectedLaunchMeasurementSha384: allowedSha384,
+        }),
+      (err) => err && err.code === "MEASUREMENT_MISMATCH" && /authenticated AAD/i.test(err.message)
+    );
+    // (d) Mismatched KMS key digest rejected BEFORE calling KMS asymmetricDecrypt!
+    let kmsDecryptCalledOnKeyMismatch = false;
+    const keyMismatchUnwrapper = createGcpCloudKmsUnwrapper({
+      kmsKeyVersion: kmsResource,
+      accessTokenProvider: async () => "tok",
+      fetchImpl: async (u) => {
+        if (String(u).endsWith("/publicKey")) {
+          return new Response(
+            JSON.stringify({
+              pem: kmsRsa.publicKey,
+              algorithm: "RSA_DECRYPT_OAEP_2048_SHA256",
+              protectionLevel: "HSM",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        kmsDecryptCalledOnKeyMismatch = true;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    await assert.rejects(
+      () =>
+        decryptConfidentialEnvelopeInMemory({
+          envelope: { ...kmsEnv, pkSeasonSha256: "f".repeat(64) },
+          gcpKmsUnwrapper: keyMismatchUnwrapper,
+          expectedMeasurementSha256: allowedSha256,
+          expectedLaunchMeasurementSha384: allowedSha384,
+        }),
+      (err) => err && err.code === "KEY_MISMATCH"
+    );
+    assert.strictEqual(kmsDecryptCalledOnKeyMismatch, false, "Must reject mismatched key digest BEFORE calling Cloud KMS unwrap");
+
+    // P1-3: Cloud KMS MUST fail closed unless protectionLevel === "HSM" and algorithm is RSA_DECRYPT_OAEP_*_SHA256
+    for (const [doc, expectedCode] of [
+      [{ pem: kmsRsa.publicKey, algorithm: "RSA_DECRYPT_OAEP_2048_SHA256", protectionLevel: "SOFTWARE" }, "KMS_NOT_HSM_BACKED"],
+      [{ pem: kmsRsa.publicKey, algorithm: "RSA_DECRYPT_OAEP_2048_SHA256" }, "KMS_NOT_HSM_BACKED"],
+      [{ pem: kmsRsa.publicKey, algorithm: "RSA_DECRYPT_OAEP_2048_SHA512", protectionLevel: "HSM" }, "KMS_UNSUPPORTED_ALGORITHM"],
+    ]) {
+      const badKms = createGcpCloudKmsUnwrapper({
+        kmsKeyVersion: kmsResource,
+        accessTokenProvider: async () => "tok",
+        fetchImpl: async () => new Response(JSON.stringify(doc), { status: 200 }),
+      });
+      await assert.rejects(
+        () => badKms.getPublicKeyInfo(),
+        (err) => err && err.code === expectedCode,
+        `Expected ${expectedCode} for KMS key doc ${JSON.stringify(doc)}`
+      );
+    }
+
+    // P1-3: Confidential Space Workload Identity Pool STS token exchange test
+    const fakeAttTokenPath = path.join(tmpConfDir, "attestation_verifier_claims_token");
+    fs.writeFileSync(fakeAttTokenPath, "eyJhbGciOiJSUzI1NiJ9.eyJod21vZGVsIjoiR0NQX0FNRF9TRVZfU05QIn0.sig", "utf8");
+    const stsToken = await exchangeConfidentialSpaceTokenForGcpAccessToken({
+      wipAudience: "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/rekart-tee/providers/cspace",
+      csTokenPath: fakeAttTokenPath,
+      fetchImpl: async (u, init = {}) => {
+        assert.strictEqual(String(u), "https://sts.googleapis.com/v1/token");
+        const body = JSON.parse(String(init.body || "{}"));
+        assert.strictEqual(body.grantType, "urn:ietf:params:oauth:grant-type:token-exchange");
+        assert.strictEqual(body.subjectTokenType, "urn:ietf:params:oauth:token-type:jwt");
+        assert.ok(body.subjectToken.startsWith("eyJ"));
+        return new Response(JSON.stringify({ access_token: "sts-attested-kms-token-001" }), { status: 200 });
+      },
+    });
+    assert.strictEqual(stsToken, "sts-attested-kms-token-001");
+
+    // P1-4: validateEndpointUrl enforces HTTPS for non-loopback and rejects userinfo/query/hash
+    assert.strictEqual(validateEndpointUrl("https://api.arena.rekart.racing/"), "https://api.arena.rekart.racing");
+    assert.strictEqual(validateEndpointUrl("http://127.0.0.1:8787"), "http://127.0.0.1:8787");
+    for (const [badEp, expectedCode] of [
+      ["http://api.arena.rekart.racing", "INSECURE_ENDPOINT_URL"],
+      ["https://user:pass@api.arena.rekart.racing", "INVALID_ENDPOINT_URL"],
+      ["https://api.arena.rekart.racing?foo=bar", "INVALID_ENDPOINT_URL"],
+      ["https://api.arena.rekart.racing#frag", "INVALID_ENDPOINT_URL"],
+      ["ftp://api.arena.rekart.racing", "INSECURE_ENDPOINT_URL"],
+    ]) {
+      assert.throws(
+        () => validateEndpointUrl(badEp),
+        (err) => err && err.code === expectedCode,
+        `Must reject unsafe endpoint "${badEp}" with ${expectedCode}`
+      );
+    }
+
+    // P1-4: assertTmpfsBackedDir MUST reject symlinks (SYMLINK_FORBIDDEN) even when allowNonTmpfs=true
+    const realSubDir = path.join(tmpConfDir, "real-ram");
+    fs.mkdirSync(realSubDir, { recursive: true });
+    const symlinkSubDir = path.join(tmpConfDir, "symlink-ram");
+    fs.symlinkSync(realSubDir, symlinkSubDir);
+    assert.throws(
+      () => assertTmpfsBackedDir(symlinkSubDir, { allowNonTmpfs: true }),
+      (err) => err && err.code === "SYMLINK_FORBIDDEN"
+    );
+
+    // P1-4: Transient Cloud KMS HTTP 503 during decrypt MUST rethrow WITHOUT posting permanent submission failure!
+    let postedPermanentFailOnKms503 = false;
+    const flakyKms = createGcpCloudKmsUnwrapper({
+      kmsKeyVersion: kmsResource,
+      accessTokenProvider: async () => "tok",
+      fetchImpl: async (u) => {
+        if (String(u).endsWith("/publicKey")) {
+          return new Response(
+            JSON.stringify({
+              pem: kmsRsa.publicKey,
+              algorithm: "RSA_DECRYPT_OAEP_2048_SHA256",
+              protectionLevel: "HSM",
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response("KMS unavailable", { status: 503 });
+      },
+    });
+    await assert.rejects(
+      () =>
+        runConfidentialJudgeCycle({
+          mode: "gcp-sev-snp",
+          endpoint: "https://api.arena.rekart.racing",
+          secret: confSecret,
+          gcpKmsUnwrapper: flakyKms,
+          expectedMeasurementSha256: allowedSha256,
+          expectedLaunchMeasurementSha384: allowedSha384,
+          fetchImpl: async (u) => {
+            if (String(u).endsWith("/v1/judge/confidential/claim")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    submissionId: "sub_kms503_0001",
+                    board: "single_tt",
+                    team: "sev-team",
+                    ciphertextSha256: kmsEnv.ciphertextSha256,
+                    measurementSha256: allowedSha256,
+                    launchMeasurementSha384: allowedSha384,
+                    envelopeUrl: "/v1/judge/confidential/submissions/sub_kms503_0001/envelope",
+                    resultUrl: "/v1/judge/confidential/submissions/sub_kms503_0001/result",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            if (String(u).endsWith("/envelope")) {
+              return new Response(JSON.stringify(kmsEnv), {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Storage-Backend": "kv-json",
+                  "X-Ciphertext-Sha256": kmsEnv.ciphertextSha256,
+                },
+              });
+            }
+            postedPermanentFailOnKms503 = true;
+            return new Response("{}", { status: 200 });
+          },
+        }),
+      (err) => err && err.transient === true
+    );
+    assert.strictEqual(postedPermanentFailOnKms503, false, "Transient KMS 503 must NOT permanently fail queued submission");
+
+    // P2-3: Pre-decompression ZIP bomb guard rejects > 256 entries before inflating (clean structured failure)!
+    const manyEntries = {};
+    for (let i = 0; i < 260; i += 1) {
+      manyEntries[`f_${i}.txt`] = new Uint8Array([0x61]);
+    }
+    const bombZipBuf = Buffer.from(zipSync(manyEntries, { level: 0 }));
+    const bombAudit = await auditPlaintextSubmissionInMemory(bombZipBuf);
+    assert.strictEqual(bombAudit.ok, false);
+    assert.strictEqual(bombAudit.failureCode, "ZIP_BOMB_REJECTED");
+
+    // P2-4: Mismatched job.submissionId vs job.envelopeUrl MUST be rejected before any envelope fetch!
+    let fetchedMismatchedUrl = false;
+    await assert.rejects(
+      () =>
+        runConfidentialJudgeCycle({
+          mode: "local-sim",
+          endpoint: "https://api.arena.rekart.racing",
+          secret: confSecret,
+          enclave,
+          seasonKeyVault: seasonVault,
+          fetchImpl: async (u) => {
+            if (String(u).endsWith("/v1/judge/confidential/claim")) {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    submissionId: "sub_aaaa1111",
+                    board: "single_tt",
+                    team: "sev-team",
+                    ciphertextSha256: "a".repeat(64),
+                    envelopeUrl: "/v1/judge/confidential/submissions/sub_bbbb2222/envelope",
+                    resultUrl: "/v1/judge/confidential/submissions/sub_aaaa1111/result",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            fetchedMismatchedUrl = true;
+            return new Response("{}", { status: 200 });
+          },
+        }),
+      /Refusing untrusted confidential job URLs for sub_aaaa1111/
+    );
+    assert.strictEqual(fetchedMismatchedUrl, false);
+  } finally {
+    enclave.destroy();
+    seasonVault.destroy();
+    fs.rmSync(tmpConfDir, { recursive: true, force: true });
+  }
+
+  console.log(
+    "  [14/14] PASS Confidential SEV-SNP Batch Consumer E2E (local-sim kv-json/kv-binary/r2 -> RAM unwrap & decrypt diskWrites=0 -> rekart_phys -> shared leaderboard, Cloud KMS unwrap, zeroize, SNP parser & URL/503/rogue guards OK)"
   );
 }
 
@@ -2916,7 +3661,8 @@ async function main() {
   await testTenAttemptTimeTrialAndEliminationBrackets();
   await testSixTiersAndThirtyTwoSlotPromotionGauntlet();
   await testStandardJudgeConsumerEndToEnd();
-  console.log("PASS test-judge (13/13 suites green)");
+  await testConfidentialJudgeConsumerEndToEnd();
+  console.log("PASS test-judge (14/14 suites green)");
 }
 
 main().catch((err) => {

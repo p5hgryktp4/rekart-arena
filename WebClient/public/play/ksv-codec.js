@@ -48,6 +48,7 @@ import {
   KART_CATALOG_TUPLES,
   getActiveCatalogPackId,
 } from "../engine/catalog-metadata.js";
+import { buildRekartPhysVisualSteerModel } from "../engine/kart-steer.js";
 import {
   createGhostRecord,
   decodeFrameBufferBase64,
@@ -466,6 +467,27 @@ class BinaryReader {
 /** Status unpacker LUT: `.ksv` `status & 7` -> `actionState`. */
 const KSV_BOOST_CODE_TO_ACTION_STATE = Object.freeze([0, 3, 4, 2, 18, 13, 14, 1]);
 
+const KSV_DEFAULT_STEER_KART_META = Object.freeze({
+  core: Object.freeze({ maxSteer: 10.0, steerConstraint: 24.61 }),
+});
+const KSV_YAW_FALLBACK_GAIN = 0.12;
+const KSV_YAW_FALLBACK_MAX_RAD = (10.0 * Math.PI) / 180;
+
+/**
+ * Decode `.ksv` `statusFlags` bits 3..6 (`((animState - 3) & 0xF) << 3`) into
+ * signed REKART_PHYS steering input: `+1` left (`animState` 4/6/8), `-1` right
+ * (`animState` 5/7/9), or `0` when straight or masked by a higher-priority
+ * animation state (e.g. `14` boost crouch).
+ */
+export function ksvStatusToSteerDir(status) {
+  const code = ((Number(status) >>> 0) >> 3) & 0x0f;
+  if (code === 0) return 0;
+  const animState = code + 3;
+  if (animState === 4 || animState === 6 || animState === 8) return 1;
+  if (animState === 5 || animState === 7 || animState === 9) return -1;
+  return 0;
+}
+
 /**
  * Decode `.ksv` `statusFlags` into the corresponding `actionState`.
  */
@@ -510,6 +532,12 @@ export function ksvStatusToGhostFlags(status) {
   }
   if (s & 0x0080) {
     flags |= GHOST_FLAGS.driftSlip | GHOST_FLAGS.driftInput;
+  }
+  const steerDir = ksvStatusToSteerDir(s);
+  if (steerDir > 0) {
+    flags |= GHOST_FLAGS.inputLeft;
+  } else if (steerDir < 0) {
+    flags |= GHOST_FLAGS.inputRight;
   }
   // When bits 8..10 are zero (no item-slot event),
   // bits 12, 13, 15 carry speed-mode dual/Exceed flags.
@@ -991,6 +1019,7 @@ export function transformKsvRecordToWeb(record, transformOrOpts) {
   }
   return {
     ...record,
+    coordinateFrame: "web-mirrored",
     frameBuffer: encodeFrames(samples),
     ksvMeta: {
       ...(ksvMeta || { format: "rekart-phys-ksv" }),
@@ -1012,6 +1041,84 @@ export function transformKsvRecordToWeb(record, transformOrOpts) {
  * earliest movement across all racers in the file so multi-racer KSVs remain
  * perfectly synchronized with each other and with our AI/Player tapes!).
  */
+/**
+ * Infer airborne frames on `.ksv` 10 Hz samples where the 16-bit status mask
+ * lacks a dedicated `grounded` bit.
+ *
+ * Uses REKART_PHYS world gravity (`-58.8 m/s²`, or `-29.4 m/s²` half-gravity):
+ * clears `GHOST_FLAGS.grounded` only on confirmed ballistic free-fall arcs
+ * (`az <= -18 m/s²` across >= 2 consecutive ticks reaching `maxDropAz <= -36 m/s²`
+ * and actual descent `minSz < -2.5 m/s`, or a sharp jump apex `az <= -36 m/s²`
+ * with `sz0 > 2.5 && sz1 < -2.5`), leaving flat roads, smooth grounded convex
+ * hill crests, normal slopes, and touchdown frames grounded.
+ */
+export function inferKsvAirborneGroundedFlags(samples) {
+  if (!Array.isArray(samples) || samples.length < 3) return 0;
+  const n = samples.length;
+  const az = new Float64Array(n);
+  const szPrev = new Float64Array(n);
+  const szNext = new Float64Array(n);
+  const valid = new Uint8Array(n);
+
+  for (let i = 1; i < n - 1; i += 1) {
+    const prev = samples[i - 1];
+    const cur = samples[i];
+    const next = samples[i + 1];
+    const dt0 = (cur.tMs - prev.tMs) / 1000;
+    const dt1 = (next.tMs - cur.tMs) / 1000;
+    if (dt0 <= 0.01 || dt0 > 0.25 || dt1 <= 0.01 || dt1 > 0.25) continue;
+    const d0 = Math.hypot(
+      cur.position[0] - prev.position[0],
+      cur.position[1] - prev.position[1],
+      cur.position[2] - prev.position[2],
+    );
+    const d1 = Math.hypot(
+      next.position[0] - cur.position[0],
+      next.position[1] - cur.position[1],
+      next.position[2] - cur.position[2],
+    );
+    if (d0 / dt0 > 140 || d1 / dt1 > 140) continue;
+    const s0 = (cur.position[2] - prev.position[2]) / dt0;
+    const s1 = (next.position[2] - cur.position[2]) / dt1;
+    szPrev[i] = s0;
+    szNext[i] = s1;
+    az[i] = (s1 - s0) / (0.5 * (dt0 + dt1));
+    valid[i] = 1;
+  }
+
+  // Group contiguous downward-acceleration candidates (`az <= -18 m/s²`) and only
+  // mark a run airborne if the kart actually descends (`minSz < -2.5 m/s`) rather
+  // than merely leveling off from an uphill ramp onto a flat upper deck.
+  let cleared = 0;
+  let i = 1;
+  while (i < n - 1) {
+    if (!valid[i] || az[i] > -18.0) {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    let minSz = Infinity;
+    let maxDropAz = 0;
+    while (j < n - 1 && valid[j] && az[j] <= -18.0) {
+      if (szNext[j] < minSz) minSz = szNext[j];
+      if (az[j] < maxDropAz) maxDropAz = az[j];
+      j += 1;
+    }
+    const runLen = j - i;
+    const isRealJump =
+      (runLen >= 2 && maxDropAz <= -36.0 && minSz < -2.5) ||
+      (runLen === 1 && maxDropAz <= -36.0 && szPrev[i] > 2.5 && szNext[i] < -2.5);
+    if (isRealJump) {
+      for (let k = i; k < j; k += 1) {
+        samples[k].flags &= ~GHOST_FLAGS.grounded;
+        cleared += 1;
+      }
+    }
+    i = j;
+  }
+  return cleared;
+}
+
 export function ksvToGhostTapes(input, options = {}) {
   const parsed = (input && typeof input === "object" && Array.isArray(input.racers))
     ? input
@@ -1117,9 +1224,31 @@ export function ksvToGhostTapes(input, options = {}) {
       })
       : slice;
 
+    const player = racer.player;
+    const rawKartItemId = player ? player.kartItemId : 0;
+    const mappedKart = resolveKartIdByItemId(rawKartItemId);
+    const kartAvailable = mappedKart && (!kartsMap || Boolean(kartsMap[mappedKart]));
+    const kartId = kartAvailable ? mappedKart : fallbackKartId;
+    const kartFallback = !kartAvailable;
+    const resolvedKartEntry = (kartsMap && kartsMap[kartId]) || null;
+    const kartSteerMeta = (
+      resolvedKartEntry &&
+      resolvedKartEntry.core &&
+      Number.isFinite(Number(resolvedKartEntry.core.maxSteer)) &&
+      Number(resolvedKartEntry.core.maxSteer) > 0 &&
+      Number.isFinite(Number(resolvedKartEntry.core.steerConstraint)) &&
+      Number(resolvedKartEntry.core.steerConstraint) > 0
+    )
+      ? resolvedKartEntry
+      : KSV_DEFAULT_STEER_KART_META;
+
+    const hasStatusSteer = posedSlice.some((st) => ksvStatusToSteerDir(st.status) !== 0);
+
     const baseT = posedSlice[0].tMs;
     const samples = new Array(posedSlice.length);
     const rawStatuses = new Array(posedSlice.length);
+    const exceedFlags = new Uint8Array(posedSlice.length);
+    let hasExceed = false;
     for (let i = 0; i < posedSlice.length; i += 1) {
       const cur = posedSlice[i];
       const prev = posedSlice[Math.max(0, i - 1)];
@@ -1136,10 +1265,39 @@ export function ksvToGhostTapes(input, options = {}) {
         vz = 0;
         speed = 0;
       }
-      const dYaw = wrapAngle(yawFromQuat(next.orientation) - yawFromQuat(prev.orientation));
-      const yawRate = dYaw / dtSec;
-      const steerAngle = Math.max(-0.55, Math.min(0.55, steerYawSign * yawRate * 0.28));
+      let steerAngle;
+      const animCode = ((cur.status >>> 0) >> 3) & 0x0f;
+      const steerDir = ksvStatusToSteerDir(cur.status);
+      if (steerDir !== 0) {
+        // Explicit recorded REKART_PHYS steering animation state (4/5/6/7/8/9):
+        // compute speed-attenuated official f_AA4 (web-mirrored sign: < 0 = left).
+        const fAA4 = buildRekartPhysVisualSteerModel(kartSteerMeta, steerDir, speed).fAA4;
+        steerAngle = -fAA4;
+      } else if (hasStatusSteer && animCode === 0) {
+        // Explicit straight driving state (animState = 3, f40): wheels centered.
+        steerAngle = 0;
+      } else {
+        // Either steering bits were masked by a higher-priority animation
+        // (e.g. animState = 14 boost crouch) or the KSV lacks bits 3..6:
+        // estimate from yaw rate, bounded strictly to physical maxSteer.
+        const dYaw = wrapAngle(yawFromQuat(next.orientation) - yawFromQuat(prev.orientation));
+        const yawRate = dYaw / dtSec;
+        const maxAtSpeed = hasStatusSteer
+          ? Math.min(
+              KSV_YAW_FALLBACK_MAX_RAD,
+              Math.max(0.035, buildRekartPhysVisualSteerModel(kartSteerMeta, 1, speed).fAA4 * 1.4),
+            )
+          : KSV_YAW_FALLBACK_MAX_RAD;
+        steerAngle = Math.max(
+          -maxAtSpeed,
+          Math.min(maxAtSpeed, steerYawSign * yawRate * KSV_YAW_FALLBACK_GAIN),
+        );
+      }
       rawStatuses[i] = cur.status & 0xffff;
+      if ((cur.status & 0x0700) === 0 && (cur.status & 0x8000) !== 0) {
+        exceedFlags[i] = 1;
+        hasExceed = true;
+      }
       samples[i] = {
         tMs: Math.round(cur.tMs - baseT),
         position: cur.position,
@@ -1152,15 +1310,10 @@ export function ksvToGhostTapes(input, options = {}) {
       };
     }
 
+    inferKsvAirborneGroundedFlags(samples);
+
     const lapTimeMs = samples[samples.length - 1].tMs;
     if (lapTimeMs <= 0) continue;
-
-    const player = racer.player;
-    const rawKartItemId = player ? player.kartItemId : 0;
-    const mappedKart = resolveKartIdByItemId(rawKartItemId);
-    const kartAvailable = mappedKart && (!kartsMap || Boolean(kartsMap[mappedKart]));
-    const kartId = kartAvailable ? mappedKart : fallbackKartId;
-    const kartFallback = !kartAvailable;
 
     const rawCharItemId = player ? player.characterItemId : 0;
     const mappedDriver = charItemMap.get(rawCharItemId) || null;
@@ -1187,12 +1340,14 @@ export function ksvToGhostTapes(input, options = {}) {
       driverId,
       officialColorId,
       physicsBackend: "ksv-original",
+      coordinateFrame: resolvedTransform ? "web-mirrored" : "native",
       lapTimeMs,
       sampleIntervalMs: KSV_TICK_MS,
       standingStart: true,
     }, samples, {
       source: "file",
       label,
+      ...(hasExceed ? { exceedFlags } : {}),
       ksvMeta: {
         format: "rekart-phys-ksv",
         version: parsed.version,
@@ -1215,6 +1370,7 @@ export function ksvToGhostTapes(input, options = {}) {
         racerIndex: racer.racerIndex,
         racerCount: cleanedRacers.length,
         countdownTrimmedMs: sharedGoMs,
+        hasStatusSteer,
         coordinateSpace: resolvedTransform ? "web-track" : "raw-ksv",
         trackTransform: resolvedTransform ? { ...resolvedTransform } : null,
         header: {
@@ -1661,7 +1817,7 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
       : (explicitTransform || (
         recKsvMeta && recKsvMeta.coordinateSpace === "web-track"
           ? normalizeTrackTransform(recKsvMeta.trackTransform)
-          : null
+          : (rec.ksvxTransform ? normalizeTrackTransform(rec.ksvxTransform) : null)
       ));
     const playback = new GhostPlayback(rec);
     const rawStatuses = recKsvMeta && typeof recKsvMeta.statusStreamBase64 === "string"

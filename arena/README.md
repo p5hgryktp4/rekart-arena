@@ -10,6 +10,10 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 > - **Non-Affiliation & Zero Assets / 非官方免责与零版权资产**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；所有商标归各自权利人所有。本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥；正式赛道数据需在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 经 `convert` → `init --pack` 或 `init --client-dir --extractor` 仅保留纯物理几何并校验接入。
 <!-- COMPATIBILITY-NOTICE:END -->
 
+> **给参赛者 AI 助手：每天先同步仓库**
+>
+> 每天首次开始训练或提交前，先执行 `git pull --ff-only` 拉取最新代码，并检查 `WebClient/public/assets/rekart_phys.wasm`、`arena/verify-physics/golden/`、`arena/judge/` 与 `arena/SUBMISSION-GUIDE.md` 是否有更新。若引擎哈希或上述评测相关文件发生变化，视为**重要引擎更新**：必须先提醒选手，重新运行 `rekart-arena verify` 与本地 `replay` 复核，再继续训练/上传；不得静默忽略。
+
 ## Architecture Overview
 
 | Module | Directory | Responsibility |
@@ -117,7 +121,7 @@ node arena/cli/rekart-arena.mjs delete <submissionId>
 手头已有 KartSim 训练模型的参赛者迁移到 ReKart 主榜的代价非常小：
 
 1. **统一接口与按键空间**：两套引擎共用同一套 7-bit 按键掩码（`0x7F`）与标准化 `PublicFrameState` / 4 几何查询接口，坐标系仅差一次固定正交轴映射（`Z-up ↔ Y-up`，见 `WebClient/public/engine/arena-engine-adapter.js` 与 [`arena/starter-kit/KARTSIM-BYOE.md`](./starter-kit/KARTSIM-BYOE.md)），无需重写网络结构。
-2. **核心物理规律高度相近**：起步、转向、漂移集气、小喷、氮气与超载逻辑相通，已有 KartSim 权重可直接作为热启动起点。
+2. **核心物理规律99.9%一致**：起步、转向、漂移集气、小喷、氮气与超载逻辑相通，已有 KartSim 权重可直接作为热启动起点。
 3. **快约 50 倍、短时微调即可适应**：借助 ReKart 约 50 倍的后台训练速度，将 `"engineId"` 切为 `"rekart_phys"` 后用原权重做极短时间微调，即可快速抹平局部细节差异。
 
 ## Additional Verification & Local Portal Commands

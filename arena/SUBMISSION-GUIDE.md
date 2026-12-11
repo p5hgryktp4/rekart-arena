@@ -73,7 +73,7 @@ node arena/cli/rekart-arena.mjs pack ./my_submission --out ./submission.zip
 
 ### 第 4 步：显式选择隐私通道并上传 (`upload` / `submit`)
 
-`upload` 是 `submit` 的别名，**支持直接传入提交目录 `./my_submission` 或已打包的 `./submission.zip`**（传入目录时会自动先跑 `verify` 并打包）。两条通道共用**同一榜单、同一开源评测机镜像、同一 `rekart_phys.wasm` 与锁定版 `onnxruntime-node`（`intraOpNumThreads=1`）**，同榜同分，无任何歧视。
+`upload` 是 `submit` 的别名，**支持直接传入提交目录 `./my_submission` 或已打包的 `./submission.zip`**（传入目录时会自动先跑 `verify` 并打包）。两条通道使用**同一榜单、同一评分规则、同一 `rekart_phys.wasm` 与锁定版 `onnxruntime-node`（`intraOpNumThreads=1`）**；`standard` 由普通 CPU 评测队列即时排队出分，只有 `confidential` 才按每日 20:00 UTC+8 定时启动 AMD SEV-SNP 开源评测机批量跑分。
 
 > **提交前必读（人类参赛者 & AI 助手）——`--privacy` 为必填参数（无默认值）**
 >
@@ -280,6 +280,8 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 讨论期结束后，离线计时赛与在线 8 车对抗赛同步常驻开放（不设截止日），每月末 `24:00 (UTC+8)` 冻结归档当月榜单与 6 档段位（王者 / 钻石 / 铂金 / 黄金 / 白银 / 青铜；样本较少时自动从高往低排）。
 
 每队每日拥有 **100 算力点**：
+
+> **官网展示精简说明**：为降低阶段 0 / 阶段 1 初期上手门槛，官网当前精简展示 **5 项核心榜单**（计时：`single_tt` / `hard_tt` / `all_tt`；8 车对抗：`battle_single` / `battle_hard`），`weekly_tt`、`classic_tt` 与 `battle_classic` 目前在网站端暂时隐藏/暂停展示；下表与 CLI/API 键值均完整保留以维持兼容，便于日后一键恢复。
 
 | `--board` 值 | 对应榜单 | 每次提交扣点 | 说明 |
 |---|---|---|---|

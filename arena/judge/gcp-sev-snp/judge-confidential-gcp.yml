@@ -1,0 +1,91 @@
+# ReKart Arena — Daily Confidential Channel Judge Batch (GCP AMD SEV-SNP CVM)
+#
+# Drop this workflow into the private ops repository (`p5hgryktp4/rekart-arena-ops`)
+# at `.github/workflows/judge-confidential-gcp.yml`.
+#
+# Schedule: `0 12 * * *` UTC = `20:00 UTC+8` daily (matches gateway `CONFIDENTIAL_BATCH_SCHEDULE`).
+# Auth: GCP Workload Identity Federation (OIDC `id-token: write`, ZERO static JSON keys).
+# Cost: Ephemeral `c3d-standard-16` / `n2d-standard-16` CVM deleted unconditionally on exit ($0 idle).
+#
+# Supply-chain hardening:
+#   All third-party actions below are pinned to verified full 40-char commit SHAs.
+
+name: Confidential Judge Daily Batch (GCP AMD SEV-SNP)
+
+on:
+  schedule:
+    # Daily 20:00 UTC+8 (12:00 UTC)
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+    inputs:
+      publish_attestation:
+        description: "Publish fresh AMD SEV-SNP hardware attestation snapshot to gateway KV"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Print gcloud command without launching a CVM"
+        required: false
+        type: boolean
+        default: false
+      machine_type:
+        description: "GCP AMD SEV-SNP machine type"
+        required: false
+        type: choice
+        default: "n2d-standard-16"
+        options:
+          - "n2d-standard-16"
+          - "c3d-standard-16"
+      max_jobs:
+        description: "Maximum confidential submissions to drain in this batch"
+        required: false
+        type: string
+        default: "50"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: rekart-confidential-daily-batch
+  cancel-in-progress: false
+
+jobs:
+  run-sev-snp-batch:
+    name: Ephemeral AMD SEV-SNP Batch
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Checkout ops & launcher scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Authenticate to GCP via Workload Identity Federation (zero static keys)
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_LAUNCHER_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK (gcloud)
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+
+      - name: Launch ephemeral AMD SEV-SNP CVM & drain judge_queue:confidential
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          GCP_ZONE: ${{ vars.GCP_ZONE || 'asia-east1-b' }}
+          CVM_MACHINE_TYPE: ${{ inputs.machine_type || vars.CVM_MACHINE_TYPE || 'n2d-standard-16' }}
+          CVM_SERVICE_ACCOUNT: ${{ secrets.GCP_CVM_SERVICE_ACCOUNT }}
+          GCP_KMS_KEY_VERSION: ${{ vars.GCP_KMS_KEY_VERSION }}
+          GCP_WIP_AUDIENCE: ${{ vars.GCP_WIP_AUDIENCE || '' }}
+          JUDGE_IMAGE_REF: ${{ vars.CONFIDENTIAL_JUDGE_IMAGE_REF }}
+          TEE_MEASUREMENT_SHA256: ${{ vars.TEE_MEASUREMENT_SHA256 }}
+          ARENA_ENDPOINT: ${{ vars.ARENA_ENDPOINT || 'https://api.arena.rekart.racing' }}
+          CONFIDENTIAL_SECRET_NAME: ${{ vars.CONFIDENTIAL_SECRET_NAME || 'rekart-confidential-judge-secret' }}
+          PACK_GCS_URI: ${{ vars.OFFICIAL_PACK_GCS_URI || '' }}
+          PUBLISH_ATTESTATION: ${{ inputs.publish_attestation && '1' || '0' }}
+          MAX_JOBS: ${{ inputs.max_jobs || '50' }}
+          CONCURRENCY: ${{ vars.CONFIDENTIAL_JUDGE_CONCURRENCY || '4' }}
+          BATCH_TIMEOUT_SEC: "2700"
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: |
+          chmod +x arena/judge/gcp-sev-snp/launch-daily-batch.sh arena/judge/gcp-sev-snp/cvm-bootstrap.sh
+          ./arena/judge/gcp-sev-snp/launch-daily-batch.sh

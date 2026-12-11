@@ -356,6 +356,9 @@ export function createGhostRecord(metadata, samples, extra = {}) {
     throw new Error("ghost-schema: lapTimeMs must be a positive integer");
   }
   const frameBuffer = encodeFrames(samples);
+  const ksvxExtra = Array.isArray(samples) && samples.length > 0 && Array.isArray(samples[0]?.ksvxExtra)
+    ? samples.map((s) => (Array.isArray(s?.ksvxExtra) ? s.ksvxExtra.slice() : null))
+    : null;
   const record = {
     schema: GHOST_SCHEMA,
     version: GHOST_VERSION,
@@ -377,6 +380,7 @@ export function createGhostRecord(metadata, samples, extra = {}) {
       ? { coordinateFrame: metadata.coordinateFrame }
       : {}),
     frameBuffer,
+    ...(ksvxExtra ? { ksvxExtra } : {}),
     ...extra,
   };
   const check = validateGhostRecord(record);
@@ -403,6 +407,13 @@ export function validateGhostRecord(record) {
   }
   if (!Number.isInteger(record.sampleCount) || record.sampleCount < 2) {
     return fail("sampleCount invalid");
+  }
+  if (
+    record.coordinateFrame !== undefined &&
+    record.coordinateFrame !== COORDINATE_FRAME_NATIVE &&
+    record.coordinateFrame !== COORDINATE_FRAME_WEB_MIRRORED
+  ) {
+    return fail(`coordinateFrame invalid (${JSON.stringify(record.coordinateFrame)})`);
   }
   if (!(record.frameBuffer instanceof ArrayBuffer)) {
     return fail("frameBuffer must be an ArrayBuffer");
@@ -785,9 +796,13 @@ export function convertGhostRecordToRender(record, renderTransform) {
       reserved: f.reserved,
     };
   }
-  return {
+  const next = {
     ...record,
-    coordinateFrame: mx ? COORDINATE_FRAME_WEB_MIRRORED : COORDINATE_FRAME_NATIVE,
+    coordinateFrame: COORDINATE_FRAME_WEB_MIRRORED,
+    ksvxTransform: { ...renderTransform },
     frameBuffer: encodeFrames(samples),
   };
+  if ("ksvxFrames" in next) delete next.ksvxFrames;
+  if ("ksvxDoc" in next) delete next.ksvxDoc;
+  return next;
 }

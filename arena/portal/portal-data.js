@@ -22,6 +22,32 @@ export const LEGACY_ROUTE_REDIRECTS = Object.freeze({
 
 export const HIGHEST_VERIFIED_CLIENT_DATE = "2026-11-26";
 export const MAX_ACTIVE_BATTLE_POOL = 32;
+export const STAR_INVITATIONAL_DELAY_DAYS = 60;
+export const BATTLE_OBSERVATION_MAX_HZ = 60;
+export const BATTLE_KEY_DECISION_INTERVAL_MS = 32;
+export const ENTRY_TYPES = Object.freeze(["model", "human"]);
+export const HUMAN_SKILL_LEVELS = Object.freeze(["pro", "veteran", "enthusiast"]);
+
+/**
+ * Single-source reversible hide list for portal UI simplification.
+ * Backend API/CLI keys (`weekly_tt`, `classic_tt`, `battle_classic`) stay compatible;
+ * removing IDs from this set re-enables the corresponding tabs, event rows, and track panels.
+ */
+export const HIDDEN_PORTAL_BOARD_IDS = new Set([
+  "tt_weekly_3",
+  "tt_classic_12",
+  "battle_classic_12",
+]);
+
+export function isPortalBoardHidden(boardId, hiddenSet = HIDDEN_PORTAL_BOARD_IDS) {
+  if (!boardId || !hiddenSet || typeof hiddenSet.has !== "function") return false;
+  return hiddenSet.has(String(boardId));
+}
+
+export function filterVisiblePortalBoards(items, hiddenSet = HIDDEN_PORTAL_BOARD_IDS) {
+  if (!Array.isArray(items)) return [];
+  return items.filter((item) => !item || !item.id || !isPortalBoardHidden(item.id, hiddenSet));
+}
 
 export const SEASON_STATUS = Object.freeze({
   currentPhaseId: "phase0",
@@ -146,16 +172,46 @@ export function computeScheduleSnapshot(phases, nowMs = Date.now(), timeline = S
   };
 }
 
+export function computeStarInvitationalSnapshot(
+  nowMs = Date.now(),
+  timeline = SEASON_SCHEDULE_TIMELINE,
+  delayDays = STAR_INVITATIONAL_DELAY_DAYS
+) {
+  const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const phase1StartMs =
+    timeline && timeline.phase1 && timeline.phase1.startAt
+      ? Date.parse(timeline.phase1.startAt)
+      : NaN;
+  const days = Number.isFinite(Number(delayDays)) ? Math.max(0, Math.round(Number(delayDays))) : 60;
+  const startAtMs = Number.isFinite(phase1StartMs) ? phase1StartMs + days * 24 * MS_PER_HOUR : NaN;
+  const reached = Number.isFinite(startAtMs) ? now >= startAtMs : false;
+  const remaining =
+    Number.isFinite(startAtMs) && !reached
+      ? splitRemainingDaysHours(startAtMs - now)
+      : { totalHours: 0, days: 0, hours: 0 };
+  return {
+    daysFromStart: days,
+    startAtMs,
+    dateMmDd: Number.isFinite(startAtMs) ? formatUtc8MonthDay(startAtMs) : "",
+    isoDate: Number.isFinite(startAtMs) ? formatUtc8IsoDate(startAtMs) : "",
+    reached,
+    remaining,
+  };
+}
+
 export const REGISTRATION_RULES_SUMMARY = Object.freeze(ZH.leaderboard.registrationRules);
 export const SEASON_PHASES = Object.freeze(ZH.seasonPhases);
 export const ENGINES = Object.freeze(ZH.engines);
 export const TAS_FILTERS = Object.freeze(ZH.tasFilters);
-export const TIME_TRIAL_BOARDS = Object.freeze(ZH.timeTrialBoards);
-export const BATTLE_BOARDS = Object.freeze(ZH.battleBoards);
+export const ALL_TIME_TRIAL_BOARDS = Object.freeze(ZH.timeTrialBoards);
+export const ALL_BATTLE_BOARDS = Object.freeze(ZH.battleBoards);
+export const TIME_TRIAL_BOARDS = Object.freeze(filterVisiblePortalBoards(ZH.timeTrialBoards));
+export const BATTLE_BOARDS = Object.freeze(filterVisiblePortalBoards(ZH.battleBoards));
 export const TIER_LADDER = Object.freeze(ZH.tiers);
 export const HOME_HIGHLIGHTS = Object.freeze(ZH.home.highlights);
 export const CORE_RULES_GROUPS = Object.freeze(ZH.rules.coreRules);
-export const RULES_EVENTS = Object.freeze(ZH.rules.events);
+export const ALL_RULES_EVENTS = Object.freeze(ZH.rules.events);
+export const RULES_EVENTS = Object.freeze(filterVisiblePortalBoards(ZH.rules.events));
 export const CLASSIC_SPEED_TRACKS = Object.freeze(ZH.rules.classicTracks);
 export const HARD_SPEED_TRACKS = Object.freeze(ZH.rules.hardTracks);
 

@@ -37,8 +37,8 @@ const STATIONARY_SPEED_MPS = 0.25;
 const SHARP_CORNER_COS_DAMP = 0.35;
 const OVERSHOOT_SPEED_RATIO = 2.8;
 const MAX_SQUAD_OFFSET_RAD = Math.PI * 0.25;
-const KSV_STEER_YAW_GAIN = 0.28;
-const KSV_STEER_MAX_RAD = 0.55;
+const KSV_STEER_YAW_GAIN = 0.12;
+const KSV_STEER_MAX_RAD = (10.0 * Math.PI) / 180;
 
 function clamp01(value) {
   return value < 0 ? 0 : (value > 1 ? 1 : value);
@@ -189,6 +189,34 @@ export class GhostPlayback {
       this.flags[i] = frame.flags;
       this.reserved[i] = frame.reserved || 0;
     }
+    this.exceedFlags = null;
+    if (record.exceedFlags && record.exceedFlags.length >= count) {
+      this.exceedFlags = record.exceedFlags instanceof Uint8Array
+        ? record.exceedFlags
+        : Uint8Array.from(record.exceedFlags.slice(0, count), (v) => (v ? 1 : 0));
+    } else if (Array.isArray(record.ksvxExtra) && record.ksvxExtra.length === count) {
+      const arr = new Uint8Array(count);
+      let any = false;
+      for (let i = 0; i < count; i += 1) {
+        const ex = record.ksvxExtra[i];
+        if (Array.isArray(ex) && ex[7]) {
+          arr[i] = 1;
+          any = true;
+        }
+      }
+      if (any) this.exceedFlags = arr;
+    } else if (Array.isArray(record.ksvxFrames) && record.ksvxFrames.length === count) {
+      const arr = new Uint8Array(count);
+      let any = false;
+      for (let i = 0; i < count; i += 1) {
+        const kf = record.ksvxFrames[i];
+        if (Array.isArray(kf) && kf[19]) {
+          arr[i] = 1;
+          any = true;
+        }
+      }
+      if (any) this.exceedFlags = arr;
+    }
     this._cursor = 0;
     this._cursorTime = 0;
 
@@ -200,6 +228,7 @@ export class GhostPlayback {
     const useCubic = count >= 3 &&
       (interpOpt === "cubic" || (interpOpt === "auto" && autoCubic));
     this.interpolationMode = useCubic ? "cubic" : "linear";
+    this._useLinearHermiteZ = !useCubic && interpOpt !== "linear" && !this._isKsvRecord;
 
     this._spanBreak = null;
     this._spanTeleport = null;
@@ -269,7 +298,8 @@ export class GhostPlayback {
     const squadA = new Float32Array(spanCount * 4);
     const squadB = new Float32Array(spanCount * 4);
     const angVel = new Float32Array(n * 3);
-    const smoothSteer = this._isKsvRecord ? new Float32Array(n) : null;
+    const hasRecordedKsvSteer = Boolean(this.record && this.record.ksvMeta && this.record.ksvMeta.hasStatusSteer);
+    const smoothSteer = (this._isKsvRecord && !hasRecordedKsvSteer) ? new Float32Array(n) : null;
     const ksvTf = this.record && this.record.ksvMeta && this.record.ksvMeta.trackTransform;
     const steerYawSign = this.coordinateFrame === COORDINATE_FRAME_NATIVE
       ? -1
@@ -367,9 +397,16 @@ export class GhostPlayback {
               }
             }
 
-            // Z: Fritsch-Carlson PCHIP monotone cubic Hermite (no ramp dip or landing bounce).
+            // Z: exact parabolic Lagrange tangent on monotonic airborne arcs so
+            // ballistic free-fall & landing impact speeds stay accurate; otherwise
+            // Fritsch-Carlson PCHIP monotone cubic Hermite (no ramp dip/overshoot).
+            const isAirborneNode = (this.flags[i] & GHOST_FLAGS.grounded) === 0;
             if (sz0 * sz1 <= 0) {
               posTangents[i3 + 2] = 0;
+            } else if (isAirborneNode) {
+              const rawAirZ = (dt1 * sz0 + dt0 * sz1) / (dt0 + dt1);
+              const maxAirZ = 1.6 * Math.min(Math.abs(sz0), Math.abs(sz1));
+              posTangents[i3 + 2] = Math.sign(rawAirZ) * Math.min(Math.abs(rawAirZ), maxAirZ);
             } else {
               const w0 = 2 * dt1 + dt0;
               const w1 = dt1 + 2 * dt0;
@@ -592,20 +629,65 @@ export class GhostPlayback {
         this.quaternions[j4], this.quaternions[j4 + 1],
         this.quaternions[j4 + 2], this.quaternions[j4 + 3],
       ];
+      const x0 = this.positions[i3];
+      const y0 = this.positions[i3 + 1];
+      const z0 = this.positions[i3 + 2];
+      const x1 = this.positions[j3];
+      const y1 = this.positions[j3 + 1];
+      const z1 = this.positions[j3 + 2];
+      const vz0 = this.velocities[i3 + 2];
+      const vz1 = this.velocities[j3 + 2];
+      let pz = lerp(z0, z1, alpha);
+      let vz = lerp(vz0, vz1, alpha);
+      // Bounded velocity-Hermite Z on sharp high-rate landing/jump spans so
+      // 30 Hz `.ksvx` tapes preserve suspension compression valleys without
+      // clipping or overshoot.
+      const h = (t1 - t0) / 1000;
+      if (
+        this._useLinearHermiteZ &&
+        index < this.count - 1 &&
+        h >= 0.005 &&
+        h <= 0.08 &&
+        Math.abs(vz1 - vz0) > 2.0 &&
+        Math.hypot(x1 - x0, y1 - y0, z1 - z0) < h * TELEPORT_SPEED_THRESHOLD_MPS
+      ) {
+        const u = alpha;
+        const u2 = u * u;
+        const u3 = u2 * u;
+        const h00 = 2 * u3 - 3 * u2 + 1;
+        const h10 = (u3 - 2 * u2 + u) * h;
+        const h01 = -2 * u3 + 3 * u2;
+        const h11 = (u3 - u2) * h;
+        const dh00 = (6 * u2 - 6 * u) / h;
+        const dh10 = 3 * u2 - 4 * u + 1;
+        const dh11 = 3 * u2 - 2 * u;
+        const rawZ = h00 * z0 + h10 * vz0 + h01 * z1 + h11 * vz1;
+        const loZ = Math.min(z0, z1) - 0.45;
+        const hiZ = Math.max(z0, z1) + 0.45;
+        pz = rawZ < loZ ? loZ : (rawZ > hiZ ? hiZ : rawZ);
+        const rawVz = dh00 * (z0 - z1) + dh10 * vz0 + dh11 * vz1;
+        const loVz = Math.min(vz0, vz1) - 8.0;
+        const hiVz = Math.max(vz0, vz1) + 8.0;
+        vz = rawVz < loVz ? loVz : (rawVz > hiVz ? hiVz : rawVz);
+      }
       position = [
-        lerp(this.positions[i3], this.positions[j3], alpha),
-        lerp(this.positions[i3 + 1], this.positions[j3 + 1], alpha),
-        lerp(this.positions[i3 + 2], this.positions[j3 + 2], alpha),
+        lerp(x0, x1, alpha),
+        lerp(y0, y1, alpha),
+        pz,
       ];
       orientation = slerpQuat(qa, qb, alpha);
       velocity = [
         lerp(this.velocities[i3], this.velocities[j3], alpha),
         lerp(this.velocities[i3 + 1], this.velocities[j3 + 1], alpha),
-        lerp(this.velocities[i3 + 2], this.velocities[j3 + 2], alpha),
+        vz,
       ];
       speed = lerp(this.speeds[index], this.speeds[nextIdx], alpha);
       steerAngle = lerp(this.steerAngles[index], this.steerAngles[nextIdx], alpha);
     }
+
+    const exceedActive = this.exceedFlags
+      ? Boolean(this.exceedFlags[alpha < 0.5 ? index : nextIdx])
+      : false;
 
     return {
       tMs: clamped,
@@ -616,6 +698,7 @@ export class GhostPlayback {
       speed,
       steerAngle,
       ...flagsToSnapshot(baseFlags),
+      exceedActive,
       hasHudTelemetry: hudBase.hasHudTelemetry,
       gaugeRatio: smoothGauge,
       nitroItems: hudBase.nitroItems,

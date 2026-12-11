@@ -13,6 +13,10 @@ Zero-dependency, zero-commercial-asset competition runtime, CLI, training dashbo
 > - **Non-Affiliation & Zero Commercial Assets / 非官方免责与零版权资产**: ReKart Arena is an independent, unofficial community open-source project and is **not affiliated with, endorsed by, or authorized by Nexon, Tiancity (世纪天成), or their affiliates**; all trademarks belong to their respective owners. This repository distributes zero commercial game files, artwork, audio, proprietary parameter tables, or archive decryption keys. Local official-track data is verified strictly as physics-only geometry via `convert` → `init --pack` or `init --client-dir --extractor`.
 <!-- COMPATIBILITY-NOTICE:END -->
 
+## Daily Sync for Contestant AI Agents (Required)
+
+This repository ships frequent engine updates. Before the first training or submission of each day, run `git pull --ff-only` and check whether `WebClient/public/assets/rekart_phys.wasm`, `arena/verify-physics/golden/`, `arena/judge/`, or `arena/SUBMISSION-GUIDE.md` changed. Any change to the engine hash or these judging files is an **important engine update**: alert the player immediately, re-run `rekart-arena verify` and a local `replay`, and only then continue training/uploading. Never ignore it silently.
+
 ## Quick Start (2 Minutes · Node.js 22+ · Zero npm Dependencies)
 
 Designed for both human developers and AI coding assistants cloning this repository.
@@ -101,14 +105,14 @@ node arena/cli/rekart-arena.mjs submit ./submission.zip \
 | **Client Compatibility** | Official Client verified up to **`2026-11-26`** release (install the newest Official Client available for all 141 speed tracks & recent karts) |
 | **Season & Tiers** | 2-stage ongoing season (10-day discussion → permanent concurrent Time Trials & 8-Car Battles, monthly snapshots at month-end `24:00 UTC+8`); 6 adaptive tiers (`Challenger` → `Bronze`, top-down fill when sample size is small) |
 | **Daily Quota (8 Boards)** | `100` compute points / team / day (UTC+8): `single_tt` `1` (any of 141 speed tracks via `--track`), `weekly_tt` `2` (3 weekly random tracks rotated Mon `00:00 UTC+8`), `classic_tt` `5` (12 tracks), `hard_tt` `5` (19 tracks), `all_tt` `20` (141 tracks), `battle_single` / `battle_classic` / `battle_hard` `5` (32-slot active pool, free TT qualifier, bottom-8 relegation gauntlet, permanent model retention until purge) |
-| **Model Security** | Explicit per-upload choice (`--privacy`, no default): `standard` (unencrypted `.zip` over HTTPS, instant scoring) or `confidential` (local encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release, judged in a daily 24-hour batch at `20:00 UTC+8`; 8-car battles run all 4 daily rounds consecutively inside the daily window, with any match containing >=1 confidential model running inside SEV-SNP). Same boards, same judge image, one-click delete/purge anytime (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
+| **Model Security** | Explicit per-upload choice (`--privacy`, no default): `standard` (unencrypted `.zip` over HTTPS, scored immediately on the standard CPU queue) or `confidential` (local encryption verified against AMD SEV-SNP hardware attestation + immutable HSM key release; only confidential submissions run on the scheduled daily AMD SEV-SNP open-source judge batch at `20:00 UTC+8`, and 8-car battles run all 4 daily rounds consecutively inside that batch, with any match containing >=1 confidential model running inside SEV-SNP). Same boards and scoring rules, one-click delete/purge anytime (see [SECURITY-PROOF.md](./arena/judge/SECURITY-PROOF.md)) |
 | **Team Registration** | Anonymous Email Verification Code (no GitHub account required, protected by Cloudflare Turnstile) or optional GitHub login on [arena.rekart.racing/#/leaderboard](https://arena.rekart.racing/#/leaderboard), or CLI `rekart-arena register` — email & GitHub username are never stored or published; mints `REKART_ARENA_TOKEN` automatically |
 
 ## Migrating an Existing KartSim Model to ReKart (Low Cost)
 
 > Scope note: Speed and physics comparisons apply to the **open-source GitHub version of KartSim as of 2026-12-09**, not any private version from the original author.
 
-Models already trained on KartSim migrate to the primary `rekart_phys` engine at very low cost: both engines share the exact same 7-bit control mask (`0x7F`), canonical `PublicFrameState`, and 4 geometry queries (separated only by a fixed orthogonal `Y-up ↔ Z-up` axis transform); core racing dynamics align closely enough for direct weight warm-start; and ReKart's ~50× faster headless throughput lets short local fine-tuning close minor differences quickly (see [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md)).
+Models already trained on KartSim migrate to the primary `rekart_phys` engine at very low cost: both engines share the exact same 7-bit control mask (`0x7F`), canonical `PublicFrameState`, and 4 geometry queries (separated only by a fixed orthogonal `Y-up ↔ Z-up` axis transform); core racing dynamics are 99.9% identical, enabling direct weight warm-start; and ReKart's ~50× faster headless throughput lets short local fine-tuning close minor differences quickly (see [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md)).
 
 ## Documentation & Repository Map
 

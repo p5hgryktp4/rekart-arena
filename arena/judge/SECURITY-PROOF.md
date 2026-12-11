@@ -13,7 +13,7 @@
 | **激活门槛（严禁静默降级）** | 必须显式传 CLI `--privacy standard` 且请求体显式携带 `privacyMode: "standard"` + 布尔 `standardPrivacyAcknowledged: true` | 必须显式传 CLI `--privacy confidential`（旧版省略 `privacyMode` 的客户端亦**强制按 `confidential` 处理**，绝不静默当明文接收） |
 | **网关与存储隔离** | 校验合法 `.zip` 头（`PK\x03\x04`）与 `packageSha256`，落盘至独立前缀 `standard/<submissionId>/submission.zip` 或 `pkg_bin:<id>:<idx>` | 100% fail-closed 拒收任何明文 ZIP（含 JSON 载荷、分块 Part 0 与 R2 前 4 字节范围校验），落盘至独立前缀 `cipher/<submissionId>/payload.bin` 或 `cipher_bin:<id>:<idx>` |
 | **执行硬件与出分时效** | 普通标准 CPU 评测机，**提交即排队跑分**（`queueTier: standard_instant`）；主办方服务器可接触模型（承诺不外泄、不二次分发，但无硬件级防窥证明） | 按需拉起多核 AMD SEV-SNP 机密 VM，**每 24 小时定时批处理**（每日 1 批：`20:00 UTC+8`，`queueTier: confidential_batch_24h`）；向不可变 Season Key Vault / Managed HSM 提交硬件证明按需解封，仅在加密内存中解密运行，批次结束立即内存清零并销毁机密 VM |
-| **8 车对抗赛与公平性** | 与机密通道共用**同一榜单、同一开源 Judge 镜像、同一 `rekart_phys.wasm` 与锁定版 `onnxruntime-node`（`intraOpNumThreads=1`）**，同榜同分；8 车对抗赛合并至每日 `20:00 UTC+8` 批次连跑 4 轮 | 只要同场 8 车中含 **≥ 1 辆** `confidential` 模型，**整局自动在 SEV-SNP 机密批次内运行**（同场未加密模型一并进入隔离单车沙箱参赛），严禁将机密模型拉出加密内存 |
+| **8 车对抗赛与公平性** | 两条通道使用**同一榜单、同一评分规则、同一 `rekart_phys.wasm` 与锁定版 `onnxruntime-node`（`intraOpNumThreads=1`）**；标准通道由普通 CPU 即时队列评测。8 车对抗赛统一在每日 `20:00 UTC+8` 批次连跑 4 轮，不含加密模型时不启动 SEV-SNP 评测机 | 同场 8 车中含 **≥ 1 辆** `confidential` 模型时，**整局自动在每日 `20:00 UTC+8` 定时启动的 AMD SEV-SNP 开源评测机内运行**（同场未加密模型一并进入隔离单车沙箱参赛），严禁将机密模型拉出加密内存 |
 | **删除与清零** | 随时支持 `DELETE /v1/submissions/:id` 或 `POST /v1/teams/:team/purge` 一键彻底删除 | 随时支持 `DELETE /v1/submissions/:id` 或 `POST /v1/teams/:team/purge` 一键永久销毁密文包 |
 
 > **AI 助手防误传护栏**：`rekart-arena upload` 严禁设置 `--privacy` 默认值或环境变量隐式回退；省略时必以 `PRIVACY_MODE_REQUIRED` 报错退出，强制提示 AI 助手先征求参赛者确认。
@@ -66,13 +66,36 @@
 
 ---
 
-## 3. 本地可运行的协议与攻击拦截验证
+## 3. GCP AMD SEV-SNP 定时批处理架构与 `/v1/judge/confidential/*` 隔离通道
 
-本仓库已内置完整的协议与越权拒绝测试套件，任何人可直接运行核对：
+阶段 1 开启机密通道后，云端批处理运行栈由以下开源组件组成，与标准通道在密钥、队列和接口上完全物理隔离：
+
+1. **独立网关端点与双密钥隔离（`arena/api/worker.mjs`）**
+   - 机密队列使用独立 KV 键 `judge_queue:confidential`，认证强制使用独立密钥 `CONFIDENTIAL_JUDGE_SECRET`（未配置或与 `JUDGE_RUNNER_SECRET` 相同均直接 fail-closed 返回 `503`，被入侵的标准评测机无法读取任何密文或写入机密结果）。
+   - 端点严格跨通道拒止与度量值双锚定：
+     - `POST /v1/judge/confidential/claim`：仅认领 `confidential` 密文任务（有界租约与重试上限）。
+     - `GET /v1/judge/confidential/submissions/:id/envelope`：拒绝标准包（`403 STANDARD_PACKAGE_FORBIDDEN`），原生支持 `kv-json`、`kv-binary` 与 `r2` 三种后端零内存放大流式拉取（二进制后端仅持久化白名单精简加密头 `<= 6 KiB`，通过 `X-Envelope-Header-Base64` + `application/octet-stream` 传输）。
+     - `POST /v1/judge/confidential/submissions/:id/result`：拒绝标准包（`403`）、校验租约归属（`409 JUDGE_LEASE_LOST`）并直接写入同一公平排行榜与对抗池。
+     - `POST /v1/judge/confidential/attestation/publish`：强制解码并校验原始 `>= 1184` 字节 AMD SEV-SNP 硬件报告（校验策略位 `debugDisabled` 与字节 144..192 `launchMeasurementSha384` 一致性）后写入 `confidential:active_attestation`；当网关处于 `ENCLAVE_MODE=sev_snp_live` 时，未发布实机证明即 fail-closed 返回 `503 LIVE_ATTESTATION_NOT_PUBLISHED`（绝不静默回退静态公钥），发布后 `GET /v1/attestation` 原样透传硬件报告与公钥并叠加新鲜客户端 `nonce` 与网关 Ed25519 签名。
+   - 信封上传与评测端均独立强校验 `SHA-256` 与 `SHA-384` 双度量（AND 逻辑，任一不匹配即拒绝），并在解封前对 GCM 认证头（AAD）内的度量值与公钥指纹做二次核验，杜绝网关篡改外层明文头绕过校验。
+2. **机密批处理消费端（`arena/judge/judge-confidential-cli.mjs`）**
+   - `--mode gcp-sev-snp`：强制要求 Cloud KMS 密钥为 `protectionLevel === "HSM"` 的 `RSA_DECRYPT_OAEP_{2048,3072,4096}_SHA256` 密钥；阶段 1 正式“对主办方盲解”生产模式通过 **GCP Confidential Space + Workload Identity Pool（`GCP_WIP_AUDIENCE`）** 经 STS 交换硬件签名令牌，由 Cloud KMS IAM 条件强制锁定 `hwmodel == "GCP_AMD_SEV_SNP" && dbgstat == "disabled-since-boot" && image_digest == <pinned>` 后仅在加密内存解封 32 字节会话密钥（纯 GCE 服务账号模式仅限私有联调，不宣称防主办方）；密文解包前内置防 ZIP 炸弹预过滤器，静态/ONNX 审计与 `runTimeTrialEvent` 全程在内存（及纯内存 `tmpfs /run/submission`）完成，`finally` 无条件覆写清零全部明文/密文缓冲（`diskWrites = 0`）。
+   - `--mode local-sim`：在 CI 与本地以模拟 SEV-SNP 签名器 + Season Key Vault 完整跑通“加密上传 → 机密队列 → 内存解封评测 → 榜单更新”闭环。
+3. **每日 20:00 UTC+8 按需即焚 CVM（`arena/judge/gcp-sev-snp/`）**
+   - `launch-daily-batch.sh` + `cvm-bootstrap.sh` + `judge-confidential-gcp.yml`：每日 `20:00 UTC+8`（`cron: 0 12 * * *`）经 OIDC Workload Identity 拉起临时 `c3d-standard-16` / `n2d-standard-16`（`--confidential-compute-type=SEV_SNP --shielded-secure-boot --shielded-vtpm --maintenance-policy=TERMINATE`），全部元数据进行严格正则白名单与自定义分隔符校验，所有业务逻辑均在按 `@sha256:` 固定摘要拉取并二次校验的开源容器内运行（宿主机零 `node`/`gcloud`/`gsutil` 依赖，令牌通过 `curl -K -` 标准输入传递），退出时由 `trap ... EXIT` 清零 tmpfs、关机并带 3 次重试无条件销毁实例（空闲成本 `$0`）。详见 `arena/judge/gcp-sev-snp/README.md`。
+
+---
+
+## 4. 本地可运行的协议与攻击拦截验证
+
+本仓库已内置完整的协议、跨通道越权拒绝与机密全链路闭环测试套件，任何人可直接运行核对：
 
 ```sh
-# 运行全部 10 项评测机安全套件（含 SHA-256/SHA-384 证明、跨日重启 KMS 解密、7 类伪造/未证明节点拒解、6 类恶意沙盒击杀）
+# 1. 运行评测机安全与机密通道全链路套件（含 SHA-256/SHA-384 证明、跨日 KMS、7 类伪造节点拒解、6 类恶意沙盒击杀、local-sim 机密上传->解封->出分->榜单闭环）
 node arena/judge/test-judge.mjs
+
+# 2. 运行双通道网关隔离测试套件（含标准/机密密钥隔离、跨通道 403、kv-json/kv-binary/r2 信封流式拉取、attestation/publish、KV 操作上限校验）
+node arena/api/test-api.mjs
 ```
 
-> **开发态与线上态透明说明**：当前仓库内的 `createSimulatedSevSnpSigner()` 与 `createAttestedSeasonKeyVault()` 用于本地离线可复现测试与协议回归；阶段 1 正式云端上线时，将切换为真实云端 AMD SEV-SNP `/dev/sev-guest` VCEK 证书链与不可变 Managed HSM 密钥释放端点，并公开实机证明端点与密钥属性证明供全体参赛者独立核验。
+> **开发态与线上态透明说明**：本地回归套件使用 `createSimulatedSevSnpSigner()` 与 `createAttestedSeasonKeyVault()` 离线复现协议闭环；阶段 1 正式云端上线时，通过 `arena/judge/gcp-sev-snp/` 运行真实 GCP AMD SEV-SNP `/dev/sev-guest` VCEK 证书链与不可导出 Cloud KMS HSM 密钥释放，并切换 `ENCLAVE_MODE = "sev_snp_live"` 公开实机证明端点与密钥属性证明供全体参赛者独立核验。

@@ -13,14 +13,19 @@ import {
   normalizeLocale,
 } from "./i18n.js";
 import {
+  HIDDEN_PORTAL_BOARD_IDS,
+  HUMAN_SKILL_LEVELS,
   LEGACY_ROUTE_REDIRECTS,
   PORTAL_ROUTES,
   SEASON_SCHEDULE_TIMELINE,
   SEASON_STATUS,
   computeScheduleSnapshot,
+  computeStarInvitationalSnapshot,
+  filterVisiblePortalBoards,
   formatUtc8DateRange,
   formatUtc8IsoDate,
   formatUtc8MonthDay,
+  isPortalBoardHidden,
 } from "./portal-data.js";
 import { SITE_CONFIG } from "./site-config.js";
 import {
@@ -44,6 +49,19 @@ function extLink(href, labelHtml, className = "", options = null) {
   return `<a${cls} href="${esc(href)}" target="_blank" rel="${rel}">${labelHtml}</a>`;
 }
 
+function isSafeExternalHttpUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s || /[\u0000-\u001f\u007f\s]/.test(s) || !/^https?:\/\/[^/\s?#]+/i.test(s)) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (!u.hostname || u.username || u.password) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveRouteFromHash(hash) {
   const raw = String(hash || "#/").trim();
   const clean = raw.replace(/^#/, "").replace(/\/+$/, "") || "/";
@@ -60,9 +78,10 @@ function getRouteHashById(routeId) {
   return found ? found.hash : "#/";
 }
 
-function renderCodeBox(command, label, copyLabel) {
+function renderCodeBox(command, label, copyLabel, options = null) {
+  const inline = Boolean(options && options.inline);
   return `
-    <div class="code-box">
+    <div class="code-box${inline ? " is-inline" : ""}">
       <div class="code-bar">
         <span>${esc(label)}</span>
         <button type="button" class="copy-btn" data-copy-code>${esc(copyLabel)}</button>
@@ -312,8 +331,10 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   const selectedSingleTrackId = options.selectedSingleTrackId || "village_R01";
   const scoredSingleTrackIds = options.scoredSingleTrackIds || [];
 
-  const ttBoards = Array.isArray(t.timeTrialBoards) ? t.timeTrialBoards : [];
-  const battleBoards = Array.isArray(t.battleBoards) ? t.battleBoards : [];
+  const hiddenBoards =
+    options.hiddenBoardIds instanceof Set ? options.hiddenBoardIds : HIDDEN_PORTAL_BOARD_IDS;
+  const ttBoards = filterVisiblePortalBoards(t.timeTrialBoards, hiddenBoards);
+  const battleBoards = filterVisiblePortalBoards(t.battleBoards, hiddenBoards);
   const allBoards = [
     ...ttBoards.map((b) => ({ ...b, kind: "tt" })),
     ...battleBoards.map((b) => ({ ...b, kind: "battle" })),
@@ -434,7 +455,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           <div class="lb-stage-context">
             ${renderSingleTrackPicker(trackPools, selectedSingleTrackId, t, scoredSingleTrackIds)}
           </div>
-        ` : activeBoard.id === "tt_weekly_3" ? `
+        ` : activeBoard.id === "tt_weekly_3" && !isPortalBoardHidden("tt_weekly_3", hiddenBoards) ? `
           <div class="lb-stage-context">
             ${renderCompactWeeklyStrip(weeklyTracks, t)}
           </div>
@@ -480,12 +501,13 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   `;
 
   if (collapsible) {
+    const subText = expanded ? (lb.boardsSub || "") : collapsedHint;
     return `
       <section class="section leaderboard-collapsible ${expanded ? "is-expanded" : "is-collapsed"}" id="leaderboardSection" data-collapsed="${expanded ? "false" : "true"}">
         <div class="leaderboard-collapse-bar">
           <div>
             <h2 class="section-title">${esc(lb.boardsTitle)}</h2>
-            <p class="section-sub">${expanded ? esc(lb.boardsSub) : esc(collapsedHint)}</p>
+            ${subText ? `<p class="section-sub">${esc(subText)}</p>` : ""}
           </div>
           <button
             type="button"
@@ -508,7 +530,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
       <div class="section-header">
         <div>
           <h2 class="section-title">${esc(lb.boardsTitle)}</h2>
-          <p class="section-sub">${esc(lb.boardsSub)}</p>
+          ${lb.boardsSub ? `<p class="section-sub">${esc(lb.boardsSub)}</p>` : ""}
         </div>
       </div>
       ${boardBodyHtml}
@@ -530,6 +552,27 @@ export function maskEmailForDisplay(email) {
   const domain = clean.slice(at + 1);
   const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
   return `${visible}***@${domain}`;
+}
+
+function renderDivisionChoiceFieldset({ fieldsetId, radioName, selectedEntryType, required = false, lb }) {
+  const reqAttr = required ? " required" : "";
+  return `
+    <fieldset class="oauth-field oauth-choice-fieldset" id="${esc(fieldsetId)}">
+      <legend class="oauth-legend">${esc(lb.registerFieldDivision)}</legend>
+      <div class="division-choice-grid">
+        <label class="division-choice-card${selectedEntryType === "model" ? " is-selected" : ""}">
+          <input type="radio" name="${esc(radioName)}" value="model"${reqAttr}${selectedEntryType === "model" ? " checked" : ""} />
+          <span class="division-choice-title">${esc(lb.registerDivisionModelTitle)}</span>
+          <span class="division-choice-desc">${esc(lb.registerDivisionModelDesc)}</span>
+        </label>
+        <label class="division-choice-card is-human-option${selectedEntryType === "human" ? " is-selected" : ""}">
+          <input type="radio" name="${esc(radioName)}" value="human"${reqAttr}${selectedEntryType === "human" ? " checked" : ""} />
+          <span class="division-choice-title">${esc(lb.registerDivisionHumanTitle)}</span>
+          <span class="division-choice-desc">${esc(lb.registerDivisionHumanDesc)}</span>
+        </label>
+      </div>
+    </fieldset>
+  `;
 }
 
 function renderRegisteredTeamsSection(state, siteConfig, t) {
@@ -568,6 +611,36 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
       : authMethod === "github"
         ? (lb.registerSignedInGitHubBadge || lb.registerSignedInBadge)
         : lb.registerSignedInBadge;
+  const selectedEntryType =
+    state && (state.registerEntryType === "model" || state.registerEntryType === "human")
+      ? state.registerEntryType
+      : "";
+  const selectedSkillLevel =
+    state && HUMAN_SKILL_LEVELS.includes(state.registerSkillLevel)
+      ? state.registerSkillLevel
+      : "";
+  const teamDraft = state && state.registerTeamDraft ? String(state.registerTeamDraft) : "";
+  const bioDraft = state && state.registerBioDraft ? String(state.registerBioDraft) : "";
+  const rulesDraft = Boolean(state && state.registerRulesAccepted);
+  const teamFieldLabel =
+    selectedEntryType === "human"
+      ? lb.registerFieldTeamHuman
+      : selectedEntryType === "model"
+        ? lb.registerFieldTeamModel
+        : lb.registerFieldTeam;
+  const bioFieldLabel = selectedEntryType === "human" ? lb.registerFieldBioHuman : lb.registerFieldBio;
+  const bioFieldPlaceholder =
+    selectedEntryType === "human" ? lb.registerFieldBioHumanPlaceholder : lb.registerFieldBioPlaceholder;
+  const submitLabel = selectedEntryType === "human" ? lb.registerSubmitBtnHuman : lb.registerSubmitBtn;
+  const skillLabelOf = (skill) => (lb.skillLabels && skill && lb.skillLabels[skill]) || "";
+  const renderDivisionBadge = (entry) => {
+    const isHuman = entry && entry.entryType === "human";
+    if (!isHuman) {
+      return `<span class="team-pill is-model">${esc(lb.divisionModel)}</span>`;
+    }
+    const skillText = skillLabelOf(entry.skillLevel);
+    return `<span class="team-pill is-human">${esc(lb.divisionHuman)}</span>${skillText ? ` <span class="team-skill-tag">${esc(skillText)}</span>` : ""}`;
+  };
 
   return `
     <section class="section" id="registeredTeamsSection">
@@ -592,6 +665,7 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             <thead>
               <tr>
                 <th scope="col">${esc(lb.colTeamSlug)}</th>
+                <th scope="col">${esc(lb.colDivision)}</th>
                 <th scope="col">${esc(lb.colStatus)}</th>
                 <th scope="col">${esc(lb.colDate)}</th>
               </tr>
@@ -605,6 +679,7 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
                       <div><code>${esc(team.teamSlug)}</code></div>
                       ${team.bio ? `<div class="team-bio">${esc(team.bio)}</div>` : ""}
                     </th>
+                    <td>${renderDivisionBadge(team)}</td>
                     <td><span class="team-pill is-ok">${esc(lb.statusPassed)}</span></td>
                     <td>${esc(dateStr)}</td>
                   </tr>
@@ -637,6 +712,14 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
           <ul class="register-rules">
             ${lb.registrationRules.map((line) => `<li>${esc(line)}</li>`).join("")}
           </ul>
+
+          ${renderDivisionChoiceFieldset({
+            fieldsetId: "preAuthDivisionGroup",
+            radioName: "preAuthEntryType",
+            selectedEntryType,
+            required: false,
+            lb,
+          })}
 
           <div class="email-otp-box" id="emailOtpBox">
             ${emailOtpStep === "verify" ? `
@@ -691,21 +774,44 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
           </div>
 
           <form class="oauth-reg-form" id="oauthRegisterForm">
+            ${renderDivisionChoiceFieldset({
+              fieldsetId: "oauthDivisionGroup",
+              radioName: "entryType",
+              selectedEntryType,
+              required: true,
+              lb,
+            })}
+
             <div class="oauth-field">
-              <label for="oauthTeamInput">${esc(lb.registerFieldTeam)}</label>
-              <input type="text" id="oauthTeamInput" name="team" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}" placeholder="apex-racer-01" autocomplete="off" />
+              <label for="oauthTeamInput">${esc(teamFieldLabel)}</label>
+              <input type="text" id="oauthTeamInput" name="team" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}" placeholder="${selectedEntryType === "human" ? "RacerName" : "apex_racer_01"}" value="${esc(teamDraft)}" autocomplete="off" />
               <span class="oauth-field-hint">${esc(lb.registerFieldTeamHint)}</span>
             </div>
+
+            ${selectedEntryType === "human" ? `
+              <fieldset class="oauth-field oauth-choice-fieldset" id="oauthSkillGroup">
+                <legend class="oauth-legend">${esc(lb.registerFieldSkill)}</legend>
+                <div class="skill-choice-row">
+                  ${HUMAN_SKILL_LEVELS.map((lvl) => `
+                    <label class="skill-choice-pill${selectedSkillLevel === lvl ? " is-selected" : ""}">
+                      <input type="radio" name="skillLevel" value="${esc(lvl)}" required${selectedSkillLevel === lvl ? " checked" : ""} />
+                      <span>${esc(skillLabelOf(lvl) || lvl)}</span>
+                    </label>
+                  `).join("")}
+                </div>
+              </fieldset>
+            ` : ""}
+
             <div class="oauth-field">
-              <label for="oauthBioInput">${esc(lb.registerFieldBio)}</label>
-              <input type="text" id="oauthBioInput" name="bio" maxlength="160" placeholder="${esc(lb.registerFieldBioPlaceholder)}" autocomplete="off" />
+              <label for="oauthBioInput">${esc(bioFieldLabel)}</label>
+              <input type="text" id="oauthBioInput" name="bio" maxlength="160" placeholder="${esc(bioFieldPlaceholder)}" value="${esc(bioDraft)}" autocomplete="off" />
             </div>
             <label class="oauth-checkbox-row">
-              <input type="checkbox" id="oauthRulesCheck" name="rulesAccepted" required />
+              <input type="checkbox" id="oauthRulesCheck" name="rulesAccepted" required${rulesDraft ? " checked" : ""} />
               <span>${esc(lb.registerFieldRules)}</span>
             </label>
             <div class="form-actions">
-              <button type="submit" class="btn btn-primary" id="oauthSubmitBtn">${esc(lb.registerSubmitBtn)}</button>
+              <button type="submit" class="btn btn-primary" id="oauthSubmitBtn">${esc(submitLabel)}</button>
             </div>
           </form>
 
@@ -713,15 +819,21 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             <div class="my-teams-box" id="myTeamsBox">
               <div class="my-teams-title">${esc(lb.registerMyTeamsTitle)}</div>
               <div class="my-teams-list">
-                ${myTeams.map((mt) => `
-                  <div class="my-team-row">
-                    <div>
-                      <code>${esc(mt.teamSlug)}</code>
-                      ${mt.bio ? `<span class="oauth-field-hint"> · ${esc(mt.bio)}</span>` : ""}
+                ${myTeams.map((mt) => {
+                  const isHumanEntry = mt && mt.entryType === "human";
+                  return `
+                    <div class="my-team-row">
+                      <div class="my-team-meta">
+                        <code>${esc(mt.teamSlug)}</code>
+                        ${renderDivisionBadge(mt)}
+                        ${mt.bio ? `<span class="oauth-field-hint"> · ${esc(mt.bio)}</span>` : ""}
+                      </div>
+                      ${isHumanEntry
+                        ? `<button type="button" class="btn btn-ghost" data-edit-human="${esc(mt.teamSlug)}">${esc(lb.registerEditHumanBtn)}</button>`
+                        : `<button type="button" class="btn btn-ghost" data-issue-token="${esc(mt.teamSlug)}">${esc(lb.registerIssueTokenBtn)}</button>`}
                     </div>
-                    <button type="button" class="btn btn-ghost" data-issue-token="${esc(mt.teamSlug)}">${esc(lb.registerIssueTokenBtn)}</button>
-                  </div>
-                `).join("")}
+                  `;
+                }).join("")}
               </div>
             </div>
           ` : ""}
@@ -803,6 +915,7 @@ function renderLeaderboardView(state, siteConfig, t) {
         scoredSingleTrackIds: state.scoredSingleTrackIds || [],
         leaderboardEntries: state.leaderboardEntries || [],
         warmupRankOnly: state.leaderboardWarmupRankOnly,
+        hiddenBoardIds: state.hiddenBoardIds,
       })}
 
       ${renderRegisteredTeamsSection(state, siteConfig, t)}
@@ -827,7 +940,8 @@ function renderLeaderboardView(state, siteConfig, t) {
   `;
 }
 
-function renderScheduleSection(state, siteConfig, t) {
+function renderScheduleSection(state, siteConfig, t, options = null) {
+  const embedded = Boolean(options && options.embedded);
   const h = t.home;
   const st = h.scheduleStatus;
   const snap = computeScheduleSnapshot(
@@ -836,39 +950,25 @@ function renderScheduleSection(state, siteConfig, t) {
     state.timeline || SEASON_SCHEDULE_TIMELINE
   );
 
-  let summaryLine = "";
-  if (snap.activePhase) {
-    if (snap.activePhase.ongoing) {
-      summaryLine = st.summaryActiveOngoing(snap.activePhase.step, snap.activePhase.title);
-    } else {
-      const remText = st.activeRemaining(snap.activePhase.remaining.days, snap.activePhase.remaining.hours);
-      summaryLine = st.summaryActive(
-        snap.activePhase.step,
-        snap.activePhase.title,
-        remText,
-        snap.activePhase.days
-      );
-    }
-  } else if (snap.beforeAll && snap.phases[0]) {
-    const durText = st.durationText(snap.phases[0].remaining.days, snap.phases[0].remaining.hours);
-    summaryLine = st.summaryBeforeAll(durText);
-  } else if (snap.allEnded) {
-    summaryLine = st.summaryAllEnded;
-  }
-
   const discordTail = siteConfig.discordUrl
     ? `${esc(h.scheduleNoteOr)}${extLink(siteConfig.discordUrl, esc(h.scheduleNoteDiscord))}`
     : "";
-  const ruleSuffix =
-    snap.activePhase && snap.activePhase.id === "phase0"
-      ? ` ${esc(h.scheduleRuleExtension)}${extLink(siteConfig.discussionsUrl, esc(h.scheduleNoteLink))}${discordTail}${esc(h.scheduleNoteEnd)}`
-      : ` ${esc(h.scheduleCommunityBefore)}${extLink(siteConfig.discussionsUrl, esc(h.scheduleNoteLink))}${discordTail}${esc(h.scheduleCommunityEnd)}`;
+  const discussionNoteHtml = `${esc(h.scheduleNoteBefore)}${extLink(siteConfig.discussionsUrl, esc(h.scheduleNoteLink))}${discordTail}${esc(h.scheduleNoteEnd)}`;
 
-  return `
-    <section class="band-ceramic" id="scheduleSection">
-      <div class="container">
+  const inv = h.starInvitational;
+  const invSnap = computeStarInvitationalSnapshot(
+    state.nowMs !== undefined ? state.nowMs : Date.now(),
+    state.timeline || SEASON_SCHEDULE_TIMELINE
+  );
+  const invCountdown = inv
+    ? (invSnap.reached
+      ? inv.countdownReached
+      : inv.countdownPending(invSnap.remaining.days, invSnap.remaining.hours))
+    : "";
+
+  const innerHtml = `
         <div class="schedule-card">
-          <div class="section-header" style="margin-bottom:0;">
+          <div class="section-header">
             <h2 class="section-title">${esc(h.scheduleTitle)}</h2>
             <a class="card-link" href="#/rules">${esc(h.scheduleMoreLink)}</a>
           </div>
@@ -900,15 +1000,36 @@ function renderScheduleSection(state, siteConfig, t) {
                   <div class="schedule-seg-step">${esc(p.step)}${esc(stateTag)}</div>
                   <div class="schedule-seg-title">${esc(p.title)}</div>
                   <div class="schedule-seg-days">${esc(timeLabel)}</div>
+                  ${p.id === "phase0" ? `<div class="schedule-seg-note">${discussionNoteHtml}</div>` : ""}
                 </div>
               `;
             }).join("")}
           </div>
 
-          <p class="schedule-rule-note" id="scheduleLiveSummary">
-            <strong>${esc(summaryLine)}</strong>${ruleSuffix}
-          </p>
+          ${inv ? `
+            <div class="invitational-banner" id="scheduleInvitationalStrip">
+              <div class="invitational-banner-top">
+                <span class="invitational-badge">${esc(inv.badge)}</span>
+                <span class="invitational-meta">${esc(inv.datePrefix)}${esc(invSnap.dateMmDd)}${esc(inv.dateSuffix)} · <strong>${esc(invCountdown)}</strong></span>
+              </div>
+              <h3 class="invitational-title">${esc(inv.title)}</h3>
+              <div class="invitational-banner-main">
+                <p class="invitational-body">${esc(inv.body)}</p>
+                <a class="card-link invitational-link" href="#/leaderboard">${esc(inv.ctaRegister)}</a>
+              </div>
+            </div>
+          ` : ""}
         </div>
+  `;
+
+  if (embedded) {
+    return `<section class="home-schedule-panel" id="scheduleSection">${innerHtml}</section>`;
+  }
+
+  return `
+    <section class="band-ceramic" id="scheduleSection">
+      <div class="container">
+        ${innerHtml}
       </div>
     </section>
   `;
@@ -1040,13 +1161,6 @@ function renderDrivingDemoSection(t) {
               <h2 class="section-title">${esc(d.title)}</h2>
               <p class="section-sub">${esc(d.subtitle)}</p>
             </div>
-            <div class="driving-demo-controls">
-              <span class="demo-phase-pill" id="drivingDemoPhasePill" data-phase="drift">
-                <span class="demo-phase-dot" aria-hidden="true"></span>
-                <span id="drivingDemoPhaseLabel">${esc(d.phases.drift)}</span>
-              </span>
-              <button type="button" class="demo-toggle-btn" id="drivingDemoToggleBtn" aria-pressed="false">${esc(d.pauseBtn)}</button>
-            </div>
           </div>
 
           <div class="driving-stage" id="drivingDemoStage" data-driver="human">
@@ -1091,6 +1205,53 @@ function renderDrivingDemoSection(t) {
   `;
 }
 
+function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
+  const embedded = Boolean(options && options.embedded);
+  const vs = t.home && t.home.videoShowcase;
+  if (!vs) return "";
+  const rawWatchUrl = siteConfig && siteConfig.videoWatchUrl ? String(siteConfig.videoWatchUrl).trim() : "";
+  const watchUrl = isSafeExternalHttpUrl(rawWatchUrl) ? rawWatchUrl : "";
+
+  const innerHtml = `
+        <div class="video-showcase-head">
+          <h2 class="section-title">${esc(vs.title)}</h2>
+          ${watchUrl ? extLink(watchUrl, `${esc(vs.watchFullBtn)} <span aria-hidden="true">↗</span>`, "btn btn-ghost video-watch-link") : ""}
+        </div>
+
+        <div class="video-showcase-frame" id="homeShowcaseFrame">
+          <video
+            id="homeShowcaseVideo"
+            class="video-showcase-player"
+            src="./media/arena-highlight.mp4"
+            poster="./media/arena-highlight-poster.jpg"
+            controls
+            muted
+            playsinline
+            preload="metadata"
+            aria-label="${esc(vs.videoAria)}"
+          >${esc(vs.unsupportedText)}</video>
+          <div class="video-showcase-fallback" id="homeShowcaseFallback" hidden>
+            <div class="video-showcase-fallback-inner">
+              <span class="video-showcase-fallback-title">${esc(vs.fallbackTitle)}</span>
+              ${watchUrl ? extLink(watchUrl, `${esc(vs.watchFullBtn)} <span aria-hidden="true">↗</span>`, "btn btn-primary") : ""}
+            </div>
+          </div>
+        </div>
+  `;
+
+  if (embedded) {
+    return `<section class="home-video-panel" id="homeVideoSection">${innerHtml}</section>`;
+  }
+
+  return `
+    <section class="band-ceramic video-showcase-band" id="homeVideoSection">
+      <div class="container">
+        ${innerHtml}
+      </div>
+    </section>
+  `;
+}
+
 function renderOverviewView(state, siteConfig, t) {
   const activeEngine = state.activeEngine || "rekart";
   const activeTasFilter = state.tasFilter || "all";
@@ -1117,6 +1278,15 @@ function renderOverviewView(state, siteConfig, t) {
       </div>
     </section>
 
+    <section class="band-ceramic home-featured-band" id="homeFeaturedBand">
+      <div class="container">
+        <div class="home-featured-grid">
+          ${renderHomeVideoShowcaseSection(siteConfig, t, { embedded: true })}
+          ${renderScheduleSection(state, siteConfig, t, { embedded: true })}
+        </div>
+      </div>
+    </section>
+
     ${renderDrivingDemoSection(t)}
 
     <section class="band-obsidian spotlight-section" id="homeHighlights" data-dark-section>
@@ -1135,8 +1305,6 @@ function renderOverviewView(state, siteConfig, t) {
       </div>
     </section>
 
-    ${renderScheduleSection(state, siteConfig, t)}
-
     ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
       competitionStarted: true,
       competitionStage: "phase1",
@@ -1147,6 +1315,7 @@ function renderOverviewView(state, siteConfig, t) {
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
+      hiddenBoardIds: state.hiddenBoardIds,
     })}</div>` : ""}
   `;
 }
@@ -1313,13 +1482,23 @@ function renderRulesScheduleSection(state, siteConfig, t) {
     (state && state.timeline) || SEASON_SCHEDULE_TIMELINE
   );
   const gridClass = snap.phases.length === 2 ? "grid-2" : "grid-3";
+  const inv = r.starInvitational;
+  const invSnap = computeStarInvitationalSnapshot(
+    state && state.nowMs !== undefined ? state.nowMs : Date.now(),
+    (state && state.timeline) || SEASON_SCHEDULE_TIMELINE
+  );
+  const invTimeLabel = inv
+    ? (invSnap.reached
+      ? inv.countdownReached
+      : inv.countdownPending(invSnap.remaining.days, invSnap.remaining.hours))
+    : "";
 
   return `
       <section class="section" id="rulesScheduleSection">
         <div class="section-header">
           <div>
             <h2 class="section-title">${esc(r.whenTitle)}</h2>
-            <p class="section-sub">${esc(r.whenSub)}</p>
+            ${r.whenSub ? `<p class="section-sub">${esc(r.whenSub)}</p>` : ""}
           </div>
         </div>
         <div class="${gridClass}" id="rulesScheduleCards">
@@ -1352,6 +1531,20 @@ function renderRulesScheduleSection(state, siteConfig, t) {
             `;
           }).join("")}
         </div>
+        ${inv ? `
+          <article class="card phase-card invitational-phase-card" id="rulesStarInvitationalCard">
+            <div class="phase-card-top">
+              <span class="phase-step-badge is-invitational">${esc(inv.step)}</span>
+              <span class="phase-date-range">${esc(inv.datePrefix)}${esc(invSnap.dateMmDd)}${esc(inv.dateSuffix)}</span>
+            </div>
+            <h3>${esc(inv.title)}</h3>
+            <div class="phase-countdown is-invitational">${esc(invTimeLabel)}</div>
+            <p class="phase-desc">${esc(inv.note)}</p>
+            <div>
+              <a class="card-link" href="#/leaderboard">${esc(inv.cta)}</a>
+            </div>
+          </article>
+        ` : ""}
         <p class="schedule-rule-note">
           ${esc(snap.beforeAll || (snap.activePhase && snap.activePhase.id === "phase0") ? r.whenRuleNoteBefore : r.whenRuleNoteLiveBefore)}${extLink(siteConfig.discussionsUrl, esc(r.whenRuleNoteLink))}${siteConfig.discordUrl ? `${esc(r.whenRuleNoteOr)}${extLink(siteConfig.discordUrl, esc(r.whenRuleNoteDiscord))}` : ""}${esc(r.whenRuleNoteEnd)}
         </p>
@@ -1361,6 +1554,19 @@ function renderRulesScheduleSection(state, siteConfig, t) {
 
 function renderRulesView(state, siteConfig, t) {
   const r = t.rules;
+  const hiddenBoards =
+    state && state.hiddenBoardIds instanceof Set ? state.hiddenBoardIds : HIDDEN_PORTAL_BOARD_IDS;
+  const weeklyHidden = isPortalBoardHidden("tt_weekly_3", hiddenBoards);
+  const classicHidden =
+    isPortalBoardHidden("tt_classic_12", hiddenBoards) &&
+    isPortalBoardHidden("battle_classic_12", hiddenBoards);
+  const visibleEvents = filterVisiblePortalBoards(r.events, hiddenBoards);
+  const visiblePoolCards = (Array.isArray(r.poolCards) ? r.poolCards : []).filter(
+    (pc) =>
+      !Array.isArray(pc.boardIds) ||
+      pc.boardIds.some((id) => !isPortalBoardHidden(id, hiddenBoards))
+  );
+  const poolGridClass = visiblePoolCards.length <= 3 ? "grid-3" : "grid-4";
 
   return `
     <section class="page-hero">
@@ -1393,8 +1599,8 @@ function renderRulesView(state, siteConfig, t) {
               </tr>
             </thead>
             <tbody>
-              ${r.events.map((ev) => `
-                <tr>
+              ${visibleEvents.map((ev) => `
+                <tr${ev.id ? ` data-event-id="${esc(ev.id)}"` : ""}>
                   <th scope="row">
                     <span class="event-stage-pill tone-${esc(ev.tone)}">${esc(ev.stage)}</span>
                     <div class="event-name">${esc(ev.name)}</div>
@@ -1411,7 +1617,7 @@ function renderRulesView(state, siteConfig, t) {
 
       <section class="section" id="rulesTiersSection">
         ${renderTierLadderStrip(t, "rulesTierLadder")}
-        ${renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight")}
+        ${!weeklyHidden ? renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight") : ""}
       </section>
 
       <section class="section" id="rulesCoreSection">
@@ -1437,9 +1643,9 @@ function renderRulesView(state, siteConfig, t) {
             <h2 class="section-title">${esc(r.poolSummaryTitle)}</h2>
           </div>
         </div>
-        <div class="grid-4 pool-cards" id="rulesPoolCards">
-          ${r.poolCards.map((pc) => `
-            <article class="card pool-card">
+        <div class="${poolGridClass} pool-cards" id="rulesPoolCards">
+          ${visiblePoolCards.map((pc) => `
+            <article class="card pool-card"${pc.id ? ` data-pool-id="${esc(pc.id)}"` : ""}>
               <span class="pool-badge">${esc(pc.badge)}</span>
               <h3>${esc(pc.name)}</h3>
               <p>${esc(pc.detail)}</p>
@@ -1447,25 +1653,27 @@ function renderRulesView(state, siteConfig, t) {
           `).join("")}
         </div>
 
-        <div class="section-header section-header-sub">
-          <div>
-            <h3 class="section-title section-title-sub">${esc(r.tracksTitle)}</h3>
-            <p class="section-sub">${esc(r.tracksSub)}</p>
-          </div>
-        </div>
-
-        <div class="track-grid" id="classicTracksGrid">
-          ${r.classicTracks.map((tr) => `
-            <div class="track-item">
-              <span class="track-num">${tr.index}</span>
-              <div>
-                <div class="track-name">${esc(tr.name)}</div>
-                <div class="track-id">${esc(tr.id)}</div>
-              </div>
+        ${!classicHidden ? `
+          <div class="section-header section-header-sub">
+            <div>
+              <h3 class="section-title section-title-sub">${esc(r.tracksTitle)}</h3>
+              <p class="section-sub">${esc(r.tracksSub)}</p>
             </div>
-          `).join("")}
-        </div>
-        ${r.tracksNote ? `<p class="track-pool-note" id="classicTracksCatalogNote">${esc(r.tracksNote)}</p>` : ""}
+          </div>
+
+          <div class="track-grid" id="classicTracksGrid">
+            ${r.classicTracks.map((tr) => `
+              <div class="track-item">
+                <span class="track-num">${tr.index}</span>
+                <div>
+                  <div class="track-name">${esc(tr.name)}</div>
+                  <div class="track-id">${esc(tr.id)}</div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+          ${r.tracksNote ? `<p class="track-pool-note" id="classicTracksCatalogNote">${esc(r.tracksNote)}</p>` : ""}
+        ` : ""}
 
         <div class="section-header section-header-sub">
           <div>
@@ -1496,7 +1704,7 @@ function renderRulesView(state, siteConfig, t) {
         ` : ""}
 
         <div class="doc-banner">
-          ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${esc(r.docBannerWeekly)}${extLink(siteConfig.repoBlob("arena/registry/weekly-tracks.json"), "<code>arena/registry/weekly-tracks.json</code>")}${esc(r.docBannerMiddle)}${extLink(siteConfig.discussionsUrl, esc(r.docBannerLink))}${siteConfig.discordUrl ? `${esc(r.docBannerOr)}${extLink(siteConfig.discordUrl, esc(r.docBannerDiscord))}` : ""}${esc(r.docBannerEnd)}
+          ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${!weeklyHidden ? `${esc(r.docBannerWeekly)}${extLink(siteConfig.repoBlob("arena/registry/weekly-tracks.json"), "<code>arena/registry/weekly-tracks.json</code>")}` : ""}${esc(r.docBannerMiddle)}${extLink(siteConfig.discussionsUrl, esc(r.docBannerLink))}${siteConfig.discordUrl ? `${esc(r.docBannerOr)}${extLink(siteConfig.discordUrl, esc(r.docBannerDiscord))}` : ""}${esc(r.docBannerEnd)}
         </div>
       </section>
     </div>
@@ -1892,7 +2100,88 @@ function renderSecurityView(siteConfig, t) {
   `;
 }
 
-function renderEngineView(siteConfig, t) {
+function renderEngineReleasesSection(state, siteConfig, t) {
+  const rel = t.engine.releases;
+  const data = state && state.engineReleases;
+  if (!data || !data.current) {
+    return `
+      <section class="section" id="engineReleasesSection">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">${esc(rel.title)}</h2>
+            <p class="section-sub">${esc(rel.sub)}</p>
+          </div>
+        </div>
+        <div class="callout-card tone-emerald"><div><p>${esc(rel.loading)}</p></div></div>
+      </section>
+    `;
+  }
+
+  const current = data.current || {};
+  const hash = String(current.wasmSha256 || "");
+  const locale = t.locale || "zh";
+  const fmtNum = (n) => (Number.isFinite(Number(n)) ? Number(n).toLocaleString(locale) : t.common.dash);
+  const history = Array.isArray(data.history) ? data.history : [];
+  const summaryFor = (item) => {
+    const summary = item && item.summary;
+    if (!summary) return "";
+    return typeof summary === "string"
+      ? summary
+      : summary[locale] || summary.en || summary.zh || summary.ko || "";
+  };
+
+  return `
+    <section class="section engine-releases" id="engineReleasesSection">
+      <div class="card engine-release-card">
+        <div class="engine-release-head">
+          <div class="engine-release-heading">
+            <h2 class="section-title engine-release-title">${esc(rel.title)}</h2>
+            <p class="section-sub engine-release-sub">${esc(rel.sub)}</p>
+          </div>
+          <div class="engine-release-current">
+            <span class="ksvx-verify-badge">${esc(rel.currentBadge)}</span>
+            <span class="engine-release-fact"><span>${esc(rel.sizeLabel)}</span><strong>${esc(`${fmtNum(current.bytes)} B`)}</strong></span>
+            <span class="engine-release-fact"><span>${esc(rel.builtLabel)}</span><strong>${esc(current.releasedAt || t.common.dash)}</strong></span>
+          </div>
+        </div>
+
+        <div class="engine-release-code">
+          ${renderCodeBox(hash, rel.hashLabel, t.common.copy, { inline: true })}
+          ${renderCodeBox(rel.verifyCmd, rel.verifyLabel, t.common.copy, { inline: true })}
+        </div>
+
+        <div class="engine-release-links">
+          ${extLink(siteConfig.repoBlob("WebClient/public/assets/rekart_phys.wasm"), esc(rel.sourceLink), "card-link")}
+          ${extLink(siteConfig.repoBlob("release-manifest.json"), `<code>${esc(rel.manifestLink)}</code>`, "card-link")}
+        </div>
+
+        <div class="engine-release-history">
+          <h3>${esc(rel.historyTitle)}</h3>
+          <table class="simple-table engine-release-table">
+            <thead>
+              <tr>
+                <th scope="col">${esc(rel.colDate)}</th>
+                <th scope="col">${esc(rel.colVersion)}</th>
+                <th scope="col">${esc(rel.colSummary)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${history.map((item) => `
+                <tr>
+                  <td>${esc(item.date || t.common.dash)}</td>
+                  <td><code>${esc(item.version || t.common.dash)}</code></td>
+                  <td>${esc(summaryFor(item))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderEngineView(state, siteConfig, t) {
   const eng = t.engine;
   const rk = eng.rekartSection;
   const bench = eng.speedBench;
@@ -1964,7 +2253,6 @@ function renderEngineView(siteConfig, t) {
       ${kh ? `
         <section class="section" id="engineKsvxVerifySection">
           <div class="card ksvx-verify-hero">
-            <span class="ksvx-verify-badge">${esc(kh.badge)}</span>
             <h2 class="ksvx-verify-title">${esc(kh.title)}</h2>
             <p class="ksvx-verify-lead">${esc(kh.lead)}</p>
 
@@ -1980,14 +2268,7 @@ function renderEngineView(siteConfig, t) {
               `).join("")}
             </div>
 
-            <div class="ksvx-verify-cmds">
-              ${kh.commands.map((c) => `
-                <div class="ksvx-verify-cmd-item">
-                  <div class="ksvx-verify-cmd-label">${esc(c.label)}</div>
-                  ${renderCodeBox(c.cmd, t.common.verifyCommandLabel, t.common.copy)}
-                </div>
-              `).join("")}
-            </div>
+            <p class="ksvx-verify-docs">${esc(kh.docsNote)}</p>
 
             <div class="ksvx-verify-links">
               ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(eng.ksvxSpecLink), "card-link")}
@@ -2000,6 +2281,8 @@ function renderEngineView(siteConfig, t) {
       ` : ""}
 
       ${renderKartsimMigrationSection("engineMigrationSection", `<a class="card-link" href="#/quickstart">${esc(t.quickstart.migration.linkToTrain)}</a>`, t)}
+
+      ${renderEngineReleasesSection(state, siteConfig, t)}
 
       <div class="doc-banner">
         ${esc(eng.docBanner1)}${extLink(siteConfig.repoBlob("arena/verify-physics/README.md"), "<code>arena/verify-physics/README.md</code>")}${esc(eng.docBannerEnd)}
@@ -2153,7 +2436,7 @@ export function renderViewHtml(routeId, state = {}) {
     case "security":
       return renderSecurityView(siteConfig, t);
     case "engine":
-      return renderEngineView(siteConfig, t);
+      return renderEngineView(state, siteConfig, t);
     case "overview":
     default:
       return renderOverviewView(state, siteConfig, t);
@@ -2185,6 +2468,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   const SESSION_STORAGE_KEY = "rekart_arena_oauth_session_v1";
   const AUTH_METHOD_STORAGE_KEY = "rekart_arena_auth_method_v1";
+  const ENTRY_TYPE_STORAGE_KEY = "rekart_arena_reg_entry_type_v1";
 
   function readStoredSession() {
     try {
@@ -2222,6 +2506,28 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
+  function readStoredEntryType() {
+    try {
+      const val = window.sessionStorage ? window.sessionStorage.getItem(ENTRY_TYPE_STORAGE_KEY) || "" : "";
+      return val === "model" || val === "human" ? val : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function writeStoredEntryType(entryType) {
+    try {
+      if (!window.sessionStorage) return;
+      if (entryType === "model" || entryType === "human") {
+        window.sessionStorage.setItem(ENTRY_TYPE_STORAGE_KEY, entryType);
+      } else {
+        window.sessionStorage.removeItem(ENTRY_TYPE_STORAGE_KEY);
+      }
+    } catch {
+      // ignore private mode
+    }
+  }
+
   function detectDefaultTokenShell() {
     try {
       const ua = `${navigator.platform || ""} ${navigator.userAgent || ""}`.toLowerCase();
@@ -2247,6 +2553,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     trackPoolsLoaded: false,
     weeklyTracks: null,
     weeklyTracksLoaded: false,
+    engineReleases: null,
+    engineReleasesLoaded: false,
     catalogTheme: "all",
     catalogQuery: "",
     registeredTeams: [],
@@ -2256,6 +2564,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     oauthSessionVerified: false,
     myTeams: [],
     issuedToken: null,
+    registerEntryType: readStoredEntryType(),
+    registerSkillLevel: "",
+    registerTeamDraft: "",
+    registerBioDraft: "",
+    registerRulesAccepted: false,
     tokenShell: detectDefaultTokenShell(),
     authNotice: null,
     loadedKsvx: null,
@@ -2636,10 +2949,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const ctx = mainCanvas && mainCanvas.getContext("2d");
     if (!ctx) return;
 
-    const phasePill = document.getElementById("drivingDemoPhasePill");
-    const phaseLabelEl = document.getElementById("drivingDemoPhaseLabel");
     const screenBadgeEl = document.getElementById("drivingDemoScreenBadge");
-    const toggleBtn = document.getElementById("drivingDemoToggleBtn");
     const driverBtns = {
       human: demoRoot.querySelector('[data-driver-btn="human"]'),
       ai: demoRoot.querySelector('[data-driver-btn="ai"]'),
@@ -2681,12 +2991,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     };
 
     const syncDomState = (frame, activeDriver) => {
-      const phaseName = (demoCopy.phases && demoCopy.phases[frame.phase]) || frame.phase;
-      if (phaseLabelEl && phaseLabelEl.textContent !== phaseName) {
-        phaseLabelEl.textContent = phaseName;
-      }
-      if (phasePill) phasePill.setAttribute("data-phase", frame.phase);
-
       if (stageEl.getAttribute("data-driver") !== activeDriver) {
         stageEl.setAttribute("data-driver", activeDriver);
       }
@@ -2796,22 +3100,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const onHumanClick = () => selectDriver("human");
     const onAiClick = () => selectDriver("ai");
 
-    const onToggle = () => {
-      paused = !paused;
-      if (toggleBtn) {
-        toggleBtn.textContent = paused ? demoCopy.playBtn : demoCopy.pauseBtn;
-        toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
-      }
-      demoRoot.classList.toggle("is-paused", paused);
-      if (!paused) {
-        lastNow = performance.now();
-        rafId = window.requestAnimationFrame(renderFrame);
-      } else if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
-
     const onResize = () => {
       resizeCanvas();
       if (paused) {
@@ -2821,11 +3109,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
     };
 
-    if (toggleBtn) {
-      toggleBtn.textContent = paused ? demoCopy.playBtn : demoCopy.pauseBtn;
-      toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
-      toggleBtn.addEventListener("click", onToggle);
-    }
     if (driverBtns.human) driverBtns.human.addEventListener("click", onHumanClick);
     if (driverBtns.ai) driverBtns.ai.addEventListener("click", onAiClick);
     demoRoot.classList.toggle("is-paused", paused);
@@ -2843,7 +3126,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibility);
-      if (toggleBtn) toggleBtn.removeEventListener("click", onToggle);
       if (driverBtns.human) driverBtns.human.removeEventListener("click", onHumanClick);
       if (driverBtns.ai) driverBtns.ai.removeEventListener("click", onAiClick);
     };
@@ -3169,6 +3451,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
+    const preAuthDivisionGroup = rootEl.querySelector("#preAuthDivisionGroup");
+    if (preAuthDivisionGroup) {
+      for (const radio of preAuthDivisionGroup.querySelectorAll('input[name="preAuthEntryType"]')) {
+        radio.addEventListener("change", () => {
+          const nextType = radio.checked ? radio.value : "";
+          if (nextType === "model" || nextType === "human") {
+            state.registerEntryType = nextType;
+            if (nextType !== "human") state.registerSkillLevel = "";
+            writeStoredEntryType(nextType);
+            for (const card of preAuthDivisionGroup.querySelectorAll(".division-choice-card")) {
+              const inp = card.querySelector('input[name="preAuthEntryType"]');
+              card.classList.toggle("is-selected", Boolean(inp && inp.checked));
+            }
+          }
+        });
+      }
+    }
+
     const oauthLoginBtn = rootEl.querySelector("#githubOAuthLoginBtn");
     if (oauthLoginBtn && typeof SITE_CONFIG.githubOAuthStartUrl === "function") {
       const returnTarget = `${window.location.origin}${window.location.pathname}#/leaderboard`;
@@ -3183,6 +3483,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.oauthSessionVerified = false;
         state.myTeams = [];
         state.issuedToken = null;
+        state.registerEntryType = "";
+        state.registerSkillLevel = "";
+        state.registerTeamDraft = "";
+        state.registerBioDraft = "";
+        state.registerRulesAccepted = false;
         state.authNotice = null;
         state.emailOtpStep = "input";
         state.emailOtpEmail = "";
@@ -3190,31 +3495,92 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.turnstileToken = "";
         writeStoredSession("");
         writeStoredAuthMethod("");
+        writeStoredEntryType("");
         rerenderRegisteredTeams();
       });
     }
 
     const regForm = rootEl.querySelector("#oauthRegisterForm");
     if (regForm) {
+      const teamInput = regForm.querySelector("#oauthTeamInput");
+      const bioInput = regForm.querySelector("#oauthBioInput");
+      const rulesInput = regForm.querySelector("#oauthRulesCheck");
+      const syncRegDrafts = () => {
+        if (teamInput) state.registerTeamDraft = teamInput.value;
+        if (bioInput) state.registerBioDraft = bioInput.value;
+        if (rulesInput) state.registerRulesAccepted = Boolean(rulesInput.checked);
+      };
+      if (teamInput) teamInput.addEventListener("input", syncRegDrafts);
+      if (bioInput) bioInput.addEventListener("input", syncRegDrafts);
+      if (rulesInput) rulesInput.addEventListener("change", syncRegDrafts);
+
+      for (const radio of regForm.querySelectorAll('input[name="entryType"]')) {
+        radio.addEventListener("change", () => {
+          syncRegDrafts();
+          const nextType = radio.checked ? radio.value : "";
+          if (nextType === "model" || nextType === "human") {
+            state.registerEntryType = nextType;
+            if (nextType !== "human") state.registerSkillLevel = "";
+            writeStoredEntryType(nextType);
+            state.authNotice = null;
+            rerenderRegisteredTeams();
+          }
+        });
+      }
+      for (const skillRadio of regForm.querySelectorAll('input[name="skillLevel"]')) {
+        skillRadio.addEventListener("change", () => {
+          syncRegDrafts();
+          if (skillRadio.checked && HUMAN_SKILL_LEVELS.includes(skillRadio.value)) {
+            state.registerSkillLevel = skillRadio.value;
+            for (const pill of regForm.querySelectorAll(".skill-choice-pill")) {
+              const inp = pill.querySelector('input[name="skillLevel"]');
+              pill.classList.toggle("is-selected", Boolean(inp && inp.checked));
+            }
+          }
+        });
+      }
+
       regForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        syncRegDrafts();
         const lb = getLocaleBundle(state.locale).leaderboard;
         const submitBtn = regForm.querySelector("#oauthSubmitBtn");
-        const teamVal = String((regForm.querySelector("#oauthTeamInput")?.value) || "").trim();
-        const bioVal = String((regForm.querySelector("#oauthBioInput")?.value) || "").trim();
-        const rulesOk = Boolean(regForm.querySelector("#oauthRulesCheck")?.checked);
+        const checkedDiv = regForm.querySelector('input[name="entryType"]:checked');
+        const entryType = checkedDiv ? String(checkedDiv.value || "").trim().toLowerCase() : "";
+        if (entryType !== "model" && entryType !== "human") {
+          state.authNotice = { kind: "error", key: "registerDivisionRequiredMsg" };
+          rerenderRegisteredTeams();
+          return;
+        }
+        const checkedSkill = regForm.querySelector('input[name="skillLevel"]:checked');
+        const skillLevel = checkedSkill ? String(checkedSkill.value || "").trim().toLowerCase() : "";
+        if (entryType === "human" && !HUMAN_SKILL_LEVELS.includes(skillLevel)) {
+          state.authNotice = { kind: "error", key: "registerSkillRequiredMsg" };
+          rerenderRegisteredTeams();
+          return;
+        }
+        const teamVal = String((teamInput?.value) || "").trim();
+        const bioVal = String((bioInput?.value) || "").trim();
+        const rulesOk = Boolean(rulesInput?.checked);
         if (submitBtn) {
           submitBtn.disabled = true;
           submitBtn.textContent = lb.registerSubmittingBtn;
         }
         try {
+          const payload = {
+            team: teamVal,
+            entryType,
+            ...(entryType === "human" ? { skillLevel } : {}),
+            bio: bioVal,
+            rulesAccepted: rulesOk,
+          };
           const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/teams/register`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${state.oauthSession}`,
             },
-            body: JSON.stringify({ team: teamVal, bio: bioVal, rulesAccepted: rulesOk }),
+            body: JSON.stringify(payload),
           });
           const data = await res.json().catch(() => ({}));
           if (res.status === 401) {
@@ -3230,21 +3596,55 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.authNotice = { kind: "error", text: data.error || `HTTP ${res.status}` };
           } else {
             state.myTeams = Array.isArray(data.teams) ? data.teams : state.myTeams;
-            state.issuedToken = {
-              team: (data.team && data.team.teamSlug) || teamVal,
-              apiToken: data.apiToken,
-              expiresAt: data.apiTokenExpiresAt,
-            };
-            state.authNotice = {
-              kind: "ok",
-              key: data.action === "updated" ? "registerUpdatedMsg" : "registerSuccessMsg",
-            };
+            const resEntryType = data.team && data.team.entryType === "human" ? "human" : entryType;
+            if (resEntryType === "model" && data.apiToken) {
+              state.issuedToken = {
+                team: (data.team && data.team.teamSlug) || teamVal,
+                apiToken: data.apiToken,
+                expiresAt: data.apiTokenExpiresAt,
+              };
+              state.authNotice = {
+                kind: "ok",
+                key: data.action === "updated" ? "registerUpdatedMsg" : "registerSuccessMsg",
+              };
+            } else {
+              state.issuedToken = null;
+              state.authNotice = {
+                kind: "ok",
+                key: data.action === "updated" ? "registerHumanUpdatedMsg" : "registerHumanSuccessMsg",
+              };
+            }
+            state.registerEntryType = "";
+            state.registerSkillLevel = "";
+            state.registerTeamDraft = "";
+            state.registerBioDraft = "";
+            state.registerRulesAccepted = false;
+            writeStoredEntryType("");
             await loadRegisteredTeams(true);
           }
         } catch (err) {
           state.authNotice = { kind: "error", text: err.message || String(err) };
         }
         rerenderRegisteredTeams();
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-edit-human]")) {
+      btn.addEventListener("click", () => {
+        const slug = btn.getAttribute("data-edit-human");
+        const entry = (state.myTeams || []).find((mt) => mt && mt.teamSlug === slug);
+        if (!entry) return;
+        state.registerEntryType = "human";
+        state.registerSkillLevel = HUMAN_SKILL_LEVELS.includes(entry.skillLevel) ? entry.skillLevel : "";
+        writeStoredEntryType("human");
+        state.registerTeamDraft = String(entry.teamSlug || "");
+        state.registerBioDraft = String(entry.bio || "");
+        state.registerRulesAccepted = true;
+        state.issuedToken = null;
+        state.authNotice = null;
+        rerenderRegisteredTeams();
+        const bioEl = document.getElementById("oauthBioInput");
+        if (bioEl) bioEl.focus();
       });
     }
 
@@ -3341,6 +3741,26 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.catalogQuery = catalogSearchInput.value || "";
         updateSpeedCatalogGridOnly();
       });
+    }
+
+    const showcaseVideo = rootEl.querySelector("#homeShowcaseVideo");
+    const showcaseFrame = rootEl.querySelector("#homeShowcaseFrame");
+    const showcaseFallback = rootEl.querySelector("#homeShowcaseFallback");
+    if (showcaseVideo && showcaseFrame && showcaseFallback) {
+      const showFallback = () => {
+        showcaseFrame.classList.add("is-fallback");
+        showcaseVideo.hidden = true;
+        showcaseFallback.hidden = false;
+      };
+      const hideFallback = () => {
+        showcaseFrame.classList.remove("is-fallback");
+        showcaseVideo.hidden = false;
+        showcaseFallback.hidden = true;
+      };
+      showcaseVideo.addEventListener("error", showFallback);
+      showcaseVideo.addEventListener("loadedmetadata", hideFallback);
+      showcaseVideo.addEventListener("canplay", hideFallback);
+      if (showcaseVideo.error || showcaseVideo.networkState === 3) showFallback();
     }
 
     const ksvxSampleBtn = rootEl.querySelector("#portalKsvxSampleBtn");
@@ -3477,6 +3897,30 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
+  function rerenderEngineReleases() {
+    if (state.routeId !== "engine") return;
+    const existing = document.getElementById("engineReleasesSection");
+    if (!existing) return;
+    existing.outerHTML = renderEngineReleasesSection(state, SITE_CONFIG, getLocaleBundle(state.locale));
+    bindDynamicEvents(document.getElementById("engineReleasesSection"));
+  }
+
+  async function loadEngineReleases() {
+    if (state.engineReleasesLoaded) return;
+    state.engineReleasesLoaded = true;
+    try {
+      const res = await fetch("./engine-releases.json", { cache: "no-cache" });
+      if (!res.ok) return;
+      const doc = await res.json();
+      if (doc && doc.current && Array.isArray(doc.history)) {
+        state.engineReleases = doc;
+        rerenderEngineReleases();
+      }
+    } catch {
+      // stay graceful offline
+    }
+  }
+
   function rerenderRegisteredTeams() {
     if (state.routeId !== "leaderboard") return;
     const existing = document.getElementById("registeredTeamsSection");
@@ -3512,6 +3956,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
+      hiddenBoardIds: state.hiddenBoardIds,
     });
     const updated = document.getElementById("leaderboardSection");
     bindDynamicEvents(updated);
@@ -3520,6 +3965,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   let lbReqSeq = 0;
   async function loadLeaderboardEntries(force = false) {
     if (!SITE_CONFIG.apiUrl) return;
+    if (isPortalBoardHidden(state.activeBoardId)) {
+      state.activeBoardId = "tt_single";
+    }
     const board = state.activeBoardId || "tt_single";
     const stage = resolveCompetitionStage(state);
     if (board.startsWith("battle_") && stage !== "phase1") {
@@ -3701,7 +4149,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       mountTurnstileWidget(appEl);
       syncOtpCooldownTimer();
       loadTrackPools();
-      loadWeeklyTracks();
+      if (!isPortalBoardHidden("tt_weekly_3")) loadWeeklyTracks();
     } else if (routeId === "overview" && isCompetitionStarted(state)) {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();
@@ -3710,7 +4158,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();
       loadTrackPools();
-      loadWeeklyTracks();
+      if (!isPortalBoardHidden("tt_weekly_3")) loadWeeklyTracks();
+    } else if (routeId === "engine") {
+      cleanupTurnstileWidget();
+      syncOtpCooldownTimer();
+      loadEngineReleases();
     } else {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();
@@ -3765,7 +4217,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (state.routeId === "overview") {
       const existing = document.getElementById("scheduleSection");
       if (!existing) return;
-      existing.outerHTML = renderScheduleSection(state, SITE_CONFIG, t);
+      existing.outerHTML = renderScheduleSection(state, SITE_CONFIG, t, { embedded: true });
     } else if (state.routeId === "rules") {
       const existing = document.getElementById("rulesScheduleSection");
       if (!existing) return;

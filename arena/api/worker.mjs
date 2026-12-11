@@ -29,6 +29,8 @@ import { assignLeaderboardTiers } from "../judge/tiers.mjs";
 
 export const API_VERSION = "1.4.0";
 export const JUDGE_QUEUE_STANDARD_KEY = "judge_queue:standard";
+export const JUDGE_QUEUE_CONFIDENTIAL_KEY = "judge_queue:confidential";
+export const CONFIDENTIAL_ACTIVE_ATTESTATION_KEY = "confidential:active_attestation";
 export const LEADERBOARD_SCHEMA = "rekart-arena-leaderboard/v1";
 export const BATTLE_POOL_SCHEMA = "rekart-arena-battle-pool/v1";
 export const MAX_BLOB_REFS = 32;
@@ -81,6 +83,11 @@ export const MAX_JSON_CIPHERTEXT_BYTES = 4 * 1024 * 1024; // 4 MiB max on legacy
 export const MAX_JSON_BODY_BYTES = 6 * 1024 * 1024; // 6 MiB max JSON envelope body (covers 4 MiB base64 + header)
 export const MAX_BODY_BYTES = MAX_JSON_BODY_BYTES; // Backward-compatible export alias
 export const MAX_UPLOAD_INIT_BODY_BYTES = 64 * 1024; // 64 KiB max binary upload init metadata JSON
+export const MAX_ENVELOPE_HEADER_BYTES = 6144; // 6 KiB raw JSON cap -> <= 8 KiB base64 in X-Envelope-Header-Base64
+export const SNP_REPORT_MIN_BYTES = 1184; // AMD SEV-SNP ATT_REPORT minimum binary length
+const SNP_REPORT_POLICY_OFFSET = 8;
+const SNP_REPORT_MEASUREMENT_OFFSET = 144;
+const SNP_REPORT_MEASUREMENT_LENGTH = 48;
 export const KV_BINARY_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per KV part (64 MiB = 8 parts; <= 37 KV subreqs on complete incl. judge enqueue, <= 40 on rollback, ~8-10 MiB peak RAM)
 export const R2_MULTIPART_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MiB raw binary per R2 multipart part (>= 5 MiB S3 minimum)
 export const UPLOAD_SESSION_TTL_SECONDS = 3600; // 1 hour to complete uncommitted binary upload
@@ -122,6 +129,10 @@ const OWNER_HASH_RX = /^[0-9a-f]{32}$/;
 const OAUTH_CODE_RX = /^[0-9a-f]{24,96}$/;
 export const TEAMS_REGISTRY_SCHEMA = "rekart-arena-teams-registry/v1";
 export const MAX_TEAMS_PER_OWNER = 3;
+export const ENTRY_TYPES = Object.freeze(["model", "human"]);
+export const HUMAN_SKILL_LEVELS = Object.freeze(["pro", "veteran", "enthusiast"]);
+const VALID_ENTRY_TYPE_SET = new Set(ENTRY_TYPES);
+const VALID_HUMAN_SKILL_SET = new Set(HUMAN_SKILL_LEVELS);
 const SESSION_TTL_SECONDS = 2 * 3600;
 const TEAM_API_TOKEN_TTL_SECONDS = 90 * 24 * 3600;
 const OAUTH_STATE_TTL_SECONDS = 600;
@@ -617,13 +628,19 @@ async function fetchGitHubOwnerHash(accessToken, env, fetchImpl) {
 }
 
 function sanitizePublicTeam(rec) {
-  return {
-    teamSlug: String(rec.teamSlug || ""),
-    bio: String(rec.bio || ""),
-    status: String(rec.status || "registered"),
-    registeredAt: String(rec.registeredAt || ""),
-    updatedAt: String(rec.updatedAt || rec.registeredAt || ""),
+  const entryType = rec && rec.entryType === "human" ? "human" : "model";
+  const out = {
+    teamSlug: String((rec && rec.teamSlug) || ""),
+    entryType,
+    bio: String((rec && rec.bio) || ""),
+    status: String((rec && rec.status) || "registered"),
+    registeredAt: String((rec && rec.registeredAt) || ""),
+    updatedAt: String((rec && rec.updatedAt) || (rec && rec.registeredAt) || ""),
   };
+  if (entryType === "human" && rec && VALID_HUMAN_SKILL_SET.has(rec.skillLevel)) {
+    out.skillLevel = rec.skillLevel;
+  }
+  return out;
 }
 
 async function loadTeamsRegistryKv(store, nowMs) {
@@ -714,6 +731,8 @@ function corsHeaders(extra = {}) {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Arena-Nonce, X-Chunk-Sha256",
+    "Access-Control-Expose-Headers":
+      "X-Package-Sha256, X-Envelope-Header-Base64, X-Ciphertext-Sha256, X-Storage-Backend, X-Submission-Id, X-Blob-Id",
     "Cache-Control": "no-store",
     ...extra,
   };
@@ -1180,6 +1199,146 @@ function isRawZipMagicBytes(bytes) {
 }
 
 /**
+ * Whitelist ONLY canonical cryptographic fields when persisting `cipher_hdr:<id>`
+ * and enforce `<= MAX_ENVELOPE_HEADER_BYTES` (6144 bytes raw JSON -> <= 8192 bytes base64)
+ * so attacker-controlled metadata cannot blow HTTP response header limits.
+ */
+function canonicalizeEnvelopeHeader(envelope) {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) return null;
+  if (envelope.schema === TEE_ENVELOPE_SCHEMA) {
+    const out = {
+      schema: TEE_ENVELOPE_SCHEMA,
+      keyWrapAlg: String(envelope.keyWrapAlg || "RSA-OAEP-SHA256"),
+      cipherAlg: String(envelope.cipherAlg || "AES-256-GCM"),
+      wrappedKeyBase64: String(envelope.wrappedKeyBase64 || ""),
+      ivBase64: String(envelope.ivBase64 || ""),
+      authTagBase64: String(envelope.authTagBase64 || ""),
+      ciphertextSha256: String(envelope.ciphertextSha256 || "").trim().toLowerCase(),
+    };
+    if (typeof envelope.ciphertextBytes === "number" && Number.isSafeInteger(envelope.ciphertextBytes)) {
+      out.ciphertextBytes = envelope.ciphertextBytes;
+    }
+    for (const key of [
+      "keyMode",
+      "seasonId",
+      "measurementSha256",
+      "launchMeasurementSha384",
+      "measurementSha384",
+      "allowedMeasurementSha256",
+      "allowedLaunchMeasurementSha384",
+      "pkTeeSha256",
+      "pkSeasonSha256",
+      "nonce",
+      "aad",
+    ]) {
+      if (envelope[key] !== undefined && envelope[key] !== null && envelope[key] !== "") {
+        out[key] = String(envelope[key]);
+      }
+    }
+    return out;
+  }
+  if (
+    envelope.schema === LEGACY_TEE_ENVELOPE_SCHEMA &&
+    envelope.tee &&
+    typeof envelope.tee === "object" &&
+    envelope.crypto &&
+    typeof envelope.crypto === "object" &&
+    envelope.payload &&
+    typeof envelope.payload === "object"
+  ) {
+    return {
+      schema: LEGACY_TEE_ENVELOPE_SCHEMA,
+      ...(envelope.createdAt ? { createdAt: String(envelope.createdAt) } : {}),
+      tee: {
+        platform: String(envelope.tee.platform || TEE_PLATFORM_AMD_SEV_SNP),
+        measurementSha256: String(envelope.tee.measurementSha256 || ""),
+        pkTeeFingerprintSha256: String(envelope.tee.pkTeeFingerprintSha256 || ""),
+        nonce: String(envelope.tee.nonce || ""),
+      },
+      crypto: {
+        keyWrapAlg: String(envelope.crypto.keyWrapAlg || "RSA-OAEP-SHA256"),
+        cipherAlg: String(envelope.crypto.cipherAlg || "AES-256-GCM"),
+        ivBase64: String(envelope.crypto.ivBase64 || ""),
+        authTagBase64: String(envelope.crypto.authTagBase64 || ""),
+        wrappedKeyBase64: String(envelope.crypto.wrappedKeyBase64 || ""),
+        aadBase64: String(envelope.crypto.aadBase64 || ""),
+      },
+      payload: {
+        ...(typeof envelope.payload.ciphertextBytes === "number" &&
+        Number.isSafeInteger(envelope.payload.ciphertextBytes)
+          ? { ciphertextBytes: envelope.payload.ciphertextBytes }
+          : {}),
+        ciphertextSha256: String(envelope.payload.ciphertextSha256 || "").trim().toLowerCase(),
+      },
+    };
+  }
+  return null;
+}
+
+/**
+ * Enforce active SHA-256 and SHA-384 measurements INDEPENDENTLY (AND semantics; never `ok256 || ok384`).
+ * Checks `activeMeas384` even when `activeMeas256` is unset. Only allows 96-hex inside
+ * `tee.measurementSha256` for `LEGACY_TEE_ENVELOPE_SCHEMA`.
+ */
+export function verifyEnvelopeMeasurements(hdr, activeMeas256 = "", activeMeas384 = "") {
+  const cleanActive256 = String(activeMeas256 || "").trim().toLowerCase();
+  const cleanActive384 = String(activeMeas384 || "").trim().toLowerCase();
+  const hasActive256 = HEX_64_RX.test(cleanActive256);
+  const hasActive384 = HEX_96_RX.test(cleanActive384);
+  if (!hasActive256 && !hasActive384) return { ok: true };
+
+  const env256 = String((hdr && hdr.envMeas256) || "").trim().toLowerCase();
+  const env384 = String((hdr && hdr.envMeas384) || "").trim().toLowerCase();
+  const isLegacy = hdr && hdr.isJudgeSchema === false;
+
+  if (isLegacy) {
+    if (HEX_96_RX.test(env256)) {
+      if (!hasActive384 || !constantTimeHexEqual(env256, cleanActive384)) {
+        return {
+          ok: false,
+          error: "Legacy envelope SHA-384 measurement does not match active judge enclave",
+        };
+      }
+      return { ok: true };
+    }
+    if (HEX_64_RX.test(env256)) {
+      if (!hasActive256 || !constantTimeHexEqual(env256, cleanActive256)) {
+        return {
+          ok: false,
+          error: "Legacy envelope SHA-256 measurement does not match active judge enclave",
+        };
+      }
+      if (hasActive384) {
+        return {
+          ok: false,
+          error: "Legacy envelope missing required SHA-384 launch measurement",
+        };
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: "Legacy envelope missing valid measurement digest" };
+  }
+
+  if (hasActive256) {
+    if (!HEX_64_RX.test(env256) || !constantTimeHexEqual(env256, cleanActive256)) {
+      return {
+        ok: false,
+        error: "Envelope SHA-256 measurement does not match active judge enclave",
+      };
+    }
+  }
+  if (hasActive384) {
+    if (!HEX_96_RX.test(env384) || !constantTimeHexEqual(env384, cleanActive384)) {
+      return {
+        ok: false,
+        error: "Envelope SHA-384 launch measurement does not match active judge enclave",
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * Shared fail-closed validator for TEE envelope cryptographic headers
  * (used by both legacy <= 4 MiB JSON upload and binary upload init).
  */
@@ -1271,9 +1430,29 @@ function parseAndValidateEnvelopeHeader(envelope, { requireCipherBase64 = false,
     };
   }
 
+  const canonicalHeader = canonicalizeEnvelopeHeader(envelope);
+  if (!canonicalHeader) {
+    return {
+      ok: false,
+      status: 400,
+      code: "MALFORMED_ENVELOPE",
+      error: "Unable to canonicalize encrypted envelope header",
+    };
+  }
+  const canonicalHeaderBytes = textEncoder.encode(JSON.stringify(canonicalHeader)).byteLength;
+  if (canonicalHeaderBytes > MAX_ENVELOPE_HEADER_BYTES) {
+    return {
+      ok: false,
+      status: 400,
+      code: "ENVELOPE_HEADER_TOO_LARGE",
+      error: `Canonical envelope header (${canonicalHeaderBytes} bytes) exceeds ${MAX_ENVELOPE_HEADER_BYTES}-byte limit`,
+    };
+  }
+
   return {
     ok: true,
     isJudgeSchema,
+    canonicalHeader,
     cipherB64: cipherB64 || null,
     cipherShaClaim: String(cipherShaClaim).toLowerCase(),
     cipherBytesClaim:
@@ -1482,6 +1661,167 @@ async function buildSignedAttestation(env, nonce, nowMs = Date.now()) {
     signerKeyId: String(env.ATTESTATION_KEY_ID || "rekart-arena-gateway-v1"),
     signatureBase64,
     gatewayMode: String(env.ENCLAVE_MODE || "gateway_prep"),
+  };
+}
+
+async function validateRsaSpkiPem(rawPem) {
+  const pem = normalizePem(rawPem);
+  if (!pem.includes("-----BEGIN PUBLIC KEY-----") || !pem.includes("-----END PUBLIC KEY-----")) {
+    return { ok: false, error: "publicKeyPem must be a valid SPKI PEM public key" };
+  }
+  const b64 = pem
+    .replace(/-----BEGIN PUBLIC KEY-----/g, "")
+    .replace(/-----END PUBLIC KEY-----/g, "")
+    .replace(/\s+/g, "");
+  if (!b64) {
+    return { ok: false, error: "publicKeyPem contains empty key body" };
+  }
+  let der;
+  try {
+    der = base64ToBytes(b64);
+  } catch {
+    return { ok: false, error: "publicKeyPem contains invalid base64" };
+  }
+  try {
+    const key = await crypto.subtle.importKey(
+      "spki",
+      der,
+      { name: "RSA-OAEP", hash: "SHA-256" },
+      false,
+      ["encrypt"]
+    );
+    const modLen = key && key.algorithm ? Number(key.algorithm.modulusLength) : 0;
+    if (!Number.isFinite(modLen) || modLen < 2048) {
+      return { ok: false, error: `publicKeyPem RSA modulusLength (${modLen || 0}) must be >= 2048 bits` };
+    }
+    return { ok: true, pem, modulusLength: modLen };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `publicKeyPem must be a valid RSA-OAEP SPKI key: ${(err && err.message) || err}`,
+    };
+  }
+}
+
+async function loadActiveConfidentialAttestation(store) {
+  if (!store) return null;
+  const raw = await kvReadJson(store, CONFIDENTIAL_ACTIVE_ATTESTATION_KEY);
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.platform !== TEE_PLATFORM_AMD_SEV_SNP) return null;
+  if (!HEX_64_RX.test(String(raw.measurementSha256 || "").trim().toLowerCase())) return null;
+  const pem = normalizePem(raw.publicKeyPem);
+  if (!pem.includes("-----BEGIN PUBLIC KEY-----")) return null;
+  if (raw.policyFlags && raw.policyFlags.debugDisabled !== true) return null;
+  return raw;
+}
+
+async function resolveActiveConfidentialSnapshot(store, env, enclaveMode) {
+  const allowLiveKv =
+    enclaveMode === "sev_snp_live" || String(env.ALLOW_PREP_CONFIDENTIAL || "").trim() === "1";
+  if (!allowLiveKv || !store) return null;
+  return loadActiveConfidentialAttestation(store);
+}
+
+function parseRawSnpReportBytes(repBytes) {
+  if (!repBytes || repBytes.byteLength < SNP_REPORT_MIN_BYTES) {
+    return {
+      ok: false,
+      code: "INVALID_SNP_REPORT",
+      error: `snpReportBase64 must decode to >= ${SNP_REPORT_MIN_BYTES} bytes (got ${repBytes ? repBytes.byteLength : 0})`,
+    };
+  }
+  const dv = new DataView(repBytes.buffer, repBytes.byteOffset, repBytes.byteLength);
+  const policyLo = dv.getUint32(SNP_REPORT_POLICY_OFFSET, true);
+  const debugDisabled = ((policyLo >>> 19) & 1) === 0;
+  if (!debugDisabled) {
+    return {
+      ok: false,
+      code: "DEBUG_ENABLED",
+      error: "Raw AMD SEV-SNP report has debug bit enabled (policy bit 19 must be 0)",
+    };
+  }
+  const smtAllowed = ((policyLo >>> 16) & 1) === 1;
+  const migrateDisabled = ((policyLo >>> 18) & 1) === 0;
+  const launchMeasurementSha384 = bytesToHex(
+    repBytes.subarray(SNP_REPORT_MEASUREMENT_OFFSET, SNP_REPORT_MEASUREMENT_OFFSET + SNP_REPORT_MEASUREMENT_LENGTH)
+  );
+  return {
+    ok: true,
+    launchMeasurementSha384,
+    policyFlags: { debugDisabled, migrateDisabled, smtAllowed },
+  };
+}
+
+async function buildSignedAttestationFromLiveSnapshot(env, snapshot, nonce, nowMs = Date.now()) {
+  const signerPkcs8B64 = String(env.ATTESTATION_SIGNER_PKCS8_B64 || "").trim();
+  if (!signerPkcs8B64 || !snapshot || typeof snapshot !== "object") {
+    return null;
+  }
+  const pkTeePem = normalizePem(snapshot.publicKeyPem);
+  const measurementSha256 = String(snapshot.measurementSha256 || "").trim().toLowerCase();
+  const launchMeasurementSha384 = String(snapshot.launchMeasurementSha384 || "").trim().toLowerCase();
+  if (!pkTeePem || !HEX_64_RX.test(measurementSha256)) {
+    return null;
+  }
+
+  const pkTeeSha256 = await sha256Hex(pkTeePem);
+  const ts = Math.trunc(nowMs);
+  const imageDigest = measurementSha256;
+  const reportDataSha256 = await sha256Hex(
+    JSON.stringify({
+      measurementSha256,
+      ...(HEX_96_RX.test(launchMeasurementSha384) ? { launchMeasurementSha384 } : {}),
+      nonce,
+      pkTeeSha256,
+      imageDigest,
+      timestamp: ts,
+    })
+  );
+
+  const policyFlags = {
+    debugDisabled: true,
+    migrateDisabled: snapshot.policyFlags ? snapshot.policyFlags.migrateDisabled !== false : true,
+    smtAllowed: snapshot.policyFlags ? snapshot.policyFlags.smtAllowed === true : false,
+  };
+
+  const body = {
+    schema: TEE_ATTESTATION_SCHEMA,
+    platform: TEE_PLATFORM_AMD_SEV_SNP,
+    reportVersion: 2,
+    measurementSha256,
+    ...(HEX_96_RX.test(launchMeasurementSha384)
+      ? {
+          launchMeasurementSha384,
+          measurementSha384: launchMeasurementSha384,
+        }
+      : {}),
+    imageDigest,
+    tcbVersion: String(snapshot.tcbVersion || env.TEE_TCB_VERSION || "1.55.0"),
+    policyFlags,
+    nonce,
+    pkTeePem,
+    pkTeeSha256,
+    reportDataSha256,
+    timestamp: ts,
+  };
+
+  const payloadStr = canonicalAttestationPayloadString(body);
+  const signatureBase64 = await signEd25519(signerPkcs8B64, payloadStr);
+
+  return {
+    ...body,
+    publicKeyPem: pkTeePem,
+    snpReportBase64: snapshot.snpReportBase64 || null,
+    vcekCertChainPem: snapshot.vcekCertChainPem || null,
+    keyAttestation: snapshot.keyAttestation || null,
+    ...(snapshot.seasonId ? { seasonId: snapshot.seasonId } : {}),
+    ...(snapshot.keyMode ? { keyMode: snapshot.keyMode } : {}),
+    publishedAt: snapshot.publishedAt || null,
+    attestationSource: "kv_sev_snp_live",
+    signatureAlg: "ed25519",
+    signerKeyId: String(env.ATTESTATION_KEY_ID || "rekart-arena-gateway-v1"),
+    signatureBase64,
+    gatewayMode: String(env.ENCLAVE_MODE || "sev_snp_live"),
   };
 }
 
@@ -1742,13 +2082,13 @@ async function refreshOrPromoteBlobRetention(store, meta, { makePermanent = fals
   }
 }
 
-async function removeManySubmissionsFromJudgeQueue(store, idsSet) {
+async function removeManySubmissionsFromJudgeQueue(store, idsSet, queueKey = JUDGE_QUEUE_STANDARD_KEY) {
   if (!store || !idsSet || idsSet.size === 0) return;
-  const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
+  const rawQueue = await kvReadJson(store, queueKey);
   if (!Array.isArray(rawQueue) || rawQueue.length === 0) return;
   const next = rawQueue.filter((item) => item && !idsSet.has(item.submissionId));
   if (next.length !== rawQueue.length) {
-    await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(next));
+    await store.put(queueKey, JSON.stringify(next));
   }
 }
 
@@ -1800,6 +2140,38 @@ function findBestRollbackCandidateFromMetas({ candidateMetas, phase, board, trac
   return bestFallback;
 }
 
+function estimateSubmissionDeleteKvOps(
+  meta,
+  {
+    skipQueueUpdate = false,
+    skipTeamIndexUpdate = false,
+    skipBattlePoolUpdate = false,
+    skipLeaderboardRollback = false,
+  } = {}
+) {
+  if (!meta || typeof meta !== "object") return 3;
+  let est = 2; // blob_refs get + put/del
+  if (meta.storageBackend === "r2") {
+    est += meta.payloadKind !== "standard_zip" ? 2 : 1;
+  } else if (meta.storageBackend === "kv-binary") {
+    est += (Math.max(1, Number(meta.partCount) || 1)) + (meta.payloadKind !== "standard_zip" ? 1 : 0);
+  } else {
+    est += Math.max(1, Number(meta.cipherChunks) || 1);
+  }
+  est += 1; // meta delete
+  if (!skipQueueUpdate) est += 2;
+  if (!skipTeamIndexUpdate) est += 2;
+  const syncedCount =
+    meta.evaluation && Array.isArray(meta.evaluation.syncedSingleTracks)
+      ? meta.evaluation.syncedSingleTracks.length
+      : 0;
+  const boardCount = (TIME_TRIAL_BOARD_IDS.has(meta.board) ? 1 : 0) + syncedCount;
+  // Phase 1 always reads affected leaderboard docs to delete team rows (even when rollback is skipped).
+  est += skipLeaderboardRollback ? boardCount : boardCount * 2;
+  if (BATTLE_BOARD_IDS.has(meta.board) && !skipBattlePoolUpdate) est += 2;
+  return est;
+}
+
 async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {}) {
   if (!store) return { ok: false, status: 503, code: "STORAGE_UNAVAILABLE", error: "KV storage unavailable" };
   const nowMs = Number.isFinite(Number(opts.nowMs)) ? Number(opts.nowMs) : Date.now();
@@ -1808,10 +2180,14 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
   const skipQueueUpdate = opts.skipQueueUpdate === true;
   const skipBattlePoolUpdate = opts.skipBattlePoolUpdate === true;
   const batchPurgeIds = opts.batchPurgeIds instanceof Set ? opts.batchPurgeIds : null;
+  const maxKvOps = Number.isFinite(Number(opts.maxKvOps)) ? Math.max(8, Math.trunc(Number(opts.maxKvOps))) : 46;
 
   let kvOps = 0;
-  const meta = await kvReadJson(store, `meta:${submissionId}`);
-  kvOps += 1;
+  let meta = opts.preloadedMeta || null;
+  if (!meta) {
+    meta = await kvReadJson(store, `meta:${submissionId}`);
+    kvOps += 1;
+  }
   if (!meta) return { ok: false, status: 404, code: "SUBMISSION_NOT_FOUND", error: "Submission not found", kvOps };
 
   const blobId = meta.blobId || submissionId;
@@ -1886,7 +2262,9 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
   await store.delete(`meta:${submissionId}`);
   kvOps += 1;
   if (!skipQueueUpdate) {
-    await removeSubmissionFromJudgeQueue(store, submissionId);
+    const targetQueueKey =
+      meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL ? JUDGE_QUEUE_CONFIDENTIAL_KEY : JUDGE_QUEUE_STANDARD_KEY;
+    await removeSubmissionFromJudgeQueue(store, submissionId, targetQueueKey);
     kvOps += 2;
   }
 
@@ -1920,9 +2298,16 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
     }
   }
 
-  // Phase 1: Read only affected leaderboard docs and identify boards where deletedSubmissionId actually held a row
+  // Phase 1: Read only affected leaderboard docs within strict <= maxKvOps (<= 46) ceiling!
+  const battleReserve = BATTLE_BOARD_IDS.has(meta.board) && !skipBattlePoolUpdate ? 2 : 0;
   const hitBoards = [];
+  let deferredLeaderboardCleanups = 0;
   for (const target of affectedBoards) {
+    // Reserve 1 op for this read + 1 op if this board hits + 1 op for each already-hit board write + battleReserve
+    if (kvOps + hitBoards.length + 2 + battleReserve > maxKvOps) {
+      deferredLeaderboardCleanups += 1;
+      continue;
+    }
     const lbKey = leaderboardStorageKey(phase, target.board, target.trackId);
     const lbDoc = await kvReadJson(store, lbKey);
     kvOps += 1;
@@ -1932,14 +2317,15 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
     hitBoards.push({ target, lbKey, lbDoc, removedRows });
   }
 
-  // Phase 2: Load candidate team metas & displayTeam ONCE across all hit boards (strictly bounded under 50 KV ops!)
+  // Phase 2: Load candidate team metas & displayTeam ONCE across all hit boards (strictly <= maxKvOps!)
   if (hitBoards.length > 0) {
     const normTeam = String(meta.team || "").toLowerCase();
     let displayTeam = normTeam;
     const candidateMetas = [];
     if (!skipRollback && remainingTeamSubIds.length > 0) {
-      const reserveForWrites = hitBoards.length + (BATTLE_BOARD_IDS.has(meta.board) && !skipBattlePoolUpdate ? 2 : 0) + 2;
-      const scanBudget = Math.max(0, Math.min(20, 44 - kvOps - reserveForWrites));
+      const reserveForWrites = hitBoards.length + battleReserve;
+      // Reserve 1 KV op for resolveTeamDisplaySlug before scanning candidate metas
+      const scanBudget = Math.max(0, Math.min(20, maxKvOps - kvOps - reserveForWrites - 1));
       if (scanBudget > 0) {
         displayTeam = await resolveTeamDisplaySlug(store, normTeam, nowMs);
         kvOps += 1;
@@ -1996,7 +2382,13 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
     kvOps += 2;
   }
 
-  return { ok: true, blobDeleted: shouldDeleteBlob, kvOps };
+  return {
+    ok: true,
+    blobDeleted: shouldDeleteBlob,
+    privacyMode: meta.privacyMode,
+    deferredLeaderboardCleanups,
+    kvOps,
+  };
 }
 
 export function isConfidentialChannelOpen(env = {}) {
@@ -2039,6 +2431,38 @@ function authenticateJudgeRunnerRequest(req, env) {
       status: 401,
       code: "JUDGE_AUTH_INVALID",
       error: "Valid judge runner Bearer secret is required",
+    };
+  }
+  return { ok: true };
+}
+
+function authenticateConfidentialJudgeRequest(req, env) {
+  const secret = String(env.CONFIDENTIAL_JUDGE_SECRET || "").trim();
+  if (!secret || secret.length < 16) {
+    return {
+      ok: false,
+      status: 503,
+      code: "CONFIDENTIAL_JUDGE_AUTH_NOT_CONFIGURED",
+      error: "CONFIDENTIAL_JUDGE_SECRET is not configured on gateway",
+    };
+  }
+  const stdSecret = String(env.JUDGE_RUNNER_SECRET || "").trim();
+  if (stdSecret && constantTimeStrEqual(secret, stdSecret)) {
+    return {
+      ok: false,
+      status: 503,
+      code: "CONFIDENTIAL_JUDGE_SECRET_NOT_DISTINCT",
+      error: "CONFIDENTIAL_JUDGE_SECRET must be strictly distinct from JUDGE_RUNNER_SECRET",
+    };
+  }
+  const authHeader = String(req.headers.get("Authorization") || "").trim();
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (!match || !constantTimeStrEqual(match[1], secret)) {
+    return {
+      ok: false,
+      status: 401,
+      code: "CONFIDENTIAL_JUDGE_AUTH_INVALID",
+      error: "Valid confidential judge Bearer secret is required",
     };
   }
   return { ok: true };
@@ -2094,13 +2518,34 @@ async function enqueueStandardJudgeJob(store, meta) {
   await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(queue.slice(-MAX_JUDGE_QUEUE_LENGTH)));
 }
 
-async function removeSubmissionFromJudgeQueue(store, submissionId) {
+async function enqueueConfidentialJudgeJob(store, meta) {
+  if (!store || !meta || meta.privacyMode !== PRIVACY_MODE_CONFIDENTIAL) return;
+  const rawQueue = await kvReadJson(store, JUDGE_QUEUE_CONFIDENTIAL_KEY);
+  const queue = Array.isArray(rawQueue) ? rawQueue : [];
+  if (queue.some((item) => item && item.submissionId === meta.submissionId)) return;
+  queue.push({
+    submissionId: meta.submissionId,
+    board: meta.board,
+    trackId: meta.trackId || null,
+    team: meta.team,
+    phase: meta.phase || "phase0_prep",
+    enqueuedAt: meta.receivedAt,
+    status: "queued",
+    claimedBy: null,
+    claimedAt: null,
+    leaseExpiresAt: 0,
+    attempts: 0,
+  });
+  await store.put(JUDGE_QUEUE_CONFIDENTIAL_KEY, JSON.stringify(queue.slice(-MAX_JUDGE_QUEUE_LENGTH)));
+}
+
+async function removeSubmissionFromJudgeQueue(store, submissionId, queueKey = JUDGE_QUEUE_STANDARD_KEY) {
   if (!store || !submissionId) return;
-  const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
+  const rawQueue = await kvReadJson(store, queueKey);
   if (!Array.isArray(rawQueue) || rawQueue.length === 0) return;
   const next = rawQueue.filter((item) => item && item.submissionId !== submissionId);
   if (next.length !== rawQueue.length) {
-    await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(next));
+    await store.put(queueKey, JSON.stringify(next));
   }
 }
 
@@ -2273,7 +2718,7 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
   };
 }
 
-function createKvMultiPartStream(store, submissionId, partCount, initialChunk) {
+function createKvMultiPartStream(store, blobId, partCount, initialChunk, binPrefix = "pkg_bin") {
   let pendingFirst = initialChunk;
   let nextPartIdx = 1;
   return new ReadableStream({
@@ -2291,7 +2736,7 @@ function createKvMultiPartStream(store, submissionId, partCount, initialChunk) {
       }
       const idx = nextPartIdx;
       nextPartIdx += 1;
-      const chunk = await store.get(`pkg_bin:${submissionId}:${idx}`, "arrayBuffer");
+      const chunk = await store.get(`${binPrefix}:${blobId}:${idx}`, "arrayBuffer");
       if (!chunk) {
         controller.error(new Error(`Missing KV package chunk ${idx}`));
         return;
@@ -2372,6 +2817,348 @@ function buildPublicLeaderboardPayload({ boardDoc, seasonPhase, board, trackId, 
   };
 }
 
+function sanitizeTeeAttestationSummary(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.platform === "string" && raw.platform.trim()) {
+    out.platform = raw.platform.trim().slice(0, 32);
+  }
+  const m256 = String(raw.measurementSha256 || "").trim().toLowerCase();
+  if (HEX_64_RX.test(m256)) out.measurementSha256 = m256;
+  const m384 = String(raw.launchMeasurementSha384 || "").trim().toLowerCase();
+  if (HEX_96_RX.test(m384)) out.launchMeasurementSha384 = m384;
+  if (typeof raw.attestedAt === "string" && raw.attestedAt.trim()) {
+    out.attestedAt = raw.attestedAt.trim().slice(0, 48);
+  }
+  if (typeof raw.unwrapMode === "string" && raw.unwrapMode.trim()) {
+    out.unwrapMode = raw.unwrapMode.trim().slice(0, 48);
+  }
+  if (typeof raw.batchId === "string" && raw.batchId.trim()) {
+    out.batchId = raw.batchId.trim().slice(0, 64);
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+async function claimNextJudgeQueueJob({
+  store,
+  queueKey,
+  expectedPrivacyMode,
+  expectedPayloadKind,
+  runnerId,
+  leaseMs,
+  boardFilter,
+  nowMs,
+  seasonPhase,
+  buildJob,
+}) {
+  const rawQueue = await kvReadJson(store, queueKey);
+  const queue = Array.isArray(rawQueue) ? rawQueue.slice() : [];
+  const nextQueue = [];
+  let claimedJob = null;
+  let queueMutated = false;
+  // Cap per-claim KV scan ops strictly below Cloudflare Free-tier 50 subrequest limit
+  // so stale/expired backlogs drain incrementally without ever wedging the queue.
+  const MAX_CLAIM_SCAN_KV_OPS = 20;
+  let scanKvOps = 0;
+
+  for (let i = 0; i < queue.length; i += 1) {
+    const entry = queue[i];
+    if (!entry || !entry.submissionId) {
+      queueMutated = true;
+      continue;
+    }
+    if (claimedJob || scanKvOps >= MAX_CLAIM_SCAN_KV_OPS) {
+      nextQueue.push(entry);
+      continue;
+    }
+    if (boardFilter && !boardFilter.has(entry.board)) {
+      nextQueue.push(entry);
+      continue;
+    }
+    const isAvailable =
+      entry.status === "queued" ||
+      (entry.status === "running" &&
+        Number(entry.leaseExpiresAt || 0) <= nowMs &&
+        (Number(entry.attempts) || 0) < MAX_JUDGE_ATTEMPTS);
+    if (!isAvailable) {
+      if (
+        entry.status === "running" &&
+        Number(entry.leaseExpiresAt || 0) <= nowMs &&
+        (Number(entry.attempts) || 0) >= MAX_JUDGE_ATTEMPTS
+      ) {
+        scanKvOps += 1;
+        const staleMeta = await kvReadJson(store, `meta:${entry.submissionId}`);
+        if (
+          staleMeta &&
+          staleMeta.privacyMode === expectedPrivacyMode &&
+          staleMeta.status !== "scored" &&
+          staleMeta.status !== "failed"
+        ) {
+          staleMeta.status = "failed";
+          staleMeta.evaluation = {
+            passed: false,
+            failureCode: "JUDGE_MAX_RETRIES_EXCEEDED",
+            failureReason: "Judge worker lease expired after maximum retry attempts",
+            evaluatedAt: new Date(nowMs).toISOString(),
+          };
+          const stalePutOpts = BATTLE_BOARD_IDS.has(staleMeta.board)
+            ? undefined
+            : { expirationTtl: RETENTION_TTL_SECONDS };
+          scanKvOps += 1;
+          await store.put(`meta:${entry.submissionId}`, JSON.stringify(staleMeta), stalePutOpts);
+        }
+        queueMutated = true;
+        continue;
+      }
+      nextQueue.push(entry);
+      continue;
+    }
+
+    scanKvOps += 1;
+    const meta = await kvReadJson(store, `meta:${entry.submissionId}`);
+    if (
+      !meta ||
+      meta.privacyMode !== expectedPrivacyMode ||
+      meta.payloadKind !== expectedPayloadKind ||
+      meta.status === "scored" ||
+      meta.status === "failed"
+    ) {
+      queueMutated = true;
+      continue;
+    }
+
+    const leaseExpiresAt = nowMs + leaseMs;
+    const updatedEntry = {
+      ...entry,
+      status: "running",
+      claimedBy: runnerId,
+      claimedAt: new Date(nowMs).toISOString(),
+      leaseExpiresAt,
+      attempts: (Number(entry.attempts) || 0) + 1,
+    };
+    nextQueue.push(updatedEntry);
+    queueMutated = true;
+
+    const updatedMeta = {
+      ...meta,
+      status: "running",
+      runnerId,
+      claimedAt: updatedEntry.claimedAt,
+      leaseExpiresAt,
+    };
+    const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
+      ? undefined
+      : { expirationTtl: RETENTION_TTL_SECONDS };
+    scanKvOps += 1;
+    await store.put(`meta:${entry.submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
+
+    claimedJob = buildJob(meta, updatedEntry, leaseExpiresAt, seasonPhase);
+  }
+
+  if (queueMutated) {
+    await store.put(queueKey, JSON.stringify(nextQueue));
+  }
+  return { ok: true, job: claimedJob, queueRemaining: nextQueue.length };
+}
+
+async function finalizeJudgeSubmissionResult({
+  store,
+  meta,
+  submissionId,
+  body,
+  nowMs,
+  seasonPhase,
+  queueKey,
+  defaultRunnerId,
+  requireRunnerIdOnRunningLease = false,
+}) {
+  const reqRunnerId = String(body.runnerId || "").trim().slice(0, 64);
+  if (
+    meta.status === "running" &&
+    meta.runnerId &&
+    ((requireRunnerIdOnRunningLease && reqRunnerId !== meta.runnerId) ||
+      (!requireRunnerIdOnRunningLease && reqRunnerId && reqRunnerId !== meta.runnerId))
+  ) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "JUDGE_LEASE_LOST",
+        error: `Submission lease is currently held by "${meta.runnerId}", not "${reqRunnerId || "(missing)"}"`,
+      },
+      409
+    );
+  }
+
+  const passed = body.passed === true;
+  const finishTimeMs =
+    passed && Number.isFinite(Number(body.finishTimeMs)) && Number(body.finishTimeMs) > 0
+      ? Math.round(Number(body.finishTimeMs))
+      : null;
+  if (passed && finishTimeMs === null) {
+    return jsonResponse(
+      { ok: false, code: "INVALID_FINISH_TIME", error: "Passed evaluation requires positive finishTimeMs" },
+      400
+    );
+  }
+
+  const tasTag = normalizeTasTag(body.tasTag);
+  const evaluatedAt = new Date(nowMs).toISOString();
+  const runnerId = String(body.runnerId || meta.runnerId || defaultRunnerId).trim().slice(0, 64);
+  const failureCode = passed ? null : String(body.failureCode || "EVALUATION_FAILED").trim().slice(0, 80);
+  const failureReason = passed ? null : String(body.failureReason || "Did not finish").trim().slice(0, 300);
+  const trackResults = sanitizeTrackResultsSummary(body.trackResults);
+  const metrics =
+    body.metrics && typeof body.metrics === "object"
+      ? {
+          ...(Number.isFinite(Number(body.metrics.samplerP99Ms)) ? { samplerP99Ms: Number(body.metrics.samplerP99Ms) } : {}),
+          ...(Number.isFinite(Number(body.metrics.e2eP99Ms)) ? { e2eP99Ms: Number(body.metrics.e2eP99Ms) } : {}),
+          ...(Number.isFinite(Number(body.metrics.macs)) ? { macs: Math.trunc(Number(body.metrics.macs)) } : {}),
+          ...(Number.isFinite(Number(body.metrics.obsBytes)) ? { obsBytes: Math.trunc(Number(body.metrics.obsBytes)) } : {}),
+        }
+      : null;
+  const teeAttestationSummary =
+    meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL
+      ? sanitizeTeeAttestationSummary(body.teeAttestationSummary)
+      : null;
+
+  const updatedMeta = {
+    ...meta,
+    status: passed ? "scored" : "failed",
+    runnerId,
+    evaluation: {
+      passed,
+      finishTimeMs,
+      tasTag,
+      failureCode,
+      failureReason,
+      evaluatedAt,
+      runnerId,
+      trackResults,
+      ...(metrics ? { metrics } : {}),
+      ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
+    },
+  };
+  const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
+    ? undefined
+    : { expirationTtl: RETENTION_TTL_SECONDS };
+  await removeSubmissionFromJudgeQueue(store, submissionId, queueKey);
+
+  let leaderboardUpdate = null;
+  const syncedSingleTracks = [];
+  let battleSlotUpdate = null;
+  const effectivePhase = meta.phase || seasonPhase;
+
+  if (passed && TIME_TRIAL_BOARD_IDS.has(meta.board)) {
+    // Hoist displayTeam resolution ONCE across primary board + all synced single tracks (keeps 19-track hard_tt < 50 KV ops!)
+    const displayTeam = await resolveTeamDisplaySlug(store, String(meta.team || "").toLowerCase(), nowMs);
+    leaderboardUpdate = await upsertTimeTrialLeaderboardEntry(
+      store,
+      {
+        phase: effectivePhase,
+        board: meta.board,
+        trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
+        team: meta.team,
+        finishTimeMs,
+        tasTag,
+        submissionId,
+        kartId: meta.kartId || null,
+        evaluatedAt,
+        trackResults,
+      },
+      nowMs,
+      { displayTeam }
+    );
+
+    // Multi-track -> single_tt sync (default ON for weekly_tt per official rules, opt-in for classic_tt/hard_tt;
+    // opt-out via syncSingleTracks: false). Deduplicates trackIds and batches scoredSingleTrackIds into 1 KV put.
+    const shouldSyncSingle = resolveSyncSingleTracks(meta.board, meta.syncSingleTracks);
+    if (shouldSyncSingle && trackResults.length > 0) {
+      const bestByTrack = new Map();
+      for (const tr of trackResults) {
+        if (
+          !tr ||
+          tr.finished !== true ||
+          !Number.isFinite(Number(tr.finishTimeMs)) ||
+          Number(tr.finishTimeMs) <= 0 ||
+          !TRACK_ID_RX.test(String(tr.trackId || "")) ||
+          String(tr.trackId || "").includes("..") ||
+          String(tr.trackId || "").split("_")[0].toLowerCase() === "transformer"
+        ) {
+          continue;
+        }
+        const ms = Math.round(Number(tr.finishTimeMs));
+        const prevMs = bestByTrack.get(tr.trackId);
+        if (prevMs === undefined || ms < prevMs) {
+          bestByTrack.set(tr.trackId, ms);
+        }
+      }
+      const dedupedSyncRows = [...bestByTrack.entries()].slice(0, 19);
+      for (const [tid, bestMs] of dedupedSyncRows) {
+        await upsertTimeTrialLeaderboardEntry(
+          store,
+          {
+            phase: effectivePhase,
+            board: "single_tt",
+            trackId: tid,
+            team: meta.team,
+            finishTimeMs: bestMs,
+            tasTag,
+            submissionId,
+            kartId: meta.kartId || null,
+            evaluatedAt,
+          },
+          nowMs,
+          { skipScoredTracksUpdate: true, displayTeam }
+        );
+        syncedSingleTracks.push(tid);
+      }
+      if (syncedSingleTracks.length > 0) {
+        const tKey = scoredTracksStorageKey(effectivePhase);
+        const existingTracks = (await kvReadJson(store, tKey)) || [];
+        const set = new Set([
+          DEFAULT_SINGLE_TT_TRACK,
+          ...(Array.isArray(existingTracks) ? existingTracks : []),
+          ...syncedSingleTracks,
+        ]);
+        await store.put(tKey, JSON.stringify([...set]));
+        updatedMeta.evaluation.syncedSingleTracks = syncedSingleTracks;
+      }
+    }
+  } else if (passed && BATTLE_BOARD_IDS.has(meta.board)) {
+    battleSlotUpdate = await upsertBattlePoolSlot(
+      store,
+      {
+        phase: effectivePhase,
+        board: meta.board,
+        team: meta.team,
+        submissionId,
+        blobId: meta.blobId || submissionId,
+        kartId: meta.kartId || null,
+        privacyMode: meta.privacyMode,
+        qualifierTimeMs: finishTimeMs,
+        tasTag,
+        activatedAt: evaluatedAt,
+      },
+      nowMs
+    );
+  }
+
+  await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
+
+  return jsonResponse({
+    ok: true,
+    submissionId,
+    status: updatedMeta.status,
+    passed,
+    tasTag,
+    finishTimeMs,
+    evaluatedAt,
+    leaderboard: leaderboardUpdate,
+    ...(syncedSingleTracks.length > 0 ? { syncedSingleTracks } : {}),
+    ...(battleSlotUpdate ? { battleSlot: battleSlotUpdate } : {}),
+  });
+}
+
 function containsPlaintextLeakMarker(rawBody) {
   // Reject raw ZIP local file header or base64-encoded ZIP header inside non-ciphertext fields
   if (rawBody.includes("PK\x03\x04")) return "Raw ZIP plaintext magic detected";
@@ -2403,6 +3190,46 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
   // 1. Health & service discovery
   if (req.method === "GET" && (pathname === "/" || pathname === "/v1/health")) {
+    const liveAttestation = await resolveActiveConfidentialSnapshot(store, env, enclaveMode);
+    const effectiveMeas256 =
+      liveAttestation && HEX_64_RX.test(String(liveAttestation.measurementSha256 || "").toLowerCase())
+        ? String(liveAttestation.measurementSha256).toLowerCase()
+        : enclaveMode !== "sev_snp_live" && HEX_64_RX.test(expectedMeas256)
+          ? expectedMeas256
+          : null;
+    const effectiveMeas384 =
+      liveAttestation && HEX_96_RX.test(String(liveAttestation.launchMeasurementSha384 || "").toLowerCase())
+        ? String(liveAttestation.launchMeasurementSha384).toLowerCase()
+        : enclaveMode !== "sev_snp_live" && HEX_96_RX.test(expectedMeas384)
+          ? expectedMeas384
+          : null;
+    const rawConfSecret = String(env.CONFIDENTIAL_JUDGE_SECRET || "").trim();
+    const rawStdSecret = String(env.JUDGE_RUNNER_SECRET || "").trim();
+    const confidentialSecretDistinct =
+      rawConfSecret.length >= 16 && !(rawStdSecret && constantTimeStrEqual(rawConfSecret, rawStdSecret));
+    const confidentialJudgeConfigured = confidentialSecretDistinct;
+    const staticAttestationConfigured = Boolean(
+      normalizePem(env.TEE_PUBLIC_KEY_PEM) &&
+        HEX_64_RX.test(expectedMeas256) &&
+        String(env.ATTESTATION_SIGNER_PKCS8_B64 || "").trim()
+    );
+    const liveAttestationConfigured = Boolean(
+      liveAttestation && String(env.ATTESTATION_SIGNER_PKCS8_B64 || "").trim()
+    );
+    const confidentialChannelReady = Boolean(
+      isConfidentialChannelOpen(env) &&
+        confidentialJudgeConfigured &&
+        (enclaveMode === "sev_snp_live"
+          ? liveAttestationConfigured
+          : liveAttestationConfigured || staticAttestationConfigured)
+    );
+    const confidentialEndpoints = {
+      claim: "/v1/judge/confidential/claim",
+      envelope: "/v1/judge/confidential/submissions/:id/envelope",
+      result: "/v1/judge/confidential/submissions/:id/result",
+      publishAttestation: "/v1/judge/confidential/attestation/publish",
+    };
+
     return jsonResponse({
       ok: true,
       service: "rekart-arena-api",
@@ -2414,6 +3241,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       binaryUploadMode: uploadCaps.mode,
       privacyModes: PRIVACY_MODES,
       confidentialChannelOpen: isConfidentialChannelOpen(env),
+      confidentialChannelReady,
+      confidentialJudgeConfigured,
+      confidentialSecretDistinct,
+      liveHardwareAttestationPublished: Boolean(liveAttestation),
       battleBoardsOpen: isBattleBoardsOpen(env),
       confidentialBatchSchedule: CONFIDENTIAL_BATCH_SCHEDULE,
       zeroKnowledge: true,
@@ -2424,8 +3255,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       oauthConfigured: Boolean(githubClientId && githubClientSecret),
       deviceFlowConfigured: Boolean(githubClientId),
       decryptionPrivateKeyInGateway: false,
-      measurementSha256: HEX_64_RX.test(expectedMeas256) ? expectedMeas256 : null,
-      launchMeasurementSha384: HEX_96_RX.test(expectedMeas384) ? expectedMeas384 : null,
+      measurementSha256: effectiveMeas256,
+      launchMeasurementSha384: effectiveMeas384,
       boards: BOARD_COSTS,
       seasonStructure: "2-stage-permanent",
       monthlySnapshot: "month-end-24:00-utc+8",
@@ -2439,6 +3270,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         maxTeamsPerOwner: MAX_TEAMS_PER_OWNER,
         quotaTimezone: "UTC+8",
       },
+      confidentialEndpoints,
       endpoints: {
         attestation: "/v1/attestation",
         rootKey: "/v1/attestation/root-key",
@@ -3075,6 +3907,18 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const teamSlug = String((body && (body.team ?? body.teamSlug)) || "").trim();
     const bio = String((body && body.bio) || "").replace(/\s+/g, " ").trim().slice(0, 160);
     const rulesAccepted = Boolean(body && body.rulesAccepted === true);
+    const hasExplicitEntryType = Boolean(body && body.entryType !== undefined && body.entryType !== null && body.entryType !== "");
+    const rawEntryType = hasExplicitEntryType ? String(body.entryType).trim().toLowerCase() : null;
+    if (rawEntryType !== null && !VALID_ENTRY_TYPE_SET.has(rawEntryType)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_ENTRY_TYPE",
+          error: 'Invalid entryType: must be "model" or "human"',
+        },
+        400
+      );
+    }
 
     if (!isValidTeamSlug(teamSlug)) {
       return jsonResponse(
@@ -3127,9 +3971,33 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const nowIso = new Date(nowMs).toISOString();
     const isUpdate = slugIndex >= 0;
     const prev = isUpdate ? teams[slugIndex] : null;
+    const entryType = rawEntryType || (prev && prev.entryType === "human" ? "human" : "model");
+    let skillLevel;
+    if (entryType === "human") {
+      const rawSkill =
+        body && body.skillLevel !== undefined && body.skillLevel !== null && body.skillLevel !== ""
+          ? String(body.skillLevel).trim().toLowerCase()
+          : isUpdate && prev && VALID_HUMAN_SKILL_SET.has(prev.skillLevel) && rawEntryType === null
+            ? prev.skillLevel
+            : "";
+      if (!VALID_HUMAN_SKILL_SET.has(rawSkill)) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_SKILL_LEVEL",
+            error: 'Human division requires skillLevel: "pro", "veteran", or "enthusiast"',
+          },
+          400
+        );
+      }
+      skillLevel = rawSkill;
+    }
+
     const record = {
       teamSlug: isUpdate ? prev.teamSlug : teamSlug,
       ownerHash: sess.ownerHash,
+      entryType,
+      ...(entryType === "human" ? { skillLevel } : {}),
       bio,
       status: "registered",
       registeredAt: prev && prev.registeredAt ? prev.registeredAt : nowIso,
@@ -3153,12 +4021,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     };
     await saveTeamsRegistryKv(store, nextRegistry);
 
-    const tokenExpSec = Math.floor(nowMs / 1000) + TEAM_API_TOKEN_TTL_SECONDS;
-    const apiToken = await mintTeamApiToken({
-      team: record.teamSlug.toLowerCase(),
-      secret: signingSecret,
-      expUnixSec: tokenExpSec,
-    });
+    let apiToken = null;
+    let apiTokenExpiresAt = null;
+    if (entryType === "model") {
+      const tokenExpSec = Math.floor(nowMs / 1000) + TEAM_API_TOKEN_TTL_SECONDS;
+      apiToken = await mintTeamApiToken({
+        team: record.teamSlug.toLowerCase(),
+        secret: signingSecret,
+        expUnixSec: tokenExpSec,
+      });
+      apiTokenExpiresAt = new Date(tokenExpSec * 1000).toISOString();
+    }
     const myTeams = teams.filter((t) => t.ownerHash === sess.ownerHash).map(sanitizePublicTeam);
 
     return jsonResponse(
@@ -3167,7 +4040,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         action: isUpdate ? "updated" : "registered",
         team: sanitizePublicTeam(record),
         apiToken,
-        apiTokenExpiresAt: new Date(tokenExpSec * 1000).toISOString(),
+        apiTokenExpiresAt,
         teams: myTeams,
       },
       isUpdate ? 200 : 201
@@ -3204,6 +4077,16 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (found.ownerHash !== sess.ownerHash) {
       return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "You do not own this team" }, 403);
     }
+    if (found.entryType === "human") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "HUMAN_ENTRY_NO_UPLOAD_TOKEN",
+          error: "Human division entries do not use model upload tokens",
+        },
+        400
+      );
+    }
     const tokenExpSec = Math.floor(nowMs / 1000) + TEAM_API_TOKEN_TTL_SECONDS;
     const apiToken = await mintTeamApiToken({
       team: found.teamSlug.toLowerCase(),
@@ -3230,7 +4113,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     });
   }
 
-  // 3. Attestation endpoint (supports live upstream AMD SEV-SNP CVM proxy or signed gateway report)
+  // 3. Attestation endpoint (supports live upstream AMD SEV-SNP CVM proxy, KV sev_snp_live / prep snapshot, or signed gateway report)
   if (
     req.method === "GET" &&
     (pathname === "/v1/attestation" || pathname === "/v1/tee/attestation")
@@ -3245,6 +4128,29 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         status: upRes.status,
         headers: corsHeaders({ "Content-Type": "application/json; charset=utf-8" }),
       });
+    }
+
+    const liveSnapshot = await resolveActiveConfidentialSnapshot(store, env, enclaveMode);
+    if (liveSnapshot) {
+      const liveReport = await buildSignedAttestationFromLiveSnapshot(env, liveSnapshot, nonce, nowMs);
+      if (!liveReport) {
+        return jsonResponse(
+          { ok: false, error: "TEE attestation signer not configured on gateway" },
+          503
+        );
+      }
+      return jsonResponse(liveReport, 200);
+    }
+    if (enclaveMode === "sev_snp_live") {
+      // Fail closed in sev_snp_live: NEVER silently serve static env keys while claiming live AMD SEV-SNP!
+      return jsonResponse(
+        {
+          ok: false,
+          code: "LIVE_ATTESTATION_NOT_PUBLISHED",
+          error: "Live AMD SEV-SNP hardware attestation snapshot has not been published to gateway KV yet",
+        },
+        503
+      );
     }
 
     const report = await buildSignedAttestation(env, nonce, nowMs);
@@ -3530,20 +4436,33 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         );
       }
 
-      // Verify envelope measurement matches active gateway enclave measurement when configured
-      if (HEX_64_RX.test(expectedMeas256)) {
-        const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
-        const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
-        if (!ok256 && !ok384) {
-          return jsonResponse(
-            {
-              ok: false,
-              code: "MEASUREMENT_MISMATCH",
-              error: "Envelope TEE measurement does not match active judge enclave",
-            },
-            409
-          );
-        }
+      // Verify envelope measurements match active gateway enclave measurements INDEPENDENTLY (AND semantics)
+      let activeMeas256 = expectedMeas256;
+      let activeMeas384 = expectedMeas384;
+      const liveSnap = await resolveActiveConfidentialSnapshot(store, env, enclaveMode);
+      if (liveSnap) {
+        activeMeas256 = String(liveSnap.measurementSha256 || "").trim().toLowerCase();
+        activeMeas384 = String(liveSnap.launchMeasurementSha384 || "").trim().toLowerCase();
+      } else if (enclaveMode === "sev_snp_live") {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "LIVE_ATTESTATION_NOT_PUBLISHED",
+            error: "Live AMD SEV-SNP hardware attestation snapshot has not been published to gateway KV yet",
+          },
+          503
+        );
+      }
+      const measCheck = verifyEnvelopeMeasurements(hdr, activeMeas256, activeMeas384);
+      if (!measCheck.ok) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "MEASUREMENT_MISMATCH",
+            error: measCheck.error,
+          },
+          409
+        );
       }
     }
 
@@ -3642,7 +4561,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         receivedAt,
       };
     } else {
-      const envelopeJson = JSON.stringify(envelope);
+      const persistedEnvelope = hdr.isJudgeSchema
+        ? { ...hdr.canonicalHeader, ciphertextBase64: hdr.cipherB64 }
+        : {
+            ...hdr.canonicalHeader,
+            payload: { ...hdr.canonicalHeader.payload, ciphertextBase64: hdr.cipherB64 },
+          };
+      const envelopeJson = JSON.stringify(persistedEnvelope);
       const cipherChunks = await storeCiphertextEnvelope(store, submissionId, envelopeJson, {
         permanent: isBattleBoard,
       });
@@ -3690,6 +4615,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       if (isStandard) {
         await enqueueStandardJudgeJob(store, meta);
         triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, meta);
+      } else {
+        await enqueueConfidentialJudgeJob(store, meta);
       }
     }
 
@@ -3881,19 +4808,32 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         );
       }
 
-      if (HEX_64_RX.test(expectedMeas256)) {
-        const ok256 = constantTimeHexEqual(hdr.envMeas256, expectedMeas256);
-        const ok384 = HEX_96_RX.test(expectedMeas384) && constantTimeHexEqual(hdr.envMeas384, expectedMeas384);
-        if (!ok256 && !ok384) {
-          return jsonResponse(
-            {
-              ok: false,
-              code: "MEASUREMENT_MISMATCH",
-              error: "Envelope TEE measurement does not match active judge enclave",
-            },
-            409
-          );
-        }
+      let activeMeas256 = expectedMeas256;
+      let activeMeas384 = expectedMeas384;
+      const liveSnap = await resolveActiveConfidentialSnapshot(store, env, enclaveMode);
+      if (liveSnap) {
+        activeMeas256 = String(liveSnap.measurementSha256 || "").trim().toLowerCase();
+        activeMeas384 = String(liveSnap.launchMeasurementSha384 || "").trim().toLowerCase();
+      } else if (enclaveMode === "sev_snp_live") {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "LIVE_ATTESTATION_NOT_PUBLISHED",
+            error: "Live AMD SEV-SNP hardware attestation snapshot has not been published to gateway KV yet",
+          },
+          503
+        );
+      }
+      const measCheck = verifyEnvelopeMeasurements(hdr, activeMeas256, activeMeas384);
+      if (!measCheck.ok) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "MEASUREMENT_MISMATCH",
+            error: measCheck.error,
+          },
+          409
+        );
       }
       declaredPayloadBytes = ciphertextBytes;
       declaredPayloadSha = hdr.cipherShaClaim;
@@ -3978,7 +4918,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             packageSha256: declaredPayloadSha,
           }
         : {
-            envelopeHeader,
+            envelopeHeader: hdr.canonicalHeader,
             envelopeSchema: envelopeHeader.schema,
             measurementSha256: hdr.envMeas256,
             ...(hdr.envMeas384 ? { launchMeasurementSha384: String(hdr.envMeas384) } : {}),
@@ -4731,6 +5671,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (isStandard) {
       await enqueueStandardJudgeJob(store, meta);
       triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, meta);
+    } else {
+      await enqueueConfidentialJudgeJob(store, meta);
     }
 
     return jsonResponse(
@@ -4874,12 +5816,33 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         503
       );
     }
-    if (!isStandard && HEX_64_RX.test(expectedMeas256)) {
-      const ok256 = constantTimeHexEqual(String(sourceMeta.measurementSha256 || ""), expectedMeas256);
-      const ok384 =
-        HEX_96_RX.test(expectedMeas384) &&
-        constantTimeHexEqual(String(sourceMeta.launchMeasurementSha384 || ""), expectedMeas384);
-      if (!ok256 && !ok384) {
+    if (!isStandard) {
+      let activeMeas256 = expectedMeas256;
+      let activeMeas384 = expectedMeas384;
+      const liveSnap = await resolveActiveConfidentialSnapshot(store, env, enclaveMode);
+      if (liveSnap) {
+        activeMeas256 = String(liveSnap.measurementSha256 || "").trim().toLowerCase();
+        activeMeas384 = String(liveSnap.launchMeasurementSha384 || "").trim().toLowerCase();
+      } else if (enclaveMode === "sev_snp_live") {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "LIVE_ATTESTATION_NOT_PUBLISHED",
+            error: "Live AMD SEV-SNP hardware attestation snapshot has not been published to gateway KV yet",
+          },
+          503
+        );
+      }
+      const measCheck = verifyEnvelopeMeasurements(
+        {
+          isJudgeSchema: sourceMeta.envelopeSchema !== LEGACY_TEE_ENVELOPE_SCHEMA,
+          envMeas256: String(sourceMeta.measurementSha256 || ""),
+          envMeas384: String(sourceMeta.launchMeasurementSha384 || ""),
+        },
+        activeMeas256,
+        activeMeas384
+      );
+      if (!measCheck.ok) {
         return jsonResponse(
           {
             ok: false,
@@ -5017,6 +5980,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (isStandard) {
       await enqueueStandardJudgeJob(store, meta);
       triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, meta);
+    } else {
+      await enqueueConfidentialJudgeJob(store, meta);
     }
 
     return jsonResponse(
@@ -5311,36 +6276,65 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const ids = (await kvReadJson(store, idxKey)) || [];
     const batchPurgeIds = new Set(Array.isArray(ids) ? ids : []);
     let purgedCount = 0;
-    const purgedIds = new Set();
+    const purgedStandardIds = new Set();
+    const purgedConfidentialIds = new Set();
     const failedIds = [];
     const deferredIds = [];
+    // Strict <= 46 KV ops budget per Worker invocation: reserve 11 ops for up to 2 queue cleanups (4),
+    // 3 battle pools (6), and final team_subs put/delete (1).
+    const PURGE_MAX_KV_OPS = 46;
+    const PURGE_CLEANUP_RESERVE = 11;
     let purgeKvOps = 1; // team_subs read
     for (let i = 0; i < ids.length; i += 1) {
       const id = ids[i];
-      // Reserve ~10 KV ops for batch queue cleanup, 3 battle pools, and final team_subs update
-      if (purgeKvOps >= 36) {
+      if (purgeKvOps + 1 + PURGE_CLEANUP_RESERVE > PURGE_MAX_KV_OPS) {
         deferredIds.push(...ids.slice(i));
         break;
       }
+      const peekMeta = store ? await kvReadJson(store, `meta:${id}`) : null;
+      purgeKvOps += 1;
+      if (!peekMeta) {
+        continue;
+      }
+      const estOps = estimateSubmissionDeleteKvOps(peekMeta, {
+        skipQueueUpdate: true,
+        skipTeamIndexUpdate: true,
+        skipBattlePoolUpdate: true,
+        skipLeaderboardRollback: true,
+      });
+      if (i > 0 && purgeKvOps + estOps + PURGE_CLEANUP_RESERVE > PURGE_MAX_KV_OPS) {
+        deferredIds.push(...ids.slice(i));
+        break;
+      }
+      const remainingBudget = Math.max(4, PURGE_MAX_KV_OPS - PURGE_CLEANUP_RESERVE - purgeKvOps);
       const delRes = await deleteSubmissionFromStore(store, r2Bucket, id, {
         nowMs,
+        preloadedMeta: peekMeta,
+        maxKvOps: remainingBudget,
         skipLeaderboardRollback: true,
         skipTeamIndexUpdate: true,
         skipQueueUpdate: true,
         skipBattlePoolUpdate: true,
         batchPurgeIds,
       });
-      purgeKvOps += Number(delRes.kvOps) || 3;
+      purgeKvOps += Number(delRes.kvOps) || 0;
       if (delRes.ok) {
         purgedCount += 1;
-        purgedIds.add(id);
+        if (delRes.privacyMode === PRIVACY_MODE_CONFIDENTIAL) {
+          purgedConfidentialIds.add(id);
+        } else {
+          purgedStandardIds.add(id);
+        }
       } else if (delRes.status !== 404) {
         failedIds.push(id);
       }
     }
     if (store) {
-      if (purgedIds.size > 0) {
-        await removeManySubmissionsFromJudgeQueue(store, purgedIds);
+      if (purgedStandardIds.size > 0) {
+        await removeManySubmissionsFromJudgeQueue(store, purgedStandardIds, JUDGE_QUEUE_STANDARD_KEY);
+      }
+      if (purgedConfidentialIds.size > 0) {
+        await removeManySubmissionsFromJudgeQueue(store, purgedConfidentialIds, JUDGE_QUEUE_CONFIDENTIAL_KEY);
       }
       for (const b of BATTLE_BOARD_IDS) {
         await removeTeamFromBattlePool(store, { phase: seasonPhase, board: b, team }, nowMs);
@@ -5443,101 +6437,22 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ? new Set(body.boards.map((b) => normalizeBoardId(b)).filter(Boolean))
       : null;
 
-    const rawQueue = await kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY);
-    const queue = Array.isArray(rawQueue) ? rawQueue.slice() : [];
-    const nextQueue = [];
-    let claimedJob = null;
-    let queueMutated = false;
-    // Cap per-claim KV scan ops strictly below Cloudflare Free-tier 50 subrequest limit
-    // so stale/expired backlogs drain incrementally without ever wedging the queue.
-    const MAX_CLAIM_SCAN_KV_OPS = 20;
-    let scanKvOps = 0;
-
-    for (let i = 0; i < queue.length; i += 1) {
-      const entry = queue[i];
-      if (!entry || !entry.submissionId) {
-        queueMutated = true;
-        continue;
-      }
-      if (claimedJob || scanKvOps >= MAX_CLAIM_SCAN_KV_OPS) {
-        nextQueue.push(entry);
-        continue;
-      }
-      if (boardFilter && !boardFilter.has(entry.board)) {
-        nextQueue.push(entry);
-        continue;
-      }
-      const isAvailable =
-        entry.status === "queued" ||
-        (entry.status === "running" && Number(entry.leaseExpiresAt || 0) <= nowMs && (Number(entry.attempts) || 0) < MAX_JUDGE_ATTEMPTS);
-      if (!isAvailable) {
-        if (entry.status === "running" && Number(entry.leaseExpiresAt || 0) <= nowMs && (Number(entry.attempts) || 0) >= MAX_JUDGE_ATTEMPTS) {
-          scanKvOps += 1;
-          const staleMeta = await kvReadJson(store, `meta:${entry.submissionId}`);
-          if (staleMeta && staleMeta.status !== "scored" && staleMeta.status !== "failed") {
-            staleMeta.status = "failed";
-            staleMeta.evaluation = {
-              passed: false,
-              failureCode: "JUDGE_MAX_RETRIES_EXCEEDED",
-              failureReason: "Judge worker lease expired after maximum retry attempts",
-              evaluatedAt: new Date(nowMs).toISOString(),
-            };
-            const stalePutOpts = BATTLE_BOARD_IDS.has(staleMeta.board)
-              ? undefined
-              : { expirationTtl: RETENTION_TTL_SECONDS };
-            scanKvOps += 1;
-            await store.put(`meta:${entry.submissionId}`, JSON.stringify(staleMeta), stalePutOpts);
-          }
-          queueMutated = true;
-          continue;
-        }
-        nextQueue.push(entry);
-        continue;
-      }
-
-      scanKvOps += 1;
-      const meta = await kvReadJson(store, `meta:${entry.submissionId}`);
-      if (
-        !meta ||
-        meta.privacyMode !== PRIVACY_MODE_STANDARD ||
-        meta.status === "scored" ||
-        meta.status === "failed"
-      ) {
-        queueMutated = true;
-        continue;
-      }
-
-      const leaseExpiresAt = nowMs + leaseMs;
-      const updatedEntry = {
-        ...entry,
-        status: "running",
-        claimedBy: runnerId,
-        claimedAt: new Date(nowMs).toISOString(),
-        leaseExpiresAt,
-        attempts: (Number(entry.attempts) || 0) + 1,
-      };
-      nextQueue.push(updatedEntry);
-      queueMutated = true;
-
-      const updatedMeta = {
-        ...meta,
-        status: "running",
-        runnerId,
-        claimedAt: updatedEntry.claimedAt,
-        leaseExpiresAt,
-      };
-      const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
-        ? undefined
-        : { expirationTtl: RETENTION_TTL_SECONDS };
-      scanKvOps += 1;
-      await store.put(`meta:${entry.submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
-
-      claimedJob = {
+    const claimRes = await claimNextJudgeQueueJob({
+      store,
+      queueKey: JUDGE_QUEUE_STANDARD_KEY,
+      expectedPrivacyMode: PRIVACY_MODE_STANDARD,
+      expectedPayloadKind: "standard_zip",
+      runnerId,
+      leaseMs,
+      boardFilter,
+      nowMs,
+      seasonPhase,
+      buildJob: (meta, updatedEntry, leaseExpiresAt, phase) => ({
         submissionId: meta.submissionId,
         board: meta.board,
         trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
         team: meta.team,
-        phase: meta.phase || seasonPhase,
+        phase: meta.phase || phase,
         kartId: meta.kartId || null,
         engineId: meta.engineId || "rekart_phys",
         packageBytes: meta.packageBytes,
@@ -5548,13 +6463,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         leaseExpiresAt,
         packageUrl: `/v1/judge/submissions/${meta.submissionId}/package`,
         resultUrl: `/v1/judge/submissions/${meta.submissionId}/result`,
-      };
-    }
-
-    if (queueMutated) {
-      await store.put(JUDGE_QUEUE_STANDARD_KEY, JSON.stringify(nextQueue));
-    }
-    return jsonResponse({ ok: true, job: claimedJob, queueRemaining: nextQueue.length });
+      }),
+    });
+    return jsonResponse(claimRes);
   }
 
   // 10. Judge Runner — Stream/download standard .zip submission package (NEVER serves confidential ciphertext!)
@@ -5669,7 +6580,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     });
   }
 
-  // 11. Judge Runner — Publish evaluation result & recompute leaderboard rankings + 6 adaptive tiers
+  // 11. Judge Runner — Publish standard evaluation result & recompute leaderboard rankings + 6 adaptive tiers
   const judgeResultMatch = pathname.match(/^\/v1\/judge\/submissions\/([^/]+)\/result$/);
   if (req.method === "POST" && judgeResultMatch) {
     const jAuth = authenticateJudgeRunnerRequest(req, env);
@@ -5685,7 +6596,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
     const meta = await kvReadJson(store, `meta:${submissionId}`);
     if (!meta) {
-      await removeSubmissionFromJudgeQueue(store, submissionId);
+      await removeSubmissionFromJudgeQueue(store, submissionId, JUDGE_QUEUE_STANDARD_KEY);
       return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
     }
     if (meta.privacyMode !== PRIVACY_MODE_STANDARD || meta.payloadKind !== "standard_zip") {
@@ -5699,7 +6610,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
     if (meta.status === "scored" || meta.status === "failed") {
-      await removeSubmissionFromJudgeQueue(store, submissionId);
+      await removeSubmissionFromJudgeQueue(store, submissionId, JUDGE_QUEUE_STANDARD_KEY);
       return jsonResponse(
         {
           ok: false,
@@ -5722,180 +6633,392 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     if (!body || typeof body !== "object" || typeof body.passed !== "boolean") {
       return jsonResponse({ ok: false, code: "INVALID_RESULT", error: "Boolean field `passed` is required" }, 400);
     }
-    const reqRunnerId = String(body.runnerId || "").trim().slice(0, 64);
-    if (meta.status === "running" && meta.runnerId && reqRunnerId && reqRunnerId !== meta.runnerId) {
+    return finalizeJudgeSubmissionResult({
+      store,
+      meta,
+      submissionId,
+      body,
+      nowMs,
+      seasonPhase,
+      queueKey: JUDGE_QUEUE_STANDARD_KEY,
+      defaultRunnerId: "standard-runner",
+      requireRunnerIdOnRunningLease: false,
+    });
+  }
+
+  // 11a. Confidential Judge Runner (AMD SEV-SNP CVM) — Claim next confidential ciphertext job
+  //      Strictly isolated auth (`CONFIDENTIAL_JUDGE_SECRET`) and dedicated queue (`judge_queue:confidential`).
+  if (req.method === "POST" && pathname === "/v1/judge/confidential/claim") {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    let body = {};
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Confidential claim body exceeds 16 KiB" }, 413);
+    }
+    if (bounded.text.trim()) {
+      try {
+        const parsed = JSON.parse(bounded.text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Claim body must be a JSON object" }, 400);
+        }
+        body = parsed;
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid claim JSON body" }, 400);
+      }
+    }
+    const runnerId =
+      String(body.runnerId || "confidential-sev-snp-runner").trim().slice(0, 64) ||
+      "confidential-sev-snp-runner";
+    const reqLease = Number(body.leaseMs);
+    const leaseMs = Number.isFinite(reqLease)
+      ? Math.max(MIN_JUDGE_LEASE_MS, Math.min(MAX_JUDGE_LEASE_MS, Math.trunc(reqLease)))
+      : DEFAULT_JUDGE_LEASE_MS;
+    const boardFilter = Array.isArray(body.boards) && body.boards.length > 0
+      ? new Set(body.boards.map((b) => normalizeBoardId(b)).filter(Boolean))
+      : null;
+
+    const claimRes = await claimNextJudgeQueueJob({
+      store,
+      queueKey: JUDGE_QUEUE_CONFIDENTIAL_KEY,
+      expectedPrivacyMode: PRIVACY_MODE_CONFIDENTIAL,
+      expectedPayloadKind: "tee_ciphertext",
+      runnerId,
+      leaseMs,
+      boardFilter,
+      nowMs,
+      seasonPhase,
+      buildJob: (meta, updatedEntry, leaseExpiresAt, phase) => ({
+        submissionId: meta.submissionId,
+        blobId: meta.blobId || meta.submissionId,
+        board: meta.board,
+        trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
+        team: meta.team,
+        phase: meta.phase || phase,
+        kartId: meta.kartId || null,
+        engineId: meta.engineId || "rekart_phys",
+        storageBackend: meta.storageBackend || "kv-json",
+        partCount: Number(meta.partCount) || 1,
+        ciphertextBytes: meta.ciphertextBytes,
+        ciphertextSha256: meta.ciphertextSha256,
+        measurementSha256: String(meta.measurementSha256 || ""),
+        launchMeasurementSha384: meta.launchMeasurementSha384 ? String(meta.launchMeasurementSha384) : null,
+        attempts: updatedEntry.attempts,
+        leaseExpiresAt,
+        envelopeUrl: `/v1/judge/confidential/submissions/${meta.submissionId}/envelope`,
+        resultUrl: `/v1/judge/confidential/submissions/${meta.submissionId}/result`,
+      }),
+    });
+    return jsonResponse(claimRes);
+  }
+
+  // 11b. Confidential Judge Runner — Stream/download encrypted ciphertext envelope (ALL 3 backends: kv-json, kv-binary, r2)
+  //      Refuses standard plaintext submissions (403 STANDARD_PACKAGE_FORBIDDEN).
+  const confEnvMatch = pathname.match(/^\/v1\/judge\/confidential\/submissions\/([^/]+)\/envelope$/);
+  if (req.method === "GET" && confEnvMatch) {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(confEnvMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const meta = await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (meta.privacyMode !== PRIVACY_MODE_CONFIDENTIAL || meta.payloadKind !== "tee_ciphertext") {
       return jsonResponse(
         {
           ok: false,
-          code: "JUDGE_LEASE_LOST",
-          error: `Submission lease is currently held by "${meta.runnerId}", not "${reqRunnerId}"`,
+          code: "STANDARD_PACKAGE_FORBIDDEN",
+          error: "Confidential judge envelope endpoint refuses standard plaintext submissions",
+        },
+        403
+      );
+    }
+
+    const blobId = meta.blobId || submissionId;
+    const backend = meta.storageBackend || "kv-json";
+
+    if (backend === "kv-json") {
+      const rawEnvelope = await store.get(`cipher:${blobId}:0`);
+      if (!rawEnvelope) {
+        return jsonResponse({ ok: false, code: "ENVELOPE_BLOB_MISSING", error: "KV ciphertext envelope missing" }, 404);
+      }
+      return new Response(rawEnvelope, {
+        status: 200,
+        headers: corsHeaders({
+          "Content-Type": "application/json; charset=utf-8",
+          "X-Storage-Backend": "kv-json",
+          "X-Ciphertext-Sha256": String(meta.ciphertextSha256 || ""),
+          "X-Submission-Id": submissionId,
+          "X-Blob-Id": blobId,
+        }),
+      });
+    }
+
+    // Binary streaming path (`kv-binary` & `r2`): attach cryptographic header in `X-Envelope-Header-Base64`
+    // and stream raw ciphertext bytes as `application/octet-stream` (zero Worker RAM blowup up to 64 MiB!).
+    const hdrRaw = await store.get(`cipher_hdr:${blobId}`);
+    if (!hdrRaw) {
+      return jsonResponse({ ok: false, code: "ENVELOPE_HEADER_MISSING", error: "KV ciphertext envelope header missing" }, 404);
+    }
+    const binHeaders = corsHeaders({
+      "Content-Type": "application/octet-stream",
+      "X-Storage-Backend": backend,
+      "X-Envelope-Header-Base64": bytesToBase64(textEncoder.encode(hdrRaw)),
+      "X-Ciphertext-Sha256": String(meta.ciphertextSha256 || ""),
+      "X-Submission-Id": submissionId,
+      "X-Blob-Id": blobId,
+    });
+    if (Number.isFinite(Number(meta.ciphertextBytes)) && Number(meta.ciphertextBytes) > 0) {
+      binHeaders["Content-Length"] = String(Math.trunc(Number(meta.ciphertextBytes)));
+    }
+
+    if (backend === "r2") {
+      if (!r2Bucket || !meta.r2Key) {
+        return jsonResponse({ ok: false, code: "R2_STORAGE_UNAVAILABLE", error: "ARENA_R2 unavailable" }, 503);
+      }
+      const obj = await r2Bucket.get(meta.r2Key);
+      if (!obj || !obj.body) {
+        return jsonResponse({ ok: false, code: "ENVELOPE_BLOB_MISSING", error: "R2 ciphertext object missing" }, 404);
+      }
+      return new Response(obj.body, { status: 200, headers: binHeaders });
+    }
+
+    const partCount = Math.max(1, Number(meta.partCount) || 1);
+    const firstChunk = await store.get(`cipher_bin:${blobId}:0`, "arrayBuffer");
+    if (!firstChunk) {
+      return jsonResponse({ ok: false, code: "ENVELOPE_BLOB_MISSING", error: "KV ciphertext chunk 0 missing" }, 404);
+    }
+    if (partCount === 1) {
+      return new Response(firstChunk, { status: 200, headers: binHeaders });
+    }
+    const stream = createKvMultiPartStream(store, blobId, partCount, firstChunk, "cipher_bin");
+    return new Response(stream, { status: 200, headers: binHeaders });
+  }
+
+  // 11c. Confidential Judge Runner — Publish confidential evaluation result into shared leaderboard & battle pool
+  //      Refuses standard submissions (403 STANDARD_PACKAGE_FORBIDDEN), enforces lease ownership & < 50 KV ops.
+  const confResultMatch = pathname.match(/^\/v1\/judge\/confidential\/submissions\/([^/]+)\/result$/);
+  if (req.method === "POST" && confResultMatch) {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(confResultMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const meta = await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      await removeSubmissionFromJudgeQueue(store, submissionId, JUDGE_QUEUE_CONFIDENTIAL_KEY);
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (meta.privacyMode !== PRIVACY_MODE_CONFIDENTIAL || meta.payloadKind !== "tee_ciphertext") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "STANDARD_PACKAGE_FORBIDDEN",
+          error: "Confidential judge result endpoint refuses standard plaintext submissions",
+        },
+        403
+      );
+    }
+    if (meta.status === "scored" || meta.status === "failed") {
+      await removeSubmissionFromJudgeQueue(store, submissionId, JUDGE_QUEUE_CONFIDENTIAL_KEY);
+      return jsonResponse(
+        {
+          ok: false,
+          code: "SUBMISSION_ALREADY_FINALIZED",
+          error: `Submission ${submissionId} is already finalized with status "${meta.status}"`,
         },
         409
       );
     }
+    const bounded = await readBoundedTextBody(req, 256 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Result payload exceeds 256 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    if (!body || typeof body !== "object" || typeof body.passed !== "boolean") {
+      return jsonResponse({ ok: false, code: "INVALID_RESULT", error: "Boolean field `passed` is required" }, 400);
+    }
+    return finalizeJudgeSubmissionResult({
+      store,
+      meta,
+      submissionId,
+      body,
+      nowMs,
+      seasonPhase,
+      queueKey: JUDGE_QUEUE_CONFIDENTIAL_KEY,
+      defaultRunnerId: "confidential-sev-snp-runner",
+      requireRunnerIdOnRunningLease: true,
+    });
+  }
 
-    const passed = body.passed === true;
-    const finishTimeMs =
-      passed && Number.isFinite(Number(body.finishTimeMs)) && Number(body.finishTimeMs) > 0
-        ? Math.round(Number(body.finishTimeMs))
-        : null;
-    if (passed && finishTimeMs === null) {
+  // 11d. Confidential Judge Runner — Publish active verified AMD SEV-SNP hardware attestation snapshot into KV
+  if (req.method === "POST" && pathname === "/v1/judge/confidential/attestation/publish") {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const bounded = await readBoundedTextBody(req, 128 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Attestation publish payload exceeds 128 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return jsonResponse({ ok: false, code: "INVALID_ATTESTATION", error: "Attestation body must be a JSON object" }, 400);
+    }
+    const platform = String(body.platform || "").trim();
+    if (platform !== TEE_PLATFORM_AMD_SEV_SNP) {
       return jsonResponse(
-        { ok: false, code: "INVALID_FINISH_TIME", error: "Passed evaluation requires positive finishTimeMs" },
+        { ok: false, code: "INVALID_PLATFORM", error: `platform must be "${TEE_PLATFORM_AMD_SEV_SNP}"` },
         400
       );
     }
-
-    const tasTag = normalizeTasTag(body.tasTag);
-    const evaluatedAt = new Date(nowMs).toISOString();
-    const runnerId = String(body.runnerId || meta.runnerId || "standard-runner").trim().slice(0, 64);
-    const failureCode = passed ? null : String(body.failureCode || "EVALUATION_FAILED").trim().slice(0, 80);
-    const failureReason = passed ? null : String(body.failureReason || "Did not finish").trim().slice(0, 300);
-    const trackResults = sanitizeTrackResultsSummary(body.trackResults);
-    const metrics =
-      body.metrics && typeof body.metrics === "object"
-        ? {
-            ...(Number.isFinite(Number(body.metrics.samplerP99Ms)) ? { samplerP99Ms: Number(body.metrics.samplerP99Ms) } : {}),
-            ...(Number.isFinite(Number(body.metrics.e2eP99Ms)) ? { e2eP99Ms: Number(body.metrics.e2eP99Ms) } : {}),
-            ...(Number.isFinite(Number(body.metrics.macs)) ? { macs: Math.trunc(Number(body.metrics.macs)) } : {}),
-            ...(Number.isFinite(Number(body.metrics.obsBytes)) ? { obsBytes: Math.trunc(Number(body.metrics.obsBytes)) } : {}),
-          }
-        : null;
-
-    const updatedMeta = {
-      ...meta,
-      status: passed ? "scored" : "failed",
-      runnerId,
-      evaluation: {
-        passed,
-        finishTimeMs,
-        tasTag,
-        failureCode,
-        failureReason,
-        evaluatedAt,
-        runnerId,
-        trackResults,
-        ...(metrics ? { metrics } : {}),
-      },
-    };
-    const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
-      ? undefined
-      : { expirationTtl: RETENTION_TTL_SECONDS };
-    await removeSubmissionFromJudgeQueue(store, submissionId);
-
-    let leaderboardUpdate = null;
-    const syncedSingleTracks = [];
-    let battleSlotUpdate = null;
-    const effectivePhase = meta.phase || seasonPhase;
-
-    if (passed && TIME_TRIAL_BOARD_IDS.has(meta.board)) {
-      // Hoist displayTeam resolution ONCE across primary board + all synced single tracks (keeps 19-track hard_tt < 50 KV ops!)
-      const displayTeam = await resolveTeamDisplaySlug(store, String(meta.team || "").toLowerCase(), nowMs);
-      leaderboardUpdate = await upsertTimeTrialLeaderboardEntry(
-        store,
-        {
-          phase: effectivePhase,
-          board: meta.board,
-          trackId: meta.trackId || (meta.board === "single_tt" ? DEFAULT_SINGLE_TT_TRACK : null),
-          team: meta.team,
-          finishTimeMs,
-          tasTag,
-          submissionId,
-          kartId: meta.kartId || null,
-          evaluatedAt,
-          trackResults,
-        },
-        nowMs,
-        { displayTeam }
-      );
-
-      // Multi-track -> single_tt sync (default ON for weekly_tt per official rules, opt-in for classic_tt/hard_tt;
-      // opt-out via syncSingleTracks: false). Deduplicates trackIds and batches scoredSingleTrackIds into 1 KV put.
-      const shouldSyncSingle = resolveSyncSingleTracks(meta.board, meta.syncSingleTracks);
-      if (shouldSyncSingle && trackResults.length > 0) {
-        const bestByTrack = new Map();
-        for (const tr of trackResults) {
-          if (
-            !tr ||
-            tr.finished !== true ||
-            !Number.isFinite(Number(tr.finishTimeMs)) ||
-            Number(tr.finishTimeMs) <= 0 ||
-            !TRACK_ID_RX.test(String(tr.trackId || "")) ||
-            String(tr.trackId || "").includes("..") ||
-            String(tr.trackId || "").split("_")[0].toLowerCase() === "transformer"
-          ) {
-            continue;
-          }
-          const ms = Math.round(Number(tr.finishTimeMs));
-          const prevMs = bestByTrack.get(tr.trackId);
-          if (prevMs === undefined || ms < prevMs) {
-            bestByTrack.set(tr.trackId, ms);
-          }
-        }
-        const dedupedSyncRows = [...bestByTrack.entries()].slice(0, 19);
-        for (const [tid, bestMs] of dedupedSyncRows) {
-          await upsertTimeTrialLeaderboardEntry(
-            store,
-            {
-              phase: effectivePhase,
-              board: "single_tt",
-              trackId: tid,
-              team: meta.team,
-              finishTimeMs: bestMs,
-              tasTag,
-              submissionId,
-              kartId: meta.kartId || null,
-              evaluatedAt,
-            },
-            nowMs,
-            { skipScoredTracksUpdate: true, displayTeam }
-          );
-          syncedSingleTracks.push(tid);
-        }
-        if (syncedSingleTracks.length > 0) {
-          const tKey = scoredTracksStorageKey(effectivePhase);
-          const existingTracks = (await kvReadJson(store, tKey)) || [];
-          const set = new Set([
-            DEFAULT_SINGLE_TT_TRACK,
-            ...(Array.isArray(existingTracks) ? existingTracks : []),
-            ...syncedSingleTracks,
-          ]);
-          await store.put(tKey, JSON.stringify([...set]));
-          updatedMeta.evaluation.syncedSingleTracks = syncedSingleTracks;
-        }
-      }
-    } else if (passed && BATTLE_BOARD_IDS.has(meta.board)) {
-      battleSlotUpdate = await upsertBattlePoolSlot(
-        store,
-        {
-          phase: effectivePhase,
-          board: meta.board,
-          team: meta.team,
-          submissionId,
-          blobId: meta.blobId || submissionId,
-          kartId: meta.kartId || null,
-          privacyMode: meta.privacyMode,
-          qualifierTimeMs: finishTimeMs,
-          tasTag,
-          activatedAt: evaluatedAt,
-        },
-        nowMs
+    const measurementSha256 = String(body.measurementSha256 || "").trim().toLowerCase();
+    if (!HEX_64_RX.test(measurementSha256)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_MEASUREMENT", error: "measurementSha256 must be a 64-character lowercase hex SHA-256 digest" },
+        400
       );
     }
+    const rawLaunch384 = String(body.launchMeasurementSha384 || body.measurementSha384 || "").trim().toLowerCase();
+    if (rawLaunch384 && !HEX_96_RX.test(rawLaunch384)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_LAUNCH_MEASUREMENT", error: "launchMeasurementSha384 must be a 96-character lowercase hex SHA-384 digest" },
+        400
+      );
+    }
+    if (body.policyFlags && (typeof body.policyFlags !== "object" || body.policyFlags.debugDisabled !== true)) {
+      return jsonResponse(
+        { ok: false, code: "DEBUG_ENABLED", error: "AMD SEV-SNP policyFlags.debugDisabled MUST be true" },
+        400
+      );
+    }
+    const keyCheck = await validateRsaSpkiPem(body.publicKeyPem || body.pkTeePem || "");
+    if (!keyCheck.ok) {
+      return jsonResponse({ ok: false, code: "INVALID_PUBLIC_KEY", error: keyCheck.error }, 400);
+    }
+    const rawRep =
+      body.snpReportBase64 !== undefined && body.snpReportBase64 !== null
+        ? String(body.snpReportBase64).trim()
+        : "";
+    if (!rawRep || rawRep.length > 16 * 1024) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "INVALID_SNP_REPORT",
+          error: "Valid AMD SEV-SNP snpReportBase64 (>= 1184 raw bytes, <= 16 KiB base64) is required",
+        },
+        400
+      );
+    }
+    let repBytes;
+    try {
+      repBytes = base64ToBytes(rawRep);
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_SNP_REPORT", error: "snpReportBase64 is not valid base64" }, 400);
+    }
+    const parsedSnp = parseRawSnpReportBytes(repBytes);
+    if (!parsedSnp.ok) {
+      return jsonResponse({ ok: false, code: parsedSnp.code, error: parsedSnp.error }, 400);
+    }
+    if (rawLaunch384 && !constantTimeHexEqual(rawLaunch384, parsedSnp.launchMeasurementSha384)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "SNP_MEASUREMENT_MISMATCH",
+          error: "Declared launchMeasurementSha384 does not match raw AMD SEV-SNP report bytes 144..192",
+        },
+        400
+      );
+    }
+    const effectiveLaunch384 = rawLaunch384 || parsedSnp.launchMeasurementSha384;
+    const snpReportBase64 = rawRep;
+    let vcekCertChainPem = null;
+    if (body.vcekCertChainPem !== undefined && body.vcekCertChainPem !== null && body.vcekCertChainPem !== "") {
+      const cleanCert = normalizePem(body.vcekCertChainPem);
+      if (cleanCert.length > 32 * 1024 || !cleanCert.includes("-----BEGIN CERTIFICATE-----")) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_VCEK_CERT_CHAIN", error: "vcekCertChainPem must be a valid PEM certificate chain (<= 32 KiB)" },
+          400
+        );
+      }
+      vcekCertChainPem = cleanCert;
+    }
+    let keyAttestation = null;
+    if (body.keyAttestation !== undefined && body.keyAttestation !== null) {
+      if (typeof body.keyAttestation !== "object" || Array.isArray(body.keyAttestation)) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_KEY_ATTESTATION", error: "keyAttestation must be a JSON object" },
+          400
+        );
+      }
+      if (JSON.stringify(body.keyAttestation).length > 16 * 1024) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_KEY_ATTESTATION", error: "keyAttestation exceeds 16 KiB" },
+          400
+        );
+      }
+      keyAttestation = body.keyAttestation;
+    }
+    const publishedAtRaw = body.publishedAt ? String(body.publishedAt).trim() : new Date(nowMs).toISOString();
+    if (!Number.isFinite(Date.parse(publishedAtRaw))) {
+      return jsonResponse({ ok: false, code: "INVALID_TIMESTAMP", error: "publishedAt must be a valid ISO-8601 timestamp" }, 400);
+    }
 
-    await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
+    const pkTeeSha256 = await sha256Hex(keyCheck.pem);
+    const snapshot = {
+      platform: TEE_PLATFORM_AMD_SEV_SNP,
+      measurementSha256,
+      launchMeasurementSha384: effectiveLaunch384,
+      publicKeyPem: keyCheck.pem,
+      pkTeeSha256,
+      modulusLength: keyCheck.modulusLength,
+      tcbVersion: String(body.tcbVersion || env.TEE_TCB_VERSION || "1.55.0").trim().slice(0, 64),
+      policyFlags: parsedSnp.policyFlags,
+      snpReportBase64,
+      vcekCertChainPem,
+      keyAttestation,
+      ...(body.seasonId ? { seasonId: String(body.seasonId).trim().slice(0, 64) } : {}),
+      ...(body.keyMode ? { keyMode: String(body.keyMode).trim().slice(0, 64) } : {}),
+      publishedAt: publishedAtRaw,
+    };
 
+    await store.put(CONFIDENTIAL_ACTIVE_ATTESTATION_KEY, JSON.stringify(snapshot));
     return jsonResponse({
       ok: true,
-      submissionId,
-      status: updatedMeta.status,
-      passed,
-      tasTag,
-      finishTimeMs,
-      evaluatedAt,
-      leaderboard: leaderboardUpdate,
-      ...(syncedSingleTracks.length > 0 ? { syncedSingleTracks } : {}),
-      ...(battleSlotUpdate ? { battleSlot: battleSlotUpdate } : {}),
+      key: CONFIDENTIAL_ACTIVE_ATTESTATION_KEY,
+      attestation: snapshot,
     });
   }
 
@@ -5918,18 +7041,20 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     } catch (err) {
       return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
     }
-    if (!body || !Array.isArray(body.teams) || body.teams.length === 0 || body.teams.length > 100) {
+    const replaceSeeded = Boolean(body && body.replaceSeeded === true);
+    const minEntries = replaceSeeded ? 0 : 1;
+    if (!body || !Array.isArray(body.teams) || body.teams.length < minEntries || body.teams.length > 100) {
       return jsonResponse(
-        { ok: false, code: "INVALID_SEED_PAYLOAD", error: "Provide `teams` array with 1..100 entries" },
+        {
+          ok: false,
+          code: "INVALID_SEED_PAYLOAD",
+          error: "Provide `teams` array with 1..100 entries (or 0..100 when replaceSeeded=true)",
+        },
         400
       );
     }
 
-    const registry = await loadTeamsRegistryKv(store, nowMs);
-    const existingLower = new Set(registry.teams.map((t) => String((t && t.teamSlug) || "").toLowerCase()));
-    const added = [];
-    const skipped = [];
-
+    const normalizedEntries = [];
     for (const rawEntry of body.teams) {
       const slug = String(typeof rawEntry === "string" ? rawEntry : (rawEntry && rawEntry.teamSlug) || "").trim();
       if (!isValidTeamSlug(slug)) {
@@ -5938,12 +7063,6 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           400
         );
       }
-      const lower = slug.toLowerCase();
-      if (existingLower.has(lower)) {
-        skipped.push(slug);
-        continue;
-      }
-      existingLower.add(lower);
       const regAt =
         rawEntry && typeof rawEntry === "object" && rawEntry.registeredAt
           ? String(rawEntry.registeredAt)
@@ -5952,16 +7071,45 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         rawEntry && typeof rawEntry === "object" && rawEntry.bio
           ? String(rawEntry.bio).trim().slice(0, 140)
           : "";
+      normalizedEntries.push({ slug, lower: slug.toLowerCase(), regAt, bio });
+    }
+
+    const registry = await loadTeamsRegistryKv(store, nowMs);
+    const isSeededTeamRecord = (t) =>
+      Boolean(t && (t.seeded === true || String(t.ownerHash || "") === "00000000000000000000000000000000"));
+    const removed = [];
+    if (replaceSeeded) {
+      const realTeams = [];
+      for (const existing of registry.teams) {
+        if (isSeededTeamRecord(existing)) {
+          if (existing && existing.teamSlug) removed.push(existing.teamSlug);
+        } else if (existing) {
+          realTeams.push(existing);
+        }
+      }
+      registry.teams = realTeams;
+    }
+
+    const existingLower = new Set(registry.teams.map((t) => String((t && t.teamSlug) || "").toLowerCase()));
+    const added = [];
+    const skipped = [];
+
+    for (const entry of normalizedEntries) {
+      if (existingLower.has(entry.lower)) {
+        skipped.push(entry.slug);
+        continue;
+      }
+      existingLower.add(entry.lower);
       registry.teams.push({
-        teamSlug: slug,
-        bio,
+        teamSlug: entry.slug,
+        bio: entry.bio,
         status: "registered",
-        registeredAt: regAt,
-        updatedAt: regAt,
+        registeredAt: entry.regAt,
+        updatedAt: entry.regAt,
         ownerHash: "00000000000000000000000000000000",
         seeded: true,
       });
-      added.push(slug);
+      added.push(entry.slug);
     }
 
     registry.updatedAt = new Date(nowMs).toISOString();
@@ -5969,11 +7117,14 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
     return jsonResponse({
       ok: true,
+      replaceSeeded,
       addedCount: added.length,
       skippedCount: skipped.length,
+      removedCount: removed.length,
       totalCount: registry.teams.length,
       added,
       skipped,
+      removed,
     });
   }
 

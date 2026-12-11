@@ -1,0 +1,19 @@
+{
+  "schema": "rekart-engine-releases/v1",
+  "current": {
+    "releasedAt": "2026-12-10",
+    "wasmSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
+    "bytes": 270640
+  },
+  "history": [
+    {
+      "version": "2026.12",
+      "date": "2026-12-10",
+      "summary": {
+        "zh": "首次公开发布：完成全量竞速赛道与 14 车实时逐帧一致性验证，物理核心可用于正式训练与提交。",
+        "en": "Initial public release: frame-by-frame consistency verification completed across all speed tracks and 14 vehicles; the physics core is ready for official training and submission.",
+        "ko": "최초 공개 버전: 전체 스피드 트랙과 14대 차량의 프레임 단위 일치 검증을 완료해 공식 훈련과 제출에 사용할 수 있습니다."
+      }
+    }
+  ]
+}

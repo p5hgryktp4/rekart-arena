@@ -25,13 +25,14 @@ const PORTAL_ROOT = __dirname;
 const REGISTRY_TEAMS_PATH = path.resolve(PORTAL_ROOT, "..", "registry", "teams.json");
 const REGISTRY_WEEKLY_TRACKS_PATH = path.resolve(PORTAL_ROOT, "..", "registry", "weekly-tracks.json");
 const BYOA_TRACK_POOLS_PATH = path.resolve(PORTAL_ROOT, "..", "byoa", "track-pools.json");
-const KSVX_CODEC_PATH = path.resolve(PORTAL_ROOT, "..", "verify-physics", "ksvx-codec.mjs");
+const KSVX_CODEC_PATH = path.resolve(PORTAL_ROOT, "..", "..", "WebClient", "public", "play", "ksvx-codec.js");
 
 export const PORTAL_STATIC_FILES = Object.freeze([
   "index.html",
   "styles.css",
   "app.js",
   "driving-demo-3d.js",
+  "engine-releases.json",
   "i18n.js",
   "ksvx-codec.js",
   "portal-data.js",
@@ -51,7 +52,17 @@ const MIME_TYPES = Object.freeze({
   ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".mp4": "video/mp4",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
 });
+
+const MEDIA_ALLOWLIST = new Map([
+  ["/media/arena-highlight.mp4", "arena-highlight.mp4"],
+  ["/media/arena-highlight-poster.jpg", "arena-highlight-poster.jpg"],
+]);
 
 function sanitizePublicTeamsRegistry(doc) {
   const srcTeams = doc && Array.isArray(doc.teams) ? doc.teams : [];
@@ -131,7 +142,16 @@ function resolvePortalConfig(options = {}) {
   if (options.turnstileSiteKey !== undefined && options.turnstileSiteKey !== "") {
     merged.REKART_ARENA_TURNSTILE_SITE_KEY = options.turnstileSiteKey;
   }
+  if (options.videoWatchUrl !== undefined && options.videoWatchUrl !== "") {
+    merged.REKART_ARENA_VIDEO_URL = options.videoWatchUrl;
+  }
   return resolveSiteConfig(merged);
+}
+
+function resolveMediaDir(options = {}) {
+  const baseEnv = options.env && typeof options.env === "object" ? options.env : process.env;
+  const raw = String(options.mediaDir ?? baseEnv.REKART_ARENA_MEDIA_DIR ?? "").trim();
+  return raw ? path.resolve(raw) : "";
 }
 
 export function renderIndexHtml(rawHtml, siteConfig) {
@@ -153,12 +173,13 @@ export function renderSiteConfigModule(siteConfig) {
   const apiLiteral = JSON.stringify(siteConfig.apiUrl);
   const officialGameLiteral = JSON.stringify(siteConfig.officialGameUrl);
   const turnstileLiteral = JSON.stringify(siteConfig.turnstileSiteKey || "");
+  const videoLiteral = JSON.stringify(siteConfig.videoWatchUrl || "");
   return `/**
  * ReKart Arena Portal — Runtime Site, API & Repository URL Configuration.
  *
  * Pure ES module (works in Browser and Node with zero dependencies).
- * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`, \`REKART_ARENA_TURNSTILE_SITE_KEY\`)
- * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--api-url\`, \`--official-game-url\`, \`--turnstile-site-key\`).
+ * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`, \`REKART_ARENA_TURNSTILE_SITE_KEY\`, \`REKART_ARENA_VIDEO_URL\`)
+ * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--api-url\`, \`--official-game-url\`, \`--turnstile-site-key\`, \`--video-url\`).
  */
 
 export const DEFAULT_GITHUB_URL = ${githubLiteral};
@@ -167,6 +188,7 @@ export const DEFAULT_DISCORD_URL = ${discordLiteral};
 export const DEFAULT_API_URL = ${apiLiteral};
 export const DEFAULT_OFFICIAL_GAME_URL = ${officialGameLiteral};
 export const DEFAULT_TURNSTILE_SITE_KEY = ${turnstileLiteral};
+export const DEFAULT_VIDEO_URL = ${videoLiteral};
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\\/+$/, "");
@@ -204,6 +226,9 @@ export function resolveSiteConfig(env) {
   const turnstileSiteKey = String(
     source.REKART_ARENA_TURNSTILE_SITE_KEY ?? source.turnstileSiteKey ?? DEFAULT_TURNSTILE_SITE_KEY
   ).trim();
+  const videoWatchUrl = String(
+    source.REKART_ARENA_VIDEO_URL ?? source.videoWatchUrl ?? DEFAULT_VIDEO_URL
+  ).trim();
 
   return Object.freeze({
     githubUrl,
@@ -212,6 +237,7 @@ export function resolveSiteConfig(env) {
     apiUrl,
     officialGameUrl,
     turnstileSiteKey,
+    videoWatchUrl,
     issuesUrl: \`\${githubUrl}/issues\`,
     newIssueUrl: \`\${githubUrl}/issues/new\`,
     discussionsUrl: \`\${githubUrl}/discussions\`,
@@ -245,11 +271,15 @@ function resolveStaticEntry(pathname) {
     return { status: 403, name: null };
   }
   const normalized = cleanPath === "" ? "/" : cleanPath;
+  const mediaName = MEDIA_ALLOWLIST.get(normalized);
+  if (mediaName) {
+    return { status: 200, name: mediaName, isMedia: true };
+  }
   const name = STATIC_ALLOWLIST.get(normalized);
   if (!name) {
-    return { status: 404, name: null };
+    return { status: 404, name: null, isMedia: false };
   }
-  return { status: 200, name };
+  return { status: 200, name, isMedia: false };
 }
 
 function sendBuffer(res, method, contentType, bodyBuf) {
@@ -266,8 +296,85 @@ function sendBuffer(res, method, contentType, bodyBuf) {
   res.end(bodyBuf);
 }
 
+function pipeFileSafely(filePath, res, streamOpts = undefined) {
+  const stream = streamOpts ? fs.createReadStream(filePath, streamOpts) : fs.createReadStream(filePath);
+  const cleanup = () => {
+    if (!stream.destroyed) stream.destroy();
+  };
+  res.on("close", cleanup);
+  res.on("error", cleanup);
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Internal Server Error");
+    } else if (!res.writableEnded) {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
+}
+
+/**
+ * RFC 9110 §14.1.2 single byte-range parser (handles normal, open-ended, and suffix `-N` ranges).
+ * Returns:
+ *   - `{ kind: "none" }` when Range header is absent or syntactically ignored
+ *   - `{ kind: "unsatisfiable" }` when syntax is valid bytes=... but range is out of bounds (416)
+ *   - `{ kind: "range", start, end }` for a valid inclusive [start, end] range (206)
+ */
+export function parseSingleByteRange(rawHeader, fileSize) {
+  const header = String(rawHeader || "").trim();
+  if (!header) return { kind: "none" };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header);
+  if (!m) return { kind: "none" };
+  const startRaw = m[1];
+  const endRaw = m[2];
+  if (startRaw === "" && endRaw === "") {
+    // Malformed `bytes=-` per RFC 9110 §14.1.2 -> ignore Range and serve 200
+    return { kind: "none" };
+  }
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
+    return { kind: "unsatisfiable" };
+  }
+  if (startRaw === "") {
+    // Suffix byte range: `bytes=-N` -> last N bytes of file
+    const suffixLen = Number(endRaw);
+    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) {
+      return { kind: "unsatisfiable" };
+    }
+    const start = Math.max(0, fileSize - suffixLen);
+    return { kind: "range", start, end: fileSize - 1 };
+  }
+  const start = Number(startRaw);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= fileSize) {
+    return { kind: "unsatisfiable" };
+  }
+  if (endRaw === "") {
+    return { kind: "range", start, end: fileSize - 1 };
+  }
+  const requestedEnd = Number(endRaw);
+  if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) {
+    return { kind: "unsatisfiable" };
+  }
+  return { kind: "range", start, end: Math.min(fileSize - 1, requestedEnd) };
+}
+
+function resolveContainedMediaPath(mediaDir, fileName) {
+  if (!mediaDir) return "";
+  try {
+    const realBase = fs.realpathSync(mediaDir);
+    const candidate = path.join(realBase, fileName);
+    const realTarget = fs.realpathSync(candidate);
+    const rel = path.relative(realBase, realTarget);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return "";
+    return realTarget;
+  } catch {
+    return "";
+  }
+}
+
 export function createPortalServer(options = {}) {
   const siteConfig = resolvePortalConfig(options);
+  const mediaDir = resolveMediaDir(options);
 
   return http.createServer((req, res) => {
     const method = (req.method || "GET").toUpperCase();
@@ -282,6 +389,66 @@ export function createPortalServer(options = {}) {
     if (!resolved.name) {
       res.writeHead(resolved.status, { "Content-Type": "text/plain; charset=utf-8" });
       res.end(resolved.status === 403 ? "Forbidden" : "Not Found");
+      return;
+    }
+
+    if (resolved.isMedia) {
+      const mediaPath = resolveContainedMediaPath(mediaDir, resolved.name);
+      if (!mediaPath) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Not Found");
+        return;
+      }
+      let stat;
+      try {
+        stat = fs.statSync(mediaPath);
+      } catch {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Not Found");
+        return;
+      }
+      if (!stat.isFile()) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Not Found");
+        return;
+      }
+      const ext = path.extname(mediaPath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || "application/octet-stream";
+      const parsedRange = parseSingleByteRange(req.headers.range, stat.size);
+      if (parsedRange.kind === "unsatisfiable") {
+        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        res.end();
+        return;
+      }
+      if (parsedRange.kind === "range") {
+        const { start, end } = parsedRange;
+        res.writeHead(206, {
+          "Content-Type": contentType,
+          "Content-Length": end - start + 1,
+          "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "public, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+        });
+        if (method === "HEAD") {
+          res.end();
+          return;
+        }
+        pipeFileSafely(mediaPath, res, { start, end });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Content-Length": stat.size,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+      });
+      if (method === "HEAD") {
+        res.end();
+        return;
+      }
+      pipeFileSafely(mediaPath, res);
       return;
     }
 
@@ -357,7 +524,7 @@ export function createPortalServer(options = {}) {
       res.end();
       return;
     }
-    fs.createReadStream(filePath).pipe(res);
+    pipeFileSafely(filePath, res);
   });
 }
 
@@ -390,6 +557,17 @@ export function exportStaticBundle(outDir, options = {}) {
       fs.copyFileSync(src, dst);
     }
   }
+  const mediaDir = resolveMediaDir(options);
+  if (mediaDir) {
+    const dstMediaDir = path.join(destRoot, "media");
+    for (const fileName of MEDIA_ALLOWLIST.values()) {
+      const srcMedia = resolveContainedMediaPath(mediaDir, fileName);
+      if (srcMedia && fs.statSync(srcMedia).isFile()) {
+        fs.mkdirSync(dstMediaDir, { recursive: true });
+        fs.copyFileSync(srcMedia, path.join(dstMediaDir, fileName));
+      }
+    }
+  }
   return destRoot;
 }
 
@@ -404,6 +582,8 @@ function parseCliArgs(argv) {
     apiUrl: "",
     officialGameUrl: "",
     turnstileSiteKey: "",
+    videoWatchUrl: "",
+    mediaDir: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -422,6 +602,10 @@ function parseCliArgs(argv) {
     else if (a.startsWith("--official-game-url=")) opts.officialGameUrl = a.slice("--official-game-url=".length);
     else if (a === "--turnstile-site-key" && argv[i + 1]) opts.turnstileSiteKey = String(argv[++i]);
     else if (a.startsWith("--turnstile-site-key=")) opts.turnstileSiteKey = a.slice("--turnstile-site-key=".length);
+    else if (a === "--video-url" && argv[i + 1]) opts.videoWatchUrl = String(argv[++i]);
+    else if (a.startsWith("--video-url=")) opts.videoWatchUrl = a.slice("--video-url=".length);
+    else if (a === "--media-dir" && argv[i + 1]) opts.mediaDir = String(argv[++i]);
+    else if (a.startsWith("--media-dir=")) opts.mediaDir = a.slice("--media-dir=".length);
   }
   return opts;
 }
@@ -435,6 +619,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     apiUrl: opts.apiUrl,
     officialGameUrl: opts.officialGameUrl,
     turnstileSiteKey: opts.turnstileSiteKey,
+    videoWatchUrl: opts.videoWatchUrl,
+    mediaDir: opts.mediaDir,
   };
   if (opts.exportStatic) {
     const out = exportStaticBundle(opts.exportStatic, configOpts);

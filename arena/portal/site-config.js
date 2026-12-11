@@ -3,7 +3,8 @@
  *
  * Pure ES module (works in Browser and Node with zero dependencies).
  * Overridable via env (`REKART_ARENA_GITHUB_URL`, `REKART_ARENA_SITE_URL`,
- * `REKART_ARENA_DISCORD_URL`, `REKART_ARENA_API_URL`) or `serve-portal.mjs` CLI flags.
+ * `REKART_ARENA_DISCORD_URL`, `REKART_ARENA_API_URL`, `REKART_ARENA_VIDEO_URL`)
+ * or `serve-portal.mjs` CLI flags.
  */
 
 export const DEFAULT_GITHUB_URL = "https://github.com/p5hgryktp4/rekart-arena";
@@ -12,6 +13,7 @@ export const DEFAULT_DISCORD_URL = "https://discord.gg/drfAbpUkv2";
 export const DEFAULT_API_URL = "https://api.arena.rekart.racing";
 export const DEFAULT_OFFICIAL_GAME_URL = "https://popkart.tiancity.com";
 export const DEFAULT_TURNSTILE_SITE_KEY = "";
+export const DEFAULT_VIDEO_URL = "";
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\/+$/, "");
@@ -49,6 +51,9 @@ export function resolveSiteConfig(env) {
   const turnstileSiteKey = String(
     source.REKART_ARENA_TURNSTILE_SITE_KEY ?? source.turnstileSiteKey ?? DEFAULT_TURNSTILE_SITE_KEY
   ).trim();
+  const videoWatchUrl = String(
+    source.REKART_ARENA_VIDEO_URL ?? source.videoWatchUrl ?? DEFAULT_VIDEO_URL
+  ).trim();
 
   return Object.freeze({
     githubUrl,
@@ -57,6 +62,7 @@ export function resolveSiteConfig(env) {
     apiUrl,
     officialGameUrl,
     turnstileSiteKey,
+    videoWatchUrl,
     issuesUrl: `${githubUrl}/issues`,
     newIssueUrl: `${githubUrl}/issues/new`,
     discussionsUrl: `${githubUrl}/discussions`,

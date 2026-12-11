@@ -9,7 +9,7 @@
  *   2. Lossless `.ksv` export via `buildGhostRecordFromFrames` + `exportRaceToKsv`
  *      and `.ksv` import via `parseKsvFile` + `ksvToGhostTapes` (single & multi-car).
  *   3. Replay discovery & safe ID-validated loading across `<replaysDir>/` and
- *      `<runsDir>/<runId>/replays/` (supporting both `.replay.json` and standalone `.ksv`).
+ *      `<runsDir>/<runId>/replays/` (supporting `.ksvx`, standalone `.ksv`, and legacy `.replay.json`).
  *
  * Zero external npm dependencies (Node.js built-ins + local ESM modules only).
  */

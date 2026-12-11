@@ -17,8 +17,11 @@ import { fileURLToPath } from "node:url";
 import {
   BINARY_UPLOAD_INIT_SCHEMA,
   BOARD_COSTS,
+  CONFIDENTIAL_ACTIVE_ATTESTATION_KEY,
   CONFIDENTIAL_BATCH_SCHEDULE,
   DAILY_COMPUTE_POINTS_LIMIT,
+  JUDGE_QUEUE_CONFIDENTIAL_KEY,
+  JUDGE_QUEUE_STANDARD_KEY,
   KV_BINARY_CHUNK_BYTES,
   MAX_JSON_CIPHERTEXT_BYTES,
   MAX_PACKAGE_BYTES,
@@ -33,17 +36,20 @@ import {
   handleArenaApiRequest,
   isValidTeamSlug,
   mintTeamApiToken,
+  verifyEnvelopeMeasurements,
 } from "./worker.mjs";
 import {
   encryptSubmissionForTee,
   submitSubmission,
   uploadEncryptedEnvelope,
+  uploadEncryptedEnvelopeBinary,
   uploadStandardPackage,
 } from "../cli/rekart-arena-submit.mjs";
 import {
   createAttestedSeasonKeyVault,
   createTeeEnclave,
   encryptSubmissionForSeasonVault,
+  verifyAttestationReport,
 } from "../judge/tee-enclave.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -364,6 +370,7 @@ async function main() {
         envelope: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12).toString("base64"),
           authTagBase64: Buffer.alloc(16).toString("base64"),
@@ -977,7 +984,82 @@ async function main() {
     });
     assert.equal(emailTeamReg.status, 201);
     const emailTeamJson = await emailTeamReg.json();
+    assert.equal(emailTeamJson.team.entryType, "model");
     assert.ok(emailTeamJson.apiToken.startsWith("rekart_v1.email-racer-01."));
+
+    // Division selection & Human registration validation (required skillLevel, optional bio, zero upload token)
+    const badEntryType = await emailApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${okVerifyJson.sessionToken}` },
+      body: JSON.stringify({ team: "bad-div-01", entryType: "robot", rulesAccepted: true }),
+    });
+    assert.equal(badEntryType.status, 400);
+    assert.equal((await badEntryType.json()).code, "INVALID_ENTRY_TYPE");
+
+    const missingHumanSkill = await emailApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${okVerifyJson.sessionToken}` },
+      body: JSON.stringify({ team: "HumanRacer01", entryType: "human", rulesAccepted: true }),
+    });
+    assert.equal(missingHumanSkill.status, 400);
+    assert.equal((await missingHumanSkill.json()).code, "INVALID_SKILL_LEVEL");
+
+    const humanReg = await emailApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${okVerifyJson.sessionToken}` },
+      body: JSON.stringify({
+        team: "HumanRacer01",
+        entryType: "human",
+        skillLevel: "pro",
+        bio: "Speed main since 2007",
+        rulesAccepted: true,
+      }),
+    });
+    assert.equal(humanReg.status, 201);
+    const humanRegJson = await humanReg.json();
+    assert.equal(humanRegJson.team.entryType, "human");
+    assert.equal(humanRegJson.team.skillLevel, "pro");
+    assert.equal(humanRegJson.team.bio, "Speed main since 2007");
+    assert.equal(humanRegJson.apiToken, null);
+
+    const humanTokenErr = await emailApi("https://api.arena.rekart.racing/v1/teams/HumanRacer01/token", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${okVerifyJson.sessionToken}` },
+    });
+    assert.equal(humanTokenErr.status, 400);
+    assert.equal((await humanTokenErr.json()).code, "HUMAN_ENTRY_NO_UPLOAD_TOKEN");
+
+    // Existing team record stored without entryType defaults cleanly to entryType: "model" in GET /v1/teams
+    const rawEmailTeamsDoc = JSON.parse(kv._map.get("registry:teams:v1"));
+    const legacyTeamIdx = rawEmailTeamsDoc.teams.findIndex((t) => t.teamSlug === "email-racer-01");
+    assert.ok(legacyTeamIdx >= 0);
+    delete rawEmailTeamsDoc.teams[legacyTeamIdx].entryType;
+    kv._map.set("registry:teams:v1", JSON.stringify(rawEmailTeamsDoc));
+    const publicEmailTeams = await (await emailApi("https://api.arena.rekart.racing/v1/teams")).json();
+    const pubEmailModel = publicEmailTeams.teams.find((t) => t.teamSlug === "email-racer-01");
+    const pubHuman = publicEmailTeams.teams.find((t) => t.teamSlug === "HumanRacer01");
+    assert.equal(pubEmailModel.entryType, "model");
+    assert.equal(pubHuman.entryType, "human");
+    assert.equal(pubHuman.skillLevel, "pro");
+
+    // Updating a human entry preserves human division & updates skillLevel/optional bio
+    const humanUpdate = await emailApi("https://api.arena.rekart.racing/v1/teams/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${okVerifyJson.sessionToken}` },
+      body: JSON.stringify({
+        team: "HumanRacer01",
+        entryType: "human",
+        skillLevel: "veteran",
+        bio: "",
+        rulesAccepted: true,
+      }),
+    });
+    assert.equal(humanUpdate.status, 200);
+    const humanUpdateJson = await humanUpdate.json();
+    assert.equal(humanUpdateJson.team.entryType, "human");
+    assert.equal(humanUpdateJson.team.skillLevel, "veteran");
+    assert.equal(humanUpdateJson.team.bio, "");
+    assert.equal(humanUpdateJson.apiToken, null);
 
     // Advance clock past 60s cooldown, verify alias maps to SAME ownerHash and sees email-racer-01 + lockout on 5 failures
     emailNowMs += 65_000;
@@ -1113,6 +1195,7 @@ async function main() {
         envelope: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 1).toString("base64"),
           authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -1126,7 +1209,10 @@ async function main() {
 
     // 16. Mode 1 (kv_binary — works without R2): 12 MiB real TEE-encrypted submission (3 x 4 MiB binary chunks)
     //     + full streaming SHA-256 + TEE enclave binary decryption roundtrip (zero base64!) + purge
-    const realEnclave = createTeeEnclave({ measurementSha256: "a".repeat(64) });
+    const realEnclave = createTeeEnclave({
+      measurementSha256: "a".repeat(64),
+      launchMeasurementSha384: "b".repeat(96),
+    });
     const realAtt = realEnclave.getAttestationReport({ nonce: "bin_roundtrip_nonce_01" });
     const fakeZip12M = Buffer.alloc(12 * 1024 * 1024 + 321, 0x5a);
     fakeZip12M[0] = 0x50; fakeZip12M[1] = 0x4b; fakeZip12M[2] = 0x03; fakeZip12M[3] = 0x04;
@@ -1192,6 +1278,7 @@ async function main() {
         envelopeHeader: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 1).toString("base64"),
           authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -1243,6 +1330,7 @@ async function main() {
         envelopeHeader: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 3).toString("base64"),
           authTagBase64: Buffer.alloc(16, 4).toString("base64"),
@@ -1317,6 +1405,7 @@ async function main() {
       {
         schema: "rekart-tee-envelope/v1",
         measurementSha256: "a".repeat(64),
+        launchMeasurementSha384: "b".repeat(96),
         wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
         ivBase64: Buffer.alloc(12, 5).toString("base64"),
         authTagBase64: Buffer.alloc(16, 6).toString("base64"),
@@ -1394,6 +1483,7 @@ async function main() {
       {
         schema: "rekart-tee-envelope/v1",
         measurementSha256: "a".repeat(64),
+        launchMeasurementSha384: "b".repeat(96),
         wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
         ivBase64: Buffer.alloc(12, 7).toString("base64"),
         authTagBase64: Buffer.alloc(16, 8).toString("base64"),
@@ -1432,6 +1522,7 @@ async function main() {
           {
             schema: "rekart-tee-envelope/v1",
             measurementSha256: "a".repeat(64),
+            launchMeasurementSha384: "b".repeat(96),
             wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
             ivBase64: Buffer.alloc(12, 7).toString("base64"),
             authTagBase64: Buffer.alloc(16, 8).toString("base64"),
@@ -1471,6 +1562,7 @@ async function main() {
         envelopeHeader: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 1).toString("base64"),
           authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -1532,6 +1624,7 @@ async function main() {
         envelopeHeader: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 1).toString("base64"),
           authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -1573,6 +1666,7 @@ async function main() {
     const ttRes = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
       schema: "rekart-tee-envelope/v1",
       measurementSha256: "a".repeat(64),
+      launchMeasurementSha384: "b".repeat(96),
       wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
       ivBase64: Buffer.alloc(12, 1).toString("base64"),
       authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -1604,6 +1698,7 @@ async function main() {
         envelopeHeader: {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 1).toString("base64"),
           authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -1637,6 +1732,7 @@ async function main() {
         uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
           schema: "rekart-tee-envelope/v1",
           measurementSha256: "a".repeat(64),
+          launchMeasurementSha384: "b".repeat(96),
           wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
           ivBase64: Buffer.alloc(12, 7).toString("base64"),
           authTagBase64: Buffer.alloc(16, 8).toString("base64"),
@@ -1657,6 +1753,7 @@ async function main() {
     const okR2Sub = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
       schema: "rekart-tee-envelope/v1",
       measurementSha256: "a".repeat(64),
+      launchMeasurementSha384: "b".repeat(96),
       wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
       ivBase64: Buffer.alloc(12, 7).toString("base64"),
       authTagBase64: Buffer.alloc(16, 8).toString("base64"),
@@ -1710,6 +1807,7 @@ async function main() {
     const fallbackRes = await uploadEncryptedEnvelope("https://api.arena.rekart.racing", {
       schema: "rekart-tee-envelope/v1",
       measurementSha256: "a".repeat(64),
+      launchMeasurementSha384: "b".repeat(96),
       wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
       ivBase64: Buffer.alloc(12, 1).toString("base64"),
       authTagBase64: Buffer.alloc(16, 2).toString("base64"),
@@ -2858,7 +2956,7 @@ async function main() {
     assert.equal(wrongRunnerRes.status, 409);
     assert.equal((await wrongRunnerRes.json()).code, "JUDGE_LEASE_LOST");
 
-    //   - POST /v1/admin/teams/seed accepts API_ADMIN_TOKEN (P1-2)
+    //   - POST /v1/admin/teams/seed accepts API_ADMIN_TOKEN (P1-2) and supports replaceSeeded without dropping real teams
     const adminSeedRes = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.API_ADMIN_TOKEN}` },
@@ -2866,6 +2964,51 @@ async function main() {
     });
     assert.equal(adminSeedRes.status, 200);
     assert.equal((await adminSeedRes.json()).addedCount, 1);
+
+    const existingRegBeforeReplace = JSON.parse(warmKv._map.get("registry:teams:v1"));
+    existingRegBeforeReplace.teams.unshift({
+      teamSlug: "real-user-team",
+      bio: "",
+      status: "registered",
+      registeredAt: "2026-12-09T12:00:00.000Z",
+      updatedAt: "2026-12-09T12:00:00.000Z",
+      ownerHash: "f".repeat(32),
+    });
+    warmKv._map.set("registry:teams:v1", JSON.stringify(existingRegBeforeReplace));
+
+    const badReplaceRes = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.API_ADMIN_TOKEN}` },
+      body: JSON.stringify({ replaceSeeded: true, teams: ["veloce_rl", "../bad"] }),
+    });
+    assert.equal(badReplaceRes.status, 400);
+    assert.equal((await badReplaceRes.json()).code, "INVALID_TEAM_SLUG");
+    assert.equal(JSON.parse(warmKv._map.get("registry:teams:v1")).teams.length, 5);
+
+    const replaceSeedRes = await warmFetch("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.API_ADMIN_TOKEN}` },
+      body: JSON.stringify({
+        replaceSeeded: true,
+        teams: [
+          { teamSlug: "veloce_rl", registeredAt: "2026-12-09T09:15:00.000Z" },
+          { teamSlug: "ZeroBrake99", registeredAt: "2026-12-10T08:11:00.000Z" },
+          { teamSlug: "real-user-team" },
+        ],
+      }),
+    });
+    assert.equal(replaceSeedRes.status, 200);
+    const replaceSeedJson = await replaceSeedRes.json();
+    assert.equal(replaceSeedJson.replaceSeeded, true);
+    assert.equal(replaceSeedJson.removedCount, 4);
+    assert.equal(replaceSeedJson.addedCount, 2);
+    assert.equal(replaceSeedJson.skippedCount, 1);
+    assert.equal(replaceSeedJson.totalCount, 3);
+    assert.deepEqual(replaceSeedJson.skipped, ["real-user-team"]);
+    assert.deepEqual(
+      JSON.parse(warmKv._map.get("registry:teams:v1")).teams.map((t) => t.teamSlug),
+      ["real-user-team", "veloce_rl", "ZeroBrake99"]
+    );
 
     //   - Fail-closed phase stripping: any non-phase1_live phase (e.g. "before_all") MUST strip finishTimeMs (P2-2)
     const beforeAllEnv = { ...warmEnv, SEASON_PHASE: "before_all" };
@@ -3253,6 +3396,7 @@ async function main() {
         board: "single_tt",
         retentionPolicy: "ttl_45d",
         measurementSha256: r2ConfEnv.TEE_MEASUREMENT_SHA256,
+        launchMeasurementSha384: r2ConfEnv.TEE_LAUNCH_MEASUREMENT_SHA384,
         ciphertextBytes: 20,
         ciphertextSha256: "c".repeat(64),
         envelopeSchema: "rekart-tee-envelope/v1",
@@ -3373,9 +3517,1056 @@ async function main() {
     assert.equal(purgeBudgetRes.status, 200);
     assert.ok(flexBudgetKv.getOps() < 50, `POST /teams/:team/purge used ${flexBudgetKv.getOps()} KV ops (must be < 50)`);
 
+    // 23. Confidential Channel Gateway Suite:
+    //     (a) Dedicated CONFIDENTIAL_JUDGE_SECRET fail-closed 503 & strict separation from JUDGE_RUNNER_SECRET (401)
+    //     (b) POST /v1/judge/confidential/attestation/publish + GET /v1/attestation (sev_snp_live KV + fallback) + /v1/health
+    //     (c) Enqueue into judge_queue:confidential across POST /submissions (kv-json), binary /complete (kv-binary & r2), and POST /enter
+    //     (d) Strict cross-channel 403 blocks (standard <-> confidential) on claim/package/envelope/result
+    //     (e) Stream envelope across ALL 3 backends (kv-json, multi-part kv-binary, r2) + shared leaderboard/weekly sync/battle pool
+    //     (f) Lease reclaim, 409 JUDGE_LEASE_LOST, 409 SUBMISSION_ALREADY_FINALIZED, DELETE/purge queue cleanup, and < 50 KV ops!
+    const confKv = createMemoryKv();
+    const confNowBase = Date.parse("2026-12-23T19:00:00+08:00");
+    let confNow = confNowBase;
+    const confSecret = "confidential-sev-snp-runner-secret-9876543210";
+    const confBaseEnv = {
+      ...makeMockEnv(confKv),
+      SEASON_PHASE: "phase1_live",
+      ENCLAVE_MODE: "sev_snp_live",
+      CONFIDENTIAL_JUDGE_SECRET: confSecret,
+    };
+    const confFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), confBaseEnv, confNow);
+    const confExp = Math.floor(confNow / 1000) + 7200;
+    const confTeamTok = await mintTeamApiToken({
+      team: "sev-team",
+      secret: confBaseEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: confExp,
+    });
+    const confStdTeamTok = await mintTeamApiToken({
+      team: "std-team",
+      secret: confBaseEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: confExp,
+    });
+
+    // 23a. Fail-closed 503 when CONFIDENTIAL_JUDGE_SECRET is unset & /v1/health confidentialChannelReady=false
+    const unconfiguredConfEnv = { ...confBaseEnv, CONFIDENTIAL_JUDGE_SECRET: "" };
+    const unconfHealth = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/health"),
+        unconfiguredConfEnv,
+        confNow
+      )
+    ).json();
+    assert.equal(unconfHealth.confidentialChannelReady, false);
+    assert.equal(unconfHealth.confidentialJudgeConfigured, false);
+    assert.equal(unconfHealth.confidentialEndpoints.claim, "/v1/judge/confidential/claim");
+    assert.equal(
+      unconfHealth.confidentialEndpoints.envelope,
+      "/v1/judge/confidential/submissions/:id/envelope"
+    );
+    assert.equal(
+      unconfHealth.confidentialEndpoints.result,
+      "/v1/judge/confidential/submissions/:id/result"
+    );
+    assert.equal(
+      unconfHealth.confidentialEndpoints.publishAttestation,
+      "/v1/judge/confidential/attestation/publish"
+    );
+
+    for (const [method, ep] of [
+      ["POST", "/v1/judge/confidential/claim"],
+      ["GET", "/v1/judge/confidential/submissions/sub_20261223_00000001/envelope"],
+      ["POST", "/v1/judge/confidential/submissions/sub_20261223_00000001/result"],
+      ["POST", "/v1/judge/confidential/attestation/publish"],
+    ]) {
+      const r503 = await handleArenaApiRequest(
+        new Request(`https://api.arena.rekart.racing${ep}`, {
+          method,
+          headers: { Authorization: `Bearer ${confSecret}` },
+        }),
+        unconfiguredConfEnv,
+        confNow
+      );
+      assert.equal(r503.status, 503, `Expected 503 on ${ep} when CONFIDENTIAL_JUDGE_SECRET unset`);
+      assert.equal((await r503.json()).code, "CONFIDENTIAL_JUDGE_AUTH_NOT_CONFIGURED");
+    }
+
+    // Strict secret separation: JUDGE_RUNNER_SECRET & team token MUST get 401 on confidential endpoints;
+    // CONFIDENTIAL_JUDGE_SECRET MUST get 401 on standard endpoints!
+    for (const badTok of [confBaseEnv.JUDGE_RUNNER_SECRET, confTeamTok]) {
+      const r401 = await confFetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${badTok}` },
+        body: JSON.stringify({ runnerId: "rogue" }),
+      });
+      assert.equal(r401.status, 401);
+      assert.equal((await r401.json()).code, "CONFIDENTIAL_JUDGE_AUTH_INVALID");
+    }
+    const confSecretOnStdClaim = await confFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+      body: JSON.stringify({ runnerId: "cross" }),
+    });
+    assert.equal(confSecretOnStdClaim.status, 401);
+    assert.equal((await confSecretOnStdClaim.json()).code, "JUDGE_AUTH_INVALID");
+
+    // 23b. P1-6 fail-closed 503 in sev_snp_live before KV publish (NEVER fall back to static env!),
+    //      then P2-2 raw SNP report verification + publish live hardware attestation + gateway_prep+ALLOW_PREP_CONFIDENTIAL KV serving!
+    const prePublishAttRes = await confFetch(
+      "https://api.arena.rekart.racing/v1/attestation?nonce=pre_publish_nonce_01"
+    );
+    assert.equal(prePublishAttRes.status, 503, "sev_snp_live MUST fail closed 503 before live KV attestation publish (P1-6)");
+    assert.equal((await prePublishAttRes.json()).code, "LIVE_ATTESTATION_NOT_PUBLISHED");
+
+    const prePublishHealth = await (await confFetch("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(prePublishHealth.confidentialChannelReady, false);
+    assert.equal(prePublishHealth.confidentialSecretDistinct, true);
+    assert.equal(prePublishHealth.liveHardwareAttestationPublished, false);
+
+    // P2-1: Identical CONFIDENTIAL_JUDGE_SECRET === JUDGE_RUNNER_SECRET MUST fail closed 503
+    const nonDistinctEnv = {
+      ...confBaseEnv,
+      CONFIDENTIAL_JUDGE_SECRET: confBaseEnv.JUDGE_RUNNER_SECRET,
+    };
+    const nonDistinctHealth = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/health"),
+        nonDistinctEnv,
+        confNow
+      )
+    ).json();
+    assert.equal(nonDistinctHealth.confidentialSecretDistinct, false);
+    assert.equal(nonDistinctHealth.confidentialJudgeConfigured, false);
+    assert.equal(nonDistinctHealth.confidentialChannelReady, false);
+    const nonDistinctClaim = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${confBaseEnv.JUDGE_RUNNER_SECRET}`,
+        },
+        body: JSON.stringify({ runnerId: "shared-secret" }),
+      }),
+      nonDistinctEnv,
+      confNow
+    );
+    assert.equal(nonDistinctClaim.status, 503);
+    assert.equal((await nonDistinctClaim.json()).code, "CONFIDENTIAL_JUDGE_SECRET_NOT_DISTINCT");
+
+    // Nit-1: /v1/judge/confidential/claim rejects > 16 KiB body (413) and JSON array body (400)
+    const oversizedClaimRes = await confFetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+      body: JSON.stringify({ runnerId: "big", pad: "x".repeat(20 * 1024) }),
+    });
+    assert.equal(oversizedClaimRes.status, 413);
+    assert.equal((await oversizedClaimRes.json()).code, "BODY_TOO_LARGE");
+
+    const arrayClaimRes = await confFetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+      body: JSON.stringify(["not", "an", "object"]),
+    });
+    assert.equal(arrayClaimRes.status, 400);
+    assert.equal((await arrayClaimRes.json()).code, "INVALID_JSON");
+
+    const liveRsa = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const liveMeas256 = "d".repeat(64);
+    const liveMeas384 = "e".repeat(96);
+    function makeMockSnpReportBase64(launchMeasHex, { debugEnabled = false } = {}) {
+      const buf = Buffer.alloc(1184, 0);
+      let policyLo = 1 << 16; // smtAllowed=1, migrateDisabled=1, debugDisabled=1
+      if (debugEnabled) policyLo |= 1 << 19;
+      buf.writeUInt32LE(policyLo >>> 0, 8);
+      Buffer.from(launchMeasHex, "hex").copy(buf, 144);
+      return buf.toString("base64");
+    }
+    const mockSnpReportB64 = makeMockSnpReportBase64(liveMeas384);
+    const mockVcekPem = "-----BEGIN CERTIFICATE-----\nMIIBTESTVCEKCHAIN\n-----END CERTIFICATE-----";
+    const mockKeyAtt = {
+      provider: "gcp-cloud-kms",
+      protectionLevel: "HSM",
+      exportable: false,
+      releasePolicyImmutable: true,
+    };
+
+    // P2-2: Reject missing/short snpReportBase64 (400 INVALID_SNP_REPORT)
+    const missingReportPub = await confFetch(
+      "https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          publicKeyPem: liveRsa.publicKey,
+          snpReportBase64: Buffer.alloc(64).toString("base64"),
+        }),
+      }
+    );
+    assert.equal(missingReportPub.status, 400);
+    assert.equal((await missingReportPub.json()).code, "INVALID_SNP_REPORT");
+
+    // P2-2: Reject raw SNP report with policy bit 19 (debug enabled) set (400 DEBUG_ENABLED)
+    const rawDbgReportPub = await confFetch(
+      "https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          publicKeyPem: liveRsa.publicKey,
+          snpReportBase64: makeMockSnpReportBase64(liveMeas384, { debugEnabled: true }),
+        }),
+      }
+    );
+    assert.equal(rawDbgReportPub.status, 400);
+    assert.equal((await rawDbgReportPub.json()).code, "DEBUG_ENABLED");
+
+    // P2-2: Reject raw SNP report whose measurement bytes 144..192 disagree with launchMeasurementSha384 (400 SNP_MEASUREMENT_MISMATCH)
+    const mismatchReportPub = await confFetch(
+      "https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          publicKeyPem: liveRsa.publicKey,
+          snpReportBase64: makeMockSnpReportBase64("f".repeat(96)),
+        }),
+      }
+    );
+    assert.equal(mismatchReportPub.status, 400);
+    assert.equal((await mismatchReportPub.json()).code, "SNP_MEASUREMENT_MISMATCH");
+
+    // Reject debug-enabled policyFlags hardware attestation publish (400 DEBUG_ENABLED)
+    const badDbgPub = await confFetch(
+      "https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          publicKeyPem: liveRsa.publicKey,
+          snpReportBase64: mockSnpReportB64,
+          policyFlags: { debugDisabled: false },
+        }),
+      }
+    );
+    assert.equal(badDbgPub.status, 400);
+    assert.equal((await badDbgPub.json()).code, "DEBUG_ENABLED");
+
+    // Reject invalid non-RSA key (400 INVALID_PUBLIC_KEY)
+    const badKeyPub = await confFetch(
+      "https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          publicKeyPem: "not-a-valid-pem",
+        }),
+      }
+    );
+    assert.equal(badKeyPub.status, 400);
+    assert.equal((await badKeyPub.json()).code, "INVALID_PUBLIC_KEY");
+
+    const pubRes = await confFetch(
+      "https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          publicKeyPem: liveRsa.publicKey,
+          snpReportBase64: mockSnpReportB64,
+          vcekCertChainPem: mockVcekPem,
+          keyAttestation: mockKeyAtt,
+          publishedAt: "2026-12-23T11:00:00.000Z",
+        }),
+      }
+    );
+    assert.equal(pubRes.status, 200);
+    const pubBody = await pubRes.json();
+    assert.equal(pubBody.ok, true);
+    assert.equal(pubBody.key, CONFIDENTIAL_ACTIVE_ATTESTATION_KEY);
+
+    // /v1/health reflects live published attestation & confidentialChannelReady=true
+    const liveHealth = await (await confFetch("https://api.arena.rekart.racing/v1/health")).json();
+    assert.equal(liveHealth.confidentialChannelReady, true);
+    assert.equal(liveHealth.liveHardwareAttestationPublished, true);
+    assert.equal(liveHealth.measurementSha256, liveMeas256);
+    assert.equal(liveHealth.launchMeasurementSha384, liveMeas384);
+
+    // GET /v1/attestation in sev_snp_live returns fresh client nonce + Ed25519 signature + verbatim hardware report & publicKeyPem!
+    const liveAtt = await (
+      await confFetch("https://api.arena.rekart.racing/v1/attestation?nonce=client_fresh_nonce_77")
+    ).json();
+    assert.equal(liveAtt.attestationSource, "kv_sev_snp_live");
+    assert.equal(liveAtt.nonce, "client_fresh_nonce_77");
+    assert.equal(liveAtt.measurementSha256, liveMeas256);
+    assert.equal(liveAtt.launchMeasurementSha384, liveMeas384);
+    assert.equal(liveAtt.snpReportBase64, mockSnpReportB64);
+    assert.equal(liveAtt.vcekCertChainPem, mockVcekPem);
+    assert.deepEqual(liveAtt.keyAttestation, mockKeyAtt);
+    assert.equal(liveAtt.publicKeyPem, liveRsa.publicKey.trim());
+    assert.equal(liveAtt.pkTeePem, liveRsa.publicKey.trim());
+    const verifiedLiveAtt = verifyAttestationReport(liveAtt, {
+      expectedMeasurementSha256: liveMeas256,
+      expectedLaunchMeasurementSha384: liveMeas384,
+      expectedNonce: "client_fresh_nonce_77",
+      trustedRootPublicKeyPem: confBaseEnv.ATTESTATION_ROOT_PUBKEY_PEM,
+      nowMs: confNow,
+    });
+    assert.equal(verifiedLiveAtt.ok, true);
+
+    // P1-6: gateway_prep + ALLOW_PREP_CONFIDENTIAL=1 ALSO serves live KV snapshot when published (smooth dry-run cutover!)
+    const prepDryEnv = {
+      ...confBaseEnv,
+      ENCLAVE_MODE: "gateway_prep",
+      ALLOW_PREP_CONFIDENTIAL: "1",
+    };
+    const prepDryAtt = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/attestation?nonce=prep_dry_nonce_01"),
+        prepDryEnv,
+        confNow
+      )
+    ).json();
+    assert.equal(prepDryAtt.attestationSource, "kv_sev_snp_live");
+    assert.equal(prepDryAtt.measurementSha256, liveMeas256);
+    assert.equal(prepDryAtt.launchMeasurementSha384, liveMeas384);
+    assert.equal(prepDryAtt.publicKeyPem, liveRsa.publicKey.trim());
+
+    // P0-3: Independent AND measurement verification (NEVER ok256 || ok384!)
+    assert.equal(
+      verifyEnvelopeMeasurements(
+        { isJudgeSchema: true, envMeas256: liveMeas256, envMeas384: "" },
+        liveMeas256,
+        liveMeas384
+      ).ok,
+      false,
+      "Must reject missing SHA-384 when active SHA-384 is configured"
+    );
+    assert.equal(
+      verifyEnvelopeMeasurements(
+        { isJudgeSchema: true, envMeas256: liveMeas256, envMeas384: "0".repeat(96) },
+        liveMeas256,
+        liveMeas384
+      ).ok,
+      false,
+      "Must reject mismatched SHA-384 even when SHA-256 matches"
+    );
+    assert.equal(
+      verifyEnvelopeMeasurements(
+        { isJudgeSchema: true, envMeas256: "0".repeat(64), envMeas384: liveMeas384 },
+        liveMeas256,
+        liveMeas384
+      ).ok,
+      false,
+      "Must reject mismatched SHA-256 even when SHA-384 matches"
+    );
+    assert.equal(
+      verifyEnvelopeMeasurements(
+        { isJudgeSchema: true, envMeas256: "", envMeas384: "0".repeat(96) },
+        "",
+        liveMeas384
+      ).ok,
+      false,
+      "Must enforce active SHA-384 even when active SHA-256 is unset"
+    );
+    assert.equal(
+      verifyEnvelopeMeasurements(
+        { isJudgeSchema: true, envMeas256: liveMeas256, envMeas384: liveMeas384 },
+        liveMeas256,
+        liveMeas384
+      ).ok,
+      true
+    );
+
+    // HTTP-level P0-3 check: valid SHA-256 + wrong SHA-384 returns 409 MEASUREMENT_MISMATCH
+    const badMeasPayload = Buffer.alloc(64, 0x77);
+    const badMeasRes = await confFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confTeamTok}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "single_tt",
+        team: "sev-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: "0".repeat(96),
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBytes: badMeasPayload.byteLength,
+          ciphertextSha256: crypto.createHash("sha256").update(badMeasPayload).digest("hex"),
+        },
+      }),
+    });
+    assert.equal(badMeasRes.status, 409);
+    assert.equal((await badMeasRes.json()).code, "MEASUREMENT_MISMATCH");
+
+    // P1-1: Oversized canonical envelopeHeader (> 6144 bytes) -> 400 ENVELOPE_HEADER_TOO_LARGE,
+    //       and arbitrary non-canonical bloat fields are stripped from persisted cipher_hdr:<id>!
+    const bigHdrRes = await confFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confTeamTok}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "single_tt",
+        team: "sev-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          aad: "A".repeat(7000),
+          ciphertextBytes: badMeasPayload.byteLength,
+          ciphertextSha256: crypto.createHash("sha256").update(badMeasPayload).digest("hex"),
+        },
+      }),
+    });
+    assert.equal(bigHdrRes.status, 400);
+    assert.equal((await bigHdrRes.json()).code, "ENVELOPE_HEADER_TOO_LARGE");
+
+    const stripInitRes = await confFetch("https://api.arena.rekart.racing/v1/submissions/uploads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confTeamTok}` },
+      body: JSON.stringify({
+        schema: BINARY_UPLOAD_INIT_SCHEMA,
+        board: "single_tt",
+        team: "sev-team",
+        envelopeHeader: {
+          schema: "rekart-tee-envelope/v1",
+          measurementSha256: liveMeas256,
+          launchMeasurementSha384: liveMeas384,
+          wrappedKeyBase64: Buffer.from("k".repeat(32)).toString("base64"),
+          ivBase64: Buffer.alloc(12, 1).toString("base64"),
+          authTagBase64: Buffer.alloc(16, 2).toString("base64"),
+          ciphertextBytes: badMeasPayload.byteLength,
+          ciphertextSha256: crypto.createHash("sha256").update(badMeasPayload).digest("hex"),
+          evilInjectedField: "Z".repeat(8000),
+        },
+      }),
+    });
+    assert.equal(stripInitRes.status, 201);
+    const stripInit = await stripInitRes.json();
+    const storedStripSession = JSON.parse(confKv._map.get(`upload:${stripInit.uploadId}`));
+    assert.equal("evilInjectedField" in storedStripSession.envelopeHeader, false, "Non-canonical fields must be stripped from envelopeHeader");
+    assert.ok(Buffer.byteLength(JSON.stringify(storedStripSession.envelopeHeader), "utf8") <= 6144);
+    await confFetch(`https://api.arena.rekart.racing/v1/submissions/uploads/${stripInit.uploadId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${confTeamTok}` },
+    });
+
+    // 23c. Enqueue across kv-json, multi-part kv-binary (9 MiB = 2 parts), r2, and POST /enter + standard isolation!
+    const liveRootPemPath = path.join(tmpDir, "live-conf-root.pem");
+    fs.writeFileSync(liveRootPemPath, confBaseEnv.ATTESTATION_ROOT_PUBKEY_PEM, "utf8");
+
+    // (1) Standard submission in same gateway (must stay isolated in judge_queue:standard!)
+    const stdPeerZip = Buffer.from("PK\x03\x04standard-peer-model-for-shared-lb-000000");
+    const stdPeerUp = await uploadStandardPackage("https://api.arena.rekart.racing", stdPeerZip, {
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "std-team",
+      token: confStdTeamTok,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: confFetch,
+    });
+    assert.equal(stdPeerUp.status, 201);
+    const stdPeerId = stdPeerUp.receipt.submissionId;
+
+    // (2) Confidential kv-json small submission via submitSubmission
+    const confJsonSub = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "sev-team",
+      token: confTeamTok,
+      expectedMeasurement: liveMeas384,
+      rootKeyPath: liveRootPemPath,
+      nowMs: confNow,
+      skipVerify: true,
+      fetchImpl: confFetch,
+    });
+    assert.equal(confJsonSub.ok, true, JSON.stringify(confJsonSub.errors));
+    const confJsonId = confJsonSub.upload.receipt.submissionId;
+    assert.equal(confJsonSub.upload.receipt.storageBackend, "kv-json");
+
+    // (3) Confidential multi-part kv-binary submission (9 MiB = 2 KV chunks)
+    const bigPlainZip = Buffer.concat([
+      Buffer.from("PK\x03\x04"),
+      crypto.randomBytes(9 * 1024 * 1024),
+    ]);
+    const encBigKv = encryptSubmissionForTee(bigPlainZip, liveAtt, {
+      expectedMeasurementSha256: liveMeas256,
+      expectedLaunchMeasurementSha384: liveMeas384,
+      expectedNonce: liveAtt.nonce,
+      trustedRootPublicKeyPem: confBaseEnv.ATTESTATION_ROOT_PUBKEY_PEM,
+      nowMs: confNow,
+    });
+    assert.equal(encBigKv.ok, true);
+    const confBinUp = await uploadEncryptedEnvelopeBinary(
+      "https://api.arena.rekart.racing",
+      encBigKv.envelope,
+      {
+        board: "weekly_tt",
+        team: "sev-team",
+        token: confTeamTok,
+        fetchImpl: confFetch,
+      }
+    );
+    assert.equal(confBinUp.status, 201);
+    const confBinId = confBinUp.receipt.submissionId;
+    assert.equal(confBinUp.receipt.storageBackend, "kv-binary");
+    assert.equal(confBinUp.receipt.partCount, 2);
+
+    // (4) Confidential R2 submission (via ARENA_R2 multipart)
+    const confR2Bucket = createMemoryR2();
+    const confR2Env = { ...confBaseEnv, ARENA_R2: confR2Bucket };
+    const confR2Fetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), confR2Env, confNow);
+    const r2PlainZip = Buffer.concat([Buffer.from("PK\x03\x04"), crypto.randomBytes(64 * 1024)]);
+    const encR2 = encryptSubmissionForTee(r2PlainZip, liveAtt, {
+      expectedMeasurementSha256: liveMeas256,
+      expectedLaunchMeasurementSha384: liveMeas384,
+      expectedNonce: liveAtt.nonce,
+      trustedRootPublicKeyPem: confBaseEnv.ATTESTATION_ROOT_PUBKEY_PEM,
+      nowMs: confNow,
+    });
+    assert.equal(encR2.ok, true);
+    const confR2Up = await uploadEncryptedEnvelopeBinary(
+      "https://api.arena.rekart.racing",
+      encR2.envelope,
+      {
+        board: "battle_single",
+        team: "sev-team",
+        token: confTeamTok,
+        fetchImpl: confR2Fetch,
+      }
+    );
+    assert.equal(confR2Up.status, 201);
+    const confR2Id = confR2Up.receipt.submissionId;
+    assert.equal(confR2Up.receipt.storageBackend, "r2");
+
+    // (5) Reuse confidential kv-json submission onto classic_tt via POST /enter -> enqueues into judge_queue:confidential!
+    const confReuseRes = await confFetch(
+      `https://api.arena.rekart.racing/v1/submissions/${confJsonId}/enter`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confTeamTok}` },
+        body: JSON.stringify({ board: "classic_tt" }),
+      }
+    );
+    assert.equal(confReuseRes.status, 201);
+    const confReuseId = (await confReuseRes.json()).submissionId;
+
+    // Verify queue isolation: judge_queue:standard has ONLY stdPeerId; judge_queue:confidential has ONLY the 4 confidential IDs
+    const stdQueueAfter = JSON.parse(confKv._map.get(JUDGE_QUEUE_STANDARD_KEY));
+    const confQueueAfter = JSON.parse(confKv._map.get(JUDGE_QUEUE_CONFIDENTIAL_KEY));
+    assert.deepEqual(
+      stdQueueAfter.map((q) => q.submissionId),
+      [stdPeerId]
+    );
+    assert.deepEqual(
+      confQueueAfter.map((q) => q.submissionId),
+      [confJsonId, confBinId, confR2Id, confReuseId]
+    );
+
+    // Cross-channel 403 assertions:
+    //   - Confidential endpoints MUST reject standard submission with 403 STANDARD_PACKAGE_FORBIDDEN
+    const stdOnConfEnv = await confFetch(
+      `https://api.arena.rekart.racing/v1/judge/confidential/submissions/${stdPeerId}/envelope`,
+      { headers: { Authorization: `Bearer ${confSecret}` } }
+    );
+    assert.equal(stdOnConfEnv.status, 403);
+    assert.equal((await stdOnConfEnv.json()).code, "STANDARD_PACKAGE_FORBIDDEN");
+
+    const stdOnConfRes = await confFetch(
+      `https://api.arena.rekart.racing/v1/judge/confidential/submissions/${stdPeerId}/result`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ passed: true, finishTimeMs: 90000, runnerId: "cvm-1" }),
+      }
+    );
+    assert.equal(stdOnConfRes.status, 403);
+    assert.equal((await stdOnConfRes.json()).code, "STANDARD_PACKAGE_FORBIDDEN");
+
+    //   - Standard endpoints MUST STILL reject confidential submission with 403 CONFIDENTIAL_PACKAGE_FORBIDDEN
+    const confOnStdPkg = await confFetch(
+      `https://api.arena.rekart.racing/v1/judge/submissions/${confJsonId}/package`,
+      { headers: { Authorization: `Bearer ${confBaseEnv.JUDGE_RUNNER_SECRET}` } }
+    );
+    assert.equal(confOnStdPkg.status, 403);
+    assert.equal((await confOnStdPkg.json()).code, "CONFIDENTIAL_PACKAGE_FORBIDDEN");
+
+    const confOnStdRes = await confFetch(
+      `https://api.arena.rekart.racing/v1/judge/submissions/${confJsonId}/result`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confBaseEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ passed: true, finishTimeMs: 90000, runnerId: "mac-mini" }),
+      }
+    );
+    assert.equal(confOnStdRes.status, 403);
+    assert.equal((await confOnStdRes.json()).code, "CONFIDENTIAL_PACKAGE_FORBIDDEN");
+
+    // Score standard submission via standard channel (101,000 ms AI) and confirm standard claim drains ONLY standard
+    const stdClaim1 = await (
+      await confFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confBaseEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini" }),
+      })
+    ).json();
+    assert.equal(stdClaim1.job.submissionId, stdPeerId);
+    const stdClaim2 = await (
+      await confFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confBaseEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini" }),
+      })
+    ).json();
+    assert.equal(stdClaim2.job, null, "Standard /v1/judge/claim MUST NEVER claim confidential jobs!");
+    await confFetch(`https://api.arena.rekart.racing${stdClaim1.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confBaseEnv.JUDGE_RUNNER_SECRET}` },
+      body: JSON.stringify({ passed: true, finishTimeMs: 101000, tasTag: "AI", runnerId: "mac-mini" }),
+    });
+
+    // 23d. Claim #1 (kv-json): verify fields, lease reclaim, wrong runner 409, missing runner 409, envelope download & score!
+    const cClaim1 = await (
+      await confFetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ runnerId: "cvm-1", leaseMs: 60000 }),
+      })
+    ).json();
+    assert.equal(cClaim1.ok, true);
+    assert.equal(cClaim1.job.submissionId, confJsonId);
+    assert.equal(cClaim1.job.blobId, confJsonId);
+    assert.equal(cClaim1.job.storageBackend, "kv-json");
+    assert.equal(cClaim1.job.measurementSha256, liveMeas256);
+    assert.equal(cClaim1.job.launchMeasurementSha384, liveMeas384);
+    assert.equal(cClaim1.job.envelopeUrl, `/v1/judge/confidential/submissions/${confJsonId}/envelope`);
+    assert.equal(cClaim1.job.resultUrl, `/v1/judge/confidential/submissions/${confJsonId}/result`);
+    assert.equal(cClaim1.job.attempts, 1);
+
+    // Wrong runner & omitted runnerId while lease is active -> 409 JUDGE_LEASE_LOST
+    for (const payload of [
+      { passed: true, finishTimeMs: 95000, runnerId: "stale-cvm" },
+      { passed: true, finishTimeMs: 95000 },
+    ]) {
+      const lostRes = await confFetch(`https://api.arena.rekart.racing${cClaim1.job.resultUrl}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(lostRes.status, 409);
+      assert.equal((await lostRes.json()).code, "JUDGE_LEASE_LOST");
+    }
+
+    // Expire lease -> reclaimed by cvm-2 with attempts=2
+    confNow += 65000;
+    const cClaim1Reclaim = await (
+      await confFetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ runnerId: "cvm-2", leaseMs: 60000 }),
+      })
+    ).json();
+    assert.equal(cClaim1Reclaim.job.submissionId, confJsonId);
+    assert.equal(cClaim1Reclaim.job.attempts, 2);
+
+    // Download kv-json envelope
+    const envJsonRes = await confFetch(`https://api.arena.rekart.racing${cClaim1Reclaim.job.envelopeUrl}`, {
+      headers: { Authorization: `Bearer ${confSecret}` },
+    });
+    assert.equal(envJsonRes.status, 200);
+    assert.ok(envJsonRes.headers.get("content-type").includes("application/json"));
+    assert.equal(envJsonRes.headers.get("x-storage-backend"), "kv-json");
+    const envJsonObj = await envJsonRes.json();
+    assert.equal(envJsonObj.ciphertextSha256, cClaim1Reclaim.job.ciphertextSha256);
+
+    // Publish confidential score (98,500 ms AI -> beats standard 101,000 ms for #1 on shared leaderboard!)
+    const cScore1 = await (
+      await confFetch(`https://api.arena.rekart.racing${cClaim1Reclaim.job.resultUrl}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 98500,
+          tasTag: "AI",
+          runnerId: "cvm-2",
+          teeAttestationSummary: {
+            platform: "amd-sev-snp",
+            measurementSha256: liveMeas256,
+            launchMeasurementSha384: liveMeas384,
+            unwrapMode: "gcp-cloud-kms-sev-snp",
+          },
+        }),
+      })
+    ).json();
+    assert.equal(cScore1.ok, true);
+    assert.equal(cScore1.status, "scored");
+    assert.equal(cScore1.leaderboard.rank, 1);
+
+    // Duplicate publish -> 409 SUBMISSION_ALREADY_FINALIZED
+    const cDupRes = await confFetch(`https://api.arena.rekart.racing${cClaim1Reclaim.job.resultUrl}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+      body: JSON.stringify({ passed: false, runnerId: "cvm-2" }),
+    });
+    assert.equal(cDupRes.status, 409);
+    assert.equal((await cDupRes.json()).code, "SUBMISSION_ALREADY_FINALIZED");
+
+    // Verify shared leaderboard ranks confidential #1 (98,500 ms) ahead of standard #2 (101,000 ms) identically!
+    const sharedLb = await (
+      await confFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01")
+    ).json();
+    assert.equal(sharedLb.count, 2);
+    assert.equal(sharedLb.entries[0].team, "sev-team");
+    assert.equal(sharedLb.entries[0].finishTimeMs, 98500);
+    assert.equal(sharedLb.entries[1].team, "std-team");
+    assert.equal(sharedLb.entries[1].finishTimeMs, 101000);
+
+    // 23e. Claim #2 (multi-part kv-binary, 9 MiB) -> stream raw binary + X-Envelope-Header-Base64 + weekly_tt->single_tt sync!
+    const cClaim2 = await (
+      await confFetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ runnerId: "cvm-2" }),
+      })
+    ).json();
+    assert.equal(cClaim2.job.submissionId, confBinId);
+    assert.equal(cClaim2.job.storageBackend, "kv-binary");
+    const envBinRes = await confFetch(`https://api.arena.rekart.racing${cClaim2.job.envelopeUrl}`, {
+      headers: { Authorization: `Bearer ${confSecret}` },
+    });
+    assert.equal(envBinRes.status, 200);
+    assert.equal(envBinRes.headers.get("content-type"), "application/octet-stream");
+    assert.equal(envBinRes.headers.get("x-storage-backend"), "kv-binary");
+    assert.equal(envBinRes.headers.get("x-ciphertext-sha256"), encBigKv.envelope.ciphertextSha256);
+    const decodedBinHdr = JSON.parse(
+      Buffer.from(envBinRes.headers.get("x-envelope-header-base64"), "base64").toString("utf8")
+    );
+    assert.equal(decodedBinHdr.ciphertextSha256, encBigKv.envelope.ciphertextSha256);
+    const streamedBinBytes = Buffer.from(await envBinRes.arrayBuffer());
+    assert.equal(streamedBinBytes.byteLength, encBigKv.envelope.ciphertextBytes);
+    assert.equal(
+      crypto.createHash("sha256").update(streamedBinBytes).digest("hex"),
+      encBigKv.envelope.ciphertextSha256
+    );
+    const cScore2 = await (
+      await confFetch(`https://api.arena.rekart.racing${cClaim2.job.resultUrl}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 185000,
+          tasTag: "AI",
+          runnerId: "cvm-2",
+          trackResults: [
+            { trackId: "china_R06", finished: true, finishTimeMs: 60000, attempts: 10 },
+            { trackId: "camelot_R02", finished: true, finishTimeMs: 63000, attempts: 10 },
+            { trackId: "castle_R02", finished: true, finishTimeMs: 62000, attempts: 10 },
+          ],
+        }),
+      })
+    ).json();
+    assert.equal(cScore2.ok, true);
+    assert.deepEqual(cScore2.syncedSingleTracks, ["china_R06", "camelot_R02", "castle_R02"]);
+    const syncedChinaLb = await (
+      await confFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=china_R06")
+    ).json();
+    assert.equal(syncedChinaLb.count, 1);
+    assert.equal(syncedChinaLb.entries[0].team, "sev-team");
+    assert.equal(syncedChinaLb.entries[0].finishTimeMs, 60000);
+
+    // 23f. Claim #3 (R2 backend, battle_single) -> stream R2 ciphertext + X-Envelope-Header-Base64 + upsertBattlePoolSlot!
+    const cClaim3 = await (
+      await confR2Fetch("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ runnerId: "cvm-2" }),
+      })
+    ).json();
+    assert.equal(cClaim3.job.submissionId, confR2Id);
+    assert.equal(cClaim3.job.storageBackend, "r2");
+    const envR2Res = await confR2Fetch(`https://api.arena.rekart.racing${cClaim3.job.envelopeUrl}`, {
+      headers: { Authorization: `Bearer ${confSecret}` },
+    });
+    assert.equal(envR2Res.status, 200);
+    assert.equal(envR2Res.headers.get("content-type"), "application/octet-stream");
+    assert.equal(envR2Res.headers.get("x-storage-backend"), "r2");
+    const streamedR2Bytes = Buffer.from(await envR2Res.arrayBuffer());
+    assert.equal(
+      crypto.createHash("sha256").update(streamedR2Bytes).digest("hex"),
+      encR2.envelope.ciphertextSha256
+    );
+    const cScore3 = await (
+      await confR2Fetch(`https://api.arena.rekart.racing${cClaim3.job.resultUrl}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ passed: true, finishTimeMs: 97000, tasTag: "AI", runnerId: "cvm-2" }),
+      })
+    ).json();
+    assert.equal(cScore3.ok, true);
+    assert.equal(cScore3.battleSlot.board, "battle_single");
+    assert.equal(cScore3.battleSlot.submissionId, confR2Id);
+
+    // 23g. DELETE removes queued confidential submission (#4 confReuseId) from judge_queue:confidential!
+    const delQueuedConf = await confFetch(`https://api.arena.rekart.racing/v1/submissions/${confReuseId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${confTeamTok}` },
+    });
+    assert.equal(delQueuedConf.status, 200);
+    const queueAfterDel = JSON.parse(confKv._map.get(JUDGE_QUEUE_CONFIDENTIAL_KEY) || "[]");
+    assert.equal(
+      queueAfterDel.some((item) => item.submissionId === confReuseId),
+      false,
+      "DELETE must remove confidential submission from judge_queue:confidential"
+    );
+
+    // 23h. Bounded KV ops checks on confidential claim (30 stale entries <= 25 ops) & 19-track hard_tt confidential result (< 50 ops)
+    const confOpsKv = makeCountingKv();
+    const confOpsEnv = {
+      ...makeMockEnv(confOpsKv),
+      SEASON_PHASE: "phase1_live",
+      ENCLAVE_MODE: "sev_snp_live",
+      CONFIDENTIAL_JUDGE_SECRET: confSecret,
+    };
+    const staleConfQueue = Array.from({ length: 30 }, (_, idx) => ({
+      submissionId: `sub_cstale_${String(idx).padStart(8, "0")}`,
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "sev-team",
+      phase: "phase1_live",
+      status: "queued",
+      attempts: 0,
+      leaseExpiresAt: 0,
+    }));
+    await confOpsKv.put(JUDGE_QUEUE_CONFIDENTIAL_KEY, JSON.stringify(staleConfQueue));
+    confOpsKv.resetOps();
+    const cDrainRes = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/judge/confidential/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({ runnerId: "cvm-drain" }),
+      }),
+      confOpsEnv,
+      confNow
+    );
+    const cDrainOps = confOpsKv.getOps();
+    assert.equal(cDrainRes.status, 200);
+    assert.ok(cDrainOps <= 25, `confidential claim with 30 stale entries used ${cDrainOps} KV ops (must be <= 25 < 50)`);
+    const cDrainBody = await cDrainRes.json();
+    assert.equal(cDrainBody.job, null);
+    assert.equal(cDrainBody.queueRemaining, 10);
+
+    // 19-track confidential hard_tt result publication stays strictly < 50 KV ops
+    // (Nit-2: seed confHardId INSIDE JUDGE_QUEUE_CONFIDENTIAL_KEY so real queue removal is counted!)
+    const confHardId = "sub_20261223_confhard01";
+    await confOpsKv.put(
+      JUDGE_QUEUE_CONFIDENTIAL_KEY,
+      JSON.stringify([
+        {
+          submissionId: confHardId,
+          board: "hard_tt",
+          team: "sev-team",
+          phase: "phase1_live",
+          status: "running",
+          runnerId: "cvm-hard",
+          attempts: 1,
+          leaseExpiresAt: confNow + 60000,
+        },
+      ])
+    );
+    await confOpsKv.put(
+      `meta:${confHardId}`,
+      JSON.stringify({
+        submissionId: confHardId,
+        status: "running",
+        runnerId: "cvm-hard",
+        privacyMode: "confidential",
+        payloadKind: "tee_ciphertext",
+        board: "hard_tt",
+        syncSingleTracks: true,
+        phase: "phase1_live",
+        team: "sev-team",
+        kartId: "demo_kart",
+        storageBackend: "kv-binary",
+        partCount: 8,
+        ciphertextBytes: 64 * 1024 * 1024,
+        ciphertextSha256: "f".repeat(64),
+      })
+    );
+    for (let p = 0; p < 8; p += 1) {
+      await confOpsKv.put(`cipher_bin:${confHardId}:${p}`, new Uint8Array([p]));
+    }
+    await confOpsKv.put(`cipher_hdr:${confHardId}`, JSON.stringify({ schema: "rekart-tee-envelope/v1" }));
+    await confOpsKv.put("team_subs:sev-team", JSON.stringify([confHardId]));
+    confOpsKv.resetOps();
+    const cHardRes = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/judge/confidential/submissions/${confHardId}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 1320000,
+          tasTag: "AI",
+          runnerId: "cvm-hard",
+          trackResults: hard19Tracks,
+        }),
+      }),
+      confOpsEnv,
+      confNow
+    );
+    const cHardOps = confOpsKv.getOps();
+    assert.equal(cHardRes.status, 200);
+    assert.ok(cHardOps < 50, `confidential hard_tt 19-track sync (incl queue removal) used ${cHardOps} KV ops (must be < 50)`);
+    assert.equal(JSON.parse((await confOpsKv.get(JUDGE_QUEUE_CONFIDENTIAL_KEY)) || "[]").length, 0);
+
+    // P1-5: DELETE on an 8-part kv-binary hard_tt submission with 19 synced single tracks MUST stay <= 46 KV ops!
+    const confOpsTeamTok = await mintTeamApiToken({
+      team: "sev-team",
+      secret: confOpsEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: confExp,
+    });
+    confOpsKv.resetOps();
+    const del8PartHardRes = await handleArenaApiRequest(
+      new Request(`https://api.arena.rekart.racing/v1/submissions/${confHardId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${confOpsTeamTok}` },
+      }),
+      confOpsEnv,
+      confNow
+    );
+    const del8PartHardOps = confOpsKv.getOps();
+    assert.equal(del8PartHardRes.status, 200);
+    assert.ok(
+      del8PartHardOps <= 46,
+      `DELETE 8-part kv-binary 19-track hard_tt used ${del8PartHardOps} KV ops (must be <= 46)`
+    );
+
+    // P1-5: POST /teams/:team/purge with multiple heavy 8-part + 19-track submissions MUST stay <= 46 KV ops & defer cleanly!
+    const heavyPurgeIds = [];
+    for (let h = 0; h < 6; h += 1) {
+      const hid = `sub_20261223_heavy00${h}`;
+      heavyPurgeIds.push(hid);
+      await confOpsKv.put(
+        `meta:${hid}`,
+        JSON.stringify({
+          submissionId: hid,
+          team: "sev-team",
+          board: "hard_tt",
+          phase: "phase1_live",
+          status: "scored",
+          privacyMode: "confidential",
+          payloadKind: "tee_ciphertext",
+          storageBackend: "kv-binary",
+          partCount: 8,
+          evaluation: {
+            passed: true,
+            finishTimeMs: 1300000 + h * 1000,
+            syncedSingleTracks: hard19Tracks.map((t) => t.trackId),
+          },
+        })
+      );
+      await confOpsKv.put(`cipher_hdr:${hid}`, JSON.stringify({ schema: "rekart-tee-envelope/v1" }));
+      for (let p = 0; p < 8; p += 1) {
+        await confOpsKv.put(`cipher_bin:${hid}:${p}`, new Uint8Array([h, p]));
+      }
+    }
+    await confOpsKv.put("team_subs:sev-team", JSON.stringify(heavyPurgeIds));
+    confOpsKv.resetOps();
+    const heavyPurgeRes = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/teams/sev-team/purge", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${confOpsTeamTok}` },
+      }),
+      confOpsEnv,
+      confNow
+    );
+    const heavyPurgeOps = confOpsKv.getOps();
+    assert.equal(heavyPurgeRes.status, 200);
+    const heavyPurgeBody = await heavyPurgeRes.json();
+    assert.ok(
+      heavyPurgeOps <= 46,
+      `Heavy multi-part team purge used ${heavyPurgeOps} KV ops (must be <= 46)`
+    );
+    assert.ok(heavyPurgeBody.purgedCount >= 1, "Purge must make forward progress on heavy 8-part 19-track submissions");
+    assert.ok(heavyPurgeBody.remainingCount >= 1 && heavyPurgeBody.hasMore === true, "Heavy multi-part purge must defer remaining IDs before exceeding 46 KV ops");
+    // Follow-up purge calls drain all remaining deferred submissions, each strictly <= 46 KV ops!
+    let totalHeavyPurged = heavyPurgeBody.purgedCount;
+    let purgeRounds = 1;
+    let hasMorePurge = heavyPurgeBody.hasMore;
+    while (hasMorePurge && purgeRounds < 10) {
+      confOpsKv.resetOps();
+      const nextRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/teams/sev-team/purge", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confOpsTeamTok}` },
+        }),
+        confOpsEnv,
+        confNow
+      );
+      assert.equal(nextRes.status, 200);
+      assert.ok(confOpsKv.getOps() <= 46, `Follow-up heavy purge round ${purgeRounds + 1} used ${confOpsKv.getOps()} KV ops (must be <= 46)`);
+      const nextBody = await nextRes.json();
+      totalHeavyPurged += nextBody.purgedCount;
+      hasMorePurge = nextBody.hasMore;
+      purgeRounds += 1;
+    }
+    assert.equal(totalHeavyPurged, 6);
+    assert.equal(hasMorePurge, false);
+
+    // Team purge cleans BOTH standard and confidential queues cleanly
+    const purgeConfSub = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "sev-team",
+      token: confTeamTok,
+      expectedMeasurement: liveMeas384,
+      rootKeyPath: liveRootPemPath,
+      nowMs: confNow,
+      skipVerify: true,
+      fetchImpl: confFetch,
+    });
+    assert.equal(purgeConfSub.ok, true);
+    const purgeConfRes = await confR2Fetch("https://api.arena.rekart.racing/v1/teams/sev-team/purge", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${confTeamTok}` },
+    });
+    assert.equal(purgeConfRes.status, 200);
+    const confQueuePostPurge = JSON.parse(confKv._map.get(JUDGE_QUEUE_CONFIDENTIAL_KEY) || "[]");
+    assert.equal(confQueuePostPurge.length, 0, "Team purge must clean judge_queue:confidential");
+
     realEnclave.destroy();
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow)");
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -6,7 +6,7 @@
  * (`obsDim -> 16 -> 7`, zero hand-tuned driving priors) directly on parallel live
  * `rekart_phys.wasm` (`ArenaVecEnv`) instances, streaming structured progress
  * (`status.json` + `metrics.jsonl`) and auto-recording replay telemetry
- * (`replays/best.{replay.json,ksv}` & `replays/latest.{replay.json,ksv}`).
+ * (`replays/best.{ksvx,ksv}` & `replays/latest.{ksvx,ksv}`).
  *
  * Supports pluggable samplers (`--sampler minimal_state | lidar_1d | waypoints_ego | grid_2d | <path.mjs>`)
  * and local BYOA track/kart packs (`--pack`, `--track`, `--kart-id`).

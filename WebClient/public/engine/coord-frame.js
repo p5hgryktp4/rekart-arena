@@ -129,7 +129,9 @@ export function toRenderSnapshot(snap, renderTransform) {
 
   const mx = Boolean(renderTransform.mirrorX);
   const out = Object.assign({}, snap);
-  out.coordinateFrame = mx ? COORDINATE_FRAME_WEB_MIRRORED : COORDINATE_FRAME_NATIVE;
+  // Any non-native renderTransform (even mirrorX=false with non-zero center/groundZ)
+  // produces render-space coordinates; mark non-native so repeated calls stay strictly idempotent.
+  out.coordinateFrame = COORDINATE_FRAME_WEB_MIRRORED;
 
   if (Array.isArray(snap.position) && snap.position.length === 3) {
     out.position = nativePointToRender(snap.position, renderTransform);
