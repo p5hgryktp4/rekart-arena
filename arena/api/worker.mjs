@@ -3388,12 +3388,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         : enclaveMode !== "sev_snp_live" && HEX_64_RX.test(expectedMeas256)
           ? expectedMeas256
           : null;
-    const effectiveMeas384 =
-      liveAttestation && HEX_96_RX.test(String(liveAttestation.launchMeasurementSha384 || "").toLowerCase())
+    const effectiveMeas384 = liveAttestation
+      ? HEX_96_RX.test(String(liveAttestation.launchMeasurementSha384 || "").toLowerCase())
         ? String(liveAttestation.launchMeasurementSha384).toLowerCase()
-        : enclaveMode !== "sev_snp_live" && HEX_96_RX.test(expectedMeas384)
-          ? expectedMeas384
-          : null;
+        : null
+      : enclaveMode !== "sev_snp_live" && HEX_96_RX.test(expectedMeas384)
+        ? expectedMeas384
+        : null;
     const rawConfSecret = String(env.CONFIDENTIAL_JUDGE_SECRET || "").trim();
     const rawStdSecret = String(env.JUDGE_RUNNER_SECRET || "").trim();
     const confidentialSecretDistinct =
