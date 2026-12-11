@@ -68,13 +68,44 @@ import {
   runTimeTrialEvent,
 } from "./race-runner.mjs";
 import {
+  SUPPORTED_TEE_PLATFORMS,
   TEE_ENVELOPE_SCHEMA,
+  TEE_PLATFORM_AMD_SEV,
   TEE_PLATFORM_AMD_SEV_SNP,
+  TEE_PLATFORM_INTEL_TDX,
   TEE_SEASON_KEY_MODE,
   createAttestedSeasonKeyVault,
   createSimulatedSevSnpSigner,
   createTeeEnclave,
 } from "./tee-enclave.mjs";
+
+function mapConfidentialSpaceHwmodelToPlatform(hwmodel) {
+  const clean = String(hwmodel || "").trim();
+  if (clean === "GCP_INTEL_TDX") return TEE_PLATFORM_INTEL_TDX;
+  if (clean === "GCP_AMD_SEV_SNP") return TEE_PLATFORM_AMD_SEV_SNP;
+  if (clean === "GCP_AMD_SEV" || clean === "GCP_AMD_SEV_ES") return TEE_PLATFORM_AMD_SEV;
+  return null;
+}
+
+function chooseWritablePackRootDir(minFreeBytes = 1200 * 1024 * 1024) {
+  const candidates = ["/dev/shm", "/run/pack", os.tmpdir()];
+  for (const dir of candidates) {
+    try {
+      fs.accessSync(dir, fs.constants.W_OK);
+      if (typeof fs.statfsSync === "function") {
+        const st = fs.statfsSync(dir);
+        const freeBytes = Number(st.bavail) * Number(st.bsize);
+        if (Number.isFinite(freeBytes) && freeBytes < minFreeBytes) {
+          continue;
+        }
+      }
+      return dir;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return os.tmpdir();
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -626,7 +657,8 @@ export function collectGcpSevSnpEvidence({
       err.code = "DEBUG_ENABLED";
       throw err;
     }
-    if (!secboot || !/^GCP_AMD_SEV(_SNP|_ES)?$/.test(hwmodel)) {
+    const csPlatform = mapConfidentialSpaceHwmodelToPlatform(hwmodel);
+    if (!secboot || !csPlatform) {
       const err = new Error(
         `confidential-judge: refusing Confidential Space token (hwmodel="${hwmodel}", secboot=${secboot})`
       );
@@ -634,7 +666,7 @@ export function collectGcpSevSnpEvidence({
       throw err;
     }
     return {
-      platform: TEE_PLATFORM_AMD_SEV_SNP,
+      platform: csPlatform,
       attestationSource: "gcp_confidential_space_oidc",
       snpReportBase64: null,
       launchMeasurementSha384: null,
@@ -1391,6 +1423,7 @@ export async function decryptConfidentialEnvelopeInMemory({
   enclave = null,
   seasonKeyVault = null,
   gcpKmsUnwrapper = null,
+  teePlatform = TEE_PLATFORM_AMD_SEV_SNP,
   expectedMeasurementSha256 = null,
   expectedLaunchMeasurementSha384 = null,
   nowMs = undefined,
@@ -2182,6 +2215,7 @@ export async function runConfidentialJudgeCycle({
   enclave = null,
   seasonKeyVault = null,
   gcpKmsUnwrapper = null,
+  teePlatform = TEE_PLATFORM_AMD_SEV_SNP,
   expectedMeasurementSha256 = null,
   expectedLaunchMeasurementSha384 = null,
   packDir = null,
@@ -2300,8 +2334,11 @@ export async function runConfidentialJudgeCycle({
 
         if (decrypted && !evalResult) {
           totalDiskWrites += Number(decrypted.diskWrites) || 0;
+          const resolvedTeePlatform = SUPPORTED_TEE_PLATFORMS.includes(teePlatform)
+            ? teePlatform
+            : TEE_PLATFORM_AMD_SEV_SNP;
           const teeAttestationSummary = {
-            platform: TEE_PLATFORM_AMD_SEV_SNP,
+            platform: resolvedTeePlatform,
             ...(expectedMeasurementSha256 || (enclave && enclave.measurementSha256)
               ? { measurementSha256: expectedMeasurementSha256 || enclave.measurementSha256 }
               : {}),
@@ -2771,6 +2808,7 @@ async function main() {
   let seasonKeyVault = null;
   let effectiveMeas256 = String(args.measurementSha256 || "").trim().toLowerCase();
   let effectiveMeas384 = String(args.launchMeasurementSha384 || "").trim().toLowerCase();
+  let effectiveTeePlatform = TEE_PLATFORM_AMD_SEV_SNP;
   let effectivePackDir = args.packDir;
   let createdShmPackDir = null;
   let effectiveSecret = String(args.secret || "").trim();
@@ -2791,6 +2829,10 @@ async function main() {
       const hwEvidence = collectGcpSevSnpEvidence({
         requestDataHex: pubInfo.publicKeySha256,
       });
+      effectiveTeePlatform = hwEvidence.platform || TEE_PLATFORM_AMD_SEV_SNP;
+      console.log(
+        `[confidential-judge] attested hardware platform=${effectiveTeePlatform} source=${hwEvidence.attestationSource} hwmodel=${(hwEvidence.policyFlags && hwEvidence.policyFlags.hwmodel) || "raw-snp"} kmsKey=${pubInfo.protectionLevel}/${pubInfo.algorithm} pkSha256=${pubInfo.publicKeySha256.slice(0, 16)}`
+      );
       if (effectiveMeas384) {
         if (
           !hwEvidence.launchMeasurementSha384 ||
@@ -2813,20 +2855,18 @@ async function main() {
       if (args.packGcsUri) {
         let targetPackDir = effectivePackDir;
         if (!targetPackDir) {
-          try {
-            fs.accessSync("/dev/shm", fs.constants.W_OK);
-            targetPackDir = path.join("/dev/shm", `rekart-pack-${process.pid}`);
-            createdShmPackDir = targetPackDir;
-          } catch {
-            targetPackDir = "/run/pack";
-          }
+          const packRoot = chooseWritablePackRootDir();
+          targetPackDir = path.join(packRoot, `rekart-pack-${process.pid}`);
+          createdShmPackDir = targetPackDir;
         }
-        await downloadGcsPackToDir({
+        const dlPack = await downloadGcsPackToDir({
           packGcsUri: args.packGcsUri,
           destDir: targetPackDir,
-          accessTokenProvider: () =>
-            fetchGcpAccessToken({ wipAudience: args.wipAudience }).catch(() => fetchGcpInstanceMetadataToken()),
+          accessTokenProvider: () => fetchGcpInstanceMetadataToken(),
         });
+        console.log(
+          `[confidential-judge] downloaded official physics pack files=${dlPack.downloadedCount} dest=${dlPack.destDir}`
+        );
         effectivePackDir = targetPackDir;
       }
 
@@ -2835,7 +2875,7 @@ async function main() {
           endpoint: args.endpoint,
           secret: effectiveSecret,
           attestationPayload: {
-            platform: TEE_PLATFORM_AMD_SEV_SNP,
+            platform: effectiveTeePlatform,
             attestationSource: hwEvidence.attestationSource || "sev_snp_raw",
             measurementSha256: effectiveMeas256,
             ...(effectiveMeas384 ? { launchMeasurementSha384: effectiveMeas384 } : {}),
@@ -2922,6 +2962,7 @@ async function main() {
         enclave,
         seasonKeyVault,
         gcpKmsUnwrapper,
+        teePlatform: effectiveTeePlatform,
         expectedMeasurementSha256: effectiveMeas256 || null,
         expectedLaunchMeasurementSha384: effectiveMeas384 || null,
         packDir: effectivePackDir,

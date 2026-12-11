@@ -39,6 +39,13 @@ export {
 export const TEE_ATTESTATION_SCHEMA = "rekart-tee-attestation/v1";
 export const TEE_ENVELOPE_SCHEMA = "rekart-tee-envelope/v1";
 export const TEE_PLATFORM_AMD_SEV_SNP = "amd-sev-snp";
+export const TEE_PLATFORM_INTEL_TDX = "intel-tdx";
+export const TEE_PLATFORM_AMD_SEV = "amd-sev";
+export const SUPPORTED_TEE_PLATFORMS = Object.freeze([
+  TEE_PLATFORM_AMD_SEV_SNP,
+  TEE_PLATFORM_INTEL_TDX,
+  TEE_PLATFORM_AMD_SEV,
+]);
 export const TEE_SEASON_KEY_MODE = "attested-season-kms";
 
 const HEX_64_RE = /^[0-9a-f]{64}$/;
@@ -639,7 +646,7 @@ export function verifyAttestationReport(
   if (report.schema !== TEE_ATTESTATION_SCHEMA) {
     throw new Error(`tee-attestation: unsupported schema "${report.schema}"`);
   }
-  if (report.platform !== TEE_PLATFORM_AMD_SEV_SNP) {
+  if (!SUPPORTED_TEE_PLATFORMS.includes(report.platform)) {
     throw new Error(`tee-attestation: unsupported platform "${report.platform}"`);
   }
   if (!report.policyFlags || report.policyFlags.debugDisabled !== true) {

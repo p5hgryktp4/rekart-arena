@@ -4677,6 +4677,44 @@ async function main() {
       });
       assert.equal(debugCsRes.status, 400);
       assert.equal((await debugCsRes.json()).code, "DEBUG_ENABLED");
+
+      // Intel TDX Confidential Space token must publish honestly as platform="intel-tdx"
+      const tdxJwt = await signCsJwt({ ...validClaims, hwmodel: "GCP_INTEL_TDX" });
+      const tdxMismatchRes = await csFetch("https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          publicKeyPem: realAtt.pkTeePem,
+          confidentialSpaceJwt: tdxJwt,
+        }),
+      });
+      assert.equal(tdxMismatchRes.status, 400);
+      assert.equal((await tdxMismatchRes.json()).code, "PLATFORM_HWMODEL_MISMATCH");
+
+      const tdxPubOk = await csFetch("https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "intel-tdx",
+          measurementSha256: liveMeas256,
+          publicKeyPem: realAtt.pkTeePem,
+          confidentialSpaceJwt: tdxJwt,
+          policyFlags: { debugDisabled: true },
+        }),
+      });
+      assert.equal(tdxPubOk.status, 200);
+      const tdxPubDoc = await tdxPubOk.json();
+      assert.equal(tdxPubDoc.attestation.platform, "intel-tdx");
+      assert.equal(tdxPubDoc.attestation.confidentialSpaceClaims.hwmodel, "GCP_INTEL_TDX");
+
+      const tdxAttGet = await csFetch("https://api.arena.rekart.racing/v1/attestation?nonce=tdxnonce01");
+      assert.equal(tdxAttGet.status, 200);
+      const tdxAttDoc = await tdxAttGet.json();
+      assert.equal(tdxAttDoc.platform, "intel-tdx");
+      assert.equal(tdxAttDoc.confidentialSpaceJwt, tdxJwt);
+      assert.equal(tdxAttDoc.policyFlags.hwmodel, "GCP_INTEL_TDX");
     }
 
     realEnclave.destroy();

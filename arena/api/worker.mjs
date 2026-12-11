@@ -76,6 +76,21 @@ export const LEGACY_TEE_ENVELOPE_SCHEMA = "rekart-arena-tee-envelope/v1";
 export const UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
 export const BINARY_UPLOAD_INIT_SCHEMA = "rekart-arena-binary-upload-init/v1";
 export const TEE_PLATFORM_AMD_SEV_SNP = "amd-sev-snp";
+export const TEE_PLATFORM_INTEL_TDX = "intel-tdx";
+export const TEE_PLATFORM_AMD_SEV = "amd-sev";
+export const SUPPORTED_TEE_PLATFORMS = Object.freeze([
+  TEE_PLATFORM_AMD_SEV_SNP,
+  TEE_PLATFORM_INTEL_TDX,
+  TEE_PLATFORM_AMD_SEV,
+]);
+
+function mapConfidentialSpaceHwmodelToPlatform(hwmodel) {
+  const clean = String(hwmodel || "").trim();
+  if (clean === "GCP_INTEL_TDX") return TEE_PLATFORM_INTEL_TDX;
+  if (clean === "GCP_AMD_SEV_SNP") return TEE_PLATFORM_AMD_SEV_SNP;
+  if (clean === "GCP_AMD_SEV" || clean === "GCP_AMD_SEV_ES") return TEE_PLATFORM_AMD_SEV;
+  return null;
+}
 
 export const DAILY_COMPUTE_POINTS_LIMIT = 100;
 export const MAX_PACKAGE_BYTES = 67_108_864; // 64 MB (Route A)
@@ -1707,7 +1722,7 @@ async function loadActiveConfidentialAttestation(store) {
   if (!store) return null;
   const raw = await kvReadJson(store, CONFIDENTIAL_ACTIVE_ATTESTATION_KEY);
   if (!raw || typeof raw !== "object") return null;
-  if (raw.platform !== TEE_PLATFORM_AMD_SEV_SNP) return null;
+  if (!SUPPORTED_TEE_PLATFORMS.includes(raw.platform)) return null;
   if (!HEX_64_RX.test(String(raw.measurementSha256 || "").trim().toLowerCase())) return null;
   const pem = normalizePem(raw.publicKeyPem);
   if (!pem.includes("-----BEGIN PUBLIC KEY-----")) return null;
@@ -1810,11 +1825,12 @@ async function verifyConfidentialSpaceJwt({
     return { ok: false, code: "SECBOOT_DISABLED", error: "Confidential Space secboot must be true" };
   }
   const hwmodel = String(payload.hwmodel || "").trim();
-  if (!/^GCP_AMD_SEV(_SNP|_ES)?$/.test(hwmodel)) {
+  const csPlatform = mapConfidentialSpaceHwmodelToPlatform(hwmodel);
+  if (!csPlatform) {
     return {
       ok: false,
       code: "INVALID_HWMODEL",
-      error: `Confidential Space hwmodel must be GCP_AMD_SEV(_SNP) (got "${hwmodel}")`,
+      error: `Confidential Space hwmodel must be GCP_INTEL_TDX or GCP_AMD_SEV(_SNP|_ES) (got "${hwmodel}")`,
     };
   }
   const tokenImageDigest = String(
@@ -1895,6 +1911,7 @@ async function verifyConfidentialSpaceJwt({
 
   return {
     ok: true,
+    platform: csPlatform,
     claims: {
       iss: payload.iss,
       hwmodel,
@@ -1946,11 +1963,19 @@ async function buildSignedAttestationFromLiveSnapshot(env, snapshot, nonce, nowM
     debugDisabled: true,
     migrateDisabled: snapshot.policyFlags ? snapshot.policyFlags.migrateDisabled !== false : true,
     smtAllowed: snapshot.policyFlags ? snapshot.policyFlags.smtAllowed === true : false,
+    ...(snapshot.policyFlags && snapshot.policyFlags.secboot === true ? { secboot: true } : {}),
+    ...(snapshot.policyFlags && typeof snapshot.policyFlags.hwmodel === "string"
+      ? { hwmodel: snapshot.policyFlags.hwmodel }
+      : {}),
   };
+
+  const resolvedPlatform = SUPPORTED_TEE_PLATFORMS.includes(snapshot.platform)
+    ? snapshot.platform
+    : TEE_PLATFORM_AMD_SEV_SNP;
 
   const body = {
     schema: TEE_ATTESTATION_SCHEMA,
-    platform: TEE_PLATFORM_AMD_SEV_SNP,
+    platform: resolvedPlatform,
     reportVersion: 2,
     measurementSha256,
     ...(HEX_96_RX.test(launchMeasurementSha384)
@@ -7064,9 +7089,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       return jsonResponse({ ok: false, code: "INVALID_ATTESTATION", error: "Attestation body must be a JSON object" }, 400);
     }
     const platform = String(body.platform || "").trim();
-    if (platform !== TEE_PLATFORM_AMD_SEV_SNP) {
+    if (!SUPPORTED_TEE_PLATFORMS.includes(platform)) {
       return jsonResponse(
-        { ok: false, code: "INVALID_PLATFORM", error: `platform must be "${TEE_PLATFORM_AMD_SEV_SNP}"` },
+        {
+          ok: false,
+          code: "INVALID_PLATFORM",
+          error: `platform must be one of ${SUPPORTED_TEE_PLATFORMS.join(", ")}`,
+        },
         400
       );
     }
@@ -7165,6 +7194,16 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       if (!verifiedCs.ok) {
         return jsonResponse({ ok: false, code: verifiedCs.code, error: verifiedCs.error }, 400);
       }
+      if (verifiedCs.platform !== platform) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "PLATFORM_HWMODEL_MISMATCH",
+            error: `Declared platform "${platform}" does not match Confidential Space hardware "${verifiedCs.claims.hwmodel}" (${verifiedCs.platform})`,
+          },
+          400
+        );
+      }
       confidentialSpaceJwt = rawCsJwt;
     }
 
@@ -7214,7 +7253,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
     const pkTeeSha256 = await sha256Hex(keyCheck.pem);
     const snapshot = {
-      platform: TEE_PLATFORM_AMD_SEV_SNP,
+      platform,
       attestationSource: effectiveSource,
       measurementSha256,
       ...(effectiveLaunch384 ? { launchMeasurementSha384: effectiveLaunch384 } : {}),
