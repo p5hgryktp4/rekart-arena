@@ -80,7 +80,11 @@ RUN groupadd --gid 65532 rekart \
  && if [ "${INSTALL_ONNXRUNTIME}" = "1" ]; then \
       cd /opt/rekart-runtimes/onnxruntime && \
       npm init -y >/dev/null 2>&1 && \
-      npm install --omit=dev --no-audit --no-fund "onnxruntime-node@${ONNXRUNTIME_NODE_VERSION}" && \
+      ONNXRUNTIME_NODE_INSTALL=skip npm install --omit=dev --no-audit --no-fund "onnxruntime-node@${ONNXRUNTIME_NODE_VERSION}" && \
+      rm -rf /opt/rekart-runtimes/onnxruntime/node_modules/onnxruntime-node/bin/napi-v6/darwin \
+             /opt/rekart-runtimes/onnxruntime/node_modules/onnxruntime-node/bin/napi-v6/win32 \
+             /opt/rekart-runtimes/onnxruntime/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64 \
+             /root/.npm && \
       npm cache clean --force; \
     fi \
  && chown -R root:rekart /app /opt/rekart-runtimes \
