@@ -303,7 +303,7 @@ async function run() {
       'data-demo-kbd="shared"',
       "demo-yfork",
       "同一套键盘",
-      "可选硬件加密防盗",
+      "可选硬件加密防挪用",
       "不加密提交可立即出分",
       "每 24 小时（每日 20:00 UTC+8）定时批量跑分",
       "赛程一览",
@@ -469,9 +469,9 @@ async function run() {
       "Home must follow Hero -> Video Showcase -> Schedule -> Driving Demo -> Highlights order"
     );
     assert.ok(
-      overviewDefault.indexOf("howItWorksSection") < overviewDefault.indexOf("硬件加密防盗") &&
+      overviewDefault.indexOf("howItWorksSection") < overviewDefault.indexOf("硬件加密防挪用") &&
         overviewDefault.indexOf("howItWorksSection") < overviewDefault.indexOf("10分钟上手"),
-      "硬件加密防盗 and 10分钟上手 must remain below the driving demo"
+      "硬件加密防挪用 and 10分钟上手 must remain below the driving demo"
     );
     assert.equal(overviewDefault.includes("50 倍"), false, "overview must not contain '50 倍'");
     assert.ok(
@@ -548,7 +548,7 @@ async function run() {
     );
     for (const token of [
       "榜单总览与队伍报名",
-      "3 项计时赛 · 2 项 8 车对抗 · 匿名报名参赛。",
+      "3 项计时赛 · 2 项 8 车对抗 · 随时自由任选参赛项目（可只打单图计时，或用另一模型打对抗）· 匿名报名参赛。",
       "展开查看热身榜与 5 项榜单",
       "开赛前默认折叠",
       "展开榜单",
@@ -1072,7 +1072,7 @@ async function run() {
       "支持常用邮箱验证码（无需 GitHub 账号）",
       "6 档段位分组",
       "32 强对抗池",
-      "可选硬件加密、长期留存与明星邀请赛",
+      "可选硬件加密防挪用、长期留存与明星邀请赛",
       "rulesStarInvitationalCard",
       "明星邀请赛 · 人类 vs AI 线上实时赛",
       "60Hz 观察限制",
@@ -1203,7 +1203,7 @@ async function run() {
       "本地一键检查",
       "自选加密提交评测",
       "标准提交（不加密，立即出分）",
-      "硬件加密提交（主办方看不到明文，每 24 小时于每日 20:00 UTC+8 统一批处理出分；注：阶段 0 热身期仅开放标准提交，硬件加密通道待阶段 1 开放）",
+      "硬件加密提交（包括主办方在内的任何人都无法查看或挪用模型，每 24 小时于每日 20:00 UTC+8 统一批处理出分；注：阶段 0 热身期仅开放标准提交，硬件加密通道待阶段 1 开放）",
       "不要替我默认选择",
       "初始化我自己的初始采样函数",
       "城镇高速公路 `village_R01`",
@@ -1274,22 +1274,22 @@ async function run() {
     const security = renderViewHtml("security", { siteConfig: defaultCfg });
     for (const token of [
       "securityFlowSvg",
-      "自选隐私通道上传",
-      "隔离沙盒 / 加密内存",
+      "本地加锁上传",
+      "仅在开源评测机跑分",
       "仅输出成绩与回放",
       "长期留存 · 随时销毁",
+      "包括主办方在内，任何人都无法挪用你的模型",
+      "开源评测程序写死用途：只跑比赛，不留权重",
       "单车独立沙盒，全程物理断网",
-      "评测程序完全开源可核验",
-      "硬件级加密托管，主办方也看不到明文",
       "普通 CPU 队列即时出分",
       "每日 20:00 UTC+8 定时启动的开源评测机",
       "同一榜单与评分规则",
       "securityVerifySteps",
-      "开启硬件加密时，参赛者如何 3 步自行验证",
-      "自己审代码并算出唯一指纹",
+      "怎么确认连主办方都挪用不了？3 步自行验证",
+      "审开源代码并算出唯一指纹",
       "释放策略永久锁死不可修改",
       "完全吻合后才在本地加密上传",
-      "每 24 小时批处理 + 加密长期留存，无缝支撑常驻 32 强对抗",
+      "每 24 小时批处理 + 加密长期留存：常驻 32 强对抗，模型依然不可挪用",
       "硬件安全模块",
       "硬件签名验证",
       "开源原版镜像",
@@ -1896,7 +1896,7 @@ async function run() {
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "rulesStarInvitationalCard", "Celebrity Invitational", "60Hz observation cap", "tentatively capped at 1 key press per 32 ms", "What · 2 Formats Across 5 Permanent Events", "Tracks · 3 Core Track Pools", "UTC+8", "Point Cost (100 pts/team/day)", "1 pt / run", "20 pts / run", "5 pts / submit", "32-Slot Battle Pool", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
           quickstart: ["Start Training", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "What Do You Actually Submit?", "quickstartSubmitGuide", "How to Submit Scores? Hand It to Your Local AI Assistant", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "discordTechniquesSection", "Master Drifting", "join the discussion to exchange ideas", "https://discord.gg/drfAbpUkv2", "minimal_state", "High-Speed Headless Core", "Already Have a KartSim Model?"],
-          security: ["Model Security", "Hardware-Encrypted Hosting: Blind Even to Organizers", "20:00 UTC+8", "How Competitors Verify This in 3 Steps", "Daily 24-Hour Batches + Encrypted Long-Term Retention Power Ongoing 32-Slot Battles", ".ksvx / .ksv"],
+          security: ["Model Security", "Nobody—Not Even Organizers—Can Repurpose Your Model", "20:00 UTC+8", "How to Verify Even Organizers Cannot Misuse Your Model in 3 Steps", "Daily 24-Hour Batches + Encrypted Retention: Ongoing 32-Slot Battles Without Misuse Risk", ".ksvx / .ksv"],
           engine: ["Physics Engine", "engineRekartSection", "ReKart High-Speed Training Engine", "High-Speed Compiled Headless Core", "~2,702×", "~20,812×", "engineKsvxVerifySection", "How to Compare Physics Engines", ".ksvx", "Full command usage and parameter reference", "Already Have a KartSim Model?"],
         },
       ],
@@ -1908,7 +1908,7 @@ async function run() {
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "rulesStarInvitationalCard", "스타 인비테이셔널", "60Hz 관측", "32 ms", "무엇을 · 2개 방식 5개 상시 종목", "어떤 트랙 · 3대 핵심 트랙 풀", "UTC+8", "포인트 소모 (팀당 1일 100포인트 제한)", "1포인트 / 회", "20포인트 / 회", "5포인트 / 회", "32강 활성 풀", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx 및 .ksv 다운로드 동시 제공", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
           quickstart: ["훈련 시작", "2026-11-26", "공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "무엇을 제출하나요?", "quickstartSubmitGuide", "로컬 AI 도우미에게 바로 맡기세요", "sampler.mjs", "model.onnx", "manifest.json", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "discordTechniquesSection", "드리프트", "커뮤니티 토론에서 함께 나누고 배워 보세요", "https://discord.gg/drfAbpUkv2", "minimal_state", "고속 컴파일형 헤드리스 코어", "기존 KartSim 모델이 있나요?"],
-          security: ["모델 보안", "하드웨어 암호화 호스팅: 주최측도 평문 열람 불가", "20:00 UTC+8", "참가자가 직접 3단계로 검증하는 방법", "24시간 배치 + 암호문 장기 보관으로 상시 32강 대결", ".ksvx / .ksv"],
+          security: ["모델 보안", "주최측을 포함한 누구도 모델을 전용할 수 없습니다", "20:00 UTC+8", "주최측도 전용할 수 없음을 참가자가 직접 3단계로 검증하는 방법", "24시간 배치 + 암호문 장기 보관: 상시 32강 대결에도 무단 전용 원천 차단", ".ksvx / .ksv"],
           engine: ["물리 엔진", "engineRekartSection", "ReKart 초고속 훈련 엔진", "고속 컴파일형 헤드리스 훈련 코어", "~2,702×", "~20,812×", "engineKsvxVerifySection", "물리 엔진 비교 방법", ".ksvx", "전체 명령 사용법과 옵션 설명", "기존 KartSim 모델이 있나요?"],
         },
       ],
@@ -2134,9 +2134,9 @@ async function run() {
     assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("빌리지 고가의 질주 `village_R01`") && koPrompt.includes("여러 트랙 주행을 먼저 권하지") && koPrompt.includes("--track village_R01") && koPrompt.includes("개선 제안"));
     assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));
     assert.ok(getLocaleBundle("ko").meta.description.includes("8인 대결"));
-    assert.ok(getLocaleBundle("zh").rules.coreRules[0].body.includes("自由选择不同模型和车型") && getLocaleBundle("zh").rules.coreRules[0].body.includes("分轨保留"));
-    assert.ok(getLocaleBundle("en").rules.coreRules[0].body.includes("freely choose different models and karts") && getLocaleBundle("en").rules.coreRules[0].body.includes("reused across boards"));
-    assert.ok(getLocaleBundle("ko").rules.coreRules[0].body.includes("서로 다른 모델과 카트를 자유롭게 선택") && getLocaleBundle("ko").rules.coreRules[0].body.includes("분리 보관"));
+    assert.ok(getLocaleBundle("zh").rules.coreRules[0].body.includes("随时自由选择参加哪些项目") && getLocaleBundle("zh").rules.coreRules[0].body.includes("自由选择不同模型和车型") && getLocaleBundle("zh").rules.coreRules[0].body.includes("分轨保留"));
+    assert.ok(getLocaleBundle("en").rules.coreRules[0].body.includes("freely pick which events to enter anytime") && getLocaleBundle("en").rules.coreRules[0].body.includes("freely choose different models and karts") && getLocaleBundle("en").rules.coreRules[0].body.includes("reused across boards"));
+    assert.ok(getLocaleBundle("ko").rules.coreRules[0].body.includes("원하는 종목만 자유롭게 골라 출전") && getLocaleBundle("ko").rules.coreRules[0].body.includes("서로 다른 모델과 카트를 자유롭게 선택") && getLocaleBundle("ko").rules.coreRules[0].body.includes("분리 보관"));
 
     // Recursive tri-locale key/type/array-length parity check
     const zhBundle = getLocaleBundle("zh");
