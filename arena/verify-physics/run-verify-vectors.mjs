@@ -42,6 +42,7 @@ import {
   trackSceneTransform,
 } from "../../WebClient/public/engine/rekart-phys-track.js";
 import {
+  applyOfficialKartCollisionBounds,
   collectTrackPhysicsComponents,
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
@@ -474,7 +475,11 @@ export function loadVerifiedByoaTrackAndKart({
   if (!fs.existsSync(kartFile)) {
     throw new Error(`BYOA kart "${resolvedKartId}" not found at ${kartFile}`);
   }
-  const kartJson = readJson(kartFile);
+  const kartJson = applyOfficialKartCollisionBounds(
+    resolvedKartId,
+    readJson(kartFile),
+    { hashManifest: manifest }
+  ).kart;
   const kartCheck = verifyKartEntry(resolvedKartId, kartJson, {
     hashManifest: manifest,
     blacklist: bl,

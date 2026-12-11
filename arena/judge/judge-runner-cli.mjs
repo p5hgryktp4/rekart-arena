@@ -30,6 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { applyOfficialKartCollisionBounds } from "../byoa/official-hashes.mjs";
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
 import { ARENA_LIMITS } from "../cli/submission-spec.mjs";
@@ -161,7 +162,10 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
     for (const candidate of [cleanId, cleanId.toLowerCase()]) {
       const p = resolveContainedFile(resolvedPack, `karts/${candidate}.json`);
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        return { kartId: candidate, spec: readJsonFile(p) };
+        return {
+          kartId: candidate,
+          spec: applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart,
+        };
       }
     }
     if (cleanId !== "demo_kart") {

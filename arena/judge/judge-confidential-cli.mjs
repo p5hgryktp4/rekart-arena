@@ -49,7 +49,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
-import { loadDefaultBlacklist, loadDefaultOfficialHashes } from "../byoa/official-hashes.mjs";
+import {
+  applyOfficialKartCollisionBounds,
+  loadDefaultBlacklist,
+  loadDefaultOfficialHashes,
+} from "../byoa/official-hashes.mjs";
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import { auditOnnxModel } from "../cli/onnx-static-audit.mjs";
 import {
@@ -306,7 +310,10 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
     for (const candidate of [cleanId, cleanId.toLowerCase()]) {
       const p = resolveContainedFile(resolvedPack, `karts/${candidate}.json`);
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        return { kartId: candidate, spec: readJsonFile(p) };
+        return {
+          kartId: candidate,
+          spec: applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart,
+        };
       }
     }
     if (cleanId !== "demo_kart") {

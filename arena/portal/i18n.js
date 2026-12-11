@@ -149,6 +149,7 @@ const ZH_BUNDLE = Object.freeze({
       videoAria: "8 AI 实机同场竞速视频",
       unsupportedText: "当前浏览器不支持原生 HTML5 视频播放。",
       fallbackTitle: "演示视频即将上线",
+      caption: "视频中的所有车手均为 AI，全程无任何人工操作。",
     },
     drivingDemo: {
       title: "AI 怎么像人一样开车？",
@@ -385,6 +386,7 @@ const ZH_BUNDLE = Object.freeze({
     registerMyTeamsTitle: "我已报名的参赛标识",
     registerIssueTokenBtn: "重新签发上传 Token",
     registerEditHumanBtn: "加载编辑说明 / 水平",
+    registerCancelEditBtn: "取消编辑",
     registerTokenTitle: "上传凭证（REKART_ARENA_TOKEN，有效期 90 天）",
     registerTokenCopyBtn: "复制 Token",
     registerTokenDownloadBtn: "下载 .rekart-arena.env",
@@ -443,7 +445,7 @@ const ZH_BUNDLE = Object.freeze({
     ctaTrain: "开始训练",
     ksvx: {
       title: "开放录像格式 .ksvx",
-      sub: "传统 .ksv 仅含 100 ms 粗采样且缺按键与状态，不作为可靠的物理评估依据，仅作原版客户端观赛参考。开放格式 .ksvx（ksvx/v1.0）记录完整 24 列物理遥测与 7 键按键掩码，支持任意采样频率与变步长，可用于跨引擎评估与本地 3D 回放。",
+      sub: "传统 .ksv 仅含 100 ms 粗采样且缺按键与状态，不作为可靠的物理评估依据，仅作原版客户端观赛参考。开放格式 .ksvx（ksvx/v1.0 / v1.1）记录完整 24 列物理遥测、7 键按键掩码与可选帧内按键事件，支持任意采样频率与变步长，可用于跨引擎评估与本地 3D 回放。",
       specLinkLabel: "阅读 .ksvx 完整规格 (KSVX-SPEC.md) →",
       engineLinkLabel: "查看物理引擎与对比机制 →",
       sampleBtn: "导出示例 .ksvx",
@@ -954,7 +956,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     ksvxHero: {
       title: "如何对比物理引擎",
-      lead: "传统 .ksv 仅含 100 毫秒粗位姿（缺按键输入、3D 速度与集气/小喷/超载状态），不作可靠物理依据、仅作观众辅助复播。我们正式开放内置版本号（schema: ksvx/v1.0）、支持任意采样频率与变步长的全量 JSON 格式 .ksvx 及中立跨引擎对比工具——不公开引擎源码、不触碰游戏内存，任何人都能合规量化对比官方客户端、ReKart 与自研引擎。",
+      lead: "传统 .ksv 仅含 100 毫秒粗位姿（缺按键输入、3D 速度与集气/小喷/超载状态），不作可靠物理依据、仅作观众辅助复播。我们正式开放内置版本号（schema: ksvx/v1.0 / v1.1）、支持任意采样频率、变步长与可选帧内按键事件的全量 JSON 格式 .ksvx 及中立跨引擎对比工具——不公开引擎源码、不触碰游戏内存，任何人都能合规量化对比官方客户端、ReKart 与自研引擎。",
       pillars: [
         {
           num: "01",
@@ -1078,6 +1080,7 @@ const EN_BUNDLE = Object.freeze({
       videoAria: "Live 8-AI race video",
       unsupportedText: "Your browser does not support native HTML5 video playback.",
       fallbackTitle: "Race video coming soon",
+      caption: "All drivers in this video are AI—100% autonomous with zero human input.",
     },
     drivingDemo: {
       title: "How Does AI Drive Like a Human?",
@@ -1314,6 +1317,7 @@ const EN_BUNDLE = Object.freeze({
     registerMyTeamsTitle: "My Registered Entries",
     registerIssueTokenBtn: "Issue Upload Token",
     registerEditHumanBtn: "Edit Bio / Skill Level",
+    registerCancelEditBtn: "Cancel",
     registerTokenTitle: "Upload Token (REKART_ARENA_TOKEN, valid 90 days)",
     registerTokenCopyBtn: "Copy Token",
     registerTokenDownloadBtn: "Download .rekart-arena.env",
@@ -1372,7 +1376,7 @@ const EN_BUNDLE = Object.freeze({
     ctaTrain: "Start Training",
     ksvx: {
       title: "Open Replay Format .ksvx",
-      sub: "Legacy .ksv stores only 100 ms coarse poses without key inputs or physics states, so it serves strictly as classic-client viewing reference rather than physics evidence. Open .ksvx (ksvx/v1.0) records full 24-field telemetry and 7-key inputs with arbitrary-frequency and variable-dt support for cross-engine evaluation and local 3D replay.",
+      sub: "Legacy .ksv stores only 100 ms coarse poses without key inputs or physics states, so it serves strictly as classic-client viewing reference rather than physics evidence. Open .ksvx (ksvx/v1.0 / v1.1) records full 24-field telemetry, 7-key inputs, and optional intra-frame key events with arbitrary-frequency and variable-dt support for cross-engine evaluation and local 3D replay.",
       specLinkLabel: "Read Full .ksvx Spec (KSVX-SPEC.md) →",
       engineLinkLabel: "Physics Engine & Comparison →",
       sampleBtn: "Export Sample .ksvx",
@@ -1883,7 +1887,7 @@ const EN_BUNDLE = Object.freeze({
     },
     ksvxHero: {
       title: "How to Compare Physics Engines",
-      lead: "Legacy .ksv carries only 100 ms coarse poses (missing key inputs, 3D velocities, and drift/boost/Exceed states), so it is kept strictly for casual classic-client viewing rather than physics judging. We publish the open versioned JSON format .ksvx (schema: ksvx/v1.0, arbitrary fixed or variable sampling frequencies) plus neutral evaluation tools—zero engine source leaks, zero memory hooks—so anyone can benchmark the Official Client, ReKart, and custom engines fairly.",
+      lead: "Legacy .ksv carries only 100 ms coarse poses (missing key inputs, 3D velocities, and drift/boost/Exceed states), so it is kept strictly for casual classic-client viewing rather than physics judging. We publish the open versioned JSON format .ksvx (schema: ksvx/v1.0 / v1.1, arbitrary fixed or variable sampling frequencies plus optional intra-frame key events) plus neutral evaluation tools—zero engine source leaks, zero memory hooks—so anyone can benchmark the Official Client, ReKart, and custom engines fairly.",
       pillars: [
         {
           num: "01",
@@ -2007,6 +2011,7 @@ const KO_BUNDLE = Object.freeze({
       videoAria: "8 AI 실기 동시 주행 영상",
       unsupportedText: "현재 브라우저는 기본 HTML5 비디오 재생을 지원하지 않습니다.",
       fallbackTitle: "레이스 영상이 곧 공개됩니다",
+      caption: "영상 속 모든 레이서는 AI이며, 사람의 개입 없이 100% 자율 주행으로 달립니다.",
     },
     drivingDemo: {
       title: "AI는 어떻게 사람처럼 운전할까요?",
@@ -2243,6 +2248,7 @@ const KO_BUNDLE = Object.freeze({
     registerMyTeamsTitle: "내가 등록한 참가 식별자",
     registerIssueTokenBtn: "업로드 토큰 재발급",
     registerEditHumanBtn: "소개 / 수준 수정 불러오기",
+    registerCancelEditBtn: "취소",
     registerTokenTitle: "업로드 토큰 (REKART_ARENA_TOKEN, 90일 유효)",
     registerTokenCopyBtn: "토큰 복사",
     registerTokenDownloadBtn: ".rekart-arena.env 다운로드",
@@ -2301,7 +2307,7 @@ const KO_BUNDLE = Object.freeze({
     ctaTrain: "훈련 시작",
     ksvx: {
       title: "개방형 리플레이 규격 .ksvx",
-      sub: "기존 .ksv는 100 ms 저빈도 위치만 담아 키 입력·상태가 빠져 있으므로 물리 검증용이 아닌 원본 클라이언트 관전 참고용입니다. 개방형 .ksvx(ksvx/v1.0)는 24개 전체 물리 필드와 7키 입력을 담고 임의 샘플링 주파수 및 가변 스텝을 지원해 크로스 엔진 평가와 로컬 3D 리플레이에 바로 활용할 수 있습니다.",
+      sub: "기존 .ksv는 100 ms 저빈도 위치만 담아 키 입력·상태가 빠져 있으므로 물리 검증용이 아닌 원본 클라이언트 관전 참고용입니다. 개방형 .ksvx(ksvx/v1.0 / v1.1)는 24개 전체 물리 필드와 7키 입력, 선택적 프레임 내 키 이벤트를 담고 임의 샘플링 주파수 및 가변 스텝을 지원해 크로스 엔진 평가와 로컬 3D 리플레이에 바로 활용할 수 있습니다.",
       specLinkLabel: ".ksvx 전체 규격 문서 (KSVX-SPEC.md) →",
       engineLinkLabel: "물리 엔진 및 비교 메커니즘 →",
       sampleBtn: "샘플 .ksvx 내보내기",
@@ -2812,7 +2818,7 @@ const KO_BUNDLE = Object.freeze({
     },
     ksvxHero: {
       title: "물리 엔진 비교 방법",
-      lead: "기존 .ksv는 100ms 저빈도 위치만 담아(키 입력·3D 속도·게이지·부스터 상태 누락) 물리 검증 근거로 쓰지 않으며 관전 보조 용도에 한합니다. 본 프로젝트는 내장 버전(schema: ksvx/v1.0)과 임의 샘플링 주파수·가변 스텝을 지원하는 개방형 JSON 규격 .ksvx 및 중립 비교 도구를 공개하여 소스 공개나 메모리 후킹 없이 누구나 공식 클라이언트·ReKart·자체 엔진을 정량 평가할 수 있습니다.",
+      lead: "기존 .ksv는 100ms 저빈도 위치만 담아(키 입력·3D 속도·게이지·부스터 상태 누락) 물리 검증 근거로 쓰지 않으며 관전 보조 용도에 한합니다. 본 프로젝트는 내장 버전(schema: ksvx/v1.0 / v1.1)과 임의 샘플링 주파수·가변 스텝·선택적 프레임 내 키 이벤트를 지원하는 개방형 JSON 규격 .ksvx 및 중립 비교 도구를 공개하여 소스 공개나 메모리 후킹 없이 누구나 공식 클라이언트·ReKart·자체 엔진을 정량 평가할 수 있습니다.",
       pillars: [
         {
           num: "01",

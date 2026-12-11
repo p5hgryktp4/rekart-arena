@@ -29,12 +29,14 @@ on:
         type: boolean
         default: false
       machine_type:
-        description: "GCP AMD SEV-SNP machine type"
+        description: "GCP Confidential Space machine type (n2d-standard-16 uses AMD SEV in asia-east1; c3-* uses Intel TDX)"
         required: false
         type: choice
         default: "n2d-standard-16"
         options:
           - "n2d-standard-16"
+          - "c3-standard-8"
+          - "c3-standard-22"
           - "c3d-standard-16"
       max_jobs:
         description: "Maximum confidential submissions to drain in this batch"
@@ -74,6 +76,7 @@ jobs:
           GCP_ZONE: ${{ vars.GCP_ZONE || 'asia-east1-b' }}
           CVM_LAUNCH_MODE: ${{ vars.CVM_LAUNCH_MODE || 'confidential-space' }}
           CVM_MACHINE_TYPE: ${{ inputs.machine_type || vars.CVM_MACHINE_TYPE || 'n2d-standard-16' }}
+          CVM_CONFIDENTIAL_TYPE: ${{ vars.CVM_CONFIDENTIAL_TYPE || '' }}
           CVM_SERVICE_ACCOUNT: ${{ secrets.GCP_CVM_SERVICE_ACCOUNT }}
           GCP_KMS_KEY_VERSION: ${{ vars.GCP_KMS_KEY_VERSION }}
           GCP_WIP_AUDIENCE: ${{ vars.GCP_WIP_AUDIENCE || '' }}

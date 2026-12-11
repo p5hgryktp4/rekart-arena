@@ -421,20 +421,25 @@ export async function rolloutEngineFromKsvx({
         subMsRemainder = targetMs - intDt;
         if (intDt >= 1) {
           let stepMask = st.mask7Bit;
+          const hasStepEvents = Array.isArray(st.actionEvents);
           if (engine.backend) {
-            // Official frame slot order: Ctrl boost action runs BEFORE `grantGaugeItem`.
-            const prevItems =
-              typeof engine.backend.gaugeItem === "function"
-                ? Number(engine.backend.gaugeItem()?.items) || 0
-                : 0;
-            if ((stepMask & KSVX_CONTROL_BITS.CTRL) && prevItems <= 0) {
-              stepMask &= ~KSVX_CONTROL_BITS.CTRL;
+            if (!hasStepEvents) {
+              // Legacy ksvx/v1.0 level-only mode: keep prior Ctrl-at-0-items gate for v1.0 parity.
+              const prevItems =
+                typeof engine.backend.gaugeItem === "function"
+                  ? Number(engine.backend.gaugeItem()?.items) || 0
+                  : 0;
+              if ((stepMask & KSVX_CONTROL_BITS.CTRL) && prevItems <= 0) {
+                stepMask &= ~KSVX_CONTROL_BITS.CTRL;
+              }
             }
             if (typeof engine.backend.grantGaugeItem === "function") {
               engine.backend.grantGaugeItem();
             }
           }
-          nextFrame = engine.step(intDt, stepMask);
+          nextFrame = hasStepEvents
+            ? engine.step(intDt, stepMask, { actionEvents: st.actionEvents })
+            : engine.step(intDt, stepMask);
         }
       } else {
         nextFrame = engine.step(st.dtMs, st.mask7Bit);

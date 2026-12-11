@@ -864,6 +864,9 @@ export async function createArenaEngine(options = {}) {
           ? { finished: stepOpts.finished, mirrorX }
           : (mirrorX ? { mirrorX: true } : undefined),
       );
+      if (stepOpts && Array.isArray(stepOpts.actionEvents)) {
+        decodedInput.actionEvents = stepOpts.actionEvents;
+      }
       const obsEvalTimeMs = obstacleTimeMs + stepDt;
 
       if (useFast) {

@@ -285,6 +285,8 @@ async function run() {
       "homeVideoSection",
       "homeShowcaseFrame",
       "homeShowcaseVideo",
+      "homeShowcaseCaption",
+      "视频中的所有车手均为 AI",
       'src="./media/arena-highlight.mp4"',
       'poster="./media/arena-highlight-poster.jpg"',
       'preload="metadata"',
@@ -765,6 +767,32 @@ async function run() {
       leaderboardPreAuthHuman.includes('name="preAuthEntryType" value="human" checked'),
       "preAuthDivisionGroup must reflect pre-selected human division"
     );
+    assert.ok(
+      leaderboardPreAuthHuman.includes('id="preAuthGateRegion" data-selected-division="human"') &&
+        leaderboardPreAuthHuman.includes("is-ready is-human") &&
+        leaderboardPreAuthHuman.includes("发送 6 位验证码 · 人类赛") &&
+        leaderboardPreAuthHuman.includes("使用 GitHub 登录 · 人类赛 →"),
+      "selecting human division pre-auth must unlock preAuthGateRegion and update auth button labels"
+    );
+    assert.ok(
+      leaderboardEmpty.includes('class="pre-auth-gate is-awaiting-division" id="preAuthGateRegion"'),
+      "unauthenticated card with no division chosen must mark preAuthGateRegion as awaiting division"
+    );
+    const leaderboardPreAuthError = renderViewHtml("leaderboard", {
+      nowMs: testNowMs,
+      authNotice: { kind: "error", key: "registerDivisionRequiredMsg" },
+      siteConfig: defaultCfg,
+    });
+    assert.ok(
+      leaderboardPreAuthError.includes('class="oauth-field oauth-choice-fieldset is-invalid" id="preAuthDivisionGroup"') &&
+        leaderboardPreAuthError.includes('id="preAuthDivisionGroupError" role="alert">请先明确选择参赛组别'),
+      "missing division error must highlight preAuthDivisionGroup inline without duplicating top banner"
+    );
+    assert.equal(
+      leaderboardPreAuthError.includes('id="oauthRegMessage"'),
+      false,
+      "division error should appear inline under preAuthDivisionGroup instead of duplicated at top"
+    );
 
     // Email OTP step 2 (code entry) + Cloudflare Turnstile widget slot + masked email
     assert.equal(maskEmailForDisplay("racer.alice@example.com"), "ra***@example.com");
@@ -797,7 +825,47 @@ async function run() {
       "OTP verify step must mask email address in visible hint"
     );
 
-    // Authenticated OAuth / Email OTP state renders in-page registration form, my teams & cross-platform token box (Windows PS/CMD + Unix + .env download)
+    // Authenticated new entrant (myTeams empty) renders in-page registration form without pre-checked radios
+    const leaderboardSignedInNew = renderViewHtml("leaderboard", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      registeredTeams: [{ teamSlug: "apex-01", bio: "PPO", registeredAt: "2026-12-09T08:00:00Z" }],
+      oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      authMethod: "email",
+      myTeams: [],
+      siteConfig: defaultCfg,
+    });
+    for (const tok of [
+      "oauthSessionBar",
+      "已通过邮箱验证码匿名验证",
+      "oauthRegisterForm",
+      "oauthDivisionGroup",
+      'name="entryType" value="model"',
+      'name="entryType" value="human"',
+      "oauthTeamInput",
+      "oauthBioInput",
+      "oauthRulesCheck",
+    ]) {
+      assert.ok(leaderboardSignedInNew.includes(tok), `new signed-in leaderboard missing: ${tok}`);
+    }
+    assert.equal(
+      leaderboardSignedInNew.includes("checked"),
+      false,
+      "signed-in form must not pre-check entryType or rulesAccepted before explicit user choice"
+    );
+    assert.equal(
+      leaderboardSignedInNew.includes('id="oauthSkillGroup"'),
+      false,
+      "human skill group must stay hidden until Human division is selected"
+    );
+    assert.equal(
+      leaderboardSignedInNew.includes('id="oauthCancelEditBtn"'),
+      false,
+      "first-time registration form must not show cancel-edit button"
+    );
+
+    // Authenticated already-registered entrant (myTeams non-empty) MUST hide registration form and show my teams + token box
     const leaderboardSignedInPs = renderViewHtml("leaderboard", {
       activeEngine: "rekart",
       tasFilter: "all",
@@ -813,13 +881,6 @@ async function run() {
     for (const tok of [
       "oauthSessionBar",
       "已通过邮箱验证码匿名验证",
-      "oauthRegisterForm",
-      "oauthDivisionGroup",
-      'name="entryType" value="model"',
-      'name="entryType" value="human"',
-      "oauthTeamInput",
-      "oauthBioInput",
-      "oauthRulesCheck",
       "myTeamsBox",
       'data-issue-token="apex-01"',
       "issuedTokenBox",
@@ -832,23 +893,40 @@ async function run() {
       "Windows (CMD)",
       "macOS / Linux",
     ]) {
-      assert.ok(leaderboardSignedInPs.includes(tok), `signed-in leaderboard missing: ${tok}`);
+      assert.ok(leaderboardSignedInPs.includes(tok), `already-registered signed-in leaderboard missing: ${tok}`);
     }
+    for (const hiddenTok of [
+      'id="oauthRegisterForm"',
+      'id="oauthDivisionGroup"',
+      'id="oauthTeamInput"',
+      'id="regPrivacyNote"',
+    ]) {
+      assert.equal(
+        leaderboardSignedInPs.includes(hiddenTok),
+        false,
+        `already-registered signed-in user must NOT see signup form element: ${hiddenTok}`
+      );
+    }
+
+    // In-flight /v1/auth/me check on reload must not flash oauthRegisterForm before myTeams loads
+    const leaderboardSessionLoading = renderViewHtml("leaderboard", {
+      nowMs: testNowMs,
+      oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
+      oauthSessionLoading: true,
+      myTeams: [],
+      siteConfig: defaultCfg,
+    });
     assert.equal(
-      leaderboardSignedInPs.includes("checked"),
+      leaderboardSessionLoading.includes('id="oauthRegisterForm"'),
       false,
-      "signed-in form must not pre-check entryType or rulesAccepted before explicit user choice"
-    );
-    assert.equal(
-      leaderboardSignedInPs.includes('id="oauthSkillGroup"'),
-      false,
-      "human skill group must stay hidden until Human division is selected"
+      "session loading state must not flash registration form before /v1/auth/me finishes"
     );
 
     const leaderboardHumanForm = renderViewHtml("leaderboard", {
       nowMs: testNowMs,
       oauthSession: "rekart_sess_v1.deadbeef.9999999999.sig",
       authMethod: "email",
+      registerFormOpen: true,
       registerEntryType: "human",
       registerSkillLevel: "veteran",
       myTeams: [
@@ -862,6 +940,8 @@ async function run() {
       siteConfig: defaultCfg,
     });
     for (const htok of [
+      'id="oauthRegisterForm"',
+      'id="oauthCancelEditBtn"',
       'id="oauthSkillGroup"',
       'name="skillLevel" value="pro"',
       'name="skillLevel" value="veteran"',
@@ -1811,7 +1891,7 @@ async function run() {
       [
         "en",
         {
-          overview: ["ReKart Arena AI Racing Open", "Start Training", "Get Started in 10 Minutes", "homeShowcaseVideo", "Live 8-AI Race", "Discuss and share feedback in", "GitHub Discussions", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "tentatively capped at 1 key press per 32 ms for AI—feedback welcome"],
+          overview: ["ReKart Arena AI Racing Open", "Start Training", "Get Started in 10 Minutes", "homeShowcaseVideo", "homeShowcaseCaption", "All drivers in this video are AI", "Live 8-AI Race", "Discuss and share feedback in", "GitHub Discussions", "How Does AI Drive Like a Human?", "Same Keyboard", "Join Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "tentatively capped at 1 key press per 32 ms for AI—feedback welcome"],
           leaderboard: ["Leaderboards &amp; Team Signup", "3 Time Trials · 2 8-Car Battles", "5 Boards", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "preAuthDivisionGroup", "Model Division", "Human Division", "permanently wipe models anytime", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "leaderboardSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register Your Team", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Hard 19", "All 141", "Full rules &amp; tiers →", "Neither your email address nor your GitHub username is EVER stored or displayed on the website", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "ksvx/v1.0", "arbitrary-frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "When · 2-Stage Ongoing Schedule + Monthly Snapshots", "rulesStarInvitationalCard", "Celebrity Invitational", "60Hz observation cap", "tentatively capped at 1 key press per 32 ms", "What · 2 Formats Across 5 Permanent Events", "Tracks · 3 Core Track Pools", "UTC+8", "Point Cost (100 pts/team/day)", "1 pt / run", "20 pts / run", "5 pts / submit", "32-Slot Battle Pool", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
@@ -1823,7 +1903,7 @@ async function run() {
       [
         "ko",
         {
-          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "10분 만에 시작하기", "homeShowcaseVideo", "8 AI 실기 동시 주행", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "잠정적으로 최소 32 ms 간격으로 1회 키 입력 가능"],
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "훈련 시작", "10분 만에 시작하기", "homeShowcaseVideo", "homeShowcaseCaption", "영상 속 모든 레이서는 AI이며", "8 AI 실기 동시 주행", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "AI는 어떻게 사람처럼 운전할까요?", "동일한 키보드", "Discord 참여", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "잠정적으로 최소 32 ms 간격으로 1회 키 입력 가능"],
           leaderboard: ["순위표 및 팀 참가 신청", "타임어택 3종 · 8인 대결 2종", "5개 순위표", "토론 기간 워밍업 타임어택은 익명으로 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "preAuthDivisionGroup", "모델 부문", "인간 부문", "영구 파기할 수 있습니다", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "leaderboardSubmitGuide", "로컬 AI 도우미에게 맡기세요", "지금 참가 신청하기", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "어려움 19", "전체 141", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "ksvx/v1.0", "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "언제 · 2단계 상시 일정 + 월간 확정", "rulesStarInvitationalCard", "스타 인비테이셔널", "60Hz 관측", "32 ms", "무엇을 · 2개 방식 5개 상시 종목", "어떤 트랙 · 3대 핵심 트랙 풀", "UTC+8", "포인트 소모 (팀당 1일 100포인트 제한)", "1포인트 / 회", "20포인트 / 회", "5포인트 / 회", "32강 활성 풀", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx 및 .ksv 다운로드 동시 제공", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],

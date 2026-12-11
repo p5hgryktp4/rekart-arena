@@ -554,10 +554,33 @@ export function maskEmailForDisplay(email) {
   return `${visible}***@${domain}`;
 }
 
-function renderDivisionChoiceFieldset({ fieldsetId, radioName, selectedEntryType, required = false, lb }) {
+function resolvePreAuthSendBtnLabel(selectedEntryType, lb) {
+  if (selectedEntryType === "model") return `${lb.registerSendCodeBtn} · ${lb.divisionModel}`;
+  if (selectedEntryType === "human") return `${lb.registerSendCodeBtn} · ${lb.divisionHuman}`;
+  return lb.registerSendCodeBtn;
+}
+
+function resolvePreAuthOAuthBtnLabel(selectedEntryType, lb) {
+  const base = String(lb.registerOAuthBtn || "")
+    .replace(/\s*→$/, "")
+    .replace(/\s*(?:（可选）|\(Optional\)|\(선택\))\s*$/u, "")
+    .trim();
+  if (selectedEntryType === "model") return `${base} · ${lb.divisionModel} →`;
+  if (selectedEntryType === "human") return `${base} · ${lb.divisionHuman} →`;
+  return lb.registerOAuthBtn;
+}
+
+function renderDivisionChoiceFieldset({
+  fieldsetId,
+  radioName,
+  selectedEntryType,
+  required = false,
+  showError = false,
+  lb,
+}) {
   const reqAttr = required ? " required" : "";
   return `
-    <fieldset class="oauth-field oauth-choice-fieldset" id="${esc(fieldsetId)}">
+    <fieldset class="oauth-field oauth-choice-fieldset${showError ? " is-invalid" : ""}" id="${esc(fieldsetId)}">
       <legend class="oauth-legend">${esc(lb.registerFieldDivision)}</legend>
       <div class="division-choice-grid">
         <label class="division-choice-card${selectedEntryType === "model" ? " is-selected" : ""}">
@@ -571,6 +594,7 @@ function renderDivisionChoiceFieldset({ fieldsetId, radioName, selectedEntryType
           <span class="division-choice-desc">${esc(lb.registerDivisionHumanDesc)}</span>
         </label>
       </div>
+      <p class="division-inline-error" id="${esc(fieldsetId)}Error" role="alert"${showError ? "" : " hidden"}>${esc(lb.registerDivisionRequiredMsg)}</p>
     </fieldset>
   `;
 }
@@ -633,6 +657,14 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
     selectedEntryType === "human" ? lb.registerFieldBioHumanPlaceholder : lb.registerFieldBioPlaceholder;
   const submitLabel = selectedEntryType === "human" ? lb.registerSubmitBtnHuman : lb.registerSubmitBtn;
   const skillLabelOf = (skill) => (lb.skillLabels && skill && lb.skillLabels[skill]) || "";
+  const isAlreadyRegistered = Boolean(oauthSession && myTeams.length > 0);
+  const isSessionLoading = Boolean(oauthSession && state && state.oauthSessionLoading === true);
+  const showRegisterForm = Boolean(
+    oauthSession &&
+      !isSessionLoading &&
+      (!isAlreadyRegistered || Boolean(state && state.registerFormOpen === true))
+  );
+  const hideSignupChrome = Boolean(oauthSession && !showRegisterForm);
   const renderDivisionBadge = (entry) => {
     const isHuman = entry && entry.entryType === "human";
     if (!isHuman) {
@@ -693,16 +725,18 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
       <div class="card register-card" id="teamRegisterCard">
         <div class="section-header" style="margin-bottom: 14px;">
           <div>
-            <h3 class="register-title">${esc(lb.registerTitle)}</h3>
-            <p class="section-sub">${esc(lb.registerSub)}</p>
+            <h3 class="register-title">${esc(hideSignupChrome ? lb.registerMyTeamsTitle : lb.registerTitle)}</h3>
+            ${hideSignupChrome ? "" : `<p class="section-sub">${esc(lb.registerSub)}</p>`}
           </div>
         </div>
 
-        <div class="privacy-note" id="regPrivacyNote" role="note">
-          <strong>${esc(lb.registerPrivacyTitle)}${colon}</strong>${esc(lb.registerPrivacyBody)}
-        </div>
+        ${hideSignupChrome ? "" : `
+          <div class="privacy-note" id="regPrivacyNote" role="note">
+            <strong>${esc(lb.registerPrivacyTitle)}${colon}</strong>${esc(lb.registerPrivacyBody)}
+          </div>
+        `}
 
-        ${authNoticeText ? `
+        ${authNoticeText && !(authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType) ? `
           <div class="oauth-msg ${authNotice.kind === "error" ? "is-error" : "is-ok"}" id="oauthRegMessage" role="status">
             ${esc(authNoticeText)}
           </div>
@@ -718,54 +752,57 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             radioName: "preAuthEntryType",
             selectedEntryType,
             required: false,
+            showError: Boolean(authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType),
             lb,
           })}
 
-          <div class="email-otp-box" id="emailOtpBox">
-            ${emailOtpStep === "verify" ? `
-              <form class="email-otp-form" id="emailOtpVerifyForm">
-                <div class="email-otp-sent-hint" id="emailOtpSentHint">
-                  ${esc(lb.registerCodeSentHint(maskEmailForDisplay(emailOtpEmail)))}
-                </div>
-                <div class="oauth-field">
-                  <label for="emailOtpCodeInput">${esc(lb.registerCodeLabel)}</label>
-                  <input type="text" class="email-otp-code-input" id="emailOtpCodeInput" name="code" required inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="${esc(lb.registerCodePlaceholder)}" />
-                </div>
-                ${turnstileSiteKey ? `
-                  <div class="turnstile-wrap is-compact" id="turnstileWidgetWrap">
-                    <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+          <div class="pre-auth-gate${selectedEntryType ? ` is-ready is-${esc(selectedEntryType)}` : " is-awaiting-division"}" id="preAuthGateRegion" data-selected-division="${esc(selectedEntryType)}">
+            <div class="email-otp-box" id="emailOtpBox">
+              ${emailOtpStep === "verify" ? `
+                <form class="email-otp-form" id="emailOtpVerifyForm">
+                  <div class="email-otp-sent-hint" id="emailOtpSentHint">
+                    ${esc(lb.registerCodeSentHint(maskEmailForDisplay(emailOtpEmail)))}
                   </div>
-                ` : ""}
-                <div class="form-actions">
-                  <button type="submit" class="btn btn-primary" id="emailOtpVerifyBtn">${esc(lb.registerVerifyCodeBtn)}</button>
-                  <button type="button" class="btn btn-ghost" id="emailOtpResendBtn"${cooldownSec > 0 ? " disabled" : ""}>${esc(lb.registerResendBtn(cooldownSec))}</button>
-                  <button type="button" class="btn btn-ghost" id="emailOtpChangeBtn">${esc(lb.registerChangeEmailBtn)}</button>
-                </div>
-              </form>
-            ` : `
-              <form class="email-otp-form" id="emailOtpStartForm">
-                <div class="oauth-field">
-                  <label for="emailOtpInput">${esc(lb.registerEmailLabel)}</label>
-                  <input type="email" id="emailOtpInput" name="email" required maxlength="254" autocomplete="email" placeholder="${esc(lb.registerEmailPlaceholder)}" value="${esc(emailOtpEmail)}" />
-                  <span class="oauth-field-hint">${esc(lb.registerEmailHint)}</span>
-                </div>
-                ${turnstileSiteKey ? `
-                  <div class="turnstile-wrap" id="turnstileWidgetWrap">
-                    <div class="turnstile-hint">${esc(lb.registerTurnstileHint)}</div>
-                    <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                  <div class="oauth-field">
+                    <label for="emailOtpCodeInput">${esc(lb.registerCodeLabel)}</label>
+                    <input type="text" class="email-otp-code-input" id="emailOtpCodeInput" name="code" required inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="${esc(lb.registerCodePlaceholder)}" />
                   </div>
-                ` : ""}
-                <div class="form-actions">
-                  <button type="submit" class="btn btn-primary" id="emailOtpSendBtn">${esc(lb.registerSendCodeBtn)}</button>
-                </div>
-              </form>
-            `}
-          </div>
+                  ${turnstileSiteKey ? `
+                    <div class="turnstile-wrap is-compact" id="turnstileWidgetWrap">
+                      <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                    </div>
+                  ` : ""}
+                  <div class="form-actions">
+                    <button type="submit" class="btn btn-primary" id="emailOtpVerifyBtn">${esc(lb.registerVerifyCodeBtn)}</button>
+                    <button type="button" class="btn btn-ghost" id="emailOtpResendBtn"${cooldownSec > 0 ? " disabled" : ""}>${esc(lb.registerResendBtn(cooldownSec))}</button>
+                    <button type="button" class="btn btn-ghost" id="emailOtpChangeBtn">${esc(lb.registerChangeEmailBtn)}</button>
+                  </div>
+                </form>
+              ` : `
+                <form class="email-otp-form" id="emailOtpStartForm">
+                  <div class="oauth-field">
+                    <label for="emailOtpInput">${esc(lb.registerEmailLabel)}</label>
+                    <input type="email" id="emailOtpInput" name="email" required maxlength="254" autocomplete="email" placeholder="${esc(lb.registerEmailPlaceholder)}" value="${esc(emailOtpEmail)}" />
+                    <span class="oauth-field-hint">${esc(lb.registerEmailHint)}</span>
+                  </div>
+                  ${turnstileSiteKey ? `
+                    <div class="turnstile-wrap" id="turnstileWidgetWrap">
+                      <div class="turnstile-hint">${esc(lb.registerTurnstileHint)}</div>
+                      <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                    </div>
+                  ` : ""}
+                  <div class="form-actions">
+                    <button type="submit" class="btn btn-primary" id="emailOtpSendBtn">${esc(resolvePreAuthSendBtnLabel(selectedEntryType, lb))}</button>
+                  </div>
+                </form>
+              `}
+            </div>
 
-          <div class="auth-or-divider" role="separator"><span>${esc(lb.registerOrDivider)}</span></div>
+            <div class="auth-or-divider" role="separator"><span>${esc(lb.registerOrDivider)}</span></div>
 
-          <div class="form-actions auth-secondary-actions">
-            <a class="btn" id="githubOAuthLoginBtn" href="${esc(oauthStartUrl)}">${esc(lb.registerOAuthBtn)}</a>
+            <div class="form-actions auth-secondary-actions">
+              <a class="btn" id="githubOAuthLoginBtn" href="${esc(oauthStartUrl)}">${esc(resolvePreAuthOAuthBtnLabel(selectedEntryType, lb))}</a>
+            </div>
           </div>
         ` : `
           <div class="oauth-session-bar" id="oauthSessionBar">
@@ -773,51 +810,55 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             <button type="button" class="btn btn-ghost" id="oauthSignOutBtn">${esc(lb.registerSignOutBtn)}</button>
           </div>
 
-          <form class="oauth-reg-form" id="oauthRegisterForm">
-            ${renderDivisionChoiceFieldset({
-              fieldsetId: "oauthDivisionGroup",
-              radioName: "entryType",
-              selectedEntryType,
-              required: true,
-              lb,
-            })}
+          ${showRegisterForm ? `
+            <form class="oauth-reg-form" id="oauthRegisterForm">
+              ${renderDivisionChoiceFieldset({
+                fieldsetId: "oauthDivisionGroup",
+                radioName: "entryType",
+                selectedEntryType,
+                required: true,
+                showError: Boolean(authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType),
+                lb,
+              })}
 
-            <div class="oauth-field">
-              <label for="oauthTeamInput">${esc(teamFieldLabel)}</label>
-              <input type="text" id="oauthTeamInput" name="team" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}" placeholder="${selectedEntryType === "human" ? "RacerName" : "apex_racer_01"}" value="${esc(teamDraft)}" autocomplete="off" />
-              <span class="oauth-field-hint">${esc(lb.registerFieldTeamHint)}</span>
-            </div>
+              <div class="oauth-field">
+                <label for="oauthTeamInput">${esc(teamFieldLabel)}</label>
+                <input type="text" id="oauthTeamInput" name="team" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}" placeholder="${selectedEntryType === "human" ? "RacerName" : "apex_racer_01"}" value="${esc(teamDraft)}" autocomplete="off" />
+                <span class="oauth-field-hint">${esc(lb.registerFieldTeamHint)}</span>
+              </div>
 
-            ${selectedEntryType === "human" ? `
-              <fieldset class="oauth-field oauth-choice-fieldset" id="oauthSkillGroup">
-                <legend class="oauth-legend">${esc(lb.registerFieldSkill)}</legend>
-                <div class="skill-choice-row">
-                  ${HUMAN_SKILL_LEVELS.map((lvl) => `
-                    <label class="skill-choice-pill${selectedSkillLevel === lvl ? " is-selected" : ""}">
-                      <input type="radio" name="skillLevel" value="${esc(lvl)}" required${selectedSkillLevel === lvl ? " checked" : ""} />
-                      <span>${esc(skillLabelOf(lvl) || lvl)}</span>
-                    </label>
-                  `).join("")}
-                </div>
-              </fieldset>
-            ` : ""}
+              ${selectedEntryType === "human" ? `
+                <fieldset class="oauth-field oauth-choice-fieldset" id="oauthSkillGroup">
+                  <legend class="oauth-legend">${esc(lb.registerFieldSkill)}</legend>
+                  <div class="skill-choice-row">
+                    ${HUMAN_SKILL_LEVELS.map((lvl) => `
+                      <label class="skill-choice-pill${selectedSkillLevel === lvl ? " is-selected" : ""}">
+                        <input type="radio" name="skillLevel" value="${esc(lvl)}" required${selectedSkillLevel === lvl ? " checked" : ""} />
+                        <span>${esc(skillLabelOf(lvl) || lvl)}</span>
+                      </label>
+                    `).join("")}
+                  </div>
+                </fieldset>
+              ` : ""}
 
-            <div class="oauth-field">
-              <label for="oauthBioInput">${esc(bioFieldLabel)}</label>
-              <input type="text" id="oauthBioInput" name="bio" maxlength="160" placeholder="${esc(bioFieldPlaceholder)}" value="${esc(bioDraft)}" autocomplete="off" />
-            </div>
-            <label class="oauth-checkbox-row">
-              <input type="checkbox" id="oauthRulesCheck" name="rulesAccepted" required${rulesDraft ? " checked" : ""} />
-              <span>${esc(lb.registerFieldRules)}</span>
-            </label>
-            <div class="form-actions">
-              <button type="submit" class="btn btn-primary" id="oauthSubmitBtn">${esc(submitLabel)}</button>
-            </div>
-          </form>
+              <div class="oauth-field">
+                <label for="oauthBioInput">${esc(bioFieldLabel)}</label>
+                <input type="text" id="oauthBioInput" name="bio" maxlength="160" placeholder="${esc(bioFieldPlaceholder)}" value="${esc(bioDraft)}" autocomplete="off" />
+              </div>
+              <label class="oauth-checkbox-row">
+                <input type="checkbox" id="oauthRulesCheck" name="rulesAccepted" required${rulesDraft ? " checked" : ""} />
+                <span>${esc(lb.registerFieldRules)}</span>
+              </label>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary" id="oauthSubmitBtn">${esc(submitLabel)}</button>
+                ${isAlreadyRegistered ? `<button type="button" class="btn btn-ghost" id="oauthCancelEditBtn">${esc(lb.registerCancelEditBtn)}</button>` : ""}
+              </div>
+            </form>
+          ` : ""}
 
           ${myTeams.length > 0 ? `
             <div class="my-teams-box" id="myTeamsBox">
-              <div class="my-teams-title">${esc(lb.registerMyTeamsTitle)}</div>
+              ${hideSignupChrome ? "" : `<div class="my-teams-title">${esc(lb.registerMyTeamsTitle)}</div>`}
               <div class="my-teams-list">
                 ${myTeams.map((mt) => {
                   const isHumanEntry = mt && mt.entryType === "human";
@@ -1225,7 +1266,6 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
             src="./media/arena-highlight.mp4"
             poster="./media/arena-highlight-poster.jpg"
             controls
-            muted
             playsinline
             preload="metadata"
             aria-label="${esc(vs.videoAria)}"
@@ -1237,6 +1277,7 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
             </div>
           </div>
         </div>
+        ${vs.caption ? `<p class="video-showcase-caption" id="homeShowcaseCaption">${esc(vs.caption)}</p>` : ""}
   `;
 
   if (embedded) {
@@ -2507,24 +2548,35 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function readStoredEntryType() {
-    try {
-      const val = window.sessionStorage ? window.sessionStorage.getItem(ENTRY_TYPE_STORAGE_KEY) || "" : "";
-      return val === "model" || val === "human" ? val : "";
-    } catch {
-      return "";
+    for (const storage of [
+      typeof window !== "undefined" ? window.sessionStorage : null,
+      typeof window !== "undefined" ? window.localStorage : null,
+    ]) {
+      try {
+        const val = storage ? storage.getItem(ENTRY_TYPE_STORAGE_KEY) || "" : "";
+        if (val === "model" || val === "human") return val;
+      } catch {
+        // ignore private mode
+      }
     }
+    return "";
   }
 
   function writeStoredEntryType(entryType) {
-    try {
-      if (!window.sessionStorage) return;
-      if (entryType === "model" || entryType === "human") {
-        window.sessionStorage.setItem(ENTRY_TYPE_STORAGE_KEY, entryType);
-      } else {
-        window.sessionStorage.removeItem(ENTRY_TYPE_STORAGE_KEY);
+    for (const storage of [
+      typeof window !== "undefined" ? window.sessionStorage : null,
+      typeof window !== "undefined" ? window.localStorage : null,
+    ]) {
+      try {
+        if (!storage) continue;
+        if (entryType === "model" || entryType === "human") {
+          storage.setItem(ENTRY_TYPE_STORAGE_KEY, entryType);
+        } else {
+          storage.removeItem(ENTRY_TYPE_STORAGE_KEY);
+        }
+      } catch {
+        // ignore private mode
       }
-    } catch {
-      // ignore private mode
     }
   }
 
@@ -2562,8 +2614,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     oauthSession: readStoredSession(),
     authMethod: readStoredAuthMethod(),
     oauthSessionVerified: false,
+    oauthSessionLoading: Boolean(readStoredSession()),
     myTeams: [],
     issuedToken: null,
+    registerFormOpen: false,
     registerEntryType: readStoredEntryType(),
     registerSkillLevel: "",
     registerTeamDraft: "",
@@ -3289,10 +3343,86 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
+    const preAuthDivisionGroup = rootEl.querySelector("#preAuthDivisionGroup");
+    const preAuthGateRegion = rootEl.querySelector("#preAuthGateRegion");
+    const preAuthErrorEl = rootEl.querySelector("#preAuthDivisionGroupError");
+
+    const getSelectedPreAuthDivision = () => {
+      if (preAuthDivisionGroup) {
+        const checked = preAuthDivisionGroup.querySelector('input[name="preAuthEntryType"]:checked');
+        if (checked && (checked.value === "model" || checked.value === "human")) {
+          return checked.value;
+        }
+      }
+      return state.registerEntryType === "model" || state.registerEntryType === "human"
+        ? state.registerEntryType
+        : "";
+    };
+
+    const syncPreAuthDivisionUi = (nextType) => {
+      const lb = getLocaleBundle(state.locale).leaderboard;
+      if (preAuthDivisionGroup) {
+        preAuthDivisionGroup.classList.remove("is-invalid");
+        for (const card of preAuthDivisionGroup.querySelectorAll(".division-choice-card")) {
+          const inp = card.querySelector('input[name="preAuthEntryType"]');
+          card.classList.toggle("is-selected", Boolean(inp && inp.checked));
+        }
+      }
+      if (preAuthErrorEl) preAuthErrorEl.hidden = true;
+      if (preAuthGateRegion) {
+        const ready = nextType === "model" || nextType === "human";
+        preAuthGateRegion.classList.toggle("is-awaiting-division", !ready);
+        preAuthGateRegion.classList.toggle("is-ready", ready);
+        preAuthGateRegion.classList.toggle("is-model", nextType === "model");
+        preAuthGateRegion.classList.toggle("is-human", nextType === "human");
+        preAuthGateRegion.setAttribute("data-selected-division", ready ? nextType : "");
+      }
+      const sendBtnEl = rootEl.querySelector("#emailOtpSendBtn");
+      if (sendBtnEl && !sendBtnEl.disabled) {
+        sendBtnEl.textContent = resolvePreAuthSendBtnLabel(nextType, lb);
+      }
+      const oauthBtnEl = rootEl.querySelector("#githubOAuthLoginBtn");
+      if (oauthBtnEl) {
+        oauthBtnEl.textContent = resolvePreAuthOAuthBtnLabel(nextType, lb);
+      }
+    };
+
+    const requirePreAuthDivision = () => {
+      const chosen = getSelectedPreAuthDivision();
+      if (chosen === "model" || chosen === "human") {
+        state.registerEntryType = chosen;
+        writeStoredEntryType(chosen);
+        return true;
+      }
+      state.authNotice = { kind: "error", key: "registerDivisionRequiredMsg" };
+      if (preAuthDivisionGroup) {
+        preAuthDivisionGroup.classList.add("is-invalid");
+        if (preAuthErrorEl) preAuthErrorEl.hidden = false;
+        if (typeof preAuthDivisionGroup.scrollIntoView === "function") {
+          preAuthDivisionGroup.scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "nearest",
+          });
+        }
+        const firstRadio = preAuthDivisionGroup.querySelector('input[name="preAuthEntryType"]');
+        if (firstRadio && typeof firstRadio.focus === "function") firstRadio.focus();
+      }
+      return false;
+    };
+
     const emailStartForm = rootEl.querySelector("#emailOtpStartForm");
     if (emailStartForm) {
+      const sendBtnClickGuard = emailStartForm.querySelector("#emailOtpSendBtn");
+      if (sendBtnClickGuard) {
+        sendBtnClickGuard.addEventListener("click", (e) => {
+          if (!requirePreAuthDivision()) {
+            e.preventDefault();
+          }
+        });
+      }
       emailStartForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (!requirePreAuthDivision()) return;
         const lb = getLocaleBundle(state.locale).leaderboard;
         const emailInput = emailStartForm.querySelector("#emailOtpInput");
         const sendBtn = emailStartForm.querySelector("#emailOtpSendBtn");
@@ -3349,6 +3479,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (emailVerifyForm) {
       emailVerifyForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (!requirePreAuthDivision()) return;
         const lb = getLocaleBundle(state.locale).leaderboard;
         const codeInput = emailVerifyForm.querySelector("#emailOtpCodeInput");
         const verifyBtn = emailVerifyForm.querySelector("#emailOtpVerifyBtn");
@@ -3371,7 +3502,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.oauthSession = data.sessionToken;
             state.authMethod = "email";
             state.oauthSessionVerified = true;
+            state.oauthSessionLoading = false;
             state.myTeams = Array.isArray(data.teams) ? data.teams : [];
+            state.registerFormOpen = false;
             state.emailOtpStep = "input";
             state.emailOtpEmail = "";
             state.emailOtpCooldownUntil = 0;
@@ -3451,7 +3584,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
-    const preAuthDivisionGroup = rootEl.querySelector("#preAuthDivisionGroup");
     if (preAuthDivisionGroup) {
       for (const radio of preAuthDivisionGroup.querySelectorAll('input[name="preAuthEntryType"]')) {
         radio.addEventListener("change", () => {
@@ -3459,20 +3591,27 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           if (nextType === "model" || nextType === "human") {
             state.registerEntryType = nextType;
             if (nextType !== "human") state.registerSkillLevel = "";
-            writeStoredEntryType(nextType);
-            for (const card of preAuthDivisionGroup.querySelectorAll(".division-choice-card")) {
-              const inp = card.querySelector('input[name="preAuthEntryType"]');
-              card.classList.toggle("is-selected", Boolean(inp && inp.checked));
+            if (state.authNotice && state.authNotice.key === "registerDivisionRequiredMsg") {
+              state.authNotice = null;
             }
+            writeStoredEntryType(nextType);
+            syncPreAuthDivisionUi(nextType);
           }
         });
       }
     }
 
     const oauthLoginBtn = rootEl.querySelector("#githubOAuthLoginBtn");
-    if (oauthLoginBtn && typeof SITE_CONFIG.githubOAuthStartUrl === "function") {
-      const returnTarget = `${window.location.origin}${window.location.pathname}#/leaderboard`;
-      oauthLoginBtn.setAttribute("href", SITE_CONFIG.githubOAuthStartUrl(returnTarget));
+    if (oauthLoginBtn) {
+      if (typeof SITE_CONFIG.githubOAuthStartUrl === "function") {
+        const returnTarget = `${window.location.origin}${window.location.pathname}#/leaderboard`;
+        oauthLoginBtn.setAttribute("href", SITE_CONFIG.githubOAuthStartUrl(returnTarget));
+      }
+      oauthLoginBtn.addEventListener("click", (e) => {
+        if (!requirePreAuthDivision()) {
+          e.preventDefault();
+        }
+      });
     }
 
     const signOutBtn = rootEl.querySelector("#oauthSignOutBtn");
@@ -3481,8 +3620,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.oauthSession = "";
         state.authMethod = "";
         state.oauthSessionVerified = false;
+        state.oauthSessionLoading = false;
         state.myTeams = [];
         state.issuedToken = null;
+        state.registerFormOpen = false;
         state.registerEntryType = "";
         state.registerSkillLevel = "";
         state.registerTeamDraft = "";
@@ -3614,6 +3755,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
                 key: data.action === "updated" ? "registerHumanUpdatedMsg" : "registerHumanSuccessMsg",
               };
             }
+            state.registerFormOpen = false;
             state.registerEntryType = "";
             state.registerSkillLevel = "";
             state.registerTeamDraft = "";
@@ -3629,11 +3771,27 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
+    const cancelEditBtn = rootEl.querySelector("#oauthCancelEditBtn");
+    if (cancelEditBtn) {
+      cancelEditBtn.addEventListener("click", () => {
+        state.registerFormOpen = false;
+        state.registerEntryType = "";
+        state.registerSkillLevel = "";
+        state.registerTeamDraft = "";
+        state.registerBioDraft = "";
+        state.registerRulesAccepted = false;
+        state.authNotice = null;
+        writeStoredEntryType("");
+        rerenderRegisteredTeams();
+      });
+    }
+
     for (const btn of rootEl.querySelectorAll("[data-edit-human]")) {
       btn.addEventListener("click", () => {
         const slug = btn.getAttribute("data-edit-human");
         const entry = (state.myTeams || []).find((mt) => mt && mt.teamSlug === slug);
         if (!entry) return;
+        state.registerFormOpen = true;
         state.registerEntryType = "human";
         state.registerSkillLevel = HUMAN_SKILL_LEVELS.includes(entry.skillLevel) ? entry.skillLevel : "";
         writeStoredEntryType("human");
@@ -4080,16 +4238,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.oauthSession = data.sessionToken;
           state.authMethod = "github";
           state.oauthSessionVerified = true;
+          state.oauthSessionLoading = false;
           state.myTeams = Array.isArray(data.teams) ? data.teams : [];
+          state.registerFormOpen = false;
           state.authNotice = null;
           writeStoredSession(data.sessionToken);
           writeStoredAuthMethod("github");
         } else {
+          state.oauthSessionLoading = false;
           state.authNotice = data.error
             ? { kind: "error", text: data.error }
             : { kind: "error", key: "registerAuthErrorGeneric" };
         }
       } catch (err) {
+        state.oauthSessionLoading = false;
         state.authNotice = err && err.message
           ? { kind: "error", text: err.message }
           : { kind: "error", key: "registerAuthErrorGeneric" };
@@ -4100,6 +4262,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
     if (state.oauthSession && !state.oauthSessionVerified && SITE_CONFIG.apiUrl) {
       state.oauthSessionVerified = true;
+      state.oauthSessionLoading = true;
       try {
         const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/auth/me`, {
           headers: { Authorization: `Bearer ${state.oauthSession}` },
@@ -4111,12 +4274,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.oauthSession = "";
           state.authMethod = "";
           state.myTeams = [];
+          state.registerFormOpen = false;
           writeStoredSession("");
           writeStoredAuthMethod("");
         }
       } catch {
         // keep session offline
+      } finally {
+        state.oauthSessionLoading = false;
       }
+      rerenderRegisteredTeams();
+    } else if (state.oauthSessionLoading) {
+      state.oauthSessionLoading = false;
       rerenderRegisteredTeams();
     }
   }

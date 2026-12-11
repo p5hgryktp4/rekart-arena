@@ -983,13 +983,19 @@ async function main() {
 
   /* ------------------------------- invalid ------------------------------ */
 
-  await test("action state > 16 is rejected by the boost module", () => {
-    const status = evaluateBoost((io) => {
+  await test("action state 18 is accepted (0..19 domain); action state > 19 is rejected by the boost module", () => {
+    const status18 = evaluateBoost((io) => {
       io[boostField("input", "FLAGS_PRESENT")] = 0;
-      io[boostField("input", "ACTION_STATE")] = 17;
+      io[boostField("input", "ACTION_STATE")] = 18;
     });
-    assert.equal(status, INVALID_ARGUMENT,
-      "action 17 has no proven meaning");
+    assert.equal(status18, OK,
+      "action 18 (control-lock Shift+Up) is in the proven 0..19 domain");
+    const status20 = evaluateBoost((io) => {
+      io[boostField("input", "FLAGS_PRESENT")] = 0;
+      io[boostField("input", "ACTION_STATE")] = 20;
+    });
+    assert.equal(status20, INVALID_ARGUMENT,
+      "action 20 is outside the proven 0..19 domain");
   });
 
   await test("action state > 16 is rejected by the step transport", () => {

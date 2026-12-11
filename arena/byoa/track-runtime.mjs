@@ -35,6 +35,7 @@ import {
   hashKartId,
   hashKartPhysics,
 } from "./canonical-hash.mjs";
+import { applyOfficialKartCollisionBounds } from "./official-hashes.mjs";
 
 export const KART_ID_SHA256_PREFIX = "sha256:";
 const HEX64_RX = /^[0-9a-f]{64}$/;
@@ -585,8 +586,9 @@ export function resolveByoaKartSpec({
         continue;
       }
       if (safeStat(full)?.isFile()) {
-        const spec = readJsonIfExists(full);
-        if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+        const rawSpec = readJsonIfExists(full);
+        if (rawSpec && typeof rawSpec === "object" && !Array.isArray(rawSpec)) {
+          const spec = applyOfficialKartCollisionBounds(cand, rawSpec).kart;
           const physHash = safeHashKartPhysics(spec);
           return {
             kartId: cand,
@@ -623,8 +625,9 @@ export function resolveByoaKartSpec({
       if (idHash !== targetIdHash) continue;
       const fullPath = path.join(kartsDir, ent.name);
       if (!safeStat(fullPath)?.isFile()) continue;
-      const spec = readJsonIfExists(fullPath);
-      if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+      const rawSpec = readJsonIfExists(fullPath);
+      if (rawSpec && typeof rawSpec === "object" && !Array.isArray(rawSpec)) {
+        const spec = applyOfficialKartCollisionBounds(stem, rawSpec, { kartIdSha256: idHash }).kart;
         const physHash = safeHashKartPhysics(spec);
         return {
           kartId: stem,
@@ -647,7 +650,11 @@ export function resolveByoaKartSpec({
       if (!stem) continue;
       const fullPath = path.join(kartsDir, ent.name);
       if (!safeStat(fullPath)?.isFile()) continue;
-      const spec = readJsonIfExists(fullPath);
+      const rawSpec = readJsonIfExists(fullPath);
+      const spec =
+        rawSpec && typeof rawSpec === "object" && !Array.isArray(rawSpec)
+          ? applyOfficialKartCollisionBounds(stem, rawSpec).kart
+          : rawSpec;
       const physHash = safeHashKartPhysics(spec);
       if (physHash && physHash === targetPhysHash) {
         return {

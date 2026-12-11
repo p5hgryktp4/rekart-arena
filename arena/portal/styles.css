@@ -694,6 +694,14 @@ a:hover code {
   box-shadow: 0 24px 48px -28px rgba(5, 9, 20, 0.34);
 }
 
+.video-showcase-caption {
+  margin: 12px 0 0;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
 .video-showcase-player {
   display: block;
   width: 100%;
@@ -2283,13 +2291,62 @@ a:hover code {
 }
 
 .division-choice-card.is-selected {
+  border-width: 2px;
+  padding: 11px 13px 11px 37px;
   border-color: var(--cobalt);
-  background: rgba(0, 68, 255, 0.05);
+  background: rgba(0, 68, 255, 0.06);
+  box-shadow: 0 4px 14px rgba(0, 68, 255, 0.12);
 }
 
 .division-choice-card.is-human-option.is-selected {
   border-color: var(--vermilion);
-  background: rgba(255, 74, 28, 0.06);
+  background: rgba(255, 74, 28, 0.07);
+  box-shadow: 0 4px 14px rgba(255, 38, 18, 0.14);
+}
+
+.oauth-choice-fieldset.is-invalid .division-choice-card {
+  border-color: var(--vermilion);
+  background: rgba(255, 38, 18, 0.04);
+}
+
+.division-inline-error {
+  margin: 8px 0 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--vermilion);
+}
+
+.division-inline-error[hidden] {
+  display: none;
+}
+
+.pre-auth-gate {
+  transition: opacity 0.18s ease;
+}
+
+.pre-auth-gate.is-awaiting-division .email-otp-box {
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.pre-auth-gate.is-ready .email-otp-box {
+  border-style: solid;
+  opacity: 1;
+}
+
+.pre-auth-gate.is-ready.is-model .email-otp-box {
+  border-color: var(--cobalt);
+  box-shadow: inset 0 3px 0 var(--cobalt);
+}
+
+.pre-auth-gate.is-ready.is-human .email-otp-box {
+  border-color: var(--vermilion);
+  box-shadow: inset 0 3px 0 var(--vermilion);
+}
+
+.pre-auth-gate.is-ready.is-human #emailOtpSendBtn {
+  background: var(--vermilion);
+  border-color: var(--vermilion);
 }
 
 .division-choice-title {

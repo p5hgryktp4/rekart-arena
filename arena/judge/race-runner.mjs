@@ -54,6 +54,7 @@ import {
   parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
+import { applyOfficialKartCollisionBounds } from "../byoa/official-hashes.mjs";
 
 import {
   DEFAULT_STEP_TIMEOUT_MS,
@@ -523,7 +524,11 @@ async function createConfiguredCarEngine({
     });
     await engine.init();
     await engine.loadTrack(track);
-    const resolvedKart = kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart };
+    const rawResolvedKart = kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart };
+    const resolvedKart = applyOfficialKartCollisionBounds(
+      String(rawResolvedKart.id || "demo_kart"),
+      rawResolvedKart
+    ).kart;
     await engine.loadKart(resolvedKart);
     const initialFrame = engine.reset(resolvedStartPose);
     return {
@@ -539,7 +544,11 @@ async function createConfiguredCarEngine({
   }
 
   const assets = loadDefaultRekartPhysAssets();
-  const kartSpec = kart || assets.demoKart;
+  const rawKartSpec = kart || assets.demoKart;
+  const kartSpec = applyOfficialKartCollisionBounds(
+    String(rawKartSpec.id || "demo_kart"),
+    rawKartSpec
+  ).kart;
   const activeDraftState = draftState || { active: false, draftActive: false, chargingVisual: false };
   let activeStartPose = customStartPose || fallbackGridPose || track.startPose;
 

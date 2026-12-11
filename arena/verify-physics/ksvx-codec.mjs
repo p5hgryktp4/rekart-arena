@@ -1,5 +1,5 @@
 /*
- * Single-source re-export of the canonical `.ksvx` (`ksvx/v1.0`) codec.
+ * Single-source re-export of the canonical `.ksvx` (`ksvx/v1.0` / `ksvx/v1.1`) codec.
  *
  * The authoritative zero-dependency implementation lives at
  * `WebClient/public/play/ksvx-codec.js` so WebClient gameplay/Replay Theater,

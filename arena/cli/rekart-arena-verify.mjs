@@ -57,6 +57,7 @@ import * as trackCodec from "../../WebClient/public/engine/rekart-phys-track.js"
 import { unzipSync, zipSync } from "../../WebClient/public/vendor/fflate.js";
 
 import {
+  applyOfficialKartCollisionBounds,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
 } from "../byoa/official-hashes.mjs";
@@ -313,7 +314,10 @@ function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }
     }
     const kartFile = resolveSafePackFile(resolvedPack, `karts/${kartId}.json`);
     if (fs.existsSync(kartFile)) {
-      loadedKart = JSON.parse(fs.readFileSync(kartFile, "utf8"));
+      loadedKart = applyOfficialKartCollisionBounds(
+        kartId,
+        JSON.parse(fs.readFileSync(kartFile, "utf8"))
+      ).kart;
       loadedKartFromPack = true;
     } else if (kartId !== "demo_kart") {
       throw new Error(`Kart "${kartId}" not found at ${kartFile} inside BYOA pack`);

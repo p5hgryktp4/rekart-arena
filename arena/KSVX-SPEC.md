@@ -1,6 +1,6 @@
-# `.ksvx` 开放回放与物理评估格式规范 (`ksvx/v1.0`)
+# `.ksvx` 开放回放与物理评估格式规范 (`ksvx/v1.0` / `ksvx/v1.1`)
 
-**`.ksvx`**（Extended Kart Replay JSON）是 ReKart Arena 面向参赛者、引擎作者与观赛回放开放的**全精度、单字段内置版本号、支持任意采样频率的 UTF-8 JSON 回放与物理对比标准格式**（当前规范版本：`"schema": "ksvx/v1.0"`）。
+**`.ksvx`**（Extended Kart Replay JSON）是 ReKart Arena 面向参赛者、引擎作者与观赛回放开放的**全精度、单字段内置版本号、支持任意采样频率与可选帧内按键事件流的 UTF-8 JSON 回放与物理对比标准格式**（当前规范支持 `"schema": "ksvx/v1.0"` 与向后兼容增量扩展 `"schema": "ksvx/v1.1"`）。
 
 > **赛场步长 vs 格式频率**：ReKart Arena 官方比赛评测统一以 `16 ms`（`62.5 Hz`）运行，但 **`.ksvx` 格式本身不锁定 `16 ms`**——它原生支持任意固定频率（如 `16 ms / 62.5 Hz`、`16.6667 ms / 60 Hz`、`32 ms / 31.25 Hz`、`10 ms / 100 Hz`、`1 ms / 1000 Hz`、`100 ms / 10 Hz` 等）以及**变步长/不规则时间戳**（`timingMode: "variable"`、`stepDtMs: null`，以每帧浮点 `tMs` 为准），方便直接承载原版客户端采样、高帧率自研引擎或不同步长的跨引擎对比。
 
@@ -25,13 +25,16 @@
 
 ## 2. 内置版本号与演进兼容规则
 
-由于 `.ksvx` 后续可能随社区需求迭代，每个 `.ksvx` 文件顶层采用**单字段** `"schema": "ksvx/v<MAJOR>.<MINOR>"`（当前规范为 `"ksvx/v1.0"`）统一承担格式标识与版本控制，不再额外冗余拆出 `format` 或 `version` 字段。
+由于 `.ksvx` 后续可能随社区需求迭代，每个 `.ksvx` 文件顶层采用**单字段** `"schema": "ksvx/v<MAJOR>.<MINOR>"`（当前支持 `"ksvx/v1.0"` 与 `"ksvx/v1.1"`）统一承担格式标识与版本控制，不再额外冗余拆出 `format` 或 `version` 字段。
+
+- **`"ksvx/v1.0"`**：基础 24 列全量遥测 + 每步 7-bit 按键掩码；不含帧内多事件边沿的常规回放默认继续输出 `"ksvx/v1.0"`。
+- **`"ksvx/v1.1"`**：在保持全部 24 列语义与 `v1.0` 结构完全不变的前提下，新增可选的逐物理步帧内有序按键事件数组 `cars[i].frameEvents`（及 `cars[i].inputLog.frameEvents`），用于无损记录单帧内多次按键脉冲（如一帧内松开再按下油门）及按键先后顺序。
 
 ### 兼容性策略
 
 | 版本变化 | 含义 | 解析器行为 |
 |---|---|---|
-| **`MINOR` 递增**（如 `ksvx/v1.0` → `ksvx/v1.1`） | 向后兼容的增量扩展（如新增可选顶层/元信息字段，不改变现有 24 列语义） | **前向兼容**：`ksvx/v1.0` 解析器可正常加载 `ksvx/v1.x` 文件，保留其原 `schema` 值并输出非阻断提示；旧版本文件可无损被新解析器读取。 |
+| **`MINOR` 递增**（如 `ksvx/v1.0` → `ksvx/v1.1` → `ksvx/v1.2`） | 向后兼容的增量扩展（如 `v1.1` 新增可选 `frameEvents`，不改变现有 24 列语义） | **双向兼容**：当前编解码器原生支持 `ksvx/v1.0` 与 `ksvx/v1.1`；对更高次版本（如 `ksvx/v1.2`）前向兼容加载并输出非阻断提示；旧 `ksvx/v1.0` 解析器也可安全忽略 `frameEvents` 正常读取 `v1.1` 文件。 |
 | **`MAJOR` 递增**（如 `ksvx/v1.x` → `ksvx/v2.0`） | 不兼容的破坏性变更 | **严格拒绝（fail-closed）**：`v1.x` 解析器直接报错并提示升级工具链，绝不静默误读。 |
 | **简写 / 遗留格式** (`ksvx/v1` / `rekart-arena-replay/v1`) | 早期草案与 `.replay.json` | 解析器自动升级规范化为 `"ksvx/v1.0"` 并附升级提示。 |
 
@@ -57,7 +60,7 @@
 
 ---
 
-## 4. 顶层 JSON 结构 (`"schema": "ksvx/v1.0"`)
+## 4. 顶层 JSON 结构 (`"schema": "ksvx/v1.0"` / `"ksvx/v1.1"`)
 
 ```json
 {
@@ -122,7 +125,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `schema` | `string` | 是 | 格式与内置版本单字段标识 `"ksvx/v1.0"`（格式 `ksvx/v<MAJOR>.<MINOR>`；前向兼容 `ksvx/v1.x`，并向后兼容升级 `ksvx/v1` 与旧版 `rekart-arena-replay/v1`）。 |
+| `schema` | `string` | 是 | 格式与内置版本单字段标识 `"ksvx/v1.0"` 或 `"ksvx/v1.1"`（格式 `ksvx/v<MAJOR>.<MINOR>`；原生支持 `v1.0` / `v1.1`，前向兼容 `ksvx/v1.x`，并向后兼容升级 `ksvx/v1` 与旧版 `rekart-arena-replay/v1`）。 |
 | `replayId` | `string` | 是 | 1–120 位安全标识符（`[A-Za-z0-9._-]`，不可含 `..` 或路径分隔符）。 |
 | `mode` | `string` | 是 | `"tt"`（单车计时）、`"battle"`（2–8 车碰撞对抗）或 `"ghost"`（2–8 车无碰撞同轴叠影，支持跨引擎/跨频率对比）。 |
 | `source` | `string` | 推荐 | 录制来源标签，如 `"recorded"`、`"ksvx-compare"`、`"external-engine"`、`"official-client"`、`"ksv"`。 |
@@ -139,7 +142,7 @@
 | `coordinateFrame` | `string` | 是 | `"native"`（右手 Z-up，车头朝 `-Y`、左 `+X`、上 `+Z`，推荐）或 `"web-mirrored"`（旧版 X 轴镜像）。 |
 | `transform` | `object \| null` | 选填 | `{ centerX, centerY, groundZ, mirrorX }`，用于将坐标统一映射到 3D 场景。 |
 | `frameFields` | `string[24]` | 是 | 固定 24 列字段名数组（见第 5 节）。 |
-| `cars` | `Car[1..8]` | 是 | 1 至 8 辆车的元信息与逐帧数组 `frames`。 |
+| `cars` | `Car[1..8]` | 是 | 1 至 8 辆车的元信息、逐帧数组 `frames`，以及可选 `frameEvents`（`ksvx/v1.1` 帧内有序按键事件）。 |
 | `meta` | `object` | 选填 | 扩展元信息（如碰撞计数、尾流步数、测试说明、原版客户端版本号等）。 |
 
 ---
@@ -184,8 +187,66 @@
 | 2 | `4` | `LEFT` | 左转向 |
 | 3 | `8` | `RIGHT` | 右转向 |
 | 4 | `16` | `SHIFT` | 漂移 |
-| 5 | `32` | `CTRL` | 氮气道具 |
+| 5 | `32` | `CTRL` | 氮气道具 / 手动双喷 |
 | 6 | `64` | `EXCEED_X` | V1 超载（`X`） |
+
+---
+
+## 5.1 可选帧内按键事件流 (`ksvx/v1.1` · `cars[i].frameEvents`)
+
+对于原版客户端高频采样或需要在单个物理步内表达**多次按键脉冲 / 精确先后顺序**（例如同帧内先松开再按下 `UP` 触发小喷，或同帧内按序触发 `UP` 与 `CTRL`）的回放，可在每辆车对象上附加可选字段 `cars[i].frameEvents`（或同步附于 `cars[i].inputLog.frameEvents`），并将顶层 `schema` 标为 `"ksvx/v1.1"`。
+
+> **与赛场提交接口的区别**：ReKart Arena 官方比赛评测的 Bot 提交契约（`arena/SUBMISSION-GUIDE.md`）保持每 `16 ms` 输出 1 个 7-bit `mask` 不变；`frameEvents` 仅用于 `.ksvx` 开放回放与跨引擎高保真物理对账。
+
+### 结构与校验规则
+
+- **步对齐长度**：`cars[i].frameEvents` 为二维数组，长度必须严格等于 `Math.max(0, cars[i].frames.length - 1)`。索引 `s` 对应从 `frames[s]` 推进到 `frames[s + 1]` 这一物理步之前派发的有序按键边沿列表（若存在 `cars[i].inputLog.frameEvents`，其长度须与 `inputLog.masks.length` 一致，且回放提取时优先读取 `inputLog.frameEvents`）。
+- **单步上限**：每个物理步最多包含 **64** 条事件（`KSVX_ACTION_EVENT_MAX_PER_FRAME = 64`）；无事件步写空数组 `[]`。
+- **单条事件对象 `{ action, down, timeMs? }`**：
+  - `action`（必填，`integer`）：动作编号，仅允许集合 `{0, 1, 2, 3, 4, 5, 8}`（见下表）。
+  - `down`（必填，`boolean`）：`true` 表示按下边沿，`false` 表示松开边沿。
+  - `timeMs`（选填，`uint32` 整数 `0..4294967295`）：事件发生时的毫秒时间戳，用于溯源记录。
+- **向后兼容回退**：无论是否携带 `frameEvents`，`frames[f][12]`（`mask`）都必须保持该步结束时的准确 7-bit 按键状态，以便旧版 `ksvx/v1.0` 解析器或不消费帧内事件的引擎仍可正常重放。
+
+### `frameEvents` 动作编号映射 (`action`)
+
+| `action` | 对应按键 | 对应 `mask` 位 | 含义 |
+|---:|---|---:|---|
+| `0` | `LEFT` | `4` (Bit 2) | 左转向 |
+| `1` | `RIGHT` | `8` (Bit 3) | 右转向 |
+| `2` | `UP` | `1` (Bit 0) | 油门前进 / 触发小喷 |
+| `3` | `DOWN` | `2` (Bit 1) | 刹车 / 倒车 |
+| `4` | `SHIFT` | `16` (Bit 4) | 漂移 |
+| `5` | `CTRL` | `32` (Bit 5) | 氮气道具 / 手动双喷 |
+| `8` | `EXCEED_X` | `64` (Bit 6) | V1 超载（`X`） |
+
+示例片段（某单步内先松开 `UP` 再立即按下 `UP` 触发小喷，同时保持 `mask` 完备）：
+
+```json
+{
+  "schema": "ksvx/v1.1",
+  "cars": [
+    {
+      "carIndex": 0,
+      "frames": [
+        [0, 0, 0, 0.25, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+        [16, 0, -0.5, 0.25, 1, 0, 0, 0, 0, -31.2, 0, 112.3, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0.01]
+      ],
+      "frameEvents": [
+        [
+          { "action": 2, "down": false },
+          { "action": 2, "down": true }
+        ]
+      ]
+    }
+  ]
+}
+```
+
+### 跨引擎回放接入
+
+- `extractKsvxInputTimeline()` 在检测到 `frameEvents` 时，会在每个时间步对象上附加 `actionEvents` 数组；
+- `compare-ksvx.mjs` 与 `arena-engine-adapter.js` 会将其透传至 `engine.step(dtMs, mask7Bit, { actionEvents })`；未实现 `stepOpts.actionEvents` 的外部引擎适配器可忽略第 3 参数，回退消费 `mask7Bit`。
 
 ---
 

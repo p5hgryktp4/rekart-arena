@@ -27,8 +27,17 @@ BOOTSTRAP_SCRIPT="${SCRIPT_DIR}/cvm-bootstrap.sh"
 GCP_ZONE="${GCP_ZONE:-asia-east1-b}"
 CVM_LAUNCH_MODE="${CVM_LAUNCH_MODE:-confidential-space}"
 CVM_MACHINE_TYPE="${CVM_MACHINE_TYPE:-n2d-standard-16}"
+if [[ -z "${CVM_CONFIDENTIAL_TYPE:-}" ]]; then
+  if [[ "${CVM_MACHINE_TYPE}" == c3-* ]]; then
+    CVM_CONFIDENTIAL_TYPE="TDX"
+  elif [[ "${CVM_MACHINE_TYPE}" == n2d-* && "${CVM_LAUNCH_MODE}" == "confidential-space" ]]; then
+    CVM_CONFIDENTIAL_TYPE="SEV"
+  else
+    CVM_CONFIDENTIAL_TYPE="SEV_SNP"
+  fi
+fi
 CVM_PROVISIONING_MODEL="${CVM_PROVISIONING_MODEL:-STANDARD}"
-CVM_BOOT_DISK_SIZE="${CVM_BOOT_DISK_SIZE:-30GB}"
+CVM_BOOT_DISK_SIZE="${CVM_BOOT_DISK_SIZE:-60GB}"
 if [[ "${CVM_LAUNCH_MODE}" == "confidential-space" ]]; then
   CVM_IMAGE_FAMILY="${CVM_IMAGE_FAMILY:-confidential-space}"
   CVM_IMAGE_PROJECT="${CVM_IMAGE_PROJECT:-confidential-space-images}"
@@ -81,7 +90,8 @@ fi
 assert_regex "CVM_LAUNCH_MODE" "${CVM_LAUNCH_MODE}" '^(confidential-space|cos-stable)$'
 assert_regex "GCP_PROJECT" "${GCP_PROJECT}" '^[a-z][a-z0-9-]{4,62}$'
 assert_regex "GCP_ZONE" "${GCP_ZONE}" '^[a-z]+-[a-z]+[0-9]+-[a-z]$'
-assert_regex "CVM_MACHINE_TYPE" "${CVM_MACHINE_TYPE}" '^(c3d|n2d)-[a-z]+-[0-9]+$'
+assert_regex "CVM_MACHINE_TYPE" "${CVM_MACHINE_TYPE}" '^(c3|c3d|n2d)-[a-z]+-[0-9]+$'
+assert_regex "CVM_CONFIDENTIAL_TYPE" "${CVM_CONFIDENTIAL_TYPE}" '^(TDX|SEV_SNP|SEV)$'
 assert_regex "CVM_PROVISIONING_MODEL" "${CVM_PROVISIONING_MODEL}" '^(STANDARD|SPOT)$'
 assert_regex "CVM_BOOT_DISK_SIZE" "${CVM_BOOT_DISK_SIZE}" '^[1-9][0-9]{0,3}GB$'
 assert_regex "CVM_IMAGE_FAMILY" "${CVM_IMAGE_FAMILY}" '^[a-z0-9][a-z0-9-]{1,62}$'
@@ -115,7 +125,8 @@ RAND_SUFFIX="$(od -An -tx1 -N3 /dev/urandom | tr -d ' \n')"
 BATCH_ID="${BATCH_ID:-batch-${BATCH_STAMP}-${RAND_SUFFIX}}"
 assert_regex "BATCH_ID" "${BATCH_ID}" '^[A-Za-z0-9._-]{1,64}$'
 
-INSTANCE_NAME="rekart-sev-snp-${BATCH_STAMP}-${RAND_SUFFIX}"
+TEE_LABEL_SLUG="$(printf '%s' "${CVM_CONFIDENTIAL_TYPE}" | tr '[:upper:]_' '[:lower:]-')"
+INSTANCE_NAME="rekart-tee-${BATCH_STAMP}-${RAND_SUFFIX}"
 INSTANCE_CREATED=0
 
 cleanup() {
@@ -187,7 +198,7 @@ if [[ "${CVM_LAUNCH_MODE}" == "confidential-space" ]]; then
     "tee-env-CONFIDENTIAL_MAX_JOBS=${MAX_JOBS}"
     "tee-env-CONFIDENTIAL_CONCURRENCY=${CONCURRENCY}"
     "tee-env-CONFIDENTIAL_BATCH_ID=${BATCH_ID}"
-    "tee-env-CONFIDENTIAL_RUNNER_ID=sev-snp-${INSTANCE_NAME}"
+    "tee-env-CONFIDENTIAL_RUNNER_ID=${TEE_LABEL_SLUG}-${INSTANCE_NAME}"
   )
   if [[ -n "${PACK_GCS_URI}" ]]; then
     METADATA_ITEMS+=("tee-env-REKART_ARENA_PACK_GCS_URI=${PACK_GCS_URI}")
@@ -224,7 +235,7 @@ CREATE_CMD=(
   --project="${GCP_PROJECT}"
   --zone="${GCP_ZONE}"
   --machine-type="${CVM_MACHINE_TYPE}"
-  --confidential-compute-type=SEV_SNP
+  --confidential-compute-type="${CVM_CONFIDENTIAL_TYPE}"
   --maintenance-policy=TERMINATE
   --provisioning-model="${CVM_PROVISIONING_MODEL}"
   --shielded-secure-boot
@@ -237,9 +248,12 @@ CREATE_CMD=(
   --boot-disk-auto-delete
   --service-account="${CVM_SERVICE_ACCOUNT}"
   --scopes=https://www.googleapis.com/auth/cloud-platform
-  --labels="app=rekart-arena,channel=confidential,tee=amd-sev-snp,ephemeral=true"
+  --labels="app=rekart-arena,channel=confidential,tee=${TEE_LABEL_SLUG},ephemeral=true"
   --metadata="${METADATA_JOINED}"
 )
+if [[ "${CVM_MACHINE_TYPE}" == c3-* ]]; then
+  CREATE_CMD+=(--network-interface="nic-type=GVNIC,network-tier=PREMIUM")
+fi
 if [[ "${CVM_LAUNCH_MODE}" != "confidential-space" ]]; then
   CREATE_CMD+=(--metadata-from-file="startup-script=${BOOTSTRAP_SCRIPT}")
 fi
@@ -251,7 +265,7 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   exit 0
 fi
 
-echo "[launch-daily-batch] Booting ephemeral AMD SEV-SNP CVM ${INSTANCE_NAME} (${CVM_MACHINE_TYPE}, ${GCP_ZONE}, batchId=${BATCH_ID})..."
+echo "[launch-daily-batch] Booting ephemeral ${CVM_CONFIDENTIAL_TYPE} CVM ${INSTANCE_NAME} (${CVM_MACHINE_TYPE}, ${GCP_ZONE}, mode=${CVM_LAUNCH_MODE}, batchId=${BATCH_ID})..."
 # Arm teardown BEFORE create so interrupts mid-creation NEVER leak a billable CVM (P1-2)
 INSTANCE_CREATED=1
 "${CREATE_CMD[@]}"
@@ -277,16 +291,34 @@ while true; do
   sleep "${POLL_INTERVAL_SEC}"
 done
 
-# Inspect serial port output strictly for our status marker (zero submission plaintext is ever logged)
+# Inspect serial port output AND Confidential Space Cloud Logging strictly for our status marker
+# (zero submission plaintext is ever logged). Wait briefly for Cloud Logging ingestion after stop.
 SERIAL_OUT="$(gcloud compute instances get-serial-port-output "${INSTANCE_NAME}" \
   --project="${GCP_PROJECT}" \
   --zone="${GCP_ZONE}" 2>/dev/null || true)"
 
-if printf '%s\n' "${SERIAL_OUT}" | grep -q "REKART_CONFIDENTIAL_BATCH_STATUS=OK"; then
+CLOUD_LOGS=""
+if [[ "${CVM_LAUNCH_MODE}" == "confidential-space" ]]; then
+  sleep 8
+  CLOUD_LOGS="$(gcloud logging read \
+    "logName=\"projects/${GCP_PROJECT}/logs/confidential-space-launcher\" AND jsonPayload._HOSTNAME=\"${INSTANCE_NAME}\"" \
+    --project="${GCP_PROJECT}" \
+    --order=asc \
+    --limit=300 \
+    --format='value(jsonPayload.MESSAGE)' 2>/dev/null || true)"
+fi
+
+if printf '%s\n%s\n' "${SERIAL_OUT}" "${CLOUD_LOGS}" | grep -q "REKART_CONFIDENTIAL_BATCH_STATUS=OK"; then
   echo "[launch-daily-batch] PASS confidential batch ${BATCH_ID} completed cleanly."
+  printf '%s\n' "${CLOUD_LOGS}" | grep -E "confidential-judge|REKART_CONFIDENTIAL_BATCH_STATUS" | tail -n 20 || true
   exit 0
 fi
 
 echo "ERROR: Confidential batch ${BATCH_ID} did not report REKART_CONFIDENTIAL_BATCH_STATUS=OK." >&2
+if [[ -n "${CLOUD_LOGS}" ]]; then
+  echo "--- confidential-space-launcher Cloud Logging tail ---" >&2
+  printf '%s\n' "${CLOUD_LOGS}" | tail -n 45 >&2 || true
+fi
+echo "--- GCE serial port tail ---" >&2
 printf '%s\n' "${SERIAL_OUT}" | grep -E "rekart-cvm|confidential-judge|FAIL judge-confidential|REKART_CONFIDENTIAL_BATCH_STATUS|launcher|tee" | tail -n 40 >&2 || true
 exit 1

@@ -234,6 +234,8 @@ wallCollGaugeMinVelBound, wallCollGaugeMinVelLoss
 halfLength, halfWidth
 ```
 
+For the subset of vehicles whose official live collision envelope is calibrated server-side rather than derived solely from local `model.1s` bounds, `official-hashes.json` carries a privacy-preserving `kartCollisionBoundsByIdHash` table (`sha256(lowercase(kartId)) -> { halfWidth, halfLength }`, IEEE-754 float32 with the official `0.98 m` half-width cap, zero plaintext kart IDs). The zero-key converter (`convert`), pack initializer (`init --pack`), local runtime loaders (`verify` / `train` / `replay` / `compare-ksvx`), and Open Judge all apply `applyOfficialKartCollisionBounds` from `arena/byoa/official-hashes.mjs` so local training and server judging always share exact 0-ULP collision dimensions.
+
 ### 3.5 Minimal Valid `karts/<kartId>.json` Example
 
 ```json
@@ -299,7 +301,7 @@ kartPhysicsHash = sha256_hex(utf8(canonicalStringify(extractPhysicsOnlyKart(kart
 
 Verification succeeds if and only if:
 
-1. `official-hashes.json.kartsByIdHash[kartIdHash]` (or an accepted legacy alternate in `kartsAltByIdHash[kartIdHash]`) exists and equals `kartPhysicsHash` (0-ULP exact match).
+1. `official-hashes.json.kartsByIdHash[kartIdHash]` (or an accepted legacy alternate in `kartsAltByIdHash[kartIdHash]`) exists and equals `kartPhysicsHash` (0-ULP exact match). When `kartCollisionBoundsByIdHash[kartIdHash]` is present, `convert` and `init --pack` apply those server-calibrated `{ halfWidth, halfLength }` bounds before hashing and writing `<out>/karts/<kartId>.json`.
 2. `evaluateKartBlacklist(kartId, kartJson, banned-karts.json).banned === false` (not listed in `bannedIds` and does not violate any broken-physics or placeholder predicate rule).
 
 ### 4.3 Track Verification (`tracks[trackId]`)

@@ -23,7 +23,9 @@
 
 export const KSVX_SCHEMA_MAJOR = 1;
 export const KSVX_SCHEMA_MINOR = 0;
+export const KSVX_SUPPORTED_MAX_MINOR = 1;
 export const KSVX_SCHEMA = `ksvx/v${KSVX_SCHEMA_MAJOR}.${KSVX_SCHEMA_MINOR}`;
+export const KSVX_SCHEMA_V1_1 = `ksvx/v${KSVX_SCHEMA_MAJOR}.1`;
 export const KSVX_FILE_EXTENSION = ".ksvx";
 export const KSVX_MIME_TYPE = "application/vnd.rekart.ksvx+json";
 export const LEGACY_REPLAY_SCHEMAS = Object.freeze(["rekart-arena-replay/v1"]);
@@ -71,6 +73,132 @@ export const KSVX_CONTROL_BITS = Object.freeze({
   EXCEED_X: 64,
   MASK: 127,
 });
+
+export const KSVX_ACTION_EVENT_IDS = Object.freeze([0, 1, 2, 3, 4, 5, 8]);
+export const KSVX_ACTION_EVENT_MAX_PER_FRAME = 64;
+const KSVX_ACTION_EVENT_ID_SET = new Set(KSVX_ACTION_EVENT_IDS);
+
+const KSVX_ACTION_ID_TO_MASK_BIT = Object.freeze({
+  0: KSVX_CONTROL_BITS.LEFT,
+  1: KSVX_CONTROL_BITS.RIGHT,
+  2: KSVX_CONTROL_BITS.UP,
+  3: KSVX_CONTROL_BITS.DOWN,
+  4: KSVX_CONTROL_BITS.SHIFT,
+  5: KSVX_CONTROL_BITS.CTRL,
+  8: KSVX_CONTROL_BITS.EXCEED_X,
+});
+
+/**
+ * Strictly validate and clone one frame's discrete action event list
+ * (`[{ action, down, timeMs? }]`, cap 64). Returns `{ ok, events, error }`.
+ */
+export function normalizeKsvxActionEvents(rawEvents, maxCap = KSVX_ACTION_EVENT_MAX_PER_FRAME) {
+  if (!Array.isArray(rawEvents)) {
+    return { ok: false, events: null, error: "action event entry must be an array" };
+  }
+  if (rawEvents.length > maxCap) {
+    return { ok: false, events: null, error: `action event count ${rawEvents.length} exceeds cap ${maxCap}` };
+  }
+  const out = new Array(rawEvents.length);
+  for (let i = 0; i < rawEvents.length; i += 1) {
+    const ev = rawEvents[i];
+    if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+      return { ok: false, events: null, error: `event[${i}] must be a plain object` };
+    }
+    if (!Number.isInteger(ev.action) || !KSVX_ACTION_EVENT_ID_SET.has(ev.action)) {
+      return { ok: false, events: null, error: `event[${i}].action invalid (${JSON.stringify(ev.action)})` };
+    }
+    if (typeof ev.down !== "boolean") {
+      return { ok: false, events: null, error: `event[${i}].down must be boolean` };
+    }
+    const clean = { action: ev.action, down: ev.down };
+    if (ev.timeMs !== undefined && ev.timeMs !== null) {
+      if (!Number.isInteger(ev.timeMs) || ev.timeMs < 0 || ev.timeMs > 0xFFFFFFFF) {
+        return { ok: false, events: null, error: `event[${i}].timeMs must be u32 integer` };
+      }
+      clean.timeMs = ev.timeMs;
+    }
+    out[i] = clean;
+  }
+  return { ok: true, events: out, error: null };
+}
+
+/**
+ * Strictly validate and clone a step-aligned `frameEvents` array (`ActionEvent[][]`).
+ * Returns `{ ok, frameEvents, error }`.
+ */
+export function normalizeKsvxFrameEvents(rawFrameEvents, expectedLength) {
+  if (!Array.isArray(rawFrameEvents)) {
+    return { ok: false, frameEvents: null, error: "frameEvents must be an array" };
+  }
+  if (Number.isInteger(expectedLength) && rawFrameEvents.length !== expectedLength) {
+    return {
+      ok: false,
+      frameEvents: null,
+      error: `frameEvents length (${rawFrameEvents.length}) must match step count (${expectedLength})`,
+    };
+  }
+  const out = new Array(rawFrameEvents.length);
+  for (let i = 0; i < rawFrameEvents.length; i += 1) {
+    const res = normalizeKsvxActionEvents(rawFrameEvents[i]);
+    if (!res.ok) {
+      return { ok: false, frameEvents: null, error: `frameEvents[${i}]: ${res.error}` };
+    }
+    out[i] = res.events;
+  }
+  return { ok: true, frameEvents: out, error: null };
+}
+
+/**
+ * Detect whether a step-aligned `frameEvents` array carries intra-frame semantics
+ * beyond simple frame-to-frame 7-bit mask diffs (e.g. same-frame release+press
+ * pulses `[2:F, 2:T]`, multi-event ordering within one frame, or explicit `timeMs`).
+ */
+export function hasNonTrivialKsvxFrameEvents(frameEvents, masks = null) {
+  if (!Array.isArray(frameEvents) || frameEvents.length === 0) return false;
+  let prevMask = Array.isArray(masks) && masks.length > 0
+    ? ((Number(masks[0]) | 0) & KSVX_CONTROL_BITS.MASK)
+    : 0;
+  for (let i = 0; i < frameEvents.length; i += 1) {
+    const evs = frameEvents[i];
+    if (!Array.isArray(evs)) continue;
+    let seenActions = 0;
+    let hasUp = false;
+    let hasCtrl = false;
+    let hasShift = false;
+    let hasSteer = false;
+    let simMask = prevMask;
+    for (let j = 0; j < evs.length; j += 1) {
+      const ev = evs[j];
+      if (!ev) continue;
+      if (ev.timeMs !== undefined) return true;
+      const actionBit = 1 << ev.action;
+      if ((seenActions & actionBit) !== 0) return true;
+      seenActions |= actionBit;
+      if (ev.action === 2) hasUp = true;
+      else if (ev.action === 5) hasCtrl = true;
+      else if (ev.action === 4) hasShift = true;
+      else if (ev.action === 0 || ev.action === 1) hasSteer = true;
+      const maskBit = KSVX_ACTION_ID_TO_MASK_BIT[ev.action] || 0;
+      if (ev.down) simMask |= maskBit;
+      else simMask &= ~maskBit;
+    }
+    if ((hasUp && hasCtrl) || (hasShift && hasSteer)) return true;
+    const bothSteerDown =
+      (simMask & KSVX_CONTROL_BITS.LEFT) !== 0 &&
+      (simMask & KSVX_CONTROL_BITS.RIGHT) !== 0 &&
+      hasSteer;
+    if (bothSteerDown) return true;
+    if (Array.isArray(masks) && i < masks.length) {
+      const nextMask = (Number(masks[i]) | 0) & KSVX_CONTROL_BITS.MASK;
+      if (i > 0 && simMask !== nextMask) return true;
+      prevMask = nextMask;
+    } else {
+      prevMask = simMask;
+    }
+  }
+  return false;
+}
 
 export const KSVX_LIMITS = Object.freeze({
   maxFileBytes: 32 * 1024 * 1024,
@@ -239,7 +367,7 @@ export function validateKsvxDoc(raw) {
       normalizedSchema = parsedSchema.canonical;
       if (!parsedSchema.hasMinor) {
         warnings.push(`Normalized shorthand schema "${parsedSchema.raw}" to "${normalizedSchema}"`);
-      } else if (parsedSchema.minor > KSVX_SCHEMA_MINOR) {
+      } else if (parsedSchema.minor > KSVX_SUPPORTED_MAX_MINOR) {
         warnings.push(
           `Forward-compatible schema "${normalizedSchema}" loaded by "${KSVX_SCHEMA}" codec; unknown optional fields are ignored safely`
         );
@@ -591,8 +719,25 @@ export function validateKsvxDoc(raw) {
                 cleanLog.dtMs = cleanDts;
               }
             }
+            if (log.frameEvents !== undefined) {
+              const feRes = normalizeKsvxFrameEvents(log.frameEvents, cleanMasks.length);
+              if (!feRes.ok) {
+                errors.push(`cars[${cIdx}].inputLog.${feRes.error}`);
+              } else {
+                cleanLog.frameEvents = feRes.frameEvents;
+              }
+            }
             normCar.inputLog = cleanLog;
           }
+        }
+      }
+      if (car.frameEvents !== undefined) {
+        const expectedSteps = Math.max(0, normFrames.length - 1);
+        const feRes = normalizeKsvxFrameEvents(car.frameEvents, expectedSteps);
+        if (!feRes.ok) {
+          errors.push(`cars[${cIdx}].${feRes.error}`);
+        } else {
+          normCar.frameEvents = feRes.frameEvents;
         }
       }
       if (car.meta && typeof car.meta === "object" && !Array.isArray(car.meta)) {
@@ -801,6 +946,19 @@ export function extractInputTimelineFromKsvxCar(car, nominalStepDtMs = null) {
 
   const steps = [];
   let hasNonZeroInput = false;
+  const frameStepCount = Math.max(0, frames.length - 1);
+  const logEvents =
+    car && car.inputLog && Array.isArray(car.inputLog.frameEvents) &&
+    car.inputLog.frameEvents.length === frameStepCount
+      ? car.inputLog.frameEvents
+      : null;
+  const carEvents =
+    !logEvents && car && Array.isArray(car.frameEvents) &&
+    car.frameEvents.length === frameStepCount
+      ? car.frameEvents
+      : null;
+  const resolvedFrameEvents = logEvents || carEvents;
+  const hasActionEvents = Boolean(resolvedFrameEvents);
 
   // Frame 0 is the initial pose; each subsequent frame f[i] (i >= 1) records the mask
   // applied over interval [f[i-1].tMs, f[i].tMs].
@@ -811,13 +969,19 @@ export function extractInputTimelineFromKsvxCar(car, nominalStepDtMs = null) {
     const dtMs = Number.isFinite(rawDt) && rawDt > 0 ? roundTo(rawDt, 6) : fallbackDt;
     const mask7Bit = Number(frames[i][12]) & KSVX_CONTROL_BITS.MASK;
     if (mask7Bit !== 0) hasNonZeroInput = true;
-    steps.push({
+    const stepObj = {
       step: i - 1,
       tStartMs,
       tMs,
       dtMs,
       mask7Bit,
-    });
+    };
+    if (resolvedFrameEvents) {
+      const evs = resolvedFrameEvents[i - 1];
+      stepObj.actionEvents = Array.isArray(evs) ? evs.map((e) => ({ ...e })) : [];
+      if (stepObj.actionEvents.length > 0) hasNonZeroInput = true;
+    }
+    steps.push(stepObj);
   }
 
   const inputScript = [];
@@ -862,6 +1026,7 @@ export function extractInputTimelineFromKsvxCar(car, nominalStepDtMs = null) {
     stepCount: steps.length,
     totalDurationMs: roundTo(totalDurationMs, 6),
     hasNonZeroInput,
+    hasActionEvents,
     steps,
     inputScript,
   };

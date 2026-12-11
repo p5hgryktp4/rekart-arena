@@ -63,6 +63,8 @@ jobs:
           platforms: linux/amd64
           push: true
           no-cache: true
+          provenance: false
+          sbom: false
           build-args: |
             SOURCE_DATE_EPOCH=1735689600
           tags: |

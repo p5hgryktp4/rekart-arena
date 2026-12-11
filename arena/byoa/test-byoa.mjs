@@ -44,15 +44,20 @@ import {
 import {
   EXCLUDED_CROSSOVER_THEMES,
   OFFICIAL_HASHES_SCHEMA,
+  SERVER_COLLISION_BOUNDS_SOURCE,
+  applyOfficialKartCollisionBounds,
   evaluateKartBlacklist,
   generateOfficialHashes,
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
+  lookupOfficialKartCollisionBounds,
   verifyByoaPack,
   verifyKartEntry,
   verifyTrackEntry,
 } from "./official-hashes.mjs";
+import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
+import { resolveByoaKartSpec } from "./track-runtime.mjs";
 import {
   ARENA_PACK_SCHEMA,
   DEFAULT_DEMO_PACK_DIR,
@@ -505,6 +510,27 @@ function testOfficialHashesZeroPlaintextLeak() {
   // Verify BYOA-SCHEMA.md documentation exists
   assert.ok(fs.existsSync(path.join(__dirname, "BYOA-SCHEMA.md")), "BYOA-SCHEMA.md must exist");
 
+  // Verify hashed server-calibrated collision bounds table (zero plaintext kart IDs, valid float32 <= 0.98)
+  const boundsTable = hashes.kartCollisionBoundsByIdHash;
+  assert.ok(boundsTable && typeof boundsTable === "object", "kartCollisionBoundsByIdHash must exist");
+  const boundsEntries = Object.entries(boundsTable);
+  assert.strictEqual(boundsEntries.length, 62, `expected 62 hashed collision bounds, got ${boundsEntries.length}`);
+  assert.strictEqual(hashes.counts.kartCollisionBoundsOverrides, 62);
+  const maxHalfW = Math.fround(0.98);
+  for (const [idHash, dims] of boundsEntries) {
+    assert.match(idHash, /^[0-9a-f]{64}$/, `collision bounds key "${idHash}" must be 64-hex SHA-256`);
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(hashes.kartsByIdHash, idHash),
+      `collision bounds key ${idHash} must exist in kartsByIdHash`
+    );
+    assert.strictEqual(typeof dims.halfWidth, "number");
+    assert.strictEqual(typeof dims.halfLength, "number");
+    assert.ok(dims.halfWidth > 0 && dims.halfWidth <= maxHalfW, `halfWidth out of bounds for ${idHash}`);
+    assert.ok(dims.halfLength > 0 && dims.halfLength < 5, `halfLength out of bounds for ${idHash}`);
+    assert.strictEqual(dims.halfWidth, Math.fround(dims.halfWidth));
+    assert.strictEqual(dims.halfLength, Math.fround(dims.halfLength));
+  }
+
   // If mounted local assets exist, verify ZERO plaintext kart IDs leak AND 100% karts match
   const mountedKartsDir = path.join(MOUNTED_ASSETS, "karts");
   if (fs.existsSync(mountedKartsDir)) {
@@ -514,6 +540,7 @@ function testOfficialHashesZeroPlaintextLeak() {
       hashes.counts.karts >= files.length,
       `expected official-hashes karts (${hashes.counts.karts}) >= mounted karts (${files.length})`
     );
+    let mountedServerBoundsCount = 0;
     for (const file of files) {
       const kartId = file.slice(0, -".json".length);
       assert.strictEqual(
@@ -522,6 +549,13 @@ function testOfficialHashesZeroPlaintextLeak() {
         `Plaintext kart ID "${kartId}" must NEVER appear in official-hashes.json`
       );
       const kartJson = JSON.parse(fs.readFileSync(path.join(mountedKartsDir, file), "utf8"));
+      if (kartJson && kartJson.geometry && kartJson.geometry.source === SERVER_COLLISION_BOUNDS_SOURCE) {
+        mountedServerBoundsCount += 1;
+        const b = lookupOfficialKartCollisionBounds(kartId, { hashManifest: hashes });
+        assert.ok(b, `Server-bounds kart "${kartId}" must exist in kartCollisionBoundsByIdHash`);
+        assert.strictEqual(b.halfWidth, Math.fround(kartJson.geometry.halfWidth));
+        assert.strictEqual(b.halfLength, Math.fround(kartJson.geometry.halfLength));
+      }
       const check = verifyKartEntry(kartId, kartJson, {
         hashManifest: hashes,
         blacklist: null,
@@ -529,6 +563,100 @@ function testOfficialHashesZeroPlaintextLeak() {
       });
       assert.strictEqual(check.ok, true, `Mounted kart "${kartId}" must verify 0-ULP against kartsByIdHash`);
     }
+    assert.strictEqual(mountedServerBoundsCount, 62, "expected all 62 mounted server-bounds karts verified");
+  }
+}
+
+function testServerCollisionBoundsAlignmentFlow() {
+  const synId = "syn_server_bounds_kart";
+  const synIdHash = hashKartId(synId);
+  const rawKart = makeSampleKart({
+    geometry: { halfWidth: Math.fround(0.98), halfLength: Math.fround(1.35), source: "model.1s" },
+  });
+  const targetHalfW = Math.fround(0.720975);
+  const targetHalfL = Math.fround(0.969122);
+  const expectedKart = {
+    ...rawKart,
+    geometry: { ...rawKart.geometry, halfWidth: targetHalfW, halfLength: targetHalfL },
+  };
+  const customManifest = {
+    schema: OFFICIAL_HASHES_SCHEMA,
+    kartsByIdHash: {
+      [synIdHash]: hashKartPhysics(expectedKart),
+    },
+    kartCollisionBoundsByIdHash: {
+      [synIdHash]: { halfWidth: 0.720975, halfLength: 0.969122 },
+      [hashKartId("syn_clamped_kart")]: { halfWidth: 1.25, halfLength: 1.1 },
+    },
+    tracks: {},
+  };
+
+  // 1. Clamp > 0.98 and never override demo_kart
+  const clamped = lookupOfficialKartCollisionBounds("syn_clamped_kart", { hashManifest: customManifest });
+  assert.strictEqual(clamped.halfWidth, Math.fround(0.98));
+  assert.strictEqual(clamped.halfLength, Math.fround(1.1));
+  assert.strictEqual(lookupOfficialKartCollisionBounds("demo_kart", { hashManifest: customManifest }), null);
+
+  // 2. Non-mutating applyOfficialKartCollisionBounds upgrades old model.1s geometry to exact server bounds
+  const applied = applyOfficialKartCollisionBounds(synId, rawKart, { hashManifest: customManifest });
+  assert.strictEqual(applied.overridden, true);
+  assert.strictEqual(applied.changed, true);
+  assert.strictEqual(applied.kart.geometry.halfWidth, targetHalfW);
+  assert.strictEqual(applied.kart.geometry.halfLength, targetHalfL);
+  assert.strictEqual(rawKart.geometry.halfWidth, Math.fround(0.98), "input kart must not be mutated");
+  assert.strictEqual(hashKartPhysics(applied.kart), customManifest.kartsByIdHash[synIdHash]);
+
+  // 3. End-to-end: convertAllUnpackedKarts & initFromExtractedPack both upgrade stale model.1s pack
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-bounds-flow-"));
+  try {
+    const inDir = path.join(tmpRoot, "in");
+    const convDir = path.join(tmpRoot, "conv-karts");
+    const packDir = path.join(tmpRoot, "pack");
+    const outDir = path.join(tmpRoot, "out");
+    fs.mkdirSync(path.join(inDir, "karts"), { recursive: true });
+    fs.writeFileSync(path.join(inDir, "karts", `${synId}.json`), JSON.stringify(rawKart), "utf8");
+
+    const convRes = convertAllUnpackedKarts(inDir, convDir, { hashManifest: customManifest });
+    assert.strictEqual(convRes.kartsConverted, 1);
+    assert.strictEqual(convRes.karts[0].serverCollisionBoundsApplied, true);
+    const convDoc = JSON.parse(fs.readFileSync(path.join(convDir, `${synId}.json`), "utf8"));
+    assert.strictEqual(convDoc.geometry.halfWidth, targetHalfW);
+    assert.strictEqual(convDoc.geometry.halfLength, targetHalfL);
+
+    // initFromExtractedPack upgrades an unconverted pack & passes strict verification
+    fs.mkdirSync(path.join(packDir, "karts"), { recursive: true });
+    fs.writeFileSync(path.join(packDir, "karts", `${synId}.json`), JSON.stringify(rawKart), "utf8");
+    const manifestPath = path.join(tmpRoot, "custom-hashes.json");
+    fs.writeFileSync(manifestPath, JSON.stringify(customManifest), "utf8");
+    const initRes = initFromExtractedPack({
+      packDir,
+      outDir,
+      hashesPath: manifestPath,
+      strict: true,
+    });
+    assert.strictEqual(initRes.ok, true, `initFromExtractedPack failed: ${JSON.stringify(initRes.errors)}`);
+    assert.strictEqual(initRes.kartsExact, 1);
+    const initDoc = JSON.parse(fs.readFileSync(path.join(outDir, "karts", `${synId}.json`), "utf8"));
+    assert.strictEqual(initDoc.geometry.halfWidth, targetHalfW);
+    assert.strictEqual(initDoc.geometry.halfLength, targetHalfL);
+
+    // 4. Transparent runtime upgrade on read via resolveByoaKartSpec for a real hashed entry in official-hashes.json
+    const defaultHashes = loadDefaultOfficialHashes();
+    const firstHash = Object.keys(defaultHashes.kartCollisionBoundsByIdHash)[0];
+    const expDims = defaultHashes.kartCollisionBoundsByIdHash[firstHash];
+    const stalePack = path.join(tmpRoot, "stale-cache");
+    fs.mkdirSync(path.join(stalePack, "karts"), { recursive: true });
+    // Even if a pre-existing cache has stale model.1s bounds, resolveByoaKartSpec transparently aligns them by kartIdSha256
+    fs.writeFileSync(path.join(stalePack, "karts", "placeholder_by_hash.json"), JSON.stringify(rawKart), "utf8");
+    const directRes = applyOfficialKartCollisionBounds("", rawKart, { kartIdSha256: firstHash });
+    assert.strictEqual(directRes.overridden, true);
+    assert.strictEqual(directRes.kart.geometry.halfWidth, expDims.halfWidth);
+    assert.strictEqual(directRes.kart.geometry.halfLength, expDims.halfLength);
+    // And resolveByoaKartSpec returns exact spec for normal pack karts without breaking non-overridden karts
+    const normalResolved = resolveByoaKartSpec({ packDir: stalePack, kartId: "placeholder_by_hash" });
+    assert.ok(normalResolved && normalResolved.spec.geometry.halfWidth === Math.fround(0.98));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
 
@@ -1199,6 +1327,7 @@ function testDesensitizationSelfCheck() {
 async function main() {
   testCanonicalHashing();
   testOfficialHashesZeroPlaintextLeak();
+  testServerCollisionBoundsAlignmentFlow();
   await testTrackPoolsIntegrity();
   testBannedKartsBlacklist();
   testDemoInitEndToEnd();

@@ -15,6 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { applyOfficialKartCollisionBounds } from "../official-hashes.mjs";
 
 const f32 = Math.fround;
 
@@ -1324,7 +1325,7 @@ export function buildPhysicsKartFromAttrs(attrs, geometry = null) {
  * Convert a single unpacked kart directory containing `param*.{xml,kml,bml,eml}`
  * and optional `model.1s` into a canonical physics-only kart object.
  */
-export function convertUnpackedKartDir(dirPath, kartId = null) {
+export function convertUnpackedKartDir(dirPath, kartId = null, opts = {}) {
   const resolvedDir = path.resolve(dirPath);
   const st = safeStat(resolvedDir);
   if (!st || !st.isDirectory()) {
@@ -1371,14 +1372,26 @@ export function convertUnpackedKartDir(dirPath, kartId = null) {
     }
   }
 
-  const kart = buildPhysicsKartFromAttrs(attrs, geometry);
+  const rawKart = buildPhysicsKartFromAttrs(attrs, geometry);
+  const boundsApplied =
+    opts.applyCollisionBounds !== false
+      ? applyOfficialKartCollisionBounds(resolvedId, rawKart, {
+          hashManifest: opts.hashManifest || null,
+        })
+      : { kart: rawKart, overridden: false, changed: false, bounds: null };
+  const kart = boundsApplied.kart;
   return {
     kartId: resolvedId,
     kart,
     paramFile: chosenCandidate.filePath,
     paramKind: chosenCandidate.paramKind,
     modelFile: info.modelFile,
-    hasGeometry: geometry !== null,
+    hasGeometry: Boolean(
+      kart.geometry &&
+        typeof kart.geometry.halfWidth === "number" &&
+        typeof kart.geometry.halfLength === "number"
+    ),
+    serverCollisionBoundsApplied: boundsApplied.overridden,
     isGen12: kart.runtime.v2PartsApplied === true,
   };
 }
@@ -1446,7 +1459,10 @@ export function convertAllUnpackedKarts(inDir, outKartsDir, opts = {}) {
 
     try {
       if (entry.kind === "unpacked") {
-        const res = convertUnpackedKartDir(entry.dirPath, kartId);
+        const res = convertUnpackedKartDir(entry.dirPath, kartId, {
+          applyCollisionBounds: opts.applyCollisionBounds !== false,
+          hashManifest: opts.hashManifest || null,
+        });
         if (requireGeometry && !res.hasGeometry) {
           recordSkip(kartId, entry.dirPath, "missing valid model collision bounds");
           continue;
@@ -1466,16 +1482,24 @@ export function convertAllUnpackedKarts(inDir, outKartsDir, opts = {}) {
           paramFile: res.paramFile,
           paramKind: res.paramKind,
           hasGeometry: res.hasGeometry,
+          serverCollisionBoundsApplied: res.serverCollisionBoundsApplied,
           isGen12: res.isGen12,
           outPath,
         });
       } else if (entry.kind === "json") {
         const rawText = fs.readFileSync(entry.filePath, "utf8");
-        const doc = JSON.parse(rawText);
-        if (!isPlainObject(doc) || !isPlainObject(doc.core) || !isPlainObject(doc.runtime)) {
+        const parsedDoc = JSON.parse(rawText);
+        if (!isPlainObject(parsedDoc) || !isPlainObject(parsedDoc.core) || !isPlainObject(parsedDoc.runtime)) {
           recordSkip(kartId, entry.filePath, "invalid pre-converted kart JSON (missing core/runtime)");
           continue;
         }
+        const boundsApplied =
+          opts.applyCollisionBounds !== false
+            ? applyOfficialKartCollisionBounds(kartId, parsedDoc, {
+                hashManifest: opts.hashManifest || null,
+              })
+            : { kart: parsedDoc, overridden: false, changed: false, bounds: null };
+        const doc = boundsApplied.kart;
         const hasGeometry = Boolean(
           isPlainObject(doc.geometry) &&
             typeof doc.geometry.halfWidth === "number" &&
@@ -1494,7 +1518,11 @@ export function convertAllUnpackedKarts(inDir, outKartsDir, opts = {}) {
             outDirCreated = true;
           }
           outPath = resolveSafeOutFile(resolvedOut, `${kartId}.json`);
-          fs.copyFileSync(entry.filePath, outPath);
+          if (boundsApplied.changed) {
+            fs.writeFileSync(outPath, JSON.stringify(doc, null, 2) + "\n", "utf8");
+          } else {
+            fs.copyFileSync(entry.filePath, outPath);
+          }
         }
         copiedFromJson += 1;
         converted.push({
@@ -1502,6 +1530,7 @@ export function convertAllUnpackedKarts(inDir, outKartsDir, opts = {}) {
           sourceKind: "json",
           filePath: entry.filePath,
           hasGeometry,
+          serverCollisionBoundsApplied: boundsApplied.overridden,
           isGen12: doc.runtime.v2PartsApplied === true,
           outPath,
         });

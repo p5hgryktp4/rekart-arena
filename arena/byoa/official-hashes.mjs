@@ -31,6 +31,135 @@ import {
 
 export const OFFICIAL_HASHES_SCHEMA = "rekart-arena-official-hashes/v1";
 export const BANNED_KARTS_SCHEMA = "rekart-arena-banned-karts/v1";
+export const SERVER_COLLISION_BOUNDS_SOURCE = "server:collision-bounds";
+
+const f32 = Math.fround;
+const MAX_COLLISION_HALF_WIDTH_F32 = f32(0.98);
+const HEX64_RX = /^[0-9a-f]{64}$/;
+
+let cachedDefaultCollisionBounds = null;
+
+function normalizeZeroNum(n) {
+  return Object.is(n, -0) ? 0 : n;
+}
+
+/**
+ * Validate and normalize a collision half-extent pair `{ halfWidth, halfLength }`
+ * using strict IEEE-754 float32 math and the official 0.98 m half-width cap.
+ */
+export function normalizeCollisionBounds(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rawW = Number(raw.halfWidth);
+  const rawL = Number(raw.halfLength);
+  if (!Number.isFinite(rawW) || !Number.isFinite(rawL) || rawW <= 0 || rawL <= 0) {
+    return null;
+  }
+  const wF32 = f32(rawW);
+  const clampedW = wF32 < MAX_COLLISION_HALF_WIDTH_F32 ? wF32 : MAX_COLLISION_HALF_WIDTH_F32;
+  const lF32 = f32(rawL);
+  if (!Number.isFinite(clampedW) || !Number.isFinite(lF32) || clampedW <= 0 || lF32 <= 0) {
+    return null;
+  }
+  return Object.freeze({
+    halfWidth: normalizeZeroNum(clampedW),
+    halfLength: normalizeZeroNum(lF32),
+  });
+}
+
+function getDefaultCollisionBoundsMap() {
+  if (!fs.existsSync(DEFAULT_HASHES_PATH)) return null;
+  const st = fs.statSync(DEFAULT_HASHES_PATH);
+  if (
+    cachedDefaultCollisionBounds &&
+    cachedDefaultCollisionBounds.mtimeMs === st.mtimeMs &&
+    cachedDefaultCollisionBounds.size === st.size
+  ) {
+    return cachedDefaultCollisionBounds.map;
+  }
+  const manifest = JSON.parse(fs.readFileSync(DEFAULT_HASHES_PATH, "utf8"));
+  const rawTable =
+    manifest && manifest.kartCollisionBoundsByIdHash && typeof manifest.kartCollisionBoundsByIdHash === "object"
+      ? manifest.kartCollisionBoundsByIdHash
+      : null;
+  const map = new Map();
+  if (rawTable) {
+    for (const [idHash, val] of Object.entries(rawTable)) {
+      const norm = normalizeCollisionBounds(val);
+      if (norm && HEX64_RX.test(idHash)) {
+        map.set(idHash, norm);
+      }
+    }
+  }
+  cachedDefaultCollisionBounds = { mtimeMs: st.mtimeMs, size: st.size, map };
+  return map;
+}
+
+/**
+ * Look up server-calibrated collision half-extents `{ halfWidth, halfLength }`
+ * for a kart by its hashed ID (`sha256(lowercase(kartId))`).
+ * Returns `null` for karts that use client `model.1s` bounds or `"demo_kart"`.
+ */
+export function lookupOfficialKartCollisionBounds(
+  kartId,
+  { hashManifest = null, kartIdSha256 = null } = {}
+) {
+  const cleanId = typeof kartId === "string" ? kartId.trim() : "";
+  if (cleanId.toLowerCase() === "demo_kart") return null;
+
+  let idHash = null;
+  if (typeof kartIdSha256 === "string" && HEX64_RX.test(kartIdSha256.trim().toLowerCase())) {
+    idHash = kartIdSha256.trim().toLowerCase();
+  } else if (cleanId) {
+    idHash = hashKartId(cleanId);
+  }
+  if (!idHash) return null;
+
+  if (hashManifest && typeof hashManifest === "object") {
+    const rawTable = hashManifest.kartCollisionBoundsByIdHash;
+    if (!rawTable || typeof rawTable !== "object") return null;
+    return Object.prototype.hasOwnProperty.call(rawTable, idHash)
+      ? normalizeCollisionBounds(rawTable[idHash])
+      : null;
+  }
+
+  const map = getDefaultCollisionBoundsMap();
+  return map ? map.get(idHash) || null : null;
+}
+
+/**
+ * Apply official server-calibrated collision half-extents to a kart physics
+ * specification when the kart has an entry in `kartCollisionBoundsByIdHash`.
+ * Single source of truth shared across BYOA conversion, pack init, local
+ * training/replay/verify loaders, and Judge evaluation.
+ */
+export function applyOfficialKartCollisionBounds(
+  kartId,
+  kartJson,
+  { hashManifest = null, kartIdSha256 = null } = {}
+) {
+  if (!kartJson || typeof kartJson !== "object" || Array.isArray(kartJson)) {
+    return { kart: kartJson, overridden: false, changed: false, bounds: null };
+  }
+  const bounds = lookupOfficialKartCollisionBounds(kartId, { hashManifest, kartIdSha256 });
+  if (!bounds) {
+    return { kart: kartJson, overridden: false, changed: false, bounds: null };
+  }
+  const prevGeom =
+    kartJson.geometry && typeof kartJson.geometry === "object" && !Array.isArray(kartJson.geometry)
+      ? kartJson.geometry
+      : {};
+  const changed =
+    prevGeom.halfWidth !== bounds.halfWidth || prevGeom.halfLength !== bounds.halfLength;
+  const nextKart = {
+    ...kartJson,
+    geometry: {
+      ...prevGeom,
+      halfWidth: bounds.halfWidth,
+      halfLength: bounds.halfLength,
+    },
+  };
+  return { kart: nextKart, overridden: true, changed, bounds };
+}
 
 /**
  * Licensed third-party crossover theme prefixes excluded completely from
@@ -260,6 +389,7 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
   // Hash kart IDs and sort strictly by hashed key so zero plaintext kart names
   // or alphabetical ordering leaks into the manifest.
   const kartMap = new Map();
+  const kartBoundsMap = new Map();
   for (const file of kartFiles) {
     const kartId = file.slice(0, -".json".length);
     const idHash = hashKartId(kartId);
@@ -267,6 +397,12 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
       throw new Error(`Duplicate kart ID hash detected for "${kartId}"`);
     }
     const kartJson = JSON.parse(fs.readFileSync(path.join(kartsDir, file), "utf8"));
+    if (kartJson && kartJson.geometry && kartJson.geometry.source === SERVER_COLLISION_BOUNDS_SOURCE) {
+      const normBounds = normalizeCollisionBounds(kartJson.geometry);
+      if (normBounds) {
+        kartBoundsMap.set(idHash, { halfWidth: normBounds.halfWidth, halfLength: normBounds.halfLength });
+      }
+    }
     const physSha = hashKartPhysics(kartJson);
     kartMap.set(idHash, physSha);
   }
@@ -325,6 +461,17 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
         const kartId = file.slice(0, -".json".length);
         const idHash = hashKartId(kartId);
         const kartJson = JSON.parse(fs.readFileSync(path.join(legacyKartsDir, file), "utf8"));
+        if (
+          !kartBoundsMap.has(idHash) &&
+          kartJson &&
+          kartJson.geometry &&
+          kartJson.geometry.source === SERVER_COLLISION_BOUNDS_SOURCE
+        ) {
+          const normBounds = normalizeCollisionBounds(kartJson.geometry);
+          if (normBounds) {
+            kartBoundsMap.set(idHash, { halfWidth: normBounds.halfWidth, halfLength: normBounds.halfLength });
+          }
+        }
         const physSha = hashKartPhysics(kartJson);
         if (kartMap.has(idHash)) {
           if (kartMap.get(idHash) !== physSha) {
@@ -353,6 +500,9 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
   const kartsByIdHash = Object.fromEntries(kartHashPairs);
   const kartAltPairs = Array.from(kartAltMap.entries()).sort(([a], [b]) => compareAscii(a, b));
   const kartsAltByIdHash = kartAltPairs.length > 0 ? Object.fromEntries(kartAltPairs) : undefined;
+  const kartBoundsPairs = Array.from(kartBoundsMap.entries()).sort(([a], [b]) => compareAscii(a, b));
+  const kartCollisionBoundsByIdHash =
+    kartBoundsPairs.length > 0 ? Object.fromEntries(kartBoundsPairs) : undefined;
 
   const resolvedDemoDir = demoPackDir || path.join(assetsDir, "demo-pack");
   const demoPack = fs.existsSync(resolvedDemoDir)
@@ -372,6 +522,7 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
       excludedCrossoverTracks,
       ...(legacyTrackAlternates > 0 ? { legacyTrackAlternates } : {}),
       ...(legacyKartAlternates > 0 ? { legacyKartAlternates } : {}),
+      ...(kartBoundsPairs.length > 0 ? { kartCollisionBoundsOverrides: kartBoundsPairs.length } : {}),
     },
     demoPack,
     tracks: sortedTracks,
@@ -380,7 +531,74 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
   if (kartsAltByIdHash) {
     manifestOut.kartsAltByIdHash = kartsAltByIdHash;
   }
+  if (kartCollisionBoundsByIdHash) {
+    manifestOut.kartCollisionBoundsByIdHash = kartCollisionBoundsByIdHash;
+  }
   return manifestOut;
+}
+
+/**
+ * Deterministically synchronize server-calibrated collision bounds from an
+ * authoritative assets directory (`karts/*.json` with `geometry.source ===
+ * "server:collision-bounds"`) into an existing `official-hashes.json` manifest
+ * without discarding newer client karts or track hashes.
+ */
+export function syncCollisionBoundsIntoManifest({ existingManifest, assetsDir } = {}) {
+  if (!existingManifest || typeof existingManifest !== "object") {
+    throw new Error("syncCollisionBoundsIntoManifest requires existingManifest");
+  }
+  const kartsDir = path.join(assetsDir, "karts");
+  if (!fs.existsSync(kartsDir) || !fs.statSync(kartsDir).isDirectory()) {
+    throw new Error(`Missing karts/ directory in assets directory: ${assetsDir}`);
+  }
+  const nextKartsByIdHash = { ...(existingManifest.kartsByIdHash || {}) };
+  const boundsMap = new Map();
+  let updatedHashes = 0;
+
+  for (const file of fs.readdirSync(kartsDir).filter((f) => f.endsWith(".json")).sort(compareAscii)) {
+    if (file === "karts-index.json") continue;
+    const kartId = file.slice(0, -".json".length);
+    const doc = JSON.parse(fs.readFileSync(path.join(kartsDir, file), "utf8"));
+    if (!doc || !doc.geometry || doc.geometry.source !== SERVER_COLLISION_BOUNDS_SOURCE) continue;
+    const normBounds = normalizeCollisionBounds(doc.geometry);
+    if (!normBounds) {
+      throw new Error(`Invalid server collision bounds on kart "${kartId}"`);
+    }
+    const idHash = hashKartId(kartId);
+    if (!Object.prototype.hasOwnProperty.call(nextKartsByIdHash, idHash)) {
+      throw new Error(`Server-bounds kart "${kartId}" missing from existing kartsByIdHash`);
+    }
+    boundsMap.set(idHash, { halfWidth: normBounds.halfWidth, halfLength: normBounds.halfLength });
+    const nextPhysSha = hashKartPhysics(doc);
+    if (nextKartsByIdHash[idHash] !== nextPhysSha) {
+      nextKartsByIdHash[idHash] = nextPhysSha;
+      updatedHashes += 1;
+    }
+  }
+
+  const sortedKarts = Object.fromEntries(
+    Object.entries(nextKartsByIdHash).sort(([a], [b]) => compareAscii(a, b))
+  );
+  const sortedBounds = Object.fromEntries(
+    Array.from(boundsMap.entries()).sort(([a], [b]) => compareAscii(a, b))
+  );
+
+  const nextManifest = {
+    ...existingManifest,
+    counts: {
+      ...(existingManifest.counts || {}),
+      karts: Object.keys(sortedKarts).length,
+      kartCollisionBoundsOverrides: boundsMap.size,
+    },
+    kartsByIdHash: sortedKarts,
+  };
+  if (boundsMap.size > 0) {
+    nextManifest.kartCollisionBoundsByIdHash = sortedBounds;
+  } else {
+    delete nextManifest.kartCollisionBoundsByIdHash;
+    delete nextManifest.counts.kartCollisionBoundsOverrides;
+  }
+  return { manifest: nextManifest, boundsCount: boundsMap.size, updatedHashes };
 }
 
 function readNestedField(obj, dottedPath) {
@@ -886,6 +1104,7 @@ function runCli() {
       [
         "Usage:",
         "  node arena/byoa/official-hashes.mjs generate --assets-dir <dir> [--legacy-assets-dir <dir>] --out <file> [--demo-dir <dir>]",
+        "  node arena/byoa/official-hashes.mjs sync-bounds --assets-dir <dir> [--hashes <file>] --out <file>",
         "  node arena/byoa/official-hashes.mjs verify --pack <dir> [--hashes <file>] [--blacklist <file>] [--mode auto|official|demo] [--tolerant] [--allow-banned] [--json]",
       ].join("\n")
     );
@@ -905,6 +1124,26 @@ function runCli() {
     fs.writeFileSync(opts.out, JSON.stringify(manifest, null, 2) + "\n", "utf8");
     console.log(
       `Wrote ${opts.out} (schema=${manifest.schema}, tracks=${manifest.counts.tracks}, kartsByIdHash=${manifest.counts.karts}, legacyTrackAlts=${manifest.counts.legacyTrackAlternates || 0}, legacyKartAlts=${manifest.counts.legacyKartAlternates || 0}, demoPack=${manifest.demoPack ? "yes" : "no"})`
+    );
+    return;
+  }
+
+  if (opts.cmd === "sync-bounds") {
+    if (!opts.assetsDir) {
+      throw new Error("sync-bounds requires --assets-dir <dir>");
+    }
+    const existingManifest = opts.hashes
+      ? JSON.parse(fs.readFileSync(opts.hashes, "utf8"))
+      : loadDefaultOfficialHashes();
+    const outPath = opts.out || opts.hashes || DEFAULT_HASHES_PATH;
+    const { manifest, boundsCount, updatedHashes } = syncCollisionBoundsIntoManifest({
+      existingManifest,
+      assetsDir: opts.assetsDir,
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    console.log(
+      `Synced ${outPath} (bounds=${boundsCount}, updatedKarts=${updatedHashes}, totalKarts=${manifest.counts.karts}, tracks=${manifest.counts.tracks})`
     );
     return;
   }

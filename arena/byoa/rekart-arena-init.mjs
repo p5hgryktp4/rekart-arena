@@ -51,6 +51,7 @@ import {
 import {
   DEFAULT_BLACKLIST_PATH,
   DEFAULT_HASHES_PATH,
+  applyOfficialKartCollisionBounds,
   collectTrackPhysicsComponents,
   evaluateKartBlacklist,
   isExcludedCrossoverTrack,
@@ -517,14 +518,17 @@ export function initFromExtractedPack({
         const kartPath = path.join(kartsSrcDir, file);
         try {
           const kartJson = readJson(kartPath);
-          const physicsOnly = extractPhysicsOnlyKart(kartJson);
-          const check = verifyKartEntry(kartId, kartJson, {
+          const rawPhysicsOnly = extractPhysicsOnlyKart(kartJson);
+          const physicsOnly = applyOfficialKartCollisionBounds(kartId, rawPhysicsOnly, {
+            hashManifest: manifest,
+          }).kart;
+          const check = verifyKartEntry(kartId, physicsOnly, {
             hashManifest: manifest,
             blacklist: bl,
             mode: "official",
             rejectBanned: false,
           });
-          const blEval = evaluateKartBlacklist(kartId, kartJson, bl);
+          const blEval = evaluateKartBlacklist(kartId, physicsOnly, bl);
           if (blEval.banned) {
             bannedKartsExcluded.push({
               kartId,

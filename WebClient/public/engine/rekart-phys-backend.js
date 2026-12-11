@@ -131,6 +131,8 @@ export function s7PacketFloat32(combined, s7Offset) {
  */
 const CONFIG_MAGIC = 0x46434b52; /* "RKCF" */
 const CONFIG_STRUCT_WORDS = 127; /* mode_vec[3] + drift_attach_distance + drift_boost_time_ms */
+const VALID_ACTION_EVENT_IDS = new Set([0, 1, 2, 3, 4, 5, 8]);
+const ACTION_EVENT_QUEUE_CAP = 64;
 
 /* Track-class rail-attach distance: fairy_* tracks use 10 m; every other track
  * keeps the default 4.0 m rail-attach distance. Track ids are authored strings. */
@@ -4152,6 +4154,10 @@ export class rekart_physBackend {
         hasPlayFx,
         hasExceed,
         hasSteerKeys: typeof ex.rekart_phys_step_set_steer_keys === "function",
+        hasActionEvents:
+          typeof ex.rekart_phys_step_begin_action_events === "function" &&
+          typeof ex.rekart_phys_step_clear_action_events === "function" &&
+          typeof ex.rekart_phys_step_push_action_event === "function",
         hasExceedInput: typeof ex.rekart_phys_step_set_exceed_input === "function",
         hasGaugeItems: typeof ex.rekart_phys_step_gauge_items === "function",
         hasRailCurElem: typeof ex.rekart_phys_rail_current_element === "function",
@@ -4257,6 +4263,12 @@ export class rekart_physBackend {
       }
       if (ptrs.hasExceedInput) {
         ex.rekart_phys_step_set_exceed_input(input.exceed ? 1 : 0);
+      }
+      if (input.actionEvents !== undefined && input.actionEvents !== null) {
+        const normalizedEvents = this._normalizeActionEvents(input.actionEvents);
+        this._stageActionEvents(ex, normalizedEvents);
+      } else if (ptrs.hasActionEvents) {
+        ex.rekart_phys_step_clear_action_events();
       }
       const commit = ex.rekart_phys_input_commit_frame() >>> 0;
       if (commit !== 0) fail("input-commit", `rekart_phys_input_commit_frame status ${commit}`);
@@ -4534,6 +4546,9 @@ export class rekart_physBackend {
     if (input.source !== undefined && typeof input.source !== "string") {
       fail("input-invalid", "setInput.source: string required when present");
     }
+    const actionEvents = input.actionEvents === undefined
+      ? null
+      : this._normalizeActionEvents(input.actionEvents);
     return {
       throttle: input.throttle,
       reverse: input.reverse,
@@ -4550,7 +4565,79 @@ export class rekart_physBackend {
       heldInputFlag: input.heldInputFlag === undefined ? null : input.heldInputFlag,
       finished: input.finished,
       source: input.source === undefined ? null : input.source,
+      actionEvents,
     };
+  }
+
+  _normalizeActionEvents(events) {
+    if (!Array.isArray(events)) {
+      fail("input-invalid", "setInput.actionEvents: array required when present");
+    }
+    if (events.length > ACTION_EVENT_QUEUE_CAP) {
+      fail(
+        "action-events-overflow",
+        `setInput.actionEvents: length ${events.length} exceeds cap ${ACTION_EVENT_QUEUE_CAP}`,
+      );
+    }
+    const out = new Array(events.length);
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (!isPlainObject(ev)) {
+        fail("input-invalid", `setInput.actionEvents[${i}]: plain object required`);
+      }
+      if (!Number.isInteger(ev.action) || !VALID_ACTION_EVENT_IDS.has(ev.action)) {
+        fail("input-invalid", `setInput.actionEvents[${i}].action: valid action id required`);
+      }
+      if (typeof ev.down !== "boolean") {
+        fail("input-invalid", `setInput.actionEvents[${i}].down: boolean required`);
+      }
+      let hasTimeMs = false;
+      let timeMs = 0;
+      if (ev.timeMs !== undefined && ev.timeMs !== null) {
+        if (!Number.isInteger(ev.timeMs) || ev.timeMs < 0 || ev.timeMs > 0xFFFFFFFF) {
+          fail("input-invalid", `setInput.actionEvents[${i}].timeMs: non-negative u32 required`);
+        }
+        hasTimeMs = true;
+        timeMs = ev.timeMs;
+      }
+      out[i] = { action: ev.action, down: ev.down, hasTimeMs, timeMs };
+    }
+    return out;
+  }
+
+  _stageActionEvents(ex, actionEvents) {
+    const supported =
+      typeof ex.rekart_phys_step_begin_action_events === "function" &&
+      typeof ex.rekart_phys_step_clear_action_events === "function" &&
+      typeof ex.rekart_phys_step_push_action_event === "function";
+    if (!supported) {
+      if (actionEvents !== null) {
+        fail("action-events-unsupported", "wasm build does not export action event queue");
+      }
+      return;
+    }
+    if (actionEvents === null) {
+      ex.rekart_phys_step_clear_action_events();
+      return;
+    }
+    const beginSt = toU32(ex.rekart_phys_step_begin_action_events());
+    if (beginSt !== 0) {
+      fail("action-events-begin", `rekart_phys_step_begin_action_events status ${beginSt}`);
+    }
+    for (let i = 0; i < actionEvents.length; i += 1) {
+      const ev = actionEvents[i];
+      const pushSt = toU32(
+        ex.rekart_phys_step_push_action_event(
+          ev.action,
+          ev.down ? 1 : 0,
+          ev.hasTimeMs ? 1 : 0,
+          ev.timeMs,
+        ),
+      );
+      if (pushSt !== 0) {
+        fail("action-events-push", `rekart_phys_step_push_action_event[${i}] status ${pushSt}`);
+      }
+    }
   }
 
   setInput(input) {
@@ -4591,6 +4678,7 @@ export class rekart_physBackend {
     if (typeof ex.rekart_phys_step_set_exceed_input === "function") {
       ex.rekart_phys_step_set_exceed_input(input.exceed ? 1 : 0);
     }
+    this._stageActionEvents(ex, input.actionEvents);
     const commit = toU32(ex.rekart_phys_input_commit_frame());
     if (commit !== 0) fail("input-commit", `rekart_phys_input_commit_frame status ${commit}`);
   }
@@ -5084,6 +5172,23 @@ export class rekart_physBackend {
       return { ok: false, reason: "gauge-item-export-missing", spent: 0 };
     }
     return { ok: true, spent: toU32(ex.rekart_phys_step_grant_gauge_item()) };
+  }
+
+  actionQueueStats() {
+    const ex = !this._disposed && this._ex ? this._ex : null;
+    if (!ex || typeof ex.rekart_phys_step_action_event_count !== "function") {
+      return { ok: false, count: 0, overflowCount: 0, dispatchedCount: 0 };
+    }
+    return {
+      ok: true,
+      count: toU32(ex.rekart_phys_step_action_event_count()),
+      overflowCount: typeof ex.rekart_phys_step_action_event_overflow_count === "function"
+        ? toU32(ex.rekart_phys_step_action_event_overflow_count())
+        : 0,
+      dispatchedCount: typeof ex.rekart_phys_step_action_event_dispatched_count === "function"
+        ? toU32(ex.rekart_phys_step_action_event_dispatched_count())
+        : 0,
+    };
   }
 
   /**
