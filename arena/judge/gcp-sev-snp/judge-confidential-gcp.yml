@@ -72,6 +72,7 @@ jobs:
         env:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}
           GCP_ZONE: ${{ vars.GCP_ZONE || 'asia-east1-b' }}
+          CVM_LAUNCH_MODE: ${{ vars.CVM_LAUNCH_MODE || 'confidential-space' }}
           CVM_MACHINE_TYPE: ${{ inputs.machine_type || vars.CVM_MACHINE_TYPE || 'n2d-standard-16' }}
           CVM_SERVICE_ACCOUNT: ${{ secrets.GCP_CVM_SERVICE_ACCOUNT }}
           GCP_KMS_KEY_VERSION: ${{ vars.GCP_KMS_KEY_VERSION }}

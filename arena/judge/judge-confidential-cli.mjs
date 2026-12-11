@@ -340,7 +340,7 @@ export async function downloadGcsPackToDir({
   const rootDest = path.resolve(destDir);
   fs.mkdirSync(rootDest, { recursive: true });
 
-  let downloadedCount = 0;
+  const itemsToDownload = [];
   let pageToken = "";
   do {
     const qs = new URLSearchParams();
@@ -370,7 +370,19 @@ export async function downloadGcsPackToDir({
       if (!norm.ok) {
         throw new Error(`GCS pack object path rejected: ${name}`);
       }
-      const targetPath = resolveContainedFile(rootDest, norm.path);
+      itemsToDownload.push({ name, targetPath: resolveContainedFile(rootDest, norm.path) });
+    }
+    pageToken = typeof listDoc.nextPageToken === "string" ? listDoc.nextPageToken : "";
+  } while (pageToken);
+
+  const parallelLimit = Math.max(1, Math.min(12, itemsToDownload.length || 1));
+  let cursor = 0;
+  let downloadedCount = 0;
+  async function worker() {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= itemsToDownload.length) return;
+      const { name, targetPath } = itemsToDownload[idx];
       const objUrl = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(bucket)}/o/${encodeURIComponent(name)}?alt=media`;
       const objRes = await fetchImpl(
         objUrl,
@@ -389,8 +401,8 @@ export async function downloadGcsPackToDir({
       fs.writeFileSync(targetPath, Buffer.from(ab), { mode: 0o444 });
       downloadedCount += 1;
     }
-    pageToken = typeof listDoc.nextPageToken === "string" ? listDoc.nextPageToken : "";
-  } while (pageToken);
+  }
+  await Promise.all(Array.from({ length: parallelLimit }, () => worker()));
 
   return { ok: true, destDir: rootDest, downloadedCount };
 }
@@ -473,6 +485,7 @@ function decodeJwtPayloadBestEffort(tokenStr) {
 export function collectGcpSevSnpEvidence({
   sevGuestDevice = "/dev/sev-guest",
   snpguestBin = process.env.SNPGUEST_BIN || "snpguest",
+  sevReportBin = process.env.SEV_SNP_REPORT_BIN || "/usr/local/bin/sev-snp-report",
   requestDataHex = null,
   reportFilePath = process.env.SEV_SNP_REPORT_PATH || null,
   vcekCertChainPath = process.env.SEV_SNP_VCEK_CERT_CHAIN_PATH || null,
@@ -485,90 +498,162 @@ export function collectGcpSevSnpEvidence({
     vcekCertChainPem = fs.readFileSync(vcekCertChainPath, "utf8").trim() || null;
   }
 
+  let confidentialSpaceJwt = null;
   let confidentialSpaceClaims = null;
   if (csTokenPath && fs.existsSync(csTokenPath)) {
-    confidentialSpaceClaims = decodeJwtPayloadBestEffort(fs.readFileSync(csTokenPath, "utf8"));
+    const rawJwt = fs.readFileSync(csTokenPath, "utf8").trim();
+    if (rawJwt) {
+      confidentialSpaceJwt = rawJwt;
+      confidentialSpaceClaims = decodeJwtPayloadBestEffort(rawJwt);
+    }
   }
 
+  let rawReportError = null;
   if (reportFilePath && fs.existsSync(reportFilePath)) {
     rawReportBuf = fs.readFileSync(reportFilePath);
   } else if (fs.existsSync(sevGuestDevice)) {
+    const resolvedHelper =
+      sevReportBin && fs.existsSync(sevReportBin) ? sevReportBin : findExecutableInPath("sev-snp-report");
     const resolvedSnpguest = findExecutableInPath(snpguestBin);
-    if (!resolvedSnpguest) {
+    if (!resolvedHelper && !resolvedSnpguest) {
       const err = new Error(
-        `confidential-judge: "${snpguestBin}" binary not found in PATH to query ${sevGuestDevice}; bake snpguest into the image, supply SEV_SNP_REPORT_PATH, or run on GCP Confidential Space`
+        `confidential-judge: neither "${sevReportBin}" nor "${snpguestBin}" binary found to query ${sevGuestDevice}; bake sev-snp-report/snpguest into the image, supply SEV_SNP_REPORT_PATH, or run on GCP Confidential Space`
       );
       err.code = "SNPGUEST_BINARY_MISSING";
-      throw err;
-    }
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-snp-"));
-    try {
-      const reqBuf = Buffer.alloc(64, 0);
-      if (requestDataHex && /^[0-9a-f]{1,128}$/i.test(String(requestDataHex).trim())) {
-        const parsed = Buffer.from(String(requestDataHex).trim(), "hex");
-        parsed.copy(reqBuf, 0, 0, Math.min(64, parsed.length));
-      } else {
-        crypto.randomBytes(32).copy(reqBuf, 0);
-      }
-      const reqPath = path.join(workDir, "request-data.bin");
-      const repPath = path.join(workDir, "report.bin");
-      fs.writeFileSync(reqPath, reqBuf, { mode: 0o600 });
-      execFileSync(resolvedSnpguest, ["report", repPath, reqPath], {
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 15_000,
-      });
-      rawReportBuf = fs.readFileSync(repPath);
+      rawReportError = err;
+    } else {
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-snp-"));
+      try {
+        const reqBuf = Buffer.alloc(64, 0);
+        if (requestDataHex && /^[0-9a-f]{1,128}$/i.test(String(requestDataHex).trim())) {
+          const parsed = Buffer.from(String(requestDataHex).trim(), "hex");
+          parsed.copy(reqBuf, 0, 0, Math.min(64, parsed.length));
+        } else {
+          crypto.randomBytes(32).copy(reqBuf, 0);
+        }
+        const reqPath = path.join(workDir, "request-data.bin");
+        const repPath = path.join(workDir, "report.bin");
+        fs.writeFileSync(reqPath, reqBuf, { mode: 0o600 });
 
-      if (!vcekCertChainPem) {
-        const certDir = path.join(workDir, "certs");
-        fs.mkdirSync(certDir, { recursive: true });
-        try {
-          execFileSync(resolvedSnpguest, ["certificates", "PEM", certDir], {
+        if (resolvedHelper) {
+          try {
+            execFileSync(resolvedHelper, [repPath, reqPath], {
+              stdio: ["ignore", "pipe", "pipe"],
+              timeout: 15_000,
+            });
+            rawReportBuf = fs.readFileSync(repPath);
+          } catch (helperErr) {
+            rawReportError = helperErr;
+          }
+        }
+        if (!rawReportBuf && resolvedSnpguest) {
+          execFileSync(resolvedSnpguest, ["report", repPath, reqPath], {
             stdio: ["ignore", "pipe", "pipe"],
             timeout: 15_000,
           });
-          const pems = [];
-          for (const fname of ["vcek.pem", "ask.pem", "ark.pem"]) {
-            const p = path.join(certDir, fname);
-            if (fs.existsSync(p)) {
-              pems.push(fs.readFileSync(p, "utf8").trim());
-            }
-          }
-          if (pems.length > 0) {
-            vcekCertChainPem = pems.join("\n");
-          }
-        } catch {
-          // Optional if operator supplies VCEK chain separately
+          rawReportBuf = fs.readFileSync(repPath);
+          rawReportError = null;
         }
+
+        if (rawReportBuf && !vcekCertChainPem && resolvedSnpguest) {
+          const certDir = path.join(workDir, "certs");
+          fs.mkdirSync(certDir, { recursive: true });
+          try {
+            execFileSync(resolvedSnpguest, ["certificates", "PEM", certDir], {
+              stdio: ["ignore", "pipe", "pipe"],
+              timeout: 15_000,
+            });
+            const pems = [];
+            for (const fname of ["vcek.pem", "ask.pem", "ark.pem"]) {
+              const p = path.join(certDir, fname);
+              if (fs.existsSync(p)) {
+                pems.push(fs.readFileSync(p, "utf8").trim());
+              }
+            }
+            if (pems.length > 0) {
+              vcekCertChainPem = pems.join("\n");
+            }
+          } catch {
+            // Optional if operator supplies VCEK chain separately
+          }
+        }
+      } catch (execErr) {
+        rawReportError = execErr;
+      } finally {
+        fs.rmSync(workDir, { recursive: true, force: true });
       }
-    } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
     }
   } else {
     const err = new Error(
       `confidential-judge: AMD SEV-SNP hardware device "${sevGuestDevice}" not found and no SEV_SNP_REPORT_PATH provided`
     );
     err.code = "SEV_SNP_DEVICE_UNAVAILABLE";
-    throw err;
+    rawReportError = err;
   }
 
-  const parsed = parseRawSnpReport(rawReportBuf);
-  if (!parsed.policyFlags.debugDisabled) {
-    const err = new Error("confidential-judge: refusing SEV-SNP hardware report with debug enabled");
-    err.code = "DEBUG_ENABLED";
-    throw err;
+  if (rawReportBuf) {
+    const parsed = parseRawSnpReport(rawReportBuf);
+    if (!parsed.policyFlags.debugDisabled) {
+      const err = new Error("confidential-judge: refusing SEV-SNP hardware report with debug enabled");
+      err.code = "DEBUG_ENABLED";
+      throw err;
+    }
+    return {
+      platform: TEE_PLATFORM_AMD_SEV_SNP,
+      attestationSource: confidentialSpaceJwt ? "sev_snp_raw_and_confidential_space_oidc" : "sev_snp_raw",
+      snpReportBase64: rawReportBuf.toString("base64"),
+      launchMeasurementSha384: parsed.launchMeasurementSha384,
+      reportDataHex: parsed.reportDataHex,
+      policyFlags: parsed.policyFlags,
+      vcekCertChainPem,
+      confidentialSpaceJwt,
+      confidentialSpaceClaims,
+      collectedAt: new Date().toISOString(),
+    };
   }
 
-  return {
-    platform: TEE_PLATFORM_AMD_SEV_SNP,
-    snpReportBase64: rawReportBuf.toString("base64"),
-    launchMeasurementSha384: parsed.launchMeasurementSha384,
-    reportDataHex: parsed.reportDataHex,
-    policyFlags: parsed.policyFlags,
-    vcekCertChainPem,
-    confidentialSpaceClaims,
-    collectedAt: new Date().toISOString(),
-  };
+  // On hardened GCP Confidential Space production images, `/dev/sev-guest` is held
+  // exclusively by the Confidential Space container launcher, which provides a
+  // Google-signed hardware attestation JWT at `/run/container_launcher/attestation_verifier_claims_token`.
+  if (confidentialSpaceJwt && confidentialSpaceClaims && typeof confidentialSpaceClaims === "object") {
+    const hwmodel = String(confidentialSpaceClaims.hwmodel || "").trim();
+    const dbgstat = String(confidentialSpaceClaims.dbgstat || "").trim();
+    const secboot = confidentialSpaceClaims.secboot === true;
+    if (dbgstat !== "disabled-since-boot") {
+      const err = new Error(
+        `confidential-judge: refusing Confidential Space token with dbgstat="${dbgstat}" (must be "disabled-since-boot")`
+      );
+      err.code = "DEBUG_ENABLED";
+      throw err;
+    }
+    if (!secboot || !/^GCP_AMD_SEV(_SNP|_ES)?$/.test(hwmodel)) {
+      const err = new Error(
+        `confidential-judge: refusing Confidential Space token (hwmodel="${hwmodel}", secboot=${secboot})`
+      );
+      err.code = "INVALID_CONFIDENTIAL_SPACE_CLAIMS";
+      throw err;
+    }
+    return {
+      platform: TEE_PLATFORM_AMD_SEV_SNP,
+      attestationSource: "gcp_confidential_space_oidc",
+      snpReportBase64: null,
+      launchMeasurementSha384: null,
+      reportDataHex: null,
+      policyFlags: {
+        debugDisabled: true,
+        migrateDisabled: true,
+        smtAllowed: false,
+        secboot: true,
+        hwmodel,
+      },
+      vcekCertChainPem,
+      confidentialSpaceJwt,
+      confidentialSpaceClaims,
+      collectedAt: new Date().toISOString(),
+    };
+  }
+
+  throw rawReportError || new Error("confidential-judge: no AMD SEV-SNP hardware attestation evidence available");
 }
 
 /**
@@ -640,21 +725,7 @@ export async function exchangeConfidentialSpaceTokenForGcpAccessToken({
  *   2. Else if `GCP_KMS_ACCESS_TOKEN` is set -> uses injected federated token.
  *   3. Else -> fetches GCE instance metadata SA token (staging / bring-up mode).
  */
-export async function fetchGcpAccessToken({
-  wipAudience = process.env.GCP_WIP_AUDIENCE || "",
-  csTokenPath = "/run/container_launcher/attestation_verifier_claims_token",
-  fetchImpl = globalThis.fetch,
-} = {}) {
-  const cleanWip = String(wipAudience || "").trim();
-  if (cleanWip) {
-    return exchangeConfidentialSpaceTokenForGcpAccessToken({
-      wipAudience: cleanWip,
-      csTokenPath,
-      fetchImpl,
-    });
-  }
-  const envTok = String(process.env.GCP_KMS_ACCESS_TOKEN || "").trim();
-  if (envTok) return envTok;
+export async function fetchGcpInstanceMetadataToken({ fetchImpl = globalThis.fetch } = {}) {
   let res;
   try {
     res = await fetchImpl(
@@ -680,6 +751,74 @@ export async function fetchGcpAccessToken({
     throw new Error("GCP metadata server returned no access_token");
   }
   return doc.access_token;
+}
+
+export async function fetchGcpSecretManagerSecret({
+  projectId = process.env.GCP_PROJECT || "",
+  secretName,
+  accessTokenProvider = null,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const cleanSecret = String(secretName || "").trim();
+  if (!/^[A-Za-z0-9_-]{1,255}$/.test(cleanSecret)) {
+    throw new Error(`confidential-judge: invalid Secret Manager secret name "${cleanSecret}"`);
+  }
+  let cleanProject = String(projectId || "").trim();
+  if (!cleanProject) {
+    const pRes = await fetchImpl(
+      "http://metadata.google.internal/computeMetadata/v1/project/project-id",
+      withFetchTimeout({ method: "GET", headers: { "Metadata-Flavor": "Google" } })
+    );
+    if (!pRes.ok) {
+      throw new Error(`confidential-judge: failed to read GCP project ID from metadata (HTTP ${pRes.status})`);
+    }
+    cleanProject = (await pRes.text()).trim();
+  }
+  if (!/^[a-z][a-z0-9-]{4,62}$/.test(cleanProject)) {
+    throw new Error(`confidential-judge: invalid GCP project ID "${cleanProject}"`);
+  }
+  const token =
+    typeof accessTokenProvider === "function"
+      ? await accessTokenProvider()
+      : await fetchGcpInstanceMetadataToken({ fetchImpl });
+  const url = `https://secretmanager.googleapis.com/v1/projects/${encodeURIComponent(cleanProject)}/secrets/${encodeURIComponent(cleanSecret)}/versions/latest:access`;
+  const res = await fetchImpl(
+    url,
+    withFetchTimeout({
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    })
+  );
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    const err = new Error(`GCP Secret Manager access failed (HTTP ${res.status}): ${txt.slice(0, 160)}`);
+    if (res.status >= 500 || res.status === 429) err.transient = true;
+    throw err;
+  }
+  const doc = await res.json();
+  const dataB64 = String((doc && doc.payload && doc.payload.data) || "").trim();
+  if (!dataB64) {
+    throw new Error("GCP Secret Manager returned empty secret payload");
+  }
+  return Buffer.from(dataB64, "base64").toString("utf8").trim();
+}
+
+export async function fetchGcpAccessToken({
+  wipAudience = process.env.GCP_WIP_AUDIENCE || "",
+  csTokenPath = "/run/container_launcher/attestation_verifier_claims_token",
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const cleanWip = String(wipAudience || "").trim();
+  if (cleanWip) {
+    return exchangeConfidentialSpaceTokenForGcpAccessToken({
+      wipAudience: cleanWip,
+      csTokenPath,
+      fetchImpl,
+    });
+  }
+  const envTok = String(process.env.GCP_KMS_ACCESS_TOKEN || "").trim();
+  if (envTok) return envTok;
+  return fetchGcpInstanceMetadataToken({ fetchImpl });
 }
 
 export const fetchGcpMetadataAccessToken = (fetchImpl = globalThis.fetch) =>
@@ -1147,6 +1286,9 @@ function assertIndependentMeasurements({ isLegacy, meas256, meas384, target256, 
         err.code = "MEASUREMENT_MISMATCH";
         throw err;
       }
+      if (args.mode === "gcp-sev-snp") {
+        console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
+      }
       return;
     }
     if (HEX_64_RX.test(meas256)) {
@@ -1159,6 +1301,9 @@ function assertIndependentMeasurements({ isLegacy, meas256, meas384, target256, 
         const err = new Error(`confidential-judge: ${label} legacy envelope missing SHA-384 launch measurement`);
         err.code = "MEASUREMENT_MISMATCH";
         throw err;
+      }
+      if (args.mode === "gcp-sev-snp") {
+        console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
       }
       return;
     }
@@ -2443,7 +2588,9 @@ function parseCliArgs(argv) {
     action: "once",
     endpoint: process.env.REKART_ARENA_ENDPOINT || "https://api.arena.rekart.racing",
     secret: process.env.CONFIDENTIAL_JUDGE_SECRET || "",
-    runnerId: process.env.CONFIDENTIAL_JUDGE_RUNNER_ID || `sev-snp-${os.hostname() || "cvm"}`,
+    secretName: process.env.CONFIDENTIAL_SECRET_NAME || "",
+    gcpProject: process.env.GCP_PROJECT || "",
+    runnerId: process.env.CONFIDENTIAL_RUNNER_ID || process.env.CONFIDENTIAL_JUDGE_RUNNER_ID || `sev-snp-${os.hostname() || "cvm"}`,
     kmsKeyVersion: process.env.GCP_KMS_KEY_VERSION || "",
     wipAudience: process.env.GCP_WIP_AUDIENCE || "",
     measurementSha256: process.env.TEE_MEASUREMENT_SHA256 || "",
@@ -2454,15 +2601,19 @@ function parseCliArgs(argv) {
     packGcsUri: process.env.REKART_ARENA_PACK_GCS_URI || "",
     allowSynthetic: false,
     attemptsPerTrack: OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
-    concurrency: Math.max(1, Math.min(8, Math.max(1, os.cpus().length - 1))),
+    concurrency: Number(process.env.CONFIDENTIAL_CONCURRENCY) > 0
+      ? Math.max(1, Math.trunc(Number(process.env.CONFIDENTIAL_CONCURRENCY)))
+      : Math.max(1, Math.min(8, Math.max(1, os.cpus().length - 1))),
     maxSteps: DEFAULT_OFFICIAL_MAX_STEPS,
-    maxJobs: 50,
+    maxJobs: Number(process.env.CONFIDENTIAL_MAX_JOBS) > 0
+      ? Math.max(1, Math.trunc(Number(process.env.CONFIDENTIAL_MAX_JOBS)))
+      : 50,
     pollMs: 10_000,
     dockerImage: process.env.CONFIDENTIAL_JUDGE_DOCKER_IMAGE || null,
     dockerBin: process.env.JUDGE_DOCKER_BIN || "docker",
     tmpfsDir: process.env.CONFIDENTIAL_TMPFS_DIR || CONFIDENTIAL_TMPFS_DEFAULT_DIR,
     allowNonTmpfs: false,
-    publishAttestation: false,
+    publishAttestation: String(process.env.CONFIDENTIAL_PUBLISH_ATTESTATION || "").trim() === "1",
     publishAttestationOnly: false,
     selfTest: false,
     evalLocalTmpfsPath: null,
@@ -2496,6 +2647,8 @@ function parseCliArgs(argv) {
     else if (a === "--frame-nonce" && argv[i + 1]) args.frameNonce = argv[++i];
     else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
     else if (a === "--secret" && argv[i + 1]) args.secret = argv[++i];
+    else if (a === "--secret-name" && argv[i + 1]) args.secretName = argv[++i];
+    else if (a === "--gcp-project" && argv[i + 1]) args.gcpProject = argv[++i];
     else if (a === "--runner-id" && argv[i + 1]) args.runnerId = argv[++i];
     else if (a === "--kms-key-version" && argv[i + 1]) args.kmsKeyVersion = argv[++i];
     else if (a === "--gcp-wip-audience" && argv[i + 1]) args.wipAudience = argv[++i];
@@ -2619,9 +2772,17 @@ async function main() {
   let effectiveMeas256 = String(args.measurementSha256 || "").trim().toLowerCase();
   let effectiveMeas384 = String(args.launchMeasurementSha384 || "").trim().toLowerCase();
   let effectivePackDir = args.packDir;
+  let createdShmPackDir = null;
+  let effectiveSecret = String(args.secret || "").trim();
 
   try {
     if (args.mode === "gcp-sev-snp") {
+      if (!effectiveSecret && args.secretName) {
+        effectiveSecret = await fetchGcpSecretManagerSecret({
+          projectId: args.gcpProject,
+          secretName: args.secretName,
+        });
+      }
       gcpKmsUnwrapper = createGcpCloudKmsUnwrapper({
         kmsKeyVersion: args.kmsKeyVersion,
         wipAudience: args.wipAudience,
@@ -2631,14 +2792,18 @@ async function main() {
         requestDataHex: pubInfo.publicKeySha256,
       });
       if (effectiveMeas384) {
-        if (!HEX_96_RX.test(effectiveMeas384) || !timingSafeHexEqual(effectiveMeas384, hwEvidence.launchMeasurementSha384)) {
+        if (
+          !hwEvidence.launchMeasurementSha384 ||
+          !HEX_96_RX.test(effectiveMeas384) ||
+          !timingSafeHexEqual(effectiveMeas384, hwEvidence.launchMeasurementSha384)
+        ) {
           const err = new Error(
             "confidential-judge: configured --launch-measurement-sha384 does not match live AMD SEV-SNP hardware report"
           );
           err.code = "LAUNCH_MEASUREMENT_MISMATCH";
           throw err;
         }
-      } else {
+      } else if (hwEvidence.launchMeasurementSha384) {
         effectiveMeas384 = hwEvidence.launchMeasurementSha384;
       }
       if (!HEX_64_RX.test(effectiveMeas256)) {
@@ -2646,10 +2811,21 @@ async function main() {
       }
 
       if (args.packGcsUri) {
-        const targetPackDir = effectivePackDir || "/run/pack";
+        let targetPackDir = effectivePackDir;
+        if (!targetPackDir) {
+          try {
+            fs.accessSync("/dev/shm", fs.constants.W_OK);
+            targetPackDir = path.join("/dev/shm", `rekart-pack-${process.pid}`);
+            createdShmPackDir = targetPackDir;
+          } catch {
+            targetPackDir = "/run/pack";
+          }
+        }
         await downloadGcsPackToDir({
           packGcsUri: args.packGcsUri,
           destDir: targetPackDir,
+          accessTokenProvider: () =>
+            fetchGcpAccessToken({ wipAudience: args.wipAudience }).catch(() => fetchGcpInstanceMetadataToken()),
         });
         effectivePackDir = targetPackDir;
       }
@@ -2657,13 +2833,15 @@ async function main() {
       if (args.publishAttestation) {
         await publishConfidentialAttestation({
           endpoint: args.endpoint,
-          secret: args.secret,
+          secret: effectiveSecret,
           attestationPayload: {
             platform: TEE_PLATFORM_AMD_SEV_SNP,
+            attestationSource: hwEvidence.attestationSource || "sev_snp_raw",
             measurementSha256: effectiveMeas256,
-            launchMeasurementSha384: effectiveMeas384,
+            ...(effectiveMeas384 ? { launchMeasurementSha384: effectiveMeas384 } : {}),
             publicKeyPem: pubInfo.publicKeyPem,
-            snpReportBase64: hwEvidence.snpReportBase64,
+            ...(hwEvidence.snpReportBase64 ? { snpReportBase64: hwEvidence.snpReportBase64 } : {}),
+            ...(hwEvidence.confidentialSpaceJwt ? { confidentialSpaceJwt: hwEvidence.confidentialSpaceJwt } : {}),
             vcekCertChainPem: hwEvidence.vcekCertChainPem,
             seasonId: args.seasonId,
             keyMode: TEE_SEASON_KEY_MODE,
@@ -2686,10 +2864,12 @@ async function main() {
             JSON.stringify({
               ok: true,
               published: true,
+              attestationSource: hwEvidence.attestationSource,
               measurementSha256: effectiveMeas256,
-              launchMeasurementSha384: effectiveMeas384,
+              launchMeasurementSha384: effectiveMeas384 || null,
             })
           );
+          console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
           return;
         }
       }
@@ -2737,7 +2917,7 @@ async function main() {
       runConfidentialJudgeCycle({
         mode: args.mode,
         endpoint: args.endpoint,
-        secret: args.secret,
+        secret: effectiveSecret,
         runnerId: args.runnerId,
         enclave,
         seasonKeyVault,
@@ -2772,6 +2952,9 @@ async function main() {
           );
         }
       }
+      if (args.mode === "gcp-sev-snp") {
+        console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
+      }
       return;
     }
 
@@ -2796,6 +2979,14 @@ async function main() {
       }
     }
   } finally {
+    effectiveSecret = "";
+    if (createdShmPackDir) {
+      try {
+        fs.rmSync(createdShmPackDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort tmpfs cleanup
+      }
+    }
     if (enclave) enclave.destroy();
     if (seasonKeyVault) seasonKeyVault.destroy();
   }
@@ -2805,6 +2996,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   main().catch((err) => {
     console.error("FAIL judge-confidential-cli:", err.message || err);
+    console.log("REKART_CONFIDENTIAL_BATCH_STATUS=FAIL");
     process.exit(1);
   });
 }

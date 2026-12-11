@@ -4564,6 +4564,121 @@ async function main() {
     const confQueuePostPurge = JSON.parse(confKv._map.get(JUDGE_QUEUE_CONFIDENTIAL_KEY) || "[]");
     assert.equal(confQueuePostPurge.length, 0, "Team purge must clean judge_queue:confidential");
 
+    // 23b. Confidential Space OIDC RS256 JWT attestation publish (when /dev/sev-guest is launcher-held)
+    {
+      const csKeyPair = await crypto.webcrypto.subtle.generateKey(
+        {
+          name: "RSASSA-PKCS1-v1_5",
+          modulusLength: 2048,
+          publicExponent: new Uint8Array([1, 0, 1]),
+          hash: "SHA-256",
+        },
+        true,
+        ["sign", "verify"]
+      );
+      const csJwk = await crypto.webcrypto.subtle.exportKey("jwk", csKeyPair.publicKey);
+      csJwk.kid = "cs-test-kid-1";
+      csJwk.use = "sig";
+      csJwk.alg = "RS256";
+      const b64u = (buf) =>
+        Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const signCsJwt = async (claims) => {
+        const h = b64u(JSON.stringify({ alg: "RS256", kid: "cs-test-kid-1", typ: "JWT" }));
+        const p = b64u(JSON.stringify(claims));
+        const sig = await crypto.webcrypto.subtle.sign(
+          "RSASSA-PKCS1-v1_5",
+          csKeyPair.privateKey,
+          Buffer.from(`${h}.${p}`, "utf8")
+        );
+        return `${h}.${p}.${b64u(new Uint8Array(sig))}`;
+      };
+      const csEnv = { ...confBaseEnv, __TEST_CS_JWKS: { keys: [csJwk] } };
+      const csFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), csEnv, confNow);
+      const nowSec = Math.floor(confNow / 1000);
+      const validClaims = {
+        iss: "https://confidentialcomputing.googleapis.com",
+        iat: nowSec - 10,
+        exp: nowSec + 3600,
+        hwmodel: "GCP_AMD_SEV_SNP",
+        secboot: true,
+        dbgstat: "disabled-since-boot",
+        swname: "CONFIDENTIAL_SPACE",
+        submods: { container: { image_digest: `sha256:${liveMeas256}` } },
+      };
+
+      const validCsJwt = await signCsJwt(validClaims);
+      const csPubOk = await csFetch("https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          publicKeyPem: realAtt.pkTeePem,
+          confidentialSpaceJwt: validCsJwt,
+          policyFlags: { debugDisabled: true },
+        }),
+      });
+      assert.equal(csPubOk.status, 200);
+      const csPubDoc = await csPubOk.json();
+      assert.equal(csPubDoc.attestation.attestationSource, "kv_gcp_confidential_space_live");
+      assert.equal(csPubDoc.attestation.confidentialSpaceClaims.hwmodel, "GCP_AMD_SEV_SNP");
+
+      // GET /v1/attestation must expose verbatim Google-signed confidentialSpaceJwt
+      const csAttGet = await csFetch("https://api.arena.rekart.racing/v1/attestation?nonce=csnonce01");
+      assert.equal(csAttGet.status, 200);
+      const csAttDoc = await csAttGet.json();
+      assert.equal(csAttDoc.confidentialSpaceJwt, validCsJwt);
+      assert.equal(csAttDoc.attestationSource, "kv_gcp_confidential_space_live");
+
+      // Negative 1: tampered signature rejected
+      const badSigJwt = `${validCsJwt.slice(0, -4)}AAAA`;
+      const badSigRes = await csFetch("https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          publicKeyPem: realAtt.pkTeePem,
+          confidentialSpaceJwt: badSigJwt,
+        }),
+      });
+      assert.equal(badSigRes.status, 400);
+      assert.equal((await badSigRes.json()).code, "CS_JWT_SIGNATURE_INVALID");
+
+      // Negative 2: mismatched container image_digest rejected
+      const wrongDigestJwt = await signCsJwt({
+        ...validClaims,
+        submods: { container: { image_digest: `sha256:${"0".repeat(64)}` } },
+      });
+      const wrongDigRes = await csFetch("https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          publicKeyPem: realAtt.pkTeePem,
+          confidentialSpaceJwt: wrongDigestJwt,
+        }),
+      });
+      assert.equal(wrongDigRes.status, 400);
+      assert.equal((await wrongDigRes.json()).code, "CS_IMAGE_DIGEST_MISMATCH");
+
+      // Negative 3: debug-enabled Confidential Space image rejected
+      const debugCsJwt = await signCsJwt({ ...validClaims, dbgstat: "enabled" });
+      const debugCsRes = await csFetch("https://api.arena.rekart.racing/v1/judge/confidential/attestation/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${confSecret}` },
+        body: JSON.stringify({
+          platform: "amd-sev-snp",
+          measurementSha256: liveMeas256,
+          publicKeyPem: realAtt.pkTeePem,
+          confidentialSpaceJwt: debugCsJwt,
+        }),
+      });
+      assert.equal(debugCsRes.status, 400);
+      assert.equal((await debugCsRes.json()).code, "DEBUG_ENABLED");
+    }
+
     realEnclave.destroy();
 
     console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops)");

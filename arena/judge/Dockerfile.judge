@@ -36,7 +36,19 @@
 #     --user=65532:65532 \
 #     rekart-judge:pinned
 
+FROM gcc:13.3.0-bookworm AS sev-snp-helper-builder
+COPY arena/judge/sev-snp-report.c /tmp/sev-snp-report.c
+RUN gcc -O2 -Wall -Wextra -Werror -s -o /tmp/sev-snp-report /tmp/sev-snp-report.c
+
 FROM node:22.14.0-bookworm-slim
+
+# GCP Confidential Space launch policy labels:
+#   - Strictly allowlists non-secret runtime config env vars (blocks NODE_OPTIONS, LD_PRELOAD, PATH).
+#   - Allows tee-cmd to select judge-confidential-cli.mjs while preserving sandbox-worker.mjs default.
+#   - Redirects non-sensitive status sentinels to serial/Cloud Logging (zero plaintext is ever logged).
+LABEL "tee.launch_policy.allow_cmd_override"="true" \
+      "tee.launch_policy.log_redirect"="always" \
+      "tee.launch_policy.allow_env_override"="CONFIDENTIAL_JUDGE_MODE,REKART_ARENA_ENDPOINT,GCP_PROJECT,GCP_KMS_KEY_VERSION,GCP_WIP_AUDIENCE,TEE_MEASUREMENT_SHA256,CONFIDENTIAL_SECRET_NAME,REKART_ARENA_PACK_GCS_URI,REKART_ARENA_PACK_DIR,CONFIDENTIAL_PUBLISH_ATTESTATION,CONFIDENTIAL_MAX_JOBS,CONFIDENTIAL_CONCURRENCY,CONFIDENTIAL_BATCH_ID,CONFIDENTIAL_RUNNER_ID"
 
 ARG SOURCE_DATE_EPOCH=1735689600
 ARG INSTALL_ONNXRUNTIME=1
@@ -79,6 +91,7 @@ WORKDIR /app
 # Copy strictly the judge modules, ONNX audit/runtime bridge, WASI sampler runtime,
 # BYOA metadata/hashes/track runtime, weekly track registry, headless physics/geometry/KSV
 # contracts, and SIMD128 BVH + physics WASM binaries (zero secrets, zero tests, zero api/).
+COPY --from=sev-snp-helper-builder --chown=root:rekart --chmod=0555 /tmp/sev-snp-report /usr/local/bin/sev-snp-report
 COPY --chown=root:rekart --chmod=0444 arena/judge/judge-confidential-cli.mjs /app/arena/judge/judge-confidential-cli.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/judge-runner-cli.mjs /app/arena/judge/judge-runner-cli.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/matchmaker.mjs /app/arena/judge/matchmaker.mjs

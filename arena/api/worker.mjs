@@ -1752,6 +1752,170 @@ function parseRawSnpReportBytes(repBytes) {
   };
 }
 
+function base64UrlToBytes(b64url) {
+  const clean = String(b64url || "").trim().replace(/-/g, "+").replace(/_/g, "/");
+  const pad = clean.length % 4 === 0 ? "" : "=".repeat(4 - (clean.length % 4));
+  return base64ToBytes(clean + pad);
+}
+
+async function verifyConfidentialSpaceJwt({
+  jwt,
+  expectedMeasurementSha256,
+  env,
+  nowMs = Date.now(),
+}) {
+  const cleanJwt = String(jwt || "").trim();
+  if (!cleanJwt || cleanJwt.length > 32 * 1024) {
+    return { ok: false, code: "INVALID_CS_JWT", error: "confidentialSpaceJwt must be a non-empty JWT (<= 32 KiB)" };
+  }
+  const parts = cleanJwt.split(".");
+  if (parts.length !== 3) {
+    return { ok: false, code: "INVALID_CS_JWT", error: "confidentialSpaceJwt must have 3 dot-separated segments" };
+  }
+  let header;
+  let payload;
+  let sigBytes;
+  try {
+    header = JSON.parse(new TextDecoder().decode(base64UrlToBytes(parts[0])));
+    payload = JSON.parse(new TextDecoder().decode(base64UrlToBytes(parts[1])));
+    sigBytes = base64UrlToBytes(parts[2]);
+  } catch {
+    return { ok: false, code: "INVALID_CS_JWT", error: "confidentialSpaceJwt segments are not valid base64url JSON" };
+  }
+  if (!header || header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    return { ok: false, code: "INVALID_CS_JWT", error: "confidentialSpaceJwt header must specify alg=RS256 and kid" };
+  }
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, code: "INVALID_CS_JWT", error: "confidentialSpaceJwt payload must be a JSON object" };
+  }
+  if (payload.iss !== "https://confidentialcomputing.googleapis.com") {
+    return {
+      ok: false,
+      code: "INVALID_CS_ISSUER",
+      error: `confidentialSpaceJwt iss must be https://confidentialcomputing.googleapis.com (got "${payload.iss}")`,
+    };
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  if (!Number.isFinite(Number(payload.exp)) || Number(payload.exp) <= nowSec - 60) {
+    return { ok: false, code: "CS_JWT_EXPIRED", error: "confidentialSpaceJwt is expired" };
+  }
+  if (payload.dbgstat !== "disabled-since-boot") {
+    return {
+      ok: false,
+      code: "DEBUG_ENABLED",
+      error: `Confidential Space dbgstat must be "disabled-since-boot" (got "${payload.dbgstat}")`,
+    };
+  }
+  if (payload.secboot !== true) {
+    return { ok: false, code: "SECBOOT_DISABLED", error: "Confidential Space secboot must be true" };
+  }
+  const hwmodel = String(payload.hwmodel || "").trim();
+  if (!/^GCP_AMD_SEV(_SNP|_ES)?$/.test(hwmodel)) {
+    return {
+      ok: false,
+      code: "INVALID_HWMODEL",
+      error: `Confidential Space hwmodel must be GCP_AMD_SEV(_SNP) (got "${hwmodel}")`,
+    };
+  }
+  const tokenImageDigest = String(
+    (payload.submods && payload.submods.container && payload.submods.container.image_digest) || ""
+  )
+    .trim()
+    .toLowerCase();
+  const expectedPrefixed = `sha256:${String(expectedMeasurementSha256 || "").toLowerCase()}`;
+  if (!tokenImageDigest || !constantTimeHexEqual(tokenImageDigest.replace(/^sha256:/, ""), expectedMeasurementSha256) || tokenImageDigest !== expectedPrefixed) {
+    return {
+      ok: false,
+      code: "CS_IMAGE_DIGEST_MISMATCH",
+      error: `Confidential Space image_digest "${tokenImageDigest}" does not match declared measurementSha256`,
+    };
+  }
+
+  // Resolve Google Confidential Computing OIDC JWKS (with test override support)
+  let jwksDoc = null;
+  if (env && env.__TEST_CS_JWKS) {
+    jwksDoc = typeof env.__TEST_CS_JWKS === "string" ? JSON.parse(env.__TEST_CS_JWKS) : env.__TEST_CS_JWKS;
+  } else {
+    try {
+      const discRes = await fetch("https://confidentialcomputing.googleapis.com/.well-known/openid-configuration", {
+        headers: { Accept: "application/json" },
+      });
+      if (!discRes.ok) {
+        return { ok: false, code: "CS_JWKS_FETCH_FAILED", error: `OIDC discovery failed (HTTP ${discRes.status})` };
+      }
+      const disc = await discRes.json();
+      const jwksUri = String((disc && disc.jwks_uri) || "").trim();
+      if (!jwksUri.startsWith("https://")) {
+        return { ok: false, code: "CS_JWKS_FETCH_FAILED", error: "OIDC discovery returned invalid jwks_uri" };
+      }
+      const jwksRes = await fetch(jwksUri, { headers: { Accept: "application/json" } });
+      if (!jwksRes.ok) {
+        return { ok: false, code: "CS_JWKS_FETCH_FAILED", error: `JWKS fetch failed (HTTP ${jwksRes.status})` };
+      }
+      jwksDoc = await jwksRes.json();
+    } catch (err) {
+      return {
+        ok: false,
+        code: "CS_JWKS_FETCH_FAILED",
+        error: `Failed to fetch Confidential Space JWKS: ${(err && err.message) || err}`,
+      };
+    }
+  }
+
+  const keys = jwksDoc && Array.isArray(jwksDoc.keys) ? jwksDoc.keys : [];
+  const jwk = keys.find((k) => k && k.kid === header.kid && k.kty === "RSA");
+  if (!jwk) {
+    return {
+      ok: false,
+      code: "CS_JWKS_KID_NOT_FOUND",
+      error: `Signing key kid="${header.kid}" not found in Google Confidential Space JWKS`,
+    };
+  }
+
+  try {
+    const pubKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", pubKey, sigBytes, signingInput);
+    if (!valid) {
+      return { ok: false, code: "CS_JWT_SIGNATURE_INVALID", error: "Confidential Space JWT RS256 signature verification failed" };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      code: "CS_JWT_SIGNATURE_INVALID",
+      error: `Confidential Space JWT verification error: ${(err && err.message) || err}`,
+    };
+  }
+
+  return {
+    ok: true,
+    claims: {
+      iss: payload.iss,
+      hwmodel,
+      secboot: true,
+      dbgstat: payload.dbgstat,
+      swname: payload.swname || null,
+      swversion: payload.swversion || null,
+      imageDigest: tokenImageDigest,
+      iat: payload.iat || null,
+      exp: payload.exp || null,
+    },
+    policyFlags: {
+      debugDisabled: true,
+      migrateDisabled: true,
+      smtAllowed: false,
+      secboot: true,
+      hwmodel,
+    },
+  };
+}
+
 async function buildSignedAttestationFromLiveSnapshot(env, snapshot, nonce, nowMs = Date.now()) {
   const signerPkcs8B64 = String(env.ATTESTATION_SIGNER_PKCS8_B64 || "").trim();
   if (!signerPkcs8B64 || !snapshot || typeof snapshot !== "object") {
@@ -1812,12 +1976,14 @@ async function buildSignedAttestationFromLiveSnapshot(env, snapshot, nonce, nowM
     ...body,
     publicKeyPem: pkTeePem,
     snpReportBase64: snapshot.snpReportBase64 || null,
+    ...(snapshot.confidentialSpaceJwt ? { confidentialSpaceJwt: snapshot.confidentialSpaceJwt } : {}),
+    ...(snapshot.confidentialSpaceClaims ? { confidentialSpaceClaims: snapshot.confidentialSpaceClaims } : {}),
     vcekCertChainPem: snapshot.vcekCertChainPem || null,
     keyAttestation: snapshot.keyAttestation || null,
     ...(snapshot.seasonId ? { seasonId: snapshot.seasonId } : {}),
     ...(snapshot.keyMode ? { keyMode: snapshot.keyMode } : {}),
     publishedAt: snapshot.publishedAt || null,
-    attestationSource: "kv_sev_snp_live",
+    attestationSource: snapshot.attestationSource || "kv_sev_snp_live",
     signatureAlg: "ed25519",
     signerKeyId: String(env.ATTESTATION_KEY_ID || "rekart-arena-gateway-v1"),
     signatureBase64,
@@ -6932,38 +7098,88 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       body.snpReportBase64 !== undefined && body.snpReportBase64 !== null
         ? String(body.snpReportBase64).trim()
         : "";
-    if (!rawRep || rawRep.length > 16 * 1024) {
+    const rawCsJwt =
+      body.confidentialSpaceJwt !== undefined && body.confidentialSpaceJwt !== null
+        ? String(body.confidentialSpaceJwt).trim()
+        : "";
+
+    if (!rawRep && !rawCsJwt) {
       return jsonResponse(
         {
           ok: false,
           code: "INVALID_SNP_REPORT",
-          error: "Valid AMD SEV-SNP snpReportBase64 (>= 1184 raw bytes, <= 16 KiB base64) is required",
+          error:
+            "Hardware evidence required: provide raw AMD SEV-SNP snpReportBase64 (>= 1184 bytes) and/or Google Confidential Space confidentialSpaceJwt",
         },
         400
       );
     }
-    let repBytes;
-    try {
-      repBytes = base64ToBytes(rawRep);
-    } catch {
-      return jsonResponse({ ok: false, code: "INVALID_SNP_REPORT", error: "snpReportBase64 is not valid base64" }, 400);
+
+    let parsedSnp = null;
+    let snpReportBase64 = null;
+    let effectiveLaunch384 = rawLaunch384 || null;
+    if (rawRep) {
+      if (rawRep.length > 16 * 1024) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_SNP_REPORT",
+            error: "Valid AMD SEV-SNP snpReportBase64 (>= 1184 raw bytes, <= 16 KiB base64) is required",
+          },
+          400
+        );
+      }
+      let repBytes;
+      try {
+        repBytes = base64ToBytes(rawRep);
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_SNP_REPORT", error: "snpReportBase64 is not valid base64" }, 400);
+      }
+      parsedSnp = parseRawSnpReportBytes(repBytes);
+      if (!parsedSnp.ok) {
+        return jsonResponse({ ok: false, code: parsedSnp.code, error: parsedSnp.error }, 400);
+      }
+      if (rawLaunch384 && !constantTimeHexEqual(rawLaunch384, parsedSnp.launchMeasurementSha384)) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "SNP_MEASUREMENT_MISMATCH",
+            error: "Declared launchMeasurementSha384 does not match raw AMD SEV-SNP report bytes 144..192",
+          },
+          400
+        );
+      }
+      effectiveLaunch384 = rawLaunch384 || parsedSnp.launchMeasurementSha384;
+      snpReportBase64 = rawRep;
     }
-    const parsedSnp = parseRawSnpReportBytes(repBytes);
-    if (!parsedSnp.ok) {
-      return jsonResponse({ ok: false, code: parsedSnp.code, error: parsedSnp.error }, 400);
+
+    let verifiedCs = null;
+    let confidentialSpaceJwt = null;
+    if (rawCsJwt) {
+      verifiedCs = await verifyConfidentialSpaceJwt({
+        jwt: rawCsJwt,
+        expectedMeasurementSha256: measurementSha256,
+        env,
+        nowMs,
+      });
+      if (!verifiedCs.ok) {
+        return jsonResponse({ ok: false, code: verifiedCs.code, error: verifiedCs.error }, 400);
+      }
+      confidentialSpaceJwt = rawCsJwt;
     }
-    if (rawLaunch384 && !constantTimeHexEqual(rawLaunch384, parsedSnp.launchMeasurementSha384)) {
-      return jsonResponse(
-        {
-          ok: false,
-          code: "SNP_MEASUREMENT_MISMATCH",
-          error: "Declared launchMeasurementSha384 does not match raw AMD SEV-SNP report bytes 144..192",
-        },
-        400
-      );
-    }
-    const effectiveLaunch384 = rawLaunch384 || parsedSnp.launchMeasurementSha384;
-    const snpReportBase64 = rawRep;
+
+    const effectivePolicyFlags = parsedSnp
+      ? {
+          ...parsedSnp.policyFlags,
+          ...(verifiedCs ? { secboot: true, hwmodel: verifiedCs.claims.hwmodel } : {}),
+        }
+      : verifiedCs.policyFlags;
+    const effectiveSource =
+      snpReportBase64 && confidentialSpaceJwt
+        ? "kv_sev_snp_and_confidential_space_live"
+        : confidentialSpaceJwt
+          ? "kv_gcp_confidential_space_live"
+          : "kv_sev_snp_live";
     let vcekCertChainPem = null;
     if (body.vcekCertChainPem !== undefined && body.vcekCertChainPem !== null && body.vcekCertChainPem !== "") {
       const cleanCert = normalizePem(body.vcekCertChainPem);
@@ -6999,14 +7215,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const pkTeeSha256 = await sha256Hex(keyCheck.pem);
     const snapshot = {
       platform: TEE_PLATFORM_AMD_SEV_SNP,
+      attestationSource: effectiveSource,
       measurementSha256,
-      launchMeasurementSha384: effectiveLaunch384,
+      ...(effectiveLaunch384 ? { launchMeasurementSha384: effectiveLaunch384 } : {}),
       publicKeyPem: keyCheck.pem,
       pkTeeSha256,
       modulusLength: keyCheck.modulusLength,
       tcbVersion: String(body.tcbVersion || env.TEE_TCB_VERSION || "1.55.0").trim().slice(0, 64),
-      policyFlags: parsedSnp.policyFlags,
-      snpReportBase64,
+      policyFlags: effectivePolicyFlags,
+      ...(snpReportBase64 ? { snpReportBase64 } : {}),
+      ...(confidentialSpaceJwt ? { confidentialSpaceJwt } : {}),
+      ...(verifiedCs ? { confidentialSpaceClaims: verifiedCs.claims } : {}),
       vcekCertChainPem,
       keyAttestation,
       ...(body.seasonId ? { seasonId: String(body.seasonId).trim().slice(0, 64) } : {}),

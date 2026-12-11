@@ -25,11 +25,17 @@ BOOTSTRAP_SCRIPT="${SCRIPT_DIR}/cvm-bootstrap.sh"
 : "${TEE_MEASUREMENT_SHA256:?TEE_MEASUREMENT_SHA256 (64-hex) is required}"
 
 GCP_ZONE="${GCP_ZONE:-asia-east1-b}"
-CVM_MACHINE_TYPE="${CVM_MACHINE_TYPE:-c3d-standard-16}"
+CVM_LAUNCH_MODE="${CVM_LAUNCH_MODE:-confidential-space}"
+CVM_MACHINE_TYPE="${CVM_MACHINE_TYPE:-n2d-standard-16}"
 CVM_PROVISIONING_MODEL="${CVM_PROVISIONING_MODEL:-STANDARD}"
 CVM_BOOT_DISK_SIZE="${CVM_BOOT_DISK_SIZE:-30GB}"
-CVM_IMAGE_FAMILY="${CVM_IMAGE_FAMILY:-cos-stable}"
-CVM_IMAGE_PROJECT="${CVM_IMAGE_PROJECT:-cos-cloud}"
+if [[ "${CVM_LAUNCH_MODE}" == "confidential-space" ]]; then
+  CVM_IMAGE_FAMILY="${CVM_IMAGE_FAMILY:-confidential-space}"
+  CVM_IMAGE_PROJECT="${CVM_IMAGE_PROJECT:-confidential-space-images}"
+else
+  CVM_IMAGE_FAMILY="${CVM_IMAGE_FAMILY:-cos-stable}"
+  CVM_IMAGE_PROJECT="${CVM_IMAGE_PROJECT:-cos-cloud}"
+fi
 ARENA_ENDPOINT="${ARENA_ENDPOINT:-https://api.arena.rekart.racing}"
 CONFIDENTIAL_SECRET_NAME="${CONFIDENTIAL_SECRET_NAME:-rekart-confidential-judge-secret}"
 GCP_WIP_AUDIENCE="${GCP_WIP_AUDIENCE:-}"
@@ -72,6 +78,7 @@ if [[ ! -f "${BOOTSTRAP_SCRIPT}" ]]; then
 fi
 
 # Strict anchored regex validation for ALL parameters BEFORE constructing gcloud args (P0-2)
+assert_regex "CVM_LAUNCH_MODE" "${CVM_LAUNCH_MODE}" '^(confidential-space|cos-stable)$'
 assert_regex "GCP_PROJECT" "${GCP_PROJECT}" '^[a-z][a-z0-9-]{4,62}$'
 assert_regex "GCP_ZONE" "${GCP_ZONE}" '^[a-z]+-[a-z]+[0-9]+-[a-z]$'
 assert_regex "CVM_MACHINE_TYPE" "${CVM_MACHINE_TYPE}" '^(c3d|n2d)-[a-z]+-[0-9]+$'
@@ -161,25 +168,54 @@ assert_no_meta_delims "BATCH_ID" "${BATCH_ID}"
 assert_no_meta_delims "PACK_GCS_URI" "${PACK_GCS_URI}"
 assert_no_meta_delims "GCP_WIP_AUDIENCE" "${GCP_WIP_AUDIENCE}"
 
-METADATA_ITEMS=(
-  "block-project-ssh-keys=true"
-  "enable-oslogin=FALSE"
-  "serial-port-logging-enable=true"
-  "rekart-arena-endpoint=${ARENA_ENDPOINT}"
-  "rekart-kms-key-version=${GCP_KMS_KEY_VERSION}"
-  "rekart-judge-image=${JUDGE_IMAGE_REF}"
-  "rekart-measurement-sha256=${TEE_MEASUREMENT_SHA256}"
-  "rekart-secret-name=${CONFIDENTIAL_SECRET_NAME}"
-  "rekart-publish-attestation=${PUBLISH_ATTESTATION}"
-  "rekart-max-jobs=${MAX_JOBS}"
-  "rekart-concurrency=${CONCURRENCY}"
-  "rekart-batch-id=${BATCH_ID}"
-)
-if [[ -n "${PACK_GCS_URI}" ]]; then
-  METADATA_ITEMS+=("rekart-pack-gcs-uri=${PACK_GCS_URI}")
-fi
-if [[ -n "${GCP_WIP_AUDIENCE}" ]]; then
-  METADATA_ITEMS+=("rekart-wip-audience=${GCP_WIP_AUDIENCE}")
+if [[ "${CVM_LAUNCH_MODE}" == "confidential-space" ]]; then
+  # GCP Confidential Space hardened launch: ZERO custom startup-script, ZERO SSH daemon,
+  # image digest hardware-measured by AMD SEV-SNP + Google Cloud Attestation Service.
+  METADATA_ITEMS=(
+    "serial-port-logging-enable=true"
+    "tee-image-reference=${JUDGE_IMAGE_REF}"
+    "tee-restart-policy=Never"
+    "tee-container-log-redirect=true"
+    'tee-cmd=["/app/arena/judge/judge-confidential-cli.mjs","--mode","gcp-sev-snp","--once","--json"]'
+    "tee-env-CONFIDENTIAL_JUDGE_MODE=gcp-sev-snp"
+    "tee-env-REKART_ARENA_ENDPOINT=${ARENA_ENDPOINT}"
+    "tee-env-GCP_PROJECT=${GCP_PROJECT}"
+    "tee-env-GCP_KMS_KEY_VERSION=${GCP_KMS_KEY_VERSION}"
+    "tee-env-TEE_MEASUREMENT_SHA256=${TEE_MEASUREMENT_SHA256}"
+    "tee-env-CONFIDENTIAL_SECRET_NAME=${CONFIDENTIAL_SECRET_NAME}"
+    "tee-env-CONFIDENTIAL_PUBLISH_ATTESTATION=${PUBLISH_ATTESTATION}"
+    "tee-env-CONFIDENTIAL_MAX_JOBS=${MAX_JOBS}"
+    "tee-env-CONFIDENTIAL_CONCURRENCY=${CONCURRENCY}"
+    "tee-env-CONFIDENTIAL_BATCH_ID=${BATCH_ID}"
+    "tee-env-CONFIDENTIAL_RUNNER_ID=sev-snp-${INSTANCE_NAME}"
+  )
+  if [[ -n "${PACK_GCS_URI}" ]]; then
+    METADATA_ITEMS+=("tee-env-REKART_ARENA_PACK_GCS_URI=${PACK_GCS_URI}")
+  fi
+  if [[ -n "${GCP_WIP_AUDIENCE}" ]]; then
+    METADATA_ITEMS+=("tee-env-GCP_WIP_AUDIENCE=${GCP_WIP_AUDIENCE}")
+  fi
+else
+  METADATA_ITEMS=(
+    "block-project-ssh-keys=true"
+    "enable-oslogin=FALSE"
+    "serial-port-logging-enable=true"
+    "rekart-arena-endpoint=${ARENA_ENDPOINT}"
+    "rekart-kms-key-version=${GCP_KMS_KEY_VERSION}"
+    "rekart-judge-image=${JUDGE_IMAGE_REF}"
+    "rekart-measurement-sha256=${TEE_MEASUREMENT_SHA256}"
+    "rekart-secret-name=${CONFIDENTIAL_SECRET_NAME}"
+    "rekart-publish-attestation=${PUBLISH_ATTESTATION}"
+    "rekart-max-jobs=${MAX_JOBS}"
+    "rekart-concurrency=${CONCURRENCY}"
+    "rekart-batch-id=${BATCH_ID}"
+  )
+  if [[ -n "${PACK_GCS_URI}" ]]; then
+    METADATA_ITEMS+=("rekart-pack-gcs-uri=${PACK_GCS_URI}")
+  fi
+  if [[ -n "${GCP_WIP_AUDIENCE}" ]]; then
+    METADATA_ITEMS+=("rekart-wip-audience=${GCP_WIP_AUDIENCE}")
+  fi
 fi
 METADATA_JOINED="^|^$(IFS='|'; echo "${METADATA_ITEMS[*]}")"
 
@@ -203,8 +239,10 @@ CREATE_CMD=(
   --scopes=https://www.googleapis.com/auth/cloud-platform
   --labels="app=rekart-arena,channel=confidential,tee=amd-sev-snp,ephemeral=true"
   --metadata="${METADATA_JOINED}"
-  --metadata-from-file="startup-script=${BOOTSTRAP_SCRIPT}"
 )
+if [[ "${CVM_LAUNCH_MODE}" != "confidential-space" ]]; then
+  CREATE_CMD+=(--metadata-from-file="startup-script=${BOOTSTRAP_SCRIPT}")
+fi
 
 if [[ "${DRY_RUN}" == "1" ]]; then
   echo "[launch-daily-batch] DRY_RUN=1 — would execute:"
@@ -250,5 +288,5 @@ if printf '%s\n' "${SERIAL_OUT}" | grep -q "REKART_CONFIDENTIAL_BATCH_STATUS=OK"
 fi
 
 echo "ERROR: Confidential batch ${BATCH_ID} did not report REKART_CONFIDENTIAL_BATCH_STATUS=OK." >&2
-printf '%s\n' "${SERIAL_OUT}" | grep -E "rekart-cvm|REKART_CONFIDENTIAL_BATCH_STATUS" | tail -n 30 >&2 || true
+printf '%s\n' "${SERIAL_OUT}" | grep -E "rekart-cvm|confidential-judge|FAIL judge-confidential|REKART_CONFIDENTIAL_BATCH_STATUS|launcher|tee" | tail -n 40 >&2 || true
 exit 1
