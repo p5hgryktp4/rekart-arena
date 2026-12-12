@@ -38,7 +38,7 @@ import {
   extractDatasetFromKsvx,
   trainJsBehavioralCloning,
   writeNpzDataset,
-} from "../starter-kit/02_bc_colab/extract-ksvx-dataset.mjs";
+} from "../starter-kit/02_bc_imitation/extract-ksvx-dataset.mjs";
 import {
   DEFAULT_VECTORS_PATH,
   REPO_ROOT,

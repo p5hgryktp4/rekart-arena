@@ -3,7 +3,7 @@
 ReKart Arena Starter Template 02 — Behavioral Cloning Trainer & ONNX Exporter
 
 Trains a compact 7-bit multi-label racing policy (UP, DOWN, LEFT, RIGHT, SHIFT,
-CTRL, EXCEED_X) on 32-dim observations matching `02_bc_colab/sampler.mjs`,
+CTRL, EXCEED_X) on 32-dim observations matching `02_bc_imitation/sampler.mjs`,
 exports standard ONNX Opset 17 (optional INT8 dynamic quantization), verifies
 Arena v2 Route A hard caps (<= 100M MACs, <= 64 MB package, h_state <= 64 KB), and emits
 a complete `manifest.json` + `sampler.mjs` + `model.onnx` submission directory.
@@ -112,7 +112,7 @@ def masks_to_multilabel(masks: np.ndarray) -> np.ndarray:
 
 
 def make_synthetic_demo_dataset(num_samples: int = 4096, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
-    """Generate a deterministic synthetic demonstration set aligned with 02_bc_colab/sampler.mjs.
+    """Generate a deterministic synthetic demonstration set aligned with 02_bc_imitation/sampler.mjs.
 
     Observation layout (32 floats = 128 bytes):
       [0..17]  : 6 upcoming ego-frame waypoints at [5, 12, 20, 30, 45, 65] m as (fwd/65, lat/25, dz/10)
@@ -275,7 +275,7 @@ def _estimate_body_angvel(
 
 
 def _extract_ksvx_python(ksvx_files: list[Path], car_index: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Pure-Python 32D feature extractor matching 02_bc_colab/sampler.mjs (zero BYOA pack required)."""
+    """Pure-Python 32D feature extractor matching 02_bc_imitation/sampler.mjs (zero BYOA pack required)."""
     obs_list: list[np.ndarray] = []
     mask_list: list[np.ndarray] = []
 
@@ -288,7 +288,7 @@ def _extract_ksvx_python(ksvx_files: list[Path], car_index: int = 0) -> tuple[np
         if len(frames) < 2:
             continue
 
-        # Build centerline polyline matching 02_bc_colab/sampler.mjs & extract-ksvx-dataset.mjs
+        # Build centerline polyline matching 02_bc_imitation/sampler.mjs & extract-ksvx-dataset.mjs
         pts_raw: list[list[float]] = []
         for fr in frames:
             p = [float(fr[1]), float(fr[2]), float(fr[3])]
@@ -627,7 +627,7 @@ def main() -> None:
     )
     parser.add_argument("--synthetic-demo", action="store_true", help="Train on synthetic demo data")
     parser.add_argument("--out", type=Path, default=Path("./submission_bc"), help="Output submission dir")
-    parser.add_argument("--team", type=str, default="bc-colab-starter", help="Team slug")
+    parser.add_argument("--team", type=str, default="bc-starter", help="Team slug")
     parser.add_argument("--engine", type=str, default="rekart_phys", choices=SUPPORTED_ENGINES)
     parser.add_argument("--kart-id", type=str, default="demo_kart", help="Official kartId (no custom params)")
     parser.add_argument("--hidden-dim", type=int, default=128)

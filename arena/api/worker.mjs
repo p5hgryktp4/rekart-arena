@@ -148,7 +148,7 @@ export const ENTRY_TYPES = Object.freeze(["model", "human"]);
 export const HUMAN_SKILL_LEVELS = Object.freeze(["pro", "veteran", "enthusiast"]);
 const VALID_ENTRY_TYPE_SET = new Set(ENTRY_TYPES);
 const VALID_HUMAN_SKILL_SET = new Set(HUMAN_SKILL_LEVELS);
-const SESSION_TTL_SECONDS = 2 * 3600;
+export const SESSION_TTL_SECONDS = 30 * 24 * 3600; // 30 days
 const TEAM_API_TOKEN_TTL_SECONDS = 90 * 24 * 3600;
 const OAUTH_STATE_TTL_SECONDS = 600;
 const OAUTH_EXCHANGE_TTL_SECONDS = 120;
@@ -2937,10 +2937,49 @@ function createKvMultiPartStream(store, blobId, partCount, initialChunk, binPref
   });
 }
 
-function buildPublicLeaderboardPayload({ boardDoc, seasonPhase, board, trackId, tasFilter, scoredSingleTrackIds }) {
+async function resolveOptionalLeaderboardOwnedTeams(req, env, store, nowMs) {
+  const authHeader = String(req.headers.get("Authorization") || "").trim();
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (!match) return null;
+  const token = match[1];
+
+  if (token.startsWith(`${SESSION_TOKEN_PREFIX}.`)) {
+    const sess = await authenticateSessionRequest(req, env, nowMs);
+    if (!sess.ok || !store) return null;
+    const registry = await loadTeamsRegistryKv(store, nowMs);
+    const owned = new Set();
+    for (const t of registry.teams) {
+      if (t && t.seeded !== true && t.ownerHash === sess.ownerHash && t.teamSlug) {
+        owned.add(String(t.teamSlug).toLowerCase());
+      }
+    }
+    return owned.size > 0 ? owned : null;
+  }
+
+  if (token.startsWith(`${TOKEN_PREFIX}.`)) {
+    const auth = await authenticateBearerRequest(req, env, nowMs);
+    if (auth.ok && auth.role === "team" && auth.team) {
+      return new Set([String(auth.team).toLowerCase()]);
+    }
+  }
+
+  return null;
+}
+
+function buildPublicLeaderboardPayload({
+  boardDoc,
+  seasonPhase,
+  board,
+  trackId,
+  tasFilter,
+  scoredSingleTrackIds,
+  ownedTeamKeys = null,
+}) {
   const cleanPhase = String(seasonPhase || "phase0_prep").trim();
-  // Fail-closed: expose exact times ONLY when explicitly running in `phase1_live`.
+  // Fail-closed: expose public exact times ONLY when explicitly running in `phase1_live`.
+  // Before Stage 1, authenticated owners can still view their own teams' finishTimeMs.
   const isWarmup = cleanPhase !== "phase1_live";
+  const ownedSet = ownedTeamKeys instanceof Set && ownedTeamKeys.size > 0 ? ownedTeamKeys : null;
   const rawEntries = boardDoc && Array.isArray(boardDoc.entries) ? boardDoc.entries : [];
   const sortedMatches = rawEntries
     .filter((e) => {
@@ -2971,26 +3010,36 @@ function buildPublicLeaderboardPayload({ boardDoc, seasonPhase, board, trackId, 
   }
 
   const tiered = assignLeaderboardTiers(filtered).entries;
-  const publicEntries = tiered.map((row) =>
-    isWarmup
-      ? {
-          rank: row.rank,
-          tier: row.tier,
-          team: String(row.team || row.teamKey || ""),
-          tasTag: normalizeTasTag(row.tasTag),
-          evaluatedAt: row.evaluatedAt || null,
-        }
-      : {
-          rank: row.rank,
-          tier: row.tier,
-          team: String(row.team || row.teamKey || ""),
-          finishTimeMs: Math.round(Number(row.finishTimeMs)),
-          tasTag: normalizeTasTag(row.tasTag),
-          kartId: row.kartId || null,
-          submissionId: row.submissionId || null,
-          evaluatedAt: row.evaluatedAt || null,
-        }
-  );
+  const publicEntries = tiered.map((row) => {
+    const rowTeamKey = String(row.teamKey || row.team || "").toLowerCase();
+    const isMine = Boolean(ownedSet && rowTeamKey && ownedSet.has(rowTeamKey));
+    if (isWarmup) {
+      return {
+        rank: row.rank,
+        tier: row.tier,
+        team: String(row.team || row.teamKey || ""),
+        ...(isMine
+          ? {
+              finishTimeMs: Math.round(Number(row.finishTimeMs)),
+              isMine: true,
+            }
+          : {}),
+        tasTag: normalizeTasTag(row.tasTag),
+        evaluatedAt: row.evaluatedAt || null,
+      };
+    }
+    return {
+      rank: row.rank,
+      tier: row.tier,
+      team: String(row.team || row.teamKey || ""),
+      finishTimeMs: Math.round(Number(row.finishTimeMs)),
+      ...(isMine ? { isMine: true } : {}),
+      tasTag: normalizeTasTag(row.tasTag),
+      kartId: row.kartId || null,
+      submissionId: row.submissionId || null,
+      evaluatedAt: row.evaluatedAt || null,
+    };
+  });
 
   const trackSet = new Set([DEFAULT_SINGLE_TT_TRACK, ...(Array.isArray(scoredSingleTrackIds) ? scoredSingleTrackIds : [])]);
   return {
@@ -6564,7 +6613,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     return jsonResponse({ ok: true, team, purgedCount, remainingCount: 0, hasMore: false });
   }
 
-  // 8. Public Live Leaderboard (Stage 0 strictly strips exact finishTimeMs / trackResults server-side!)
+  // 8. Public Live Leaderboard (Before Stage 1, strictly strips others' finishTimeMs server-side;
+  //    authenticated owners via sessionToken or team Bearer token still see their own team's finishTimeMs)
   if (req.method === "GET" && pathname === "/v1/leaderboard") {
     const rawBoard = url.searchParams.get("board") || "single_tt";
     const board = normalizeBoardId(rawBoard);
@@ -6591,6 +6641,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
 
     const boardDoc = store ? await kvReadJson(store, leaderboardStorageKey(seasonPhase, board, trackId)) : null;
     const scoredTracks = store ? await kvReadJson(store, scoredTracksStorageKey(seasonPhase)) : null;
+    const hasEntries = Boolean(boardDoc && Array.isArray(boardDoc.entries) && boardDoc.entries.length > 0);
+    const ownedTeamKeys = hasEntries
+      ? await resolveOptionalLeaderboardOwnedTeams(req, env, store, nowMs)
+      : null;
     const payload = buildPublicLeaderboardPayload({
       boardDoc,
       seasonPhase,
@@ -6598,8 +6652,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       trackId,
       tasFilter,
       scoredSingleTrackIds: scoredTracks,
+      ownedTeamKeys,
     });
-    return jsonResponse(payload, 200, { "Cache-Control": "no-store" });
+    return jsonResponse(payload, 200, { "Cache-Control": "no-store", Vary: "Authorization" });
   }
 
   // 9. Judge Runner — Claim next standard submission job (lease-based, auto-reclaims expired leases)

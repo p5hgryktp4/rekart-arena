@@ -27,6 +27,7 @@ import {
   MAX_PACKAGE_BYTES,
   PRIVACY_MODES,
   R2_MULTIPART_CHUNK_BYTES,
+  SESSION_TTL_SECONDS,
   UPLOAD_REQUEST_SCHEMA,
   canonicalizeEmail,
   computeNextConfidentialBatchUtc8,
@@ -35,6 +36,7 @@ import {
   getUtc8DateKey,
   handleArenaApiRequest,
   isValidTeamSlug,
+  mintSessionToken,
   mintTeamApiToken,
   verifyEnvelopeMeasurements,
 } from "./worker.mjs";
@@ -626,6 +628,32 @@ async function main() {
     const sessJson = await sessRes.json();
     assert.equal(sessJson.ok, true);
     assert.ok(sessJson.sessionToken.startsWith("rekart_sess_v1."));
+    assert.equal(SESSION_TTL_SECONDS, 30 * 24 * 3600);
+    const sessExpMs = Date.parse(sessJson.expiresAt);
+    const ttlDeltaMs = sessExpMs - Date.now();
+    assert.ok(
+      ttlDeltaMs > (SESSION_TTL_SECONDS - 60) * 1000 && ttlDeltaMs <= (SESSION_TTL_SECONDS + 60) * 1000,
+      `OAuth sessionToken must default to 30-day TTL (got delta=${ttlDeltaMs}ms)`
+    );
+
+    // Session stays valid 29 days later and expires with 401 SESSION_EXPIRED after 30 days
+    const meDay29 = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/auth/me", {
+        headers: { Authorization: `Bearer ${sessJson.sessionToken}` },
+      }),
+      oauthEnv,
+      sessExpMs - 24 * 3600 * 1000
+    );
+    assert.equal(meDay29.status, 200);
+    const meDay31 = await handleArenaApiRequest(
+      new Request("https://api.arena.rekart.racing/v1/auth/me", {
+        headers: { Authorization: `Bearer ${sessJson.sessionToken}` },
+      }),
+      oauthEnv,
+      sessExpMs + 1000
+    );
+    assert.equal(meDay31.status, 401);
+    assert.equal((await meDay31.json()).code, "SESSION_EXPIRED");
     assert.equal(JSON.stringify(sessJson).includes("secret-alice-gh-login"), false);
 
     const sessReplay = await oauthApi("https://api.arena.rekart.racing/v1/auth/session", {
@@ -964,6 +992,11 @@ async function main() {
     assert.equal(okVerifyJson.ok, true);
     assert.equal(okVerifyJson.authMethod, "email");
     assert.ok(okVerifyJson.sessionToken.startsWith("rekart_sess_v1."));
+    assert.equal(
+      okVerifyJson.expiresAt,
+      new Date((Math.floor(emailNowMs / 1000) + SESSION_TTL_SECONDS) * 1000).toISOString(),
+      "Email OTP sessionToken must default to 30-day TTL"
+    );
 
     const replayVerify = await emailApi("https://api.arena.rekart.racing/v1/auth/email/verify", {
       method: "POST",
@@ -2821,9 +2854,11 @@ async function main() {
     });
 
     // 21e. GET /v1/leaderboard in Stage 0 MUST strip finishTimeMs server-side, preserve display casing & filter AI/TAS
-    const lbWarmupAll = await (
-      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all")
-    ).json();
+    const lbWarmupAllRes = await warmFetch(
+      "https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all"
+    );
+    assert.equal(lbWarmupAllRes.headers.get("Vary"), "Authorization");
+    const lbWarmupAll = await lbWarmupAllRes.json();
     assert.equal(lbWarmupAll.ok, true);
     assert.equal(lbWarmupAll.warmupRankOnly, true);
     assert.equal(lbWarmupAll.count, 2);
@@ -2833,10 +2868,145 @@ async function main() {
     assert.equal(lbWarmupAll.entries[0].tasTag, "TAS");
     assert.equal(lbWarmupAll.entries[0].finishTimeMs, undefined, "Stage 0 MUST strip finishTimeMs server-side!");
     assert.equal(lbWarmupAll.entries[0].submissionId, undefined, "Stage 0 MUST strip submissionId server-side!");
+    assert.equal(lbWarmupAll.entries[0].isMine, undefined, "Anonymous viewer must not get isMine flag");
     assert.equal(lbWarmupAll.entries[1].team, "Apex-Zero"); // preserves display casing from registry
     assert.equal(lbWarmupAll.entries[1].rank, 2);
+    assert.equal(lbWarmupAll.entries[1].finishTimeMs, undefined);
     assert.ok(lbWarmupAll.scoredSingleTrackIds.includes("village_R01"));
     assert.ok(lbWarmupAll.scoredSingleTrackIds.includes("forest_R02"));
+
+    // 21e-2. Pre-Stage-1 own-time visibility: authenticated owner sees ONLY their own team's finishTimeMs!
+    //   (a) Team Bearer token (`rekart_v1.*`) reveals own team only, others stay strictly stripped
+    const lbWarmupTeamTok = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all", {
+        headers: { Authorization: `Bearer ${alphaTok}` },
+      })
+    ).json();
+    assert.equal(lbWarmupTeamTok.warmupRankOnly, true);
+    assert.equal(lbWarmupTeamTok.entries[0].team, "drift-tensor");
+    assert.equal(lbWarmupTeamTok.entries[0].finishTimeMs, undefined, "Other team's time MUST stay hidden");
+    assert.equal(lbWarmupTeamTok.entries[0].isMine, undefined);
+    assert.equal(lbWarmupTeamTok.entries[1].team, "Apex-Zero");
+    assert.equal(lbWarmupTeamTok.entries[1].finishTimeMs, 102400, "Team token owner MUST see own submitted time");
+    assert.equal(lbWarmupTeamTok.entries[1].isMine, true);
+
+    //   (b) Web sessionToken (`rekart_sess_v1.*`) resolves owned teams via registry (and excludes seeded teams!)
+    const ownerAHash = "11111111111111111111111111111111";
+    const ownerBHash = "22222222222222222222222222222222";
+    const sessOwnerA = await mintSessionToken({
+      ownerHash: ownerAHash,
+      secret: warmEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: Math.floor(warmNow / 1000) + 3600,
+    });
+    const sessOwnerB = await mintSessionToken({
+      ownerHash: ownerBHash,
+      secret: warmEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: Math.floor(warmNow / 1000) + 3600,
+    });
+    const sessZeroHash = await mintSessionToken({
+      ownerHash: "00000000000000000000000000000000",
+      secret: warmEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: Math.floor(warmNow / 1000) + 3600,
+    });
+    const sessExpiredA = await mintSessionToken({
+      ownerHash: ownerAHash,
+      secret: warmEnv.API_TOKEN_SIGNING_SECRET,
+      expUnixSec: Math.floor(warmNow / 1000) - 60,
+    });
+
+    // Register a real team for Owner A and score it on village_R01
+    const regOwnerA = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessOwnerA}` },
+        body: JSON.stringify({ team: "OwnerA-Bot", entryType: "model", bio: "owner A", rulesAccepted: true }),
+      })
+    ).json();
+    assert.equal(regOwnerA.ok, true);
+    const subOwnerA = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+      board: "single_tt",
+      trackId: "village_R01",
+      team: "ownera-bot",
+      token: regOwnerA.apiToken,
+      standardPrivacyAcknowledged: true,
+      fetchImpl: warmFetch,
+    });
+    assert.equal(subOwnerA.status, 201);
+    const claimOwnerA = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ runnerId: "mac-mini-2" }),
+      })
+    ).json();
+    assert.equal(claimOwnerA.job.submissionId, subOwnerA.receipt.submissionId);
+    const resOwnerA = await (
+      await warmFetch(`https://api.arena.rekart.racing${claimOwnerA.job.resultUrl}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${warmEnv.JUDGE_RUNNER_SECRET}` },
+        body: JSON.stringify({ passed: true, finishTimeMs: 100500, tasTag: "AI", runnerId: "mac-mini-2" }),
+      })
+    ).json();
+    assert.equal(resOwnerA.ok, true);
+
+    const lbOwnerA = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all", {
+        headers: { Authorization: `Bearer ${sessOwnerA}` },
+      })
+    ).json();
+    assert.equal(lbOwnerA.warmupRankOnly, true);
+    assert.equal(lbOwnerA.count, 3);
+    assert.equal(lbOwnerA.entries[0].team, "drift-tensor");
+    assert.equal(lbOwnerA.entries[0].finishTimeMs, undefined);
+    assert.equal(lbOwnerA.entries[0].isMine, undefined);
+    assert.equal(lbOwnerA.entries[1].team, "OwnerA-Bot");
+    assert.equal(lbOwnerA.entries[1].finishTimeMs, 100500, "Logged-in web owner MUST see own submitted time in Stage 0");
+    assert.equal(lbOwnerA.entries[1].isMine, true);
+    assert.equal(lbOwnerA.entries[2].team, "Apex-Zero");
+    assert.equal(lbOwnerA.entries[2].finishTimeMs, undefined);
+    assert.equal(lbOwnerA.entries[2].isMine, undefined);
+
+    // Owner B (no matching team) sees ZERO times
+    const lbOwnerB = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all", {
+        headers: { Authorization: `Bearer ${sessOwnerB}` },
+      })
+    ).json();
+    assert.equal(lbOwnerB.entries.every((e) => e.finishTimeMs === undefined && e.isMine === undefined), true);
+
+    // Crafted all-zero ownerHash session MUST NOT match seeded teams (seeded:true exclusion)
+    const lbZeroSeed = await (
+      await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all", {
+        headers: { Authorization: `Bearer ${sessZeroHash}` },
+      })
+    ).json();
+    assert.equal(
+      lbZeroSeed.entries.every((e) => e.finishTimeMs === undefined && e.isMine === undefined),
+      true,
+      "Seeded teams must never match a session ownerHash"
+    );
+
+    // Expired / tampered / admin tokens degrade gracefully to HTTP 200 masked public leaderboard (never 401/leak)
+    for (const badAuth of [sessExpiredA, `${sessOwnerA}00`, warmEnv.API_ADMIN_TOKEN, "not-a-valid-token"]) {
+      const badRes = await warmFetch(
+        "https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=all",
+        { headers: { Authorization: `Bearer ${badAuth}` } }
+      );
+      assert.equal(badRes.status, 200);
+      const badDoc = await badRes.json();
+      assert.equal(badDoc.warmupRankOnly, true);
+      assert.equal(badDoc.entries.every((e) => e.finishTimeMs === undefined && e.isMine === undefined), true);
+    }
+
+    // Clean up OwnerA-Bot submission & team record so downstream assertions stay unchanged
+    const delOwnerA = await warmFetch(`https://api.arena.rekart.racing/v1/submissions/${subOwnerA.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${regOwnerA.apiToken}` },
+    });
+    assert.equal(delOwnerA.status, 200);
+    const regBeforeCleanup = JSON.parse(warmKv._map.get("registry:teams:v1"));
+    regBeforeCleanup.teams = regBeforeCleanup.teams.filter((t) => t.teamSlug !== "OwnerA-Bot");
+    warmKv._map.set("registry:teams:v1", JSON.stringify(regBeforeCleanup));
 
     const lbWarmupAi = await (
       await warmFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=ai")
@@ -2845,7 +3015,7 @@ async function main() {
     assert.equal(lbWarmupAi.entries[0].team, "Apex-Zero");
     assert.equal(lbWarmupAi.entries[0].rank, 1);
 
-    // Stage 1 (phase1_live) exposes exact finishTimeMs!
+    // Stage 1 (phase1_live) exposes exact finishTimeMs for everyone and marks owned row with isMine:true
     const p1Env = { ...warmEnv, SEASON_PHASE: "phase1_live" };
     // Copy board key for phase1 verification
     warmKv._map.set(
@@ -2854,14 +3024,18 @@ async function main() {
     );
     const lbP1 = await (
       await handleArenaApiRequest(
-        new Request("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01"),
+        new Request("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01", {
+          headers: { Authorization: `Bearer ${alphaTok}` },
+        }),
         p1Env,
         warmNow
       )
     ).json();
     assert.equal(lbP1.warmupRankOnly, false);
     assert.equal(lbP1.entries[0].finishTimeMs, 98150);
+    assert.equal(lbP1.entries[0].isMine, undefined);
     assert.equal(lbP1.entries[1].finishTimeMs, 102400);
+    assert.equal(lbP1.entries[1].isMine, true);
 
     // Deleting a scored submission removes it cleanly from the leaderboard
     const delScored = await warmFetch(`https://api.arena.rekart.racing/v1/submissions/${subBetaBig.receipt.submissionId}`, {
@@ -3010,7 +3184,8 @@ async function main() {
       ["real-user-team", "veloce_rl", "ZeroBrake99"]
     );
 
-    //   - Fail-closed phase stripping: any non-phase1_live phase (e.g. "before_all") MUST strip finishTimeMs (P2-2)
+    //   - Fail-closed phase stripping: any non-phase1_live phase (e.g. "before_all") MUST strip others' finishTimeMs
+    //     while allowing authenticated owners to view their own submitted time (P2-2)
     const beforeAllEnv = { ...warmEnv, SEASON_PHASE: "before_all" };
     warmKv._map.set("lb:before_all:single_tt:village_R01", warmKv._map.get("lb:phase0_prep:single_tt:village_R01"));
     const lbBeforeAll = await (
@@ -3022,6 +3197,19 @@ async function main() {
     ).json();
     assert.equal(lbBeforeAll.warmupRankOnly, true);
     assert.equal(lbBeforeAll.entries[0].finishTimeMs, undefined);
+    const lbBeforeAllOwner = await (
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01", {
+          headers: { Authorization: `Bearer ${alphaTok}` },
+        }),
+        beforeAllEnv,
+        warmNow
+      )
+    ).json();
+    assert.equal(lbBeforeAllOwner.warmupRankOnly, true);
+    assert.equal(lbBeforeAllOwner.entries[0].team, "Apex-Zero");
+    assert.equal(lbBeforeAllOwner.entries[0].finishTimeMs, 102400);
+    assert.equal(lbBeforeAllOwner.entries[0].isMine, true);
 
     //   - Bounded KV ops on /v1/judge/claim with 30 stale queue entries (P1-5: stays <= 25 KV ops < 50!)
     const backlogKv = makeCountingKv();

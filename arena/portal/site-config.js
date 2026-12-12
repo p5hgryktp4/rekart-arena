@@ -3,13 +3,16 @@
  *
  * Pure ES module (works in Browser and Node with zero dependencies).
  * Overridable via env (`REKART_ARENA_GITHUB_URL`, `REKART_ARENA_SITE_URL`,
- * `REKART_ARENA_DISCORD_URL`, `REKART_ARENA_API_URL`, `REKART_ARENA_VIDEO_URL`)
+ * `REKART_ARENA_DISCORD_URL`, `REKART_ARENA_QQ_GROUP`, `REKART_ARENA_QQ_GROUP_URL`,
+ * `REKART_ARENA_API_URL`, `REKART_ARENA_VIDEO_URL`)
  * or `serve-portal.mjs` CLI flags.
  */
 
 export const DEFAULT_GITHUB_URL = "https://github.com/p5hgryktp4/rekart-arena";
 export const DEFAULT_SITE_URL = "https://arena.rekart.racing";
 export const DEFAULT_DISCORD_URL = "https://discord.gg/drfAbpUkv2";
+export const DEFAULT_QQ_GROUP = "";
+export const DEFAULT_QQ_GROUP_URL = "";
 export const DEFAULT_API_URL = "https://api.arena.rekart.racing";
 export const DEFAULT_OFFICIAL_GAME_URL = "https://popkart.tiancity.com";
 export const DEFAULT_TURNSTILE_SITE_KEY = "";
@@ -18,6 +21,22 @@ export const DEFAULT_VIDEO_URL = "";
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\/+$/, "");
   return cleaned || fallback;
+}
+
+function normalizeQqGroup(raw, fallback) {
+  const cleaned = String(raw ?? fallback ?? "").trim();
+  return /^\d{5,15}$/.test(cleaned) ? cleaned : "";
+}
+
+function normalizeSafeHttpsUrl(raw, fallback) {
+  const cleaned = String(raw ?? fallback ?? "").trim();
+  if (!cleaned) return "";
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
 }
 
 export function resolveSiteConfig(env) {
@@ -40,6 +59,14 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_DISCORD_URL ?? source.discordUrl,
     DEFAULT_DISCORD_URL
   );
+  const qqGroup = normalizeQqGroup(
+    source.REKART_ARENA_QQ_GROUP ?? source.qqGroup,
+    DEFAULT_QQ_GROUP
+  );
+  const qqGroupUrl = normalizeSafeHttpsUrl(
+    source.REKART_ARENA_QQ_GROUP_URL ?? source.qqGroupUrl,
+    DEFAULT_QQ_GROUP_URL
+  );
   const apiUrl = normalizeBaseUrl(
     source.REKART_ARENA_API_URL ?? source.apiUrl,
     DEFAULT_API_URL
@@ -59,6 +86,8 @@ export function resolveSiteConfig(env) {
     githubUrl,
     siteUrl,
     discordUrl,
+    qqGroup,
+    qqGroupUrl,
     apiUrl,
     officialGameUrl,
     turnstileSiteKey,

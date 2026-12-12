@@ -10,7 +10,7 @@
  *   - lidar_1d      (default): `./sampler.mjs` (15-ray 1D lidar fan + kinematics, 36D)
  *   - minimal_state          : `./sampler_minimal_state.mjs` (kinematics + tangent, 16D)
  *   - grid_2d                : `./sampler_2d_grid.mjs` (3x16x16 local BEV grid, 768D)
- *   - waypoints_ego          : `../02_bc_colab/sampler.mjs` (6 ego waypoints + kinematics, 32D)
+ *   - waypoints_ego          : `../02_bc_imitation/sampler.mjs` (6 ego waypoints + kinematics, 32D)
  *   - <custom.mjs>           : any user ESM sampler exporting `precompute` + `sample`
  *
  * Usage:
@@ -52,7 +52,7 @@ export const SAMPLER_PRESETS = Object.freeze({
   lidar_1d: path.resolve(__dirname, "sampler.mjs"),
   minimal_state: path.resolve(__dirname, "sampler_minimal_state.mjs"),
   grid_2d: path.resolve(__dirname, "sampler_2d_grid.mjs"),
-  waypoints_ego: path.resolve(__dirname, "..", "02_bc_colab", "sampler.mjs"),
+  waypoints_ego: path.resolve(__dirname, "..", "02_bc_imitation", "sampler.mjs"),
 });
 
 export function resolveSamplerSpec(samplerInput = null, defaultPreset = "lidar_1d") {

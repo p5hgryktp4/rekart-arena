@@ -74,7 +74,7 @@ node arena/cli/rekart-arena.mjs compare-ksvx \
   --out ./ksvx-diff-report.json
 ```
 
-生成的 `three-way-ghost.ksvx`（以及 `golden/*.ksvx` 本身）均可直接导入本地 3D 回放工坊（`node arena/cli/rekart-arena.mjs dashboard`），同屏逐帧复盘多车轨迹与遥测状态；同时这 10 条 `.ksvx` 也可直接作为行为克隆（BC）入门训练数据（见 [`arena/starter-kit/02_bc_colab/README.md`](../starter-kit/02_bc_colab/README.md)）。
+生成的 `three-way-ghost.ksvx`（以及 `golden/*.ksvx` 本身）均可直接导入本地 3D 回放工坊（`node arena/cli/rekart-arena.mjs dashboard`），同屏逐帧复盘多车轨迹与遥测状态；同时这 10 条 `.ksvx` 也可直接作为行为克隆（BC）入门训练数据（见 [`arena/starter-kit/02_bc_imitation/README.md`](../starter-kit/02_bc_imitation/README.md)）。
 
 > **客户端版本差异提示**：每条黄金 `.ksvx` 均在 `meta` 中记录了 `trackPhysicsSha256` 与 `kartPhysicsSha256`。若你本地安装的官方客户端版本与录制基线略有差异，`compare-ksvx` 会输出非阻断提示，帮助你区分“客户端版本参数变化”与“物理引擎实现差异”。
 

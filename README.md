@@ -119,7 +119,7 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 | Guide / Module | Path | Description |
 |---|---|---|
 | **Submission & Upload Guide** | [`arena/SUBMISSION-GUIDE.md`](./arena/SUBMISSION-GUIDE.md) | Complete `sampler.mjs` / `model.onnx` contract, `prepare` / `upload` CLI, board keys & error codes |
-| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | 4 minimal distinct baseline paradigms (`01_rule_bot`, `02_bc_colab` ego-waypoints, `03_rl_vecenv` with `minimal_state` / `lidar_1d` / `grid_2d` + `--sampler`) |
+| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | 4 minimal distinct baseline paradigms (`01_rule_bot`, `02_bc_imitation` ego-waypoints, `03_rl_vecenv` with `minimal_state` / `lidar_1d` / `grid_2d` + `--sampler`) |
 | **Training Panel & 3D Replay** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser Training Control Panel & Local 3D Replay Studio (`http://127.0.0.1:4180/`, on-demand local official art bridge, TT/battle/ghost, **`.ksvx` import/export** + auxiliary `.ksv` viewing) |
 | **Open `.ksvx` Replay Spec** | [`arena/KSVX-SPEC.md`](./arena/KSVX-SPEC.md) | Versioned (`schema: "ksvx/v1.0"`), arbitrary-frequency & variable-dt 24-field JSON replay/evaluation format, shared codec ([`ksvx-codec.mjs`](./arena/verify-physics/ksvx-codec.mjs)) & cross-engine diff CLI (`compare-ksvx.mjs`) |
 | **BYOA Physics Pack Spec** | [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md) | Zero-key `convert-unpacked.mjs`, canonical SHA-256 verification ([`official-hashes.json`](./arena/byoa/official-hashes.json)), [`track-pools.json`](./arena/byoa/track-pools.json) & [`banned-karts.json`](./arena/byoa/banned-karts.json) |

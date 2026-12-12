@@ -23,7 +23,7 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 | Paradigm | Preset (`--sampler`) | File | Obs Shape / Bytes | Queries Used |
 |---|---|---|---|---|
 | Minimal rule smoke test | — | `01_rule_bot/sampler.mjs` | `16` floats (`64 B`) | Nearest course + 3-ray fan |
-| **1. Ego-Frame Future Waypoints** | `waypoints_ego` | `02_bc_colab/sampler.mjs` | `32` floats (`128 B`) | Cached `routeSections` only (zero rays, zero heightfield) |
+| **1. Ego-Frame Future Waypoints** | `waypoints_ego` | `02_bc_imitation/sampler.mjs` | `32` floats (`128 B`) | Cached `routeSections` only (zero rays, zero heightfield) |
 | **2. Pure 1D Horizontal Lidar** | `lidar_1d` | `03_rl_vecenv/sampler.mjs` | `36` floats (`144 B`) | Single batched 15-ray `queryRaysBatch` (zero heightfield, zero course query) |
 | **3. 2D Local BEV Grid (CNN)** | `grid_2d` | `03_rl_vecenv/sampler_2d_grid.mjs` | `3x16x16 = 768` floats (`3,072 B`) | Heightfield + rays + cached route ribbon (zero RGB textures) |
 | **4. Minimal Kinematics + Tangent** | `minimal_state` | `03_rl_vecenv/sampler_minimal_state.mjs` | `16` floats (`64 B`) | Single `queryCourseNearest` only (zero rays, zero heightfield, zero grid) |
@@ -32,7 +32,7 @@ All RL/training entrypoints (`03_rl_vecenv/vec_env.mjs`, `03_rl_vecenv/train_ppo
 ## Starter Templates & Reference Guides
 
 1. **`01_rule_bot/`** — Minimal deterministic rule-following smoke test (`sampler.mjs` + valid 112-MAC `model.onnx`). Passes `rekart-arena verify` out of the box.
-2. **`02_bc_colab/`** — Behavioral cloning pipeline (`sampler.mjs` ego-frame future waypoints + zero-dependency `extract-ksvx-dataset.mjs` / `rekart-arena bc` + PyTorch `bc_train_and_export.py --ksvx` + `colab_quickstart.ipynb`) that trains directly from the 10 verified golden `.ksvx` replays (`arena/verify-physics/golden/village_R01.ksvx`, etc.) and exports ONNX Opset 17 + optional INT8 quantization.
+2. **`02_bc_imitation/`** — Platform-agnostic local behavioral cloning pipeline (`sampler.mjs` ego-frame future waypoints + zero-dependency Node.js `extract-ksvx-dataset.mjs` / `rekart-arena bc` + standalone PyTorch `bc_train_and_export.py --ksvx`) that trains directly from the 10 verified golden `.ksvx` replays (`arena/verify-physics/golden/village_R01.ksvx`, etc.) and exports ONNX Opset 17 + optional INT8 quantization.
 3. **`03_rl_vecenv/`** — Sampler-pluggable parallel Node.js `vec_env.mjs` driving `N` concurrent live `rekart_phys.wasm` (or BYOE `kartsim`) instances at `16 ms` (`62.5 Hz`) with a minimal progress-only baseline reward, clean PPO baseline `train_ppo.py`, `export_onnx.py`, plus `sampler.mjs` (`lidar_1d`), `sampler_2d_grid.mjs` (`grid_2d`), and `sampler_minimal_state.mjs` (`minimal_state`).
 4. **[KARTSIM-BYOE.md](./KARTSIM-BYOE.md)** — Copyable external KartSim secondary engine wrapper contract & `kartsim:*` separate leaderboard guide.
 5. **[../byoa/BYOA-SCHEMA.md](../byoa/BYOA-SCHEMA.md)** — Complete intermediate BYOA AssetPack schema, canonical SHA-256 verification algorithm, and `--extractor` hook contract.

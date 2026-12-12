@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 "use strict";
 /*
- * Real-time C1 Cubic Hermite + SQUAD interpolation contract for low-rate / KSV
- * `GhostPlayback` (Option 2: preserves raw 10 Hz keyframes, smooth at 60/120/144 Hz).
+ * Real-time C1 Cubic Hermite + SQUAD interpolation contract for KSV-only
+ * `GhostPlayback` (preserves raw 10 Hz keyframes, smooth at 60/120/144 Hz;
+ * non-KSV records stay on pure linear lerp + slerpQuat in auto mode).
  *
  * Pure Node: no browser, no DOM, no WASM.
  */
@@ -61,6 +62,63 @@ async function main() {
     hiRateSamples,
   );
   assert.equal(new player.GhostPlayback(rekartPhysRec).interpolationMode, "linear", "30Hz REKART_PHYS stays linear in auto");
+
+  // Low-rate non-KSV records (50 ms / 100 ms) must stay linear in auto mode (cubic is KSV-only)
+  const lowRate50Samples = linearSamples.map((s, i) => ({ ...s, tMs: i * 50 }));
+  const lowRate50Rec = schema.createGhostRecord(
+    makeRecord(lowRate50Samples, { physicsBackend: "rekart_phys", sampleIntervalMs: 50 }),
+    lowRate50Samples,
+  );
+  assert.equal(
+    new player.GhostPlayback(lowRate50Rec).interpolationMode,
+    "linear",
+    "50ms non-KSV record must stay linear in auto",
+  );
+  const lowRate100NonKsvRec = schema.createGhostRecord(
+    makeRecord(linearSamples, { physicsBackend: "rekart_phys", sampleIntervalMs: 100 }),
+    linearSamples,
+  );
+  assert.equal(
+    new player.GhostPlayback(lowRate100NonKsvRec).interpolationMode,
+    "linear",
+    "100ms non-KSV record must stay linear in auto",
+  );
+
+  // Record carrying `ksvMeta` still auto-selects cubic even without `ksv-original` backend string
+  const ksvMetaRec = schema.createGhostRecord(
+    makeRecord(linearSamples, { physicsBackend: "rekart_phys", sampleIntervalMs: 100 }),
+    linearSamples,
+    { ksvMeta: { format: "rekart-phys-ksv", version: 12 } },
+  );
+  assert.equal(
+    new player.GhostPlayback(ksvMetaRec).interpolationMode,
+    "cubic",
+    "record with ksvMeta must auto-select cubic",
+  );
+
+  // Non-KSV sharp vertical velocity jump stays pure linear (no velocity-Hermite Z dip)
+  const landingSamples = [
+    { tMs: 0, position: [0, 0, 1.55], orientation: [1, 0, 0, 0], velocity: [0, -40, -18], speed: 44, steerAngle: 0, flags: 0 },
+    { tMs: 32, position: [0, -1.28, 0.926], orientation: [1, 0, 0, 0], velocity: [0, -40, -19.0], speed: 44.3, steerAngle: 0, flags: schema.GHOST_FLAGS.grounded },
+    { tMs: 64, position: [0, -2.56, 0.857], orientation: [1, 0, 0, 0], velocity: [0, -40, 4.9], speed: 40.3, steerAngle: 0, flags: schema.GHOST_FLAGS.grounded },
+    { tMs: 96, position: [0, -3.84, 0.91], orientation: [1, 0, 0, 0], velocity: [0, -40, 0.5], speed: 40.0, steerAngle: 0, flags: schema.GHOST_FLAGS.grounded },
+  ];
+  const ksvxLandingPb = new player.GhostPlayback(
+    schema.createGhostRecord(
+      makeRecord(landingSamples, { physicsBackend: "rekart_phys", sampleIntervalMs: 32 }),
+      landingSamples,
+    ),
+  );
+  const ksvxLandingMid = ksvxLandingPb.sample(48);
+  assert.ok(
+    Math.abs(ksvxLandingMid.position[2] - (0.926 + 0.857) * 0.5) < 1e-5,
+    `non-KSV landing midpoint Z must stay pure linear (got ${ksvxLandingMid.position[2]})`,
+  );
+  assert.ok(
+    Math.abs(ksvxLandingMid.velocity[2] - (-19.0 + 4.9) * 0.5) < 1e-4,
+    `non-KSV landing midpoint vz must stay pure linear (got ${ksvxLandingMid.velocity[2]})`,
+  );
+
   assert.equal(
     new player.GhostPlayback(rekartPhysRec, { interpolation: "cubic" }).interpolationMode,
     "cubic",

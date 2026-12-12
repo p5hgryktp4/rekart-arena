@@ -10,18 +10,18 @@
       "version": "2026.12.1",
       "date": "2026-12-11",
       "summary": {
-        "zh": "物理核心新增单帧多事件动作输入队列与帧前边缘派发，完整支持单帧内多次按键脉冲；修正无氮气槽时的手动二段加速触发条件并补齐起步锁控期 Shift+Up 行为对齐；对齐 62 辆车型的官服碰撞尺寸（BYOA 转换/初始化、本地训练与评测机自动同步，零明文车名）；.ksvx 增量扩展至向后兼容的 ksvx/v1.1（可选 frameEvents），支持跨引擎高密键序回放对比。",
-        "en": "Added per-frame multi-event action input queue and pre-step edge dispatch in the physics core for intra-frame key pulses; fixed manual dual-booster triggering with zero held nitro slots and aligned control-lock Shift+Up behavior; aligned official server-calibrated collision bounds for 62 vehicles across BYOA conversion, local training, and judge evaluation (hashed-ID only, zero plaintext kart IDs); extended .ksvx backward-compatibly to ksvx/v1.1 (optional frameEvents) for high-density cross-engine replay comparison.",
-        "ko": "물리 코어에 프레임 내 다중 액션 입력 큐와 스텝 전 엣지 디스패치를 추가해 단일 프레임 내 다중 키 펄스를 지원합니다. 니트로 미보유 시 수동 더블 부스터 발동 조건을 수정하고 스타트 제어 잠금 구간 Shift+Up 동작을 정렬했으며, 62종 차량의 공식 서버 기준 충돌 크기를 BYOA 변환·로컬 훈련·심판 평가에 해시 ID 기반으로 자동 동기화했습니다. 또한 하위 호환 ksvx/v1.1(선택적 frameEvents)로 고밀도 크로스 엔진 리플레이 비교를 지원합니다."
+        "zh": "支持单帧内多次按键输入（用于高精度跨引擎回放对拍，参赛模型仍按 16 ms/步输出 7 键）；修正无氮气槽时的手动双喷触发条件并对齐起步阶段锁控表现；同步 62 辆车型的官方碰撞尺寸；扩展开放录像格式 .ksvx 以支持更高密度的按键序列回放对比。",
+        "en": "Added intra-frame multi-key input support (for high-density cross-engine replay comparison only; competition models still output 7 keys per 16 ms step); fixed manual dual-boost triggering with zero held nitro slots and aligned launch-lock behavior; aligned official collision bounds for 62 karts; extended the open .ksvx format backward-compatibly for high-density key-sequence replay comparison.",
+        "ko": "프레임 내 다중 키 입력을 지원합니다(고정밀 크로스 엔진 리플레이 비교 전용, 대회 모델은 기존과 동일하게 16 ms/스텝당 7키 출력). 부스터 미보유 시 수동 더블 부스터 발동 조건을 수정하고 스타트 제어 잠금 구간 동작을 정렬했으며, 62종 카트의 공식 충돌 크기를 동기화하고 고밀도 키 시퀀스 리플레이 비교가 가능하도록 개방형 .ksvx 규격을 하위 호환 확장했습니다."
       }
     },
     {
       "version": "2026.12",
       "date": "2026-12-10",
       "summary": {
-        "zh": "首次公开发布：完成全量竞速赛道与 14 车实时逐帧一致性验证，物理核心可用于正式训练与提交。",
-        "en": "Initial public release: frame-by-frame consistency verification completed across all speed tracks and 14 vehicles; the physics core is ready for official training and submission.",
-        "ko": "최초 공개 버전: 전체 스피드 트랙과 14대 차량의 프레임 단위 일치 검증을 완료해 공식 훈련과 제출에 사용할 수 있습니다."
+        "zh": "首次公开发布：完成全部 141 条竞速赛道与 14 辆代表车型的逐帧一致性验证，物理核心可用于正式训练与提交。",
+        "en": "Initial public release: frame-by-frame consistency verification completed across all 141 speed tracks and 14 representative vehicles; the physics core is ready for official training and submission.",
+        "ko": "최초 공개 버전: 전체 141개 스피드 트랙과 대표 14종 차량의 프레임 단위 일치 검증을 완료해 공식 훈련과 제출에 사용할 수 있습니다."
       }
     }
   ]

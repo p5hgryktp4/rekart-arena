@@ -6,11 +6,11 @@
  * (e.g. `arena/verify-physics/golden/village_R01.ksvx` or the full 10-track golden suite):
  *
  *   1. Extract a standard `.npz` dataset (`obs.npy` [N, D] float32 + `action_masks.npy` [N] uint8
- *      + `track_indices.npy` [N] int32) ready for PyTorch / Colab (`bc_train_and_export.py --data`):
+ *      + `track_indices.npy` [N] int32) ready for PyTorch (`bc_train_and_export.py --data`):
  *        - With `--pack <byoa-dir>`: replays `.ksvx` on live `rekart_phys.wasm` and evaluates ANY
  *          `--sampler <path.mjs>` (`precompute` + `sample`), guaranteeing 0-skew exact features.
  *        - Without `--pack`: builds centerline `routeSections` & `PublicFrameState` directly from
- *          `.ksvx` frames and runs `02_bc_colab/sampler.mjs` (zero BYOA assets required).
+ *          `.ksvx` frames and runs `02_bc_imitation/sampler.mjs` (zero BYOA assets required).
  *
  *   2. Optional zero-PyTorch local BC training (`--train-out <submission-dir>`):
  *        Trains a 2-layer MLP (`obsDim -> hiddenDim -> 7`, ReLU, BCEWithLogits + Adam) in pure
@@ -796,15 +796,15 @@ async function runCli() {
         "ReKart Arena — Zero-Dependency .ksvx Behavioral Cloning Dataset Extractor & Starter Trainer",
         "",
         "Usage:",
-        "  # 1. Extract .npz dataset for PyTorch / Colab from verified golden .ksvx replays:",
-        "  node arena/starter-kit/02_bc_colab/extract-ksvx-dataset.mjs \\",
+        "  # 1. Extract .npz dataset for local PyTorch from verified golden .ksvx replays:",
+        "  node arena/starter-kit/02_bc_imitation/extract-ksvx-dataset.mjs \\",
         "    --ksvx arena/verify-physics/golden/village_R01.ksvx \\",
         "    [--pack ./.rekart-arena-cache] \\",
-        "    [--sampler arena/starter-kit/02_bc_colab/sampler.mjs] \\",
+        "    [--sampler arena/starter-kit/02_bc_imitation/sampler.mjs] \\",
         "    --out ./village_bc.npz",
         "",
         "  # 2. Zero-PyTorch instant BC training + ONNX Opset 17 submission export:",
-        "  node arena/starter-kit/02_bc_colab/extract-ksvx-dataset.mjs \\",
+        "  node arena/starter-kit/02_bc_imitation/extract-ksvx-dataset.mjs \\",
         "    --ksvx arena/verify-physics/golden/village_R01.ksvx \\",
         "    [--pack ./.rekart-arena-cache] \\",
         "    --train-out ./my_bc_bot --team my-team --kart-id demo_kart --epochs 35",
@@ -812,7 +812,7 @@ async function runCli() {
         "Options:",
         "  --ksvx <path>         .ksvx file, directory, or golden manifest.json (repeatable; default: golden/village_R01.ksvx)",
         "  --pack <dir>          Optional local BYOA pack for 0-skew exact rekart_phys.wasm rollout extraction",
-        "  --sampler <file.mjs>  Sampler module (default: arena/starter-kit/02_bc_colab/sampler.mjs)",
+        "  --sampler <file.mjs>  Sampler module (default: arena/starter-kit/02_bc_imitation/sampler.mjs)",
         "  --out <file.npz>      Write uncompressed NumPy .npz dataset (obs, action_masks, track_indices)",
         "  --train-out <dir>     Train a 2-layer MLP in pure Node.js and export submission dir (model.onnx + sampler.mjs + manifest.json)",
         "  --team <slug>         Team slug for manifest.json (default: bc-starter-team)",

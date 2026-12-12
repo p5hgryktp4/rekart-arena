@@ -12,12 +12,18 @@ import { SITE_CONFIG } from "./site-config.js";
 const ZH = getLocaleBundle("zh");
 
 export const PORTAL_ROUTES = Object.freeze(ZH.routes);
+export const TECH_HUB_ROUTES = Object.freeze(ZH.techTabs);
 
 export const LEGACY_ROUTE_REDIRECTS = Object.freeze({
   "#/register": "leaderboard",
   "#/teams": "leaderboard",
   "#/train": "quickstart",
   "#/submission": "quickstart",
+  "#/guide": "quickstart",
+  "#/tech": "rules",
+  "#/lab": "engine",
+  "#/play": "engine",
+  "#/sandbox": "engine",
 });
 
 export const HIGHEST_VERIFIED_CLIENT_DATE = "2026-11-26";

@@ -8,12 +8,14 @@
  * `applyKartSnapshot` / `updateKartVisual` / `updateDriver` functions used by
  * the player kart.
  *
- * Low-rate tapes (e.g. 10 Hz REKART_PHYS `.ksv` imports, `sampleIntervalMs >= 50`)
- * automatically use discontinuity-safe C1 Cubic Hermite position interpolation
- * (vector Catmull-Rom XY with stationary/wall-bounce/overshoot guards + PCHIP
- * monotone Z), analytic velocity derivative, and C1 SQUAD quaternion splines
- * so playback renders smoothly at 60/120/144 Hz and slow-motion without
- * mutating or bloating the raw 10 Hz keyframes.
+ * Original 10 Hz `.ksv` records (`physicsBackend === "ksv-original"` or
+ * `ksvMeta` present) automatically use discontinuity-safe C1 Cubic Hermite
+ * position interpolation (vector Catmull-Rom XY with stationary/wall-bounce/
+ * overshoot guards + airborne parabolic / PCHIP monotone Z), analytic velocity
+ * derivative, and C1 SQUAD quaternion splines so playback renders smoothly at
+ * 60/120/144 Hz and slow-motion without mutating or bloating the raw 10 Hz
+ * keyframes. Non-KSV records (e.g. `.ksvx`) stay on pure linear `lerp` +
+ * `slerpQuat` interpolation in `"auto"` mode.
  */
 
 import {
@@ -30,7 +32,6 @@ import {
   validateGhostRecord,
 } from "./ghost-schema.js";
 
-const CUBIC_AUTO_INTERVAL_MS = 50;
 const TELEPORT_SPEED_THRESHOLD_MPS = 140.0; // Matches ksv-codec.js (504 km/h)
 const MAX_CONTINUOUS_SPAN_SEC = 0.5;
 const STATIONARY_SPEED_MPS = 0.25;
@@ -223,12 +224,9 @@ export class GhostPlayback {
     const interpOpt = options && typeof options.interpolation === "string"
       ? options.interpolation : "auto";
     this._isKsvRecord = record.physicsBackend === "ksv-original" || Boolean(record.ksvMeta);
-    const autoCubic = this._isKsvRecord ||
-      (Number(record.sampleIntervalMs) >= CUBIC_AUTO_INTERVAL_MS);
     const useCubic = count >= 3 &&
-      (interpOpt === "cubic" || (interpOpt === "auto" && autoCubic));
+      (interpOpt === "cubic" || (interpOpt === "auto" && this._isKsvRecord));
     this.interpolationMode = useCubic ? "cubic" : "linear";
-    this._useLinearHermiteZ = !useCubic && interpOpt !== "linear" && !this._isKsvRecord;
 
     this._spanBreak = null;
     this._spanTeleport = null;
@@ -629,57 +627,16 @@ export class GhostPlayback {
         this.quaternions[j4], this.quaternions[j4 + 1],
         this.quaternions[j4 + 2], this.quaternions[j4 + 3],
       ];
-      const x0 = this.positions[i3];
-      const y0 = this.positions[i3 + 1];
-      const z0 = this.positions[i3 + 2];
-      const x1 = this.positions[j3];
-      const y1 = this.positions[j3 + 1];
-      const z1 = this.positions[j3 + 2];
-      const vz0 = this.velocities[i3 + 2];
-      const vz1 = this.velocities[j3 + 2];
-      let pz = lerp(z0, z1, alpha);
-      let vz = lerp(vz0, vz1, alpha);
-      // Bounded velocity-Hermite Z on sharp high-rate landing/jump spans so
-      // 30 Hz `.ksvx` tapes preserve suspension compression valleys without
-      // clipping or overshoot.
-      const h = (t1 - t0) / 1000;
-      if (
-        this._useLinearHermiteZ &&
-        index < this.count - 1 &&
-        h >= 0.005 &&
-        h <= 0.08 &&
-        Math.abs(vz1 - vz0) > 2.0 &&
-        Math.hypot(x1 - x0, y1 - y0, z1 - z0) < h * TELEPORT_SPEED_THRESHOLD_MPS
-      ) {
-        const u = alpha;
-        const u2 = u * u;
-        const u3 = u2 * u;
-        const h00 = 2 * u3 - 3 * u2 + 1;
-        const h10 = (u3 - 2 * u2 + u) * h;
-        const h01 = -2 * u3 + 3 * u2;
-        const h11 = (u3 - u2) * h;
-        const dh00 = (6 * u2 - 6 * u) / h;
-        const dh10 = 3 * u2 - 4 * u + 1;
-        const dh11 = 3 * u2 - 2 * u;
-        const rawZ = h00 * z0 + h10 * vz0 + h01 * z1 + h11 * vz1;
-        const loZ = Math.min(z0, z1) - 0.45;
-        const hiZ = Math.max(z0, z1) + 0.45;
-        pz = rawZ < loZ ? loZ : (rawZ > hiZ ? hiZ : rawZ);
-        const rawVz = dh00 * (z0 - z1) + dh10 * vz0 + dh11 * vz1;
-        const loVz = Math.min(vz0, vz1) - 8.0;
-        const hiVz = Math.max(vz0, vz1) + 8.0;
-        vz = rawVz < loVz ? loVz : (rawVz > hiVz ? hiVz : rawVz);
-      }
       position = [
-        lerp(x0, x1, alpha),
-        lerp(y0, y1, alpha),
-        pz,
+        lerp(this.positions[i3], this.positions[j3], alpha),
+        lerp(this.positions[i3 + 1], this.positions[j3 + 1], alpha),
+        lerp(this.positions[i3 + 2], this.positions[j3 + 2], alpha),
       ];
       orientation = slerpQuat(qa, qb, alpha);
       velocity = [
         lerp(this.velocities[i3], this.velocities[j3], alpha),
         lerp(this.velocities[i3 + 1], this.velocities[j3 + 1], alpha),
-        vz,
+        lerp(this.velocities[i3 + 2], this.velocities[j3 + 2], alpha),
       ];
       speed = lerp(this.speeds[index], this.speeds[nextIdx], alpha);
       steerAngle = lerp(this.steerAngles[index], this.steerAngles[nextIdx], alpha);

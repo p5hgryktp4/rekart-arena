@@ -36,7 +36,7 @@ const SUBCOMMAND_SCRIPTS = Object.freeze({
   init: path.resolve(__dirname, "..", "byoa", "rekart-arena-init.mjs"),
   convert: path.resolve(__dirname, "..", "byoa", "convert-unpacked.mjs"),
   train: path.resolve(__dirname, "..", "dashboard", "train-starter.mjs"),
-  bc: path.resolve(__dirname, "..", "starter-kit", "02_bc_colab", "extract-ksvx-dataset.mjs"),
+  bc: path.resolve(__dirname, "..", "starter-kit", "02_bc_imitation", "extract-ksvx-dataset.mjs"),
   dashboard: path.resolve(__dirname, "..", "dashboard", "serve-dashboard.mjs"),
   replay: path.resolve(__dirname, "..", "dashboard", "replay-cli.mjs"),
   "compare-ksvx": path.resolve(__dirname, "..", "verify-physics", "compare-ksvx.mjs"),

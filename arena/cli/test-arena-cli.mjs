@@ -158,15 +158,15 @@ async function main() {
       assert.strictEqual(res.phases.determinism.stepsMatched, 32);
     });
 
-    // 3. Starter Kit 02_bc_colab & 03_rl_vecenv samplers pass live rollout with recurrent h_state <= 16KB
-    await runTest("02_bc_colab (32D) & 03_rl_vecenv (36D + 256B h_state) samplers pass live rollout", async () => {
+    // 3. Starter Kit 02_bc_imitation & 03_rl_vecenv samplers pass live rollout with recurrent h_state <= 16KB
+    await runTest("02_bc_imitation (32D) & 03_rl_vecenv (36D + 256B h_state) samplers pass live rollout", async () => {
       const bcDir = makeTempSubmission(tmpRoot, "bc_live_check", {
         manifest: { ...VALID_MANIFEST_BASE, team: "bc-check", obsBytes: 128, hiddenStateBytes: 0 },
-        samplerCode: fs.readFileSync(path.join(STARTER_DIR, "02_bc_colab", "sampler.mjs"), "utf8"),
+        samplerCode: fs.readFileSync(path.join(STARTER_DIR, "02_bc_imitation", "sampler.mjs"), "utf8"),
         modelBytes: buildMinimalValidOnnxLinearModel({ inDim: 32, outDim: 7, hiddenDim: 32, opset: 17 }),
       });
       const bcRes = await verifySubmission(bcDir, { steps: 16 });
-      assert.strictEqual(bcRes.ok, true, `02_bc_colab sampler failed: ${JSON.stringify(bcRes.errors)}`);
+      assert.strictEqual(bcRes.ok, true, `02_bc_imitation sampler failed: ${JSON.stringify(bcRes.errors)}`);
       assert.strictEqual(bcRes.metrics.obsBytesObserved, 128);
 
       const rlDir = makeTempSubmission(tmpRoot, "rl_live_check", {

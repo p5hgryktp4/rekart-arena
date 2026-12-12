@@ -1,5 +1,5 @@
 /**
- * ReKart Arena — Friendly 7-View Static Portal SPA Controller (`zh` / `en` / `ko`).
+ * ReKart Arena — Friendly 5-Tab Static Portal SPA Controller (`zh` / `en` / `ko`).
  *
  * Zero external dependencies. Exports pure route & HTML renderers
  * (`resolveRouteFromHash`, `renderViewHtml`) for Node verification tests.
@@ -19,6 +19,7 @@ import {
   PORTAL_ROUTES,
   SEASON_SCHEDULE_TIMELINE,
   SEASON_STATUS,
+  TECH_HUB_ROUTES,
   computeScheduleSnapshot,
   computeStarInvitationalSnapshot,
   filterVisiblePortalBoards,
@@ -63,19 +64,76 @@ function isSafeExternalHttpUrl(raw) {
 }
 
 export function resolveRouteFromHash(hash) {
-  const raw = String(hash || "#/").trim();
+  const raw = String(hash || "#/").trim().split("?")[0];
   const clean = raw.replace(/^#/, "").replace(/\/+$/, "") || "/";
   const normalized = clean.startsWith("/") ? `#${clean}` : `#/${clean}`;
   if (Object.prototype.hasOwnProperty.call(LEGACY_ROUTE_REDIRECTS, normalized)) {
     return LEGACY_ROUTE_REDIRECTS[normalized];
   }
-  const found = PORTAL_ROUTES.find((r) => r.hash === normalized);
-  return found ? found.id : "overview";
+  const foundPrimary = PORTAL_ROUTES.find((r) => r.hash === normalized);
+  if (foundPrimary) return foundPrimary.id;
+  const foundTech = TECH_HUB_ROUTES.find((r) => r.hash === normalized);
+  return foundTech ? foundTech.id : "overview";
 }
 
 function getRouteHashById(routeId) {
-  const found = PORTAL_ROUTES.find((r) => r.id === routeId);
-  return found ? found.hash : "#/";
+  const foundPrimary = PORTAL_ROUTES.find((r) => r.id === routeId);
+  if (foundPrimary) return foundPrimary.hash;
+  const foundTech = TECH_HUB_ROUTES.find((r) => r.id === routeId);
+  return foundTech ? foundTech.hash : "#/";
+}
+
+function renderQqGroupControl(siteConfig, t, { variant = "btn" } = {}) {
+  const qq = siteConfig && siteConfig.qqGroup ? String(siteConfig.qqGroup).trim() : "";
+  if (!qq) return "";
+  const qqUrl = siteConfig && siteConfig.qqGroupUrl ? String(siteConfig.qqGroupUrl).trim() : "";
+  const label = variant === "footer" || variant === "text" || variant === "hero"
+    ? t.common.qqGroupShort(qq)
+    : t.common.qqGroupBtn(qq);
+  const cls = variant === "footer"
+    ? "footer-comm-btn"
+    : variant === "hero"
+      ? "hero-comm-pill"
+      : variant === "text"
+        ? "inline-qq-link"
+        : variant === "inline"
+          ? "card-link community-qq-link"
+          : "btn btn-qq";
+  if (qqUrl && isSafeExternalHttpUrl(qqUrl)) {
+    return extLink(qqUrl, esc(label), cls);
+  }
+  return `<button type="button" class="${esc(cls)}" data-copy-qq="${esc(qq)}" title="${esc(t.common.copy)}">${esc(label)}</button>`;
+}
+
+function renderCommunityChannelLinks(siteConfig, t, githubLabel, orSep, discordLabel) {
+  const parts = [extLink(siteConfig.discussionsUrl, esc(githubLabel))];
+  if (siteConfig.discordUrl) {
+    parts.push(extLink(siteConfig.discordUrl, esc(discordLabel)));
+  }
+  const qqInline = renderQqGroupControl(siteConfig, t, { variant: "text" });
+  if (qqInline) {
+    parts.push(qqInline);
+  }
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return `${parts[0]}${esc(orSep)}${parts[1]}`;
+  const comma = t.locale === "zh" ? "、" : ", ";
+  return `${parts.slice(0, -1).join(comma)}${esc(orSep)}${parts[parts.length - 1]}`;
+}
+
+function renderTechHubTabs(activeId, t) {
+  const tabs = Array.isArray(t.techTabs) ? t.techTabs : [];
+  if (tabs.length === 0) return "";
+  return `
+    <nav class="tech-hub-tabs" id="techHubTabs" aria-label="${esc(t.techHubAria || "")}">
+      ${tabs.map((tab) => `
+        <a
+          class="tech-hub-tab${tab.id === activeId ? " is-active" : ""}"
+          href="${esc(tab.hash)}"
+          ${tab.id === activeId ? 'aria-current="page"' : ""}
+        >${esc(tab.label)}</a>
+      `).join("")}
+    </nav>
+  `;
 }
 
 function renderCodeBox(command, label, copyLabel, options = null) {
@@ -175,7 +233,6 @@ function renderTierLadderStrip(t, id = "tierLadderStrip") {
         </div>
       </div>
       ${meta.note ? `<p class="tier-ladder-note">${esc(meta.note)}</p>` : ""}
-      ${meta.monthlyNote ? `<p class="tier-ladder-monthly">${esc(meta.monthlyNote)}</p>` : ""}
     </div>
   `;
 }
@@ -258,10 +315,9 @@ function renderSingleTrackPicker(trackPools, selectedTrackId, t, scoredSingleTra
           ${ordered.map((tr) => {
             const labelName = getLocalizedTrackName(tr, t.locale);
             const prefix = tr.id === "village_R01" ? `[${lb.singleTrackFeaturedTag}] ` : "";
-            return `<option value="${esc(tr.id)}"${tr.id === activeId ? " selected" : ""}>${esc(prefix)}${esc(labelName)} (${esc(tr.id)})</option>`;
+            return `<option value="${esc(tr.id)}"${tr.id === activeId ? " selected" : ""}>${esc(prefix)}${esc(labelName)}</option>`;
           }).join("")}
         </select>
-        <code class="single-track-id-badge" id="singleTrackSelectedBadge">${esc(activeId)}</code>
       </div>
     </div>
   `;
@@ -361,21 +417,32 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
   const collapsedHint = isBeforeAll ? lb.boardsCollapsedHintBeforeAll : lb.boardsCollapsedHint;
   const rawEntries = Array.isArray(options.leaderboardEntries) ? options.leaderboardEntries : [];
   const tierById = new Map(tiers.map((tier) => [tier.id, tier]));
+  const isPrePhase1Tt = isTimeTrial && !isPhase1;
   const effectiveWarmupRankOnly =
-    typeof options.warmupRankOnly === "boolean" ? options.warmupRankOnly : isWarmupTt;
+    typeof options.warmupRankOnly === "boolean" ? options.warmupRankOnly : isPrePhase1Tt;
+  const myTeamKeys = new Set(
+    (Array.isArray(options.myTeams) ? options.myTeams : [])
+      .map((mt) => String((mt && mt.teamSlug) || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
   const rowsHtml = rawEntries.length > 0
     ? rawEntries.map((row, idx) => {
         const parsedRank = Number(row.rank);
         const rankNum = Number.isFinite(parsedRank) && Math.trunc(parsedRank) >= 1 ? Math.trunc(parsedRank) : idx + 1;
         const tierObj = tierById.get(row.tier) || tiers[tiers.length - 1] || { id: row.tier || "bronze", label: row.tier || "", color: "#94a3b8" };
         const tag = String(row.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+        const rowTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
+        const isMine = row.isMine === true || (Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey));
+        const hasFinishTime = Number.isFinite(Number(row.finishTimeMs)) && Number(row.finishTimeMs) > 0;
         const timeCellHtml = isTimeTrial
           ? (effectiveWarmupRankOnly
-              ? `<span class="lb-time-hidden">${esc(lb.warmupHiddenTime || "—")}</span>`
+              ? (isMine && hasFinishTime
+                  ? `<span class="lb-time-val is-mine">${esc(formatRaceTimeMs(row.finishTimeMs))}</span> <span class="lb-time-mine-tag">${esc(lb.warmupOwnTimeTag || "")}</span>`
+                  : `<span class="lb-time-hidden">${esc(lb.warmupHiddenTime || "—")}</span>`)
               : `<span class="lb-time-val">${esc(formatRaceTimeMs(row.finishTimeMs))}</span>`)
           : `<span class="lb-time-val">${esc(Number.isFinite(Number(row.rating)) ? String(Math.round(Number(row.rating))) : "—")}</span>`;
         return `
-              <tr data-lb-row-rank="${rankNum}">
+              <tr${isMine ? ' class="is-mine" data-lb-mine="true"' : ""} data-lb-row-rank="${rankNum}">
                 <td class="lb-rank-cell"><span class="lb-rank-num${rankNum >= 1 && rankNum <= 3 ? ` is-top-${rankNum}` : ""}">#${rankNum}</span></td>
                 <td><span class="lb-tier-badge" style="--tier-color: ${esc(tierObj.color)};"><span class="tier-dot" aria-hidden="true"></span>${esc(tierObj.label)}</span></td>
                 <td class="lb-team-cell"><code>${esc(row.team || "")}</code></td>
@@ -475,7 +542,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <th scope="col">${esc(lb.colRank)}</th>
                 <th scope="col">${esc(lb.colTier)}</th>
                 <th scope="col">${esc(lb.colTeam)}</th>
-                <th scope="col">${esc(isTimeTrial ? (isWarmupTt ? lb.colTimeWarmup : lb.colTime) : lb.colRating)}</th>
+                <th scope="col">${esc(isTimeTrial ? (effectiveWarmupRankOnly ? lb.colTimeWarmup : lb.colTime) : lb.colRating)}</th>
                 <th scope="col">${esc(isTimeTrial ? lb.colTag : lb.colPoolStatus)}</th>
               </tr>
             </thead>
@@ -552,22 +619,6 @@ export function maskEmailForDisplay(email) {
   const domain = clean.slice(at + 1);
   const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
   return `${visible}***@${domain}`;
-}
-
-function resolvePreAuthSendBtnLabel(selectedEntryType, lb) {
-  if (selectedEntryType === "model") return `${lb.registerSendCodeBtn} · ${lb.divisionModel}`;
-  if (selectedEntryType === "human") return `${lb.registerSendCodeBtn} · ${lb.divisionHuman}`;
-  return lb.registerSendCodeBtn;
-}
-
-function resolvePreAuthOAuthBtnLabel(selectedEntryType, lb) {
-  const base = String(lb.registerOAuthBtn || "")
-    .replace(/\s*→$/, "")
-    .replace(/\s*(?:（可选）|\(Optional\)|\(선택\))\s*$/u, "")
-    .trim();
-  if (selectedEntryType === "model") return `${base} · ${lb.divisionModel} →`;
-  if (selectedEntryType === "human") return `${base} · ${lb.divisionHuman} →`;
-  return lb.registerOAuthBtn;
 }
 
 function renderDivisionChoiceFieldset({
@@ -665,6 +716,9 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
       (!isAlreadyRegistered || Boolean(state && state.registerFormOpen === true))
   );
   const hideSignupChrome = Boolean(oauthSession && !showRegisterForm);
+  const showInlineDivisionError = Boolean(
+    showRegisterForm && authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType
+  );
   const renderDivisionBadge = (entry) => {
     const isHuman = entry && entry.entryType === "human";
     if (!isHuman) {
@@ -674,56 +728,60 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
     return `<span class="team-pill is-human">${esc(lb.divisionHuman)}</span>${skillText ? ` <span class="team-skill-tag">${esc(skillText)}</span>` : ""}`;
   };
 
-  return `
-    <section class="section" id="registeredTeamsSection">
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">${esc(lb.registeredTitle)}</h2>
-          <p class="section-sub">${esc(lb.registeredSub)}</p>
+  const rosterHtml = `
+      <div class="registered-roster-block">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">${esc(lb.registeredTitle)}</h2>
+            <p class="section-sub">${esc(lb.registeredSub)}</p>
+          </div>
+          <div class="reg-stats" aria-label="${esc(lb.registeredStatsAria)}">
+            <span class="reg-stat-chip">${esc(lb.registeredCountPrefix)}<strong>${teams.length}</strong>${esc(lb.registeredCountSuffix)}</span>
+          </div>
         </div>
-        <div class="reg-stats" aria-label="${esc(lb.registeredStatsAria)}">
-          <span class="reg-stat-chip">${esc(lb.registeredCountPrefix)}<strong>${teams.length}</strong>${esc(lb.registeredCountSuffix)}</span>
-        </div>
+
+        ${teams.length === 0 ? `
+          <div class="teams-empty" id="registeredTeamsEmpty">
+            <div class="teams-empty-title">${esc(emptyTeamsTitle)}</div>
+            <p>${esc(lb.emptySub)}</p>
+          </div>
+        ` : `
+          <div class="table-card">
+            <table class="simple-table compare-table" id="registeredTeamsTable">
+              <thead>
+                <tr>
+                  <th scope="col">${esc(lb.colTeamSlug)}</th>
+                  <th scope="col">${esc(lb.colDivision)}</th>
+                  <th scope="col">${esc(lb.colStatus)}</th>
+                  <th scope="col">${esc(lb.colDate)}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${teams.map((team) => {
+                  const dateStr = formatUtc8IsoDate(team.registeredAt) || t.common.dash;
+                  return `
+                    <tr>
+                      <th scope="row">
+                        <div><code>${esc(team.teamSlug)}</code></div>
+                        ${team.bio ? `<div class="team-bio">${esc(team.bio)}</div>` : ""}
+                      </th>
+                      <td>${renderDivisionBadge(team)}</td>
+                      <td><span class="team-pill is-ok">${esc(lb.statusPassed)}</span></td>
+                      <td>${esc(dateStr)}</td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `}
       </div>
+  `;
 
-      ${teams.length === 0 ? `
-        <div class="teams-empty" id="registeredTeamsEmpty">
-          <div class="teams-empty-title">${esc(emptyTeamsTitle)}</div>
-          <p>${esc(lb.emptySub)}</p>
-        </div>
-      ` : `
-        <div class="table-card">
-          <table class="simple-table compare-table" id="registeredTeamsTable">
-            <thead>
-              <tr>
-                <th scope="col">${esc(lb.colTeamSlug)}</th>
-                <th scope="col">${esc(lb.colDivision)}</th>
-                <th scope="col">${esc(lb.colStatus)}</th>
-                <th scope="col">${esc(lb.colDate)}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${teams.map((team) => {
-                const dateStr = formatUtc8IsoDate(team.registeredAt) || t.common.dash;
-                return `
-                  <tr>
-                    <th scope="row">
-                      <div><code>${esc(team.teamSlug)}</code></div>
-                      ${team.bio ? `<div class="team-bio">${esc(team.bio)}</div>` : ""}
-                    </th>
-                    <td>${renderDivisionBadge(team)}</td>
-                    <td><span class="team-pill is-ok">${esc(lb.statusPassed)}</span></td>
-                    <td>${esc(dateStr)}</td>
-                  </tr>
-                `;
-              }).join("")}
-            </tbody>
-          </table>
-        </div>
-      `}
-
+  const signupFirst = stage !== "phase1" || teams.length === 0;
+  const registerCardHtml = `
       <div class="card register-card" id="teamRegisterCard">
-        <div class="section-header" style="margin-bottom: 14px;">
+        <div class="section-header register-card-head">
           <div>
             <h3 class="register-title">${esc(hideSignupChrome ? lb.registerMyTeamsTitle : lb.registerTitle)}</h3>
             ${hideSignupChrome ? "" : `<p class="section-sub">${esc(lb.registerSub)}</p>`}
@@ -736,7 +794,7 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
           </div>
         `}
 
-        ${authNoticeText && !(authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType) ? `
+        ${authNoticeText && !showInlineDivisionError ? `
           <div class="oauth-msg ${authNotice.kind === "error" ? "is-error" : "is-ok"}" id="oauthRegMessage" role="status">
             ${esc(authNoticeText)}
           </div>
@@ -747,62 +805,51 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             ${lb.registrationRules.map((line) => `<li>${esc(line)}</li>`).join("")}
           </ul>
 
-          ${renderDivisionChoiceFieldset({
-            fieldsetId: "preAuthDivisionGroup",
-            radioName: "preAuthEntryType",
-            selectedEntryType,
-            required: false,
-            showError: Boolean(authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType),
-            lb,
-          })}
+          <div class="email-otp-box" id="emailOtpBox">
+            ${emailOtpStep === "verify" ? `
+              <form class="email-otp-form" id="emailOtpVerifyForm">
+                <div class="email-otp-sent-hint" id="emailOtpSentHint">
+                  ${esc(lb.registerCodeSentHint(maskEmailForDisplay(emailOtpEmail)))}
+                </div>
+                <div class="oauth-field">
+                  <label for="emailOtpCodeInput">${esc(lb.registerCodeLabel)}</label>
+                  <input type="text" class="email-otp-code-input" id="emailOtpCodeInput" name="code" required inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="${esc(lb.registerCodePlaceholder)}" />
+                </div>
+                ${turnstileSiteKey ? `
+                  <div class="turnstile-wrap is-compact" id="turnstileWidgetWrap">
+                    <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                  </div>
+                ` : ""}
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="emailOtpVerifyBtn">${esc(lb.registerVerifyCodeBtn)}</button>
+                  <button type="button" class="btn btn-ghost" id="emailOtpResendBtn"${cooldownSec > 0 ? " disabled" : ""}>${esc(lb.registerResendBtn(cooldownSec))}</button>
+                  <button type="button" class="btn btn-ghost" id="emailOtpChangeBtn">${esc(lb.registerChangeEmailBtn)}</button>
+                </div>
+              </form>
+            ` : `
+              <form class="email-otp-form" id="emailOtpStartForm">
+                <div class="oauth-field">
+                  <label for="emailOtpInput">${esc(lb.registerEmailLabel)}</label>
+                  <input type="email" id="emailOtpInput" name="email" required maxlength="254" autocomplete="email" placeholder="${esc(lb.registerEmailPlaceholder)}" value="${esc(emailOtpEmail)}" />
+                  <span class="oauth-field-hint">${esc(lb.registerEmailHint)}</span>
+                </div>
+                ${turnstileSiteKey ? `
+                  <div class="turnstile-wrap" id="turnstileWidgetWrap">
+                    <div class="turnstile-hint">${esc(lb.registerTurnstileHint)}</div>
+                    <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
+                  </div>
+                ` : ""}
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="emailOtpSendBtn">${esc(lb.registerSendCodeBtn)}</button>
+                </div>
+              </form>
+            `}
+          </div>
 
-          <div class="pre-auth-gate${selectedEntryType ? ` is-ready is-${esc(selectedEntryType)}` : " is-awaiting-division"}" id="preAuthGateRegion" data-selected-division="${esc(selectedEntryType)}">
-            <div class="email-otp-box" id="emailOtpBox">
-              ${emailOtpStep === "verify" ? `
-                <form class="email-otp-form" id="emailOtpVerifyForm">
-                  <div class="email-otp-sent-hint" id="emailOtpSentHint">
-                    ${esc(lb.registerCodeSentHint(maskEmailForDisplay(emailOtpEmail)))}
-                  </div>
-                  <div class="oauth-field">
-                    <label for="emailOtpCodeInput">${esc(lb.registerCodeLabel)}</label>
-                    <input type="text" class="email-otp-code-input" id="emailOtpCodeInput" name="code" required inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" placeholder="${esc(lb.registerCodePlaceholder)}" />
-                  </div>
-                  ${turnstileSiteKey ? `
-                    <div class="turnstile-wrap is-compact" id="turnstileWidgetWrap">
-                      <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
-                    </div>
-                  ` : ""}
-                  <div class="form-actions">
-                    <button type="submit" class="btn btn-primary" id="emailOtpVerifyBtn">${esc(lb.registerVerifyCodeBtn)}</button>
-                    <button type="button" class="btn btn-ghost" id="emailOtpResendBtn"${cooldownSec > 0 ? " disabled" : ""}>${esc(lb.registerResendBtn(cooldownSec))}</button>
-                    <button type="button" class="btn btn-ghost" id="emailOtpChangeBtn">${esc(lb.registerChangeEmailBtn)}</button>
-                  </div>
-                </form>
-              ` : `
-                <form class="email-otp-form" id="emailOtpStartForm">
-                  <div class="oauth-field">
-                    <label for="emailOtpInput">${esc(lb.registerEmailLabel)}</label>
-                    <input type="email" id="emailOtpInput" name="email" required maxlength="254" autocomplete="email" placeholder="${esc(lb.registerEmailPlaceholder)}" value="${esc(emailOtpEmail)}" />
-                    <span class="oauth-field-hint">${esc(lb.registerEmailHint)}</span>
-                  </div>
-                  ${turnstileSiteKey ? `
-                    <div class="turnstile-wrap" id="turnstileWidgetWrap">
-                      <div class="turnstile-hint">${esc(lb.registerTurnstileHint)}</div>
-                      <div class="turnstile-slot" id="turnstileSlot" data-sitekey="${esc(turnstileSiteKey)}"></div>
-                    </div>
-                  ` : ""}
-                  <div class="form-actions">
-                    <button type="submit" class="btn btn-primary" id="emailOtpSendBtn">${esc(resolvePreAuthSendBtnLabel(selectedEntryType, lb))}</button>
-                  </div>
-                </form>
-              `}
-            </div>
+          <div class="auth-or-divider" role="separator"><span>${esc(lb.registerOrDivider)}</span></div>
 
-            <div class="auth-or-divider" role="separator"><span>${esc(lb.registerOrDivider)}</span></div>
-
-            <div class="form-actions auth-secondary-actions">
-              <a class="btn" id="githubOAuthLoginBtn" href="${esc(oauthStartUrl)}">${esc(resolvePreAuthOAuthBtnLabel(selectedEntryType, lb))}</a>
-            </div>
+          <div class="form-actions auth-secondary-actions">
+            <a class="btn" id="githubOAuthLoginBtn" href="${esc(oauthStartUrl)}">${esc(lb.registerOAuthBtn)}</a>
           </div>
         ` : `
           <div class="oauth-session-bar" id="oauthSessionBar">
@@ -817,7 +864,7 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
                 radioName: "entryType",
                 selectedEntryType,
                 required: true,
-                showError: Boolean(authNotice && authNotice.key === "registerDivisionRequiredMsg" && !selectedEntryType),
+                showError: showInlineDivisionError,
                 lb,
               })}
 
@@ -905,6 +952,11 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
           </div>
         ` : ""}
       </div>
+  `;
+
+  return `
+    <section class="section" id="registeredTeamsSection">
+      ${signupFirst ? `${registerCardHtml}${rosterHtml}` : `${rosterHtml}${registerCardHtml}`}
     </section>
   `;
 }
@@ -944,6 +996,8 @@ function renderLeaderboardView(state, siteConfig, t) {
     </section>
 
     <div class="container page-body">
+      ${!started ? renderRegisteredTeamsSection(state, siteConfig, t) : ""}
+
       ${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
         collapsible: !started,
         expanded,
@@ -956,10 +1010,11 @@ function renderLeaderboardView(state, siteConfig, t) {
         scoredSingleTrackIds: state.scoredSingleTrackIds || [],
         leaderboardEntries: state.leaderboardEntries || [],
         warmupRankOnly: state.leaderboardWarmupRankOnly,
+        myTeams: state.myTeams || [],
         hiddenBoardIds: state.hiddenBoardIds,
       })}
 
-      ${renderRegisteredTeamsSection(state, siteConfig, t)}
+      ${started ? renderRegisteredTeamsSection(state, siteConfig, t) : ""}
 
       ${lb.submitGuide ? `
         <section class="section" id="leaderboardSubmitGuide">
@@ -967,7 +1022,8 @@ function renderLeaderboardView(state, siteConfig, t) {
             <h2 class="submit-guide-title">${esc(lb.submitGuide.title)}</h2>
             <p class="submit-guide-body">${esc(lb.submitGuide.body)}</p>
             <div class="submit-guide-links">
-              <a class="card-link" href="#/quickstart">${esc(lb.submitGuide.promptLink)}</a>
+              <a class="card-link" href="#/quickstart?tab=model" data-preset-guide-tab="model" data-scroll-target="aiPromptSection">${esc(lb.submitGuide.promptLink)}</a>
+              <a class="card-link" href="#/security">${esc(lb.submitGuide.securityLink)}</a>
               ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(lb.submitGuide.guideLink), "card-link")}
             </div>
           </div>
@@ -975,7 +1031,7 @@ function renderLeaderboardView(state, siteConfig, t) {
       ` : ""}
 
       <div class="doc-banner">
-        ${esc(lb.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/api/worker.mjs"), "<code>arena/api/worker.mjs</code>")}${esc(lb.docBannerAnd)}${extLink(siteConfig.repoBlob("arena/cli/rekart-arena-register.mjs"), "<code>arena/cli/rekart-arena-register.mjs</code>")}${esc(lb.docBannerEnd)}
+        ${esc(lb.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/api/worker.mjs"), esc(lb.docBannerGatewayLink))}${esc(lb.docBannerAnd)}${extLink(siteConfig.repoBlob("arena/cli/rekart-arena-register.mjs"), esc(lb.docBannerCliLink))}${esc(lb.docBannerEnd)}
       </div>
     </div>
   `;
@@ -991,10 +1047,7 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
     state.timeline || SEASON_SCHEDULE_TIMELINE
   );
 
-  const discordTail = siteConfig.discordUrl
-    ? `${esc(h.scheduleNoteOr)}${extLink(siteConfig.discordUrl, esc(h.scheduleNoteDiscord))}`
-    : "";
-  const discussionNoteHtml = `${esc(h.scheduleNoteBefore)}${extLink(siteConfig.discussionsUrl, esc(h.scheduleNoteLink))}${discordTail}${esc(h.scheduleNoteEnd)}`;
+  const phase0SummaryHtml = `${esc(t.seasonPhases[0].note)} ${esc(h.scheduleNoteBefore)}${renderCommunityChannelLinks(siteConfig, t, h.scheduleNoteLink, h.scheduleNoteOr, h.scheduleNoteDiscord)}${esc(h.scheduleNoteEnd)}`;
 
   const inv = h.starInvitational;
   const invSnap = computeStarInvitationalSnapshot(
@@ -1041,7 +1094,7 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
                   <div class="schedule-seg-step">${esc(p.step)}${esc(stateTag)}</div>
                   <div class="schedule-seg-title">${esc(p.title)}</div>
                   <div class="schedule-seg-days">${esc(timeLabel)}</div>
-                  ${p.id === "phase0" ? `<div class="schedule-seg-note">${discussionNoteHtml}</div>` : ""}
+                  ${p.id === "phase0" ? `<div class="schedule-seg-note">${phase0SummaryHtml}</div>` : (p.note ? `<div class="schedule-seg-note">${esc(p.note)}</div>` : "")}
                 </div>
               `;
             }).join("")}
@@ -1056,7 +1109,7 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
               <h3 class="invitational-title">${esc(inv.title)}</h3>
               <div class="invitational-banner-main">
                 <p class="invitational-body">${esc(inv.body)}</p>
-                <a class="card-link invitational-link" href="#/leaderboard">${esc(inv.ctaRegister)}</a>
+                <a class="card-link invitational-link" href="#/leaderboard" data-preset-division="human" data-scroll-target="teamRegisterCard">${esc(inv.ctaRegister)}</a>
               </div>
             </div>
           ` : ""}
@@ -1071,6 +1124,54 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
     <section class="band-ceramic" id="scheduleSection">
       <div class="container">
         ${innerHtml}
+      </div>
+    </section>
+  `;
+}
+
+function renderHomeTracksSplitSection(t) {
+  const ts = t.home && t.home.tracksSplit;
+  if (!ts) return "";
+  return `
+    <section class="band-studio home-tracks-band" id="homeTracksSplit">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">${esc(ts.title)}</h2>
+            <p class="section-sub">${esc(ts.sub)}</p>
+          </div>
+        </div>
+        <div class="tracks-split-grid">
+          <article class="track-path-card is-human" id="homeTrackHumanCard">
+            <div class="track-path-top">
+              <span class="track-path-badge is-human">${esc(ts.human.badge)}</span>
+              <h3>${esc(ts.human.title)}</h3>
+              <p class="track-path-lead">${esc(ts.human.lead)}</p>
+            </div>
+            <ol class="track-path-list">
+              ${ts.human.points.map((pt, i) => `<li><span class="track-path-num">0${i + 1}</span><span>${esc(pt)}</span></li>`).join("")}
+            </ol>
+            <div class="track-path-actions">
+              <a class="btn btn-primary btn-human" href="#/leaderboard" data-preset-division="human" data-scroll-target="teamRegisterCard"><span>${esc(ts.human.ctaPrimary)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
+              <a class="card-link" href="#/quickstart?tab=human" data-preset-guide-tab="human">${esc(ts.human.ctaSecondary)}</a>
+            </div>
+          </article>
+
+          <article class="track-path-card is-model" id="homeTrackModelCard">
+            <div class="track-path-top">
+              <span class="track-path-badge is-model">${esc(ts.model.badge)}</span>
+              <h3>${esc(ts.model.title)}</h3>
+              <p class="track-path-lead">${esc(ts.model.lead)}</p>
+            </div>
+            <ol class="track-path-list">
+              ${ts.model.points.map((pt, i) => `<li><span class="track-path-num">0${i + 1}</span><span>${esc(pt)}</span></li>`).join("")}
+            </ol>
+            <div class="track-path-actions">
+              <a class="btn btn-primary" href="#/quickstart?tab=model" data-preset-guide-tab="model"><span>${esc(ts.model.ctaPrimary)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
+              <a class="card-link" href="#/leaderboard" data-preset-division="model" data-scroll-target="teamRegisterCard">${esc(ts.model.ctaSecondary)}</a>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
   `;
@@ -1183,63 +1284,61 @@ function renderAiActorIcon() {
 }
 
 function renderDrivingDemoSection(t) {
-  const d = t.home.drivingDemo;
+  const d = t.home && t.home.drivingDemo;
   if (!d) return "";
   return `
-    <section class="band-ceramic driving-demo-band" id="howItWorksSection">
-      <div class="container">
-        <div
-          class="driving-demo-shell"
-          id="howItWorksDemo"
-          role="region"
-          aria-label="${esc(d.ariaLabel)}"
-          data-active-driver="human"
-          data-demo-phase="drift"
-          data-demo-tick="0"
-        >
-          <div class="driving-demo-header">
-            <div>
-              <h2 class="section-title">${esc(d.title)}</h2>
-              <p class="section-sub">${esc(d.subtitle)}</p>
-            </div>
+    <section class="section driving-demo-section" id="howItWorksSection">
+      <div
+        class="driving-demo-shell"
+        id="howItWorksDemo"
+        role="region"
+        aria-label="${esc(d.ariaLabel)}"
+        data-active-driver="human"
+        data-demo-phase="drift"
+        data-demo-tick="0"
+      >
+        <div class="driving-demo-header">
+          <div>
+            <h2 class="section-title">${esc(d.title)}</h2>
+            <p class="section-sub">${esc(d.subtitle)}</p>
+          </div>
+        </div>
+
+        <div class="driving-stage" id="drivingDemoStage" data-driver="human">
+          <div class="demo-screen-card">
+            <span class="demo-screen-badge" id="drivingDemoScreenBadge">${esc(d.screenTagHuman)}</span>
+            <canvas class="demo-track-canvas" data-demo-canvas="main" width="960" height="576"></canvas>
           </div>
 
-          <div class="driving-stage" id="drivingDemoStage" data-driver="human">
-            <div class="demo-screen-card">
-              <span class="demo-screen-badge" id="drivingDemoScreenBadge">${esc(d.screenTagHuman)}</span>
-              <canvas class="demo-track-canvas" data-demo-canvas="main" width="960" height="576"></canvas>
-            </div>
+          ${renderYForkSvg("left")}
 
-            ${renderYForkSvg("left")}
-
-            <div class="demo-driver-stack" role="group" aria-label="${esc(d.title)}">
-              <button type="button" class="demo-actor-card is-human is-selected" data-driver-btn="human" aria-pressed="true">
-                <div class="demo-actor-icon">${renderHumanActorIcon()}</div>
-                <div class="demo-actor-text">
-                  <div class="demo-actor-top">
-                    <span class="demo-actor-name">${esc(d.humanActor.label)}</span>
-                    <span class="demo-actor-state" data-driver-state="human">${esc(d.activeTag)}</span>
-                  </div>
-                  <div class="demo-actor-sub">${esc(d.humanActor.sub)}</div>
+          <div class="demo-driver-stack" role="group" aria-label="${esc(d.title)}">
+            <button type="button" class="demo-actor-card is-human is-selected" data-driver-btn="human" aria-pressed="true">
+              <div class="demo-actor-icon">${renderHumanActorIcon()}</div>
+              <div class="demo-actor-text">
+                <div class="demo-actor-top">
+                  <span class="demo-actor-name">${esc(d.humanActor.label)}</span>
+                  <span class="demo-actor-state" data-driver-state="human">${esc(d.activeTag)}</span>
                 </div>
-              </button>
+                <div class="demo-actor-sub">${esc(d.humanActor.sub)}</div>
+              </div>
+            </button>
 
-              <button type="button" class="demo-actor-card is-ai" data-driver-btn="ai" aria-pressed="false">
-                <div class="demo-actor-icon">${renderAiActorIcon()}</div>
-                <div class="demo-actor-text">
-                  <div class="demo-actor-top">
-                    <span class="demo-actor-name">${esc(d.aiActor.label)}</span>
-                    <span class="demo-actor-state" data-driver-state="ai">${esc(d.standbyTag)}</span>
-                  </div>
-                  <div class="demo-actor-sub">${esc(d.aiActor.sub)}</div>
+            <button type="button" class="demo-actor-card is-ai" data-driver-btn="ai" aria-pressed="false">
+              <div class="demo-actor-icon">${renderAiActorIcon()}</div>
+              <div class="demo-actor-text">
+                <div class="demo-actor-top">
+                  <span class="demo-actor-name">${esc(d.aiActor.label)}</span>
+                  <span class="demo-actor-state" data-driver-state="ai">${esc(d.standbyTag)}</span>
                 </div>
-              </button>
-            </div>
-
-            ${renderYForkSvg("right")}
-
-            ${renderDemoKeyboardHtml(d.keys, d)}
+                <div class="demo-actor-sub">${esc(d.aiActor.sub)}</div>
+              </div>
+            </button>
           </div>
+
+          ${renderYForkSvg("right")}
+
+          ${renderDemoKeyboardHtml(d.keys, d)}
         </div>
       </div>
     </section>
@@ -1247,7 +1346,7 @@ function renderDrivingDemoSection(t) {
 }
 
 function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
-  const embedded = Boolean(options && options.embedded);
+  const inHero = Boolean(options && options.inHero);
   const vs = t.home && t.home.videoShowcase;
   if (!vs) return "";
   const rawWatchUrl = siteConfig && siteConfig.videoWatchUrl ? String(siteConfig.videoWatchUrl).trim() : "";
@@ -1255,8 +1354,8 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
 
   const innerHtml = `
         <div class="video-showcase-head">
-          <h2 class="section-title">${esc(vs.title)}</h2>
-          ${watchUrl ? extLink(watchUrl, `${esc(vs.watchFullBtn)} <span aria-hidden="true">↗</span>`, "btn btn-ghost video-watch-link") : ""}
+          <span class="video-showcase-eyebrow">${esc(vs.title)}</span>
+          ${watchUrl ? extLink(watchUrl, `${esc(vs.watchFullBtn)} <span aria-hidden="true">↗</span>`, "card-link video-watch-link") : ""}
         </div>
 
         <div class="video-showcase-frame" id="homeShowcaseFrame">
@@ -1280,12 +1379,12 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
         ${vs.caption ? `<p class="video-showcase-caption" id="homeShowcaseCaption">${esc(vs.caption)}</p>` : ""}
   `;
 
-  if (embedded) {
-    return `<section class="home-video-panel" id="homeVideoSection">${innerHtml}</section>`;
+  if (inHero) {
+    return `<section class="hero-video-panel" id="homeVideoSection">${innerHtml}</section>`;
   }
 
   return `
-    <section class="band-ceramic video-showcase-band" id="homeVideoSection">
+    <section class="band-ceramic" id="homeVideoSection">
       <div class="container">
         ${innerHtml}
       </div>
@@ -1307,28 +1406,27 @@ function renderOverviewView(state, siteConfig, t) {
     <section class="hero-stage" id="heroStage">
       <canvas id="glStage" aria-hidden="true"></canvas>
       <div class="container">
-        <div class="hero">
-          <h1><span class="hero-title-line">${esc(h.heroTitle)}</span></h1>
-          <p class="hero-lead">${esc(h.heroLead)}</p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="#/quickstart" data-magnetic><span>${esc(h.ctaTrain)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
-            <a class="btn" href="#/leaderboard" data-magnetic>${esc(h.ctaLeaderboard)}</a>
-            ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(h.ctaDiscord), "btn btn-ghost-link") : ""}
+        <div class="hero-split">
+          <div class="hero">
+            <h1><span class="hero-title-line">${esc(h.heroTitle)}</span></h1>
+            <p class="hero-lead">${esc(h.heroLead)}</p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="#/leaderboard" data-scroll-target="teamRegisterCard" data-magnetic><span>${esc(h.ctaSignup || h.ctaLeaderboard)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
+              <a class="btn" href="#/quickstart?tab=model" data-preset-guide-tab="model" data-magnetic>${esc(h.ctaTrain)}</a>
+            </div>
+            ${(siteConfig.qqGroup || siteConfig.discordUrl) ? `
+              <div class="hero-comm-strip">
+                ${renderQqGroupControl(siteConfig, t, { variant: "hero" })}
+                ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(h.ctaDiscord), "hero-comm-pill") : ""}
+              </div>
+            ` : ""}
           </div>
+          ${renderHomeVideoShowcaseSection(siteConfig, t, { inHero: true })}
         </div>
       </div>
     </section>
 
-    <section class="band-ceramic home-featured-band" id="homeFeaturedBand">
-      <div class="container">
-        <div class="home-featured-grid">
-          ${renderHomeVideoShowcaseSection(siteConfig, t, { embedded: true })}
-          ${renderScheduleSection(state, siteConfig, t, { embedded: true })}
-        </div>
-      </div>
-    </section>
-
-    ${renderDrivingDemoSection(t)}
+    ${renderHomeTracksSplitSection(t)}
 
     <section class="band-obsidian spotlight-section" id="homeHighlights" data-dark-section>
       <div class="container">
@@ -1346,6 +1444,8 @@ function renderOverviewView(state, siteConfig, t) {
       </div>
     </section>
 
+    ${renderScheduleSection(state, siteConfig, t)}
+
     ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
       competitionStarted: true,
       competitionStage: "phase1",
@@ -1356,6 +1456,7 @@ function renderOverviewView(state, siteConfig, t) {
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
+      myTeams: state.myTeams || [],
       hiddenBoardIds: state.hiddenBoardIds,
     })}</div>` : ""}
   `;
@@ -1440,11 +1541,8 @@ function renderSpeedCatalogCardsHtml(filtered, themesMap, t) {
                   <div class="catalog-card" data-track-id="${esc(tr.id)}" data-theme="${esc(tr.theme)}">
                     <div class="catalog-track-name" title="${esc(fullTrackName)}">${esc(shortTrackName)}</div>
                     <div class="catalog-card-meta">
-                      <code class="catalog-track-id">${esc(tr.id)}</code>
-                      <span class="catalog-meta-right">
-                        <span class="track-stars" aria-label="${esc(t.common.difficultyAria(Number(tr.difficulty) || 1))}">${esc(renderDifficultyStars(tr.difficulty))}</span>
-                        ${tr.laps ? `<span class="catalog-laps">${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
-                      </span>
+                      <span class="track-stars" aria-label="${esc(t.common.difficultyAria(Number(tr.difficulty) || 1))}">${esc(renderDifficultyStars(tr.difficulty))}</span>
+                      ${tr.laps ? `<span class="catalog-laps">${esc(r.catalogLapsFmt(tr.laps))}</span>` : ""}
                     </div>
                   </div>
                 `;
@@ -1457,7 +1555,7 @@ function renderSpeedCatalogCardsHtml(filtered, themesMap, t) {
   `;
 }
 
-function renderSpeedTrackCatalogSection(state, t) {
+function renderSpeedTrackCatalogSection(state, t, options = null) {
   const r = t.rules;
   const trackPools = state && state.trackPools ? state.trackPools : null;
   const allDetails =
@@ -1474,42 +1572,55 @@ function renderSpeedTrackCatalogSection(state, t) {
   }
   const themeIds = [...themeCounts.keys()].sort((a, b) => a.localeCompare(b));
   const filtered = filterSpeedCatalogTracks(allDetails, themesMap, activeTheme, activeQuery, t.locale);
+  const isCatalogOpen = Boolean(
+    (options && options.forceOpen) ||
+    (activeTheme && activeTheme !== "all") ||
+    String(activeQuery || "").trim().length > 0
+  );
+  const summaryTitle =
+    typeof r.catalogToggleLabel === "function"
+      ? r.catalogToggleLabel(allDetails.length || 141)
+      : r.catalogTitle;
 
   return `
     <div class="catalog-section" id="allSpeedTracksCatalog">
-      <div class="section-header section-header-sub">
-        <div>
-          <h3 class="section-title section-title-sub">${esc(r.catalogTitle)}</h3>
-          <p class="section-sub">${esc(r.catalogSub)}</p>
+      <details class="portal-disclosure catalog-disclosure" id="catalogDisclosure"${isCatalogOpen ? " open" : ""}>
+        <summary class="portal-disclosure-summary">
+          <div class="portal-disclosure-head">
+            <span class="portal-disclosure-title">${esc(summaryTitle)}</span>
+            <span class="portal-disclosure-sub">${esc(r.catalogSub)}</span>
+          </div>
+          <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="portal-disclosure-body">
+          ${allDetails.length > 0 ? `
+            <div class="catalog-controls">
+              <select id="catalogThemeSelect" class="catalog-select" aria-label="${esc(r.catalogThemeAll)}">
+                <option value="all"${activeTheme === "all" ? " selected" : ""}>${esc(r.catalogThemeAll)} (${allDetails.length})</option>
+                ${themeIds.map((th) => {
+                  const label = getLocalizedThemeName(themesMap, th, t.locale);
+                  return `<option value="${esc(th)}"${activeTheme === th ? " selected" : ""}>${esc(label)} (${themeCounts.get(th)})</option>`;
+                }).join("")}
+              </select>
+              <input
+                type="search"
+                id="catalogSearchInput"
+                class="catalog-search"
+                placeholder="${esc(r.catalogSearchPlaceholder)}"
+                aria-label="${esc(r.catalogSearchAria)}"
+                value="${esc(activeQuery)}"
+                autocomplete="off"
+              />
+              <div class="catalog-count" id="catalogCount">${esc(r.catalogCountFmt(filtered.length, allDetails.length))}</div>
+            </div>
+            <div id="catalogGridWrap">
+              ${renderSpeedCatalogCardsHtml(filtered, themesMap, t)}
+            </div>
+          ` : `
+            <div class="catalog-loading" id="catalogGridWrap">${esc(t.meta.bootLoading)}</div>
+          `}
         </div>
-      </div>
-
-      ${allDetails.length > 0 ? `
-        <div class="catalog-controls">
-          <select id="catalogThemeSelect" class="catalog-select" aria-label="${esc(r.catalogThemeAll)}">
-            <option value="all"${activeTheme === "all" ? " selected" : ""}>${esc(r.catalogThemeAll)} (${allDetails.length})</option>
-            ${themeIds.map((th) => {
-              const label = getLocalizedThemeName(themesMap, th, t.locale);
-              return `<option value="${esc(th)}"${activeTheme === th ? " selected" : ""}>${esc(label)} (${themeCounts.get(th)})</option>`;
-            }).join("")}
-          </select>
-          <input
-            type="search"
-            id="catalogSearchInput"
-            class="catalog-search"
-            placeholder="${esc(r.catalogSearchPlaceholder)}"
-            aria-label="${esc(r.catalogSearchAria)}"
-            value="${esc(activeQuery)}"
-            autocomplete="off"
-          />
-          <div class="catalog-count" id="catalogCount">${esc(r.catalogCountFmt(filtered.length, allDetails.length))}</div>
-        </div>
-        <div id="catalogGridWrap">
-          ${renderSpeedCatalogCardsHtml(filtered, themesMap, t)}
-        </div>
-      ` : `
-        <div class="catalog-loading" id="catalogGridWrap">${esc(t.meta.bootLoading)}</div>
-      `}
+      </details>
     </div>
   `;
 }
@@ -1582,12 +1693,12 @@ function renderRulesScheduleSection(state, siteConfig, t) {
             <div class="phase-countdown is-invitational">${esc(invTimeLabel)}</div>
             <p class="phase-desc">${esc(inv.note)}</p>
             <div>
-              <a class="card-link" href="#/leaderboard">${esc(inv.cta)}</a>
+              <a class="card-link" href="#/leaderboard" data-preset-division="human" data-scroll-target="teamRegisterCard">${esc(inv.cta)}</a>
             </div>
           </article>
         ` : ""}
         <p class="schedule-rule-note">
-          ${esc(snap.beforeAll || (snap.activePhase && snap.activePhase.id === "phase0") ? r.whenRuleNoteBefore : r.whenRuleNoteLiveBefore)}${extLink(siteConfig.discussionsUrl, esc(r.whenRuleNoteLink))}${siteConfig.discordUrl ? `${esc(r.whenRuleNoteOr)}${extLink(siteConfig.discordUrl, esc(r.whenRuleNoteDiscord))}` : ""}${esc(r.whenRuleNoteEnd)}
+          ${esc(snap.beforeAll || (snap.activePhase && snap.activePhase.id === "phase0") ? r.whenRuleNoteBefore : r.whenRuleNoteLiveBefore)}${renderCommunityChannelLinks(siteConfig, t, r.whenRuleNoteLink, r.whenRuleNoteOr, r.whenRuleNoteDiscord)}${esc(r.whenRuleNoteEnd)}
         </p>
       </section>
   `;
@@ -1602,20 +1713,15 @@ function renderRulesView(state, siteConfig, t) {
     isPortalBoardHidden("tt_classic_12", hiddenBoards) &&
     isPortalBoardHidden("battle_classic_12", hiddenBoards);
   const visibleEvents = filterVisiblePortalBoards(r.events, hiddenBoards);
-  const visiblePoolCards = (Array.isArray(r.poolCards) ? r.poolCards : []).filter(
-    (pc) =>
-      !Array.isArray(pc.boardIds) ||
-      pc.boardIds.some((id) => !isPortalBoardHidden(id, hiddenBoards))
-  );
-  const poolGridClass = visiblePoolCards.length <= 3 ? "grid-3" : "grid-4";
 
   return `
-    <section class="page-hero">
+    <section class="page-hero has-tabs">
       <div class="container">
         <div class="page-intro">
           <h1>${esc(r.pageTitle)}</h1>
           <p>${esc(r.pageSub)}</p>
         </div>
+        ${renderTechHubTabs("rules", t)}
       </div>
     </section>
 
@@ -1626,7 +1732,7 @@ function renderRulesView(state, siteConfig, t) {
         <div class="section-header">
           <div>
             <h2 class="section-title">${esc(r.whatTitle)}</h2>
-            <p class="section-sub">${esc(r.whatSub)}</p>
+            ${r.whatSub ? `<p class="section-sub">${esc(r.whatSub)}</p>` : ""}
           </div>
         </div>
         <div class="table-card">
@@ -1654,18 +1760,17 @@ function renderRulesView(state, siteConfig, t) {
             </tbody>
           </table>
         </div>
-      </section>
-
-      <section class="section" id="rulesTiersSection">
-        ${renderTierLadderStrip(t, "rulesTierLadder")}
-        ${!weeklyHidden ? renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight") : ""}
+        <div class="rules-tiers-inline">
+          ${renderTierLadderStrip(t, "rulesTierLadder")}
+          ${!weeklyHidden ? renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight") : ""}
+        </div>
       </section>
 
       <section class="section" id="rulesCoreSection">
         <div class="section-header">
           <div>
             <h2 class="section-title">${esc(r.howTitle)}</h2>
-            <p class="section-sub">${esc(r.howSub)}</p>
+            ${r.howSub ? `<p class="section-sub">${esc(r.howSub)}</p>` : ""}
           </div>
         </div>
         <div class="grid-2">
@@ -1684,58 +1789,53 @@ function renderRulesView(state, siteConfig, t) {
             <h2 class="section-title">${esc(r.poolSummaryTitle)}</h2>
           </div>
         </div>
-        <div class="${poolGridClass} pool-cards" id="rulesPoolCards">
-          ${visiblePoolCards.map((pc) => `
-            <article class="card pool-card"${pc.id ? ` data-pool-id="${esc(pc.id)}"` : ""}>
-              <span class="pool-badge">${esc(pc.badge)}</span>
-              <h3>${esc(pc.name)}</h3>
-              <p>${esc(pc.detail)}</p>
-            </article>
-          `).join("")}
-        </div>
 
-        ${!classicHidden ? `
-          <div class="section-header section-header-sub">
-            <div>
-              <h3 class="section-title section-title-sub">${esc(r.tracksTitle)}</h3>
-              <p class="section-sub">${esc(r.tracksSub)}</p>
-            </div>
-          </div>
-
-          <div class="track-grid" id="classicTracksGrid">
-            ${r.classicTracks.map((tr) => `
-              <div class="track-item">
-                <span class="track-num">${tr.index}</span>
-                <div>
-                  <div class="track-name">${esc(tr.name)}</div>
-                  <div class="track-id">${esc(tr.id)}</div>
+        <div class="track-disclosures-stack">
+          ${!classicHidden ? `
+            <details class="portal-disclosure" id="classicTracksDisclosure">
+              <summary class="portal-disclosure-summary">
+                <div class="portal-disclosure-head">
+                  <span class="portal-disclosure-title">${esc(r.tracksTitle)}</span>
+                  <span class="portal-disclosure-sub">${esc(r.tracksSub)}</span>
                 </div>
+                <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <div class="track-grid" id="classicTracksGrid">
+                  ${r.classicTracks.map((tr) => `
+                    <div class="track-item" data-track-id="${esc(tr.id)}">
+                      <span class="track-num">${tr.index}</span>
+                      <div class="track-name">${esc(tr.name)}</div>
+                    </div>
+                  `).join("")}
+                </div>
+                ${r.tracksNote ? `<p class="track-pool-note" id="classicTracksCatalogNote">${esc(r.tracksNote)}</p>` : ""}
               </div>
-            `).join("")}
-          </div>
-          ${r.tracksNote ? `<p class="track-pool-note" id="classicTracksCatalogNote">${esc(r.tracksNote)}</p>` : ""}
-        ` : ""}
+            </details>
+          ` : ""}
 
-        <div class="section-header section-header-sub">
-          <div>
-            <h3 class="section-title section-title-sub">${esc(r.hardTracksTitle)}</h3>
-            <p class="section-sub">${esc(r.hardTracksSub)}</p>
-          </div>
-        </div>
-
-        <div class="track-grid" id="hardTracksGrid">
-          ${r.hardTracks.map((tr) => `
-            <div class="track-item">
-              <span class="track-num">${tr.index}</span>
-              <div>
-                <div class="track-name">${esc(tr.name)}</div>
-                <div class="track-id">${esc(tr.id)}</div>
+          <details class="portal-disclosure" id="hardTracksDisclosure">
+            <summary class="portal-disclosure-summary">
+              <div class="portal-disclosure-head">
+                <span class="portal-disclosure-title">${esc(r.hardTracksTitle)}</span>
+                <span class="portal-disclosure-sub">${esc(r.hardTracksSub)}</span>
+              </div>
+              <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="portal-disclosure-body">
+              <div class="track-grid" id="hardTracksGrid">
+                ${r.hardTracks.map((tr) => `
+                  <div class="track-item" data-track-id="${esc(tr.id)}">
+                    <span class="track-num">${tr.index}</span>
+                    <div class="track-name">${esc(tr.name)}</div>
+                  </div>
+                `).join("")}
               </div>
             </div>
-          `).join("")}
-        </div>
+          </details>
 
-        ${renderSpeedTrackCatalogSection(state, t)}
+          ${renderSpeedTrackCatalogSection(state, t)}
+        </div>
 
         ${r.compliance ? `
           <div class="card compliance-card" id="rulesComplianceSection" role="note">
@@ -1745,7 +1845,7 @@ function renderRulesView(state, siteConfig, t) {
         ` : ""}
 
         <div class="doc-banner">
-          ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${!weeklyHidden ? `${esc(r.docBannerWeekly)}${extLink(siteConfig.repoBlob("arena/registry/weekly-tracks.json"), "<code>arena/registry/weekly-tracks.json</code>")}` : ""}${esc(r.docBannerMiddle)}${extLink(siteConfig.discussionsUrl, esc(r.docBannerLink))}${siteConfig.discordUrl ? `${esc(r.docBannerOr)}${extLink(siteConfig.discordUrl, esc(r.docBannerDiscord))}` : ""}${esc(r.docBannerEnd)}
+          ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${!weeklyHidden ? `${esc(r.docBannerWeekly)}${extLink(siteConfig.repoBlob("arena/registry/weekly-tracks.json"), "<code>arena/registry/weekly-tracks.json</code>")}` : ""}${esc(r.docBannerEnd)}
         </div>
       </section>
     </div>
@@ -1755,7 +1855,7 @@ function renderRulesView(state, siteConfig, t) {
 function renderStepFlowStrip(id, ariaLabel, steps, tone = "blue") {
   const arrowSvg = `<svg class="flow-arrow-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false"><path d="M3 8h9M9 4l4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" /></svg>`;
   return `
-    <div class="flow-strip tone-${esc(tone)}" id="${esc(id)}" role="list" aria-label="${esc(ariaLabel)}">
+    <div class="flow-strip tone-${esc(tone)} steps-${steps.length}" id="${esc(id)}" role="list" aria-label="${esc(ariaLabel)}">
       ${steps.map((step, idx) => `
         <div class="flow-step ${idx === steps.length - 1 && tone === "blue" ? "is-final" : ""} ${idx === 1 && tone === "emerald" ? "is-enclave" : ""} ${idx === steps.length - 1 && tone === "emerald" ? "is-purge" : ""}" role="listitem">
           <div class="flow-step-title">${esc(step.title)}</div>
@@ -1771,17 +1871,20 @@ function renderQuickstartFlowSvg(t) {
   return renderStepFlowStrip("quickstartFlowSvg", t.quickstart.flowAria, t.quickstart.flowSteps, "blue");
 }
 
-function renderKartsimMigrationSection(id, actionHtml, t) {
+function renderKartsimMigrationSection(id, actionHtml, t, options = null) {
   const m = t.quickstart.migration;
+  const insideDisclosure = Boolean(options && options.insideDisclosure);
   return `
-    <section class="section" id="${esc(id)}">
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">${esc(m.title)}</h2>
-          <p class="section-sub">${esc(m.summary)}</p>
+    <section class="${insideDisclosure ? "disclosure-inner-section" : "section"}" id="${esc(id)}">
+      ${insideDisclosure ? "" : `
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">${esc(m.title)}</h2>
+            <p class="section-sub">${esc(m.summary)}</p>
+          </div>
+          ${actionHtml}
         </div>
-        ${actionHtml}
-      </div>
+      `}
       <div class="grid-3">
         ${m.reasons.map((item, idx) => `
           <article class="card">
@@ -1793,15 +1896,189 @@ function renderKartsimMigrationSection(id, actionHtml, t) {
           </article>
         `).join("")}
       </div>
+      ${insideDisclosure && actionHtml ? `<div class="disclosure-footer-link">${actionHtml}</div>` : ""}
     </section>
   `;
 }
 
-function renderWorkbenchPreviewSection(t) {
-  const wb = t.quickstart && t.quickstart.workbench;
-  if (!wb) return "";
+function renderWorkbenchChartSvg(tpl) {
+  const kind = (tpl && tpl.curveKind) || "rl";
+  const pct = Math.max(0, Math.min(100, Number(tpl && tpl.progressPct) || 68));
+  const barW = Math.round((378 * pct) / 100);
+  if (kind === "rule") {
+    return `
+      <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
+        <line x1="20" y1="30" x2="400" y2="30" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+        <line x1="20" y1="74" x2="400" y2="74" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+        <line x1="20" y1="118" x2="400" y2="118" stroke="rgba(255,255,255,0.12)" />
+        <defs>
+          <linearGradient id="wbRuleFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.26" />
+            <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
+        <path d="M20 72 L120 68 L220 70 L320 67 L398 68 L398 118 L20 118 Z" fill="url(#wbRuleFill)" />
+        <path d="M20 72 L120 68 L220 70 L320 67 L398 68" stroke="#38BDF8" stroke-width="2.6" stroke-linecap="round" />
+        <path d="M20 56 L398 56" stroke="#00C47A" stroke-width="2" stroke-dasharray="5 5" />
+        <circle cx="398" cy="68" r="4.5" fill="#38BDF8" stroke="#050914" stroke-width="2" />
+        <rect x="20" y="132" width="378" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
+        <rect x="20" y="132" width="${barW}" height="8" rx="4" fill="#00C47A" />
+      </svg>
+    `;
+  }
+  if (kind === "bc") {
+    return `
+      <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
+        <line x1="20" y1="30" x2="400" y2="30" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+        <line x1="20" y1="74" x2="400" y2="74" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+        <line x1="20" y1="118" x2="400" y2="118" stroke="rgba(255,255,255,0.12)" />
+        <defs>
+          <linearGradient id="wbBcFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
+        <path d="M20 112 C52 68, 92 42, 146 34 C210 28, 295 25, 398 24 L398 118 L20 118 Z" fill="url(#wbBcFill)" />
+        <path d="M20 112 C52 68, 92 42, 146 34 C210 28, 295 25, 398 24" stroke="#F59E0B" stroke-width="2.6" stroke-linecap="round" />
+        <path d="M20 38 C70 68, 125 90, 195 98 C265 104, 330 106, 398 107" stroke="#38BDF8" stroke-width="2" stroke-dasharray="6 4" />
+        <circle cx="398" cy="24" r="4.5" fill="#F59E0B" stroke="#050914" stroke-width="2" />
+        <rect x="20" y="132" width="378" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
+        <rect x="20" y="132" width="${barW}" height="8" rx="4" fill="#F59E0B" />
+      </svg>
+    `;
+  }
   return `
-    <section class="section" id="workbenchPreviewSection">
+    <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
+      <line x1="20" y1="30" x2="400" y2="30" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+      <line x1="20" y1="74" x2="400" y2="74" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
+      <line x1="20" y1="118" x2="400" y2="118" stroke="rgba(255,255,255,0.12)" />
+      <defs>
+        <linearGradient id="wbRewardFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#00C47A" stop-opacity="0.34" />
+          <stop offset="100%" stop-color="#00C47A" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
+      <path d="M20 116 C65 110, 95 96, 140 82 C185 68, 225 56, 270 43 C315 32, 355 24, 398 18 L398 118 L20 118 Z" fill="url(#wbRewardFill)" />
+      <path d="M20 116 C65 110, 95 96, 140 82 C185 68, 225 56, 270 43 C315 32, 355 24, 398 18" stroke="#00C47A" stroke-width="2.6" stroke-linecap="round" />
+      <path d="M20 108 C75 103, 120 92, 165 86 C215 78, 260 66, 310 56 C348 48, 376 42, 398 37" stroke="#38BDF8" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="6 4" />
+      <circle cx="398" cy="18" r="4.5" fill="#00C47A" stroke="#050914" stroke-width="2" />
+      <circle cx="398" cy="37" r="4" fill="#38BDF8" stroke="#050914" stroke-width="2" />
+      <rect x="20" y="132" width="378" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
+      <rect x="20" y="132" width="${barW}" height="8" rx="4" fill="#0044FF" />
+    </svg>
+  `;
+}
+
+function renderWorkbenchViewportSvg(tpl, samplerIdx, cam) {
+  const kind = (tpl && tpl.curveKind) || "rl";
+  const hudSpeed = (tpl && tpl.hudSpeed) || "254 km/h";
+  const scrubberX = kind === "rule" ? 310 : kind === "bc" ? 286 : 248;
+
+  if (cam === "top") {
+    const sensorTop =
+      samplerIdx === 1
+        ? `<line x1="168" y1="88" x2="128" y2="54" stroke="#38BDF8" stroke-width="1.4" stroke-opacity="0.75" /><line x1="168" y1="88" x2="178" y2="44" stroke="#38BDF8" stroke-width="1.4" stroke-opacity="0.75" /><line x1="168" y1="88" x2="226" y2="52" stroke="#38BDF8" stroke-width="1.4" stroke-opacity="0.75" />`
+        : samplerIdx === 2
+          ? `<circle cx="196" cy="72" r="3.5" fill="#F59E0B" /><circle cx="228" cy="60" r="3.5" fill="#F59E0B" /><circle cx="264" cy="56" r="3.5" fill="#F59E0B" /><circle cx="300" cy="66" r="3.5" fill="#F59E0B" />`
+          : samplerIdx === 3
+            ? `<rect x="148" y="46" width="56" height="42" fill="rgba(56,189,248,0.14)" stroke="#38BDF8" stroke-opacity="0.6" stroke-dasharray="4 3" />`
+            : `<line x1="168" y1="88" x2="206" y2="66" stroke="#00C47A" stroke-width="2.4" stroke-linecap="round" />`;
+    const otherCarTop =
+      kind === "bc"
+        ? `<circle cx="242" cy="58" r="7" fill="rgba(56,189,248,0.4)" stroke="#38BDF8" stroke-width="1.6" stroke-dasharray="3 2" />`
+        : kind === "rl"
+          ? `<circle cx="242" cy="58" r="7" fill="#FF2612" stroke="#F8FAFC" stroke-width="1.5" />`
+          : "";
+    return `
+      <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
+        <rect x="0" y="0" width="420" height="156" fill="#0A1224" />
+        <path d="M56 120 C76 62, 134 36, 210 42 C282 48, 326 42, 368 88 C390 112, 354 128, 286 124 C210 120, 140 132, 56 120 Z" stroke="#1E2B45" stroke-width="28" stroke-linejoin="round" />
+        <path d="M56 120 C76 62, 134 36, 210 42 C282 48, 326 42, 368 88 C390 112, 354 128, 286 124 C210 120, 140 132, 56 120 Z" stroke="rgba(255,255,255,0.22)" stroke-width="1.5" stroke-dasharray="6 6" />
+        ${sensorTop}
+        ${otherCarTop}
+        <circle cx="168" cy="88" r="7.5" fill="#0044FF" stroke="#FFFFFF" stroke-width="2" />
+        <rect x="14" y="12" width="94" height="22" rx="4" fill="rgba(5,9,20,0.78)" stroke="rgba(56,189,248,0.4)" />
+        <text x="24" y="27" fill="#E2E8F0" font-size="11" font-family="monospace" font-weight="700">${esc(hudSpeed)}</text>
+        <rect x="14" y="138" width="392" height="5" rx="2.5" fill="rgba(255,255,255,0.16)" />
+        <rect x="14" y="138" width="${scrubberX - 14}" height="5" rx="2.5" fill="#00C47A" />
+        <circle cx="${scrubberX}" cy="140.5" r="5" fill="#FFFFFF" />
+      </svg>
+    `;
+  }
+
+  const sensorOverlay =
+    samplerIdx === 1
+      ? `<line x1="188" y1="114" x2="112" y2="96" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.4" /><line x1="188" y1="114" x2="148" y2="74" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.4" /><line x1="188" y1="114" x2="215" y2="62" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.4" /><line x1="188" y1="114" x2="275" y2="76" stroke="#38BDF8" stroke-opacity="0.72" stroke-width="1.4" /><circle cx="112" cy="96" r="2.6" fill="#38BDF8" /><circle cx="148" cy="74" r="2.6" fill="#38BDF8" /><circle cx="215" cy="62" r="2.6" fill="#38BDF8" /><circle cx="275" cy="76" r="2.6" fill="#38BDF8" />`
+      : samplerIdx === 2
+        ? `<circle cx="196" cy="98" r="3.4" fill="#F59E0B" /><circle cx="207" cy="84" r="3.2" fill="#F59E0B" /><circle cx="220" cy="72" r="3" fill="#F59E0B" /><circle cx="233" cy="62" r="2.6" fill="#F59E0B" />`
+        : samplerIdx === 3
+          ? `<g stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1"><polygon points="154,104 226,104 244,74 178,74" fill="rgba(56,189,248,0.14)" /><line x1="178" y1="104" x2="200" y2="74" /><line x1="202" y1="104" x2="222" y2="74" /><line x1="166" y1="89" x2="235" y2="89" /></g>`
+          : `<path d="M188 118 Q210 82 238 56" stroke="#00C47A" stroke-width="2.6" stroke-linecap="round" />`;
+
+  const otherCar =
+    kind === "bc"
+      ? `<g transform="translate(242,74) scale(0.58)" opacity="0.62"><rect x="-18" y="-8" width="36" height="16" rx="4" fill="#38BDF8" stroke="#E0F2FE" stroke-width="1.8" stroke-dasharray="4 3" /><rect x="-12" y="-12" width="24" height="6" rx="2" fill="#E0F2FE" /></g>`
+      : kind === "rl"
+        ? `<g transform="translate(242,74) scale(0.58)"><rect x="-18" y="-8" width="36" height="16" rx="4" fill="#FF2612" /><rect x="-12" y="-12" width="24" height="6" rx="2" fill="#F8FAFC" /></g>`
+        : "";
+
+  const roadSkew = cam === "free" ? "M24 156 L206 54 L298 54 L394 156 Z" : "M54 156 L176 54 L268 54 L388 156 Z";
+  const curbL = cam === "free" ? "M24 156 L206 54" : "M54 156 L176 54";
+  const curbR = cam === "free" ? "M394 156 L298 54" : "M388 156 L268 54";
+
+  return `
+    <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="wbSky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0B1633" />
+          <stop offset="55%" stop-color="#142347" />
+          <stop offset="100%" stop-color="#0A101E" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="420" height="156" fill="url(#wbSky)" />
+      <line x1="0" y1="54" x2="420" y2="54" stroke="rgba(56,189,248,0.22)" />
+      <path d="${roadSkew}" fill="#1C263B" />
+      <path d="${curbL}" stroke="#FF2612" stroke-width="4" stroke-dasharray="12 10" />
+      <path d="${curbR}" stroke="#FF2612" stroke-width="4" stroke-dasharray="12 10" />
+      <path d="M214 156 Q220 96 226 54" stroke="rgba(255,255,255,0.24)" stroke-width="2" stroke-dasharray="8 8" />
+      <path d="M188 118 Q210 82 238 56" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.85" />
+      ${sensorOverlay}
+      ${otherCar}
+      <g transform="translate(188,118) rotate(-10)">
+        <ellipse cx="0" cy="12" rx="28" ry="8" fill="rgba(0,0,0,0.45)" />
+        <rect x="-24" y="-8" width="48" height="20" rx="6" fill="#0044FF" />
+        <rect x="-16" y="-15" width="32" height="9" rx="3" fill="#F8FAFC" />
+        <rect x="-28" y="-3" width="8" height="14" rx="2" fill="#0B1220" />
+        <rect x="20" y="-3" width="8" height="14" rx="2" fill="#0B1220" />
+        <polygon points="-11,12 -6,12 -8.5,24" fill="#38BDF8" />
+        <polygon points="6,12 11,12 8.5,24" fill="#38BDF8" />
+      </g>
+      <rect x="14" y="12" width="94" height="22" rx="4" fill="rgba(5,9,20,0.72)" stroke="rgba(56,189,248,0.4)" />
+      <text x="24" y="27" fill="#E2E8F0" font-size="11" font-family="monospace" font-weight="700">${esc(hudSpeed)}</text>
+      <rect x="14" y="138" width="392" height="5" rx="2.5" fill="rgba(255,255,255,0.16)" />
+      <rect x="14" y="138" width="${scrubberX - 14}" height="5" rx="2.5" fill="#00C47A" />
+      <circle cx="${scrubberX}" cy="140.5" r="5" fill="#FFFFFF" />
+    </svg>
+  `;
+}
+
+function renderWorkbenchPreviewSection(state, siteConfig, t) {
+  const q = t.quickstart;
+  const wb = q && q.workbench;
+  const templates = Array.isArray(q && q.starterTemplates) ? q.starterTemplates : [];
+  if (!wb || templates.length === 0) return "";
+
+  const reqTplId = state && state.workbenchTemplate ? String(state.workbenchTemplate) : "rl";
+  const activeTpl = templates.find((item) => item.id === reqTplId) || templates[templates.length - 1];
+  const activeSamplerIdx =
+    state && Number.isInteger(state.workbenchSamplerIdx) && state.workbenchSamplerIdx >= 0 && state.workbenchSamplerIdx < wb.samplerChips.length
+      ? state.workbenchSamplerIdx
+      : (Number.isInteger(activeTpl.defaultSamplerIdx) ? activeTpl.defaultSamplerIdx : 0);
+  const activeCam =
+    state && (state.workbenchCam === "top" || state.workbenchCam === "free") ? state.workbenchCam : "chase";
+
+  return `
+    <section class="section" id="workbenchPreviewSection" data-active-template="${esc(activeTpl.id)}" data-active-sampler="${activeSamplerIdx}" data-active-cam="${esc(activeCam)}">
       <div class="section-header">
         <div>
           <h2 class="section-title">${esc(wb.title)}</h2>
@@ -1809,128 +2086,82 @@ function renderWorkbenchPreviewSection(t) {
         </div>
       </div>
 
-      <div class="workbench-shell">
+      <div class="wb-template-strip" id="starterTemplatesSection" role="group" aria-label="${esc(q.templatesTitle)}">
+        ${templates.map((tpl, idx) => {
+          const isActive = tpl.id === activeTpl.id;
+          return `
+            <article class="wb-tpl-card${isActive ? " is-active" : ""}" data-wb-template="${esc(tpl.id)}">
+              <button type="button" class="wb-tpl-select" data-wb-template-btn="${esc(tpl.id)}" aria-pressed="${isActive ? "true" : "false"}">
+                <span class="wb-tpl-head">
+                  <span class="wb-tpl-num">0${idx + 1}</span>
+                  <span class="wb-tpl-name">${esc(tpl.name)}</span>
+                </span>
+                <span class="wb-tpl-summary">${esc(tpl.summary)}</span>
+              </button>
+              <div class="wb-tpl-foot">
+                ${extLink(siteConfig.repoTree(`arena/starter-kit/${tpl.dir}`), esc(q.templateViewLink), "card-link wb-tpl-source")}
+              </div>
+            </article>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="workbench-shell is-docked">
         <div class="workbench-topbar">
-          <div class="workbench-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-          <div class="workbench-url">http://127.0.0.1:4180/</div>
-          <code class="workbench-cmd">${esc(wb.cmdBadge)}</code>
+          <span class="workbench-label">${esc(wb.barTitle)} · ${esc(activeTpl.name)}</span>
+          <span class="workbench-status">${esc(wb.barStatus)}</span>
         </div>
 
         <div class="workbench-panels">
           <article class="workbench-panel">
             <div class="workbench-panel-head">
               <span class="wb-badge is-cobalt">${esc(wb.panelLeftBadge)}</span>
-              <h3>${esc(wb.panelLeftTitle)}</h3>
+              <h3>${esc(activeTpl.panelLeftTitle)}</h3>
             </div>
 
-            <div class="wb-metrics-row" aria-hidden="true">
-              <div class="wb-metric">
-                <span class="wb-metric-label">${esc(wb.metricStep)}</span>
-                <strong class="wb-metric-val">68%</strong>
-              </div>
-              <div class="wb-metric">
-                <span class="wb-metric-label">${esc(wb.metricReward)}</span>
-                <strong class="wb-metric-val is-emerald">+412.6</strong>
-              </div>
-              <div class="wb-metric">
-                <span class="wb-metric-label">${esc(wb.metricSpeed)}</span>
-                <strong class="wb-metric-val is-sky">238 km/h</strong>
-              </div>
-              <div class="wb-metric">
-                <span class="wb-metric-label">${esc(wb.metricVerify)}</span>
-                <strong class="wb-metric-val is-emerald">${esc(wb.verifyPassed)}</strong>
-              </div>
+            <div class="wb-metrics-row">
+              ${activeTpl.metrics.map((m) => `
+                <div class="wb-metric">
+                  <span class="wb-metric-label">${esc(m.label)}</span>
+                  <strong class="wb-metric-val${m.tone ? ` is-${esc(m.tone)}` : ""}">${esc(m.value)}</strong>
+                </div>
+              `).join("")}
             </div>
 
-            <div class="wb-visual-frame" aria-hidden="true">
-              <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
-                <line x1="20" y1="30" x2="400" y2="30" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
-                <line x1="20" y1="74" x2="400" y2="74" stroke="rgba(255,255,255,0.08)" stroke-dasharray="4 4" />
-                <line x1="20" y1="118" x2="400" y2="118" stroke="rgba(255,255,255,0.12)" />
-                <defs>
-                  <linearGradient id="wbRewardFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#00C47A" stop-opacity="0.34" />
-                    <stop offset="100%" stop-color="#00C47A" stop-opacity="0.01" />
-                  </linearGradient>
-                </defs>
-                <path d="M20 116 C65 110, 95 96, 140 82 C185 68, 225 56, 270 43 C315 32, 355 24, 398 18 L398 118 L20 118 Z" fill="url(#wbRewardFill)" />
-                <path d="M20 116 C65 110, 95 96, 140 82 C185 68, 225 56, 270 43 C315 32, 355 24, 398 18" stroke="#00C47A" stroke-width="2.6" stroke-linecap="round" />
-                <path d="M20 108 C75 103, 120 92, 165 86 C215 78, 260 66, 310 56 C348 48, 376 42, 398 37" stroke="#38BDF8" stroke-width="2.1" stroke-linecap="round" stroke-dasharray="6 4" />
-                <circle cx="398" cy="18" r="4.5" fill="#00C47A" stroke="#050914" stroke-width="2" />
-                <circle cx="398" cy="37" r="4" fill="#38BDF8" stroke="#050914" stroke-width="2" />
-                <rect x="20" y="132" width="378" height="8" rx="4" fill="rgba(255,255,255,0.1)" />
-                <rect x="20" y="132" width="257" height="8" rx="4" fill="#0044FF" />
-              </svg>
-              <div class="wb-sampler-chips">
-                <span class="is-on">minimal_state</span>
-                <span>lidar_1d</span>
-                <span>waypoints_ego</span>
-                <span>grid_2d</span>
+            <div class="wb-visual-frame">
+              ${renderWorkbenchChartSvg(activeTpl)}
+              <div class="wb-sampler-chips" role="group" aria-label="${esc(wb.samplerAria)}">
+                ${wb.samplerChips.map((chip, idx) => `
+                  <button type="button" class="wb-sampler-chip${idx === activeSamplerIdx ? " is-on" : ""}" data-wb-sampler-idx="${idx}" aria-pressed="${idx === activeSamplerIdx ? "true" : "false"}">${esc(chip)}</button>
+                `).join("")}
               </div>
             </div>
 
-            <p class="workbench-caption">${esc(wb.panelLeftCaption)}</p>
+            <p class="workbench-caption">${esc(activeTpl.panelLeftCaption)}</p>
           </article>
 
           <article class="workbench-panel">
             <div class="workbench-panel-head">
               <span class="wb-badge is-emerald">${esc(wb.panelRightBadge)}</span>
-              <h3>${esc(wb.panelRightTitle)}</h3>
+              <h3>${esc(activeTpl.panelRightTitle)}</h3>
             </div>
 
-            <div class="wb-cam-bar" aria-hidden="true">
-              <span class="is-on">${esc(wb.camChase)}</span>
-              <span>${esc(wb.camTop)}</span>
-              <span>${esc(wb.camFree)}</span>
-              <span class="wb-cam-tag">${esc(wb.overlayTag)}</span>
+            <div class="wb-cam-bar" role="group" aria-label="${esc(wb.camAria)}">
+              ${[
+                ["chase", wb.camChase],
+                ["top", wb.camTop],
+                ["free", wb.camFree],
+              ].map(([camId, camLabel]) => `
+                <button type="button" class="wb-cam-btn${camId === activeCam ? " is-on" : ""}" data-wb-cam="${esc(camId)}" aria-pressed="${camId === activeCam ? "true" : "false"}">${esc(camLabel)}</button>
+              `).join("")}
+              <span class="wb-cam-tag">${esc(activeTpl.overlayTag)}</span>
             </div>
 
-            <div class="wb-visual-frame is-viewport" aria-hidden="true">
-              <svg viewBox="0 0 420 156" width="420" height="156" class="wb-svg" fill="none" aria-hidden="true" focusable="false">
-                <defs>
-                  <linearGradient id="wbSky" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#0B1633" />
-                    <stop offset="55%" stop-color="#142347" />
-                    <stop offset="100%" stop-color="#0A101E" />
-                  </linearGradient>
-                </defs>
-                <rect x="0" y="0" width="420" height="156" fill="url(#wbSky)" />
-                <line x1="0" y1="54" x2="420" y2="54" stroke="rgba(56,189,248,0.22)" />
-                <path d="M54 156 L176 54 L268 54 L388 156 Z" fill="#1C263B" />
-                <path d="M54 156 L176 54" stroke="#FF2612" stroke-width="4" stroke-dasharray="12 10" />
-                <path d="M388 156 L268 54" stroke="#FF2612" stroke-width="4" stroke-dasharray="12 10" />
-                <path d="M214 156 Q220 96 226 54" stroke="rgba(255,255,255,0.24)" stroke-width="2" stroke-dasharray="8 8" />
-                <path d="M188 118 Q210 82 238 56" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round" />
-                <line x1="188" y1="114" x2="112" y2="96" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
-                <line x1="188" y1="114" x2="148" y2="74" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
-                <line x1="188" y1="114" x2="215" y2="62" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
-                <line x1="188" y1="114" x2="275" y2="76" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
-                <circle cx="112" cy="96" r="2.6" fill="#38BDF8" />
-                <circle cx="148" cy="74" r="2.6" fill="#38BDF8" />
-                <circle cx="215" cy="62" r="2.6" fill="#38BDF8" />
-                <circle cx="275" cy="76" r="2.6" fill="#38BDF8" />
-                <g transform="translate(242,74) scale(0.58)">
-                  <rect x="-18" y="-8" width="36" height="16" rx="4" fill="#FF2612" />
-                  <rect x="-12" y="-12" width="24" height="6" rx="2" fill="#F8FAFC" />
-                </g>
-                <g transform="translate(188,118) rotate(-10)">
-                  <ellipse cx="0" cy="12" rx="28" ry="8" fill="rgba(0,0,0,0.45)" />
-                  <rect x="-24" y="-8" width="48" height="20" rx="6" fill="#0044FF" />
-                  <rect x="-16" y="-15" width="32" height="9" rx="3" fill="#F8FAFC" />
-                  <rect x="-28" y="-3" width="8" height="14" rx="2" fill="#0B1220" />
-                  <rect x="20" y="-3" width="8" height="14" rx="2" fill="#0B1220" />
-                  <polygon points="-11,12 -6,12 -8.5,24" fill="#38BDF8" />
-                  <polygon points="6,12 11,12 8.5,24" fill="#38BDF8" />
-                </g>
-                <rect x="14" y="12" width="94" height="22" rx="4" fill="rgba(5,9,20,0.72)" stroke="rgba(56,189,248,0.4)" />
-                <text x="24" y="27" fill="#E2E8F0" font-size="11" font-family="monospace" font-weight="700">254 km/h</text>
-                <rect x="14" y="138" width="392" height="5" rx="2.5" fill="rgba(255,255,255,0.16)" />
-                <rect x="14" y="138" width="234" height="5" rx="2.5" fill="#00C47A" />
-                <circle cx="248" cy="140.5" r="5" fill="#FFFFFF" />
-              </svg>
+            <div class="wb-visual-frame is-viewport">
+              ${renderWorkbenchViewportSvg(activeTpl, activeSamplerIdx, activeCam)}
             </div>
 
-            <p class="workbench-caption">${esc(wb.panelRightCaption)}</p>
+            <p class="workbench-caption">${esc(activeTpl.panelRightCaption)}</p>
           </article>
         </div>
       </div>
@@ -1938,43 +2169,81 @@ function renderWorkbenchPreviewSection(t) {
   `;
 }
 
-function renderQuickstartView(siteConfig, t) {
+function renderQuickstartView(state, siteConfig, t) {
   const q = t.quickstart;
   const aiPrompt = q.buildAiPrompt(siteConfig);
+  const activeGuideTab = state && state.guideTab === "human" ? "human" : "model";
+  const hg = q.humanGuide;
 
   return `
-    <section class="page-hero">
+    <section class="page-hero has-tabs">
       <div class="container">
-        <div class="page-intro">
-          <h1>${esc(q.pageTitle)}</h1>
-          <p>${esc(q.pageSub)}</p>
+        <div class="page-hero-row">
+          <div class="page-intro">
+            <h1>${esc(q.pageTitle)}</h1>
+            <p>${esc(q.pageSub)}</p>
+          </div>
+          <div class="page-hero-cta">
+            <a
+              class="btn ${activeGuideTab === "human" ? "btn-human" : "btn-primary"}"
+              id="quickstartHeroSignupBtn"
+              href="#/leaderboard"
+              data-preset-division="${esc(activeGuideTab)}"
+              data-scroll-target="teamRegisterCard"
+            ><span>${esc(activeGuideTab === "human" ? q.ctaSignupHuman : q.ctaSignupModel)}</span><span class="btn-arrow" aria-hidden="true">→</span></a>
+          </div>
+        </div>
+        <div class="guide-track-tabs" role="tablist" aria-label="${esc(q.pageTitle)}">
+          <button type="button" role="tab" class="guide-track-tab${activeGuideTab === "model" ? " is-active is-model" : ""}" data-guide-tab="model" aria-selected="${activeGuideTab === "model" ? "true" : "false"}">${esc(q.tabModel)}</button>
+          <button type="button" role="tab" class="guide-track-tab${activeGuideTab === "human" ? " is-active is-human" : ""}" data-guide-tab="human" aria-selected="${activeGuideTab === "human" ? "true" : "false"}">${esc(q.tabHuman)}</button>
         </div>
       </div>
     </section>
 
     <div class="container page-body">
-      ${renderQuickstartFlowSvg(t)}
+      ${activeGuideTab === "human" && hg ? `
+        <section class="section" id="humanGuideSection">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">${esc(hg.title)}</h2>
+              <p class="section-sub">${esc(hg.sub)}</p>
+            </div>
+          </div>
+          <div class="grid-3">
+            ${hg.steps.map((st) => `
+              <article class="card">
+                <div class="security-num">${esc(st.step)}</div>
+                <h3>${esc(st.title)}</h3>
+                <p>${esc(st.body)}</p>
+              </article>
+            `).join("")}
+          </div>
+        </section>
+      ` : `
+      <section class="section">
+        ${renderQuickstartFlowSvg(t)}
+      </section>
 
       ${q.clientVersionCallout ? `
         <section class="section" id="clientSupportCallout">
           <div class="client-version-callout" role="note">
             <span class="client-version-badge">${esc(q.clientVersionCallout.badge)}</span>
-            <h2>${esc(q.clientVersionCallout.title)}</h2>
+            <h2>${esc(q.clientVersionCallout.titleBeforeLink)}${extLink(`${siteConfig.officialGameUrl}/`, esc(q.clientVersionCallout.titleLinkLabel), "client-official-link", { nofollow: true })}</h2>
             <p>${esc(q.clientVersionCallout.body)}</p>
           </div>
         </section>
       ` : ""}
 
+      ${renderWorkbenchPreviewSection(state, siteConfig, t)}
+
       <section class="section" id="aiPromptSection">
         <div class="prompt-card">
           <div class="prompt-card-head">
-            <div>
-              <h2 class="section-title">${esc(q.aiPromptTitle)}</h2>
-              <p class="section-sub">${esc(q.aiPromptSub)}</p>
-            </div>
-            <button type="button" class="btn btn-primary copy-prompt-btn" data-copy-code>${esc(q.copyPromptBtn)}</button>
+            <h2 class="section-title">${esc(q.aiPromptTitle)}</h2>
+            <p class="section-sub">${esc(q.aiPromptSub)}</p>
           </div>
           <div class="code-box prompt-box">
+            <button type="button" class="btn btn-primary copy-prompt-btn" data-copy-code>${esc(q.copyPromptBtn)}</button>
             <pre class="prompt-pre"><code>${esc(aiPrompt)}</code></pre>
           </div>
         </div>
@@ -2001,75 +2270,63 @@ function renderQuickstartView(siteConfig, t) {
             `).join("")}
           </div>
         ` : ""}
-        <div class="table-card">
-          <table class="simple-table">
-            <tbody>
-              ${q.modelLimitRows.map((row) => `
-                <tr>
-                  <th scope="row">${esc(row.item)}</th>
-                  <td>${esc(row.limit)}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
-        ${q.submitGuide ? `
-          <div class="card submit-guide-card" id="quickstartSubmitGuide" role="note">
-            <h3 class="submit-guide-title">${esc(q.submitGuide.title)}</h3>
-            <p class="submit-guide-body">${esc(q.submitGuide.body)}</p>
-            <div class="submit-guide-links">
-              <a class="card-link" href="#/leaderboard">${esc(q.submitGuide.leaderboardLink)}</a>
-              ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(q.submitGuide.guideLink), "card-link")}
+        <details class="portal-disclosure section-disclosure" id="limitsSpecDisclosure">
+          <summary class="portal-disclosure-summary">
+            <div class="portal-disclosure-head">
+              <span class="portal-disclosure-title">${esc(q.limitsToggleTitle || q.limitsTitle)}</span>
+            </div>
+            <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="portal-disclosure-body">
+            <div class="table-card">
+              <table class="simple-table">
+                <tbody>
+                  ${q.modelLimitRows.map((row) => `
+                    <tr>
+                      <th scope="row">${esc(row.item)}</th>
+                      <td>${esc(row.limit)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
             </div>
           </div>
-        ` : ""}
+        </details>
       </section>
 
-      ${renderWorkbenchPreviewSection(t)}
+      <section class="section">
+        <details class="portal-disclosure section-disclosure" id="quickstartMigrationDisclosure">
+          <summary class="portal-disclosure-summary">
+            <div class="portal-disclosure-head">
+              <span class="portal-disclosure-title">${esc(q.migrationToggleTitle || q.migration.title)}</span>
+            </div>
+            <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="portal-disclosure-body">
+            ${renderKartsimMigrationSection("quickstartMigrationSection", extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), esc(q.migration.linkToGuide), "card-link"), t, { insideDisclosure: true })}
+          </div>
+        </details>
+      </section>
 
-      ${siteConfig.discordUrl && q.discordTechniques ? `
+      ${(siteConfig.discordUrl || siteConfig.qqGroup) && q.discordTechniques ? `
         <section class="section" id="discordTechniquesSection">
           <div class="callout-card tone-emerald discord-tech-callout">
             <div>
               <h2>${esc(q.discordTechniques.title)}</h2>
-              <p>${esc(q.discordTechniques.body)}</p>
+              ${q.discordTechniques.body ? `<p>${esc(q.discordTechniques.body)}</p>` : ""}
             </div>
-            ${extLink(siteConfig.discordUrl, esc(q.discordTechniques.cta), "card-link")}
+            <div class="community-cta-row">
+              ${renderQqGroupControl(siteConfig, t, { variant: "inline" })}
+              ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(q.discordTechniques.cta), "card-link") : ""}
+            </div>
           </div>
         </section>
       ` : ""}
 
-      <section class="section" id="engineSpeedCallout">
-        <div class="callout-card tone-blue">
-          <div>
-            <h2>${esc(q.engineSpeedCallout.title)}</h2>
-            <p>${esc(q.engineSpeedCallout.body)}</p>
-          </div>
-          <a class="card-link" href="#/engine">${esc(q.engineSpeedCallout.linkText)}</a>
-        </div>
-      </section>
-
-      ${renderKartsimMigrationSection("quickstartMigrationSection", extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), esc(q.migration.linkToGuide), "card-link"), t)}
-
-      <section class="section" id="starterTemplatesSection">
-        <div class="section-header">
-          <h2 class="section-title">${esc(q.templatesTitle)}</h2>
-        </div>
-        <div class="grid-3">
-          ${q.starterTemplates.map((tpl) => `
-            <article class="card">
-              <h3>${esc(tpl.name)}</h3>
-              <p>${esc(tpl.summary)}</p>
-              ${extLink(siteConfig.repoTree(`arena/starter-kit/${tpl.dir}`), esc(q.templateViewLink), "card-link")}
-            </article>
-          `).join("")}
-        </div>
-
-        <div class="doc-banner">
-          ${esc(q.docBannerBefore)}
-          ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), "<code>arena/SUBMISSION-GUIDE.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/README.md"), "<code>arena/README.md</code>")}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/byoa/BYOA-SCHEMA.md"), "<code>arena/byoa/BYOA-SCHEMA.md</code>")}${esc(q.docBannerEnd)}
-        </div>
-      </section>
+      <div class="doc-banner">
+        ${esc(q.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(q.docBannerSubmitLink))}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/README.md"), esc(q.docBannerReadmeLink))}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/byoa/BYOA-SCHEMA.md"), esc(q.docBannerSchemaLink))}${esc(q.docBannerEnd)}
+      </div>
+      `}
     </div>
   `;
 }
@@ -2078,19 +2335,28 @@ function renderSecurityFlowSvg(t) {
   return renderStepFlowStrip("securityFlowSvg", t.security.flowAria, t.security.flowSteps, "emerald");
 }
 
-function renderSecurityView(siteConfig, t) {
+function renderSecurityView(state, siteConfig, t) {
   const sec = t.security;
+  const stage = resolveCompetitionStage(state);
+  const showStage0Notice = stage !== "phase1" && Boolean(sec.stage0Notice);
   return `
-    <section class="page-hero">
+    <section class="page-hero has-tabs">
       <div class="container">
         <div class="page-intro">
           <h1>${esc(sec.pageTitle)}</h1>
           <p>${esc(sec.pageSub)}</p>
         </div>
+        ${renderTechHubTabs("security", t)}
       </div>
     </section>
 
     <div class="container page-body">
+      ${showStage0Notice ? `
+        <div class="card stage-channel-banner" id="securityStage0Notice" role="note">
+          <strong>${esc(sec.stage0NoticeTitle)}</strong>
+          <span>${esc(sec.stage0Notice)}</span>
+        </div>
+      ` : ""}
       ${renderSecurityFlowSvg(t)}
 
       <section class="section">
@@ -2188,7 +2454,17 @@ function renderEngineReleasesSection(state, siteConfig, t) {
 
         <div class="engine-release-code">
           ${renderCodeBox(hash, rel.hashLabel, t.common.copy, { inline: true })}
-          ${renderCodeBox(rel.verifyCmd, rel.verifyLabel, t.common.copy, { inline: true })}
+          <details class="portal-disclosure engine-verify-disclosure" id="engineVerifyDisclosure">
+            <summary class="portal-disclosure-summary is-compact">
+              <div class="portal-disclosure-head">
+                <span class="portal-disclosure-title">${esc(rel.verifyToggleLabel)}</span>
+              </div>
+              <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="portal-disclosure-body">
+              ${renderCodeBox(rel.verifyCmd, rel.verifyLabel, t.common.copy, { inline: true })}
+            </div>
+          </details>
         </div>
 
         <div class="engine-release-links">
@@ -2228,16 +2504,19 @@ function renderEngineView(state, siteConfig, t) {
   const bench = eng.speedBench;
   const kh = eng.ksvxHero;
   return `
-    <section class="page-hero">
+    <section class="page-hero has-tabs">
       <div class="container">
         <div class="page-intro">
           <h1>${esc(eng.pageTitle)}</h1>
           <p>${esc(eng.pageSub)}</p>
         </div>
+        ${renderTechHubTabs("engine", t)}
       </div>
     </section>
 
     <div class="container page-body">
+      ${renderDrivingDemoSection(t)}
+
       <section class="section" id="engineRekartSection">
         ${rk ? `
           <div class="section-header">
@@ -2314,16 +2593,22 @@ function renderEngineView(state, siteConfig, t) {
             <div class="ksvx-verify-links">
               ${extLink(siteConfig.repoBlob("arena/KSVX-SPEC.md"), esc(eng.ksvxSpecLink), "card-link")}
               ${extLink(siteConfig.repoTree("arena/verify-physics"), esc(eng.verifyPackLink), "card-link")}
-              <a class="card-link" href="#/replays" data-scroll-target="replaysKsvxWorkbench">${esc(kh.sampleLink)}</a>
+              <button type="button" class="card-link card-link-btn" id="engineKsvxSampleBtn" data-export-sample-ksvx>${esc(kh.sampleLink)}</button>
               ${extLink(siteConfig.issuesUrl, esc(eng.verifyFeedbackLink), "card-link")}
             </div>
+            <div id="engineKsvxStatus" class="oauth-msg is-ok engine-ksvx-status" role="status" hidden></div>
           </div>
         </section>
       ` : ""}
 
-      ${renderKartsimMigrationSection("engineMigrationSection", `<a class="card-link" href="#/quickstart">${esc(t.quickstart.migration.linkToTrain)}</a>`, t)}
-
       ${renderEngineReleasesSection(state, siteConfig, t)}
+
+      ${eng.migrationPointer ? `
+        <div class="card engine-migration-note" id="engineMigrationPointer">
+          <span>${esc(eng.migrationPointer)}</span>
+          <a class="card-link" href="#/quickstart?tab=model" data-preset-guide-tab="model" data-scroll-target="quickstartMigrationSection">${esc(eng.migrationPointerLink)}</a>
+        </div>
+      ` : ""}
 
       <div class="doc-banner">
         ${esc(eng.docBanner1)}${extLink(siteConfig.repoBlob("arena/verify-physics/README.md"), "<code>arena/verify-physics/README.md</code>")}${esc(eng.docBannerEnd)}
@@ -2362,7 +2647,7 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
           <p class="section-sub">${esc(kx.sub)}</p>
         </div>
         <div class="ksvx-actions">
-          <button type="button" class="btn btn-primary" id="portalKsvxSampleBtn">${esc(kx.sampleBtn)}</button>
+          <button type="button" class="btn btn-primary" id="portalKsvxSampleBtn" data-export-sample-ksvx>${esc(kx.sampleBtn)}</button>
         </div>
       </div>
 
@@ -2384,7 +2669,7 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
             <div class="ksvx-meta-item"><span>${esc(kx.metaLabels.cars)}</span><strong>${esc(summary.carCount)}</strong></div>
           </div>
 
-          <div class="table-card" style="margin-top: 12px;">
+          <div class="table-card ksvx-summary-table">
             <table class="simple-table compare-table">
               <thead>
                 <tr>
@@ -2443,8 +2728,8 @@ function renderReplaysView(state, siteConfig, t) {
             <p class="replays-wip-body">${esc(rp.wipBody)}</p>
           </div>
           <div class="replays-wip-actions">
-            <a class="btn btn-primary" href="#/quickstart">${esc(rp.ctaTrain)}</a>
-            <a class="btn" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
+            <a class="btn btn-primary" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
+            ${renderQqGroupControl(siteConfig, t, { variant: "btn" })}
           </div>
         </section>
 
@@ -2473,9 +2758,9 @@ export function renderViewHtml(routeId, state = {}) {
     case "rules":
       return renderRulesView(state, siteConfig, t);
     case "quickstart":
-      return renderQuickstartView(siteConfig, t);
+      return renderQuickstartView(state, siteConfig, t);
     case "security":
-      return renderSecurityView(siteConfig, t);
+      return renderSecurityView(state, siteConfig, t);
     case "engine":
       return renderEngineView(state, siteConfig, t);
     case "overview":
@@ -2509,75 +2794,66 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   const SESSION_STORAGE_KEY = "rekart_arena_oauth_session_v1";
   const AUTH_METHOD_STORAGE_KEY = "rekart_arena_auth_method_v1";
-  const ENTRY_TYPE_STORAGE_KEY = "rekart_arena_reg_entry_type_v1";
 
-  function readStoredSession() {
+  function readStoredValue(key) {
     try {
-      return window.sessionStorage ? window.sessionStorage.getItem(SESSION_STORAGE_KEY) || "" : "";
-    } catch {
-      return "";
-    }
-  }
-
-  function writeStoredSession(tok) {
-    try {
-      if (!window.sessionStorage) return;
-      if (tok) window.sessionStorage.setItem(SESSION_STORAGE_KEY, tok);
-      else window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      const persistent = window.localStorage ? window.localStorage.getItem(key) || "" : "";
+      if (persistent) return persistent;
     } catch {
       // ignore private mode
     }
-  }
-
-  function readStoredAuthMethod() {
     try {
-      return window.sessionStorage ? window.sessionStorage.getItem(AUTH_METHOD_STORAGE_KEY) || "" : "";
-    } catch {
-      return "";
-    }
-  }
-
-  function writeStoredAuthMethod(method) {
-    try {
-      if (!window.sessionStorage) return;
-      if (method) window.sessionStorage.setItem(AUTH_METHOD_STORAGE_KEY, method);
-      else window.sessionStorage.removeItem(AUTH_METHOD_STORAGE_KEY);
-    } catch {
-      // ignore private mode
-    }
-  }
-
-  function readStoredEntryType() {
-    for (const storage of [
-      typeof window !== "undefined" ? window.sessionStorage : null,
-      typeof window !== "undefined" ? window.localStorage : null,
-    ]) {
-      try {
-        const val = storage ? storage.getItem(ENTRY_TYPE_STORAGE_KEY) || "" : "";
-        if (val === "model" || val === "human") return val;
-      } catch {
-        // ignore private mode
+      const legacy = window.sessionStorage ? window.sessionStorage.getItem(key) || "" : "";
+      if (legacy) {
+        try {
+          if (window.localStorage) window.localStorage.setItem(key, legacy);
+          window.sessionStorage.removeItem(key);
+        } catch {
+          // ignore storage migration errors
+        }
+        return legacy;
       }
+    } catch {
+      // ignore private mode
     }
     return "";
   }
 
-  function writeStoredEntryType(entryType) {
-    for (const storage of [
-      typeof window !== "undefined" ? window.sessionStorage : null,
-      typeof window !== "undefined" ? window.localStorage : null,
-    ]) {
-      try {
-        if (!storage) continue;
-        if (entryType === "model" || entryType === "human") {
-          storage.setItem(ENTRY_TYPE_STORAGE_KEY, entryType);
-        } else {
-          storage.removeItem(ENTRY_TYPE_STORAGE_KEY);
-        }
-      } catch {
-        // ignore private mode
+  function writeStoredValue(key, val) {
+    let wrotePersistent = false;
+    try {
+      if (window.localStorage) {
+        if (val) window.localStorage.setItem(key, val);
+        else window.localStorage.removeItem(key);
+        wrotePersistent = true;
       }
+    } catch {
+      // fall back to sessionStorage if localStorage is blocked
     }
+    try {
+      if (window.sessionStorage) {
+        if (val && !wrotePersistent) window.sessionStorage.setItem(key, val);
+        else window.sessionStorage.removeItem(key);
+      }
+    } catch {
+      // ignore private mode
+    }
+  }
+
+  function readStoredSession() {
+    return readStoredValue(SESSION_STORAGE_KEY);
+  }
+
+  function writeStoredSession(tok) {
+    writeStoredValue(SESSION_STORAGE_KEY, tok);
+  }
+
+  function readStoredAuthMethod() {
+    return readStoredValue(AUTH_METHOD_STORAGE_KEY);
+  }
+
+  function writeStoredAuthMethod(method) {
+    writeStoredValue(AUTH_METHOD_STORAGE_KEY, method);
   }
 
   function detectDefaultTokenShell() {
@@ -2618,7 +2894,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     myTeams: [],
     issuedToken: null,
     registerFormOpen: false,
-    registerEntryType: readStoredEntryType(),
+    registerEntryType: "",
     registerSkillLevel: "",
     registerTeamDraft: "",
     registerBioDraft: "",
@@ -2635,6 +2911,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     turnstileToken: "",
     authConfigLoaded: false,
     pendingScrollTarget: "",
+    guideTab: "model",
+    workbenchTemplate: "rl",
+    workbenchSamplerIdx: null,
+    workbenchCam: "chase",
   };
 
   let turnstileScriptPromise = null;
@@ -2761,6 +3041,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const langSwitcher = document.getElementById("langSwitcher");
   const brandLink = document.getElementById("brandLink");
   const footerTagline = document.getElementById("footerTagline");
+  const footerCommunity = document.getElementById("footerCommunity");
   let stopLightfield = null;
   let stopDrivingDemo = null;
 
@@ -3234,6 +3515,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     if (navToggle) navToggle.setAttribute("aria-label", t.meta.navToggleAria);
     if (footerTagline) footerTagline.textContent = t.meta.footerTagline;
+    if (footerCommunity) {
+      const qqHtml = renderQqGroupControl(SITE_CONFIG, t, { variant: "footer" });
+      const discordHtml = SITE_CONFIG.discordUrl
+        ? extLink(SITE_CONFIG.discordUrl, esc(t.common.discordShort), "footer-comm-btn")
+        : "";
+      const ghHtml = SITE_CONFIG.githubUrl
+        ? extLink(SITE_CONFIG.githubUrl, "GitHub", "footer-comm-btn")
+        : "";
+      footerCommunity.innerHTML = `${qqHtml}${discordHtml}${ghHtml}`;
+      for (const qBtn of footerCommunity.querySelectorAll("[data-copy-qq]")) {
+        qBtn.addEventListener("click", () => {
+          const qq = qBtn.getAttribute("data-copy-qq");
+          if (qq) copyText(qq, qBtn, t.common.qqGroupCopied(qq));
+        });
+      }
+    }
     if (langSwitcher) {
       langSwitcher.setAttribute("aria-label", t.meta.langSwitcherAria);
       for (const btn of langSwitcher.querySelectorAll("button[data-locale]")) {
@@ -3246,15 +3543,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function updateActiveNav(routeId) {
     if (!navEl) return;
+    const navRouteId = routeId === "security" || routeId === "engine" ? "rules" : routeId;
     for (const link of navEl.querySelectorAll("a[data-route]")) {
-      const isMatch = link.getAttribute("data-route") === routeId;
+      const isMatch = link.getAttribute("data-route") === navRouteId;
       link.classList.toggle("active", isMatch);
       if (isMatch) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
   }
 
-  async function copyText(text, btn) {
+  async function copyText(text, btn, customCopiedLabel = "") {
     const t = getLocaleBundle(state.locale);
     const prev = btn.dataset.originalLabel || btn.textContent;
     btn.dataset.originalLabel = prev;
@@ -3275,22 +3573,102 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         document.execCommand("copy");
         ta.remove();
       }
-      btn.textContent = t.common.copied;
+      btn.textContent = customCopiedLabel || t.common.copied;
       btn.dataset.copyTimer = String(window.setTimeout(() => {
         btn.textContent = prev;
         delete btn.dataset.copyTimer;
-      }, 1500));
+      }, 1700));
     } catch {
       btn.textContent = t.common.copyFailed;
       btn.dataset.copyTimer = String(window.setTimeout(() => {
         btn.textContent = prev;
         delete btn.dataset.copyTimer;
-      }, 1500));
+      }, 1700));
     }
   }
 
   function bindDynamicEvents(rootEl = appEl) {
     if (!rootEl) return;
+
+    for (const btn of rootEl.querySelectorAll("[data-copy-qq]")) {
+      btn.addEventListener("click", () => {
+        const qq = btn.getAttribute("data-copy-qq");
+        const t = getLocaleBundle(state.locale);
+        if (qq) copyText(qq, btn, t.common.qqGroupCopied(qq));
+      });
+    }
+
+    for (const link of rootEl.querySelectorAll("[data-preset-division]")) {
+      link.addEventListener("click", () => {
+        const div = link.getAttribute("data-preset-division");
+        if (div === "human" || div === "model") {
+          state.registerEntryType = div;
+          if (div !== "human") state.registerSkillLevel = "";
+        }
+      });
+    }
+
+    for (const link of rootEl.querySelectorAll("[data-preset-guide-tab]")) {
+      link.addEventListener("click", () => {
+        const tab = link.getAttribute("data-preset-guide-tab");
+        if (tab === "human" || tab === "model") {
+          state.guideTab = tab;
+        }
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-guide-tab]")) {
+      btn.addEventListener("click", () => {
+        const tab = btn.getAttribute("data-guide-tab");
+        if ((tab === "human" || tab === "model") && tab !== state.guideTab) {
+          state.guideTab = tab;
+          if (window.history && window.history.replaceState) {
+            const qs = window.location.search || "";
+            window.history.replaceState(null, "", `${window.location.pathname}${qs}#/quickstart?tab=${tab}`);
+          }
+          renderCurrentRoute({ scrollTop: false });
+        }
+      });
+    }
+
+    const rerenderWorkbenchPreview = () => {
+      if (state.routeId !== "quickstart") return;
+      const existing = document.getElementById("workbenchPreviewSection");
+      if (!existing) return;
+      existing.outerHTML = renderWorkbenchPreviewSection(state, SITE_CONFIG, getLocaleBundle(state.locale));
+      bindDynamicEvents(document.getElementById("workbenchPreviewSection"));
+    };
+
+    for (const btn of rootEl.querySelectorAll("[data-wb-template-btn]")) {
+      btn.addEventListener("click", () => {
+        const nextId = btn.getAttribute("data-wb-template-btn");
+        if (nextId && nextId !== state.workbenchTemplate) {
+          state.workbenchTemplate = nextId;
+          state.workbenchSamplerIdx = null;
+          rerenderWorkbenchPreview();
+        }
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-wb-sampler-idx]")) {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-wb-sampler-idx"));
+        if (Number.isInteger(idx) && idx !== state.workbenchSamplerIdx) {
+          state.workbenchSamplerIdx = idx;
+          rerenderWorkbenchPreview();
+        }
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-wb-cam]")) {
+      btn.addEventListener("click", () => {
+        const cam = btn.getAttribute("data-wb-cam");
+        if ((cam === "chase" || cam === "top" || cam === "free") && cam !== state.workbenchCam) {
+          state.workbenchCam = cam;
+          rerenderWorkbenchPreview();
+        }
+      });
+    }
 
     for (const link of rootEl.querySelectorAll("[data-scroll-target]")) {
       link.addEventListener("click", () => {
@@ -3343,86 +3721,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
-    const preAuthDivisionGroup = rootEl.querySelector("#preAuthDivisionGroup");
-    const preAuthGateRegion = rootEl.querySelector("#preAuthGateRegion");
-    const preAuthErrorEl = rootEl.querySelector("#preAuthDivisionGroupError");
-
-    const getSelectedPreAuthDivision = () => {
-      if (preAuthDivisionGroup) {
-        const checked = preAuthDivisionGroup.querySelector('input[name="preAuthEntryType"]:checked');
-        if (checked && (checked.value === "model" || checked.value === "human")) {
-          return checked.value;
-        }
-      }
-      return state.registerEntryType === "model" || state.registerEntryType === "human"
-        ? state.registerEntryType
-        : "";
-    };
-
-    const syncPreAuthDivisionUi = (nextType) => {
-      const lb = getLocaleBundle(state.locale).leaderboard;
-      if (preAuthDivisionGroup) {
-        preAuthDivisionGroup.classList.remove("is-invalid");
-        for (const card of preAuthDivisionGroup.querySelectorAll(".division-choice-card")) {
-          const inp = card.querySelector('input[name="preAuthEntryType"]');
-          card.classList.toggle("is-selected", Boolean(inp && inp.checked));
-        }
-      }
-      if (preAuthErrorEl) preAuthErrorEl.hidden = true;
-      if (preAuthGateRegion) {
-        const ready = nextType === "model" || nextType === "human";
-        preAuthGateRegion.classList.toggle("is-awaiting-division", !ready);
-        preAuthGateRegion.classList.toggle("is-ready", ready);
-        preAuthGateRegion.classList.toggle("is-model", nextType === "model");
-        preAuthGateRegion.classList.toggle("is-human", nextType === "human");
-        preAuthGateRegion.setAttribute("data-selected-division", ready ? nextType : "");
-      }
-      const sendBtnEl = rootEl.querySelector("#emailOtpSendBtn");
-      if (sendBtnEl && !sendBtnEl.disabled) {
-        sendBtnEl.textContent = resolvePreAuthSendBtnLabel(nextType, lb);
-      }
-      const oauthBtnEl = rootEl.querySelector("#githubOAuthLoginBtn");
-      if (oauthBtnEl) {
-        oauthBtnEl.textContent = resolvePreAuthOAuthBtnLabel(nextType, lb);
-      }
-    };
-
-    const requirePreAuthDivision = () => {
-      const chosen = getSelectedPreAuthDivision();
-      if (chosen === "model" || chosen === "human") {
-        state.registerEntryType = chosen;
-        writeStoredEntryType(chosen);
-        return true;
-      }
-      state.authNotice = { kind: "error", key: "registerDivisionRequiredMsg" };
-      if (preAuthDivisionGroup) {
-        preAuthDivisionGroup.classList.add("is-invalid");
-        if (preAuthErrorEl) preAuthErrorEl.hidden = false;
-        if (typeof preAuthDivisionGroup.scrollIntoView === "function") {
-          preAuthDivisionGroup.scrollIntoView({
-            behavior: prefersReducedMotion() ? "auto" : "smooth",
-            block: "nearest",
-          });
-        }
-        const firstRadio = preAuthDivisionGroup.querySelector('input[name="preAuthEntryType"]');
-        if (firstRadio && typeof firstRadio.focus === "function") firstRadio.focus();
-      }
-      return false;
-    };
-
     const emailStartForm = rootEl.querySelector("#emailOtpStartForm");
     if (emailStartForm) {
-      const sendBtnClickGuard = emailStartForm.querySelector("#emailOtpSendBtn");
-      if (sendBtnClickGuard) {
-        sendBtnClickGuard.addEventListener("click", (e) => {
-          if (!requirePreAuthDivision()) {
-            e.preventDefault();
-          }
-        });
-      }
       emailStartForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        if (!requirePreAuthDivision()) return;
         const lb = getLocaleBundle(state.locale).leaderboard;
         const emailInput = emailStartForm.querySelector("#emailOtpInput");
         const sendBtn = emailStartForm.querySelector("#emailOtpSendBtn");
@@ -3479,7 +3781,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (emailVerifyForm) {
       emailVerifyForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        if (!requirePreAuthDivision()) return;
         const lb = getLocaleBundle(state.locale).leaderboard;
         const codeInput = emailVerifyForm.querySelector("#emailOtpCodeInput");
         const verifyBtn = emailVerifyForm.querySelector("#emailOtpVerifyBtn");
@@ -3513,6 +3814,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             writeStoredSession(data.sessionToken);
             writeStoredAuthMethod("email");
             rerenderRegisteredTeams();
+            loadLeaderboardEntries(true);
             return;
           }
           state.authNotice = data && data.error
@@ -3584,34 +3886,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
-    if (preAuthDivisionGroup) {
-      for (const radio of preAuthDivisionGroup.querySelectorAll('input[name="preAuthEntryType"]')) {
-        radio.addEventListener("change", () => {
-          const nextType = radio.checked ? radio.value : "";
-          if (nextType === "model" || nextType === "human") {
-            state.registerEntryType = nextType;
-            if (nextType !== "human") state.registerSkillLevel = "";
-            if (state.authNotice && state.authNotice.key === "registerDivisionRequiredMsg") {
-              state.authNotice = null;
-            }
-            writeStoredEntryType(nextType);
-            syncPreAuthDivisionUi(nextType);
-          }
-        });
-      }
-    }
-
     const oauthLoginBtn = rootEl.querySelector("#githubOAuthLoginBtn");
     if (oauthLoginBtn) {
       if (typeof SITE_CONFIG.githubOAuthStartUrl === "function") {
         const returnTarget = `${window.location.origin}${window.location.pathname}#/leaderboard`;
         oauthLoginBtn.setAttribute("href", SITE_CONFIG.githubOAuthStartUrl(returnTarget));
       }
-      oauthLoginBtn.addEventListener("click", (e) => {
-        if (!requirePreAuthDivision()) {
-          e.preventDefault();
-        }
-      });
     }
 
     const signOutBtn = rootEl.querySelector("#oauthSignOutBtn");
@@ -3636,8 +3916,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.turnstileToken = "";
         writeStoredSession("");
         writeStoredAuthMethod("");
-        writeStoredEntryType("");
+        clearOwnedWarmupTimesLocally();
         rerenderRegisteredTeams();
+        rerenderLeaderboard();
+        loadLeaderboardEntries(true);
       });
     }
 
@@ -3662,7 +3944,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           if (nextType === "model" || nextType === "human") {
             state.registerEntryType = nextType;
             if (nextType !== "human") state.registerSkillLevel = "";
-            writeStoredEntryType(nextType);
             state.authNotice = null;
             rerenderRegisteredTeams();
           }
@@ -3730,6 +4011,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.myTeams = [];
             writeStoredSession("");
             writeStoredAuthMethod("");
+            clearOwnedWarmupTimesLocally();
+            rerenderLeaderboard();
+            loadLeaderboardEntries(true);
             state.authNotice = data.error
               ? { kind: "error", text: data.error }
               : { kind: "error", key: "registerAuthErrorGeneric" };
@@ -3761,8 +4045,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.registerTeamDraft = "";
             state.registerBioDraft = "";
             state.registerRulesAccepted = false;
-            writeStoredEntryType("");
             await loadRegisteredTeams(true);
+            loadLeaderboardEntries(true);
           }
         } catch (err) {
           state.authNotice = { kind: "error", text: err.message || String(err) };
@@ -3781,7 +4065,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.registerBioDraft = "";
         state.registerRulesAccepted = false;
         state.authNotice = null;
-        writeStoredEntryType("");
         rerenderRegisteredTeams();
       });
     }
@@ -3794,7 +4077,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.registerFormOpen = true;
         state.registerEntryType = "human";
         state.registerSkillLevel = HUMAN_SKILL_LEVELS.includes(entry.skillLevel) ? entry.skillLevel : "";
-        writeStoredEntryType("human");
         state.registerTeamDraft = String(entry.teamSlug || "");
         state.registerBioDraft = String(entry.bio || "");
         state.registerRulesAccepted = true;
@@ -3878,8 +4160,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.selectedSingleTrackId = singleTrackSelect.value || "village_R01";
         state.leaderboardEntries = [];
         state.leaderboardQueryKey = "";
-        const badge = document.getElementById("singleTrackSelectedBadge");
-        if (badge) badge.textContent = state.selectedSingleTrackId;
         rerenderLeaderboard();
         loadLeaderboardEntries(true);
       });
@@ -3921,8 +4201,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (showcaseVideo.error || showcaseVideo.networkState === 3) showFallback();
     }
 
-    const ksvxSampleBtn = rootEl.querySelector("#portalKsvxSampleBtn");
-    if (ksvxSampleBtn) {
+    for (const ksvxSampleBtn of rootEl.querySelectorAll("[data-export-sample-ksvx]")) {
       ksvxSampleBtn.addEventListener("click", async () => {
         try {
           const codec = await loadPortalKsvxCodec();
@@ -3972,15 +4251,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function rerenderKsvxWorkbench() {
-    if (state.routeId !== "replays") return;
-    const existing = document.getElementById("replaysKsvxWorkbench");
-    if (!existing) return;
-    existing.outerHTML = renderReplaysKsvxWorkbench(
-      state,
-      SITE_CONFIG,
-      getLocaleBundle(state.locale)
-    );
-    bindDynamicEvents(document.getElementById("replaysKsvxWorkbench"));
+    const t = getLocaleBundle(state.locale);
+    if (state.routeId === "replays") {
+      const existing = document.getElementById("replaysKsvxWorkbench");
+      if (!existing) return;
+      existing.outerHTML = renderReplaysKsvxWorkbench(state, SITE_CONFIG, t);
+      bindDynamicEvents(document.getElementById("replaysKsvxWorkbench"));
+    } else if (state.routeId === "engine") {
+      const statusEl = document.getElementById("engineKsvxStatus");
+      if (!statusEl) return;
+      const text = resolveKsvxStatusText(state.ksvxStatus, t);
+      statusEl.textContent = text;
+      statusEl.className = `oauth-msg ${state.ksvxStatus && state.ksvxStatus.kind === "error" ? "is-error" : "is-ok"} engine-ksvx-status`;
+      statusEl.hidden = !text;
+    }
   }
 
   function updateSpeedCatalogGridOnly() {
@@ -4005,8 +4289,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (state.routeId !== "rules") return;
     const existing = document.getElementById("allSpeedTracksCatalog");
     if (!existing) return;
+    const wasOpen = Boolean(existing.querySelector("#catalogDisclosure")?.open);
     const t = getLocaleBundle(state.locale);
-    existing.outerHTML = renderSpeedTrackCatalogSection(state, t);
+    existing.outerHTML = renderSpeedTrackCatalogSection(state, t, { forceOpen: wasOpen });
     bindDynamicEvents(document.getElementById("allSpeedTracksCatalog"));
   }
 
@@ -4114,6 +4399,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
+      myTeams: state.myTeams || [],
       hiddenBoardIds: state.hiddenBoardIds,
     });
     const updated = document.getElementById("leaderboardSection");
@@ -4121,6 +4407,23 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   let lbReqSeq = 0;
+
+  function clearOwnedWarmupTimesLocally() {
+    lbReqSeq += 1;
+    state.leaderboardQueryKey = "";
+    const hideTimes =
+      typeof state.leaderboardWarmupRankOnly === "boolean"
+        ? state.leaderboardWarmupRankOnly
+        : !isCompetitionStarted(state);
+    state.leaderboardEntries = (state.leaderboardEntries || []).map((row) => {
+      if (!row || !row.isMine) return row;
+      const next = { ...row };
+      delete next.isMine;
+      if (hideTimes) delete next.finishTimeMs;
+      return next;
+    });
+  }
+
   async function loadLeaderboardEntries(force = false) {
     if (!SITE_CONFIG.apiUrl) return;
     if (isPortalBoardHidden(state.activeBoardId)) {
@@ -4137,15 +4440,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     const tas = state.tasFilter || "all";
     const track = state.selectedSingleTrackId || "village_R01";
-    const queryKey = `${board}|${tas}|${board === "tt_single" ? track : ""}`;
+    const authScope = state.oauthSession ? `auth:${state.oauthSession}` : "anon";
+    const queryKey = `${board}|${tas}|${board === "tt_single" ? track : ""}|${authScope}`;
     if (!force && state.leaderboardQueryKey === queryKey) return;
     const reqId = ++lbReqSeq;
     const qs = new URLSearchParams({ board, tas });
     if (board === "tt_single") qs.set("track", track);
+    const fetchOpts = { cache: "no-store" };
+    if (state.oauthSession) {
+      fetchOpts.headers = { Authorization: `Bearer ${state.oauthSession}` };
+    }
     try {
-      const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/leaderboard?${qs.toString()}`, {
-        cache: "no-store",
-      });
+      const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/leaderboard?${qs.toString()}`, fetchOpts);
       if (!res.ok) {
         if (reqId === lbReqSeq) {
           state.leaderboardEntries = [];
@@ -4244,6 +4550,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.authNotice = null;
           writeStoredSession(data.sessionToken);
           writeStoredAuthMethod("github");
+          rerenderRegisteredTeams();
+          loadLeaderboardEntries(true);
+          return;
         } else {
           state.oauthSessionLoading = false;
           state.authNotice = data.error
@@ -4263,6 +4572,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (state.oauthSession && !state.oauthSessionVerified && SITE_CONFIG.apiUrl) {
       state.oauthSessionVerified = true;
       state.oauthSessionLoading = true;
+      let sessionExpired = false;
       try {
         const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/auth/me`, {
           headers: { Authorization: `Bearer ${state.oauthSession}` },
@@ -4271,12 +4581,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (res.ok && data.ok) {
           state.myTeams = Array.isArray(data.teams) ? data.teams : [];
         } else if (res.status === 401) {
+          sessionExpired = true;
           state.oauthSession = "";
           state.authMethod = "";
           state.myTeams = [];
           state.registerFormOpen = false;
           writeStoredSession("");
           writeStoredAuthMethod("");
+          clearOwnedWarmupTimesLocally();
         }
       } catch {
         // keep session offline
@@ -4284,6 +4596,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.oauthSessionLoading = false;
       }
       rerenderRegisteredTeams();
+      rerenderLeaderboard();
+      if (sessionExpired) {
+        loadLeaderboardEntries(true);
+      }
     } else if (state.oauthSessionLoading) {
       state.oauthSessionLoading = false;
       rerenderRegisteredTeams();
@@ -4294,7 +4610,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!appEl) return;
     const rawHash = window.location.hash || "#/";
     const routeId = resolveRouteFromHash(rawHash);
-    const canonicalHash = getRouteHashById(routeId);
+    const hashQueryIdx = rawHash.indexOf("?");
+    const hashParams = hashQueryIdx >= 0 ? new URLSearchParams(rawHash.slice(hashQueryIdx + 1)) : null;
+    if (routeId === "quickstart") {
+      const tabParam = hashParams ? hashParams.get("tab") : null;
+      if (tabParam === "human" || tabParam === "model") {
+        state.guideTab = tabParam;
+      } else if (!hashParams) {
+        state.guideTab = "model";
+      }
+    }
+    const baseCanonical = getRouteHashById(routeId);
+    const canonicalHash =
+      routeId === "quickstart" && (state.guideTab === "human" || (hashParams && hashParams.get("tab") === "model"))
+        ? `${baseCanonical}?tab=${state.guideTab}`
+        : baseCanonical;
 
     if (rawHash !== canonicalHash && window.history && window.history.replaceState) {
       const qs = window.location.search || "";
@@ -4339,8 +4669,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const scrollTargetId = state.pendingScrollTarget;
     state.pendingScrollTarget = "";
     const targetEl = scrollTargetId ? document.getElementById(scrollTargetId) : null;
-    if (targetEl && typeof targetEl.scrollIntoView === "function") {
-      targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    if (targetEl) {
+      const parentDetails = targetEl.tagName === "DETAILS" ? targetEl : targetEl.closest("details");
+      if (parentDetails) parentDetails.open = true;
+      if (typeof targetEl.scrollIntoView === "function") {
+        targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
     } else if (scrollTop) {
       window.scrollTo({ top: 0, behavior: "auto" });
     }
@@ -4386,11 +4720,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (state.routeId === "overview") {
       const existing = document.getElementById("scheduleSection");
       if (!existing) return;
-      existing.outerHTML = renderScheduleSection(state, SITE_CONFIG, t, { embedded: true });
+      existing.outerHTML = renderScheduleSection(state, SITE_CONFIG, t);
+      bindDynamicEvents(document.getElementById("scheduleSection"));
     } else if (state.routeId === "rules") {
       const existing = document.getElementById("rulesScheduleSection");
       if (!existing) return;
       existing.outerHTML = renderRulesScheduleSection(state, SITE_CONFIG, t);
+      bindDynamicEvents(document.getElementById("rulesScheduleSection"));
     }
   }
 
