@@ -3018,6 +3018,7 @@ function buildPublicLeaderboardPayload({
         rank: row.rank,
         tier: row.tier,
         team: String(row.team || row.teamKey || ""),
+        kartId: row.kartId || null,
         ...(isMine
           ? {
               finishTimeMs: Math.round(Number(row.finishTimeMs)),

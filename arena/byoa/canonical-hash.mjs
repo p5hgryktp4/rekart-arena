@@ -264,8 +264,9 @@ export function sha256File(filePath) {
 
 /**
  * Compute the canonical lookup hash for a kart identifier (`sha256(lowercase(id))`).
- * Used as the map key in `official-hashes.json.kartsByIdHash` so legal kart
- * names are never enumerated in plaintext.
+ * Used as the map key in `official-hashes.json.kartsByIdHash` so kart eligibility
+ * stays verifiable without maintaining an in-registry id whitelist (display names
+ * live separately in `arena/portal/kart-names.json`).
  */
 export function hashKartId(kartId) {
   if (typeof kartId !== "string" || !kartId.trim()) {

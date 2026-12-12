@@ -1,0 +1,4369 @@
+{
+  "schema": "rekart-arena-kart-names/v1",
+  "generatedAt": "2026-12-12",
+  "counts": {
+    "total": 1067,
+    "withChineseName": 1019,
+    "excludedThirdParty": 88
+  },
+  "excludedThirdPartyIds": [
+    "250classic",
+    "250gtdodol",
+    "250gtn",
+    "acer1",
+    "aigo1",
+    "aigo2",
+    "anycall1",
+    "anycall1_a",
+    "anycall1_s",
+    "babysharkv1",
+    "bumblebee",
+    "chucky",
+    "coke1",
+    "coke2",
+    "coke3",
+    "coke4",
+    "coke5",
+    "fabia",
+    "flubber1",
+    "flubber2",
+    "flubber7",
+    "flubber8",
+    "fourswordxun",
+    "galvatron",
+    "goldenball9",
+    "hellokitty_i",
+    "hellokitty_s",
+    "hellokitty_z7",
+    "hound",
+    "huolalaxun",
+    "hyundai1",
+    "hyundai2",
+    "hyundai3",
+    "hyundai4",
+    "jeep",
+    "jeep2",
+    "jeep3",
+    "jeep4",
+    "jeep5",
+    "kitty4",
+    "ktf1",
+    "ktf2",
+    "lockdown",
+    "mcdonald1",
+    "megabox1",
+    "megabox2",
+    "minicooper1",
+    "minicooper2",
+    "minicooper3",
+    "minicooper4",
+    "minicooper5",
+    "minicooper6",
+    "minicooper7",
+    "minicooper8",
+    "nemesisprime",
+    "nemo_item9",
+    "nemo_speed9",
+    "optimusprime",
+    "peuzeot207cc",
+    "peuzeot207cc2",
+    "peuzeot407",
+    "r8_1",
+    "r8_2",
+    "r8_3",
+    "r8_9",
+    "ratchet",
+    "run_knuckles",
+    "run_sonic",
+    "run_supersonic",
+    "run_tails",
+    "saint",
+    "saintv1",
+    "sonatanline",
+    "soundwave",
+    "spector_dragonv1",
+    "spectorv1",
+    "spectorx",
+    "spectorxun",
+    "spider1",
+    "superjuniort1",
+    "toyota1",
+    "toyota2",
+    "wolverine",
+    "xyy1",
+    "xyy2",
+    "xyy3",
+    "xyy4",
+    "xyy5"
+  ],
+  "names": {
+    "2021kclv1": {
+      "zh": "2021 KCL新世代 V1",
+      "en": "2021kcl V1"
+    },
+    "2021kclv1_premium": {
+      "zh": "2021 KCL新世代 V1 典藏版",
+      "en": "2021kcl V1 premium"
+    },
+    "888item9": {
+      "zh": "道具888 9",
+      "en": "888 Item9"
+    },
+    "888kart9": {
+      "zh": "888 9",
+      "en": "888 Kart9"
+    },
+    "888speed9": {
+      "zh": "竞速888 9",
+      "en": "888 Speed9"
+    },
+    "acev1": {
+      "zh": "轰炸机 V1",
+      "en": "Ace V1"
+    },
+    "acex": {
+      "zh": "轰炸机 X",
+      "en": "Ace X"
+    },
+    "apple": {
+      "zh": "小苹果 9",
+      "en": "小苹果 9"
+    },
+    "arowanav1": {
+      "zh": "龙鱼 V1",
+      "en": "Arowana V1"
+    },
+    "artbrushx": {
+      "zh": "美术笔 X",
+      "en": "art Brush X"
+    },
+    "artbrushx_gold": {
+      "zh": "黄金美术笔 X",
+      "en": "art Brush X gold"
+    },
+    "artemis9": {
+      "zh": "阿特密斯 9",
+      "en": "阿特密斯 9"
+    },
+    "artemisv1": {
+      "zh": "阿特密斯 V1",
+      "en": "Artemis V1"
+    },
+    "artemisx": {
+      "zh": "阿特密斯 X",
+      "en": "artemis X"
+    },
+    "astraxun_diamond": {
+      "zh": "阿斯特拉：钻石 迅",
+      "en": "Astra XUN Diamond"
+    },
+    "astraxun_gold": {
+      "zh": "阿斯特拉：金晶 迅",
+      "en": "Astra XUN Gold"
+    },
+    "avengerv1": {
+      "zh": "黑暗裁决者 V1",
+      "en": "avenger V1"
+    },
+    "banana9": {
+      "zh": "香蕉 9",
+      "en": "香蕉 9"
+    },
+    "basev1": {
+      "zh": "低音炮 V1",
+      "en": "Base V1"
+    },
+    "bastetx": {
+      "zh": "贝斯特 X",
+      "en": "Bastet X"
+    },
+    "battle1": {
+      "zh": "皮蛋毁灭者SR",
+      "en": "皮蛋毁灭者SR"
+    },
+    "battle3": {
+      "zh": "钢铁宝宝SR",
+      "en": "钢铁宝宝SR"
+    },
+    "battle4": {
+      "zh": "宝宝毁灭者SR",
+      "en": "宝宝毁灭者SR"
+    },
+    "battlexun_bazzi": {
+      "zh": "宝宝战斗车 迅",
+      "en": "Battle XUN Bazzi"
+    },
+    "battlexun_dao": {
+      "zh": "皮蛋战斗车 迅",
+      "en": "Battle XUN Dao"
+    },
+    "bear1": {
+      "zh": "受伤的森林之王 HT+",
+      "en": "受伤的森林之王 HT+"
+    },
+    "bear2": {
+      "zh": "森林之王 HT+",
+      "en": "森林之王 HT+"
+    },
+    "beatv1": {
+      "zh": "电音 V1",
+      "en": "beat V1"
+    },
+    "beatx": {
+      "zh": "电音 X",
+      "en": "Beat X"
+    },
+    "beatxun": {
+      "zh": "电音 迅",
+      "en": "Beat XUN"
+    },
+    "behemothx": {
+      "zh": "巨兽 X",
+      "en": "Behemoth X"
+    },
+    "behemothxun": {
+      "zh": "巨兽 迅",
+      "en": "Behemoth XUN"
+    },
+    "bike10": {
+      "zh": "终结者PRO",
+      "en": "终结者PRO"
+    },
+    "bike11": {
+      "zh": "小飞侠PRO",
+      "en": "小飞侠PRO"
+    },
+    "bike12": {
+      "zh": "天浪SR-SE",
+      "en": "天浪SR-SE"
+    },
+    "bike13": {
+      "zh": "烈焰飞侠PRO",
+      "en": "烈焰飞侠PRO"
+    },
+    "bike15": {
+      "zh": "猎鹰PRO",
+      "en": "猎鹰PRO"
+    },
+    "bike19": {
+      "zh": "风刃",
+      "en": "风刃"
+    },
+    "bike21": {
+      "zh": "夜鹰SR",
+      "en": "夜鹰SR"
+    },
+    "bike22": {
+      "zh": "风翼 Z7黄金版",
+      "en": "风翼 Z7黄金版"
+    },
+    "bike24": {
+      "zh": "蔷薇骑士SR",
+      "en": "蔷薇骑士SR"
+    },
+    "bike25": {
+      "zh": "风翼 Z7墨金版",
+      "en": "风翼 Z7墨金版"
+    },
+    "bike28": {
+      "zh": "终结者SR-LE",
+      "en": "终结者SR-LE"
+    },
+    "bike29": {
+      "zh": "风刃 Z7",
+      "en": "风刃 Z7"
+    },
+    "bike3": {
+      "zh": "猎鹰SR",
+      "en": "猎鹰SR"
+    },
+    "bike31": {
+      "zh": "风翼 HT 中国红",
+      "en": "风翼 HT 中国红"
+    },
+    "bike32": {
+      "zh": "超迷你踏板车",
+      "en": "超迷你踏板车"
+    },
+    "bike33": {
+      "zh": "迷你踏板车 Z7+",
+      "en": "迷你踏板车 Z7+"
+    },
+    "bike34": {
+      "zh": "朵朵 Z7+",
+      "en": "朵朵 Z7+"
+    },
+    "bike36": {
+      "zh": "迅影 Z7",
+      "en": "迅影 Z7"
+    },
+    "bike37": {
+      "zh": "天浪 HT",
+      "en": "天浪 HT"
+    },
+    "bike40": {
+      "zh": "风翼 HT黄金版",
+      "en": "风翼 HT黄金版"
+    },
+    "bike41": {
+      "zh": "风刃 HT",
+      "en": "风刃 HT"
+    },
+    "bike42": {
+      "zh": "猎鹰 HT",
+      "en": "猎鹰 HT"
+    },
+    "bike43": {
+      "zh": "终结者HT黑色",
+      "en": "终结者HT黑色"
+    },
+    "bike44": {
+      "zh": "终结者HT白色",
+      "en": "终结者HT白色"
+    },
+    "bike45": {
+      "zh": "天浪 HT+",
+      "en": "天浪 HT+"
+    },
+    "bike46": {
+      "zh": "风刃 HT+",
+      "en": "风刃 HT+"
+    },
+    "bike47": {
+      "zh": "终结者 HT+",
+      "en": "终结者 HT+"
+    },
+    "bike48": {
+      "zh": "月饼配送车 9",
+      "en": "月饼配送车 9"
+    },
+    "bike49": {
+      "zh": "九代概念摩托",
+      "en": "九代概念摩托"
+    },
+    "bike5": {
+      "zh": "小绵羊SR",
+      "en": "小绵羊SR"
+    },
+    "bike50": {
+      "zh": "风刃 9",
+      "en": "风刃 9"
+    },
+    "bike51": {
+      "zh": "天浪 9",
+      "en": "天浪 9"
+    },
+    "bike53": {
+      "zh": "风翼 9",
+      "en": "风翼 9"
+    },
+    "bike54": {
+      "zh": "黄金风翼 9",
+      "en": "黄金风翼 9"
+    },
+    "bike55": {
+      "zh": "猎鹰 9",
+      "en": "猎鹰 9"
+    },
+    "bike56": {
+      "zh": "X代概念摩托",
+      "en": "X代概念摩托"
+    },
+    "bike57": {
+      "zh": "天浪 X",
+      "en": "天浪 X"
+    },
+    "bike59": {
+      "zh": "洛迪 X",
+      "en": "洛迪 X"
+    },
+    "bike61": {
+      "zh": "风刃 X",
+      "en": "风刃 X"
+    },
+    "bike63": {
+      "zh": "风翼 X",
+      "en": "风翼 X"
+    },
+    "bike64": {
+      "zh": "黄金风翼 X",
+      "en": "黄金风翼 X"
+    },
+    "bike7": {
+      "zh": "终结者SR",
+      "en": "终结者SR"
+    },
+    "bike8": {
+      "zh": "猎鹰SR SE",
+      "en": "猎鹰SR SE"
+    },
+    "bike9": {
+      "zh": "天浪 SR",
+      "en": "天浪 SR"
+    },
+    "bike_anniv14": {
+      "zh": "14周年庆典摩托 9",
+      "en": "Bike Anniv14"
+    },
+    "biplane1": {
+      "zh": "黑曼巴 HT",
+      "en": "黑曼巴 HT"
+    },
+    "blackbat1": {
+      "zh": "black Bat1",
+      "en": "black Bat1"
+    },
+    "blackbat2": {
+      "zh": "black Bat2",
+      "en": "black Bat2"
+    },
+    "blackbat3": {
+      "zh": "black Bat3",
+      "en": "black Bat3"
+    },
+    "blackbat4": {
+      "zh": "black Bat4",
+      "en": "black Bat4"
+    },
+    "blackbat5": {
+      "zh": "X10 Z7",
+      "en": "black Bat5"
+    },
+    "blackbatxun": {
+      "zh": "X10 暗黑 迅",
+      "en": "Black Bat XUN"
+    },
+    "blackbeatle": {
+      "zh": "黑色甲虫 9",
+      "en": "Black Beatle"
+    },
+    "blackbeatlev1": {
+      "zh": "黑色甲虫 V1",
+      "en": "Black Beatle V1"
+    },
+    "blackbeatlex": {
+      "zh": "黑色甲虫 X",
+      "en": "Black Beatle X"
+    },
+    "blackdragon": {
+      "zh": "黑龙 Z7",
+      "en": "black Dragon"
+    },
+    "blackdragon2": {
+      "zh": "black Dragon2",
+      "en": "black Dragon2"
+    },
+    "blackdragon3": {
+      "zh": "黑龙 9",
+      "en": "Black Dragon3"
+    },
+    "blackleopardxun": {
+      "zh": "黑豹 迅",
+      "en": "Black Leopard XUN"
+    },
+    "blackmark": {
+      "zh": "黑焰 Z7",
+      "en": "黑焰 Z7"
+    },
+    "blackmouthangler": {
+      "zh": "灯笼鱼 HT+",
+      "en": "blackmouth Angler"
+    },
+    "blackmouthangler9": {
+      "zh": "魔鬼鲨鱼 9",
+      "en": "Blackmouth Angler9"
+    },
+    "blackrabbitv1": {
+      "zh": "黑兔 V1",
+      "en": "Black Rabbit V1"
+    },
+    "blackshark": {
+      "zh": "black Shark",
+      "en": "black Shark"
+    },
+    "blackshark2": {
+      "zh": "black Shark2",
+      "en": "black Shark2"
+    },
+    "blackshark3": {
+      "zh": "太阳神 Z7+",
+      "en": "black Shark3"
+    },
+    "blackshark4": {
+      "zh": "黑鲨 9",
+      "en": "black Shark4"
+    },
+    "blacksharkv1": {
+      "zh": "黑鲨 V1",
+      "en": "Black Shark V1"
+    },
+    "blacksharkx": {
+      "zh": "黑鲨 X",
+      "en": "Black Shark X"
+    },
+    "blacksharkxun": {
+      "zh": "黑鲨 迅",
+      "en": "Black Shark XUN"
+    },
+    "blackshuriken9": {
+      "zh": "剑泣 9",
+      "en": "Black Shuriken9"
+    },
+    "blackshurikenv1": {
+      "zh": "剑泣 V1",
+      "en": "Black Shuriken V1"
+    },
+    "blackshurikenx": {
+      "zh": "剑泣 X",
+      "en": "black Shuriken X"
+    },
+    "blacktigerv1": {
+      "zh": "黑虎 V1",
+      "en": "black Tiger V1"
+    },
+    "blitz": {
+      "zh": "红莲SR",
+      "en": "红莲SR"
+    },
+    "blitz2": {
+      "zh": "红莲 HT",
+      "en": "红莲 HT"
+    },
+    "blitz3": {
+      "zh": "红莲 HT LE",
+      "en": "红莲 HT LE"
+    },
+    "blitz5": {
+      "zh": "红莲 9",
+      "en": "红莲 9"
+    },
+    "blitzv1": {
+      "zh": "红莲 V1",
+      "en": "Blitz V1"
+    },
+    "bloodxun": {
+      "zh": "绯影 迅",
+      "en": "Blood XUN"
+    },
+    "blue1111_9": {
+      "zh": "蓝色饼干 9",
+      "en": "Blue1111 9"
+    },
+    "bluesnakexun": {
+      "zh": "兰蛇 迅",
+      "en": "Bluesnake XUN"
+    },
+    "bluestar_su": {
+      "zh": "蓝色跑鞋车 Z7",
+      "en": "blue Star su"
+    },
+    "boxter1": {
+      "zh": "雷霆 R4",
+      "en": "雷霆 R4"
+    },
+    "boxter10": {
+      "zh": "雷霆 9",
+      "en": "雷霆 9"
+    },
+    "boxter2": {
+      "zh": "雷霆PRO",
+      "en": "雷霆PRO"
+    },
+    "boxter3": {
+      "zh": "雷霆PRO-S型",
+      "en": "雷霆PRO-S型"
+    },
+    "boxter4": {
+      "zh": "雷霆 SR",
+      "en": "雷霆 SR"
+    },
+    "boxter5": {
+      "zh": "雷霆 Z7",
+      "en": "雷霆 Z7"
+    },
+    "boxter6": {
+      "zh": "雷霆 Z7-LE",
+      "en": "雷霆 Z7-LE"
+    },
+    "boxter7": {
+      "zh": "雷霆 HT",
+      "en": "雷霆 HT"
+    },
+    "boxter9": {
+      "zh": "雷霆 HT+",
+      "en": "雷霆 HT+"
+    },
+    "boxterv1": {
+      "zh": "雷霆 V1",
+      "en": "Boxter V1"
+    },
+    "boxterx": {
+      "zh": "雷霆 X",
+      "en": "boxter X"
+    },
+    "brawl": {
+      "zh": "吵闹",
+      "en": "吵闹"
+    },
+    "broom1": {
+      "zh": "扫把 9",
+      "en": "扫把 9"
+    },
+    "broom2": {
+      "zh": "天使的庇护 9",
+      "en": "天使的庇护 9"
+    },
+    "broom3": {
+      "zh": "恶魔的诱惑 9",
+      "en": "恶魔的诱惑 9"
+    },
+    "broom4": {
+      "zh": "魔女扫把 9",
+      "en": "魔女扫把 9"
+    },
+    "broom5": {
+      "zh": "像素女巫扫帚 9",
+      "en": "像素女巫扫帚 9"
+    },
+    "broomxun": {
+      "zh": "魔女扫把 迅",
+      "en": "Broom XUN"
+    },
+    "brushx": {
+      "zh": "毛笔 X",
+      "en": "Brush X"
+    },
+    "brutus2": {
+      "zh": "黄金陆战舰 Z7",
+      "en": "黄金陆战舰 Z7"
+    },
+    "brutus3": {
+      "zh": "陆战舰 Z7",
+      "en": "陆战舰 Z7"
+    },
+    "brutus4": {
+      "zh": "陆战舰 HT",
+      "en": "陆战舰 HT"
+    },
+    "brutus5": {
+      "zh": "陆战舰 HT+",
+      "en": "陆战舰 HT+"
+    },
+    "brutus6": {
+      "zh": "陆战舰 9",
+      "en": "陆战舰 9"
+    },
+    "brutus_z7": {
+      "zh": "Brutus Z7",
+      "en": "Brutus Z7"
+    },
+    "bumper": {
+      "zh": "雷霆碰碰车 Z7+",
+      "en": "雷霆碰碰车 Z7+"
+    },
+    "bumperred": {
+      "zh": "星星碰碰车 Z7+",
+      "en": "bumper Red"
+    },
+    "bumperred2": {
+      "zh": "bumper Red2",
+      "en": "bumper Red2"
+    },
+    "bureuteu": {
+      "zh": "地狱蝮蛇 HT+",
+      "en": "地狱蝮蛇 HT+"
+    },
+    "bureuteu1": {
+      "zh": "地狱蝮蛇 HT+黑色版",
+      "en": "地狱蝮蛇 HT+黑色版"
+    },
+    "burst1": {
+      "zh": "爆烈 C1",
+      "en": "爆烈 C1"
+    },
+    "burst10": {
+      "zh": "爆烈 Z7",
+      "en": "爆烈 Z7"
+    },
+    "burst11": {
+      "zh": "爆烈 HT",
+      "en": "爆烈 HT"
+    },
+    "burst11_s": {
+      "zh": "爆烈 HT-S",
+      "en": "burst11 S"
+    },
+    "burst12": {
+      "zh": "爆烈 HT+",
+      "en": "爆烈 HT+"
+    },
+    "burst2": {
+      "zh": "爆烈 E2",
+      "en": "爆烈 E2"
+    },
+    "burst22": {
+      "zh": "爆烈 9",
+      "en": "爆烈 9"
+    },
+    "burst3": {
+      "zh": "爆烈 G3",
+      "en": "爆烈 G3"
+    },
+    "burst4": {
+      "zh": "爆烈 R4",
+      "en": "爆烈 R4"
+    },
+    "burst5": {
+      "zh": "爆烈 PRO",
+      "en": "爆烈 PRO"
+    },
+    "burst6": {
+      "zh": "爆烈SR",
+      "en": "爆烈SR"
+    },
+    "burst6_w": {
+      "zh": "burst6 w",
+      "en": "burst6 w"
+    },
+    "burst7": {
+      "zh": "爆烈SR-Z",
+      "en": "爆烈SR-Z"
+    },
+    "burst9": {
+      "zh": "爆烈PRO限量版",
+      "en": "爆烈PRO限量版"
+    },
+    "burstsrxv1": {
+      "zh": "爆烈 SRX V1",
+      "en": "Burst SRXV1"
+    },
+    "burstv1": {
+      "zh": "爆烈 V1",
+      "en": "Burst V1"
+    },
+    "burstv1_th": {
+      "zh": "雷霆爆烈 V1",
+      "en": "burst V1 TH"
+    },
+    "burstx": {
+      "zh": "爆烈 X",
+      "en": "Burst X"
+    },
+    "burstx_le": {
+      "zh": "爆烈 X LE",
+      "en": "Burst X LE"
+    },
+    "burstxun": {
+      "zh": "爆烈 迅",
+      "en": "Burst XUN"
+    },
+    "burstxun_epic": {
+      "zh": "精英爆烈 迅",
+      "en": "Burst XUN Epic"
+    },
+    "burstxun_rare": {
+      "zh": "高级爆烈 迅",
+      "en": "Burst XUN Rare"
+    },
+    "burstxun_th": {
+      "zh": "雷霆爆烈 迅",
+      "en": "Burst XUN TH"
+    },
+    "butti9": {
+      "zh": "富豪迪凯龙 9",
+      "en": "富豪迪凯龙 9"
+    },
+    "butti9xe": {
+      "zh": "富豪迪凯龙 9 XE",
+      "en": "富豪迪凯龙 9 XE"
+    },
+    "candy1": {
+      "zh": "宝蓝棒棒糖 HT+",
+      "en": "宝蓝棒棒糖 HT+"
+    },
+    "candy2": {
+      "zh": "红粉棒棒糖 HT+",
+      "en": "红粉棒棒糖 HT+"
+    },
+    "candy3": {
+      "zh": "红粉棒棒糖 9",
+      "en": "红粉棒棒糖 9"
+    },
+    "candy4": {
+      "zh": "巧克力棒棒糖 9",
+      "en": "巧克力棒棒糖 9"
+    },
+    "candy9": {
+      "zh": "圣诞糖果 9",
+      "en": "圣诞糖果 9"
+    },
+    "candy_xmasv1": {
+      "zh": "圣诞糖果 V1",
+      "en": "Candy Xmas V1"
+    },
+    "cannon1": {
+      "zh": "加农炮SR",
+      "en": "加农炮SR"
+    },
+    "cannon3": {
+      "zh": "加农炮 9",
+      "en": "加农炮 9"
+    },
+    "cannonv1": {
+      "zh": "卡农 V1",
+      "en": "Cannon V1"
+    },
+    "caocaoxun": {
+      "zh": "曹操 迅",
+      "en": "Caocao XUN"
+    },
+    "carbonbeatv1": {
+      "zh": "碳黑电音 V1",
+      "en": "Carbon Beat V1"
+    },
+    "carp9": {
+      "zh": "龙门鲤鱼 9",
+      "en": "龙门鲤鱼 9"
+    },
+    "carriagev1": {
+      "zh": "古代轿车 V1",
+      "en": "Carriage V1"
+    },
+    "carrier1": {
+      "zh": "航母 HT",
+      "en": "航母 HT"
+    },
+    "carrier9": {
+      "zh": "航母 9",
+      "en": "航母 9"
+    },
+    "carrierx": {
+      "zh": "国际飞机 X",
+      "en": "Carrier X"
+    },
+    "carrotcraftv1": {
+      "zh": "胡萝卜飞船 V1",
+      "en": "Carrotcraft V1"
+    },
+    "cat1": {
+      "zh": "喵咪SR",
+      "en": "喵咪SR"
+    },
+    "cat2": {
+      "zh": "喵咪 Z7",
+      "en": "喵咪 Z7"
+    },
+    "cat3": {
+      "zh": "喵咪 9",
+      "en": "喵咪 9"
+    },
+    "cerberusv1": {
+      "zh": "地狱犬 V1",
+      "en": "Cerberus V1"
+    },
+    "cerberusx": {
+      "zh": "地狱犬 X",
+      "en": "Cerberus X"
+    },
+    "chainsawx": {
+      "zh": "电锯 X",
+      "en": "Chain Saw X"
+    },
+    "chariotx": {
+      "zh": "弩车 X",
+      "en": "chariot X"
+    },
+    "cheesex": {
+      "zh": "奶酪 X",
+      "en": "Cheese X"
+    },
+    "cheiron": {
+      "zh": "凯龙 HT",
+      "en": "凯龙 HT"
+    },
+    "chicken1": {
+      "zh": "小鸡 Z7",
+      "en": "小鸡 Z7"
+    },
+    "chicken2": {
+      "zh": "星星小鸡 HT+",
+      "en": "星星小鸡 HT+"
+    },
+    "chicken3": {
+      "zh": "七彩小鸡 9",
+      "en": "七彩小鸡 9"
+    },
+    "chicken4": {
+      "zh": "咕咕鸡 9",
+      "en": "咕咕鸡 9"
+    },
+    "chicken_gold": {
+      "zh": "贵族鸡 Z7+",
+      "en": "chicken gold"
+    },
+    "chicken_goldv1": {
+      "zh": "咕咕鸡 V1",
+      "en": "Chicken Gold V1"
+    },
+    "chickenxun": {
+      "zh": "咕咕鸡 迅",
+      "en": "Chicken XUN"
+    },
+    "chimera1_pc": {
+      "zh": "chimera1 pc",
+      "en": "chimera1 pc"
+    },
+    "china": {
+      "zh": "红旗 HT+",
+      "en": "红旗 HT+"
+    },
+    "china2": {
+      "zh": "红旗 9",
+      "en": "红旗 9"
+    },
+    "china3": {
+      "zh": "红旗 9烈焰深红",
+      "en": "红旗 9烈焰深红"
+    },
+    "chinav1": {
+      "zh": "红旗 V1",
+      "en": "China V1"
+    },
+    "chinax": {
+      "zh": "红旗 X",
+      "en": "china X"
+    },
+    "chromeburstv1": {
+      "zh": "镀铬爆烈 V1",
+      "en": "chrome Burst V1"
+    },
+    "chromemarathonv1": {
+      "zh": "泰坦马拉松 V1",
+      "en": "chrome Marathon V1"
+    },
+    "clayhorse1": {
+      "zh": "赤兔 Z7",
+      "en": "clay Horse1"
+    },
+    "cloud3": {
+      "zh": "筋斗云SR",
+      "en": "筋斗云SR"
+    },
+    "cloud4": {
+      "zh": "赤焰筋斗云 9",
+      "en": "赤焰筋斗云 9"
+    },
+    "cloud5": {
+      "zh": "筋斗云 9",
+      "en": "筋斗云 9"
+    },
+    "coffin1": {
+      "zh": "恶灵战车 HT+",
+      "en": "恶灵战车 HT+"
+    },
+    "coocoo1": {
+      "zh": "布谷布谷 9",
+      "en": "布谷布谷 9"
+    },
+    "coocoo2": {
+      "zh": "咕噜咕噜 9",
+      "en": "咕噜咕噜 9"
+    },
+    "cotton1": {
+      "zh": "棉花糖 C1",
+      "en": "棉花糖 C1"
+    },
+    "cotton11": {
+      "zh": "棉花糖Z7",
+      "en": "棉花糖Z7"
+    },
+    "cotton12": {
+      "zh": "棉花糖Z7-E",
+      "en": "棉花糖Z7-E"
+    },
+    "cotton13": {
+      "zh": "棉花糖Z7-STAR",
+      "en": "棉花糖Z7-STAR"
+    },
+    "cotton14": {
+      "zh": "棉花糖 Z7黄金版",
+      "en": "棉花糖 Z7黄金版"
+    },
+    "cotton15": {
+      "zh": "棉花糖 HT",
+      "en": "棉花糖 HT"
+    },
+    "cotton16": {
+      "zh": "棉花糖 HT LE",
+      "en": "棉花糖 HT LE"
+    },
+    "cotton17": {
+      "zh": "棉花糖 Z7圣诞版",
+      "en": "棉花糖 Z7圣诞版"
+    },
+    "cotton19": {
+      "zh": "New棉花糖",
+      "en": "New棉花糖"
+    },
+    "cotton2": {
+      "zh": "棉花糖 E2",
+      "en": "棉花糖 E2"
+    },
+    "cotton20": {
+      "zh": "New棉花糖-S",
+      "en": "New棉花糖-S"
+    },
+    "cotton21": {
+      "zh": "New棉花糖-B",
+      "en": "New棉花糖-B"
+    },
+    "cotton25": {
+      "zh": "New棉花糖Black",
+      "en": "New棉花糖Black"
+    },
+    "cotton26": {
+      "zh": "New棉花糖Black-S",
+      "en": "New棉花糖Black-S"
+    },
+    "cotton27": {
+      "zh": "New棉花糖Black-B",
+      "en": "New棉花糖Black-B"
+    },
+    "cotton29": {
+      "zh": "New棉花糖PS",
+      "en": "New棉花糖PS"
+    },
+    "cotton3": {
+      "zh": "棉花糖 G3",
+      "en": "棉花糖 G3"
+    },
+    "cotton30": {
+      "zh": "New棉花糖PB",
+      "en": "New棉花糖PB"
+    },
+    "cotton31": {
+      "zh": "棉花糖 HT-H",
+      "en": "棉花糖 HT-H"
+    },
+    "cotton32": {
+      "zh": "棉花糖 HT-S",
+      "en": "棉花糖 HT-S"
+    },
+    "cotton33": {
+      "zh": "棉花糖 HT-B",
+      "en": "棉花糖 HT-B"
+    },
+    "cotton3le": {
+      "zh": "cotton3 LE",
+      "en": "cotton3 LE"
+    },
+    "cotton4": {
+      "zh": "棉花糖 R4",
+      "en": "棉花糖 R4"
+    },
+    "cotton5": {
+      "zh": "棉花糖 PRO",
+      "en": "棉花糖 PRO"
+    },
+    "cotton5le": {
+      "zh": "棉花糖PRO限定版",
+      "en": "cotton5 LE"
+    },
+    "cotton6": {
+      "zh": "棉花糖SR",
+      "en": "棉花糖SR"
+    },
+    "cotton6_b": {
+      "zh": "棉花糖SR极光版",
+      "en": "cotton6 b"
+    },
+    "cotton6_e": {
+      "zh": "棉花糖SR绝影版",
+      "en": "cotton6 e"
+    },
+    "cotton6_s": {
+      "zh": "棉花糖SR至尊版",
+      "en": "cotton6 s"
+    },
+    "cotton6_w": {
+      "zh": "棉花糖SR烈焰版",
+      "en": "cotton6 w"
+    },
+    "cotton7": {
+      "zh": "棉花糖SRX-9",
+      "en": "棉花糖SRX-9"
+    },
+    "cotton9": {
+      "zh": "棉花糖PRO极限版",
+      "en": "棉花糖PRO极限版"
+    },
+    "cotton_9th": {
+      "zh": "棉花糖 9",
+      "en": "cotton 9th"
+    },
+    "cotton_9th_1": {
+      "zh": "棉花糖 9 LE",
+      "en": "cotton 9th 1"
+    },
+    "cotton_9th_2": {
+      "zh": "棉花糖 9 XE",
+      "en": "cotton 9th 2"
+    },
+    "cottonsrxv1": {
+      "zh": "棉花糖 SRX V1",
+      "en": "Cotton SR X V1"
+    },
+    "cottonv1": {
+      "zh": "棉花糖 V1",
+      "en": "Cotton V1"
+    },
+    "cottonv1_be": {
+      "zh": "黑色棉花糖 V1",
+      "en": "Cotton V1 BE"
+    },
+    "cottonv1_gold": {
+      "zh": "黄金棉花糖 V1",
+      "en": "Cotton V1 Gold"
+    },
+    "cottonv1_redstar": {
+      "zh": "红星棉花糖 V1",
+      "en": "Cotton V1 Redstar"
+    },
+    "cottonx": {
+      "zh": "棉花糖 X",
+      "en": "Cotton X"
+    },
+    "cottonx_ge": {
+      "zh": "黄金棉花糖 X",
+      "en": "Cotton X GE"
+    },
+    "cottonx_xe": {
+      "zh": "棉花糖 X XE",
+      "en": "Cotton X XE"
+    },
+    "cottonxbe": {
+      "zh": "黑色棉花糖 X",
+      "en": "Cotton XBE"
+    },
+    "cottonxun": {
+      "zh": "棉花糖 迅",
+      "en": "Cotton XUN"
+    },
+    "cottonxun_20year": {
+      "zh": "20周年棉花糖 迅",
+      "en": "Cotton XUN 20year"
+    },
+    "cottonxun_block": {
+      "zh": "蓝色积木棉花糖 迅",
+      "en": "Cotton XUN Block"
+    },
+    "cottonxun_epic": {
+      "zh": "精英棉花糖 迅",
+      "en": "Cotton XUN Epic"
+    },
+    "cottonxun_gold": {
+      "zh": "黄金棉花糖 迅",
+      "en": "Cotton XUN Gold"
+    },
+    "cottonxun_ice": {
+      "zh": "极冰棉花糖 迅",
+      "en": "Cotton XUN Ice"
+    },
+    "cottonxun_rare": {
+      "zh": "高级棉花糖 迅",
+      "en": "Cotton XUN Rare"
+    },
+    "couple": {
+      "zh": "玲珑天使 Z7",
+      "en": "玲珑天使 Z7"
+    },
+    "couple1": {
+      "zh": "甜蜜情侣车PRO",
+      "en": "甜蜜情侣车PRO"
+    },
+    "couple2": {
+      "zh": "甜蜜情侣车SR",
+      "en": "甜蜜情侣车SR"
+    },
+    "crab1": {
+      "zh": "螃蟹 HT+",
+      "en": "螃蟹 HT+"
+    },
+    "crab2": {
+      "zh": "水晶螃蟹 9",
+      "en": "水晶螃蟹 9"
+    },
+    "cronosv1": {
+      "zh": "克洛诺斯 V1",
+      "en": "Cronos V1"
+    },
+    "cronosx": {
+      "zh": "克洛诺斯 X",
+      "en": "cronos X"
+    },
+    "cruz1": {
+      "zh": "快艇SR",
+      "en": "快艇SR"
+    },
+    "cube6": {
+      "zh": "天使啵啵 HT",
+      "en": "天使啵啵 HT"
+    },
+    "cube7": {
+      "zh": "幸运草啵啵 HT",
+      "en": "幸运草啵啵 HT"
+    },
+    "curvy1": {
+      "zh": "闪电侠SR",
+      "en": "闪电侠SR"
+    },
+    "curvy2": {
+      "zh": "闪电侠SR SE",
+      "en": "闪电侠SR SE"
+    },
+    "curvy3": {
+      "zh": "闪电侠PRO",
+      "en": "闪电侠PRO"
+    },
+    "curvy4": {
+      "zh": "幽灵闪电侠PRO",
+      "en": "幽灵闪电侠PRO"
+    },
+    "curvy_z7": {
+      "zh": "闪电侠 Z7",
+      "en": "curvy Z7"
+    },
+    "damarhouxun": {
+      "zh": "大马猴战车 迅",
+      "en": "Damarhou XUN"
+    },
+    "dangerzonetaxiv1": {
+      "zh": "危险地区快速出租车 V1",
+      "en": "Danger Zone Taxi V1"
+    },
+    "dangerzonetaxixun": {
+      "zh": "危险地区快速出租车 迅",
+      "en": "Danger Zone Taxi XUN"
+    },
+    "darkwing1": {
+      "zh": "幻翼SR",
+      "en": "dark Wing1"
+    },
+    "darkwing2": {
+      "zh": "dark Wing2",
+      "en": "dark Wing2"
+    },
+    "death9": {
+      "zh": "死神 9",
+      "en": "死神 9"
+    },
+    "deathstoker1": {
+      "zh": "天蝎 HT+",
+      "en": "天蝎 HT+"
+    },
+    "deliveryv1": {
+      "zh": "特快运送车 V1",
+      "en": "Delivery V1"
+    },
+    "demo_kart": {
+      "zh": "演示原型车 S1",
+      "en": "Demo Prototype S1"
+    },
+    "demolitionx": {
+      "zh": "爆破 X",
+      "en": "demolition X"
+    },
+    "destructionx": {
+      "zh": "破灭 X",
+      "en": "destruction X"
+    },
+    "dimenter1": {
+      "zh": "电磁王SR",
+      "en": "电磁王SR"
+    },
+    "djv1": {
+      "zh": "DJ舞台 V1",
+      "en": "Dj V1"
+    },
+    "dog1": {
+      "zh": "大头狗黄包车SR",
+      "en": "大头狗黄包车SR"
+    },
+    "dog2": {
+      "zh": "大头狗黄包车PRO",
+      "en": "大头狗黄包车PRO"
+    },
+    "dolphin1": {
+      "zh": "海豚 Z7",
+      "en": "海豚 Z7"
+    },
+    "dolphintubexun": {
+      "zh": "海豚 迅",
+      "en": "Dolphintube XUN"
+    },
+    "dragon1": {
+      "zh": "龙舟车 R4",
+      "en": "龙舟车 R4"
+    },
+    "dragon10": {
+      "zh": "龙车 9",
+      "en": "龙车 9"
+    },
+    "dragon2": {
+      "zh": "龙舟车PRO",
+      "en": "龙舟车PRO"
+    },
+    "dragon3": {
+      "zh": "龙车PRO",
+      "en": "龙车PRO"
+    },
+    "dragon4": {
+      "zh": "龙车SR",
+      "en": "龙车SR"
+    },
+    "dragon5": {
+      "zh": "黄金龙车SR",
+      "en": "黄金龙车SR"
+    },
+    "dragon6": {
+      "zh": "黄金龙车PRO",
+      "en": "黄金龙车PRO"
+    },
+    "dragon7": {
+      "zh": "龙舟车SR",
+      "en": "龙舟车SR"
+    },
+    "dragon8": {
+      "zh": "黄金神龙 HT＋",
+      "en": "黄金神龙 HT＋"
+    },
+    "dragon9": {
+      "zh": "龙车 HT+",
+      "en": "龙车 HT+"
+    },
+    "dragon_goldv1": {
+      "zh": "黄金龙车 V1",
+      "en": "Dragon Gold V1"
+    },
+    "dragon_goldxun": {
+      "zh": "黄金龙车 迅",
+      "en": "Dragon Gold XUN"
+    },
+    "dragon_redv1": {
+      "zh": "烈焰龙车 V1",
+      "en": "Dragon Red V1"
+    },
+    "dragon_redxun": {
+      "zh": "烈焰龙车 迅",
+      "en": "Dragon Red XUN"
+    },
+    "dragonsaberv1": {
+      "zh": "尖锋 烈焰祥龙 V1",
+      "en": "Dragon Saber V1"
+    },
+    "dragonsaberx": {
+      "zh": "尖锋 X烈焰祥龙",
+      "en": "Dragon Saber X"
+    },
+    "dragonship9": {
+      "zh": "龙舟 9",
+      "en": "龙舟 9"
+    },
+    "dragonshipx": {
+      "zh": "龙舟 X",
+      "en": "Dragonship X"
+    },
+    "drift": {
+      "zh": "漂移",
+      "en": "漂移"
+    },
+    "drmad1": {
+      "zh": "老爷车",
+      "en": "老爷车"
+    },
+    "drmad2": {
+      "zh": "疯狂老爷车 R4",
+      "en": "疯狂老爷车 R4"
+    },
+    "drmad3r": {
+      "zh": "敞篷老爷车 R",
+      "en": "敞篷老爷车 R"
+    },
+    "drmad5": {
+      "zh": "敞篷老爷车 9",
+      "en": "敞篷老爷车 9"
+    },
+    "duck1": {
+      "zh": "丫丫SR",
+      "en": "丫丫SR"
+    },
+    "duck3": {
+      "zh": "贵族丫丫 Z7",
+      "en": "贵族丫丫 Z7"
+    },
+    "dummybox": {
+      "zh": "dummy Box",
+      "en": "dummy Box"
+    },
+    "dummybox_facebook": {
+      "zh": "神秘车辆",
+      "en": "dummy Box facebook"
+    },
+    "dummybox_facebook2": {
+      "zh": "dummy Box facebook2",
+      "en": "dummy Box facebook2"
+    },
+    "eclipsex": {
+      "zh": "源代码 X",
+      "en": "eclipse X"
+    },
+    "estocv1": {
+      "zh": "先驱者 V1",
+      "en": "estoc V1"
+    },
+    "estocv1_gold": {
+      "zh": "estoc V1 gold",
+      "en": "estoc V1 gold"
+    },
+    "estocxun": {
+      "zh": "先驱者 迅",
+      "en": "Estoc XUN"
+    },
+    "excaliburx": {
+      "zh": "王者之剑 X",
+      "en": "excalibur X"
+    },
+    "excavator": {
+      "zh": "挖掘机 HT",
+      "en": "挖掘机 HT"
+    },
+    "extinguisher1": {
+      "zh": "消防车 Z7",
+      "en": "消防车 Z7"
+    },
+    "firecracker1": {
+      "zh": "爆龙SR",
+      "en": "爆龙SR"
+    },
+    "fireengine9": {
+      "zh": "消防车 9",
+      "en": "Fire Engine9"
+    },
+    "firewheelxun": {
+      "zh": "风火轮 迅",
+      "en": "Firewheel XUN"
+    },
+    "flowercarriagev1": {
+      "zh": "魔力花篮车 V1",
+      "en": "Flower Carriage V1"
+    },
+    "flowercarriagex": {
+      "zh": "魔力花篮车 X",
+      "en": "Flower Carriage X"
+    },
+    "flyingdragonblade9": {
+      "zh": "飞龙刀 9",
+      "en": "Flying Dragon Blade9"
+    },
+    "footballx": {
+      "zh": "足球 X",
+      "en": "Football X"
+    },
+    "formula1": {
+      "zh": "方程式赛车SR–T",
+      "en": "方程式赛车SR–T"
+    },
+    "formula10": {
+      "zh": "红焰SR",
+      "en": "红焰SR"
+    },
+    "formula13": {
+      "zh": "猎犬 HT",
+      "en": "猎犬 HT"
+    },
+    "formula14": {
+      "zh": "F724 Z7+",
+      "en": "F724 Z7+"
+    },
+    "formula15": {
+      "zh": "胖墩坦克车 Z7+",
+      "en": "胖墩坦克车 Z7+"
+    },
+    "formula16": {
+      "zh": "黄金猎犬 HT+",
+      "en": "黄金猎犬 HT+"
+    },
+    "formula3": {
+      "zh": "方程式SR-Z",
+      "en": "方程式SR-Z"
+    },
+    "formula4": {
+      "zh": "方程式赛车PRO",
+      "en": "方程式赛车PRO"
+    },
+    "formula6": {
+      "zh": "方程式PRO特别款",
+      "en": "方程式PRO特别款"
+    },
+    "formula9": {
+      "zh": "方程式 Z7",
+      "en": "方程式 Z7"
+    },
+    "fox": {
+      "zh": "黑狐 9",
+      "en": "黑狐 9"
+    },
+    "fox9xe": {
+      "zh": "黑狐 9 XE",
+      "en": "黑狐 9 XE"
+    },
+    "foxv1": {
+      "zh": "黑狐 V1",
+      "en": "fox V1"
+    },
+    "foxx": {
+      "zh": "黑狐 X",
+      "en": "Fox X"
+    },
+    "foxxun": {
+      "zh": "黑狐 迅",
+      "en": "Fox XUN"
+    },
+    "freezer2": {
+      "zh": "冰晶 9",
+      "en": "冰晶 9"
+    },
+    "fruitbasket": {
+      "zh": "水果篮 9",
+      "en": "水果篮 9"
+    },
+    "gabrielx": {
+      "zh": "加百列 X",
+      "en": "Gabriel X"
+    },
+    "garfishx": {
+      "zh": "针嘴兽 X",
+      "en": "Garfish X"
+    },
+    "giantv1": {
+      "zh": "巨人 V1",
+      "en": "Giant V1"
+    },
+    "gigantesv1": {
+      "zh": "吉甘蒂斯 V1",
+      "en": "Gigantes V1"
+    },
+    "goalpostx": {
+      "zh": "球门 X",
+      "en": "goalpost X"
+    },
+    "golddragon9": {
+      "zh": "黄金龙舟 9",
+      "en": "Gold Dragon9"
+    },
+    "golden_monster9": {
+      "zh": "黄金魔怪 9",
+      "en": "Golden Monster9"
+    },
+    "goldenfootballx": {
+      "zh": "黄金足球 X",
+      "en": "Golden Football X"
+    },
+    "goldenpigx": {
+      "zh": "黄金猪 X",
+      "en": "Golden Pig X"
+    },
+    "goldenrabbitx": {
+      "zh": "黄金月兔 X",
+      "en": "Golden Rabbit X"
+    },
+    "goldenshark": {
+      "zh": "黄金鲨 HT",
+      "en": "golden Shark"
+    },
+    "goldhoop9": {
+      "zh": "金色铁环 9",
+      "en": "Gold Hoop9"
+    },
+    "goldknight9": {
+      "zh": "黄金骑士 9",
+      "en": "Gold Knight9"
+    },
+    "goldknightv1": {
+      "zh": "黄金骑士 V1",
+      "en": "Gold Knight V1"
+    },
+    "goldknightx": {
+      "zh": "黄金骑士 X",
+      "en": "Gold Knight X"
+    },
+    "goldrabbitv1": {
+      "zh": "金兔 V1",
+      "en": "Gold Rabbit V1"
+    },
+    "goldshark9": {
+      "zh": "黄金鲨 9",
+      "en": "Gold Shark9"
+    },
+    "goldskullhead": {
+      "zh": "黄金骷髅 9",
+      "en": "Gold Skull Head"
+    },
+    "goldwhiteknight9": {
+      "zh": "黄金骑士 9 英雄",
+      "en": "Gold White Knight9"
+    },
+    "gomsin9": {
+      "zh": "胶鞋车 9",
+      "en": "胶鞋车 9"
+    },
+    "gomsinv1": {
+      "zh": "胶鞋车 V1",
+      "en": "gomsin V1"
+    },
+    "gomsinx": {
+      "zh": "胶鞋车 X",
+      "en": "Gomsin X"
+    },
+    "gomsinxun_flower": {
+      "zh": "花鞋车 迅",
+      "en": "Gomsin XUN Flower"
+    },
+    "gorilla1": {
+      "zh": "猩猩 Z7+",
+      "en": "猩猩 Z7+"
+    },
+    "gorilla2": {
+      "zh": "黑猩猩 Z7+",
+      "en": "黑猩猩 Z7+"
+    },
+    "gorillav1": {
+      "zh": "猩猩 V1",
+      "en": "Gorilla V1"
+    },
+    "gorillax": {
+      "zh": "猩猩 X",
+      "en": "Gorilla X"
+    },
+    "grapity": {
+      "zh": "涂鸦 9",
+      "en": "涂鸦 9"
+    },
+    "grapityv1": {
+      "zh": "涂鸦 V1",
+      "en": "grapity V1"
+    },
+    "grapityx": {
+      "zh": "涂鸦 X",
+      "en": "grapity X"
+    },
+    "grapityxun": {
+      "zh": "涂鸦 迅",
+      "en": "Grapity XUN"
+    },
+    "gstormxun": {
+      "zh": "Gstorm 迅",
+      "en": "Gstorm XUN"
+    },
+    "guardian1": {
+      "zh": "捍卫者SR",
+      "en": "捍卫者SR"
+    },
+    "guardian2": {
+      "zh": "黄金捍卫者SR",
+      "en": "黄金捍卫者SR"
+    },
+    "guardian3": {
+      "zh": "捍卫者PRO",
+      "en": "捍卫者PRO"
+    },
+    "guardian4": {
+      "zh": "捍卫者PRO黄金版",
+      "en": "捍卫者PRO黄金版"
+    },
+    "guardian5": {
+      "zh": "法老 HT",
+      "en": "法老 HT"
+    },
+    "guardian_sr_pc": {
+      "zh": "guardian sr pc",
+      "en": "guardian sr pc"
+    },
+    "gungnirx": {
+      "zh": "永恒之枪 X",
+      "en": "Gungnir X"
+    },
+    "halloween2": {
+      "zh": "南瓜车SR",
+      "en": "南瓜车SR"
+    },
+    "halloween3": {
+      "zh": "超级南瓜车 Z7",
+      "en": "超级南瓜车 Z7"
+    },
+    "halloweenv1": {
+      "zh": "南瓜糖果 V1",
+      "en": "Halloween V1"
+    },
+    "halloweenxun": {
+      "zh": "南瓜糖果 迅",
+      "en": "Halloween XUN"
+    },
+    "hippo1": {
+      "zh": "河马 Z7",
+      "en": "河马 Z7"
+    },
+    "hobbyhorsexun": {
+      "zh": "摇摇木马 迅",
+      "en": "Hobbyhorse XUN"
+    },
+    "honey1": {
+      "zh": "蜜蜂车SR",
+      "en": "蜜蜂车SR"
+    },
+    "honeyxun": {
+      "zh": "蜜蜂车 迅",
+      "en": "Honey XUN"
+    },
+    "horse1": {
+      "zh": "白马SR",
+      "en": "白马SR"
+    },
+    "horse2": {
+      "zh": "黑马SR",
+      "en": "黑马SR"
+    },
+    "horse3": {
+      "zh": "斑马SR",
+      "en": "斑马SR"
+    },
+    "horse4": {
+      "zh": "独角兽 HT+",
+      "en": "独角兽 HT+"
+    },
+    "horus2": {
+      "zh": "太阳神 Z7",
+      "en": "太阳神 Z7"
+    },
+    "houndv1": {
+      "zh": "猎犬 V1",
+      "en": "Hound V1"
+    },
+    "hydra_x": {
+      "zh": "海德拉 X",
+      "en": "Hydra X"
+    },
+    "hydraxun": {
+      "zh": "海德拉 迅",
+      "en": "Hydra XUN"
+    },
+    "hyperionx": {
+      "zh": "亥伯龙神 X",
+      "en": "Hyperion X"
+    },
+    "hyperv1": {
+      "zh": "天翊 V1",
+      "en": "Hyper V1"
+    },
+    "icecreamwagon": {
+      "zh": "冰淇淋雪柜9",
+      "en": "Icecream Wagon"
+    },
+    "igeoloo9": {
+      "zh": "冰雪屋 9",
+      "en": "冰雪屋 9"
+    },
+    "indust1": {
+      "zh": "工程车 PRO",
+      "en": "工程车 PRO"
+    },
+    "indust2": {
+      "zh": "工程车 PRO特别版",
+      "en": "工程车 PRO特别版"
+    },
+    "indust4r": {
+      "zh": "工程车 HT-R",
+      "en": "indust4 R"
+    },
+    "indust5": {
+      "zh": "推土机 HT",
+      "en": "推土机 HT"
+    },
+    "infector1": {
+      "zh": "天行者 R4",
+      "en": "天行者 R4"
+    },
+    "inkstonex": {
+      "zh": "砚台 X",
+      "en": "Ink Stone X"
+    },
+    "ionv1": {
+      "zh": "离子 V1",
+      "en": "Ion V1"
+    },
+    "ionx": {
+      "zh": "离子 X",
+      "en": "Ion X"
+    },
+    "ionxun": {
+      "zh": "离子 迅",
+      "en": "Ion XUN"
+    },
+    "ionxun_le": {
+      "zh": "离子 迅 黑炎",
+      "en": "Ion XUN LE"
+    },
+    "iron": {
+      "zh": "烙铁 HT",
+      "en": "烙铁 HT"
+    },
+    "jetski1": {
+      "zh": "摩托艇 Z7+",
+      "en": "摩托艇 Z7+"
+    },
+    "jewelkart1": {
+      "zh": "蓝翎SR",
+      "en": "jewel Kart1"
+    },
+    "jewelkart2": {
+      "zh": "红翎SR",
+      "en": "jewel Kart2"
+    },
+    "justice": {
+      "zh": "正义SR",
+      "en": "正义SR"
+    },
+    "justice4": {
+      "zh": "正义SR－W型",
+      "en": "正义SR－W型"
+    },
+    "justice5": {
+      "zh": "夜鹰 Z7+",
+      "en": "夜鹰 Z7+"
+    },
+    "justice7": {
+      "zh": "正义 HT XE",
+      "en": "正义 HT XE"
+    },
+    "justice9": {
+      "zh": "正义 9",
+      "en": "正义 9"
+    },
+    "justice_z7": {
+      "zh": "正义 Z7",
+      "en": "justice Z7"
+    },
+    "justice_z7gt": {
+      "zh": "正义 HT+",
+      "en": "justice Z7 GT"
+    },
+    "justicebike9": {
+      "zh": "夜鹰 9",
+      "en": "Justice Bike9"
+    },
+    "justicev1": {
+      "zh": "正义 V1",
+      "en": "Justice V1"
+    },
+    "justicex": {
+      "zh": "正义 X",
+      "en": "justice X"
+    },
+    "kaleido": {
+      "zh": "八代概念车",
+      "en": "八代概念车"
+    },
+    "kclx": {
+      "zh": "KCL X",
+      "en": "kcl X"
+    },
+    "keg_z7": {
+      "zh": "keg Z7",
+      "en": "keg Z7"
+    },
+    "keraunosv1": {
+      "zh": "纯白雷兽 V1",
+      "en": "keraunos V1"
+    },
+    "keraunosv1_be": {
+      "zh": "漆黑雷兽 V1",
+      "en": "keraunos V1 BE"
+    },
+    "keraunosxun": {
+      "zh": "纯白雷兽 迅",
+      "en": "Keraunos XUN"
+    },
+    "keraunosxun_be": {
+      "zh": "漆黑雷兽 迅",
+      "en": "Keraunos XUN BE"
+    },
+    "korea1": {
+      "zh": "银勋 HT+",
+      "en": "银勋 HT+"
+    },
+    "kunpengforcexun": {
+      "zh": "鲲鹏之势 迅",
+      "en": "Kun Pengforce XUN"
+    },
+    "l4hcv1": {
+      "zh": "L4HC V1",
+      "en": "L4HC V1"
+    },
+    "larva": {
+      "zh": "毛毛虫 HT+",
+      "en": "毛毛虫 HT+"
+    },
+    "league2": {
+      "zh": "光辉 HT",
+      "en": "光辉 HT"
+    },
+    "league3": {
+      "zh": "G3700 GT Z7+",
+      "en": "G3700 GT Z7+"
+    },
+    "league4": {
+      "zh": "K1",
+      "en": "K1"
+    },
+    "legendcaesar1": {
+      "zh": "帝王 HT",
+      "en": "legend Caesar1"
+    },
+    "legendpartsv1": {
+      "zh": "稀有部件 V1",
+      "en": "legend Parts V1"
+    },
+    "legendpartsx": {
+      "zh": "稀有部件 X",
+      "en": "Legend Parts X"
+    },
+    "legendpartsxun_ex": {
+      "zh": "超负荷稀有部件 迅",
+      "en": "Legend Parts XUN EX"
+    },
+    "lesserpandaht": {
+      "zh": "lesserpanda HT",
+      "en": "lesserpanda HT"
+    },
+    "leviathanv1": {
+      "zh": "利维坦 V1",
+      "en": "Leviathan V1"
+    },
+    "lightningx": {
+      "zh": "电光 X",
+      "en": "lightning X"
+    },
+    "lion1": {
+      "zh": "狮王车SR",
+      "en": "狮王车SR"
+    },
+    "lion2": {
+      "zh": "狮王车PRO",
+      "en": "狮王车PRO"
+    },
+    "lionmask1": {
+      "zh": "舞狮车PRO",
+      "en": "舞狮车PRO"
+    },
+    "lionmask2": {
+      "zh": "舞狮车 HT",
+      "en": "舞狮车 HT"
+    },
+    "lionmaskv1": {
+      "zh": "舞狮车 V1",
+      "en": "Lionmask V1"
+    },
+    "lionmaskv1_gold": {
+      "zh": "黄金舞狮车 V1",
+      "en": "Lionmask V1 Gold"
+    },
+    "liubeixun": {
+      "zh": "刘备 迅",
+      "en": "Liubei XUN"
+    },
+    "lodi1": {
+      "zh": "经典敞篷跑车",
+      "en": "经典敞篷跑车"
+    },
+    "lodi10": {
+      "zh": "皇冠敞篷跑车",
+      "en": "皇冠敞篷跑车"
+    },
+    "lodi11": {
+      "zh": "黄金版皇冠敞篷跑车",
+      "en": "黄金版皇冠敞篷跑车"
+    },
+    "lodi12_albert": {
+      "zh": "敞篷老爷车",
+      "en": "lodi12 albert"
+    },
+    "lodi13_spy": {
+      "zh": "幽灵敞篷跑车",
+      "en": "lodi13 spy"
+    },
+    "lodi2": {
+      "zh": "野马敞蓬跑车",
+      "en": "野马敞蓬跑车"
+    },
+    "lodi3": {
+      "zh": "灵动敞篷跑车",
+      "en": "灵动敞篷跑车"
+    },
+    "lodi4": {
+      "zh": "猎豹敞篷跑车",
+      "en": "猎豹敞篷跑车"
+    },
+    "lodi5": {
+      "zh": "月影敞篷跑车",
+      "en": "月影敞篷跑车"
+    },
+    "lodi6_z7ventus": {
+      "zh": "魅影敞篷跑车",
+      "en": "lodi6 Z7ventus"
+    },
+    "lodi6_z7ventus_n": {
+      "zh": "lodi6 Z7ventus n",
+      "en": "lodi6 Z7ventus n"
+    },
+    "lodi7": {
+      "zh": "帝王敞篷跑车",
+      "en": "帝王敞篷跑车"
+    },
+    "lodi_blast": {
+      "zh": "暴走敞篷跑车 迅",
+      "en": "Lodi Blast"
+    },
+    "lodi_mercury": {
+      "zh": "野马敞篷跑车 迅",
+      "en": "Lodi Mercury"
+    },
+    "lodi_november": {
+      "zh": "洛迪敞篷跑车",
+      "en": "lodi November"
+    },
+    "lodi_swift": {
+      "zh": "极影敞篷跑车 迅",
+      "en": "Lodi Swift"
+    },
+    "lodicross": {
+      "zh": "猎影敞篷跑车",
+      "en": "lodi Cross"
+    },
+    "lodicross_ge": {
+      "zh": "黄金猎影敞篷跑车",
+      "en": "lodi Cross GE"
+    },
+    "lodicross_gt": {
+      "zh": "猎影敞篷跑车 GT",
+      "en": "lodi Cross GT"
+    },
+    "lodifirst": {
+      "zh": "疾速敞篷跑车",
+      "en": "Lodi First"
+    },
+    "longlifev1": {
+      "zh": "庆生面 V1",
+      "en": "Longlife V1"
+    },
+    "lovelove1": {
+      "zh": "LoveMe",
+      "en": "LoveMe"
+    },
+    "lovelove12": {
+      "zh": "约会花篮车PRO",
+      "en": "约会花篮车PRO"
+    },
+    "lovelove2": {
+      "zh": "幸福雏菊车PRO",
+      "en": "幸福雏菊车PRO"
+    },
+    "lovelove3": {
+      "zh": "纯洁百合车PRO",
+      "en": "纯洁百合车PRO"
+    },
+    "lovelove4": {
+      "zh": "热情玫瑰车PRO",
+      "en": "热情玫瑰车PRO"
+    },
+    "lovelove5": {
+      "zh": "思念波斯菊车PRO",
+      "en": "思念波斯菊车PRO"
+    },
+    "lovelove6": {
+      "zh": "求爱郁金香车PRO",
+      "en": "求爱郁金香车PRO"
+    },
+    "lovelove7": {
+      "zh": "忠诚向日葵车PRO",
+      "en": "忠诚向日葵车PRO"
+    },
+    "lovelove9": {
+      "zh": "魔力花篮车 R4",
+      "en": "魔力花篮车 R4"
+    },
+    "loveme_z7": {
+      "zh": "甜蜜情侣车 Z7",
+      "en": "loveme z7"
+    },
+    "luna9": {
+      "zh": "救世 9",
+      "en": "救世 9"
+    },
+    "lunaxun": {
+      "zh": "救世 迅",
+      "en": "Luna XUN"
+    },
+    "luxurybike1": {
+      "zh": "奢豪 Z7",
+      "en": "奢豪 Z7"
+    },
+    "mafiax": {
+      "zh": "黑手党 X",
+      "en": "Mafia X"
+    },
+    "magicopener": {
+      "zh": "马桶精灵 9",
+      "en": "Magic Opener"
+    },
+    "magma9": {
+      "zh": "熔岩 9",
+      "en": "熔岩 9"
+    },
+    "magmav1": {
+      "zh": "熔岩 V1",
+      "en": "Magma V1"
+    },
+    "magmax": {
+      "zh": "熔岩 X",
+      "en": "Magma X"
+    },
+    "magmaxun": {
+      "zh": "熔岩 迅",
+      "en": "Magma XUN"
+    },
+    "magnum9": {
+      "zh": "马格南 9",
+      "en": "马格南 9"
+    },
+    "magpie9": {
+      "zh": "喜鹊 9",
+      "en": "喜鹊 9"
+    },
+    "magpiexun": {
+      "zh": "喜鹊 迅",
+      "en": "Magpie XUN"
+    },
+    "mancarxun": {
+      "zh": "矿用人车 迅",
+      "en": "Mancar XUN"
+    },
+    "mancarxun_block": {
+      "zh": "积木运输车 迅",
+      "en": "Mancar XUN Block"
+    },
+    "mancarxun_xe": {
+      "zh": "矿用人车 迅圣诞版",
+      "en": "Mancar XUN XE"
+    },
+    "mandarinduck1": {
+      "zh": "褐羽鸳鸯 Z7",
+      "en": "褐羽鸳鸯 Z7"
+    },
+    "mandarinduck2": {
+      "zh": "红羽鸳鸯 Z7",
+      "en": "红羽鸳鸯 Z7"
+    },
+    "mango9": {
+      "zh": "多肉芒果 9",
+      "en": "多肉芒果 9"
+    },
+    "mantis1": {
+      "zh": "影刺Z7",
+      "en": "影刺Z7"
+    },
+    "mantis2": {
+      "zh": "影刺 HT+",
+      "en": "影刺 HT+"
+    },
+    "mantis3": {
+      "zh": "毒刺 9",
+      "en": "毒刺 9"
+    },
+    "mantis_9_xe": {
+      "zh": "毒刺 9 XE",
+      "en": "Mantis 9 Xe"
+    },
+    "mantisv1": {
+      "zh": "毒刺 V1",
+      "en": "Mantis V1"
+    },
+    "mantisx": {
+      "zh": "毒刺 X",
+      "en": "mantis X"
+    },
+    "marathon1": {
+      "zh": "马拉松 C1",
+      "en": "马拉松 C1"
+    },
+    "marathon10": {
+      "zh": "马拉松Z7-LE",
+      "en": "马拉松Z7-LE"
+    },
+    "marathon11": {
+      "zh": "马拉松 Z7",
+      "en": "马拉松 Z7"
+    },
+    "marathon12": {
+      "zh": "马拉松 HT",
+      "en": "马拉松 HT"
+    },
+    "marathon12_s": {
+      "zh": "马拉松 HT-S",
+      "en": "marathon12 S"
+    },
+    "marathon13": {
+      "zh": "马拉松 HT+",
+      "en": "马拉松 HT+"
+    },
+    "marathon19": {
+      "zh": "马拉松 9",
+      "en": "马拉松 9"
+    },
+    "marathon2": {
+      "zh": "马拉松 E2",
+      "en": "马拉松 E2"
+    },
+    "marathon20": {
+      "zh": "马拉松 9 LE",
+      "en": "马拉松 9 LE"
+    },
+    "marathon3": {
+      "zh": "马拉松 G3",
+      "en": "马拉松 G3"
+    },
+    "marathon4": {
+      "zh": "马拉松 R4",
+      "en": "马拉松 R4"
+    },
+    "marathon5": {
+      "zh": "马拉松PRO",
+      "en": "马拉松PRO"
+    },
+    "marathon6": {
+      "zh": "马拉松SR",
+      "en": "马拉松SR"
+    },
+    "marathonsrxv1": {
+      "zh": "马拉松 SRX V1",
+      "en": "Marathon SRXV1"
+    },
+    "marathonv1": {
+      "zh": "马拉松 V1",
+      "en": "Marathon V1"
+    },
+    "marathonv1_fire": {
+      "zh": "烈焰马拉松 V1",
+      "en": "marathon V1 fire"
+    },
+    "marathonv1_xmas": {
+      "zh": "烈焰马拉松 V1 圣诞版",
+      "en": "Marathon V1 Xmas"
+    },
+    "marathonx": {
+      "zh": "马拉松 X",
+      "en": "Marathon X"
+    },
+    "marathonxun": {
+      "zh": "马拉松 迅",
+      "en": "Marathon XUN"
+    },
+    "marathonxun_epic": {
+      "zh": "精英马拉松 迅",
+      "en": "Marathon XUN Epic"
+    },
+    "marathonxun_fire": {
+      "zh": "烈焰马拉松 迅",
+      "en": "Marathon XUN Fire"
+    },
+    "marathonxun_pink": {
+      "zh": "粉红马拉松 迅",
+      "en": "Marathon XUN Pink"
+    },
+    "marathonxun_rare": {
+      "zh": "高级马拉松 迅",
+      "en": "Marathon XUN Rare"
+    },
+    "martkart9_item": {
+      "zh": "红色购物车 9",
+      "en": "Mart Kart9 Item"
+    },
+    "martkart9_speed": {
+      "zh": "蓝色购物车 9",
+      "en": "Mart Kart9 Speed"
+    },
+    "martkartxun_item": {
+      "zh": "道具购物车 迅",
+      "en": "Mart Kart XUN Item"
+    },
+    "martkartxun_speed": {
+      "zh": "竞速购物车 迅",
+      "en": "Mart Kart XUN Speed"
+    },
+    "master1": {
+      "zh": "威豪 SR",
+      "en": "威豪 SR"
+    },
+    "mechanicdragon_bluev1": {
+      "zh": "机械青龙 V1",
+      "en": "Mechanicdragon Blue V1"
+    },
+    "mechanicdragon_redv1": {
+      "zh": "机械赤龙 V1",
+      "en": "Mechanicdragon Red V1"
+    },
+    "millstonesv1": {
+      "zh": "石磨 V1",
+      "en": "mill Stones V1"
+    },
+    "miluxun_heaven": {
+      "zh": "仙界四不像 迅",
+      "en": "Milu XUN Heaven"
+    },
+    "miluxun_hell": {
+      "zh": "魔界四不像 迅",
+      "en": "Milu XUN Hell"
+    },
+    "mjolnirx": {
+      "zh": "雷神之锤 X",
+      "en": "Mjolnir X"
+    },
+    "mobydickx": {
+      "zh": "白鲸 X",
+      "en": "Mobydick X"
+    },
+    "monkey1": {
+      "zh": "猕猴SR",
+      "en": "猕猴SR"
+    },
+    "monster1": {
+      "zh": "魔怪PRO",
+      "en": "魔怪PRO"
+    },
+    "monster10": {
+      "zh": "魔怪 Z7+黄金版",
+      "en": "魔怪 Z7+黄金版"
+    },
+    "monster11": {
+      "zh": "魔怪 HT+",
+      "en": "魔怪 HT+"
+    },
+    "monster12": {
+      "zh": "魔怪 HT+ W",
+      "en": "魔怪 HT+ W"
+    },
+    "monster14": {
+      "zh": "魔怪 HT+黄金版",
+      "en": "魔怪 HT+黄金版"
+    },
+    "monster15": {
+      "zh": "魔怪 HT+ LE",
+      "en": "魔怪 HT+ LE"
+    },
+    "monster16": {
+      "zh": "魔怪 9",
+      "en": "魔怪 9"
+    },
+    "monster17": {
+      "zh": "魔怪 9 W",
+      "en": "魔怪 9 W"
+    },
+    "monster18": {
+      "zh": "魔怪 X",
+      "en": "魔怪 X"
+    },
+    "monster19": {
+      "zh": "魔怪 X LE",
+      "en": "魔怪 X LE"
+    },
+    "monster2": {
+      "zh": "魔怪 PRO-W型",
+      "en": "魔怪 PRO-W型"
+    },
+    "monster20": {
+      "zh": "魔怪 V1",
+      "en": "魔怪 V1"
+    },
+    "monster3": {
+      "zh": "魔怪PRO-XE",
+      "en": "魔怪PRO-XE"
+    },
+    "monster5": {
+      "zh": "魔怪SR",
+      "en": "魔怪SR"
+    },
+    "monster6": {
+      "zh": "魔怪SR-W",
+      "en": "魔怪SR-W"
+    },
+    "monster7": {
+      "zh": "魔怪 Z7",
+      "en": "魔怪 Z7"
+    },
+    "monster8": {
+      "zh": "魔怪 Z7-W",
+      "en": "魔怪 Z7-W"
+    },
+    "monster9": {
+      "zh": "魔怪 Z7圣诞版",
+      "en": "魔怪 Z7圣诞版"
+    },
+    "nautilusx": {
+      "zh": "鹦鹉螺 X",
+      "en": "Nautilus X"
+    },
+    "newbeetle": {
+      "zh": "晃晃 Z7+",
+      "en": "晃晃 Z7+"
+    },
+    "nighteagle1": {
+      "zh": "夜精灵SR",
+      "en": "night Eagle1"
+    },
+    "nighteagle2": {
+      "zh": "夜精灵SR魅影版",
+      "en": "night Eagle2"
+    },
+    "nighteagle3": {
+      "zh": "夜精灵 Z7",
+      "en": "night Eagle3"
+    },
+    "nordic1": {
+      "zh": "飞碟车 R4",
+      "en": "飞碟车 R4"
+    },
+    "nordic2": {
+      "zh": "飞碟车 Z7",
+      "en": "飞碟车 Z7"
+    },
+    "nordic_9": {
+      "zh": "蓝色飞碟 9",
+      "en": "Nordic 9"
+    },
+    "nordic_9_s": {
+      "zh": "飞碟车 9 LE",
+      "en": "Nordic 9 S"
+    },
+    "normalpartsxun": {
+      "zh": "普通部件 迅",
+      "en": "Normal Parts XUN"
+    },
+    "npc_f1": {
+      "zh": "npc f1",
+      "en": "npc f1"
+    },
+    "npc_f12": {
+      "zh": "npc f12",
+      "en": "npc f12"
+    },
+    "npc_f13": {
+      "zh": "npc f13",
+      "en": "npc f13"
+    },
+    "npc_r01": {
+      "zh": "npc r01",
+      "en": "npc r01"
+    },
+    "npc_r02": {
+      "zh": "npc r02",
+      "en": "npc r02"
+    },
+    "npc_r03": {
+      "zh": "npc r03",
+      "en": "npc r03"
+    },
+    "npc_r04": {
+      "zh": "npc r04",
+      "en": "npc r04"
+    },
+    "octopus1": {
+      "zh": "章鱼车",
+      "en": "章鱼车"
+    },
+    "octopus2": {
+      "zh": "章鱼王",
+      "en": "章鱼王"
+    },
+    "octopus3": {
+      "zh": "章鱼王SR",
+      "en": "章鱼王SR"
+    },
+    "octopus4": {
+      "zh": "章鱼王 9",
+      "en": "章鱼王 9"
+    },
+    "octopusv1": {
+      "zh": "海盗章鱼 V1",
+      "en": "Octopus V1"
+    },
+    "olymposex": {
+      "zh": "奥林匹斯 EX",
+      "en": "olympos EX"
+    },
+    "olymposx": {
+      "zh": "奥林匹斯 X",
+      "en": "olympos X"
+    },
+    "orange_9": {
+      "zh": "糖心橙子 9",
+      "en": "Orange 9"
+    },
+    "owl": {
+      "zh": "猫头鹰SR",
+      "en": "猫头鹰SR"
+    },
+    "owl2": {
+      "zh": "猫头鹰车 PRO",
+      "en": "猫头鹰车 PRO"
+    },
+    "paintbrushx": {
+      "zh": "油漆刷 X",
+      "en": "paint Brush X"
+    },
+    "panda1": {
+      "zh": "熊猫车 G3",
+      "en": "熊猫车 G3"
+    },
+    "panda10": {
+      "zh": "冲刺熊猫 HT+",
+      "en": "冲刺熊猫 HT+"
+    },
+    "panda11": {
+      "zh": "暴走熊猫 HT+",
+      "en": "暴走熊猫 HT+"
+    },
+    "panda12": {
+      "zh": "闪烁熊猫 HT+",
+      "en": "闪烁熊猫 HT+"
+    },
+    "panda13": {
+      "zh": "神秘熊猫 HT+",
+      "en": "神秘熊猫 HT+"
+    },
+    "panda14": {
+      "zh": "牛 熊猫 HT+",
+      "en": "牛 熊猫 HT+"
+    },
+    "panda2": {
+      "zh": "熊猫车 PRO",
+      "en": "熊猫车 PRO"
+    },
+    "panda3": {
+      "zh": "机械熊猫车PRO",
+      "en": "机械熊猫车PRO"
+    },
+    "panda4": {
+      "zh": "熊猫车SR",
+      "en": "熊猫车SR"
+    },
+    "panda6": {
+      "zh": "熊猫 Z7",
+      "en": "熊猫 Z7"
+    },
+    "panda7": {
+      "zh": "熊猫 Z7 IE",
+      "en": "熊猫 Z7 IE"
+    },
+    "panda8": {
+      "zh": "小浣熊 HT",
+      "en": "小浣熊 HT"
+    },
+    "panda9": {
+      "zh": "熊猫 HT+",
+      "en": "熊猫 HT+"
+    },
+    "panda_9th": {
+      "zh": "熊猫 9",
+      "en": "Panda 9th"
+    },
+    "panda_9th_golden": {
+      "zh": "黄金熊猫 9",
+      "en": "Panda 9th Golden"
+    },
+    "pandaxun": {
+      "zh": "熊猫 迅",
+      "en": "Panda XUN"
+    },
+    "paragon1": {
+      "zh": "游侠 SR",
+      "en": "游侠 SR"
+    },
+    "paragon1r_gold": {
+      "zh": "黄金游侠 SR-R",
+      "en": "paragon1 R gold"
+    },
+    "paragon2": {
+      "zh": "游侠SR XE",
+      "en": "游侠SR XE"
+    },
+    "paragon4": {
+      "zh": "游侠 Z7+",
+      "en": "游侠 Z7+"
+    },
+    "paragon5": {
+      "zh": "游侠 HT",
+      "en": "游侠 HT"
+    },
+    "paragon_9th": {
+      "zh": "游侠 9",
+      "en": "paragon 9th"
+    },
+    "paragon_9th_golden": {
+      "zh": "黄金游侠 9",
+      "en": "Paragon 9th Golden"
+    },
+    "paragonv1": {
+      "zh": "游侠 V1",
+      "en": "Paragon V1"
+    },
+    "paragonv1_gold": {
+      "zh": "黄金游侠 V1",
+      "en": "Paragon V1 Gold"
+    },
+    "paragonx": {
+      "zh": "游侠 X",
+      "en": "Paragon X"
+    },
+    "paragonx_gold": {
+      "zh": "黄金游侠 X",
+      "en": "paragon X gold"
+    },
+    "patrolboat": {
+      "zh": "巡逻艇 HT+",
+      "en": "patrol Boat"
+    },
+    "pccafe1": {
+      "zh": "宝宝专用车PRO",
+      "en": "宝宝专用车PRO"
+    },
+    "pccafe18": {
+      "zh": "皮蛋SR",
+      "en": "皮蛋SR"
+    },
+    "pccafe19": {
+      "zh": "黑妞SR",
+      "en": "黑妞SR"
+    },
+    "pccafe2": {
+      "zh": "皮蛋专用车PRO",
+      "en": "皮蛋专用车PRO"
+    },
+    "pccafe20": {
+      "zh": "蓝蓝SR",
+      "en": "蓝蓝SR"
+    },
+    "pccafe21": {
+      "zh": "小强SR",
+      "en": "小强SR"
+    },
+    "pccafe22": {
+      "zh": "宝宝SR",
+      "en": "宝宝SR"
+    },
+    "pccafe23": {
+      "zh": "葱头SR",
+      "en": "葱头SR"
+    },
+    "pccafe24": {
+      "zh": "小乖SR",
+      "en": "小乖SR"
+    },
+    "pccafe25": {
+      "zh": "胖墩SR",
+      "en": "胖墩SR"
+    },
+    "pccafe26": {
+      "zh": "奇奇SR",
+      "en": "奇奇SR"
+    },
+    "pccafe3": {
+      "zh": "黑妞专用车 PRO",
+      "en": "黑妞专用车 PRO"
+    },
+    "pccafe4": {
+      "zh": "艾尔迪",
+      "en": "艾尔迪"
+    },
+    "pccafe5": {
+      "zh": "胖墩专用车PRO",
+      "en": "胖墩专用车PRO"
+    },
+    "pccafe6": {
+      "zh": "蓝蓝卡丁车",
+      "en": "蓝蓝卡丁车"
+    },
+    "pccafe7": {
+      "zh": "小强卡丁车",
+      "en": "小强卡丁车"
+    },
+    "pccafe8": {
+      "zh": "小乖专用车PRO",
+      "en": "小乖专用车PRO"
+    },
+    "peira": {
+      "zh": "星陨 HT",
+      "en": "星陨 HT"
+    },
+    "peira3": {
+      "zh": "黑星陨 HT",
+      "en": "黑星陨 HT"
+    },
+    "peira4": {
+      "zh": "黑星陨 HT+",
+      "en": "黑星陨 HT+"
+    },
+    "peirax": {
+      "zh": "星陨 X",
+      "en": "Peira X"
+    },
+    "phoenix1": {
+      "zh": "凤凰车PRO",
+      "en": "凤凰车PRO"
+    },
+    "piano1": {
+      "zh": "黑色钢琴 HT+",
+      "en": "黑色钢琴 HT+"
+    },
+    "piano2": {
+      "zh": "白色钢琴 HT+",
+      "en": "白色钢琴 HT+"
+    },
+    "pig1": {
+      "zh": "福猪迎祥车 R4",
+      "en": "福猪迎祥车 R4"
+    },
+    "pig2": {
+      "zh": "金猪祈福车 R4",
+      "en": "金猪祈福车 R4"
+    },
+    "pig5": {
+      "zh": "金猪祈福车PRO",
+      "en": "金猪祈福车PRO"
+    },
+    "pig6": {
+      "zh": "金猪鸿运车SR",
+      "en": "金猪鸿运车SR"
+    },
+    "pig7": {
+      "zh": "飞行猪 Z7",
+      "en": "飞行猪 Z7"
+    },
+    "pigv1": {
+      "zh": "福猪 V1",
+      "en": "Pig V1"
+    },
+    "pineapple9": {
+      "zh": "美味菠萝 9",
+      "en": "美味菠萝 9"
+    },
+    "pink1111_9": {
+      "zh": "粉色饼干 9",
+      "en": "Pink1111 9"
+    },
+    "pinkbintaxiv1": {
+      "zh": "品克缤出租 V1",
+      "en": "Pinkbin Taxi V1"
+    },
+    "pinkbintaxixun": {
+      "zh": "品克缤出租 迅",
+      "en": "Pinkbin Taxi XUN"
+    },
+    "pinkdonuttruckx": {
+      "zh": "甜甜圈快餐车 X",
+      "en": "Pink Donut Truck X"
+    },
+    "pinkrabbitv1": {
+      "zh": "粉兔 V1",
+      "en": "Pink Rabbit V1"
+    },
+    "plasma1": {
+      "zh": "等离子 FT",
+      "en": "等离子 FT"
+    },
+    "plasma10": {
+      "zh": "等离子 Z7+",
+      "en": "等离子 Z7+"
+    },
+    "plasma11": {
+      "zh": "等离子 HTP",
+      "en": "等离子 HTP"
+    },
+    "plasma12": {
+      "zh": "等离子 HTF",
+      "en": "等离子 HTF"
+    },
+    "plasma16": {
+      "zh": "等离子 HTEV",
+      "en": "等离子 HTEV"
+    },
+    "plasma1r": {
+      "zh": "等离子 FT-R",
+      "en": "等离子 FT-R"
+    },
+    "plasma2": {
+      "zh": "等离子 PT",
+      "en": "等离子 PT"
+    },
+    "plasma22": {
+      "zh": "等离子 HT+",
+      "en": "等离子 HT+"
+    },
+    "plasma23": {
+      "zh": "等离子 HT+X",
+      "en": "等离子 HT+X"
+    },
+    "plasma24": {
+      "zh": "等离子 9 PT",
+      "en": "等离子 9 PT"
+    },
+    "plasma25": {
+      "zh": "等离子 9 FT",
+      "en": "等离子 9 FT"
+    },
+    "plasma26": {
+      "zh": "等离子 9 EXT",
+      "en": "等离子 9 EXT"
+    },
+    "plasma3": {
+      "zh": "等离子 FXT",
+      "en": "等离子 FXT"
+    },
+    "plasma4": {
+      "zh": "等离子PXT",
+      "en": "等离子PXT"
+    },
+    "plasma6": {
+      "zh": "等离子SR",
+      "en": "等离子SR"
+    },
+    "plasma7": {
+      "zh": "等离子EXT",
+      "en": "等离子EXT"
+    },
+    "plasma8": {
+      "zh": "等离子EXT-W型",
+      "en": "等离子EXT-W型"
+    },
+    "plasma9": {
+      "zh": "等离子EXT黄金版",
+      "en": "等离子EXT黄金版"
+    },
+    "plasma_exn": {
+      "zh": "等离子 K7精简版",
+      "en": "plasma exn"
+    },
+    "plasma_exv": {
+      "zh": "plasma exv",
+      "en": "plasma exv"
+    },
+    "plasma_goldenexv": {
+      "zh": "等离子 K7黄金版",
+      "en": "plasma golden EXV"
+    },
+    "plasma_icev1": {
+      "zh": "P-极冰等离子 V1",
+      "en": "Plasma Ice V1"
+    },
+    "plasmav1": {
+      "zh": "等离子 V1",
+      "en": "Plasma V1"
+    },
+    "plasmax_ext": {
+      "zh": "等离子 X EXT",
+      "en": "plasma X EXT"
+    },
+    "plasmax_ft": {
+      "zh": "等离子 X FT",
+      "en": "Plasma X FT"
+    },
+    "plasmax_pt": {
+      "zh": "等离子 X PT",
+      "en": "Plasma X PT"
+    },
+    "plasmaxun": {
+      "zh": "等离子 迅",
+      "en": "Plasma XUN"
+    },
+    "plasmaxun_epic": {
+      "zh": "精英等离子 迅",
+      "en": "Plasma XUN Epic"
+    },
+    "plasmaxun_rare": {
+      "zh": "高级等离子 迅",
+      "en": "Plasma XUN Rare"
+    },
+    "pot1": {
+      "zh": "马桶车",
+      "en": "马桶车"
+    },
+    "pot2": {
+      "zh": "无敌马桶车PRO",
+      "en": "无敌马桶车PRO"
+    },
+    "pot3": {
+      "zh": "马桶车 Z7",
+      "en": "马桶车 Z7"
+    },
+    "pot4": {
+      "zh": "马桶车 HT",
+      "en": "马桶车 HT"
+    },
+    "pot5": {
+      "zh": "马桶 9",
+      "en": "马桶 9"
+    },
+    "potv1": {
+      "zh": "马桶车 V1",
+      "en": "pot V1"
+    },
+    "potv1_el": {
+      "zh": "豪华马桶车 V1",
+      "en": "pot V1 EL"
+    },
+    "potx": {
+      "zh": "马桶车 X",
+      "en": "Pot X"
+    },
+    "practice7item": {
+      "zh": "练习用道具车 9",
+      "en": "练习用道具车 9"
+    },
+    "practice7speed": {
+      "zh": "练习用竞速车 9",
+      "en": "练习用竞速车 9"
+    },
+    "practicer4": {
+      "zh": "practice R4",
+      "en": "practice R4"
+    },
+    "practicev1": {
+      "zh": "Practice V1",
+      "en": "Practice V1"
+    },
+    "practicex": {
+      "zh": "Practice X",
+      "en": "Practice X"
+    },
+    "prison1": {
+      "zh": "皮蛋追击者",
+      "en": "皮蛋追击者"
+    },
+    "prison2": {
+      "zh": "宝宝追击者",
+      "en": "宝宝追击者"
+    },
+    "prisonv1": {
+      "zh": "囚车 V1",
+      "en": "Prison V1"
+    },
+    "projectxun_amber": {
+      "zh": "小强计划 迅",
+      "en": "Project XUN Amber"
+    },
+    "projectxun_blue": {
+      "zh": "皮蛋计划 迅",
+      "en": "Project XUN Blue"
+    },
+    "projectxun_cyan": {
+      "zh": "小乖计划 迅",
+      "en": "Project XUN Cyan"
+    },
+    "projectxun_green": {
+      "zh": "葱头计划 迅",
+      "en": "Project XUN Green"
+    },
+    "projectxun_pink": {
+      "zh": "蓝蓝计划 迅",
+      "en": "Project XUN Pink"
+    },
+    "projectxun_purple": {
+      "zh": "胖墩计划 迅",
+      "en": "Project XUN Purple"
+    },
+    "projectxun_red": {
+      "zh": "宝宝计划 迅",
+      "en": "Project XUN Red"
+    },
+    "projectxun_yellow": {
+      "zh": "黑妞计划 迅",
+      "en": "Project XUN Yellow"
+    },
+    "proto9": {
+      "zh": "九代概念车",
+      "en": "九代概念车"
+    },
+    "protobikev1": {
+      "zh": "概念摩托 V1",
+      "en": "Proto Bike V1"
+    },
+    "protosix1": {
+      "zh": "六代概念车",
+      "en": "六代概念车"
+    },
+    "protosix2": {
+      "zh": "概念车SR",
+      "en": "概念车SR"
+    },
+    "protosix3": {
+      "zh": "概念车SRX",
+      "en": "概念车SRX"
+    },
+    "protov1": {
+      "zh": "概念车 V1",
+      "en": "proto V1"
+    },
+    "protoxa": {
+      "zh": "概念车X-A",
+      "en": "Proto XA"
+    },
+    "protoxm": {
+      "zh": "概念车X-M",
+      "en": "Proto XM"
+    },
+    "protoxun_item": {
+      "zh": "概念车I 迅",
+      "en": "Proto XUN Item"
+    },
+    "protoxun_speed": {
+      "zh": "概念车S 迅-B",
+      "en": "Proto XUN Speed"
+    },
+    "protoxun_speedl": {
+      "zh": "概念车S 迅-L",
+      "en": "Proto XUN Speed L"
+    },
+    "protoxun_speeds": {
+      "zh": "概念车S 迅-S",
+      "en": "Proto XUN Speed S"
+    },
+    "pumpkin3": {
+      "zh": "南瓜车 HT+",
+      "en": "南瓜车 HT+"
+    },
+    "quantum2": {
+      "zh": "威猛SR",
+      "en": "威猛SR"
+    },
+    "quantum9": {
+      "zh": "威猛 9",
+      "en": "威猛 9"
+    },
+    "rabbit1": {
+      "zh": "兔兔车",
+      "en": "兔兔车"
+    },
+    "rabbit2": {
+      "zh": "玉兔SR",
+      "en": "玉兔SR"
+    },
+    "rabbit2xun": {
+      "zh": "玉兔 迅",
+      "en": "玉兔 迅"
+    },
+    "rabbit4": {
+      "zh": "飞行兔 Z7",
+      "en": "飞行兔 Z7"
+    },
+    "rabbit5": {
+      "zh": "黄金兔SR",
+      "en": "黄金兔SR"
+    },
+    "rabbit9_b": {
+      "zh": "兔先生 9",
+      "en": "Rabbit9 B"
+    },
+    "rabbit9_p": {
+      "zh": "兔小姐 9",
+      "en": "Rabbit9 P"
+    },
+    "rabbitv1": {
+      "zh": "月兔 V1",
+      "en": "rabbit V1"
+    },
+    "rabbitx": {
+      "zh": "月兔 X",
+      "en": "Rabbit X"
+    },
+    "rabbitxun": {
+      "zh": "月兔 迅",
+      "en": "Rabbit XUN"
+    },
+    "rarepartsv1": {
+      "zh": "高级部件 V1",
+      "en": "rare Parts V1"
+    },
+    "rarepartsxun_ex": {
+      "zh": "超负荷高级部件 迅",
+      "en": "Rare Parts XUN EX"
+    },
+    "reckiev1": {
+      "zh": "天浪 V1",
+      "en": "Reckie V1"
+    },
+    "recky2": {
+      "zh": "天浪 Z7",
+      "en": "天浪 Z7"
+    },
+    "redfoot_z7": {
+      "zh": "redfoot Z7",
+      "en": "redfoot Z7"
+    },
+    "redhorsexun": {
+      "zh": "赤兔 迅",
+      "en": "Redhorse XUN"
+    },
+    "referee_bazzi": {
+      "zh": "裁判宝宝 X",
+      "en": "referee bazzi"
+    },
+    "revengerv1": {
+      "zh": "光明裁决者 V1",
+      "en": "revenger V1"
+    },
+    "roadsterv1": {
+      "zh": "敞篷跑车 V1",
+      "en": "Roadster V1"
+    },
+    "rollerbrushv1": {
+      "zh": "油漆滚筒 V1",
+      "en": "Roller Brush V1"
+    },
+    "rollerbrushv1_gold": {
+      "zh": "黄金油漆滚筒 V1",
+      "en": "Roller Brush V1 Gold"
+    },
+    "rollerbrushx": {
+      "zh": "油漆滚筒 X",
+      "en": "roller Brush X"
+    },
+    "rollerbrushx_gold": {
+      "zh": "黄金油漆滚筒 X",
+      "en": "roller Brush X gold"
+    },
+    "royalsealx": {
+      "zh": "玉玺 X",
+      "en": "royal Seal X"
+    },
+    "rudolf1": {
+      "zh": "圣诞车",
+      "en": "圣诞车"
+    },
+    "rudolf3": {
+      "zh": "红鼻驯鹿车 R4",
+      "en": "红鼻驯鹿车 R4"
+    },
+    "rudolf4": {
+      "zh": "红鼻驯鹿车SR",
+      "en": "红鼻驯鹿车SR"
+    },
+    "rudolf5": {
+      "zh": "红鼻驯鹿车 PRO",
+      "en": "红鼻驯鹿车 PRO"
+    },
+    "rudolf6": {
+      "zh": "驯鹿车SR冰晶版",
+      "en": "驯鹿车SR冰晶版"
+    },
+    "rudolf7": {
+      "zh": "冰点驯鹿车PRO",
+      "en": "冰点驯鹿车PRO"
+    },
+    "rudolf9_jiu": {
+      "zh": "驯鹿 9",
+      "en": "rudolf9 JIU"
+    },
+    "rudolfxun": {
+      "zh": "驯鹿 迅",
+      "en": "Rudolf XUN"
+    },
+    "run_bazzi": {
+      "zh": "漫不经心的宝宝",
+      "en": "Run Bazzi"
+    },
+    "run_bazzi_zombie": {
+      "zh": "残破玩偶宝宝 迅",
+      "en": "Run Bazzi Zombie"
+    },
+    "run_cakebok": {
+      "zh": "奔跑的月饼[福]",
+      "en": "Run Cakebok"
+    },
+    "run_cakechu": {
+      "zh": "奔跑的月饼[秋]",
+      "en": "Run Cakechu"
+    },
+    "run_cakehae": {
+      "zh": "奔跑的月饼[快]",
+      "en": "Run Cakehae"
+    },
+    "run_cakejung": {
+      "zh": "奔跑的月饼[中]",
+      "en": "Run Cakejung"
+    },
+    "run_cakepi": {
+      "zh": "奔跑的月饼[乐]",
+      "en": "Run Cakepi"
+    },
+    "run_dao": {
+      "zh": "勇往直前的皮蛋",
+      "en": "Run Dao"
+    },
+    "run_dao_zombie": {
+      "zh": "残破玩偶皮蛋 迅",
+      "en": "Run Dao Zombie"
+    },
+    "run_dizini": {
+      "zh": "气喘呼呼的黑妞",
+      "en": "Run Dizini"
+    },
+    "run_dizini_zombie": {
+      "zh": "残破玩偶黑妞 迅",
+      "en": "Run Dizini Zombie"
+    },
+    "run_ilyoung": {
+      "zh": "侠客日影",
+      "en": "Run Ilyoung"
+    },
+    "run_kephi": {
+      "zh": "满头大汗的胖墩",
+      "en": "Run Kephi"
+    },
+    "run_marid": {
+      "zh": "古灵精怪的蓝蓝",
+      "en": "Run Marid"
+    },
+    "run_uni": {
+      "zh": "活力四射的小乖",
+      "en": "Run Uni"
+    },
+    "run_wolhee": {
+      "zh": "剑客月熙",
+      "en": "Run Wolhee"
+    },
+    "run_zhangbi": {
+      "zh": "张飞益德",
+      "en": "Run Zhangbi"
+    },
+    "run_zombie_chinese": {
+      "zh": "僵尸阿哥 V1",
+      "en": "Run Zombie Chinese"
+    },
+    "saber1": {
+      "zh": "尖锋 C1",
+      "en": "尖锋 C1"
+    },
+    "saber10": {
+      "zh": "尖锋6.5",
+      "en": "尖锋6.5"
+    },
+    "saber13_pc": {
+      "zh": "saber13 pc",
+      "en": "saber13 pc"
+    },
+    "saber14": {
+      "zh": "尖锋 HT",
+      "en": "尖锋 HT"
+    },
+    "saber14_le": {
+      "zh": "尖锋 HT LE",
+      "en": "saber14 LE"
+    },
+    "saber16": {
+      "zh": "黄金尖锋 HT LE",
+      "en": "黄金尖锋 HT LE"
+    },
+    "saber17": {
+      "zh": "尖锋 HTXE",
+      "en": "尖锋 HTXE"
+    },
+    "saber18_newsaber": {
+      "zh": "尖锋 HT+",
+      "en": "saber18 newsaber"
+    },
+    "saber2": {
+      "zh": "尖锋 E2",
+      "en": "尖锋 E2"
+    },
+    "saber21": {
+      "zh": "尖锋 HT+ LE",
+      "en": "尖锋 HT+ LE"
+    },
+    "saber22": {
+      "zh": "黄金尖锋 HT+ LE",
+      "en": "黄金尖锋 HT+ LE"
+    },
+    "saber23": {
+      "zh": "尖锋 9",
+      "en": "尖锋 9"
+    },
+    "saber24": {
+      "zh": "黄金尖锋 9",
+      "en": "黄金尖锋 9"
+    },
+    "saber25": {
+      "zh": "尖锋 9 LE",
+      "en": "尖锋 9 LE"
+    },
+    "saber3": {
+      "zh": "尖锋 G3",
+      "en": "尖锋 G3"
+    },
+    "saber4": {
+      "zh": "尖锋 R4",
+      "en": "尖锋 R4"
+    },
+    "saber5": {
+      "zh": "尖锋 PRO",
+      "en": "尖锋 PRO"
+    },
+    "saber5r": {
+      "zh": "尖锋 PRO-R",
+      "en": "尖锋 PRO-R"
+    },
+    "saber6": {
+      "zh": "尖锋SR",
+      "en": "尖锋SR"
+    },
+    "saber6r": {
+      "zh": "尖锋 SR-R",
+      "en": "saber6 R"
+    },
+    "saber7": {
+      "zh": "尖锋PRO-G型",
+      "en": "尖锋PRO-G型"
+    },
+    "saber8": {
+      "zh": "尖锋SR地狱火",
+      "en": "尖锋SR地狱火"
+    },
+    "saber9": {
+      "zh": "尖锋 Z7",
+      "en": "尖锋 Z7"
+    },
+    "saber_z7gt": {
+      "zh": "尖锋 Z7+",
+      "en": "saber z7gt"
+    },
+    "sabersrxv1": {
+      "zh": "尖锋 SRX V1",
+      "en": "Saber SRXV1"
+    },
+    "saberv1": {
+      "zh": "尖锋 V1",
+      "en": "Saber V1"
+    },
+    "saberv1_knight": {
+      "zh": "圣光天启尖锋 V1",
+      "en": "saber V1 knight"
+    },
+    "saberx": {
+      "zh": "尖锋 X",
+      "en": "Saber X"
+    },
+    "saberxun": {
+      "zh": "尖锋 迅",
+      "en": "Saber XUN"
+    },
+    "saberxun_epic": {
+      "zh": "精英尖锋 迅",
+      "en": "Saber XUN Epic"
+    },
+    "saberxun_knight": {
+      "zh": "圣光天启尖锋 迅",
+      "en": "Saber XUN Knight"
+    },
+    "saberxun_rare": {
+      "zh": "高级尖锋 迅",
+      "en": "Saber XUN Rare"
+    },
+    "saberxun_redhorse": {
+      "zh": "赤兔尖锋 迅",
+      "en": "Saber XUN Redhorse"
+    },
+    "saddocarriagex": {
+      "zh": "敞篷轿 X",
+      "en": "Saddo Carriage X"
+    },
+    "sangunv1": {
+      "zh": "虎啸 V1",
+      "en": "sangun V1"
+    },
+    "sangunv1_be": {
+      "zh": "掠夺者虎啸 V1",
+      "en": "sangun V1 BE"
+    },
+    "school1": {
+      "zh": "校车",
+      "en": "校车"
+    },
+    "school2": {
+      "zh": "校车 R4",
+      "en": "校车 R4"
+    },
+    "school5": {
+      "zh": "校车SR",
+      "en": "校车SR"
+    },
+    "scooter": {
+      "zh": "小绵羊PRO",
+      "en": "小绵羊PRO"
+    },
+    "scooter3": {
+      "zh": "暴走飓风Z7+",
+      "en": "暴走飓风Z7+"
+    },
+    "scooter3r": {
+      "zh": "超迷你踏板车 Z7-R",
+      "en": "scooter3 R"
+    },
+    "scooter4": {
+      "zh": "迅影 HT",
+      "en": "迅影 HT"
+    },
+    "sebekv1": {
+      "zh": "塞贝克 V1",
+      "en": "sebek V1"
+    },
+    "sedric1": {
+      "zh": "海盗旗SR",
+      "en": "海盗旗SR"
+    },
+    "sethi_9": {
+      "zh": "阿努比斯 9",
+      "en": "sethi 9"
+    },
+    "sethi_9black": {
+      "zh": "黑暗阿努比斯 9",
+      "en": "Sethi 9Black"
+    },
+    "shark9": {
+      "zh": "鲨鱼船长 9",
+      "en": "鲨鱼船长 9"
+    },
+    "sharkx": {
+      "zh": "机械鲨鱼 X",
+      "en": "Shark X"
+    },
+    "sheep9": {
+      "zh": "羊羊 9",
+      "en": "羊羊 9"
+    },
+    "sheffer1": {
+      "zh": "刀锋SR",
+      "en": "刀锋SR"
+    },
+    "sheffer2": {
+      "zh": "刀锋SR LE",
+      "en": "刀锋SR LE"
+    },
+    "sheffer3": {
+      "zh": "刀锋 Z7",
+      "en": "刀锋 Z7"
+    },
+    "sheffer4": {
+      "zh": "刀锋 HT",
+      "en": "刀锋 HT"
+    },
+    "sheffer9": {
+      "zh": "刀锋 9",
+      "en": "刀锋 9"
+    },
+    "shefferv1": {
+      "zh": "刀锋 V1",
+      "en": "Sheffer V1"
+    },
+    "shefferx": {
+      "zh": "刀锋 X",
+      "en": "sheffer X"
+    },
+    "shoe1": {
+      "zh": "跑鞋车SR",
+      "en": "跑鞋车SR"
+    },
+    "shoe2": {
+      "zh": "跑鞋车PRO",
+      "en": "跑鞋车PRO"
+    },
+    "shoe3": {
+      "zh": "蓝色跑鞋车PRO",
+      "en": "蓝色跑鞋车PRO"
+    },
+    "shuriken9": {
+      "zh": "黯泣 9",
+      "en": "黯泣 9"
+    },
+    "shurikenv1": {
+      "zh": "黯泣 V1",
+      "en": "Shuriken V1"
+    },
+    "shurikenx": {
+      "zh": "黯泣 X",
+      "en": "shuriken X"
+    },
+    "silverhoop9": {
+      "zh": "银色铁环 9",
+      "en": "Silver Hoop9"
+    },
+    "silvermoonsword9": {
+      "zh": "银月剑 9",
+      "en": "Silver Moon Sword9"
+    },
+    "sinsu_giv1": {
+      "zh": "神兽-麒 V1",
+      "en": "Sinsu Gi V1"
+    },
+    "sinsu_linv1": {
+      "zh": "神兽-麟 V1",
+      "en": "Sinsu Lin V1"
+    },
+    "skullhead": {
+      "zh": "骷髅骑兵 9",
+      "en": "skull Head"
+    },
+    "skullheaddevil9": {
+      "zh": "暗影骷髅 9",
+      "en": "Skull Head Devil9"
+    },
+    "skullheadv1": {
+      "zh": "骷髅骑兵 V1",
+      "en": "Skull Head V1"
+    },
+    "skuna1": {
+      "zh": "纵帆海盗船",
+      "en": "纵帆海盗船"
+    },
+    "skuna2": {
+      "zh": "紫翎海盗船 Z7",
+      "en": "紫翎海盗船 Z7"
+    },
+    "skuna7": {
+      "zh": "海盗船 Z7",
+      "en": "海盗船 Z7"
+    },
+    "skuna7_n": {
+      "zh": "skuna7 N",
+      "en": "skuna7 N"
+    },
+    "skuna7_pc": {
+      "zh": "skuna7 pc",
+      "en": "skuna7 pc"
+    },
+    "skuna7gt": {
+      "zh": "黄金海盗船 Z7",
+      "en": "skuna7 GT"
+    },
+    "skunav1": {
+      "zh": "纵帆海盗船 V1",
+      "en": "Skuna V1"
+    },
+    "skunax": {
+      "zh": "纵帆海盗船 X",
+      "en": "Skuna X"
+    },
+    "sledgexun": {
+      "zh": "冰橇 迅",
+      "en": "Sledge XUN"
+    },
+    "slrpro1": {
+      "zh": "黑骑士PRO",
+      "en": "slr Pro1"
+    },
+    "slrpro2": {
+      "zh": "黑骑士SR",
+      "en": "slr Pro2"
+    },
+    "slrpro3": {
+      "zh": "黑骑士 Z7",
+      "en": "slr Pro3"
+    },
+    "slrpro4": {
+      "zh": "黑骑士 HT+",
+      "en": "slr Pro4"
+    },
+    "slrpro5": {
+      "zh": "疾走黑骑士 HT+",
+      "en": "slr Pro5"
+    },
+    "slrpro6": {
+      "zh": "暴走黑骑士 HT+",
+      "en": "slr Pro6"
+    },
+    "slrpro7": {
+      "zh": "黑骑士 9",
+      "en": "slr Pro7"
+    },
+    "slrpro8": {
+      "zh": "黑骑士 9 GT",
+      "en": "Slr Pro8"
+    },
+    "slrprogold": {
+      "zh": "slr Pro Gold",
+      "en": "slr Pro Gold"
+    },
+    "slrprov1": {
+      "zh": "黑骑士 V1",
+      "en": "Slr Pro V1"
+    },
+    "slrprox": {
+      "zh": "黑骑士 X",
+      "en": "Slr Pro X"
+    },
+    "slrproxun": {
+      "zh": "黑骑士 迅",
+      "en": "Slr Pro XUN"
+    },
+    "snowboardx": {
+      "zh": "滑雪板 X",
+      "en": "snow Board X"
+    },
+    "snowman": {
+      "zh": "雪人 9",
+      "en": "雪人 9"
+    },
+    "snowmangold": {
+      "zh": "黄金雪人 9",
+      "en": "snowman Gold"
+    },
+    "snowmanxun": {
+      "zh": "雪人 迅",
+      "en": "Snowman XUN"
+    },
+    "snowmanxun_bazzi": {
+      "zh": "宝宝雪人 迅",
+      "en": "Snowman XUN Bazzi"
+    },
+    "snowmanxun_gold": {
+      "zh": "黄金雪人 迅",
+      "en": "Snowman XUN Gold"
+    },
+    "snowmobile1": {
+      "zh": "极地雪橇车PRO",
+      "en": "snow Mobile1"
+    },
+    "snowmobile2": {
+      "zh": "snow Mobile2",
+      "en": "snow Mobile2"
+    },
+    "snowmobile3": {
+      "zh": "极地雪橇车 SE",
+      "en": "snow Mobile3"
+    },
+    "solar9": {
+      "zh": "创世 9",
+      "en": "创世 9"
+    },
+    "solarauto": {
+      "zh": "创世 9 自动版",
+      "en": "Solar Auto"
+    },
+    "solargolden": {
+      "zh": "黄金创世 9",
+      "en": "Solar Golden"
+    },
+    "solarxun": {
+      "zh": "创世 迅",
+      "en": "Solar XUN"
+    },
+    "solid1": {
+      "zh": "合金 C1",
+      "en": "合金 C1"
+    },
+    "solid10": {
+      "zh": "合金 Z7",
+      "en": "合金 Z7"
+    },
+    "solid12": {
+      "zh": "合金 Z7+ B",
+      "en": "合金 Z7+ B"
+    },
+    "solid13": {
+      "zh": "合金 HT",
+      "en": "合金 HT"
+    },
+    "solid13_s": {
+      "zh": "合金 HT-S",
+      "en": "solid13 S"
+    },
+    "solid17": {
+      "zh": "合金 HT+",
+      "en": "合金 HT+"
+    },
+    "solid2": {
+      "zh": "合金 E2",
+      "en": "合金 E2"
+    },
+    "solid26": {
+      "zh": "合金 9",
+      "en": "合金 9"
+    },
+    "solid3": {
+      "zh": "合金 G3",
+      "en": "合金 G3"
+    },
+    "solid4": {
+      "zh": "合金 R4",
+      "en": "合金 R4"
+    },
+    "solid4_id": {
+      "zh": "solid4 id",
+      "en": "solid4 id"
+    },
+    "solid4le": {
+      "zh": "solid4 LE",
+      "en": "solid4 LE"
+    },
+    "solid5": {
+      "zh": "合金 PRO",
+      "en": "合金 PRO"
+    },
+    "solid5_2": {
+      "zh": "solid5 2",
+      "en": "solid5 2"
+    },
+    "solid5_2le": {
+      "zh": "合金Pro 限定版",
+      "en": "solid5 2 LE"
+    },
+    "solid6": {
+      "zh": "合金SR",
+      "en": "合金SR"
+    },
+    "solid6_id": {
+      "zh": "solid6 id",
+      "en": "solid6 id"
+    },
+    "solid8": {
+      "zh": "星级合金SR",
+      "en": "星级合金SR"
+    },
+    "solid_9_black": {
+      "zh": "合金 9 Black",
+      "en": "Solid 9 Black"
+    },
+    "solid_steel": {
+      "zh": "铁甲合金 V1",
+      "en": "solid steel"
+    },
+    "solid_z7": {
+      "zh": "合金 Z7-K",
+      "en": "solid z7"
+    },
+    "solidsrxv1": {
+      "zh": "合金 SRX V1",
+      "en": "Solid SRXV1"
+    },
+    "solidv1": {
+      "zh": "合金 V1",
+      "en": "Solid V1"
+    },
+    "solidv1_iron": {
+      "zh": "钢铁合金 V1",
+      "en": "solid V1 iron"
+    },
+    "solidx": {
+      "zh": "合金 X",
+      "en": "Solid X"
+    },
+    "solidxun": {
+      "zh": "合金 迅",
+      "en": "Solid XUN"
+    },
+    "solidxun_epic": {
+      "zh": "精英合金 迅",
+      "en": "Solid XUN Epic"
+    },
+    "solidxun_iron": {
+      "zh": "钢铁合金 迅",
+      "en": "Solid XUN Iron"
+    },
+    "solidxun_rare": {
+      "zh": "高级合金 迅",
+      "en": "Solid XUN Rare"
+    },
+    "sonic9": {
+      "zh": "音速 9",
+      "en": "音速 9"
+    },
+    "spike7": {
+      "zh": "毒刺 Z7",
+      "en": "毒刺 Z7"
+    },
+    "spike7_gt": {
+      "zh": "spike7 GT",
+      "en": "spike7 GT"
+    },
+    "spinteacupv1": {
+      "zh": "甜蜜茶杯 V1",
+      "en": "Spinteacup V1"
+    },
+    "splitwindv1": {
+      "zh": "猎鹰 V1",
+      "en": "Split Wind V1"
+    },
+    "sprint": {
+      "zh": "幻影SR",
+      "en": "幻影SR"
+    },
+    "sprint2": {
+      "zh": "幻影 Z7情侣版",
+      "en": "幻影 Z7情侣版"
+    },
+    "sprinter_z7": {
+      "zh": "幻影 Z7",
+      "en": "sprinter z7"
+    },
+    "sprintv1": {
+      "zh": "幻影 V1",
+      "en": "Sprint V1"
+    },
+    "stago": {
+      "zh": "剑龙 9",
+      "en": "剑龙 9"
+    },
+    "stalker9": {
+      "zh": "天蝎 9",
+      "en": "天蝎 9"
+    },
+    "stalkerv1": {
+      "zh": "天蝎 V1",
+      "en": "Stalker V1"
+    },
+    "stalkerxun": {
+      "zh": "天蝎 迅",
+      "en": "Stalker XUN"
+    },
+    "startsu_z7": {
+      "zh": "跑鞋车 Z7",
+      "en": "start Su z7"
+    },
+    "steamiv1": {
+      "zh": "工业探索者 V1",
+      "en": "Steam IV1"
+    },
+    "steamsv1": {
+      "zh": "工业进化者 V1",
+      "en": "Steam SV1"
+    },
+    "stinger1": {
+      "zh": "青蜂SR",
+      "en": "青蜂SR"
+    },
+    "stinger1_pc": {
+      "zh": "stinger1 pc",
+      "en": "stinger1 pc"
+    },
+    "stingray": {
+      "zh": "怪物 HT+",
+      "en": "sting Ray"
+    },
+    "stingray9": {
+      "zh": "怪物 9",
+      "en": "Sting Ray9"
+    },
+    "stingrayv1": {
+      "zh": "怪物 V1",
+      "en": "Sting Ray V1"
+    },
+    "stingrayx": {
+      "zh": "怪物 X",
+      "en": "Sting Ray X"
+    },
+    "stonekart": {
+      "zh": "投石车 HT+",
+      "en": "投石车 HT+"
+    },
+    "storm1": {
+      "zh": "威龙SR",
+      "en": "威龙SR"
+    },
+    "storm2": {
+      "zh": "威龙SR SE",
+      "en": "威龙SR SE"
+    },
+    "storm3": {
+      "zh": "威龙 HT",
+      "en": "威龙 HT"
+    },
+    "storm4": {
+      "zh": "威龙 HT 黄金版",
+      "en": "威龙 HT 黄金版"
+    },
+    "storm5": {
+      "zh": "威龙 HT+",
+      "en": "威龙 HT+"
+    },
+    "storm9": {
+      "zh": "威龙 9",
+      "en": "威龙 9"
+    },
+    "storm_z7": {
+      "zh": "威龙 Z7",
+      "en": "STORM Z7"
+    },
+    "storm_z7gt": {
+      "zh": "威龙 Z7 GT",
+      "en": "STORM Z7 GT"
+    },
+    "storm_z7n": {
+      "zh": "威龙 Z7-N",
+      "en": "STORM Z7 N"
+    },
+    "stormbladev1": {
+      "zh": "风翼 V1",
+      "en": "Stormblade V1"
+    },
+    "stormbladev1_gold": {
+      "zh": "黄金风翼 V1",
+      "en": "Stormblade V1 Gold"
+    },
+    "stormv1": {
+      "zh": "威龙 V1",
+      "en": "storm V1"
+    },
+    "stormv1_re": {
+      "zh": "赤炎威龙 V1",
+      "en": "storm V1 RE"
+    },
+    "stormxun": {
+      "zh": "威龙 迅",
+      "en": "Storm XUN"
+    },
+    "stormxun_black": {
+      "zh": "暗黑威龙 迅",
+      "en": "Storm XUN Black"
+    },
+    "stormxun_blue": {
+      "zh": "蓝色威龙 迅",
+      "en": "Storm XUN Blue"
+    },
+    "stormxun_gold": {
+      "zh": "黄金威龙 迅",
+      "en": "Storm XUN Gold"
+    },
+    "stormxun_red": {
+      "zh": "赤炎威龙 迅",
+      "en": "Storm XUN Red"
+    },
+    "stormxun_silver": {
+      "zh": "白银威龙 迅",
+      "en": "Storm XUN Silver"
+    },
+    "strawberry9": {
+      "zh": "甜蜜草莓 9",
+      "en": "甜蜜草莓 9"
+    },
+    "strike9": {
+      "zh": "突袭 9",
+      "en": "突袭 9"
+    },
+    "strikex": {
+      "zh": "突袭 X",
+      "en": "Strike X"
+    },
+    "strollerxun": {
+      "zh": "婴儿车 迅",
+      "en": "Stroller XUN"
+    },
+    "sunfish": {
+      "zh": "曼波王子 9",
+      "en": "曼波王子 9"
+    },
+    "sunfish2": {
+      "zh": "曼波公主 9",
+      "en": "曼波公主 9"
+    },
+    "sunquanxun": {
+      "zh": "孙权 迅",
+      "en": "Sunquan XUN"
+    },
+    "surfingboardv1": {
+      "zh": "冲浪板 V1",
+      "en": "Surfing Board V1"
+    },
+    "swat": {
+      "zh": "特勤战车SR",
+      "en": "特勤战车SR"
+    },
+    "sweepi1": {
+      "zh": "梦幻SR",
+      "en": "梦幻SR"
+    },
+    "sweepi2": {
+      "zh": "梦幻SR圣诞版",
+      "en": "梦幻SR圣诞版"
+    },
+    "swordv1": {
+      "zh": "SWORD V1",
+      "en": "Sword V1"
+    },
+    "tadaotaxi9": {
+      "zh": "滴哒出租车 9",
+      "en": "Tadao Taxi9"
+    },
+    "taegeukv1": {
+      "zh": "赛博银翼 V1",
+      "en": "Taegeuk V1"
+    },
+    "taegeukv1_zz": {
+      "zh": "Taegeuk V1 Zz",
+      "en": "Taegeuk V1 Zz"
+    },
+    "taegeukv1legend": {
+      "zh": "赛博狂兽 V1",
+      "en": "Taegeuk V1Legend"
+    },
+    "taegeukv1legend_zz": {
+      "zh": "Taegeuk V1Legend Zz",
+      "en": "Taegeuk V1Legend Zz"
+    },
+    "tank1": {
+      "zh": "南瓜车 Z7+",
+      "en": "南瓜车 Z7+"
+    },
+    "tank3": {
+      "zh": "钢甲战车 9",
+      "en": "钢甲战车 9"
+    },
+    "tggbike9": {
+      "zh": "TGG摩托 9",
+      "en": "Tgg Bike9"
+    },
+    "tierastaffx": {
+      "zh": "童话魔杖 X",
+      "en": "Tiera Staff X"
+    },
+    "tiger": {
+      "zh": "老虎 HT+",
+      "en": "老虎 HT+"
+    },
+    "tiger_9": {
+      "zh": "老虎 9",
+      "en": "Tiger 9"
+    },
+    "tigerblack": {
+      "zh": "黑虎 9",
+      "en": "Tiger Black"
+    },
+    "titan": {
+      "zh": "泰坦 9",
+      "en": "泰坦 9"
+    },
+    "titanv1": {
+      "zh": "泰坦 V1",
+      "en": "Titan V1"
+    },
+    "trainv1": {
+      "zh": "蒸汽火车 V1",
+      "en": "train V1"
+    },
+    "trainxun": {
+      "zh": "蒸汽火车 迅",
+      "en": "Train XUN"
+    },
+    "trakhan9": {
+      "zh": "恐怖三角龙 9",
+      "en": "恐怖三角龙 9"
+    },
+    "transparentkart": {
+      "zh": "国王的新车",
+      "en": "国王的新车"
+    },
+    "transparentkartx": {
+      "zh": "国王的新车 X",
+      "en": "Transparentkart X"
+    },
+    "trigramxun": {
+      "zh": "八卦阵 迅",
+      "en": "Trigram XUN"
+    },
+    "trihorn9": {
+      "zh": "三角龙 9",
+      "en": "三角龙 9"
+    },
+    "turtle1": {
+      "zh": "龟龟车",
+      "en": "龟龟车"
+    },
+    "turtle2": {
+      "zh": "特级龟龟",
+      "en": "特级龟龟"
+    },
+    "turtle3": {
+      "zh": "龟龟车 PRO",
+      "en": "龟龟车 PRO"
+    },
+    "turtle5": {
+      "zh": "龟龟 HT",
+      "en": "龟龟 HT"
+    },
+    "turtle6": {
+      "zh": "像素龟龟 9",
+      "en": "像素龟龟 9"
+    },
+    "turtlev1": {
+      "zh": "龟龟车 V1",
+      "en": "Turtle V1"
+    },
+    "tweezer1": {
+      "zh": "黑手党 HT",
+      "en": "黑手党 HT"
+    },
+    "tweezer2": {
+      "zh": "巴拉德 Z7",
+      "en": "巴拉德 Z7"
+    },
+    "tyranno": {
+      "zh": "暴龙 9",
+      "en": "暴龙 9"
+    },
+    "uag_i_9": {
+      "zh": "军用吉普车 9",
+      "en": "UAG I 9"
+    },
+    "uag_s_9": {
+      "zh": "韦德豪斯 9",
+      "en": "UAG S 9"
+    },
+    "unicorntubev1": {
+      "zh": "独角兽泳圈 V1",
+      "en": "Unicorntube V1"
+    },
+    "uniquepartsx": {
+      "zh": "终极部件 X",
+      "en": "unique Parts X"
+    },
+    "vega9": {
+      "zh": "灭世 9",
+      "en": "灭世 9"
+    },
+    "venger": {
+      "zh": "冲锋战士SR",
+      "en": "冲锋战士SR"
+    },
+    "venger2": {
+      "zh": "冲锋战士SR勇士版",
+      "en": "冲锋战士SR勇士版"
+    },
+    "vi9": {
+      "zh": "荣耀 9",
+      "en": "荣耀 9"
+    },
+    "victoriataxiv1": {
+      "zh": "金银岛中巴 V1",
+      "en": "Victoria Taxi V1"
+    },
+    "victoriataxixun": {
+      "zh": "金银岛中巴 迅",
+      "en": "Victoria Taxi XUN"
+    },
+    "violinv1": {
+      "zh": "小提琴 V1",
+      "en": "Violin V1"
+    },
+    "vise1": {
+      "zh": "疾风 R4",
+      "en": "疾风 R4"
+    },
+    "vise2": {
+      "zh": "疾风 PRO",
+      "en": "疾风 PRO"
+    },
+    "vise3": {
+      "zh": "疾风SR",
+      "en": "疾风SR"
+    },
+    "vise4": {
+      "zh": "疾风 Z7",
+      "en": "疾风 Z7"
+    },
+    "vise4w": {
+      "zh": "vise4 W",
+      "en": "vise4 W"
+    },
+    "vise9": {
+      "zh": "疾风 9",
+      "en": "疾风 9"
+    },
+    "volt": {
+      "zh": "博特 Z7+",
+      "en": "博特 Z7+"
+    },
+    "volt2": {
+      "zh": "博特 Z7+ SE",
+      "en": "博特 Z7+ SE"
+    },
+    "volt4": {
+      "zh": "博特 9",
+      "en": "博特 9"
+    },
+    "volt_ht": {
+      "zh": "博特 HT",
+      "en": "volt ht"
+    },
+    "voltx": {
+      "zh": "博特 X",
+      "en": "Volt X"
+    },
+    "vs9": {
+      "zh": "荣尊 9",
+      "en": "荣尊 9"
+    },
+    "vulture": {
+      "zh": "猛禽 HT",
+      "en": "猛禽 HT"
+    },
+    "vulture9": {
+      "zh": "猛禽 9",
+      "en": "猛禽 9"
+    },
+    "wanted9": {
+      "zh": "刺客 9",
+      "en": "刺客 9"
+    },
+    "wavev1": {
+      "zh": "音律 V1",
+      "en": "Wave V1"
+    },
+    "wavex": {
+      "zh": "音律 X",
+      "en": "Wave X"
+    },
+    "wavexun": {
+      "zh": "音律 迅",
+      "en": "Wave XUN"
+    },
+    "weddingxun": {
+      "zh": "鹊羽星梭 迅",
+      "en": "Wedding XUN"
+    },
+    "weddingxun_s": {
+      "zh": "鹊桥飞光 迅",
+      "en": "Wedding XUN S"
+    },
+    "whiteangel": {
+      "zh": "white Angel",
+      "en": "white Angel"
+    },
+    "whitecowx": {
+      "zh": "白牛 X",
+      "en": "white Cow X"
+    },
+    "whitedragon1": {
+      "zh": "白龙 Z7+",
+      "en": "white Dragon1"
+    },
+    "whiteknight1": {
+      "zh": "天启 HT",
+      "en": "white Knight1"
+    },
+    "whiteknight9": {
+      "zh": "光明骑士 9",
+      "en": "white Knight9"
+    },
+    "whiteknightv1": {
+      "zh": "光明骑士 V1",
+      "en": "White Knight V1"
+    },
+    "whiteknightx": {
+      "zh": "光明骑士 X",
+      "en": "White Knight X"
+    },
+    "whiteknightxun": {
+      "zh": "光明骑士 迅",
+      "en": "White Knight XUN"
+    },
+    "wildbatxun": {
+      "zh": "X10 狂野 迅",
+      "en": "Wild Bat XUN"
+    },
+    "wind1": {
+      "zh": "狂风 Z7+",
+      "en": "狂风 Z7+"
+    },
+    "wind2": {
+      "zh": "狂风 Z7+红焰版",
+      "en": "狂风 Z7+红焰版"
+    },
+    "windedgev1": {
+      "zh": "风刃 V1",
+      "en": "Windedge V1"
+    },
+    "wispv1": {
+      "zh": "鬼火 V1",
+      "en": "wisp V1"
+    },
+    "wooferx": {
+      "zh": "低音 X",
+      "en": "Woofer X"
+    },
+    "yellowdog9": {
+      "zh": "呆萌狗 9",
+      "en": "Yellow Dog9"
+    },
+    "yongyong_redv1": {
+      "zh": "调皮的龙龙 V1",
+      "en": "Yongyong Red V1"
+    },
+    "yongyongv1": {
+      "zh": "伶俐的龙龙 V1",
+      "en": "Yongyong V1"
+    },
+    "zeneonxun": {
+      "zh": "疾苍 迅",
+      "en": "Zeneon XUN"
+    },
+    "zenith1": {
+      "zh": "疾影SR",
+      "en": "疾影SR"
+    },
+    "zenith2": {
+      "zh": "疾影 Z7",
+      "en": "疾影 Z7"
+    },
+    "zenith3": {
+      "zh": "疾影 9",
+      "en": "疾影 9"
+    },
+    "zenith4": {
+      "zh": "像素疾影 9",
+      "en": "像素疾影 9"
+    },
+    "zenithxun": {
+      "zh": "疾影 迅",
+      "en": "Zenith XUN"
+    },
+    "zeno1": {
+      "zh": "飓风SR",
+      "en": "飓风SR"
+    },
+    "zeno2": {
+      "zh": "飓风 Z7",
+      "en": "飓风 Z7"
+    },
+    "zeno3": {
+      "zh": "飓风 PLZ7",
+      "en": "飓风 PLZ7"
+    },
+    "zombie9": {
+      "zh": "铲车 9",
+      "en": "铲车 9"
+    },
+    "zongziv1": {
+      "zh": "粽子 V1",
+      "en": "Zongzi V1"
+    },
+    "zongzixun": {
+      "zh": "粽子 迅",
+      "en": "Zongzi XUN"
+    }
+  }
+}

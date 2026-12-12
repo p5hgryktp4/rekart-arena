@@ -2869,6 +2869,11 @@ async function main() {
     assert.equal(lbWarmupAll.entries[0].finishTimeMs, undefined, "Stage 0 MUST strip finishTimeMs server-side!");
     assert.equal(lbWarmupAll.entries[0].submissionId, undefined, "Stage 0 MUST strip submissionId server-side!");
     assert.equal(lbWarmupAll.entries[0].isMine, undefined, "Anonymous viewer must not get isMine flag");
+    assert.ok(
+      "kartId" in lbWarmupAll.entries[0],
+      "Stage 0 warmup entries must expose kartId (kart choice is public; only times stay hidden)"
+    );
+    assert.equal(lbWarmupAll.entries[0].kartId, null, "Warmup uploads without a kartId must surface kartId: null");
     assert.equal(lbWarmupAll.entries[1].team, "Apex-Zero"); // preserves display casing from registry
     assert.equal(lbWarmupAll.entries[1].rank, 2);
     assert.equal(lbWarmupAll.entries[1].finishTimeMs, undefined);
@@ -3312,6 +3317,7 @@ async function main() {
     assert.equal(lbAll.count, 1, "Combined tas=all view must dedupe to 1 fastest row per team");
     assert.equal(lbAll.entries[0].finishTimeMs, 95000);
     assert.equal(lbAll.entries[0].tasTag, "TAS");
+    assert.equal(lbAll.entries[0].kartId, "demo_kart", "Phase 1 live entries must carry the submitted kartId for the portal kart column");
 
     const lbAi = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=ai")).json();
     assert.equal(lbAi.count, 1, "Pure AI filter must still retain apex-zero AI record after faster TAS upload");

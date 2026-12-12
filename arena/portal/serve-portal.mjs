@@ -34,6 +34,7 @@ export const PORTAL_STATIC_FILES = Object.freeze([
   "driving-demo-3d.js",
   "engine-releases.json",
   "i18n.js",
+  "kart-names.json",
   "ksvx-codec.js",
   "portal-data.js",
   "site-config.js",

@@ -1253,6 +1253,13 @@ a:hover code {
   color: var(--cobalt);
 }
 
+.quota-note {
+  margin: 0 0 16px;
+  font-size: 0.88rem;
+  color: var(--ink-muted);
+  line-height: 1.65;
+}
+
 /* =========================================================================
    ANODIZED OBSIDIAN AI PROMPT CONSOLE & CODE BOXES
    ========================================================================= */
@@ -1507,15 +1514,6 @@ a:hover code {
   border-top: 1px solid var(--rule);
 }
 
-.lb-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
 .segmented {
   display: inline-flex;
   flex-wrap: wrap;
@@ -1655,12 +1653,6 @@ a:hover code {
   color: var(--ink-body);
   border: 1px solid var(--rule);
   white-space: nowrap;
-}
-
-.lb-stage-badge.is-warmup {
-  background: var(--cobalt-soft);
-  color: var(--cobalt);
-  border-color: var(--cobalt-border);
 }
 
 .lb-stage-badge.is-live {
@@ -1866,6 +1858,26 @@ a:hover code {
   font-size: 0.86rem;
   font-weight: 700;
   color: var(--ink);
+}
+
+.lb-kart-cell {
+  white-space: nowrap;
+}
+
+.lb-kart-name {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.lb-kart-raw {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.lb-kart-unknown {
+  color: var(--ink-muted);
 }
 
 .lb-time-cell {
