@@ -76,7 +76,9 @@ function resolveAuthContext(opts = {}) {
     );
   }
   const team =
-    String(opts.team || process.env.REKART_ARENA_TEAM || localEnv.REKART_ARENA_TEAM || "").trim() ||
+    String(opts.team || "").trim() ||
+    (opts.token ? extractTeamFromToken(token) : null) ||
+    String(process.env.REKART_ARENA_TEAM || localEnv.REKART_ARENA_TEAM || "").trim() ||
     extractTeamFromToken(token);
   return { endpoint, token, team };
 }

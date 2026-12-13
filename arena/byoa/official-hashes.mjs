@@ -28,6 +28,7 @@ import {
   hashTrackPhysicsDetailed,
   sha256File,
 } from "./canonical-hash.mjs";
+import { KART_CATALOG_TUPLES } from "../../WebClient/public/engine/catalog-metadata.js";
 
 export const OFFICIAL_HASHES_SCHEMA = "rekart-arena-official-hashes/v1";
 export const BANNED_KARTS_SCHEMA = "rekart-arena-banned-karts/v1";
@@ -36,8 +37,10 @@ export const SERVER_COLLISION_BOUNDS_SOURCE = "server:collision-bounds";
 const f32 = Math.fround;
 const MAX_COLLISION_HALF_WIDTH_F32 = f32(0.98);
 const HEX64_RX = /^[0-9a-f]{64}$/;
+const PHYSICS_SENTINEL_ITEM_IDS = new Set([0, 1096, 1097, 1106]);
 
 let cachedDefaultCollisionBounds = null;
+let cachedDefaultEngineMeta = null;
 
 function normalizeZeroNum(n) {
   return Object.is(n, -0) ? 0 : n;
@@ -127,8 +130,107 @@ export function lookupOfficialKartCollisionBounds(
 }
 
 /**
+ * Validate and normalize privacy-preserving kart engine metadata
+ * `{ engineGrade, itemId }` (only physics-relevant sentinel itemIds are retained).
+ */
+export function normalizeKartEngineMeta(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const grade = Number(raw.engineGrade);
+  if (!Number.isInteger(grade) || grade < 0 || grade > 99) return null;
+  const rawItemId = raw.itemId;
+  const itemId =
+    Number.isInteger(rawItemId) && PHYSICS_SENTINEL_ITEM_IDS.has(rawItemId)
+      ? rawItemId
+      : null;
+  return Object.freeze({ engineGrade: grade, itemId });
+}
+
+function getDefaultEngineMetaMap() {
+  if (!fs.existsSync(DEFAULT_HASHES_PATH)) return null;
+  const st = fs.statSync(DEFAULT_HASHES_PATH);
+  if (
+    cachedDefaultEngineMeta &&
+    cachedDefaultEngineMeta.mtimeMs === st.mtimeMs &&
+    cachedDefaultEngineMeta.size === st.size
+  ) {
+    return cachedDefaultEngineMeta.map;
+  }
+  const manifest = JSON.parse(fs.readFileSync(DEFAULT_HASHES_PATH, "utf8"));
+  const rawTable =
+    manifest && manifest.kartEngineMetaByIdHash && typeof manifest.kartEngineMetaByIdHash === "object"
+      ? manifest.kartEngineMetaByIdHash
+      : null;
+  const map = new Map();
+  if (rawTable) {
+    for (const [idHash, val] of Object.entries(rawTable)) {
+      const norm = normalizeKartEngineMeta(val);
+      if (norm && HEX64_RX.test(idHash)) {
+        map.set(idHash, norm);
+      }
+    }
+  }
+  cachedDefaultEngineMeta = { mtimeMs: st.mtimeMs, size: st.size, map };
+  return map;
+}
+
+/**
+ * Look up official kart engine metadata `{ engineGrade, itemId }` by hashed ID
+ * (`sha256(lowercase(kartId))`). Zero plaintext kart IDs are stored in the manifest.
+ */
+export function lookupOfficialKartEngineMeta(
+  kartId,
+  { hashManifest = null, kartIdSha256 = null } = {}
+) {
+  const cleanId = typeof kartId === "string" ? kartId.trim() : "";
+  if (cleanId.toLowerCase() === "demo_kart") return null;
+
+  let idHash = null;
+  if (typeof kartIdSha256 === "string" && HEX64_RX.test(kartIdSha256.trim().toLowerCase())) {
+    idHash = kartIdSha256.trim().toLowerCase();
+  } else if (cleanId) {
+    idHash = hashKartId(cleanId);
+  }
+  if (!idHash) return null;
+
+  if (hashManifest && typeof hashManifest === "object") {
+    const rawTable = hashManifest.kartEngineMetaByIdHash;
+    if (!rawTable || typeof rawTable !== "object") return null;
+    return Object.prototype.hasOwnProperty.call(rawTable, idHash)
+      ? normalizeKartEngineMeta(rawTable[idHash])
+      : null;
+  }
+
+  const map = getDefaultEngineMetaMap();
+  return map ? map.get(idHash) || null : null;
+}
+
+/**
+ * Hydrate the in-memory physics catalog tuple for `kartId` from
+ * `kartEngineMetaByIdHash` when full `catalog-metadata.json` is absent
+ * (e.g. standalone BYOA CLI or air-gapped Docker judge). Never overwrites
+ * an already-loaded full catalog entry.
+ */
+export function hydrateOfficialKartCatalogMeta(
+  kartId,
+  { hashManifest = null, kartIdSha256 = null } = {}
+) {
+  const lower = typeof kartId === "string" ? kartId.trim().toLowerCase() : "";
+  if (!lower || lower === "demo_kart") return false;
+  if (Object.prototype.hasOwnProperty.call(KART_CATALOG_TUPLES, lower)) {
+    return true;
+  }
+  const meta = lookupOfficialKartEngineMeta(lower, { hashManifest, kartIdSha256 });
+  if (!meta) return false;
+  KART_CATALOG_TUPLES[lower] = [null, meta.engineGrade, null, null, meta.itemId];
+  return true;
+}
+
+/**
  * Apply official server-calibrated collision half-extents to a kart physics
  * specification when the kart has an entry in `kartCollisionBoundsByIdHash`.
+ * Also hydrates physics-relevant engine metadata (`engineGrade`, sentinel
+ * `itemId`) into `KART_CATALOG_TUPLES` so X/V1/XUN dual-booster and charger
+ * eligibility match official physics even without `catalog-metadata.json`.
  * Single source of truth shared across BYOA conversion, pack init, local
  * training/replay/verify loaders, and Judge evaluation.
  */
@@ -137,6 +239,7 @@ export function applyOfficialKartCollisionBounds(
   kartJson,
   { hashManifest = null, kartIdSha256 = null } = {}
 ) {
+  hydrateOfficialKartCatalogMeta(kartId, { hashManifest, kartIdSha256 });
   if (!kartJson || typeof kartJson !== "object" || Array.isArray(kartJson)) {
     return { kart: kartJson, overridden: false, changed: false, bounds: null };
   }
@@ -503,6 +606,8 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
   const kartBoundsPairs = Array.from(kartBoundsMap.entries()).sort(([a], [b]) => compareAscii(a, b));
   const kartCollisionBoundsByIdHash =
     kartBoundsPairs.length > 0 ? Object.fromEntries(kartBoundsPairs) : undefined;
+  const kartEngineMetaByIdHash = extractKartEngineMetaByIdHash(assetsDir, kartsByIdHash);
+  const kartEngineMetaCount = kartEngineMetaByIdHash ? Object.keys(kartEngineMetaByIdHash).length : 0;
 
   const resolvedDemoDir = demoPackDir || path.join(assetsDir, "demo-pack");
   const demoPack = fs.existsSync(resolvedDemoDir)
@@ -523,6 +628,7 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
       ...(legacyTrackAlternates > 0 ? { legacyTrackAlternates } : {}),
       ...(legacyKartAlternates > 0 ? { legacyKartAlternates } : {}),
       ...(kartBoundsPairs.length > 0 ? { kartCollisionBoundsOverrides: kartBoundsPairs.length } : {}),
+      ...(kartEngineMetaCount > 0 ? { kartEngineMetaEntries: kartEngineMetaCount } : {}),
     },
     demoPack,
     tracks: sortedTracks,
@@ -534,7 +640,62 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
   if (kartCollisionBoundsByIdHash) {
     manifestOut.kartCollisionBoundsByIdHash = kartCollisionBoundsByIdHash;
   }
+  if (kartEngineMetaByIdHash) {
+    manifestOut.kartEngineMetaByIdHash = kartEngineMetaByIdHash;
+  }
   return manifestOut;
+}
+
+function extractKartEngineMetaByIdHash(assetsDir, kartsByIdHash) {
+  const catalogPath = path.join(assetsDir, "catalog-metadata.json");
+  if (!fs.existsSync(catalogPath) || !fs.statSync(catalogPath).isFile()) {
+    return undefined;
+  }
+  const catalogDoc = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+  const tuples =
+    catalogDoc && catalogDoc.kartCatalogTuples && typeof catalogDoc.kartCatalogTuples === "object"
+      ? catalogDoc.kartCatalogTuples
+      : null;
+  if (!tuples) return undefined;
+  const metaMap = new Map();
+  for (const [kartId, tuple] of Object.entries(tuples)) {
+    if (!Array.isArray(tuple) || !Number.isInteger(tuple[1])) continue;
+    const idHash = hashKartId(kartId);
+    if (!Object.prototype.hasOwnProperty.call(kartsByIdHash, idHash)) continue;
+    const entry = { engineGrade: tuple[1] };
+    if (Number.isInteger(tuple[4]) && PHYSICS_SENTINEL_ITEM_IDS.has(tuple[4])) {
+      entry.itemId = tuple[4];
+    }
+    metaMap.set(idHash, entry);
+  }
+  if (metaMap.size === 0) return undefined;
+  return Object.fromEntries(Array.from(metaMap.entries()).sort(([a], [b]) => compareAscii(a, b)));
+}
+
+/**
+ * Deterministically synchronize privacy-preserving kart engine metadata
+ * (`engineGrade` and physics sentinel `itemId`) from `<assetsDir>/catalog-metadata.json`
+ * into an existing `official-hashes.json` manifest without touching track or kart hashes.
+ */
+export function syncEngineMetaIntoManifest({ existingManifest, assetsDir } = {}) {
+  if (!existingManifest || typeof existingManifest !== "object") {
+    throw new Error("syncEngineMetaIntoManifest requires existingManifest");
+  }
+  const kartsByIdHash = existingManifest.kartsByIdHash || {};
+  const kartEngineMetaByIdHash = extractKartEngineMetaByIdHash(assetsDir, kartsByIdHash);
+  if (!kartEngineMetaByIdHash) {
+    throw new Error(`Missing or empty catalog-metadata.json in assets directory: ${assetsDir}`);
+  }
+  const engineMetaCount = Object.keys(kartEngineMetaByIdHash).length;
+  const nextManifest = {
+    ...existingManifest,
+    counts: {
+      ...(existingManifest.counts || {}),
+      kartEngineMetaEntries: engineMetaCount,
+    },
+    kartEngineMetaByIdHash,
+  };
+  return { manifest: nextManifest, engineMetaCount };
 }
 
 /**
@@ -1105,6 +1266,7 @@ function runCli() {
         "Usage:",
         "  node arena/byoa/official-hashes.mjs generate --assets-dir <dir> [--legacy-assets-dir <dir>] --out <file> [--demo-dir <dir>]",
         "  node arena/byoa/official-hashes.mjs sync-bounds --assets-dir <dir> [--hashes <file>] --out <file>",
+        "  node arena/byoa/official-hashes.mjs sync-engine-meta --assets-dir <dir> [--hashes <file>] [--out <file>]",
         "  node arena/byoa/official-hashes.mjs verify --pack <dir> [--hashes <file>] [--blacklist <file>] [--mode auto|official|demo] [--tolerant] [--allow-banned] [--json]",
       ].join("\n")
     );
@@ -1144,6 +1306,26 @@ function runCli() {
     fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
     console.log(
       `Synced ${outPath} (bounds=${boundsCount}, updatedKarts=${updatedHashes}, totalKarts=${manifest.counts.karts}, tracks=${manifest.counts.tracks})`
+    );
+    return;
+  }
+
+  if (opts.cmd === "sync-engine-meta") {
+    if (!opts.assetsDir) {
+      throw new Error("sync-engine-meta requires --assets-dir <dir>");
+    }
+    const existingManifest = opts.hashes
+      ? JSON.parse(fs.readFileSync(opts.hashes, "utf8"))
+      : loadDefaultOfficialHashes();
+    const outPath = opts.out || opts.hashes || DEFAULT_HASHES_PATH;
+    const { manifest, engineMetaCount } = syncEngineMetaIntoManifest({
+      existingManifest,
+      assetsDir: opts.assetsDir,
+    });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    console.log(
+      `Synced ${outPath} (engineMeta=${engineMetaCount}, totalKarts=${manifest.counts.karts}, tracks=${manifest.counts.tracks})`
     );
     return;
   }

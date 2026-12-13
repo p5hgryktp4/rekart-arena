@@ -1988,8 +1988,10 @@ function renderRulesView(state, siteConfig, t) {
               ${visibleEvents.map((ev) => `
                 <tr${ev.id ? ` data-event-id="${esc(ev.id)}"` : ""}>
                   <th scope="row">
-                    <span class="event-stage-pill tone-${esc(ev.tone)}">${esc(ev.stage)}</span>
-                    <div class="event-name">${esc(ev.name)}</div>
+                    <div class="event-cell">
+                      <span class="event-stage-pill tone-${esc(ev.tone)}">${esc(ev.stage)}</span>
+                      <span class="event-name">${esc(ev.name)}</span>
+                    </div>
                   </th>
                   <td>${esc(ev.pool)}</td>
                   <td>${esc(ev.scoring)}</td>

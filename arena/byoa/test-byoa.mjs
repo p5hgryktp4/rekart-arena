@@ -48,14 +48,17 @@ import {
   applyOfficialKartCollisionBounds,
   evaluateKartBlacklist,
   generateOfficialHashes,
+  hydrateOfficialKartCatalogMeta,
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
   lookupOfficialKartCollisionBounds,
+  lookupOfficialKartEngineMeta,
   verifyByoaPack,
   verifyKartEntry,
   verifyTrackEntry,
 } from "./official-hashes.mjs";
+import { KART_CATALOG_TUPLES } from "../../WebClient/public/engine/catalog-metadata.js";
 import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
 import { resolveByoaKartSpec } from "./track-runtime.mjs";
 import {
@@ -657,6 +660,64 @@ function testServerCollisionBoundsAlignmentFlow() {
     assert.ok(normalResolved && normalResolved.spec.geometry.halfWidth === Math.fround(0.98));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+function testKartEngineMetaHydration() {
+  const hashes = loadDefaultOfficialHashes();
+  const metaTable = hashes.kartEngineMetaByIdHash;
+  assert.ok(metaTable && typeof metaTable === "object", "kartEngineMetaByIdHash must exist");
+  const keys = Object.keys(metaTable);
+  assert.ok(keys.length >= 1200, `Expected >= 1200 kartEngineMetaByIdHash entries, got ${keys.length}`);
+  assert.strictEqual(hashes.counts.kartEngineMetaEntries, keys.length);
+
+  const allowedSentinels = new Set([0, 1096, 1097, 1106]);
+  for (const h of keys) {
+    assert.match(h, /^[0-9a-f]{64}$/, `kartEngineMetaByIdHash key must be 64-hex: ${h}`);
+    assert.ok(Object.prototype.hasOwnProperty.call(hashes.kartsByIdHash, h), `engineMeta hash ${h} missing from kartsByIdHash`);
+    const entry = metaTable[h];
+    assert.ok(Number.isInteger(entry.engineGrade) && entry.engineGrade >= 0 && entry.engineGrade <= 99);
+    if (entry.itemId !== undefined) {
+      assert.ok(allowedSentinels.has(entry.itemId), `Unexpected non-sentinel itemId ${entry.itemId}`);
+    }
+  }
+
+  // Verify XUN (grade 9) and sentinel itemId karts resolve via hashed lookup without plaintext IDs in manifest
+  const wkMeta = lookupOfficialKartEngineMeta("whiteknightxun");
+  assert.deepStrictEqual(wkMeta, { engineGrade: 9, itemId: null });
+  const protoXmMeta = lookupOfficialKartEngineMeta("protoxm");
+  assert.deepStrictEqual(protoXmMeta, { engineGrade: 7, itemId: 1097 });
+  const protoXaMeta = lookupOfficialKartEngineMeta("protoxa");
+  assert.deepStrictEqual(protoXaMeta, { engineGrade: 7, itemId: 1096 });
+
+  // Simulate public repo / Docker judge where catalog-metadata.json is absent:
+  // applyOfficialKartCollisionBounds must hydrate KART_CATALOG_TUPLES for rekart-phys-backend.js
+  const savedWk = KART_CATALOG_TUPLES.whiteknightxun;
+  const savedProtoXm = KART_CATALOG_TUPLES.protoxm;
+  try {
+    delete KART_CATALOG_TUPLES.whiteknightxun;
+    delete KART_CATALOG_TUPLES.protoxm;
+    assert.strictEqual("whiteknightxun" in KART_CATALOG_TUPLES, false);
+
+    applyOfficialKartCollisionBounds("whiteknightxun", { core: {}, runtime: {} });
+    assert.ok(Array.isArray(KART_CATALOG_TUPLES.whiteknightxun), "whiteknightxun tuple must be hydrated");
+    assert.strictEqual(KART_CATALOG_TUPLES.whiteknightxun[1], 9, "XUN engineGrade=9 must enable chargerEligible");
+    assert.strictEqual(KART_CATALOG_TUPLES.whiteknightxun[4], null);
+
+    assert.strictEqual(hydrateOfficialKartCatalogMeta("protoxm"), true);
+    assert.strictEqual(KART_CATALOG_TUPLES.protoxm[1], 7);
+    assert.strictEqual(KART_CATALOG_TUPLES.protoxm[4], 1097);
+
+    // Must never overwrite an already-populated full catalog tuple
+    const sentinel = ["full", 9, 13, 0, 1636];
+    KART_CATALOG_TUPLES.whiteknightxun = sentinel;
+    hydrateOfficialKartCatalogMeta("whiteknightxun");
+    assert.strictEqual(KART_CATALOG_TUPLES.whiteknightxun, sentinel);
+  } finally {
+    if (savedWk !== undefined) KART_CATALOG_TUPLES.whiteknightxun = savedWk;
+    else delete KART_CATALOG_TUPLES.whiteknightxun;
+    if (savedProtoXm !== undefined) KART_CATALOG_TUPLES.protoxm = savedProtoXm;
+    else delete KART_CATALOG_TUPLES.protoxm;
   }
 }
 
@@ -1328,6 +1389,7 @@ async function main() {
   testCanonicalHashing();
   testOfficialHashesZeroPlaintextLeak();
   testServerCollisionBoundsAlignmentFlow();
+  testKartEngineMetaHydration();
   await testTrackPoolsIntegrity();
   testBannedKartsBlacklist();
   testDemoInitEndToEnd();

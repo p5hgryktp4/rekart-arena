@@ -2620,12 +2620,21 @@ button.card-link {
   margin-top: 0;
 }
 
+.event-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
 .event-stage-pill {
   display: inline-block;
   font-size: 0.74rem;
   font-weight: 800;
+  line-height: 1.45;
   padding: 2px 8px;
-  margin-bottom: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--cobalt-soft);
   color: var(--cobalt);
 }
