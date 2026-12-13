@@ -60,7 +60,7 @@ import {
 } from "./official-hashes.mjs";
 import { KART_CATALOG_TUPLES } from "../../WebClient/public/engine/catalog-metadata.js";
 import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
-import { resolveByoaKartSpec } from "./track-runtime.mjs";
+import { resolveByoaKartSpec, resolveNativeStartRecord } from "./track-runtime.mjs";
 import {
   ARENA_PACK_SCHEMA,
   DEFAULT_DEMO_PACK_DIR,
@@ -719,6 +719,39 @@ function testKartEngineMetaHydration() {
     if (savedProtoXm !== undefined) KART_CATALOG_TUPLES.protoxm = savedProtoXm;
     else delete KART_CATALOG_TUPLES.protoxm;
   }
+
+  // Reconstruct 0-ULP native start pose when legacy BYOA track-start.json omits `.native`
+  const legacyStart = {
+    status: "official",
+    mirrorX: true,
+    position: [457.74627685546875, -224.03903198242188, -0.000003650512780950521],
+    forward: [-0.000921170343644917, 0.9999995827674866, 0],
+    right: [-0.9999995827674866, -0.000921170343644917, 0],
+    up: [0, 0, 1],
+    orientation: [-0.0004605852300301194, 0, 0, 0.9999998807907104],
+  };
+  const legacyEntry = {
+    cMin: [-36.535, -111.3333, 2.849871],
+    cMax: [1239.292, 1600.784, 106.8285],
+    cGroundZ: 26.84984016418457,
+    mirrorX: true,
+  };
+  const synGraph = {
+    startElementId: 0,
+    elements: [
+      {
+        path: [
+          [143.63229370117188, 520.736328125, 26.849836349487305, 0.000921170343644917, 0.9999995827674866, 0],
+        ],
+      },
+    ],
+  };
+  const reconstructed = resolveNativeStartRecord(legacyStart, legacyEntry, synGraph);
+  assert.ok(reconstructed && reconstructed.native, "resolveNativeStartRecord must build .native block");
+  assert.deepStrictEqual(reconstructed.native.position, [143.6322479248047, 520.6863403320312, 26.849836349487305]);
+  assert.deepStrictEqual(reconstructed.native.forward, [0.000921170343644917, 0.9999995827674866, 0]);
+  assert.ok(Math.abs(reconstructed.native.orientation[0] - 0.00046058523) < 1e-6);
+  assert.ok(Math.abs(reconstructed.native.orientation[3] - 0.99999988) < 1e-6);
 }
 
 async function testTrackPoolsIntegrity() {

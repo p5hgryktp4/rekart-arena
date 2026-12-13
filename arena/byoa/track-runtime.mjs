@@ -69,6 +69,120 @@ function resolveContainedFile(baseDir, relPath) {
   return full;
 }
 
+function quatWxyzFromBodyAxes(right, forward, up) {
+  const m00 = right[0], m01 = -forward[0], m02 = up[0];
+  const m10 = right[1], m11 = -forward[1], m12 = up[1];
+  const m20 = right[2], m21 = -forward[2], m22 = up[2];
+  const tr = m00 + m11 + m22;
+  let qw, qx, qy, qz;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    qw = 0.25 * s;
+    qx = (m21 - m12) / s;
+    qy = (m02 - m20) / s;
+    qz = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    qw = (m21 - m12) / s;
+    qx = 0.25 * s;
+    qy = (m01 + m10) / s;
+    qz = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    qw = (m02 - m20) / s;
+    qx = (m01 + m10) / s;
+    qy = 0.25 * s;
+    qz = (m12 + m21) / s;
+  } else {
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    qw = (m10 - m01) / s;
+    qx = (m02 + m20) / s;
+    qy = (m12 + m21) / s;
+    qz = 0.25 * s;
+  }
+  const len = Math.hypot(qw, qx, qy, qz) || 1;
+  return [Math.fround(qw / len), Math.fround(qx / len), Math.fround(qy / len), Math.fround(qz / len)];
+}
+
+/**
+ * Reconstruct the exact native start pose when a BYOA pack's `track-start.json`
+ * omits the `.native` block (older packs or stripped manifests).
+ * Uses `graph.elements[startElementId].path[0] - 0.05 * tangent` in IEEE-754
+ * float32 (bit-exact 0-ULP for all official speed/item tracks) when consistent
+ * with the inverse legacy scene transform, falling back to the inverse transform.
+ */
+export function resolveNativeStartRecord(startRec, rawEntry, courseGraph = null) {
+  if (!startRec || typeof startRec !== "object") return null;
+  if (startRec.native && typeof startRec.native === "object") return startRec;
+  if (
+    startRec.status !== "official" ||
+    !Array.isArray(startRec.position) ||
+    !Array.isArray(startRec.forward) ||
+    !Array.isArray(startRec.up)
+  ) {
+    return null;
+  }
+  const legacyTransform = trackSceneTransform({
+    ...rawEntry,
+    mirrorX: Boolean(rawEntry && rawEntry.mirrorX),
+  });
+  const mirrorX = Boolean(legacyTransform.mirrorX);
+  const invPos = [
+    mirrorX
+      ? legacyTransform.centerX - Number(startRec.position[0])
+      : legacyTransform.centerX + Number(startRec.position[0]),
+    legacyTransform.centerY + Number(startRec.position[1]),
+    legacyTransform.groundZ + Number(startRec.position[2]),
+  ];
+  let nativePos = invPos.map((v) => Math.fround(v));
+  const startEl =
+    courseGraph &&
+    Array.isArray(courseGraph.elements) &&
+    Number.isInteger(courseGraph.startElementId)
+      ? courseGraph.elements[courseGraph.startElementId]
+      : null;
+  const p0 = startEl && Array.isArray(startEl.path) ? startEl.path[0] : null;
+  if (Array.isArray(p0) && p0.length >= 6) {
+    const f32 = Math.fround;
+    const gPos = [
+      f32(Number(p0[0]) - f32(0.05 * Number(p0[3]))),
+      f32(Number(p0[1]) - f32(0.05 * Number(p0[4]))),
+      f32(Number(p0[2]) - f32(0.05 * Number(p0[5]))),
+    ];
+    const dist = Math.hypot(gPos[0] - invPos[0], gPos[1] - invPos[1], gPos[2] - invPos[2]);
+    if (Number.isFinite(dist) && dist < 0.01) {
+      nativePos = gPos;
+    }
+  }
+  const fwd = [
+    mirrorX ? -Number(startRec.forward[0]) : Number(startRec.forward[0]),
+    Number(startRec.forward[1]),
+    Number(startRec.forward[2]),
+  ];
+  const up = [
+    mirrorX ? -Number(startRec.up[0]) : Number(startRec.up[0]),
+    Number(startRec.up[1]),
+    Number(startRec.up[2]),
+  ];
+  const right = [
+    Math.fround(up[1] * fwd[2] - up[2] * fwd[1]),
+    Math.fround(up[2] * fwd[0] - up[0] * fwd[2]),
+    Math.fround(up[0] * fwd[1] - up[1] * fwd[0]),
+  ];
+  const orientation = quatWxyzFromBodyAxes(right, fwd, up);
+  return {
+    ...startRec,
+    native: {
+      position: nativePos,
+      forward: fwd,
+      right,
+      up,
+      orientation,
+      groundZ: nativePos[2],
+    },
+  };
+}
+
 function rawPointToWorld(pt, transform) {
   const dx = Number(pt[0]) - transform.centerX;
   const wx = transform.mirrorX ? -dx : dx;
@@ -405,7 +519,23 @@ export function loadByoaTrackRuntime({
     resolveContainedFile(resolvedPack, `tracks/obs_${selectedId}.obsz`)
   );
 
-  const startRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
+  const railDocForBuilder =
+    railPolylineDoc && typeof railPolylineDoc === "object" && railPolylineDoc.tracks
+      ? railPolylineDoc
+      : { version: 8, tracks: {}, elementGraphs: {} };
+  const rpGraph =
+    railDocForBuilder.elementGraphs && railDocForBuilder.elementGraphs[selectedId];
+  const railGraph = isUsableCourseGraph(rpGraph)
+    ? rpGraph
+    : isUsableCourseGraph(graphJson)
+      ? graphJson
+      : null;
+
+  const rawStartRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
+  const nativeStartRec = nativeCoordinates
+    ? resolveNativeStartRecord(rawStartRec, rawEntry, isUsableCourseGraph(graphJson) ? graphJson : railGraph)
+    : null;
+  const startRec = nativeStartRec || rawStartRec;
   const useNativeCoords = Boolean(nativeCoordinates && startRec && startRec.native);
 
   const entry = {
@@ -435,18 +565,6 @@ export function loadByoaTrackRuntime({
 
   const meshProperties = mergeMeshProperties(surfRec, railSurfacesRec, meshNames);
   const movableTrackMeshes = extractMovableTrackMeshesFromSurfaces(surfRec);
-
-  const railDocForBuilder =
-    railPolylineDoc && typeof railPolylineDoc === "object" && railPolylineDoc.tracks
-      ? railPolylineDoc
-      : { version: 8, tracks: {}, elementGraphs: {} };
-  const rpGraph =
-    railDocForBuilder.elementGraphs && railDocForBuilder.elementGraphs[selectedId];
-  const railGraph = isUsableCourseGraph(rpGraph)
-    ? rpGraph
-    : isUsableCourseGraph(graphJson)
-      ? graphJson
-      : null;
 
   let railBlobBytes = null;
   try {

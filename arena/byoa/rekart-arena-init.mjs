@@ -705,7 +705,11 @@ export function initFromExtractedPack({
       };
 
       if (components.startPose) {
-        outTrackStart.tracks[trackId] = extractPhysicsTrackStart(components.startPose);
+        const strippedStart = extractPhysicsTrackStart(components.startPose);
+        if (components.startPose.native && typeof components.startPose.native === "object") {
+          strippedStart.native = components.startPose.native;
+        }
+        outTrackStart.tracks[trackId] = strippedStart;
       }
       if (components.properties) {
         outTrackProps.tracks[trackId] = extractPhysicsTrackProperties(components.properties);
