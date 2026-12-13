@@ -28,7 +28,6 @@ import {
   hashTrackPhysicsDetailed,
   sha256File,
 } from "./canonical-hash.mjs";
-import { KART_CATALOG_TUPLES } from "../../WebClient/public/engine/catalog-metadata.js";
 
 export const OFFICIAL_HASHES_SCHEMA = "rekart-arena-official-hashes/v1";
 export const BANNED_KARTS_SCHEMA = "rekart-arena-banned-karts/v1";
@@ -205,41 +204,16 @@ export function lookupOfficialKartEngineMeta(
 }
 
 /**
- * Hydrate the in-memory physics catalog tuple for `kartId` from
- * `kartEngineMetaByIdHash` when full `catalog-metadata.json` is absent
- * (e.g. standalone BYOA CLI or air-gapped Docker judge). Never overwrites
- * an already-loaded full catalog entry.
- */
-export function hydrateOfficialKartCatalogMeta(
-  kartId,
-  { hashManifest = null, kartIdSha256 = null } = {}
-) {
-  const lower = typeof kartId === "string" ? kartId.trim().toLowerCase() : "";
-  if (!lower || lower === "demo_kart") return false;
-  if (Object.prototype.hasOwnProperty.call(KART_CATALOG_TUPLES, lower)) {
-    return true;
-  }
-  const meta = lookupOfficialKartEngineMeta(lower, { hashManifest, kartIdSha256 });
-  if (!meta) return false;
-  KART_CATALOG_TUPLES[lower] = [null, meta.engineGrade, null, null, meta.itemId];
-  return true;
-}
-
-/**
  * Apply official server-calibrated collision half-extents to a kart physics
  * specification when the kart has an entry in `kartCollisionBoundsByIdHash`.
- * Also hydrates physics-relevant engine metadata (`engineGrade`, sentinel
- * `itemId`) into `KART_CATALOG_TUPLES` so X/V1/XUN dual-booster and charger
- * eligibility match official physics even without `catalog-metadata.json`.
- * Single source of truth shared across BYOA conversion, pack init, local
- * training/replay/verify loaders, and Judge evaluation.
+ * Strictly pure (zero global state mutation); used by BYOA converters, pack
+ * initialization, and canonical physics hashing.
  */
 export function applyOfficialKartCollisionBounds(
   kartId,
   kartJson,
   { hashManifest = null, kartIdSha256 = null } = {}
 ) {
-  hydrateOfficialKartCatalogMeta(kartId, { hashManifest, kartIdSha256 });
   if (!kartJson || typeof kartJson !== "object" || Array.isArray(kartJson)) {
     return { kart: kartJson, overridden: false, changed: false, bounds: null };
   }
@@ -262,6 +236,64 @@ export function applyOfficialKartCollisionBounds(
     },
   };
   return { kart: nextKart, overridden: true, changed, bounds };
+}
+
+/**
+ * Pure runtime kart specification resolver shared across all Arena physics
+ * loaders (`verify`, `train`, `replay`, `verify-physics`, Standard Judge, and
+ * Confidential Judge).
+ *
+ * Composes:
+ *   1. Official collision half-extents (`kartCollisionBoundsByIdHash`), AND
+ *   2. Explicit physics engine generation (`engineGrade`) and physics-sentinel
+ *      `itemId` (`0 | 1096 | 1097 | 1106`) from `kartEngineMetaByIdHash`.
+ *
+ * Zero global mutable state (`KART_CATALOG_TUPLES` is never mutated); passes
+ * explicit fields directly to `rekart-phys-backend.js`.
+ */
+export function resolveOfficialKartRuntimeSpec(
+  kartId,
+  kartJson,
+  { hashManifest = null, kartIdSha256 = null } = {}
+) {
+  if (!kartJson || typeof kartJson !== "object" || Array.isArray(kartJson)) {
+    return {
+      kart: kartJson,
+      boundsOverridden: false,
+      engineMetaApplied: false,
+      bounds: null,
+      engineMeta: null,
+    };
+  }
+  const boundsRes = applyOfficialKartCollisionBounds(kartId, kartJson, {
+    hashManifest,
+    kartIdSha256,
+  });
+  const engineMeta = lookupOfficialKartEngineMeta(kartId, {
+    hashManifest,
+    kartIdSha256,
+  });
+  let nextKart = boundsRes.kart;
+  let engineMetaApplied = false;
+  if (engineMeta) {
+    const needGrade = !Number.isInteger(nextKart.engineGrade);
+    const needItemId = !Number.isInteger(nextKart.itemId) && engineMeta.itemId !== null;
+    if (needGrade || needItemId) {
+      nextKart = {
+        ...nextKart,
+        ...(needGrade ? { engineGrade: engineMeta.engineGrade } : {}),
+        ...(needItemId ? { itemId: engineMeta.itemId } : {}),
+      };
+      engineMetaApplied = true;
+    }
+  }
+  return {
+    kart: nextKart,
+    boundsOverridden: boundsRes.overridden,
+    engineMetaApplied,
+    bounds: boundsRes.bounds,
+    engineMeta,
+  };
 }
 
 /**

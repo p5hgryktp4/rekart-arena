@@ -54,7 +54,7 @@ import {
   parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
-import { applyOfficialKartCollisionBounds } from "../byoa/official-hashes.mjs";
+import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
 import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
@@ -537,7 +537,7 @@ async function createConfiguredCarEngine({
     await engine.init();
     await engine.loadTrack(track);
     const rawResolvedKart = kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart };
-    const resolvedKart = applyOfficialKartCollisionBounds(
+    const resolvedKart = resolveOfficialKartRuntimeSpec(
       String(rawResolvedKart.id || "demo_kart"),
       rawResolvedKart
     ).kart;
@@ -558,7 +558,7 @@ async function createConfiguredCarEngine({
   const assets = loadDefaultRekartPhysAssets();
   const rawKartSpec = kart || assets.demoKart;
   const resolvedKartId = String(kartId || rawKartSpec.id || "demo_kart");
-  const kartSpec = applyOfficialKartCollisionBounds(
+  const kartSpec = resolveOfficialKartRuntimeSpec(
     resolvedKartId,
     rawKartSpec
   ).kart;
@@ -616,6 +616,7 @@ async function createConfiguredCarEngine({
         id: resolvedKartId,
         ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
         ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
+        ...(Number.isInteger(kartSpec.itemId) ? { itemId: kartSpec.itemId } : {}),
         core: kartSpec.core,
         runtime: effectiveRuntime,
         geometry: kartSpec.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },

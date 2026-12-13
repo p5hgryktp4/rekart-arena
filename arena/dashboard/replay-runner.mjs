@@ -46,7 +46,7 @@ import {
   stepKartPairCollision,
 } from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
 import { trackSceneTransform } from "../../WebClient/public/engine/rekart-phys-track.js";
-import { applyOfficialKartCollisionBounds } from "../byoa/official-hashes.mjs";
+import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
 import { loadByoaTrackRuntime, resolveByoaKartSpec } from "../byoa/track-runtime.mjs";
 import {
   GHOST_FLAGS,
@@ -301,14 +301,14 @@ function loadKartSpecForReplay({ packDir = null, kartId = "demo_kart" } = {}) {
     const kartFile = resolveContainedFile(resolvedPack, `karts/${cleanId}.json`);
     if (safeStat(kartFile)?.isFile()) {
       const parsed = JSON.parse(fs.readFileSync(kartFile, "utf8"));
-      return { kartId: cleanId, spec: applyOfficialKartCollisionBounds(cleanId, parsed).kart };
+      return { kartId: cleanId, spec: resolveOfficialKartRuntimeSpec(cleanId, parsed).kart };
     }
     // Try lowercase match for case-insensitive convenience
     const lowerFile = resolveContainedFile(resolvedPack, `karts/${cleanId.toLowerCase()}.json`);
     if (safeStat(lowerFile)?.isFile()) {
       const parsed = JSON.parse(fs.readFileSync(lowerFile, "utf8"));
       const lowerId = cleanId.toLowerCase();
-      return { kartId: lowerId, spec: applyOfficialKartCollisionBounds(lowerId, parsed).kart };
+      return { kartId: lowerId, spec: resolveOfficialKartRuntimeSpec(lowerId, parsed).kart };
     }
     if (cleanId !== "demo_kart") {
       throw new Error(`Kart "${cleanId}" not found in BYOA pack: ${path.join(resolvedPack, "karts")}`);

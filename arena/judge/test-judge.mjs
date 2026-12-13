@@ -3746,6 +3746,93 @@ async function testNativeUnrestrictedFrequencyTasJudgeEndToEnd() {
     });
     assert.strictEqual(battleRes.passed, false);
     assert.strictEqual(battleRes.failureCode, "TAS_BATTLE_FORBIDDEN");
+
+    // 4. Standalone physics invariant: XUN chargerEligible & sentinel itemId work with empty KART_CATALOG_TUPLES
+    const { KART_CATALOG_TUPLES } = await import("../../WebClient/public/engine/catalog-metadata.js");
+    const { ARENA_ENGINE_IDS, createArenaEngine } = await import("../../WebClient/public/engine/arena-engine-adapter.js");
+    const { resolveOfficialKartRuntimeSpec } = await import("../byoa/official-hashes.mjs");
+    const { loadDefaultRekartPhysAssets } = await import("./race-runner.mjs");
+    const defaultAssets = loadDefaultRekartPhysAssets();
+    const synthTrack = buildSyntheticArenaTrack({ trackId: "xun_meta_check", targetDistanceMeters: 15 });
+    const savedWk = KART_CATALOG_TUPLES.whiteknightxun;
+    const savedPm = KART_CATALOG_TUPLES.protoxm;
+    try {
+      delete KART_CATALOG_TUPLES.whiteknightxun;
+      delete KART_CATALOG_TUPLES.protoxm;
+      const wkSpec = resolveOfficialKartRuntimeSpec("whiteknightxun", {
+        ...defaultAssets.demoKart,
+        paramStatus: "oracle",
+      }).kart;
+      const wkEngine = await createArenaEngine({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        engineSha256: defaultAssets.wasmSha256,
+        staticGeometry: synthTrack.staticGeometry,
+        backendContext: {
+          purpose: "product",
+          wasmBytes: defaultAssets.wasmBytes,
+          wasmModule: defaultAssets.wasmModule,
+          sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+          expected: { sha256: defaultAssets.wasmSha256 },
+          kart: { id: "whiteknightxun", ...wkSpec },
+          track: {
+            id: synthTrack.id,
+            ktkzBytes: synthTrack.ktkzBytes,
+            sidecarBytes: synthTrack.sidecarBytes,
+            railBlobBytes: synthTrack.railBlobBytes,
+            startPose: synthTrack.startPose,
+          },
+          query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+          ground: { enabled: true },
+          race: { lapCount: 1 },
+        },
+      });
+      await wkEngine.init();
+      const wkBackend = wkEngine.backend;
+      assert.strictEqual(wkBackend._kart.engineGrade, 9, "XUN engineGrade must be 9 without catalog-metadata.json");
+      assert.strictEqual(wkBackend._kart.chargerEligible, true, "XUN chargerEligible must be true without catalog-metadata.json");
+      assert.strictEqual(wkBackend._kart.dualEligible, true, "XUN dualEligible must be true without catalog-metadata.json");
+      assert.strictEqual("whiteknightxun" in KART_CATALOG_TUPLES, false, "KART_CATALOG_TUPLES must remain untouched");
+
+      const pmSpec = resolveOfficialKartRuntimeSpec("protoxm", {
+        ...defaultAssets.demoKart,
+        paramStatus: "oracle",
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      }).kart;
+      const pmEngine = await createArenaEngine({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        engineSha256: defaultAssets.wasmSha256,
+        staticGeometry: synthTrack.staticGeometry,
+        backendContext: {
+          purpose: "product",
+          wasmBytes: defaultAssets.wasmBytes,
+          wasmModule: defaultAssets.wasmModule,
+          sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+          expected: { sha256: defaultAssets.wasmSha256 },
+          kart: { id: "protoxm", ...pmSpec },
+          track: {
+            id: synthTrack.id,
+            ktkzBytes: synthTrack.ktkzBytes,
+            sidecarBytes: synthTrack.sidecarBytes,
+            railBlobBytes: synthTrack.railBlobBytes,
+            startPose: synthTrack.startPose,
+          },
+          query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+          ground: { enabled: true },
+          race: { lapCount: 1 },
+        },
+      });
+      await pmEngine.init();
+      const pmBackend = pmEngine.backend;
+      assert.strictEqual(pmBackend._kart.engineGrade, 7);
+      assert.strictEqual(pmBackend._kart.itemId, 1097);
+      assert.strictEqual(pmBackend._kart.dualAuto, 0, "protoxm (itemId=1097) must force manual dual booster without catalog-metadata.json");
+      assert.strictEqual(pmBackend._kart.chargerEligible, false);
+    } finally {
+      if (savedWk !== undefined) KART_CATALOG_TUPLES.whiteknightxun = savedWk;
+      else delete KART_CATALOG_TUPLES.whiteknightxun;
+      if (savedPm !== undefined) KART_CATALOG_TUPLES.protoxm = savedPm;
+      else delete KART_CATALOG_TUPLES.protoxm;
+    }
   } finally {
     fs.rmSync(tmpTasDir, { recursive: true, force: true });
   }

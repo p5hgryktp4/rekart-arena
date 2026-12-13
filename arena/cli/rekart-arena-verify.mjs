@@ -57,7 +57,7 @@ import * as trackCodec from "../../WebClient/public/engine/rekart-phys-track.js"
 import { unzipSync, zipSync } from "../../WebClient/public/vendor/fflate.js";
 
 import {
-  applyOfficialKartCollisionBounds,
+  resolveOfficialKartRuntimeSpec,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
 } from "../byoa/official-hashes.mjs";
@@ -317,7 +317,7 @@ function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart", 
     }
     const kartFile = resolveSafePackFile(resolvedPack, `karts/${kartId}.json`);
     if (fs.existsSync(kartFile)) {
-      loadedKart = applyOfficialKartCollisionBounds(
+      loadedKart = resolveOfficialKartRuntimeSpec(
         kartId,
         JSON.parse(fs.readFileSync(kartFile, "utf8"))
       ).kart;
@@ -417,6 +417,7 @@ export async function createLiveArenaTestEngine({
         id: kartId,
         ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
         ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
+        ...(Number.isInteger(kartSpec.itemId) ? { itemId: kartSpec.itemId } : {}),
         core: kartSpec.core,
         runtime: effectiveKartRuntime,
         geometry: kartGeom,

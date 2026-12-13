@@ -50,7 +50,7 @@ import { fileURLToPath } from "node:url";
 
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 import {
-  applyOfficialKartCollisionBounds,
+  resolveOfficialKartRuntimeSpec,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
 } from "../byoa/official-hashes.mjs";
@@ -314,7 +314,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
         return {
           kartId: candidate,
-          spec: { id: candidate, ...applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart },
+          spec: { id: candidate, ...resolveOfficialKartRuntimeSpec(candidate, readJsonFile(p)).kart },
         };
       }
     }

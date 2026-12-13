@@ -48,12 +48,12 @@ import {
   applyOfficialKartCollisionBounds,
   evaluateKartBlacklist,
   generateOfficialHashes,
-  hydrateOfficialKartCatalogMeta,
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
   lookupOfficialKartCollisionBounds,
   lookupOfficialKartEngineMeta,
+  resolveOfficialKartRuntimeSpec,
   verifyByoaPack,
   verifyKartEntry,
   verifyTrackEntry,
@@ -691,7 +691,7 @@ function testKartEngineMetaHydration() {
   assert.deepStrictEqual(protoXaMeta, { engineGrade: 7, itemId: 1096 });
 
   // Simulate public repo / Docker judge where catalog-metadata.json is absent:
-  // applyOfficialKartCollisionBounds must hydrate KART_CATALOG_TUPLES for rekart-phys-backend.js
+  // resolveOfficialKartRuntimeSpec must return pure explicit engineGrade/itemId with ZERO global mutation
   const savedWk = KART_CATALOG_TUPLES.whiteknightxun;
   const savedProtoXm = KART_CATALOG_TUPLES.protoxm;
   try {
@@ -699,20 +699,20 @@ function testKartEngineMetaHydration() {
     delete KART_CATALOG_TUPLES.protoxm;
     assert.strictEqual("whiteknightxun" in KART_CATALOG_TUPLES, false);
 
-    applyOfficialKartCollisionBounds("whiteknightxun", { core: {}, runtime: {} });
-    assert.ok(Array.isArray(KART_CATALOG_TUPLES.whiteknightxun), "whiteknightxun tuple must be hydrated");
-    assert.strictEqual(KART_CATALOG_TUPLES.whiteknightxun[1], 9, "XUN engineGrade=9 must enable chargerEligible");
-    assert.strictEqual(KART_CATALOG_TUPLES.whiteknightxun[4], null);
+    const wkResolved = resolveOfficialKartRuntimeSpec("whiteknightxun", { core: {}, runtime: {} });
+    assert.strictEqual(wkResolved.engineMetaApplied, true);
+    assert.strictEqual(wkResolved.kart.engineGrade, 9, "XUN engineGrade=9 must be passed explicitly");
+    assert.strictEqual(wkResolved.kart.itemId, undefined);
+    assert.strictEqual("whiteknightxun" in KART_CATALOG_TUPLES, false, "resolveOfficialKartRuntimeSpec must NOT mutate global KART_CATALOG_TUPLES");
 
-    assert.strictEqual(hydrateOfficialKartCatalogMeta("protoxm"), true);
-    assert.strictEqual(KART_CATALOG_TUPLES.protoxm[1], 7);
-    assert.strictEqual(KART_CATALOG_TUPLES.protoxm[4], 1097);
+    const protoXmResolved = resolveOfficialKartRuntimeSpec("protoxm", { core: {}, runtime: {} });
+    assert.strictEqual(protoXmResolved.kart.engineGrade, 7);
+    assert.strictEqual(protoXmResolved.kart.itemId, 1097);
+    assert.strictEqual("protoxm" in KART_CATALOG_TUPLES, false);
 
-    // Must never overwrite an already-populated full catalog tuple
-    const sentinel = ["full", 9, 13, 0, 1636];
-    KART_CATALOG_TUPLES.whiteknightxun = sentinel;
-    hydrateOfficialKartCatalogMeta("whiteknightxun");
-    assert.strictEqual(KART_CATALOG_TUPLES.whiteknightxun, sentinel);
+    // Explicit caller overrides are never clobbered
+    const explicitOverride = resolveOfficialKartRuntimeSpec("whiteknightxun", { engineGrade: 8, core: {}, runtime: {} });
+    assert.strictEqual(explicitOverride.kart.engineGrade, 8);
   } finally {
     if (savedWk !== undefined) KART_CATALOG_TUPLES.whiteknightxun = savedWk;
     else delete KART_CATALOG_TUPLES.whiteknightxun;
@@ -752,6 +752,14 @@ function testKartEngineMetaHydration() {
   assert.deepStrictEqual(reconstructed.native.forward, [0.000921170343644917, 0.9999995827674866, 0]);
   assert.ok(Math.abs(reconstructed.native.orientation[0] - 0.00046058523) < 1e-6);
   assert.ok(Math.abs(reconstructed.native.orientation[3] - 0.99999988) < 1e-6);
+
+  // Fail closed when neither .native nor an exact matching course-graph start element is present
+  assert.strictEqual(resolveNativeStartRecord(legacyStart, legacyEntry, null), null, "Must fail closed without courseGraph");
+  assert.strictEqual(
+    resolveNativeStartRecord(legacyStart, legacyEntry, { startElementId: 0, elements: [{ path: [[0, 0, 0, 0, 1, 0]] }] }),
+    null,
+    "Must fail closed when graph start element disagrees with inverse transform"
+  );
 }
 
 async function testTrackPoolsIntegrity() {

@@ -34,6 +34,7 @@ import {
   flushHighlightNotifications,
   highlightsStorageKey,
   isValidDiscordWebhookUrl,
+  leaderboardEntryKey,
   listConfiguredNotificationChannels,
   loadPublicHighlights,
   mergeSubmissionHighlights,
@@ -2943,17 +2944,23 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
     await store.put(tKey, JSON.stringify([...set]));
   }
 
-  // Compute rank in the same-tag view and combined view
-  const bestPerTeam = [];
-  const seenTeams = new Set();
+  // Rank independently by (teamKey, tasTag) so a team's AI and TAS entries never hide each other
+  const bestPerEntry = [];
+  const seenEntryKeys = new Set();
   for (const row of entries) {
     const tk = String((row && row.teamKey) || (row && row.team) || "").toLowerCase();
-    if (!tk || seenTeams.has(tk)) continue;
-    seenTeams.add(tk);
-    bestPerTeam.push(row);
+    const ek = leaderboardEntryKey(tk, row && row.tasTag);
+    if (!ek || seenEntryKeys.has(ek)) continue;
+    seenEntryKeys.add(ek);
+    bestPerEntry.push(row);
   }
-  const ranked = assignLeaderboardTiers(bestPerTeam).entries;
-  const myRow = ranked.find((r) => String(r.teamKey || r.team || "").toLowerCase() === normTeam) || null;
+  const ranked = assignLeaderboardTiers(bestPerEntry).entries;
+  const myRow =
+    ranked.find(
+      (r) =>
+        String(r.teamKey || r.team || "").toLowerCase() === normTeam &&
+        normalizeTasTag(r.tasTag) === candidateTag
+    ) || null;
   const highlightEvent = detectBoardHighlight({
     phase: entry.phase,
     board: entry.board,
@@ -3063,14 +3070,15 @@ function buildPublicLeaderboardPayload({
       return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
     });
 
-  // In combined "all" view, keep each team's single fastest record across AI & TAS (no duplicate teams).
-  // In "ai" or "tas" view, each team's best record for that track is preserved independently.
+  // Key independently by (teamKey, tasTag) in ALL views ("all", "ai", "tas") so a team's
+  // TAS record never covers its own AI record and vice versa.
   const filtered = [];
-  const seenTeamKeys = new Set();
+  const seenEntryKeys = new Set();
   for (const row of sortedMatches) {
     const tk = String(row.teamKey || row.team || "").toLowerCase();
-    if (tk && seenTeamKeys.has(tk)) continue;
-    if (tk) seenTeamKeys.add(tk);
+    const ek = leaderboardEntryKey(tk, row.tasTag);
+    if (ek && seenEntryKeys.has(ek)) continue;
+    if (ek) seenEntryKeys.add(ek);
     filtered.push(row);
   }
 

@@ -43,6 +43,7 @@ import {
 } from "../../WebClient/public/engine/rekart-phys-track.js";
 import {
   applyOfficialKartCollisionBounds,
+  resolveOfficialKartRuntimeSpec,
   collectTrackPhysicsComponents,
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
@@ -476,9 +477,10 @@ export function loadVerifiedByoaTrackAndKart({
   if (!fs.existsSync(kartFile)) {
     throw new Error(`BYOA kart "${resolvedKartId}" not found at ${kartFile}`);
   }
+  const rawKartFile = readJson(kartFile);
   const kartJson = applyOfficialKartCollisionBounds(
     resolvedKartId,
-    readJson(kartFile),
+    rawKartFile,
     { hashManifest: manifest }
   ).kart;
   const kartCheck = verifyKartEntry(resolvedKartId, kartJson, {
@@ -492,6 +494,11 @@ export function loadVerifiedByoaTrackAndKart({
       `BYOA kart "${resolvedKartId}" failed verification (banned=${kartCheck.banned}, expected=${kartCheck.expectedSha256}, actual=${kartCheck.actualSha256})`
     );
   }
+  const runtimeKartJson = resolveOfficialKartRuntimeSpec(
+    resolvedKartId,
+    rawKartFile,
+    { hashManifest: manifest }
+  ).kart;
 
   const ktkzBytes = new Uint8Array(fs.readFileSync(components.ktkz.filePath));
   const meshProperties =
@@ -542,7 +549,7 @@ export function loadVerifiedByoaTrackAndKart({
     },
     kart: {
       id: resolvedKartId,
-      ...kartJson,
+      ...runtimeKartJson,
     },
     trackPhysicsSha256: trackCheck.actualSha256,
     kartPhysicsSha256: kartCheck.actualSha256,

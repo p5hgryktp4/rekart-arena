@@ -172,9 +172,16 @@ export function formatDeltaMs(ms) {
   return `-${(n / 1000).toFixed(3)}s`;
 }
 
+export function leaderboardEntryKey(teamKey, tasTag) {
+  const tk = String(teamKey || "").trim().toLowerCase();
+  if (!tk) return "";
+  return `${tk}:${normalizeTag(tasTag)}`;
+}
+
 /**
- * Compute ranked, deduplicated-per-team leaderboard view (matching `buildPublicLeaderboardPayload`
- * in `arena/api/worker.mjs` identically).
+ * Compute ranked leaderboard view keyed independently by `(teamKey, tasTag)`
+ * so the same team's AI and TAS records never overwrite or hide each other
+ * (matching `buildPublicLeaderboardPayload` in `arena/api/worker.mjs` identically).
  */
 export function buildRankedView(rawEntries, tagFilter = "all") {
   const entries = Array.isArray(rawEntries) ? rawEntries : [];
@@ -195,22 +202,24 @@ export function buildRankedView(rawEntries, tagFilter = "all") {
       return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
     });
 
-  const bestPerTeam = [];
+  const bestPerEntry = [];
   const seen = new Set();
   for (const row of filtered) {
     const tk = String(row.teamKey || row.team || "").trim().toLowerCase();
-    if (!tk || seen.has(tk)) continue;
-    seen.add(tk);
-    bestPerTeam.push({
+    const tag = normalizeTag(row.tasTag);
+    const key = leaderboardEntryKey(tk, tag);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    bestPerEntry.push({
       teamKey: tk,
       team: String(row.team || tk),
       finishTimeMs: Math.round(Number(row.finishTimeMs)),
-      tasTag: normalizeTag(row.tasTag),
+      tasTag: tag,
       kartId: row.kartId || null,
       evaluatedAt: row.evaluatedAt || null,
     });
   }
-  return assignLeaderboardTiers(bestPerTeam).entries;
+  return assignLeaderboardTiers(bestPerEntry).entries;
 }
 
 function makeHighlightId(nowMs) {
@@ -323,8 +332,10 @@ export function detectBoardHighlight({
 
   const beforeAll = buildRankedView(beforeEntries, "all");
   const afterAll = buildRankedView(afterEntries, "all");
-  const beforeRow = beforeAll.find((r) => r.teamKey === normTeam) || null;
-  const afterRow = afterAll.find((r) => r.teamKey === normTeam) || null;
+  const beforeRow =
+    beforeAll.find((r) => r.teamKey === normTeam && r.tasTag === candidateTag) || null;
+  const afterRow =
+    afterAll.find((r) => r.teamKey === normTeam && r.tasTag === candidateTag) || null;
   if (!afterRow) return null;
 
   const beforeLeader = beforeAll[0] || null;
@@ -348,6 +359,7 @@ export function detectBoardHighlight({
     beforeLeader &&
     afterLeader &&
     afterLeader.teamKey === normTeam &&
+    afterLeader.tasTag === candidateTag &&
     beforeLeader.teamKey !== normTeam
   ) {
     kind = "crown_change";
@@ -361,6 +373,7 @@ export function detectBoardHighlight({
     afterLeader &&
     beforeLeader.teamKey === normTeam &&
     afterLeader.teamKey === normTeam &&
+    afterLeader.tasTag === candidateTag &&
     beforeLeader.finishTimeMs - afterLeader.finishTimeMs >= minStepMs
   ) {
     kind = "record_broken";

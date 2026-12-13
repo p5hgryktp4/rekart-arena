@@ -1828,7 +1828,10 @@ export class rekart_physBackend {
     };
     const kartId = typeof kart.id === "string" ? kart.id : null;
     const catalogTuple = kartId ? (KART_CATALOG_TUPLES[kartId.toLowerCase()] || null) : null;
-    const engineGrade = catalogTuple ? catalogTuple[1] : null;
+    const hasExplicitGrade = Number.isInteger(kart.engineGrade);
+    const engineGrade = hasExplicitGrade
+      ? kart.engineGrade
+      : (catalogTuple ? catalogTuple[1] : null);
     const itemId = Number.isInteger(kart.itemId)
       ? kart.itemId
       : (catalogTuple ? catalogTuple[4] : null);
@@ -1836,10 +1839,10 @@ export class rekart_physBackend {
     const instAccelGaugeLengthVal =
       optNum(runtime.instAccelGaugeLength, "runtime.instAccelGaugeLength") ?? 0;
     /* Dual Booster is restricted to itemId === 0 or engineGrade > 6
-     * (X / V1 / XUN). For the 23 uncataloged oracle karts, derive from engineSound/Exceed;
-     * synthetic non-oracle test fixtures keep itemId===0 eligibility. */
-    const dualEligible = catalogTuple
-      ? (itemId === 0 || engineGrade > 6)
+     * (X / V1 / XUN). For uncataloged oracle karts without explicit engineGrade,
+     * derive from engineSound/Exceed; synthetic non-oracle fixtures keep eligibility. */
+    const dualEligible = (catalogTuple || hasExplicitGrade)
+      ? (itemId === 0 || (engineGrade !== null && engineGrade > 6))
       : (isOracleKart
         ? (engineSound === "X" || engineSound === "V1" || instAccelGaugeLengthVal > 0)
         : true);

@@ -3314,22 +3314,29 @@ async function main() {
       return res.json();
     };
 
-    // 22a. AI & TAS dual-track preservation (no cross-overwrite!)
+    // 22a. AI & TAS dual-track separation: same team's AI and TAS scores are ranked independently (neither covers the other!)
     const aiSlow = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "ai-slow-v1", { trackId: "village_R01" });
     await scoreStdSub(aiSlow.receipt.submissionId, { finishTimeMs: 120000, tasTag: "AI" });
     const aiFast = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "ai-fast-v2", { trackId: "village_R01" });
     await scoreStdSub(aiFast.receipt.submissionId, { finishTimeMs: 110000, tasTag: "AI" });
     const tasFastest = await uploadStdZip(flexAlphaTok, "apex-zero", "single_tt", "tas-fastest-v1", { trackId: "village_R01" });
-    await scoreStdSub(tasFastest.receipt.submissionId, { finishTimeMs: 95000, tasTag: "TAS" });
+    const tasScoreRes = await scoreStdSub(tasFastest.receipt.submissionId, { finishTimeMs: 95000, tasTag: "TAS" });
+    assert.equal(tasScoreRes.leaderboard.rank, 1);
+    assert.equal(tasScoreRes.leaderboard.totalEntries, 2, "TAS and AI entries for apex-zero must count as 2 independent leaderboard entries");
 
     const lbAll = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=all")).json();
-    assert.equal(lbAll.count, 1, "Combined tas=all view must dedupe to 1 fastest row per team");
+    assert.equal(lbAll.count, 2, "Combined tas=all view MUST keep both TAS and AI entries for the same team without overwriting either");
+    assert.equal(lbAll.entries[0].rank, 1);
     assert.equal(lbAll.entries[0].finishTimeMs, 95000);
     assert.equal(lbAll.entries[0].tasTag, "TAS");
     assert.equal(lbAll.entries[0].kartId, "demo_kart", "Phase 1 live entries must carry the submitted kartId for the portal kart column");
+    assert.equal(lbAll.entries[1].rank, 2);
+    assert.equal(lbAll.entries[1].finishTimeMs, 110000);
+    assert.equal(lbAll.entries[1].tasTag, "AI");
+    assert.equal(lbAll.entries[1].submissionId, aiFast.receipt.submissionId);
 
     const lbAi = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=ai")).json();
-    assert.equal(lbAi.count, 1, "Pure AI filter must still retain apex-zero AI record after faster TAS upload");
+    assert.equal(lbAi.count, 1, "Pure AI filter must retain apex-zero AI record independently of TAS");
     assert.equal(lbAi.entries[0].finishTimeMs, 110000);
     assert.equal(lbAi.entries[0].tasTag, "AI");
     assert.equal(lbAi.entries[0].submissionId, aiFast.receipt.submissionId);
@@ -3338,6 +3345,35 @@ async function main() {
     assert.equal(lbTas.count, 1);
     assert.equal(lbTas.entries[0].finishTimeMs, 95000);
     assert.equal(lbTas.entries[0].tasTag, "TAS");
+
+    // Reverse direction too: a faster AI submission for a second team MUST NOT cover its slower TAS record!
+    const betaTas = await uploadStdZip(flexBetaTok, "drift-tensor", "single_tt", "beta-tas-slow", { trackId: "village_R01" });
+    await scoreStdSub(betaTas.receipt.submissionId, { finishTimeMs: 115000, tasTag: "TAS" });
+    const betaAi = await uploadStdZip(flexBetaTok, "drift-tensor", "single_tt", "beta-ai-fast", { trackId: "village_R01" });
+    await scoreStdSub(betaAi.receipt.submissionId, { finishTimeMs: 100000, tasTag: "AI" });
+    const lbAllWithBeta = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=all")).json();
+    assert.equal(lbAllWithBeta.count, 4, "2 teams x (AI + TAS) must produce 4 independent rows");
+    assert.deepEqual(
+      lbAllWithBeta.entries.map((e) => `${e.team}:${e.tasTag}:${e.finishTimeMs}`),
+      [
+        "apex-zero:TAS:95000",
+        "drift-tensor:AI:100000",
+        "apex-zero:AI:110000",
+        "drift-tensor:TAS:115000",
+      ]
+    );
+    // Clean up beta's temporary entries so downstream §22 assertions see the exact same baseline
+    await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${betaTas.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${flexBetaTok}` },
+    });
+    const lbAfterBetaTasDel = await (await flexFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=all")).json();
+    assert.equal(lbAfterBetaTasDel.count, 3, "Deleting drift-tensor TAS must NOT affect drift-tensor AI");
+    assert.equal(lbAfterBetaTasDel.entries.some((e) => e.team === "drift-tensor" && e.tasTag === "AI" && e.finishTimeMs === 100000), true);
+    await flexFetch(`https://api.arena.rekart.racing/v1/submissions/${betaAi.receipt.submissionId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${flexBetaTok}` },
+    });
 
     // 22b. weekly_tt auto-syncs per-track times to single_tt by default, and respects syncSingleTracks: false opt-out
     const wkSync = await uploadStdZip(flexAlphaTok, "apex-zero", "weekly_tt", "wk-sync-default");

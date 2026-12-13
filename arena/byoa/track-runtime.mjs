@@ -36,7 +36,10 @@ import {
   hashKartId,
   hashKartPhysics,
 } from "./canonical-hash.mjs";
-import { applyOfficialKartCollisionBounds } from "./official-hashes.mjs";
+import {
+  applyOfficialKartCollisionBounds,
+  resolveOfficialKartRuntimeSpec,
+} from "./official-hashes.mjs";
 
 export const KART_ID_SHA256_PREFIX = "sha256:";
 const HEX64_RX = /^[0-9a-f]{64}$/;
@@ -134,7 +137,7 @@ export function resolveNativeStartRecord(startRec, rawEntry, courseGraph = null)
     legacyTransform.centerY + Number(startRec.position[1]),
     legacyTransform.groundZ + Number(startRec.position[2]),
   ];
-  let nativePos = invPos.map((v) => Math.fround(v));
+  let nativePos = null;
   const startEl =
     courseGraph &&
     Array.isArray(courseGraph.elements) &&
@@ -154,6 +157,9 @@ export function resolveNativeStartRecord(startRec, rawEntry, courseGraph = null)
       nativePos = gPos;
     }
   }
+  // Fail closed when exact 0-ULP course-graph reconstruction is unavailable:
+  // never silently feed an approximate/drifted pose into native-coordinate TAS physics.
+  if (!nativePos) return null;
   const fwd = [
     mirrorX ? -Number(startRec.forward[0]) : Number(startRec.forward[0]),
     Number(startRec.forward[1]),
@@ -537,6 +543,13 @@ export function loadByoaTrackRuntime({
     : null;
   const startRec = nativeStartRec || rawStartRec;
   const useNativeCoords = Boolean(nativeCoordinates && startRec && startRec.native);
+  if (nativeCoordinates && !useNativeCoords) {
+    const err = new Error(
+      `Native coordinate start pose unavailable for track "${selectedId}" (track-start.json lacks .native and exact course-graph start element)`
+    );
+    err.code = "NATIVE_START_POSE_UNAVAILABLE";
+    throw err;
+  }
 
   const entry = {
     id: selectedId,
@@ -718,8 +731,9 @@ export function resolveByoaKartSpec({
       if (safeStat(full)?.isFile()) {
         const rawSpec = readJsonIfExists(full);
         if (rawSpec && typeof rawSpec === "object" && !Array.isArray(rawSpec)) {
-          const spec = applyOfficialKartCollisionBounds(cand, rawSpec).kart;
-          const physHash = safeHashKartPhysics(spec);
+          const boundsSpec = applyOfficialKartCollisionBounds(cand, rawSpec).kart;
+          const physHash = safeHashKartPhysics(boundsSpec);
+          const spec = resolveOfficialKartRuntimeSpec(cand, rawSpec).kart;
           return {
             kartId: cand,
             spec,
@@ -757,8 +771,9 @@ export function resolveByoaKartSpec({
       if (!safeStat(fullPath)?.isFile()) continue;
       const rawSpec = readJsonIfExists(fullPath);
       if (rawSpec && typeof rawSpec === "object" && !Array.isArray(rawSpec)) {
-        const spec = applyOfficialKartCollisionBounds(stem, rawSpec, { kartIdSha256: idHash }).kart;
-        const physHash = safeHashKartPhysics(spec);
+        const boundsSpec = applyOfficialKartCollisionBounds(stem, rawSpec, { kartIdSha256: idHash }).kart;
+        const physHash = safeHashKartPhysics(boundsSpec);
+        const spec = resolveOfficialKartRuntimeSpec(stem, rawSpec, { kartIdSha256: idHash }).kart;
         return {
           kartId: stem,
           spec,
@@ -781,12 +796,13 @@ export function resolveByoaKartSpec({
       const fullPath = path.join(kartsDir, ent.name);
       if (!safeStat(fullPath)?.isFile()) continue;
       const rawSpec = readJsonIfExists(fullPath);
-      const spec =
+      const boundsSpec =
         rawSpec && typeof rawSpec === "object" && !Array.isArray(rawSpec)
           ? applyOfficialKartCollisionBounds(stem, rawSpec).kart
           : rawSpec;
-      const physHash = safeHashKartPhysics(spec);
+      const physHash = safeHashKartPhysics(boundsSpec);
       if (physHash && physHash === targetPhysHash) {
+        const spec = resolveOfficialKartRuntimeSpec(stem, rawSpec).kart;
         return {
           kartId: stem,
           spec,
