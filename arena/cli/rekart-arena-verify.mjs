@@ -64,9 +64,12 @@ import {
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import {
   ARENA_LIMITS,
+  formatTasTimingLabel,
   normalizeRelPath,
+  resolveTasReplayRelPathForTrack,
   scanSubmissionEntries,
   validateManifest,
+  validateTasReplayBytes,
 } from "./submission-spec.mjs";
 import { auditOnnxModel, classifyOnnxModelIo, createSimpleOnnxRunner } from "./onnx-static-audit.mjs";
 import {
@@ -300,7 +303,7 @@ function resolveSafePackFile(packDir, relPath) {
   return full;
 }
 
-function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }) {
+function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart", nativeCoordinates = false }) {
   const resolvedPack = path.resolve(packDir);
   if (!fs.existsSync(resolvedPack) || !fs.statSync(resolvedPack).isDirectory()) {
     throw new Error(`BYOA pack directory does not exist: ${resolvedPack}`);
@@ -328,6 +331,7 @@ function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart" }
     packDir: resolvedPack,
     trackId,
     strictTrackLookup: true,
+    nativeCoordinates,
   });
 
   return { loadedKart, loadedKartFromPack, loadedTrack };
@@ -339,6 +343,9 @@ export async function createLiveArenaTestEngine({
   packDir = null,
   trackId = null,
   kartsimPath = null,
+  dualBoostAuto = null,
+  nativeCoordinates = false,
+  stepDtMs = null,
 } = {}) {
   const assets = loadDefaultEngineAssets();
   let kartSpec = assets.demoKart;
@@ -347,7 +354,7 @@ export async function createLiveArenaTestEngine({
   let trackFromPack = false;
 
   if (packDir) {
-    const sel = loadByoaPackSelection({ packDir, trackId, kartId });
+    const sel = loadByoaPackSelection({ packDir, trackId, kartId, nativeCoordinates });
     if (sel.loadedKart) {
       kartSpec = sel.loadedKart;
       kartFromPack = sel.loadedKartFromPack;
@@ -392,6 +399,11 @@ export async function createLiveArenaTestEngine({
     };
   }
 
+  const effectiveKartRuntime =
+    typeof dualBoostAuto === "boolean"
+      ? { ...(kartSpec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto }
+      : kartSpec.runtime;
+
   const engine = await createArenaEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     engineSha256: assets.wasmSha,
@@ -403,8 +415,10 @@ export async function createLiveArenaTestEngine({
       expected: { sha256: assets.wasmSha },
       kart: {
         id: kartId,
+        ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
+        ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
         core: kartSpec.core,
-        runtime: kartSpec.runtime,
+        runtime: effectiveKartRuntime,
         geometry: kartGeom,
       },
       track: {
@@ -418,12 +432,18 @@ export async function createLiveArenaTestEngine({
         startPose: trackBundle.startPose,
         lapCount: Number(trackBundle.laps) || 2,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: nativeCoordinates ? 1.0 : 0.6 },
       ground: { enabled: true },
       race: { lapCount: Number(trackBundle.laps) || 2 },
     },
   });
-  await engine.init();
+  await engine.init(Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0 ? { stepDtMs: Math.trunc(Number(stepDtMs)) } : undefined);
+  if (engine.backend && typeof engine.backend.setItemInventoryMax === "function") {
+    const slotCap = Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+      ? kartSpec.speedSlotCapacity
+      : 2;
+    engine.backend.setItemInventoryMax(slotCap);
+  }
   return {
     engine,
     staticGeometry: trackBundle.staticGeometry,
@@ -1422,6 +1442,239 @@ export async function verifySubmission(targetPath, opts = {}) {
   warnings.push(...manifestCheck.warnings);
 
   const norm = manifestCheck.normalized;
+
+  // Native open-loop TAS submission verification branch (unrestricted frequency + .ksvx input tape; no ONNX/sampler)
+  if (norm && norm.submissionKind === "tas") {
+    report.phases.onnxAudit = { ok: true, skipped: true, reason: "tas-replay" };
+    const tasFilesToValidate = [];
+    if (norm.tasReplayPath) {
+      tasFilesToValidate.push({ relPath: norm.tasReplayPath, expectedTrackId: norm.tasTrackId || null });
+    }
+    if (norm.tasTracks) {
+      for (const [tid, rel] of Object.entries(norm.tasTracks)) {
+        if (!tasFilesToValidate.some((x) => x.relPath === rel && x.expectedTrackId === tid)) {
+          tasFilesToValidate.push({ relPath: rel, expectedTrackId: tid });
+        }
+      }
+    }
+
+    const validatedTasFiles = new Map();
+    for (const item of tasFilesToValidate) {
+      const fileBytes = scan.files.get(item.relPath);
+      if (!fileBytes) {
+        errors.push({
+          code: "MISSING_TAS_REPLAY_FILE",
+          message: `TAS replay file "${item.relPath}" not found in submission`,
+        });
+        continue;
+      }
+      const tasCheck = validateTasReplayBytes(fileBytes, {
+        relPath: item.relPath,
+        expectedTrackId: item.expectedTrackId || undefined,
+      });
+      if (!tasCheck.ok) {
+        errors.push(...tasCheck.errors);
+      } else {
+        validatedTasFiles.set(item.relPath, tasCheck);
+      }
+      warnings.push(...(tasCheck.warnings || []));
+    }
+
+    const requestedTrack = opts.trackId || norm.tasTrackId || null;
+    const primaryRel = resolveTasReplayRelPathForTrack(norm, requestedTrack) || (tasFilesToValidate[0] && tasFilesToValidate[0].relPath) || null;
+    const primaryTas = primaryRel ? validatedTasFiles.get(primaryRel) : null;
+
+    report.phases.tasReplay = {
+      ok: errors.length === 0 && Boolean(primaryTas),
+      fileCount: validatedTasFiles.size,
+      primaryFile: primaryRel,
+      timingSummary: primaryTas ? primaryTas.timingSummary : null,
+    };
+
+    if (errors.length > 0 || !primaryTas) {
+      return report;
+    }
+
+    if (staticOnly) {
+      report.staticOnly = true;
+      report.statusLabel = "PASS (STATIC-ONLY)";
+      report.phases.liveRollout = { ok: true, status: "static-only-skipped", mode: "tas-static-only" };
+      report.phases.determinism = { ok: true, status: "static-only-skipped", mode: "tas-static-only" };
+      report.metrics = {
+        submissionKind: "tas",
+        timingSummary: primaryTas.timingSummary,
+        stepDtMs: primaryTas.timingSummary.stepDtMs,
+        timingMode: primaryTas.timingSummary.timingMode,
+        stepsExecuted: 0,
+        trackId: opts.trackId || primaryTas.trackId || null,
+      };
+      report.ok = true;
+      return report;
+    }
+
+    const effectiveDualBoostAuto =
+      typeof norm.dualBoostAuto === "boolean"
+        ? norm.dualBoostAuto
+        : (typeof primaryTas.dualBoostAuto === "boolean" ? primaryTas.dualBoostAuto : null);
+    const effectiveTrackId = opts.trackId || primaryTas.trackId || null;
+    const timeline = primaryTas.timeline;
+    const allSteps = timeline.steps;
+    const maxRunSteps = opts.steps !== undefined && opts.steps !== null && opts.steps !== ""
+      ? Math.min(allSteps.length, Math.max(1, Math.trunc(Number(opts.steps))))
+      : (opts.packDir ? allSteps.length : Math.min(allSteps.length, DEFAULT_VERIFY_STEPS));
+    const useNativeCoords = Boolean(opts.packDir && primaryTas.coordinateFrame !== "web-mirrored");
+
+    let engineHandle = null;
+    try {
+      const engineBundle = await createLiveArenaTestEngine({
+        engineId: norm.engineId,
+        kartId: norm.kartId,
+        packDir: opts.packDir || null,
+        trackId: effectiveTrackId,
+        kartsimPath: opts.kartsimPath || null,
+        dualBoostAuto: effectiveDualBoostAuto,
+        nativeCoordinates: useNativeCoords,
+        stepDtMs: timeline.stepDtMs || timeline.minStepDtMs || ARENA_STEP_DT_MS,
+      });
+      const { engine, startPose, trackFromPack } = engineBundle;
+      engineHandle = engine;
+
+      const executeTasPass = (passLimitSteps) => {
+        const resetOpts =
+          norm.engineId === ARENA_ENGINE_IDS.PRIMARY
+            ? (trackFromPack
+                ? { startPose, standingGoTemplate: true, seedStartLine: true }
+                : { startPose, immediateRelease: true })
+            : startPose;
+        let frame = engine.reset(resetOpts);
+        const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
+        let sv = 0;
+        let simMs = 0;
+        let finishTimeMs = null;
+        let finished = false;
+        const t0 = performance.now();
+        const traceHashes = [];
+        const hasMirrorX = Boolean(engineBundle.transform && engineBundle.transform.mirrorX);
+
+        for (let i = 0; i < passLimitSteps; i += 1) {
+          const st = allSteps[i];
+          if (engine.backend && typeof engine.backend.grantGaugeItem === "function") {
+            engine.backend.grantGaugeItem();
+          }
+          if (Array.isArray(st.actionEvents)) {
+            for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
+              const ev = st.actionEvents[eIdx];
+              const d = Boolean(ev.down);
+              switch (ev.action) {
+                case 0: ks.left = d; sv = d ? 1 : (ks.right ? -1 : 0); break;
+                case 1: ks.right = d; sv = d ? -1 : (ks.left ? 1 : 0); break;
+                case 2: ks.up = d; break;
+                case 3: ks.down = d; break;
+                case 4: ks.shift = d; break;
+                case 5: ks.ctrl = d; break;
+                case 8: ks.exceed = d; break;
+                default: break;
+              }
+            }
+            const stepSteer = hasMirrorX ? -sv : sv;
+            frame = engine.step(st.dtMs, st.mask7Bit, {
+              actionEvents: st.actionEvents,
+              steer: stepSteer,
+            });
+          } else {
+            frame = engine.step(st.dtMs, st.mask7Bit);
+          }
+          simMs += st.dtMs;
+          if (!finished && frame && frame.finished === true) {
+            finished = true;
+            finishTimeMs = simMs;
+          }
+          if (i < 64 || i === passLimitSteps - 1 || (i % 256) === 0) {
+            traceHashes.push(
+              `${i}:${simMs}:${Math.round((frame.position[0] || 0) * 1e4)},${Math.round((frame.position[1] || 0) * 1e4)},${Math.round((frame.position[2] || 0) * 1e4)}:${Math.round((frame.speedKmh || 0) * 1e3)}`
+            );
+          }
+          if ((i & 511) === 511 && performance.now() - t0 > ARENA_LIMITS.TAS_MAX_EVAL_WALL_MS) {
+            throw Object.assign(
+              new Error(`TAS live verification exceeded ${ARENA_LIMITS.TAS_MAX_EVAL_WALL_MS} ms wall-time cap`),
+              { code: "TAS_WALL_TIMEOUT" }
+            );
+          }
+        }
+        return {
+          elapsedMs: performance.now() - t0,
+          stepsExecuted: passLimitSteps,
+          simMs,
+          finished,
+          finishTimeMs,
+          finalSpeedKmh: Number(((frame && frame.speedKmh) || 0).toFixed(2)),
+          finalLap: Number((frame && frame.lap) || 0),
+          traceDigest: crypto.createHash("sha256").update(traceHashes.join("|")).digest("hex"),
+        };
+      };
+
+      const run1 = executeTasPass(maxRunSteps);
+      const detSteps = Math.min(maxRunSteps, 256);
+      const run2 = executeTasPass(detSteps);
+      const run1DetCheck = detSteps === maxRunSteps ? run1 : executeTasPass(detSteps);
+      const detOk = run1DetCheck.traceDigest === run2.traceDigest;
+
+      report.steps = maxRunSteps;
+      report.phases.liveRollout = {
+        ok: true,
+        mode: "tas-replay",
+        stepsExecuted: run1.stepsExecuted,
+        simMs: run1.simMs,
+        finished: run1.finished,
+        finishTimeMs: run1.finishTimeMs,
+        evalWallMs: Number(run1.elapsedMs.toFixed(2)),
+        trackId: engineBundle.trackId,
+      };
+      report.phases.determinism = {
+        ok: detOk,
+        stepsMatched: detOk ? detSteps : 0,
+        stepsChecked: detSteps,
+        digest: run2.traceDigest.slice(0, 16),
+      };
+      if (!detOk) {
+        errors.push({
+          code: "NONDETERMINISTIC_TAS_REPLAY",
+          message: "TAS replay failed determinism check across two identical passes",
+        });
+      }
+      report.metrics = {
+        submissionKind: "tas",
+        runnerMode: "tas-replay",
+        samplerFormat: "ksvx",
+        trackId: engineBundle.trackId,
+        timingSummary: primaryTas.timingSummary,
+        timingMode: primaryTas.timingSummary.timingMode,
+        stepDtMs: primaryTas.timingSummary.stepDtMs,
+        timingLabel: formatTasTimingLabel(primaryTas.timingSummary),
+        stepsExecuted: run1.stepsExecuted,
+        simMs: run1.simMs,
+        finished: run1.finished,
+        finishTimeMs: run1.finishTimeMs,
+        finalSpeedKmh: run1.finalSpeedKmh,
+        evalWallMs: Number(run1.elapsedMs.toFixed(2)),
+        dualBoostAuto: effectiveDualBoostAuto,
+      };
+      report.ok = errors.length === 0;
+      report.statusLabel = report.ok ? "PASS" : "FAIL";
+      return report;
+    } catch (err) {
+      errors.push({
+        code: (err && err.code) || "TAS_LIVE_VERIFY_FAILED",
+        message: String((err && err.message) || err),
+      });
+      return report;
+    } finally {
+      if (engineHandle && typeof engineHandle.dispose === "function") {
+        try { engineHandle.dispose(); } catch {}
+      }
+    }
+  }
+
   const samplerBytes = norm && norm.samplerPath ? scan.files.get(norm.samplerPath) : null;
   const modelBytes = norm && norm.modelPath ? scan.files.get(norm.modelPath) : null;
   const precomputeModelBytes =
@@ -2005,7 +2258,7 @@ function parseCliArgs(argv) {
     outPath: null,
     packDir: null,
     trackId: null,
-    steps: DEFAULT_VERIFY_STEPS,
+    steps: null,
     blacklistPath: null,
     officialHashesPath: null,
     noDefaultByoa: false,
@@ -2092,7 +2345,7 @@ async function runCli() {
   }
 
   const report = await verifySubmission(args.target, {
-    steps: args.steps,
+    ...(args.steps !== null ? { steps: args.steps } : {}),
     packDir: args.packDir,
     trackId: args.trackId,
     blacklist,
@@ -2121,7 +2374,9 @@ async function runCli() {
     } else {
       console.log(`  manifest    : ${p.manifest.ok ? "OK" : "FAIL"}`);
     }
-    if (p.onnxAudit.summary) {
+    if (p.onnxAudit.skipped) {
+      console.log(`  onnxAudit   : SKIPPED (${p.onnxAudit.reason || "tas-replay"})`);
+    } else if (p.onnxAudit.summary) {
       const o = p.onnxAudit.summary;
       console.log(
         `  onnxAudit   : ${p.onnxAudit.ok ? "OK" : "FAIL"} (opset=${o.opsetImports.map((x) => x.version).join(",")}, macs=${o.totalMacs}, h_state=${o.hiddenStateBytes} B, ops=[${o.opTypes.join(",")}])`
@@ -2129,7 +2384,18 @@ async function runCli() {
     } else {
       console.log(`  onnxAudit   : ${p.onnxAudit.ok ? "OK" : "FAIL"}`);
     }
-    if (report.metrics) {
+    if (p.tasReplay) {
+      const ts = p.tasReplay.timingSummary;
+      console.log(
+        `  tasReplay   : ${p.tasReplay.ok ? "OK" : "FAIL"} (files=${p.tasReplay.fileCount}, timing=${ts ? formatTasTimingLabel(ts) : "n/a"}, steps=${ts ? ts.stepCount : 0}, actionEvents=${Boolean(ts && ts.hasActionEvents)})`
+      );
+    }
+    if (report.metrics && report.metrics.submissionKind === "tas") {
+      const mt = report.metrics;
+      console.log(
+        `  liveRollout : ${p.liveRollout.ok ? "OK" : "FAIL"} (${mt.stepsExecuted} steps, timing=${mt.timingLabel || "custom"}, track=${mt.trackId}, finished=${mt.finished}, finishMs=${mt.finishTimeMs ?? "-"}, wall=${mt.evalWallMs}ms, finalSpeed=${mt.finalSpeedKmh} km/h)`
+      );
+    } else if (report.metrics) {
       const mt = report.metrics;
       const modelP99Label = mt.modelP99Ms !== null ? `${mt.modelP99Ms}ms` : "N/A(static-fallback)";
       const e2eP99Label = mt.e2eP99Ms !== null ? `${mt.e2eP99Ms}ms` : "N/A(static-fallback)";
@@ -2140,9 +2406,9 @@ async function runCli() {
       console.log(`  liveRollout : ${p.liveRollout.ok ? "SKIPPED" : "FAIL"} (${p.liveRollout.status})`);
     }
     console.log(
-      `  determinism : ${p.determinism.ok ? (p.determinism.status === "static-only-skipped" ? "SKIPPED" : "OK") : "FAIL"}${p.determinism.stepsMatched ? ` (${p.determinism.stepsMatched}/${report.steps} bit-exact)` : ""}`
+      `  determinism : ${p.determinism.ok ? (p.determinism.status === "static-only-skipped" ? "SKIPPED" : "OK") : "FAIL"}${p.determinism.stepsMatched ? ` (${p.determinism.stepsMatched}/${p.determinism.stepsChecked || report.steps} bit-exact)` : ""}`
     );
-    if (report.ok && report.metrics && report.metrics.stepsExecuted <= DEFAULT_VERIFY_STEPS * 2) {
+    if (report.ok && report.metrics && report.metrics.submissionKind !== "tas" && report.metrics.stepsExecuted <= DEFAULT_VERIFY_STEPS * 2) {
       console.log(
         `  note        : verify is a ${report.metrics.stepsExecuted}-step (~${((report.metrics.stepsExecuted * report.metrics.stepDtMs) / 1000).toFixed(1)}s) compliance & budget smoke check only; to test full-lap completion, run \`rekart-arena replay --submission ${report.target} --pack ./.rekart-arena-cache --track village_R01 --steps ${RECOMMENDED_FULL_LAP_STEPS} --no-serve --json\`.`
       );

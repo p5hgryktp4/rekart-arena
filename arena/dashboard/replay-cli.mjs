@@ -54,6 +54,7 @@ export function parseReplayCliArgs(argv) {
     outId: null,
     port: DEFAULT_DASHBOARD_PORT,
     noServe: false,
+    ksvxJson: false,
     json: false,
     help: false,
   };
@@ -104,6 +105,8 @@ export function parseReplayCliArgs(argv) {
       opts.port = p;
     } else if (a === "--no-serve") {
       opts.noServe = true;
+    } else if (a === "--ksvx-json") {
+      opts.ksvxJson = true;
     } else if (a === "--json") {
       opts.json = true;
     } else {
@@ -137,6 +140,7 @@ Options:
   --out-id <id>             Explicit replay ID slug
   --port <port>             Dashboard HTTP port (default: ${DEFAULT_DASHBOARD_PORT})
   --no-serve                Save replay and exit without starting dashboard server
+  --ksvx-json               Write saved .ksvx in UTF-8 JSON instead of compact KXB1 binary
   --json                    Print structured JSON summary
   --help, -h                Show this help text
 
@@ -164,19 +168,22 @@ function buildSummaryPayload(result, { replaysDir, port, artInfo }) {
     durationMs: r.durationMs,
     stepDtMs: r.stepDtMs,
     coordinateSpace: r.coordinateSpace,
-    cars: (r.cars || []).map((c) => ({
-      slot: c.slot,
-      label: c.label,
-      kartId: c.kartId,
-      frames: Array.isArray(c.frames) ? c.frames.length : 0,
-      lap: Number(c.lap) || 0,
-      lapsCompleted: Number(c.lapsCompleted) || 0,
-      lapProgress: Number(c.lapProgress) || 0,
-      finished: Boolean(c.finished),
-      finishTimeMs: c.finishTimeMs,
-      maxSpeedKmh: c.maxSpeedKmh,
-      distanceMeters: c.distanceMeters,
-    })),
+    cars: (r.cars || []).map((c, idx) => {
+      const rawFin = c.finishMs !== undefined && c.finishMs !== null ? c.finishMs : c.finishTimeMs;
+      return {
+        slot: Number.isInteger(c.slot) ? c.slot : (Number.isInteger(c.carIndex) ? c.carIndex : idx),
+        label: c.label,
+        kartId: c.kartId,
+        frames: Array.isArray(c.frames) ? c.frames.length : 0,
+        lap: Number(c.lap ?? c.finalLap) || 0,
+        lapsCompleted: Number(c.lapsCompleted ?? c.meta?.lapsCompleted) || 0,
+        lapProgress: Number(c.lapProgress ?? c.finalLapProgress) || 0,
+        finished: Boolean(c.finished),
+        finishTimeMs: rawFin !== null && rawFin !== undefined && Number.isFinite(Number(rawFin)) ? Number(rawFin) : null,
+        maxSpeedKmh: c.maxSpeedKmh,
+        distanceMeters: Number(c.distanceMeters ?? c.totalDistance) || 0,
+      };
+    }),
     replaysDir: path.resolve(replaysDir),
     jsonPath: result.jsonPath,
     ksvPath: result.ksvPath,
@@ -281,19 +288,21 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
     }
   }
 
+  const ksvxEncoding = opts.ksvxJson ? "json" : "kxb1";
   let result;
   if (hasKsvx) {
     const ksvxPath = path.resolve(opts.ksvx);
     if (!fs.existsSync(ksvxPath) || !fs.statSync(ksvxPath).isFile()) {
       throw new Error(`KSVX file does not exist: ${ksvxPath}`);
     }
-    const ksvxText = fs.readFileSync(ksvxPath, "utf8");
+    const ksvxBytes = fs.readFileSync(ksvxPath);
     result = importKsvxToReplay({
-      ksvxText,
+      ksvxBytes,
       fileName: path.basename(ksvxPath),
       packDir,
       outDir: replaysDir,
       replayId: opts.outId,
+      ksvxEncoding,
     });
   } else if (hasKsv) {
     const ksvPath = path.resolve(opts.ksv);
@@ -307,6 +316,7 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
       packDir,
       outDir: replaysDir,
       replayId: opts.outId,
+      ksvxEncoding,
     });
   } else {
     const resolvedMode = opts.mode || (opts.submissions.length >= 2 ? "battle" : "tt");
@@ -319,6 +329,7 @@ export async function runReplayCli(argv = process.argv.slice(2)) {
       maxSteps: opts.steps,
       outDir: replaysDir,
       replayId: opts.outId,
+      ksvxEncoding,
     });
   }
 

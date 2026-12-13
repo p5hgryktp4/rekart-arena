@@ -28,6 +28,7 @@ import {
   buildTrackSidecar,
   trackSceneTransform,
 } from "../../WebClient/public/engine/rekart-phys-track.js";
+import { nativeStartPoseFromTrackStart } from "../../WebClient/public/engine/physics-backend.js";
 import { surfaceCodeFromName } from "../../WebClient/public/engine/rekart-phys-rules.js";
 import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
 import {
@@ -357,6 +358,7 @@ export function loadByoaTrackRuntime({
   packDir,
   trackId = null,
   strictTrackLookup = true,
+  nativeCoordinates = false,
 } = {}) {
   if (!packDir) return null;
   const resolvedPack = path.resolve(packDir);
@@ -403,6 +405,9 @@ export function loadByoaTrackRuntime({
     resolveContainedFile(resolvedPack, `tracks/obs_${selectedId}.obsz`)
   );
 
+  const startRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
+  const useNativeCoords = Boolean(nativeCoordinates && startRec && startRec.native);
+
   const entry = {
     id: selectedId,
     ktkz: rawEntry.ktkz,
@@ -413,14 +418,16 @@ export function loadByoaTrackRuntime({
     triangleCount: rawEntry.triangleCount,
     collidableMeshCount: rawEntry.collidableMeshCount,
     bounds: rawEntry.bounds,
-    cMin: rawEntry.cMin,
-    cMax: rawEntry.cMax,
-    cGroundZ: rawEntry.cGroundZ,
-    mirrorX: Boolean(rawEntry.mirrorX),
+    cMin: useNativeCoords ? [0, 0, 0] : rawEntry.cMin,
+    cMax: useNativeCoords ? [0, 0, 0] : rawEntry.cMax,
+    cGroundZ: useNativeCoords ? 0 : rawEntry.cGroundZ,
+    mirrorX: useNativeCoords ? false : Boolean(rawEntry.mirrorX),
     legacyCourse: rawEntry.legacyCourse !== false,
   };
 
-  const transform = trackSceneTransform(entry);
+  const transform = useNativeCoords
+    ? { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false }
+    : trackSceneTransform(entry);
   const propsRec = trackPropsDoc && trackPropsDoc.tracks ? trackPropsDoc.tracks[selectedId] || null : null;
   const surfRec = trackSurfacesDoc && trackSurfacesDoc.tracks ? trackSurfacesDoc.tracks[selectedId] || null : null;
   const railSurfacesRec =
@@ -473,19 +480,23 @@ export function loadByoaTrackRuntime({
     isDefault: selectedId === tracksDoc.default,
   }).bytes;
 
-  const startRec = trackStartDoc && trackStartDoc.tracks ? trackStartDoc.tracks[selectedId] || null : null;
-  const rgt = Array.isArray(startRec && startRec.right) ? startRec.right : [1, 0, 0];
-  const fwd = Array.isArray(startRec && startRec.forward) ? startRec.forward : [0, 1, 0];
-  const up = Array.isArray(startRec && startRec.up) ? startRec.up : [0, 0, 1];
-  const startPose = {
-    position: Array.isArray(startRec && startRec.position) ? startRec.position : [0, 0, 0.5],
-    orientation: Array.isArray(startRec && startRec.orientation) ? startRec.orientation : [1, 0, 0, 0],
-    velocity: [0, 0, 0],
-    right: rgt,
-    up,
-    forward: fwd,
-    bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
-  };
+  let startPose;
+  if (useNativeCoords) {
+    startPose = nativeStartPoseFromTrackStart(startRec);
+  } else {
+    const rgt = Array.isArray(startRec && startRec.right) ? startRec.right : [1, 0, 0];
+    const fwd = Array.isArray(startRec && startRec.forward) ? startRec.forward : [0, 1, 0];
+    const up = Array.isArray(startRec && startRec.up) ? startRec.up : [0, 0, 1];
+    startPose = {
+      position: Array.isArray(startRec && startRec.position) ? startRec.position : [0, 0, 0.5],
+      orientation: Array.isArray(startRec && startRec.orientation) ? startRec.orientation : [1, 0, 0, 0],
+      velocity: [0, 0, 0],
+      right: rgt,
+      up,
+      forward: fwd,
+      bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
+    };
+  }
 
   const routeGraph = isUsableCourseGraph(graphJson) ? graphJson : railGraph;
   const routeSections = extractRouteSectionsFromGraph(routeGraph, transform);
@@ -517,6 +528,7 @@ export function loadByoaTrackRuntime({
     routeSections,
     laps,
     transform,
+    coordinateFrame: useNativeCoords ? "native" : "web-mirrored",
     fromByoaPack: true,
   };
 }

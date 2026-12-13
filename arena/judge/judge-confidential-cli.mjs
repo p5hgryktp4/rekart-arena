@@ -57,11 +57,13 @@ import {
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import { auditOnnxModel } from "../cli/onnx-static-audit.mjs";
 import {
+  ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
   normalizeRelPath,
   scanSamplerSource,
   scanSubmissionEntries,
   validateManifest,
+  validateTasReplayBytes,
 } from "../cli/submission-spec.mjs";
 import { validateWasmSamplerModule } from "../cli/wasi-sampler-runtime.mjs";
 import { resolveBoardTrackIds, safeReadNoFollowJson } from "./judge-runner-cli.mjs";
@@ -312,7 +314,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
         return {
           kartId: candidate,
-          spec: applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart,
+          spec: { id: candidate, ...applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart },
         };
       }
     }
@@ -323,7 +325,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
   return { kartId: "demo_kart", spec: defaults.demoKart };
 }
 
-function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false } = {}) {
+function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = false } = {}) {
   const trackIds = resolveBoardTrackIds(board, trackId);
   if (trackIds.length === 0) {
     throw new Error(`Empty track pool resolved for board "${board}"`);
@@ -335,6 +337,7 @@ function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthe
         packDir,
         trackId: tid,
         strictTrackLookup: !allowSynthetic,
+        nativeCoordinates,
       });
       if (runtime) {
         loaded.push(runtime);
@@ -1719,6 +1722,61 @@ export async function auditPlaintextSubmissionInMemory(zipBuffer) {
     }
 
     const norm = manifestCheck.normalized;
+
+    // Native open-loop TAS submission branch in confidential enclave (zero ONNX/sampler required)
+    if (norm.submissionKind === "tas") {
+      const tasRefs = [];
+      if (norm.tasReplayPath) tasRefs.push({ relPath: norm.tasReplayPath, expectedTrackId: norm.tasTrackId || null });
+      if (norm.tasTracks) {
+        for (const [tid, rel] of Object.entries(norm.tasTracks)) {
+          if (!tasRefs.some((x) => x.relPath === rel && x.expectedTrackId === tid)) {
+            tasRefs.push({ relPath: rel, expectedTrackId: tid });
+          }
+        }
+      }
+      let primaryTiming = null;
+      for (const ref of tasRefs) {
+        const fileBytes = scan.files.get(ref.relPath);
+        if (!fileBytes) {
+          return {
+            ok: false,
+            failureCode: "MISSING_TAS_REPLAY_FILE",
+            failureReason: `Missing TAS replay file "${ref.relPath}"`,
+            normalizedManifest: norm,
+            metrics: {},
+          };
+        }
+        const check = validateTasReplayBytes(fileBytes, {
+          relPath: ref.relPath,
+          expectedTrackId: ref.expectedTrackId || undefined,
+        });
+        if (!check.ok) {
+          const first = check.errors[0];
+          return {
+            ok: false,
+            failureCode: (first && first.code) || "TAS_INVALID_KSVX",
+            failureReason: ((first && first.message) || "Invalid TAS .ksvx replay").slice(0, 240),
+            normalizedManifest: norm,
+            metrics: {},
+          };
+        }
+        if (!primaryTiming) primaryTiming = check.timingSummary;
+      }
+      const metrics = {
+        submissionKind: "tas",
+        ...(primaryTiming
+          ? {
+              timingMode: primaryTiming.timingMode,
+              ...(Number.isFinite(Number(primaryTiming.stepDtMs)) ? { stepDtMs: Math.trunc(Number(primaryTiming.stepDtMs)) } : { stepDtMs: null }),
+              ...(Number.isFinite(Number(primaryTiming.sampleRateHz)) ? { sampleRateHz: Number(primaryTiming.sampleRateHz) } : {}),
+              ...(Number.isFinite(Number(primaryTiming.effectiveSampleRateHz)) ? { effectiveSampleRateHz: Number(primaryTiming.effectiveSampleRateHz) } : {}),
+              hasActionEvents: Boolean(primaryTiming.hasActionEvents),
+            }
+          : {}),
+      };
+      return { ok: true, normalizedManifest: norm, metrics };
+    }
+
     const samplerBytes = scan.files.get(norm.samplerPath);
     const modelBytes = scan.files.get(norm.modelPath);
     const precomputeBytes = norm.precomputeModelPath ? scan.files.get(norm.precomputeModelPath) : null;
@@ -1862,8 +1920,22 @@ export async function evaluateConfidentialPlaintextInMemory({
   }
 
   const normalizedManifest = audit.normalizedManifest || {};
+  const isNativeTas = normalizedManifest.submissionKind === "tas";
   const kartId = String(normalizedManifest.kartId || job.kartId || "demo_kart");
-  const declaredTas = Boolean(normalizedManifest.declaredTas === true);
+  const declaredTas = isNativeTas || Boolean(normalizedManifest.declaredTas === true);
+
+  if (isNativeTas && ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))) {
+    return {
+      passed: false,
+      finishTimeMs: null,
+      tasTag: "TAS",
+      failureCode: "TAS_BATTLE_FORBIDDEN",
+      failureReason: `Native TAS submissions are disallowed on battle board "${job.board}"`,
+      runnerId,
+      trackResults: [],
+      ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
+    };
+  }
 
   let tracks;
   let kartLoaded;
@@ -1873,6 +1945,7 @@ export async function evaluateConfidentialPlaintextInMemory({
       trackId: job.trackId || null,
       packDir,
       allowSynthetic,
+      nativeCoordinates: isNativeTas,
     });
     kartLoaded = loadKartSpecFromPack({ packDir, kartId });
   } catch (err) {
@@ -1897,13 +1970,17 @@ export async function evaluateConfidentialPlaintextInMemory({
       racer: {
         racerId: job.team,
         teamId: job.team,
+        kartId,
         declaredTas,
+        ...(typeof normalizedManifest.dualBoostAuto === "boolean"
+          ? { dualBoostAuto: normalizedManifest.dualBoostAuto }
+          : {}),
         botSpec: {
-          kind: "submission-zip",
+          kind: isNativeTas ? "tas-submission-zip" : "submission-zip",
           zipBytes: zipBuf,
         },
       },
-      attemptsPerTrack,
+      attemptsPerTrack: isNativeTas ? 1 : attemptsPerTrack,
       concurrency,
       maxSteps,
       kart: kartLoaded.spec,

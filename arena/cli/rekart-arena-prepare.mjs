@@ -27,7 +27,9 @@ import {
   ARENA_LIMITS,
   ARENA_SUBMISSION_SCHEMA,
   FORBIDDEN_FILE_EXTENSIONS,
+  formatTasTimingLabel,
   validateManifest,
+  validateTasReplayBytes,
 } from "./submission-spec.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -61,16 +63,229 @@ export async function prepareSubmissionDir(opts = {}) {
   const errors = [];
   const warnings = [];
 
+  const tasReplaySrc = opts.tasReplayPath ? path.resolve(opts.tasReplayPath) : "";
+  const rawTasTracks =
+    opts.tasTrackPaths && typeof opts.tasTrackPaths === "object" && !Array.isArray(opts.tasTrackPaths)
+      ? opts.tasTrackPaths
+      : null;
+  const isTasSubmission = Boolean(
+    opts.submissionKind === "tas" ||
+      tasReplaySrc ||
+      (rawTasTracks && Object.keys(rawTasTracks).length > 0)
+  );
+  const dualBoostAutoOpt =
+    typeof opts.dualBoostAuto === "boolean" ? opts.dualBoostAuto : null;
+
   const samplerSrc = opts.samplerPath ? path.resolve(opts.samplerPath) : "";
   const modelSrc = opts.modelPath ? path.resolve(opts.modelPath) : "";
   const precomputeModelSrc = opts.precomputeModelPath ? path.resolve(opts.precomputeModelPath) : "";
   const outDir = opts.outDir ? path.resolve(opts.outDir) : "";
   const team = String(opts.team || "").trim();
   const engineId = String(opts.engineId || ARENA_ENGINE_IDS.PRIMARY).trim();
-  const kartId = String(opts.kartId || "demo_kart").trim();
+  const explicitKartId = typeof opts.kartId === "string" && opts.kartId.trim() ? opts.kartId.trim() : "";
+  const kartId = explicitKartId || "demo_kart";
   const declaredTas = Boolean(opts.declaredTas);
   const overwrite = Boolean(opts.overwrite);
   const extraFiles = Array.isArray(opts.extraFiles) ? opts.extraFiles : [];
+
+  if (isTasSubmission) {
+    if (!outDir) {
+      errors.push({
+        code: "PREPARE_MISSING_OUT_DIR",
+        message: "Missing required --out <submission-dir>",
+      });
+    }
+    const tasFilesToCopy = [];
+    let singleDestRel = null;
+    let singleTrackId = null;
+    const tracksMap = {};
+    let inferredKartId = "";
+    let inferredDualBoostAuto = null;
+    let primaryTimingSummary = null;
+
+    if (tasReplaySrc) {
+      if (!fs.existsSync(tasReplaySrc) || !fs.statSync(tasReplaySrc).isFile()) {
+        errors.push({
+          code: "PREPARE_MISSING_TAS_REPLAY",
+          message: `TAS .ksvx replay file not found: "${opts.tasReplayPath || ""}"`,
+        });
+      } else if (path.extname(tasReplaySrc).toLowerCase() !== ".ksvx") {
+        errors.push({
+          code: "MANIFEST_UNSUPPORTED_TAS_EXT",
+          message: `TAS replay "${tasReplaySrc}" must end with .ksvx`,
+        });
+      } else {
+        const bytes = new Uint8Array(fs.readFileSync(tasReplaySrc));
+        const check = validateTasReplayBytes(bytes, { relPath: path.basename(tasReplaySrc) });
+        if (!check.ok) {
+          errors.push(...check.errors);
+        } else {
+          warnings.push(...check.warnings);
+          singleDestRel = "replay.ksvx";
+          singleTrackId = check.trackId || null;
+          if (!inferredKartId && check.kartId) inferredKartId = check.kartId;
+          if (inferredDualBoostAuto === null && typeof check.dualBoostAuto === "boolean") {
+            inferredDualBoostAuto = check.dualBoostAuto;
+          }
+          primaryTimingSummary = check.timingSummary;
+          tasFilesToCopy.push({ src: tasReplaySrc, destRel: singleDestRel });
+        }
+      }
+    }
+
+    if (rawTasTracks) {
+      for (const [rawTid, rawPath] of Object.entries(rawTasTracks)) {
+        const tid = String(rawTid || "").trim();
+        const absP = rawPath ? path.resolve(String(rawPath)) : "";
+        if (!tid || !absP || !fs.existsSync(absP) || !fs.statSync(absP).isFile()) {
+          errors.push({
+            code: "PREPARE_MISSING_TAS_REPLAY",
+            message: `TAS track replay not found for "${tid}": "${rawPath || ""}"`,
+          });
+          continue;
+        }
+        if (path.extname(absP).toLowerCase() !== ".ksvx") {
+          errors.push({
+            code: "MANIFEST_UNSUPPORTED_TAS_EXT",
+            message: `TAS replay for "${tid}" ("${absP}") must end with .ksvx`,
+          });
+          continue;
+        }
+        const bytes = new Uint8Array(fs.readFileSync(absP));
+        const check = validateTasReplayBytes(bytes, { relPath: path.basename(absP), expectedTrackId: tid });
+        if (!check.ok) {
+          errors.push(...check.errors);
+          continue;
+        }
+        warnings.push(...check.warnings);
+        const destRel = `replays/${tid}.ksvx`;
+        tracksMap[tid] = destRel;
+        if (!inferredKartId && check.kartId) inferredKartId = check.kartId;
+        if (inferredDualBoostAuto === null && typeof check.dualBoostAuto === "boolean") {
+          inferredDualBoostAuto = check.dualBoostAuto;
+        }
+        if (!primaryTimingSummary) primaryTimingSummary = check.timingSummary;
+        tasFilesToCopy.push({ src: absP, destRel });
+      }
+    }
+
+    if (tasFilesToCopy.length === 0 && errors.length === 0) {
+      errors.push({
+        code: "PREPARE_MISSING_TAS_REPLAY",
+        message: "TAS submission requires --tas <replay.ksvx> and/or --tas-track <trackId>=<replay.ksvx>",
+      });
+    }
+    if (errors.length > 0) {
+      return { ok: false, errors, warnings, outDir, manifest: null, onnxSummary: null, tasSummary: null, verifyResult: null };
+    }
+
+    const resolvedKartId = explicitKartId || inferredKartId || "demo_kart";
+    const effectiveDualBoostAuto = dualBoostAutoOpt !== null ? dualBoostAutoOpt : inferredDualBoostAuto;
+    const manifest = {
+      schema: ARENA_SUBMISSION_SCHEMA,
+      submissionKind: "tas",
+      team,
+      engineId,
+      kartId: resolvedKartId,
+      declaredTas: true,
+      speedTier: ARENA_LIMITS.SPEED_TIER,
+      ...(primaryTimingSummary
+        ? {
+            timingMode: primaryTimingSummary.timingMode,
+            stepDtMs: primaryTimingSummary.stepDtMs,
+          }
+        : {}),
+      ...(effectiveDualBoostAuto !== null ? { dualBoostAuto: effectiveDualBoostAuto } : {}),
+      ...(singleDestRel
+        ? { replay: singleTrackId ? { path: singleDestRel, trackId: singleTrackId } : singleDestRel }
+        : {}),
+      ...(Object.keys(tracksMap).length > 0 ? { tracks: tracksMap } : {}),
+    };
+
+    const blacklist =
+      opts.blacklist !== undefined
+        ? opts.blacklist
+        : loadOptionalJson(path.join(DEFAULT_BYOA_DIR, "banned-karts.json"));
+    const officialHashes =
+      opts.officialHashes !== undefined
+        ? opts.officialHashes
+        : loadOptionalJson(path.join(DEFAULT_BYOA_DIR, "official-hashes.json"));
+
+    const manifestCheck = validateManifest(manifest, { blacklist, officialHashes });
+    if (!manifestCheck.ok) {
+      return {
+        ok: false,
+        errors: manifestCheck.errors,
+        warnings: [...warnings, ...(manifestCheck.warnings || [])],
+        outDir,
+        manifest,
+        onnxSummary: null,
+        tasSummary: primaryTimingSummary,
+        verifyResult: null,
+      };
+    }
+    warnings.push(...(manifestCheck.warnings || []));
+
+    if (fs.existsSync(outDir)) {
+      const existing = fs.readdirSync(outDir);
+      if (existing.length > 0 && !overwrite) {
+        return {
+          ok: false,
+          errors: [
+            {
+              code: "PREPARE_OUT_DIR_NOT_EMPTY",
+              message: `Output directory "${outDir}" is not empty (pass --force to overwrite)`,
+            },
+          ],
+          warnings,
+          outDir,
+          manifest,
+          onnxSummary: null,
+          tasSummary: primaryTimingSummary,
+          verifyResult: null,
+        };
+      }
+    } else {
+      fs.mkdirSync(outDir, { recursive: true });
+    }
+
+    for (const item of tasFilesToCopy) {
+      const destPath = path.join(outDir, item.destRel);
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.copyFileSync(item.src, destPath);
+    }
+    fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
+    let verifyResult = null;
+    if (opts.runVerify) {
+      const { verifySubmission } = await import("./rekart-arena-verify.mjs");
+      verifyResult = await verifySubmission(outDir, opts.verifyOpts || {});
+      if (!verifyResult.ok) {
+        return {
+          ok: false,
+          errors: verifyResult.errors || [{ code: "VERIFY_FAILED", message: "Pre-flight verify failed" }],
+          warnings: [...warnings, ...(verifyResult.warnings || [])],
+          outDir,
+          manifest,
+          onnxSummary: null,
+          tasSummary: primaryTimingSummary,
+          verifyResult,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      errors: [],
+      warnings,
+      outDir,
+      files: ["manifest.json", ...tasFilesToCopy.map((f) => f.destRel)],
+      manifest,
+      onnxSummary: null,
+      tasSummary: primaryTimingSummary,
+      verifyResult,
+    };
+  }
 
   if (!samplerSrc || !fs.existsSync(samplerSrc) || !fs.statSync(samplerSrc).isFile()) {
     errors.push({
@@ -231,6 +446,9 @@ export async function prepareSubmissionDir(opts = {}) {
   if (declaredTas) {
     manifest.declaredTas = true;
   }
+  if (dualBoostAutoOpt !== null) {
+    manifest.dualBoostAuto = dualBoostAutoOpt;
+  }
 
   const blacklist =
     opts.blacklist !== undefined
@@ -338,14 +556,18 @@ function parseCliArgs(argv) {
     samplerPath: "",
     modelPath: "",
     precomputeModelPath: "",
+    tasReplayPath: "",
+    tasTrackPaths: {},
     outDir: "",
     team: "",
     engineId: ARENA_ENGINE_IDS.PRIMARY,
-    kartId: "demo_kart",
+    kartId: "",
     declaredTas: false,
+    dualBoostAuto: null,
     extraFiles: [],
     overwrite: false,
     runVerify: false,
+    packDir: "",
     kartsimPath: "",
     json: false,
     help: false,
@@ -357,6 +579,21 @@ function parseCliArgs(argv) {
     else if (a === "--force" || a === "--overwrite") args.overwrite = true;
     else if (a === "--verify") args.runVerify = true;
     else if (a === "--declared-tas") args.declaredTas = true;
+    else if (a === "--dual-boost-auto" && argv[i + 1]) {
+      const v = String(argv[++i]).trim().toLowerCase();
+      if (v === "true" || v === "1" || v === "yes") args.dualBoostAuto = true;
+      else if (v === "false" || v === "0" || v === "no") args.dualBoostAuto = false;
+      else throw new Error(`Invalid --dual-boost-auto value "${v}" (expected true or false)`);
+    }
+    else if (a === "--tas" && argv[i + 1]) args.tasReplayPath = argv[++i];
+    else if (a === "--tas-track" && argv[i + 1]) {
+      const spec = String(argv[++i]);
+      const eq = spec.indexOf("=");
+      if (eq <= 0 || eq === spec.length - 1) {
+        throw new Error(`--tas-track requires <trackId>=<file.ksvx>, got "${spec}"`);
+      }
+      args.tasTrackPaths[spec.slice(0, eq).trim()] = spec.slice(eq + 1).trim();
+    }
     else if (a === "--sampler" && argv[i + 1]) args.samplerPath = argv[++i];
     else if (a === "--model" && argv[i + 1]) args.modelPath = argv[++i];
     else if (a === "--precompute-model" && argv[i + 1]) args.precomputeModelPath = argv[++i];
@@ -364,6 +601,7 @@ function parseCliArgs(argv) {
     else if (a === "--team" && argv[i + 1]) args.team = argv[++i];
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
     else if (a === "--kart-id" && argv[i + 1]) args.kartId = argv[++i];
+    else if (a === "--pack" && argv[i + 1]) args.packDir = argv[++i];
     else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
     else if (a === "--extra" && argv[i + 1]) args.extraFiles.push(argv[++i]);
     else throw new Error(`Unknown argument for prepare: ${a}`);
@@ -375,46 +613,64 @@ function printUsage() {
   console.log(`ReKart Arena Submission Assembler (\`rekart-arena prepare\`)
 
 Usage:
+  # Closed-loop AI model submission (16 ms / 62.5 Hz):
   node arena/cli/rekart-arena.mjs prepare \\
     --sampler <sampler.mjs|sampler.wasm> \\
     --model <model.onnx> \\
     --team <team-slug> \\
     --out <submission-dir> [options]
 
+  # Unrestricted-frequency open-loop TAS submission (Time Trial only, .ksvx input tape):
+  node arena/cli/rekart-arena.mjs prepare \\
+    --tas <replay.ksvx> \\
+    --team <team-slug> \\
+    --out <submission-dir> [options]
+
 Options:
-  --kart-id <id>          Official kart ID (default: demo_kart)
-  --engine <id>           Target engine: rekart_phys (default) or kartsim
-  --precompute-model <f>  Optional one-shot per-track precompute.onnx model (<= 5s / 128 MB)
-  --declared-tas          Self-declare TAS submission (tagged TAS on time-trial boards)
-  --extra <file>          Include an additional local helper file (repeatable)
-  --force                 Overwrite existing files in --out directory
-  --verify                Immediately run full local pre-flight verification
-  --kartsim-path <file>   External KartSim wrapper (when --verify with --engine kartsim)
-  --json                  Emit structured JSON summary to stdout
+  --tas <file.ksvx>               Native TAS .ksvx input replay (unrestricted dtMs >= 1 ms + actionEvents)
+  --tas-track <id>=<file.ksvx>    Per-track TAS .ksvx mapping for multi-track TT boards (repeatable)
+  --dual-boost-auto <true|false>  Official in-game dual-boost auto trigger setting (default: kart/ksvx default)
+  --kart-id <id>                  Official kart ID (default: inferred from .ksvx for TAS, or demo_kart)
+  --engine <id>                   Target engine: rekart_phys (default) or kartsim
+  --precompute-model <f>          Optional one-shot per-track precompute.onnx model (<= 5s / 128 MB)
+  --declared-tas                  Self-declare TAS on model submissions (tagged TAS on time-trial boards)
+  --extra <file>                  Include an additional local helper file (repeatable)
+  --pack <dir>                    Optional BYOA pack dir forwarded to --verify
+  --force                         Overwrite existing files in --out directory
+  --verify                        Immediately run full local pre-flight verification
+  --kartsim-path <file>           External KartSim wrapper (when --verify with --engine kartsim)
+  --json                          Emit structured JSON summary to stdout
 `);
 }
 
 async function runCli() {
   const args = parseCliArgs(process.argv.slice(2));
-  if (args.help || !args.samplerPath || !args.modelPath || !args.team || !args.outDir) {
+  const hasTas = Boolean(args.tasReplayPath || Object.keys(args.tasTrackPaths).length > 0);
+  const hasModel = Boolean(args.samplerPath && args.modelPath);
+  if (args.help || (!hasTas && !hasModel) || !args.team || !args.outDir) {
     printUsage();
     process.exit(args.help ? 0 : 1);
   }
 
   const res = await prepareSubmissionDir({
-    samplerPath: args.samplerPath,
-    modelPath: args.modelPath,
+    submissionKind: hasTas ? "tas" : "model",
+    tasReplayPath: args.tasReplayPath || undefined,
+    tasTrackPaths: Object.keys(args.tasTrackPaths).length > 0 ? args.tasTrackPaths : undefined,
+    samplerPath: args.samplerPath || undefined,
+    modelPath: args.modelPath || undefined,
     precomputeModelPath: args.precomputeModelPath || undefined,
     outDir: args.outDir,
     team: args.team,
     engineId: args.engineId,
-    kartId: args.kartId,
+    kartId: args.kartId || undefined,
     declaredTas: args.declaredTas,
+    dualBoostAuto: args.dualBoostAuto,
     extraFiles: args.extraFiles,
     overwrite: args.overwrite,
     runVerify: args.runVerify,
     verifyOpts: {
       engineId: args.engineId,
+      packDir: args.packDir || undefined,
       kartsimPath: args.kartsimPath || undefined,
     },
   });
@@ -433,6 +689,14 @@ async function runCli() {
 
   if (args.json) {
     console.log(JSON.stringify(res, null, 2));
+  } else if (res.manifest && res.manifest.submissionKind === "tas") {
+    const timingLabel = formatTasTimingLabel(res.tasSummary) || "custom";
+    console.log(
+      `PREPARED TAS ${res.outDir} (team=${res.manifest.team}, engine=${res.manifest.engineId}, kartId=${res.manifest.kartId}, timing=${timingLabel}, steps=${res.tasSummary ? res.tasSummary.stepCount : 0}, actionEvents=${Boolean(res.tasSummary && res.tasSummary.hasActionEvents)}, dualBoostAuto=${res.manifest.dualBoostAuto === undefined ? "default" : res.manifest.dualBoostAuto})`
+    );
+    if (!args.runVerify) {
+      console.log(`Next step: node arena/cli/rekart-arena.mjs verify ${res.outDir}`);
+    }
   } else {
     console.log(
       `PREPARED ${res.outDir} (team=${res.manifest.team}, engine=${res.manifest.engineId}, kartId=${res.manifest.kartId}, opset=${res.onnxSummary.opset}, obsBytes=${res.manifest.obsBytes}, hiddenStateBytes=${res.manifest.hiddenStateBytes}, macs=${res.onnxSummary.totalMacs})`

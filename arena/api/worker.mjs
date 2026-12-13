@@ -26,6 +26,21 @@
  */
 
 import { assignLeaderboardTiers } from "../judge/tiers.mjs";
+import {
+  HIGHLIGHTS_SCHEMA,
+  buildDiscordTestPayload,
+  buildHighlightsRssXml,
+  detectBoardHighlight,
+  flushHighlightNotifications,
+  highlightsStorageKey,
+  isValidDiscordWebhookUrl,
+  listConfiguredNotificationChannels,
+  loadPublicHighlights,
+  mergeSubmissionHighlights,
+  recordHighlightEvent,
+} from "./record-events.mjs";
+
+export { HIGHLIGHTS_SCHEMA, highlightsStorageKey };
 
 export const API_VERSION = "1.4.0";
 export const JUDGE_QUEUE_STANDARD_KEY = "judge_queue:standard";
@@ -2820,11 +2835,48 @@ async function resolveTeamDisplaySlug(store, teamLower, nowMs) {
   return teamLower;
 }
 
+function sanitizeTasTiming(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const tmRaw = typeof raw.timingMode === "string" ? raw.timingMode.trim().toLowerCase() : "";
+  const timingMode = tmRaw === "fixed" || tmRaw === "variable" ? tmRaw : null;
+  const stepDtMs =
+    raw.stepDtMs === null
+      ? null
+      : (Number.isInteger(Number(raw.stepDtMs)) && Number(raw.stepDtMs) >= 1 && Number(raw.stepDtMs) <= 500
+          ? Math.trunc(Number(raw.stepDtMs))
+          : undefined);
+  const sampleRateHz =
+    Number.isFinite(Number(raw.sampleRateHz)) && Number(raw.sampleRateHz) > 0
+      ? Math.round(Number(raw.sampleRateHz) * 100) / 100
+      : undefined;
+  const effectiveSampleRateHz =
+    Number.isFinite(Number(raw.effectiveSampleRateHz)) && Number(raw.effectiveSampleRateHz) > 0
+      ? Math.round(Number(raw.effectiveSampleRateHz) * 100) / 100
+      : undefined;
+  const hasActionEvents = typeof raw.hasActionEvents === "boolean" ? raw.hasActionEvents : undefined;
+  if (!timingMode && stepDtMs === undefined && sampleRateHz === undefined && effectiveSampleRateHz === undefined) {
+    return null;
+  }
+  return {
+    ...(timingMode ? { timingMode } : {}),
+    ...(stepDtMs !== undefined ? { stepDtMs } : {}),
+    ...(sampleRateHz !== undefined ? { sampleRateHz } : {}),
+    ...(effectiveSampleRateHz !== undefined ? { effectiveSampleRateHz } : {}),
+    ...(hasActionEvents !== undefined ? { hasActionEvents } : {}),
+  };
+}
+
+function normalizeSubmissionKind(raw) {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return s === "tas" ? "tas" : "model";
+}
+
 async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
   if (!store || !TIME_TRIAL_BOARD_IDS.has(entry.board)) return null;
   const key = leaderboardStorageKey(entry.phase, entry.board, entry.trackId);
   const existingDoc = await kvReadJson(store, key);
-  const entries = existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries.slice() : [];
+  const beforeEntries = existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries.slice() : [];
+  const entries = beforeEntries.slice();
   const normTeam = String(entry.team || "").toLowerCase();
   const displayTeam = opts.displayTeam || (await resolveTeamDisplaySlug(store, normTeam, nowMs));
   const candidateTag = normalizeTasTag(entry.tasTag);
@@ -2835,11 +2887,13 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
       normalizeTasTag(e && e.tasTag) === candidateTag
   );
 
+  const cleanTasTiming = sanitizeTasTiming(entry.tasTiming);
   const candidate = {
     teamKey: normTeam,
     team: displayTeam,
     finishTimeMs: Math.round(Number(entry.finishTimeMs)),
     tasTag: candidateTag,
+    ...(cleanTasTiming ? { tasTiming: cleanTasTiming } : {}),
     submissionId: entry.submissionId,
     kartId: entry.kartId || null,
     evaluatedAt: entry.evaluatedAt,
@@ -2900,12 +2954,23 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
   }
   const ranked = assignLeaderboardTiers(bestPerTeam).entries;
   const myRow = ranked.find((r) => String(r.teamKey || r.team || "").toLowerCase() === normTeam) || null;
+  const highlightEvent = detectBoardHighlight({
+    phase: entry.phase,
+    board: entry.board,
+    trackId: entry.board === "single_tt" ? (entry.trackId || DEFAULT_SINGLE_TT_TRACK) : null,
+    beforeEntries,
+    afterEntries: entries,
+    candidate,
+    updated,
+    nowMs,
+  });
   return {
     updated,
     tasTag: candidateTag,
     rank: myRow ? myRow.rank : null,
     tier: myRow ? myRow.tier : null,
     totalEntries: ranked.length,
+    highlightEvent,
   };
 }
 
@@ -3026,6 +3091,7 @@ function buildPublicLeaderboardPayload({
             }
           : {}),
         tasTag: normalizeTasTag(row.tasTag),
+        ...(row.tasTiming ? { tasTiming: row.tasTiming } : {}),
         evaluatedAt: row.evaluatedAt || null,
       };
     }
@@ -3036,6 +3102,7 @@ function buildPublicLeaderboardPayload({
       finishTimeMs: Math.round(Number(row.finishTimeMs)),
       ...(isMine ? { isMine: true } : {}),
       tasTag: normalizeTasTag(row.tasTag),
+      ...(row.tasTiming ? { tasTiming: row.tasTiming } : {}),
       kartId: row.kartId || null,
       submissionId: row.submissionId || null,
       evaluatedAt: row.evaluatedAt || null,
@@ -3248,9 +3315,12 @@ async function finalizeJudgeSubmissionResult({
   const failureCode = passed ? null : String(body.failureCode || "EVALUATION_FAILED").trim().slice(0, 80);
   const failureReason = passed ? null : String(body.failureReason || "Did not finish").trim().slice(0, 300);
   const trackResults = sanitizeTrackResultsSummary(body.trackResults);
+  const rawTasTiming = sanitizeTasTiming(body.metrics || body.tasTiming);
   const metrics =
     body.metrics && typeof body.metrics === "object"
       ? {
+          ...(body.metrics.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
+          ...(rawTasTiming || {}),
           ...(Number.isFinite(Number(body.metrics.samplerP99Ms)) ? { samplerP99Ms: Number(body.metrics.samplerP99Ms) } : {}),
           ...(Number.isFinite(Number(body.metrics.e2eP99Ms)) ? { e2eP99Ms: Number(body.metrics.e2eP99Ms) } : {}),
           ...(Number.isFinite(Number(body.metrics.macs)) ? { macs: Math.trunc(Number(body.metrics.macs)) } : {}),
@@ -3286,6 +3356,8 @@ async function finalizeJudgeSubmissionResult({
 
   let leaderboardUpdate = null;
   const syncedSingleTracks = [];
+  const syncedHighlights = [];
+  let highlightPublished = null;
   let battleSlotUpdate = null;
   const effectivePhase = meta.phase || seasonPhase;
 
@@ -3301,6 +3373,7 @@ async function finalizeJudgeSubmissionResult({
         team: meta.team,
         finishTimeMs,
         tasTag,
+        ...(rawTasTiming ? { tasTiming: rawTasTiming } : {}),
         submissionId,
         kartId: meta.kartId || null,
         evaluatedAt,
@@ -3335,7 +3408,7 @@ async function finalizeJudgeSubmissionResult({
       }
       const dedupedSyncRows = [...bestByTrack.entries()].slice(0, 19);
       for (const [tid, bestMs] of dedupedSyncRows) {
-        await upsertTimeTrialLeaderboardEntry(
+        const syncRes = await upsertTimeTrialLeaderboardEntry(
           store,
           {
             phase: effectivePhase,
@@ -3344,6 +3417,7 @@ async function finalizeJudgeSubmissionResult({
             team: meta.team,
             finishTimeMs: bestMs,
             tasTag,
+            ...(rawTasTiming ? { tasTiming: rawTasTiming } : {}),
             submissionId,
             kartId: meta.kartId || null,
             evaluatedAt,
@@ -3351,6 +3425,9 @@ async function finalizeJudgeSubmissionResult({
           nowMs,
           { skipScoredTracksUpdate: true, displayTeam }
         );
+        if (syncRes && syncRes.highlightEvent) {
+          syncedHighlights.push(syncRes.highlightEvent);
+        }
         syncedSingleTracks.push(tid);
       }
       if (syncedSingleTracks.length > 0) {
@@ -3365,7 +3442,21 @@ async function finalizeJudgeSubmissionResult({
         updatedMeta.evaluation.syncedSingleTracks = syncedSingleTracks;
       }
     }
-  } else if (passed && BATTLE_BOARD_IDS.has(meta.board)) {
+
+    // Record at most 1 folded objective highlight + outbox entry (<= 2 KV ops: 1 get + 1 put;
+    // keeps 19-track hard_tt sync strictly < 50 KV ops; Cron delivers externally asynchronously).
+    const mergedHighlight = mergeSubmissionHighlights(
+      leaderboardUpdate && leaderboardUpdate.highlightEvent,
+      syncedHighlights,
+      effectivePhase
+    );
+    if (mergedHighlight) {
+      const hlRes = await recordHighlightEvent(store, effectivePhase, mergedHighlight, nowMs);
+      if (hlRes && hlRes.recorded) {
+        highlightPublished = hlRes.event;
+      }
+    }
+  } else if (passed && BATTLE_BOARD_IDS.has(meta.board) && meta.submissionKind !== "tas" && !(metrics && metrics.submissionKind === "tas")) {
     battleSlotUpdate = await upsertBattlePoolSlot(
       store,
       {
@@ -3386,6 +3477,16 @@ async function finalizeJudgeSubmissionResult({
 
   await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
 
+  const publicLeaderboardSummary = leaderboardUpdate
+    ? {
+        updated: leaderboardUpdate.updated,
+        tasTag: leaderboardUpdate.tasTag,
+        rank: leaderboardUpdate.rank,
+        tier: leaderboardUpdate.tier,
+        totalEntries: leaderboardUpdate.totalEntries,
+      }
+    : null;
+
   return jsonResponse({
     ok: true,
     submissionId,
@@ -3394,7 +3495,8 @@ async function finalizeJudgeSubmissionResult({
     tasTag,
     finishTimeMs,
     evaluatedAt,
-    leaderboard: leaderboardUpdate,
+    leaderboard: publicLeaderboardSummary,
+    ...(highlightPublished ? { highlight: highlightPublished } : {}),
     ...(syncedSingleTracks.length > 0 ? { syncedSingleTracks } : {}),
     ...(battleSlotUpdate ? { battleSlot: battleSlotUpdate } : {}),
   });
@@ -3489,6 +3591,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       liveHardwareAttestationPublished: Boolean(liveAttestation),
       battleBoardsOpen: isBattleBoardsOpen(env),
       confidentialBatchSchedule: CONFIDENTIAL_BATCH_SCHEDULE,
+      notificationChannels: listConfiguredNotificationChannels(env),
       zeroKnowledge: true,
       authRequired: true,
       emailOtpConfigured: Boolean(resendApiKey),
@@ -3523,6 +3626,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         battleSlots: "/v1/teams/:team/battle-slots",
         judgeBattlePool: "/v1/judge/battle-pool/:board",
         leaderboard: "/v1/leaderboard",
+        highlights: "/v1/highlights",
+        highlightsRss: "/v1/highlights.xml",
         quota: "/v1/quota/:team",
         purgeTeam: "/v1/teams/:team/purge",
         teams: "/v1/teams",
@@ -4509,6 +4614,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         400
       );
     }
+    const submissionKind = normalizeSubmissionKind(body.submissionKind);
+    if (submissionKind === "tas" && BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "TAS_BATTLE_FORBIDDEN",
+          error: `Native TAS submissions are only permitted on Time Trial boards (disallowed on "${board}")`,
+        },
+        400
+      );
+    }
     if (BATTLE_BOARD_IDS.has(board) && !isBattleBoardsOpen(env)) {
       return jsonResponse(
         {
@@ -4788,6 +4904,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ...(trackId ? { trackId } : {}),
         ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
         team,
+        ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
         packageBytes: payloadBytesBuf.byteLength,
@@ -4826,6 +4943,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ...(trackId ? { trackId } : {}),
         ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
         team,
+        ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
         envelopeSchema: envelope.schema,
@@ -4939,6 +5057,17 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           ok: false,
           code: "INVALID_BOARD",
           error: `Invalid board "${board}" (allowed: ${Object.keys(BOARD_COSTS).join(", ")})`,
+        },
+        400
+      );
+    }
+    const submissionKind = normalizeSubmissionKind(body.submissionKind);
+    if (submissionKind === "tas" && BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "TAS_BATTLE_FORBIDDEN",
+          error: `Native TAS submissions are only permitted on Time Trial boards (disallowed on "${board}")`,
         },
         400
       );
@@ -5146,6 +5275,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       queueTier,
       payloadKind: isStandard ? "standard_zip" : "tee_ciphertext",
       team,
+      ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
       board,
       ...(trackId ? { trackId } : {}),
       ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
@@ -5845,6 +5975,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             ? { syncSingleTracks: resolveSyncSingleTracks(session.board, session.syncSingleTracks) }
             : {}),
           team: session.team,
+          ...(session.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
           engineId: session.engineId,
           kartId: session.kartId,
           packageBytes: declaredTotalBytes,
@@ -5876,6 +6007,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             ? { syncSingleTracks: resolveSyncSingleTracks(session.board, session.syncSingleTracks) }
             : {}),
           team: session.team,
+          ...(session.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
           engineId: session.engineId,
           kartId: session.kartId,
           envelopeSchema: session.envelopeSchema,
@@ -6048,6 +6180,16 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         503
       );
     }
+    if (sourceMeta.submissionKind === "tas" && BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "TAS_BATTLE_FORBIDDEN",
+          error: `Native TAS submissions are only permitted on Time Trial boards (disallowed on "${board}")`,
+        },
+        400
+      );
+    }
     if (BATTLE_BOARD_IDS.has(board) && !isBattleBoardsOpen(env)) {
       return jsonResponse(
         {
@@ -6184,6 +6326,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ...(trackId ? { trackId } : {}),
       ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
       team,
+      ...(sourceMeta.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
       engineId: sourceMeta.engineId || "rekart_phys",
       kartId: sourceMeta.kartId || null,
       ...(isStandard
@@ -6656,6 +6799,30 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ownedTeamKeys,
     });
     return jsonResponse(payload, 200, { "Cache-Control": "no-store", Vary: "Authorization" });
+  }
+
+  // 8a. Public Objective Leaderboard Highlights Feed (JSON + RSS 2.0, strictly honoring Warmup Strategy A)
+  if (req.method === "GET" && pathname === "/v1/highlights") {
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 20;
+    const payload = await loadPublicHighlights(store, seasonPhase, limit);
+    return jsonResponse(payload, 200, { "Cache-Control": "public, max-age=15" });
+  }
+
+  if (req.method === "GET" && pathname === "/v1/highlights.xml") {
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 20;
+    const payload = await loadPublicHighlights(store, seasonPhase, limit);
+    const xml = buildHighlightsRssXml(payload, {
+      portalBaseUrl: env.PORTAL_BASE_URL || "https://arena.rekart.racing",
+    });
+    return new Response(xml, {
+      status: 200,
+      headers: corsHeaders({
+        "Content-Type": "application/rss+xml; charset=utf-8",
+        "Cache-Control": "public, max-age=60",
+      }),
+    });
   }
 
   // 9. Judge Runner — Claim next standard submission job (lease-based, auto-reclaims expired leases)
@@ -7443,11 +7610,115 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     });
   }
 
+  // 13. Admin / Judge — Drain Pending Notification Outbox Now (same path as Cron `scheduled()`)
+  if (req.method === "POST" && pathname === "/v1/admin/notifications/flush") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const summary = await flushHighlightNotifications({
+      store,
+      env,
+      fetchImpl,
+      nowMs,
+      phase: seasonPhase,
+      maxPerRun: 10,
+    });
+    return jsonResponse(summary);
+  }
+
+  // 13a. Admin / Judge — Send a Single Trilingual Connectivity Test Card to Discord Webhook
+  if (req.method === "POST" && pathname === "/v1/admin/notifications/test") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    const webhookUrl = String(env.DISCORD_WEBHOOK_URL || "").trim();
+    if (!isValidDiscordWebhookUrl(webhookUrl)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "DISCORD_WEBHOOK_NOT_CONFIGURED",
+          error: "Configure a valid HTTPS Discord webhook URL via `wrangler secret put DISCORD_WEBHOOK_URL`",
+        },
+        503
+      );
+    }
+    const payload = buildDiscordTestPayload({
+      phase: seasonPhase,
+      portalBaseUrl: env.PORTAL_BASE_URL || "https://arena.rekart.racing",
+      nowMs,
+    });
+    try {
+      const res = await fetchImpl(webhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "rekart-arena-api",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const bodyTxt = await res.text().catch(() => "");
+        return jsonResponse(
+          {
+            ok: false,
+            code: "DISCORD_DELIVERY_FAILED",
+            status: res.status,
+            error: bodyTxt.slice(0, 200) || `Discord webhook returned HTTP ${res.status}`,
+          },
+          502
+        );
+      }
+      return jsonResponse({
+        ok: true,
+        channel: "discord",
+        phase: seasonPhase,
+        status: res.status,
+      });
+    } catch (err) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "DISCORD_DELIVERY_ERROR",
+          error: (err && err.message) || "Discord webhook network error",
+        },
+        502
+      );
+    }
+  }
+
   return jsonResponse({ ok: false, error: "Endpoint not found" }, 404);
+}
+
+export async function handleArenaScheduledEvent(env = {}, nowMsOverride = null, fetchImplOverride = null) {
+  const nowMs = typeof nowMsOverride === "number" ? nowMsOverride : Date.now();
+  const fetchImpl = typeof fetchImplOverride === "function" ? fetchImplOverride : fetch;
+  const store = env && env.ARENA_STORE ? env.ARENA_STORE : null;
+  const seasonPhase = String((env && env.SEASON_PHASE) || "phase0_prep").trim();
+  return flushHighlightNotifications({
+    store,
+    env,
+    fetchImpl,
+    nowMs,
+    phase: seasonPhase,
+    maxPerRun: 5,
+  });
 }
 
 export default {
   async fetch(request, env, ctx) {
     return handleArenaApiRequest(request, env, null, null, ctx);
+  },
+  async scheduled(_event, env, ctx) {
+    const task = handleArenaScheduledEvent(env);
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(task);
+    } else {
+      await task;
+    }
   },
 };

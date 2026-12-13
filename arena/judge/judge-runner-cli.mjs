@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 import { applyOfficialKartCollisionBounds } from "../byoa/official-hashes.mjs";
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
-import { ARENA_LIMITS } from "../cli/submission-spec.mjs";
+import { ARENA_BATTLE_BOARD_KEYS, ARENA_LIMITS } from "../cli/submission-spec.mjs";
 import {
   OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
   buildSyntheticArenaTrack,
@@ -164,7 +164,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
         return {
           kartId: candidate,
-          spec: applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart,
+          spec: { id: candidate, ...applyOfficialKartCollisionBounds(candidate, readJsonFile(p)).kart },
         };
       }
     }
@@ -175,7 +175,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
   return { kartId: "demo_kart", spec: defaults.demoKart };
 }
 
-function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false } = {}) {
+function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = false } = {}) {
   const trackIds = resolveBoardTrackIds(board, trackId);
   if (trackIds.length === 0) {
     throw new Error(`Empty track pool resolved for board "${board}"`);
@@ -187,6 +187,7 @@ function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthe
         packDir,
         trackId: tid,
         strictTrackLookup: !allowSynthetic,
+        nativeCoordinates,
       });
       if (runtime) {
         loaded.push(runtime);
@@ -276,6 +277,8 @@ export async function evaluateLocalStandardJob({
     verifyRes = await verifySubmission(resolvedZip, {
       steps: verifySteps,
       packDir: packDir || undefined,
+      boardKey: job.board || undefined,
+      trackId: job.trackId || undefined,
     });
   } catch (err) {
     return {
@@ -306,8 +309,21 @@ export async function evaluateLocalStandardJob({
     verifyRes.phases && verifyRes.phases.manifest && verifyRes.phases.manifest.normalized
       ? verifyRes.phases.manifest.normalized
       : {};
+  const isNativeTas = normalizedManifest.submissionKind === "tas";
   const kartId = String(normalizedManifest.kartId || job.kartId || "demo_kart");
-  const declaredTas = Boolean(normalizedManifest.declaredTas === true);
+  const declaredTas = isNativeTas || Boolean(normalizedManifest.declaredTas === true);
+
+  if (isNativeTas && ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))) {
+    return {
+      passed: false,
+      finishTimeMs: null,
+      tasTag: "TAS",
+      failureCode: "TAS_BATTLE_FORBIDDEN",
+      failureReason: `Native TAS submissions are disallowed on battle board "${job.board}"`,
+      runnerId,
+      trackResults: [],
+    };
+  }
 
   let tracks;
   let kartLoaded;
@@ -317,6 +333,7 @@ export async function evaluateLocalStandardJob({
       trackId: job.trackId || null,
       packDir,
       allowSynthetic,
+      nativeCoordinates: isNativeTas,
     });
     kartLoaded = loadKartSpecFromPack({ packDir, kartId });
   } catch (err) {
@@ -331,7 +348,7 @@ export async function evaluateLocalStandardJob({
     };
   }
 
-  // 2. Official Time Trial evaluation (10x attempts per track, Hardest-First Fail-Fast, TAS probe)
+  // 2. Official Time Trial evaluation (native TAS single-pass OR 10x AI attempts, Hardest-First Fail-Fast)
   let ttRes;
   try {
     ttRes = await runTimeTrialEvent({
@@ -341,13 +358,17 @@ export async function evaluateLocalStandardJob({
       racer: {
         racerId: job.team,
         teamId: job.team,
+        kartId,
         declaredTas,
+        ...(typeof normalizedManifest.dualBoostAuto === "boolean"
+          ? { dualBoostAuto: normalizedManifest.dualBoostAuto }
+          : {}),
         botSpec: {
-          kind: "submission-zip",
+          kind: isNativeTas ? "tas-submission-zip" : "submission-zip",
           zipPath: resolvedZip,
         },
       },
-      attemptsPerTrack,
+      attemptsPerTrack: isNativeTas ? 1 : attemptsPerTrack,
       concurrency,
       maxSteps,
       kart: kartLoaded.spec,
@@ -381,7 +402,21 @@ export async function evaluateLocalStandardJob({
     ...(tr.reason ? { reason: String(tr.reason).slice(0, 160) } : {}),
   }));
 
+  const tasTiming =
+    (ttRes && ttRes.tasTimingSummary) ||
+    (verifyRes.metrics && verifyRes.metrics.timingSummary) ||
+    null;
   const metrics = {
+    ...(isNativeTas ? { submissionKind: "tas" } : {}),
+    ...(tasTiming
+      ? {
+          timingMode: tasTiming.timingMode,
+          ...(Number.isFinite(Number(tasTiming.stepDtMs)) ? { stepDtMs: Math.trunc(Number(tasTiming.stepDtMs)) } : { stepDtMs: null }),
+          ...(Number.isFinite(Number(tasTiming.sampleRateHz)) ? { sampleRateHz: Number(tasTiming.sampleRateHz) } : {}),
+          ...(Number.isFinite(Number(tasTiming.effectiveSampleRateHz)) ? { effectiveSampleRateHz: Number(tasTiming.effectiveSampleRateHz) } : {}),
+          hasActionEvents: Boolean(tasTiming.hasActionEvents),
+        }
+      : {}),
     ...(verifyRes.metrics && Number.isFinite(verifyRes.metrics.samplerP99Ms)
       ? { samplerP99Ms: Number(verifyRes.metrics.samplerP99Ms.toFixed(3)) }
       : {}),
@@ -391,7 +426,7 @@ export async function evaluateLocalStandardJob({
     ...(verifyRes.phases && verifyRes.phases.onnx && Number.isFinite(verifyRes.phases.onnx.totalMacs)
       ? { macs: verifyRes.phases.onnx.totalMacs }
       : {}),
-    ...(Number.isFinite(normalizedManifest.obsBytes) ? { obsBytes: normalizedManifest.obsBytes } : {}),
+    ...(Number.isFinite(normalizedManifest.obsBytes) && normalizedManifest.obsBytes > 0 ? { obsBytes: normalizedManifest.obsBytes } : {}),
   };
 
   return {

@@ -284,4 +284,53 @@ node arena/cli/rekart-arena.mjs compare-ksvx \
 
 - **体积上限**：单文件 `<= 32 MB`，最多 `8` 辆车，每车最多 `300,000` 帧（满足高频 120 Hz–1000 Hz 采样场景）。
 - **零商业资产红线**：`.ksvx` 仅允许包含纯数值运动轨迹、按键掩码、状态遥测与公开赛道/车型 ID。**严禁**在 `.ksvx` 或 `meta` 中夹带任何官方客户端二进制、贴图/模型/音频、解密密钥或商业车辆参数表。
-- **参考编解码器**：唯一权威校验与编解码实现见 [`arena/verify-physics/ksvx-codec.mjs`](./verify-physics/ksvx-codec.mjs)（零外部依赖，Node.js 与浏览器通用）。
+- **参考编解码器**：唯一权威校验与编解码实现见 [`arena/verify-physics/ksvx-codec.mjs`](./verify-physics/ksvx-codec.mjs)（`WebClient/public/play/{ksvx-codec,ksvx-bin}.js` 零外部依赖单真源，Node.js 与浏览器通用；Python 标准库镜像见 `ai/ksvx.py`）。
+
+---
+
+## 8. 二进制无损封装容器 (`KXB1` · Tier-1)
+
+为支持 **8 车 × 62.5 Hz（16 ms）× 3 分钟（90,008 帧）** 等长局多人高帧率回放在浏览器存储、导出下载与评测分发中的合理体量（实测由约 `24.5 MB` 紧凑 JSON 压缩至约 **`1.4–1.5 MB`**，压缩比 **`16–17×`**，且 **0-ULP 比特级完全无损**），`.ksvx` 同步定义官方二进制封装 **`KXB1`**（MIME：`application/vnd.rekart.ksvx`，沿用 `.ksvx` 扩展名）。
+
+- **自动嗅探、零破坏兼容**：文件前 4 字节为 ASCII 魔数 `"KXB1"`（`4B 58 42 31`）时按二进制容器解码，否则按 UTF-8 JSON（`ksvx/v1.0` / `ksvx/v1.1`）解析。解码后的逻辑文档对象与 JSON 版本严格等价（全部 24 列逐比特 `0-ULP` 一致，且无损保留 `meta`、`webFrames`、`inputLog` 与 `ksvx/v1.1` `frameEvents`）。
+- **命令行无损互转**：
+  ```sh
+  # JSON -> KXB1 二进制（带 0-ULP 校验）
+  node arena/cli/rekart-arena.mjs ksvx-pack --in ./race.ksvx --out ./race.bin.ksvx --verify
+  # KXB1 二进制 -> 规范 UTF-8 JSON
+  node arena/cli/rekart-arena.mjs ksvx-pack --unpack --in ./race.bin.ksvx --out ./race.json.ksvx --pretty
+  # 查看容器与轨迹摘要（自动识别 JSON / KXB1）
+  node arena/cli/rekart-arena.mjs ksvx-pack --info --in ./race.bin.ksvx
+  ```
+
+### 8.1 文件头（28 字节，小端序）
+
+| 偏移 | 类型 | 字段 | 说明 |
+|---:|---|---|---|
+| `0..3` | `char[4]` | `magic` | 固定 `"KXB1"`（`0x4B 0x58 0x42 0x31`） |
+| `4..5` | `uint16` | `version` | 容器版本号，当前固定 `1`（不识别版本 fail-closed 拒绝） |
+| `6..7` | `uint16` | `flags` | Bit 0：`1` = `structPayload` 经 RFC 1951 raw `deflate` 压缩；`0` = 未压缩。Bits `1..15` 保留须为 `0` |
+| `8..11` | `uint32` | `structRawLen` | 解压后 `structRaw` 字节长度（上限 `128 MiB`） |
+| `12..15` | `uint32` | `structCompLen` | 文件内存储的 `structPayload` 字节长度 |
+| `16..19` | `uint32` | `tailLen` | 原始低位尾数比特流 `tailBuf` 字节长度（不压缩，上限 `128 MiB`） |
+| `20..23` | `uint32` | `crc32` | IEEE 802.3 CRC-32（顺序覆盖 `structRaw || tailBuf`，校验失败 fail-closed） |
+| `24..27` | `uint32` | `reserved` | 保留，须为 `0` |
+
+紧接文件头依次存放 `structPayload[structCompLen]` 与 `tailBuf[tailLen]`，且 `28 + structCompLen + tailLen` 必须严格等于文件总字节数。
+
+### 8.2 `structRaw` 内部列存与零损编码规则
+
+1. **元数据头**：`uvar(headerLen)` + UTF-8 JSON（保留顶层及每车全部元数据、未知扩展字段与 `cars[i]._kxb*` 内部计数标记，剥离逐帧大数组）。
+2. **逐车列存流**（按解码依赖顺序排列，全部浮点和四舍五入均采用跨语言确定性的 IEEE-754 基础算术 `+ - * / sqrt` 与 `roundHalfAway`，不依赖平台差异函数 `Math.hypot`）：
+   - **`tMs`（列 0）**：`mode 0/1` 等差步长（`t0 + i*dt0` 及 `1e-4` 舍入，每帧 `0 B`）；`mode 2` 整数 2 阶差分变长编码；`mode 3` 任意 Float64 2 阶有序 ULP 残差。
+   - **离散状态（列 12, 14..17, 19..22）**：`mask`、打包 1 字节 `stateByte`（`nitroSlots` 2-bit + 6 个布尔位，超范围 `nitroSlots` 走稀疏溢出表）、`lap`，均采用稀疏变点 / 紧凑字节流自适应编码。
+   - **`lapProgress`（列 23）**：`mode 0` 精确有理数 `k / N` 稀疏变点；`mode 1` 稀疏原始 Float64；`mode 2` 连续 Float64 2 阶预测。
+   - **四元数（列 4..7）**：自动反演原版/ReKart 的 `float32` 单位四元数来源（含 `invAdj ∈ {-2..+2}` 或原始 `f32` 标记 `127`，不命中时按帧自动回退纯 Float64）；经稀疏半球符号翻转标志对齐后，省略绝对值最大分量 `m`（仅编码其余 3 分量的 128 帧块自适应 `P2/P3/P4` 预测残差 + 第 4 分量开方重建的微小 ULP 残差）。
+   - **速度（列 8..10）**：逐轴自动识别精确 `f32` / `f64`，128 帧块自适应选择 `{P2, P3, P4}`（Z 轴额外支持腾空重力 `-58.8 m/s²` + 落地降阶预测器 `pid=5`）。
+   - **位置（列 1..3）**：基于已解码速度做运动学耦合预测，128 帧块自适应选择 `{SubstepQuad(2ms子步二次积分), Trapezoidal, AdamsMoulton3, Poly3}`。
+   - **`speedKmh`（列 11）**：优先利用 `f32(speed) * 3.6` 与 `f32_sqrt(vx²+vy²+vz²)` 的代数耦合（通常 `0` 或 `±1 ULP`），否则精确 Float64 回退。
+   - **`driftGauge`（列 13）**：`f32` 基值（块自适应 `{Poly1, Poly2, LocalAdaptive}`）+ 针对非精确 `f32` 帧的稀疏尾随零裁剪 Float64 ULP 修正。
+   - **`exceedGauge`（列 18）**：自动识别 `f32`/`f64`，2 阶多项式预测。
+   - **可选扩展**：`car.meta.webFrames`（`steerAngle` 6 位定点 2 阶差分、`flags`/`reserved` 经 24 列期望值异或后稀疏变点编码）、`ksvx/v1.1` `frameEvents`（稀疏非空步 + 1 字节事件包 + 64-bit 差分时间戳）、`inputLog`（与帧掩码一致时 1-bit 省略）。
+3. **残差流拆分 (`DeltaCls + SignXor + Top1 + Tail`)**：
+   - 每个连续列的有符号有序整数 ULP 残差 `d` 拆为：`dCls[i] = zigzag(bitlen(|d[i]|) - prevCls)`（1 字节/帧，进 `structRaw`）、相邻异或符号位流 `signXor`（进 `structRaw`）、次高位 `top1` 比特流（进 `structRaw`），以及纯低位尾数 `cls - 2` 比特（`cls >= 3` 时按 LSB-first 紧密写入未压缩的 `tailBuf`）。

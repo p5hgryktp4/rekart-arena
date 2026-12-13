@@ -207,7 +207,6 @@ export function computeStarInvitationalSnapshot(
 
 export const REGISTRATION_RULES_SUMMARY = Object.freeze(ZH.leaderboard.registrationRules);
 export const SEASON_PHASES = Object.freeze(ZH.seasonPhases);
-export const ENGINES = Object.freeze(ZH.engines);
 export const TAS_FILTERS = Object.freeze(ZH.tasFilters);
 export const ALL_TIME_TRIAL_BOARDS = Object.freeze(ZH.timeTrialBoards);
 export const ALL_BATTLE_BOARDS = Object.freeze(ZH.battleBoards);

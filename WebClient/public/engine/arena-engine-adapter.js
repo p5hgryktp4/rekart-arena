@@ -592,6 +592,7 @@ export async function createArenaEngine(options = {}) {
   let obstacleTimeMs = 0;
   let lastObstacleVisualEvalMs = -1;
   let resolvedVehicleSpec = null;
+  let lastStepDtMs = ARENA_STEP_DT_MS;
 
   function ensureLocalQueryEngine() {
     if (!staticGeometry) return null;
@@ -791,6 +792,9 @@ export async function createArenaEngine(options = {}) {
         rawCtxKart,
         kartMeta
       );
+      if (initOpts && Number.isFinite(Number(initOpts.stepDtMs)) && Number(initOpts.stepDtMs) > 0) {
+        lastStepDtMs = Math.trunc(Number(initOpts.stepDtMs));
+      }
       if (initOpts && initOpts.routeSections && !staticGeometry) {
         staticGeometry = initOpts;
       }
@@ -835,11 +839,12 @@ export async function createArenaEngine(options = {}) {
       if (typeof b.reset === "function") {
         b.reset(resetOpts);
       }
-      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: ARENA_STEP_DT_MS });
+      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: lastStepDtMs });
     },
     step(dtMs = ARENA_STEP_DT_MS, inputMask7Bit = 0, stepOpts = {}) {
       const b = requireBackend();
       const stepDt = Number(dtMs) > 0 ? Math.trunc(Number(dtMs)) : ARENA_STEP_DT_MS;
+      lastStepDtMs = stepDt;
       const explicitMirror = stepOpts && stepOpts.mirrorX !== undefined;
       let mirrorX = explicitMirror ? Boolean(stepOpts.mirrorX) : false;
       if (!explicitMirror) {
@@ -864,6 +869,9 @@ export async function createArenaEngine(options = {}) {
           ? { finished: stepOpts.finished, mirrorX }
           : (mirrorX ? { mirrorX: true } : undefined),
       );
+      if (stepOpts && Number.isFinite(Number(stepOpts.steer))) {
+        decodedInput.steer = Math.max(-1, Math.min(1, Number(stepOpts.steer)));
+      }
       if (stepOpts && Array.isArray(stepOpts.actionEvents)) {
         decodedInput.actionEvents = stepOpts.actionEvents;
       }
@@ -902,7 +910,7 @@ export async function createArenaEngine(options = {}) {
     },
     snapshot() {
       const b = requireBackend();
-      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: ARENA_STEP_DT_MS });
+      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: lastStepDtMs });
     },
     // Arena v3 read-only geometry query primitives (native Z-up; supports all-hits, multi-layer, non-ray, dynamic obstacles & semantics)
     getDynamicWorld,

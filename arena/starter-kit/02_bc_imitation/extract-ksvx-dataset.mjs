@@ -40,7 +40,7 @@ import {
   orientationWxyzToBasis,
   rolloutEngineFromKsvx,
 } from "../../verify-physics/compare-ksvx.mjs";
-import { parseKsvxText } from "../../verify-physics/ksvx-codec.mjs";
+import { parseKsvxBytes } from "../../verify-physics/ksvx-codec.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -308,7 +308,7 @@ export async function extractDatasetFromKsvx({
 
   for (let fileIdx = 0; fileIdx < files.length; fileIdx += 1) {
     const filePath = files[fileIdx];
-    const parsed = parseKsvxText(fs.readFileSync(filePath, "utf8"));
+    const parsed = parseKsvxBytes(fs.readFileSync(filePath));
     if (!parsed.ok || !parsed.doc) {
       throw new Error(`Invalid .ksvx "${filePath}": ${(parsed.errors || []).join("; ")}`);
     }

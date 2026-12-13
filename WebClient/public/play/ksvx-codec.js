@@ -28,7 +28,30 @@ export const KSVX_SCHEMA = `ksvx/v${KSVX_SCHEMA_MAJOR}.${KSVX_SCHEMA_MINOR}`;
 export const KSVX_SCHEMA_V1_1 = `ksvx/v${KSVX_SCHEMA_MAJOR}.1`;
 export const KSVX_FILE_EXTENSION = ".ksvx";
 export const KSVX_MIME_TYPE = "application/vnd.rekart.ksvx+json";
+export const KSVX_BIN_MAGIC = "KXB1";
+export const KSVX_BIN_MIME_TYPE = "application/vnd.rekart.ksvx";
 export const LEGACY_REPLAY_SCHEMAS = Object.freeze(["rekart-arena-replay/v1"]);
+
+/**
+ * Pure zero-dependency magic check distinguishing compressed binary `.ksvx`
+ * (`KXB1` Tier-1 lossless container) from UTF-8 JSON `.ksvx` payloads.
+ */
+export function isKsvxBinaryBytes(input) {
+  let bytes = null;
+  if (input instanceof Uint8Array) bytes = input;
+  else if (input instanceof ArrayBuffer) bytes = new Uint8Array(input);
+  else if (ArrayBuffer.isView(input)) {
+    bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  return Boolean(
+    bytes &&
+      bytes.byteLength >= 4 &&
+      bytes[0] === 0x4b && // 'K'
+      bytes[1] === 0x58 && // 'X'
+      bytes[2] === 0x42 && // 'B'
+      bytes[3] === 0x31,   // '1'
+  );
+}
 
 const KSVX_SCHEMA_RX = /^ksvx\/v([1-9]\d*)(?:\.(0|[1-9]\d*))?$/;
 
@@ -203,7 +226,7 @@ export function hasNonTrivialKsvxFrameEvents(frameEvents, masks = null) {
 export const KSVX_LIMITS = Object.freeze({
   maxFileBytes: 32 * 1024 * 1024,
   maxCars: 8,
-  maxFramesPerCar: 300_000,
+  maxFramesPerCar: 400_000,
   minStepDtMs: 1e-4,
   maxStepDtMs: 60_000,
   validModes: Object.freeze(["tt", "battle", "ghost"]),

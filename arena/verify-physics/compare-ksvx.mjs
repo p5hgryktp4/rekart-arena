@@ -50,7 +50,9 @@ import {
   KSVX_SCHEMA,
   buildGhostComparisonKsvx,
   compareKsvxCars,
+  encodeKsvxBinary,
   extractInputTimelineFromKsvxCar,
+  parseKsvxBytes,
   parseKsvxText,
   serializeKsvxDoc,
   summarizeKsvxDoc,
@@ -509,11 +511,13 @@ export async function compareKsvx({
   byoaPackDir = null,
   tolerance = 0,
   emitGhostKsvxPath = null,
+  emitBinary = true,
   outReportPath = null,
 } = {}) {
-  const refCheck = parseKsvxText(
-    typeof referenceDoc === "string" ? referenceDoc : JSON.stringify(referenceDoc)
-  );
+  const refCheck =
+    referenceDoc instanceof Uint8Array || referenceDoc instanceof ArrayBuffer || typeof referenceDoc === "string"
+      ? parseKsvxBytes(referenceDoc)
+      : parseKsvxText(JSON.stringify(referenceDoc));
   if (!refCheck.ok) {
     throw new Error(`Invalid reference .ksvx: ${refCheck.errors.join("; ")}`);
   }
@@ -529,9 +533,10 @@ export async function compareKsvx({
 
   // Mode 1: Direct `.ksvx` vs `.ksvx` diff
   if (candidateDoc) {
-    const candCheck = parseKsvxText(
-      typeof candidateDoc === "string" ? candidateDoc : JSON.stringify(candidateDoc)
-    );
+    const candCheck =
+      candidateDoc instanceof Uint8Array || candidateDoc instanceof ArrayBuffer || typeof candidateDoc === "string"
+        ? parseKsvxBytes(candidateDoc)
+        : parseKsvxText(JSON.stringify(candidateDoc));
     if (!candCheck.ok) {
       throw new Error(`Invalid candidate .ksvx: ${candCheck.errors.join("; ")}`);
     }
@@ -624,7 +629,14 @@ export async function compareKsvx({
       candidateCars: ghostCandidates,
     });
     if (emitGhostKsvxPath) {
-      emittedGhostPath = writeTextFile(emitGhostKsvxPath, serializeKsvxDoc(ghostKsvxDoc));
+      if (emitBinary) {
+        const resolved = path.resolve(emitGhostKsvxPath);
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        fs.writeFileSync(resolved, encodeKsvxBinary(ghostKsvxDoc));
+        emittedGhostPath = resolved;
+      } else {
+        emittedGhostPath = writeTextFile(emitGhostKsvxPath, serializeKsvxDoc(ghostKsvxDoc));
+      }
     }
   }
 
@@ -716,9 +728,9 @@ export async function compareKsvxSuite({
   }
   const cases = [];
   for (const filePath of files) {
-    const refText = fs.readFileSync(filePath, "utf8");
+    const refRaw = fs.readFileSync(filePath);
     const res = await compareKsvx({
-      referenceDoc: refText,
+      referenceDoc: refRaw,
       runRekart,
       compareEnginePath,
       compareEngineModule,
@@ -811,6 +823,7 @@ function parseCliArgs(argv) {
     noRekart: false,
     tolerance: 0,
     emitGhostKsvx: "",
+    binary: true,
     out: "",
     json: false,
     help: false,
@@ -827,6 +840,8 @@ function parseCliArgs(argv) {
     else if (a === "--no-rekart") opts.noRekart = true;
     else if (a === "--tolerance" && argv[i + 1]) opts.tolerance = Number(argv[++i]);
     else if (a === "--emit-ghost-ksvx" && argv[i + 1]) opts.emitGhostKsvx = argv[++i];
+    else if (a === "--binary") opts.binary = true;
+    else if (a === "--ksvx-json") opts.binary = false;
     else if (a === "--out" && argv[i + 1]) opts.out = argv[++i];
     else if (a === "--json") opts.json = true;
     else if (a === "--help" || a === "-h") opts.help = true;
@@ -862,7 +877,9 @@ async function runCli() {
         "  --compare-engine <file.mjs>   External engine adapter exporting createSession(opts) (alias: --compare-kartsim)",
         "  --no-rekart                   Skip ReKart rollout when evaluating --compare-engine alone",
         "  --tolerance <num>             Numeric pass tolerance (default: 0)",
-        "  --emit-ghost-ksvx <out.ksvx>  Export multi-car ghost .ksvx for visual 3D Replay Studio diffing",
+        "  --emit-ghost-ksvx <out.ksvx>  Export multi-car ghost .ksvx (compact KXB1 binary by default)",
+        "  --ksvx-json                   Write --emit-ghost-ksvx as UTF-8 JSON instead of KXB1 binary",
+        "  --binary                      Explicitly request KXB1 binary for --emit-ghost-ksvx (default)",
         "  --out <report.json>           Write structured JSON comparison report",
         "  --json                        Print machine-readable JSON output",
       ].join("\n")
@@ -888,11 +905,11 @@ async function runCli() {
     return;
   }
 
-  const refText = fs.readFileSync(path.resolve(opts.ref), "utf8");
-  const candText = opts.candidate ? fs.readFileSync(path.resolve(opts.candidate), "utf8") : null;
+  const refRaw = fs.readFileSync(path.resolve(opts.ref));
+  const candRaw = opts.candidate ? fs.readFileSync(path.resolve(opts.candidate)) : null;
   const result = await compareKsvx({
-    referenceDoc: refText,
-    candidateDoc: candText,
+    referenceDoc: refRaw,
+    candidateDoc: candRaw,
     referenceCarIndex: opts.refCar,
     candidateCarIndex: opts.candidateCar,
     runRekart: !opts.noRekart,
@@ -900,6 +917,7 @@ async function runCli() {
     byoaPackDir: opts.byoaPack || null,
     tolerance: opts.tolerance,
     emitGhostKsvxPath: opts.emitGhostKsvx || null,
+    emitBinary: opts.binary,
     outReportPath: opts.out || null,
   });
 

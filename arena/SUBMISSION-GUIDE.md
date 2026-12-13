@@ -161,17 +161,38 @@ my_submission/
 | 字段 | 要求 |
 |---|---|
 | `schema` | 固定 `"rekart-arena-submission/v2"` |
+| `submissionKind` | 可选，默认 `"model"`（16 ms 闭环 AI 模型）；若为 `"tas"` 则为**不限频率开环 TAS 键序提交**（仅限计时赛，直接提交 `.ksvx` 键序，无需 `sampler`/`model.onnx`） |
 | `team` | 1–64 字符，须以字母或数字开头，仅允许 `[a-zA-Z0-9._-]` 且不可含 `..` |
 | `engineId` | `"rekart_phys"`（主榜）或 `"kartsim"`（独立分榜，严禁混排） |
 | `kartId` | 官方合法车型编号（字符串）；严禁内联任何自定义车辆物理参数对象 |
-| `stepDtMs` | 固定 `16`（`62.5 Hz`） |
+| `stepDtMs` | 闭环模型固定 `16`（`62.5 Hz`）；原生 TAS（`submissionKind: "tas"`）不限频率，可为任意正整数毫秒 `1..500` 或 `null`（变步长） |
+| `dualBoostAuto` | 可选布尔值；对应原版游戏内「自动双喷」开关（`true` 自动 / `false` 手动，缺省采用车辆默认） |
 | `speedTier` | 固定 `"official_default"` |
-| `sampler` | `{ "path": "sampler.mjs" \| "sampler.wasm", "format": "mjs" \| "wasi" \| "wasm" }` |
-| `model` | `{ "path": "model.onnx", "opset": 17..21, "obsInputs"?: [...], "statePairs"?: [...], "precomputePath"?: "precompute.onnx" }` |
+| `sampler` | 闭环模型必选：`{ "path": "sampler.mjs" \| "sampler.wasm", "format": "mjs" \| "wasi" \| "wasm" }`（原生 TAS 省略） |
+| `model` | 闭环模型必选：`{ "path": "model.onnx", "opset": 17..21, "obsInputs"?: [...], "statePairs"?: [...], "precomputePath"?: "precompute.onnx" }`（原生 TAS 省略） |
 | `precomputeModel` | 可选：`{ "path": "precompute.onnx", "opset": 17..21 }`（每条赛道开赛前仅运行 1 次） |
-| `obsBytes` | 单步所有观测输入张量按**原生 dtype** 合计的字节数（`1 .. 262144`，即 `<= 256 KB`；如 `uint8` 按 1 B/元素计，不强转 FP32） |
-| `hiddenStateBytes` | 可选循环隐状态所有张量总字节数（`0 .. 65536`，即 `<= 64 KB`；支持 3D GRU 与 LSTM `(h, c)` 多张量状态） |
-| `declaredTas` | 可选布尔值；若为 `true`，计时赛直接标记为 `TAS` |
+| `obsBytes` | 闭环模型必选：单步所有观测输入张量按**原生 dtype** 合计的字节数（`1 .. 262144`，即 `<= 256 KB`） |
+| `hiddenStateBytes` | 闭环模型必选：循环隐状态总字节数（`0 .. 65536`，即 `<= 64 KB`） |
+| `replay` / `tracks` | 原生 TAS（`submissionKind: "tas"`）必选其一：`replay` 为单图 `.ksvx` 相对路径（或 `{ path, trackId? }`），`tracks` 为多图 `{ [trackId]: "replays/<id>.ksvx" }` 映射（上限 64 条） |
+| `declaredTas` | 可选布尔值；闭环模型设为 `true` 时直接标记为 `TAS`；原生 TAS 强制为 `true` |
+
+### 2.1 原生不限频率 TAS 键序提交（仅计时赛）
+
+闭环 AI 统一锁定 `16 ms`（`62.5 Hz`）以保证模型间及 8 车对抗的公平锁步；开环 **TAS 键序不限制频率**，且无需套壳伪造 `model.onnx`：
+
+```sh
+# 从已验证的 .ksvx（支持固定 8 ms / 1 ms 或变步长 + 帧内多边沿 actionEvents）一键装配 TAS 提交包
+node arena/cli/rekart-arena.mjs prepare \
+  --tas ./my_run.ksvx \
+  --team my-team \
+  --out ./my_tas_sub \
+  --verify
+```
+
+- **自由频率与子帧边沿**：支持任意正整数毫秒 `dtMs ∈ [1, 500]`（含 `8 ms / 125 Hz`、`1 ms / 1000 Hz` 及逐 tick 变步长 `variable`），并原生支持 `ksvx/v1.1` 帧内有序 `actionEvents`（如单 tick 断位双喷 `[2:F, 2:T]`、同帧氮气触发）。
+- **防滥用安全护栏**：单图总模拟时长 `<= 384,000 ms`、总步数 `<= 384,000`、单 tick `actionEvents <= 16`、单图墙钟超时 `<= 30 s`、整包 `<= 64 MB`。
+- **零信任重算**：评测机仅提取 `.ksvx` 中的输入序列（`dtMs` / `mask` / `actionEvents`）与合法游戏内选项（`dualBoostAuto`），完全忽略文件中的位姿/成绩，在官方 `rekart_phys.wasm` + 官方赛道与车辆参数上从头重算计时。
+- **榜单隔离**：仅允许提交至计时赛榜单（`single_tt` / `weekly_tt` / `classic_tt` / `hard_tt` / `all_tt`），严禁进入 8 车对抗赛（`battle_*`，报错 `TAS_BATTLE_FORBIDDEN`）；在计时赛榜单上独立记为 `TAS`（并展示实际频率），不覆盖同队的 `AI` 成绩。
 
 ---
 

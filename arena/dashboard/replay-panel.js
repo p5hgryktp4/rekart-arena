@@ -1034,11 +1034,11 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       if (configData && configData.packDir) qs.set("pack", configData.packDir);
       let res;
       if (isKsvx) {
-        const text = await file.text();
+        const buf = await file.arrayBuffer();
         res = await fetch(`/api/replays/import-ksvx?${qs.toString()}`, {
           method: "POST",
-          headers: { "Content-Type": "application/vnd.rekart.ksvx+json; charset=utf-8" },
-          body: text,
+          headers: { "Content-Type": "application/vnd.rekart.ksvx" },
+          body: buf,
         });
       } else {
         const buf = await file.arrayBuffer();

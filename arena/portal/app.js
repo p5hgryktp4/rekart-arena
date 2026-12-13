@@ -97,22 +97,47 @@ function renderQqGroupControl(siteConfig, t, { variant = "btn" } = {}) {
       : variant === "text"
         ? "inline-qq-link"
         : variant === "inline"
-          ? "card-link community-qq-link"
-          : "btn btn-qq";
+          ? "card-link"
+          : "btn";
   if (qqUrl && isSafeExternalHttpUrl(qqUrl)) {
     return extLink(qqUrl, esc(label), cls);
   }
   return `<button type="button" class="${esc(cls)}" data-copy-qq="${esc(qq)}" title="${esc(t.common.copy)}">${esc(label)}</button>`;
 }
 
+function renderDiscordControl(siteConfig, t, { variant = "btn", label = "" } = {}) {
+  const url = siteConfig && siteConfig.discordUrl ? String(siteConfig.discordUrl).trim() : "";
+  if (!url || !isSafeExternalHttpUrl(url)) return "";
+  const text = label || (
+    variant === "footer" || variant === "text" || variant === "hero"
+      ? t.common.discordShort
+      : (t.common.discordBtn || t.common.discordShort)
+  );
+  const cls = variant === "footer"
+    ? "footer-comm-btn"
+    : variant === "hero"
+      ? "hero-comm-pill"
+      : variant === "text"
+        ? ""
+        : variant === "inline"
+          ? "card-link"
+          : "btn";
+  return extLink(url, esc(text), cls);
+}
+
+function renderCommunityControls(siteConfig, t, { variant = "btn", discordLabel = "" } = {}) {
+  return `${renderQqGroupControl(siteConfig, t, { variant })}${renderDiscordControl(siteConfig, t, { variant, label: discordLabel })}`;
+}
+
 function renderCommunityChannelLinks(siteConfig, t, githubLabel, orSep, discordLabel) {
   const parts = [extLink(siteConfig.discussionsUrl, esc(githubLabel))];
-  if (siteConfig.discordUrl) {
-    parts.push(extLink(siteConfig.discordUrl, esc(discordLabel)));
-  }
   const qqInline = renderQqGroupControl(siteConfig, t, { variant: "text" });
   if (qqInline) {
     parts.push(qqInline);
+  }
+  const discordInline = renderDiscordControl(siteConfig, t, { variant: "text", label: discordLabel });
+  if (discordInline) {
+    parts.push(discordInline);
   }
   if (parts.length === 1) return parts[0];
   if (parts.length === 2) return `${parts[0]}${esc(orSep)}${parts[1]}`;
@@ -368,6 +393,179 @@ function formatRaceTimeMs(ms) {
   return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
 }
 
+const API_TO_PORTAL_BOARD_ID = Object.freeze({
+  single_tt: "tt_single",
+  weekly_tt: "tt_weekly_3",
+  classic_tt: "tt_classic_12",
+  hard_tt: "tt_hard_19",
+  all_tt: "tt_all_141",
+  battle_single: "battle_single",
+  battle_classic: "battle_classic_12",
+  battle_hard: "battle_hard_19",
+});
+
+const VALID_PORTAL_BOARD_IDS = new Set(Object.values(API_TO_PORTAL_BOARD_ID));
+const SAFE_TRACK_PARAM_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/;
+
+function formatHighlightUtc8Short(iso) {
+  const ts = Date.parse(String(iso || ""));
+  if (!Number.isFinite(ts)) return "";
+  const d = new Date(ts + 8 * 3600 * 1000);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mi = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${mm}/${dd} ${hh}:${mi}`;
+}
+
+function resolveHighlightTrackName(trackPools, trackId, locale) {
+  const clean = String(trackId || "").trim();
+  if (!clean) return "";
+  if (trackPools && trackPools.singleTrack && trackPools.singleTrack.id === clean) {
+    return getLocalizedTrackName(trackPools.singleTrack, locale);
+  }
+  const details =
+    trackPools && trackPools.allNormalRaceTracks && Array.isArray(trackPools.allNormalRaceTracks.details)
+      ? trackPools.allNormalRaceTracks.details
+      : [];
+  const hit = details.find((tr) => tr && tr.id === clean);
+  if (hit) return getLocalizedTrackName(hit, locale);
+  if (clean === "village_R01") {
+    return locale === "en" ? "Village Expressway" : locale === "ko" ? "빌리지 고가의 질주" : "城镇 高速公路";
+  }
+  return clean;
+}
+
+function resolveRecordFeedTone(kind) {
+  if (kind === "crown_change" || kind === "record_broken") return "amber";
+  if (kind === "podium_entry" || kind === "tier_challenger") return "emerald";
+  return "cobalt";
+}
+
+function buildRecordDeepLinkHref(portalBoard, trackId) {
+  const params = new URLSearchParams({ board: portalBoard });
+  if (portalBoard === "tt_single" && trackId) {
+    params.set("track", trackId);
+  }
+  return `#/leaderboard?${params.toString()}`;
+}
+
+function renderRecordFeedStrip(state, siteConfig, t, { variant = "home" } = {}) {
+  const rf = t && t.recordFeed;
+  if (!rf) return "";
+  const isHome = variant === "home";
+  const maxItems = isHome ? 3 : 4;
+  const rawItems = Array.isArray(state && state.highlights) ? state.highlights : [];
+  const items = rawItems.slice(0, maxItems);
+  const tiers = Array.isArray(t.tiers) ? t.tiers : [];
+  const tierById = new Map(tiers.map((tier) => [tier.id, tier]));
+  const trackPools = (state && state.trackPools) || null;
+  const discordChannelUrl =
+    (siteConfig && siteConfig.discordRecordsUrl) || (siteConfig && siteConfig.discordUrl) || "";
+  const hasWarmupItem = items.some((it) => it && it.warmupRankOnly === true);
+  const sectionId = isHome ? "homeRecordFeed" : "leaderboardRecordFeed";
+
+  const cardsHtml =
+    items.length > 0
+      ? `
+        <div class="record-feed-grid${isHome ? " is-home" : " is-leaderboard"}" role="list">
+          ${items
+            .map((item) => {
+              const kind = String(item.kind || "record_broken");
+              const tone = resolveRecordFeedTone(kind);
+              const kindLabel = (rf.kinds && rf.kinds[kind]) || kind;
+              const portalBoard =
+                (item.portalBoard && VALID_PORTAL_BOARD_IDS.has(item.portalBoard) && item.portalBoard) ||
+                API_TO_PORTAL_BOARD_ID[item.board] ||
+                "tt_single";
+              const trackId = portalBoard === "tt_single" ? String(item.trackId || "village_R01") : "";
+              const href = buildRecordDeepLinkHref(portalBoard, trackId);
+              const boardShort = (rf.boards && rf.boards[item.board]) || item.board || "";
+              const trackLabel = trackId ? resolveHighlightTrackName(trackPools, trackId, t.locale) : "";
+              const boardContext = trackLabel ? `${boardShort} · ${trackLabel}` : boardShort;
+              const tag = String(item.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+              const tierObj = tierById.get(item.tier) || null;
+              const rankNum = Number.isFinite(Number(item.rank)) ? Math.max(1, Math.trunc(Number(item.rank))) : 1;
+              const showTime =
+                item.warmupRankOnly !== true &&
+                Number.isFinite(Number(item.finishTimeMs)) &&
+                Number(item.finishTimeMs) > 0;
+              const deltaMs =
+                showTime && Number.isFinite(Number(item.improvementMs)) && Number(item.improvementMs) > 0
+                  ? Math.round(Number(item.improvementMs))
+                  : 0;
+              const timeStr = showTime ? formatRaceTimeMs(item.finishTimeMs) : "";
+              const deltaStr = deltaMs > 0 ? `-${(deltaMs / 1000).toFixed(3)}s` : "";
+              const stamp = formatHighlightUtc8Short(item.evaluatedAt);
+              const prevLeader = item.previousLeaderTeam ? String(item.previousLeaderTeam) : "";
+              const bonusCount = Array.isArray(item.syncedTrackRecords) ? item.syncedTrackRecords.length : 0;
+
+              const metricHtml = showTime
+                ? `<span class="record-feed-time">${esc(timeStr)}</span>${deltaStr ? `<span class="record-feed-delta">${esc(deltaStr)}</span>` : ""}`
+                : `<span class="record-feed-rank">#${rankNum}</span>${tierObj ? `<span class="record-feed-tier" style="--tier-color: ${esc(tierObj.color)};">${esc(tierObj.label)}</span>` : ""}`;
+
+              const subParts = [];
+              if (prevLeader) subParts.push(esc(rf.overtookFmt(prevLeader)));
+              if (bonusCount > 0) subParts.push(`<span class="record-feed-bonus">${esc(rf.bonusTracksFmt(bonusCount))}</span>`);
+
+              return `
+                <a
+                  class="record-feed-item tone-${esc(tone)}"
+                  role="listitem"
+                  href="${esc(href)}"
+                  data-record-board="${esc(portalBoard)}"${trackId ? ` data-record-track="${esc(trackId)}"` : ""}
+                >
+                  <div class="record-feed-item-top">
+                    <span class="record-feed-badge tone-${esc(tone)}">${esc(kindLabel)}</span>
+                    <span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(tag)}</span>
+                    ${stamp ? `<span class="record-feed-stamp">${esc(stamp)}</span>` : ""}
+                  </div>
+                  <div class="record-feed-item-main">
+                    <div class="record-feed-subject">
+                      <code class="record-feed-team">${esc(item.team || "")}</code>
+                      <span class="record-feed-board">${esc(boardContext)}</span>
+                    </div>
+                    <div class="record-feed-metric">${metricHtml}</div>
+                  </div>
+                  ${subParts.length > 0 ? `<div class="record-feed-sub">${subParts.join(" · ")}</div>` : ""}
+                </a>`;
+            })
+            .join("")}
+        </div>`
+      : `<p class="record-feed-empty">${esc(rf.empty)}</p>`;
+
+  const innerHtml = `
+    <div class="record-feed-head">
+      <div class="record-feed-title-wrap">
+        <span class="record-feed-dot" aria-hidden="true"></span>
+        <h2 class="record-feed-title">${esc(rf.title)}</h2>
+        ${hasWarmupItem ? `<span class="record-feed-warmup-pill">${esc(rf.warmupNote)}</span>` : ""}
+      </div>
+      <div class="record-feed-links">
+        ${discordChannelUrl ? extLink(discordChannelUrl, esc(rf.discordLink), "record-feed-link") : ""}
+        ${isHome ? `<a class="record-feed-link" href="#/leaderboard">${esc(rf.viewBoardsLink)}</a>` : ""}
+      </div>
+    </div>
+    ${cardsHtml}
+  `;
+
+  if (isHome) {
+    return `
+      <section class="record-feed-band${items.length === 0 ? " is-empty" : ""}" id="${sectionId}" aria-label="${esc(rf.title)}">
+        <div class="container">
+          ${innerHtml}
+        </div>
+      </section>
+    `;
+  }
+
+  return `
+    <section class="section record-feed-panel${items.length === 0 ? " is-empty" : ""}" id="${sectionId}" aria-label="${esc(rf.title)}">
+      ${innerHtml}
+    </section>
+  `;
+}
+
 /**
  * Resolve a submission kartId into its official display name from the committed
  * `kart-names.json` catalog (`arena/portal/kart-names.json`, generated by
@@ -451,6 +649,23 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         const rankNum = Number.isFinite(parsedRank) && Math.trunc(parsedRank) >= 1 ? Math.trunc(parsedRank) : idx + 1;
         const tierObj = tierById.get(row.tier) || tiers[tiers.length - 1] || { id: row.tier || "bronze", label: row.tier || "", color: "#94a3b8" };
         const tag = String(row.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+        let tagDisplay = tag;
+        if (tag === "TAS" && row.tasTiming && typeof row.tasTiming === "object") {
+          const tt = row.tasTiming;
+          if (tt.timingMode === "variable" || tt.stepDtMs === null) {
+            const effHz = Number(tt.effectiveSampleRateHz);
+            tagDisplay = Number.isFinite(effHz) && effHz > 0 ? `TAS · var (~${Math.round(effHz)}Hz)` : "TAS · var";
+          } else {
+            const dt = Number(tt.stepDtMs);
+            const hz = Number.isFinite(Number(tt.sampleRateHz)) && Number(tt.sampleRateHz) > 0
+              ? Number(tt.sampleRateHz)
+              : (Number.isFinite(dt) && dt > 0 ? 1000 / dt : NaN);
+            if (Number.isFinite(hz) && hz > 0) {
+              const rounded = Math.round(hz * 10) / 10;
+              tagDisplay = `TAS · ${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}Hz`;
+            }
+          }
+        }
         const rowTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
         const isMine = row.isMine === true || (Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey));
         const hasFinishTime = Number.isFinite(Number(row.finishTimeMs)) && Number(row.finishTimeMs) > 0;
@@ -474,7 +689,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <td class="lb-team-cell"><code>${esc(row.team || "")}</code></td>
                 <td class="lb-kart-cell">${kartCellHtml}</td>
                 <td class="lb-time-cell">${timeCellHtml}</td>
-                <td><span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(tag)}</span></td>
+                <td><span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(tagDisplay)}</span></td>
               </tr>`;
       }).join("")
     : `
@@ -802,17 +1017,27 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
       </div>
   `;
 
-  const signupFirst = stage !== "phase1" || teams.length === 0;
+  const registerOpen =
+    state && typeof state.registerCardOpen === "boolean"
+      ? state.registerCardOpen
+      : Boolean(
+          oauthSession ||
+            authNotice ||
+            emailOtpStep === "verify" ||
+            (issuedToken && issuedToken.apiToken)
+        );
   const registerCardHtml = `
-      <div class="card register-card" id="teamRegisterCard">
-        <div class="section-header register-card-head">
-          <div>
-            <h3 class="register-title">${esc(hideSignupChrome ? lb.registerMyTeamsTitle : lb.registerTitle)}</h3>
-            ${hideSignupChrome ? "" : `<p class="section-sub">${esc(lb.registerSub)}</p>`}
+      <details class="portal-disclosure register-disclosure" id="teamRegisterCard"${registerOpen ? " open" : ""}>
+        <summary class="portal-disclosure-summary">
+          <div class="portal-disclosure-head">
+            <span class="portal-disclosure-title">${esc(hideSignupChrome ? lb.registerMyTeamsTitle : lb.registerTitle)}</span>
           </div>
-        </div>
+          <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="portal-disclosure-body register-disclosure-body">
 
         ${hideSignupChrome ? "" : `
+          <p class="register-disclosure-sub">${esc(lb.registerSub)}</p>
           <div class="privacy-note" id="regPrivacyNote" role="note">
             <strong>${esc(lb.registerPrivacyTitle)}${colon}</strong>${esc(lb.registerPrivacyBody)}
           </div>
@@ -975,12 +1200,14 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
             </div>
           </div>
         ` : ""}
-      </div>
+        </div>
+      </details>
   `;
 
   return `
     <section class="section" id="registeredTeamsSection">
-      ${signupFirst ? `${registerCardHtml}${rosterHtml}` : `${rosterHtml}${registerCardHtml}`}
+      ${rosterHtml}
+      ${registerCardHtml}
     </section>
   `;
 }
@@ -1020,7 +1247,7 @@ function renderLeaderboardView(state, siteConfig, t) {
     </section>
 
     <div class="container page-body">
-      ${!started ? renderRegisteredTeamsSection(state, siteConfig, t) : ""}
+      ${renderRecordFeedStrip(state, siteConfig, t, { variant: "leaderboard" })}
 
       ${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
         collapsible: !started,
@@ -1039,21 +1266,7 @@ function renderLeaderboardView(state, siteConfig, t) {
         kartNames: state.kartNames,
       })}
 
-      ${started ? renderRegisteredTeamsSection(state, siteConfig, t) : ""}
-
-      ${lb.submitGuide ? `
-        <section class="section" id="leaderboardSubmitGuide">
-          <div class="card submit-guide-card" role="note">
-            <h2 class="submit-guide-title">${esc(lb.submitGuide.title)}</h2>
-            <p class="submit-guide-body">${esc(lb.submitGuide.body)}</p>
-            <div class="submit-guide-links">
-              <a class="card-link" href="#/quickstart?tab=model" data-preset-guide-tab="model" data-scroll-target="aiPromptSection">${esc(lb.submitGuide.promptLink)}</a>
-              <a class="card-link" href="#/security">${esc(lb.submitGuide.securityLink)}</a>
-              ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(lb.submitGuide.guideLink), "card-link")}
-            </div>
-          </div>
-        </section>
-      ` : ""}
+      ${renderRegisteredTeamsSection(state, siteConfig, t)}
 
       <div class="doc-banner">
         ${esc(lb.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/api/worker.mjs"), esc(lb.docBannerGatewayLink))}${esc(lb.docBannerAnd)}${extLink(siteConfig.repoBlob("arena/cli/rekart-arena-register.mjs"), esc(lb.docBannerCliLink))}${esc(lb.docBannerEnd)}
@@ -1441,8 +1654,7 @@ function renderOverviewView(state, siteConfig, t) {
             </div>
             ${(siteConfig.qqGroup || siteConfig.discordUrl) ? `
               <div class="hero-comm-strip">
-                ${renderQqGroupControl(siteConfig, t, { variant: "hero" })}
-                ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(h.ctaDiscord), "hero-comm-pill") : ""}
+                ${renderCommunityControls(siteConfig, t, { variant: "hero", discordLabel: h.ctaDiscord })}
               </div>
             ` : ""}
           </div>
@@ -1450,6 +1662,8 @@ function renderOverviewView(state, siteConfig, t) {
         </div>
       </div>
     </section>
+
+    ${renderRecordFeedStrip(state, siteConfig, t, { variant: "home" })}
 
     ${renderHomeTracksSplitSection(t)}
 
@@ -1643,7 +1857,7 @@ function renderSpeedTrackCatalogSection(state, t, options = null) {
               ${renderSpeedCatalogCardsHtml(filtered, themesMap, t)}
             </div>
           ` : `
-            <div class="catalog-loading" id="catalogGridWrap">${esc(t.meta.bootLoading)}</div>
+            <div class="catalog-loading" id="catalogGridWrap">${esc(r.catalogLoading)}</div>
           `}
         </div>
       </details>
@@ -1895,36 +2109,6 @@ function renderQuickstartFlowSvg(t) {
   return renderStepFlowStrip("quickstartFlowSvg", t.quickstart.flowAria, t.quickstart.flowSteps, "blue");
 }
 
-function renderKartsimMigrationSection(id, actionHtml, t, options = null) {
-  const m = t.quickstart.migration;
-  const insideDisclosure = Boolean(options && options.insideDisclosure);
-  return `
-    <section class="${insideDisclosure ? "disclosure-inner-section" : "section"}" id="${esc(id)}">
-      ${insideDisclosure ? "" : `
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">${esc(m.title)}</h2>
-            <p class="section-sub">${esc(m.summary)}</p>
-          </div>
-          ${actionHtml}
-        </div>
-      `}
-      <div class="grid-3">
-        ${m.reasons.map((item, idx) => `
-          <article class="card">
-            <div class="step-head">
-              <span class="step-num">${idx + 1}</span>
-              <h3>${esc(item.title)}</h3>
-            </div>
-            <p>${esc(item.body)}</p>
-          </article>
-        `).join("")}
-      </div>
-      ${insideDisclosure && actionHtml ? `<div class="disclosure-footer-link">${actionHtml}</div>` : ""}
-    </section>
-  `;
-}
-
 function renderWorkbenchChartSvg(tpl) {
   const kind = (tpl && tpl.curveKind) || "rl";
   const pct = Math.max(0, Math.min(100, Number(tpl && tpl.progressPct) || 68));
@@ -2092,8 +2276,13 @@ function renderWorkbenchPreviewSection(state, siteConfig, t) {
   const templates = Array.isArray(q && q.starterTemplates) ? q.starterTemplates : [];
   if (!wb || templates.length === 0) return "";
 
+  const advTab = wb.advancedTab || null;
   const reqTplId = state && state.workbenchTemplate ? String(state.workbenchTemplate) : "rl";
+  const isAdvanced = Boolean(advTab && reqTplId === advTab.id);
   const activeTpl = templates.find((item) => item.id === reqTplId) || templates[templates.length - 1];
+  const activeTabId = isAdvanced ? advTab.id : activeTpl.id;
+  const activeTabName = isAdvanced ? advTab.name : activeTpl.name;
+  const activeTabStatus = isAdvanced && advTab.status ? advTab.status : wb.barStatus;
   const activeSamplerIdx =
     state && Number.isInteger(state.workbenchSamplerIdx) && state.workbenchSamplerIdx >= 0 && state.workbenchSamplerIdx < wb.samplerChips.length
       ? state.workbenchSamplerIdx
@@ -2101,41 +2290,62 @@ function renderWorkbenchPreviewSection(state, siteConfig, t) {
   const activeCam =
     state && (state.workbenchCam === "top" || state.workbenchCam === "free") ? state.workbenchCam : "chase";
 
-  return `
-    <section class="section" id="workbenchPreviewSection" data-active-template="${esc(activeTpl.id)}" data-active-sampler="${activeSamplerIdx}" data-active-cam="${esc(activeCam)}">
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">${esc(wb.title)}</h2>
-          <p class="section-sub">${esc(wb.subtitle)}</p>
-        </div>
-      </div>
-
-      <div class="wb-template-strip" id="starterTemplatesSection" role="group" aria-label="${esc(q.templatesTitle)}">
-        ${templates.map((tpl, idx) => {
-          const isActive = tpl.id === activeTpl.id;
-          return `
-            <article class="wb-tpl-card${isActive ? " is-active" : ""}" data-wb-template="${esc(tpl.id)}">
-              <button type="button" class="wb-tpl-select" data-wb-template-btn="${esc(tpl.id)}" aria-pressed="${isActive ? "true" : "false"}">
+  const advancedTabCardHtml = advTab ? `
+            <article class="wb-tpl-card is-advanced${isAdvanced ? " is-active" : ""}" data-wb-template="${esc(advTab.id)}">
+              <button type="button" class="wb-tpl-select" data-wb-template-btn="${esc(advTab.id)}" aria-pressed="${isAdvanced ? "true" : "false"}">
                 <span class="wb-tpl-head">
-                  <span class="wb-tpl-num">0${idx + 1}</span>
-                  <span class="wb-tpl-name">${esc(tpl.name)}</span>
+                  <span class="wb-tpl-num">0${templates.length + 1}</span>
+                  <span class="wb-tpl-name">${esc(advTab.name)}</span>
                 </span>
-                <span class="wb-tpl-summary">${esc(tpl.summary)}</span>
+                <span class="wb-tpl-summary">${esc(advTab.summary)}</span>
               </button>
               <div class="wb-tpl-foot">
-                ${extLink(siteConfig.repoTree(`arena/starter-kit/${tpl.dir}`), esc(q.templateViewLink), "card-link wb-tpl-source")}
+                ${extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), esc(q.migration.linkToGuide), "card-link wb-tpl-source")}
               </div>
             </article>
-          `;
-        }).join("")}
-      </div>
+  ` : "";
 
-      <div class="workbench-shell is-docked">
-        <div class="workbench-topbar">
-          <span class="workbench-label">${esc(wb.barTitle)} · ${esc(activeTpl.name)}</span>
-          <span class="workbench-status">${esc(wb.barStatus)}</span>
+  const dockedContentHtml = isAdvanced
+    ? `
+        <div class="workbench-panels is-advanced" id="workbenchAdvancedPanel">
+          ${(siteConfig.discordUrl || siteConfig.qqGroup) && q.discordTechniques ? `
+            <section class="workbench-panel wb-adv-community" id="discordTechniquesSection">
+              <div class="workbench-panel-head">
+                <span class="wb-badge is-emerald">${esc(advTab.communityBadge || "Community")}</span>
+                <h3>${esc(q.discordTechniques.title)}</h3>
+              </div>
+              ${(siteConfig.qqGroup && q.discordTechniques.bodyWithQq ? q.discordTechniques.bodyWithQq : q.discordTechniques.body)
+                ? `<p class="wb-adv-body">${esc(siteConfig.qqGroup && q.discordTechniques.bodyWithQq ? q.discordTechniques.bodyWithQq : q.discordTechniques.body)}</p>`
+                : ""}
+              <div class="community-cta-row">
+                ${renderCommunityControls(siteConfig, t, { variant: "inline", discordLabel: q.discordTechniques.cta })}
+              </div>
+            </section>
+          ` : ""}
+          <section class="workbench-panel wb-adv-migration" id="quickstartMigrationSection">
+            <div class="workbench-panel-head">
+              <span class="wb-badge is-cobalt">${esc(advTab.migrationBadge || "KartSim")}</span>
+              <h3>${esc(q.migration.title)}</h3>
+            </div>
+            <p class="wb-adv-body">${esc(q.migration.summary)}</p>
+            <ol class="wb-mig-list">
+              ${q.migration.reasons.map((item, idx) => `
+                <li class="wb-mig-item">
+                  <span class="wb-mig-num">0${idx + 1}</span>
+                  <div class="wb-mig-copy">
+                    <h4>${esc(item.title)}</h4>
+                    <p>${esc(item.body)}</p>
+                  </div>
+                </li>
+              `).join("")}
+            </ol>
+            <div class="wb-adv-foot">
+              ${extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), esc(q.migration.linkToGuide), "wb-adv-link")}
+            </div>
+          </section>
         </div>
-
+      `
+    : `
         <div class="workbench-panels">
           <article class="workbench-panel">
             <div class="workbench-panel-head">
@@ -2188,6 +2398,45 @@ function renderWorkbenchPreviewSection(state, siteConfig, t) {
             <p class="workbench-caption">${esc(activeTpl.panelRightCaption)}</p>
           </article>
         </div>
+      `;
+
+  return `
+    <section class="section" id="workbenchPreviewSection" data-active-template="${esc(activeTabId)}" data-active-sampler="${activeSamplerIdx}" data-active-cam="${esc(activeCam)}">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">${esc(wb.title)}</h2>
+          <p class="section-sub">${esc(wb.subtitle)}</p>
+        </div>
+      </div>
+
+      <div class="wb-template-strip${advTab ? " has-four-tabs" : ""}" id="starterTemplatesSection" role="group" aria-label="${esc(q.templatesTitle)}">
+        ${templates.map((tpl, idx) => {
+          const isActive = !isAdvanced && tpl.id === activeTpl.id;
+          return `
+            <article class="wb-tpl-card${isActive ? " is-active" : ""}" data-wb-template="${esc(tpl.id)}">
+              <button type="button" class="wb-tpl-select" data-wb-template-btn="${esc(tpl.id)}" aria-pressed="${isActive ? "true" : "false"}">
+                <span class="wb-tpl-head">
+                  <span class="wb-tpl-num">0${idx + 1}</span>
+                  <span class="wb-tpl-name">${esc(tpl.name)}</span>
+                </span>
+                <span class="wb-tpl-summary">${esc(tpl.summary)}</span>
+              </button>
+              <div class="wb-tpl-foot">
+                ${extLink(siteConfig.repoTree(`arena/starter-kit/${tpl.dir}`), esc(q.templateViewLink), "card-link wb-tpl-source")}
+              </div>
+            </article>
+          `;
+        }).join("")}
+        ${advancedTabCardHtml}
+      </div>
+
+      <div class="workbench-shell is-docked${isAdvanced ? " is-advanced-mode" : ""}">
+        <div class="workbench-topbar">
+          <span class="workbench-label">${esc(wb.barTitle)} · ${esc(activeTabName)}</span>
+          <span class="workbench-status">${esc(activeTabStatus)}</span>
+        </div>
+
+        ${dockedContentHtml}
       </div>
     </section>
   `;
@@ -2291,9 +2540,9 @@ function renderQuickstartView(state, siteConfig, t) {
               <article class="card deliverable-card">
                 <div class="step-head">
                   <span class="step-num">${idx + 1}</span>
-                  <h3><code>${esc(item.file)}</code></h3>
+                  <h3>${esc(item.role)}</h3>
                 </div>
-                <div class="deliverable-role">${esc(item.role)}</div>
+                <div class="deliverable-file"><code>${esc(item.file)}</code></div>
                 <p>${esc(item.summary)}</p>
               </article>
             `).join("")}
@@ -2322,36 +2571,18 @@ function renderQuickstartView(state, siteConfig, t) {
             </div>
           </div>
         </details>
-      </section>
-
-      <section class="section">
-        <details class="portal-disclosure section-disclosure" id="quickstartMigrationDisclosure">
-          <summary class="portal-disclosure-summary">
-            <div class="portal-disclosure-head">
-              <span class="portal-disclosure-title">${esc(q.migrationToggleTitle || q.migration.title)}</span>
-            </div>
-            <span class="portal-disclosure-chevron" aria-hidden="true"></span>
-          </summary>
-          <div class="portal-disclosure-body">
-            ${renderKartsimMigrationSection("quickstartMigrationSection", extLink(siteConfig.repoBlob("arena/starter-kit/KARTSIM-BYOE.md"), esc(q.migration.linkToGuide), "card-link"), t, { insideDisclosure: true })}
-          </div>
-        </details>
-      </section>
-
-      ${(siteConfig.discordUrl || siteConfig.qqGroup) && q.discordTechniques ? `
-        <section class="section" id="discordTechniquesSection">
-          <div class="callout-card tone-emerald discord-tech-callout">
-            <div>
-              <h2>${esc(q.discordTechniques.title)}</h2>
-              ${q.discordTechniques.body ? `<p>${esc(q.discordTechniques.body)}</p>` : ""}
-            </div>
-            <div class="community-cta-row">
-              ${renderQqGroupControl(siteConfig, t, { variant: "inline" })}
-              ${siteConfig.discordUrl ? extLink(siteConfig.discordUrl, esc(q.discordTechniques.cta), "card-link") : ""}
+        ${q.submitGuide ? `
+          <div class="card submit-guide-card" id="quickstartSubmitGuide" role="note">
+            <h3 class="submit-guide-title">${esc(q.submitGuide.title)}</h3>
+            <p class="submit-guide-body">${esc(q.submitGuide.body)}</p>
+            <div class="submit-guide-links">
+              <a class="card-link" href="#/leaderboard" data-preset-division="model" data-scroll-target="teamRegisterCard">${esc(q.submitGuide.registerLink)}</a>
+              <a class="card-link" href="#/security">${esc(q.submitGuide.securityLink)}</a>
+              ${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(q.submitGuide.guideLink), "card-link")}
             </div>
           </div>
-        </section>
-      ` : ""}
+        ` : ""}
+      </section>
 
       <div class="doc-banner">
         ${esc(q.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/SUBMISSION-GUIDE.md"), esc(q.docBannerSubmitLink))}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/README.md"), esc(q.docBannerReadmeLink))}${esc(q.docBannerSep)}${extLink(siteConfig.repoBlob("arena/byoa/BYOA-SCHEMA.md"), esc(q.docBannerSchemaLink))}${esc(q.docBannerEnd)}
@@ -2575,26 +2806,48 @@ function renderEngineView(state, siteConfig, t) {
                   </dl>
                 ` : ""}
               </div>
-              ${card.id === "speed" && bench ? `
-                <div class="engine-bench-box" id="engineBenchBox">
-                  <div class="engine-bench-head">
-                    <span class="engine-bench-title">${esc(bench.title)}</span>
-                  </div>
-                  <div class="engine-bench-grid">
-                    ${bench.rows.map((row) => `
-                      <div class="engine-bench-tile is-${esc(row.tone)}">
-                        <span class="engine-bench-label">${esc(row.label)}</span>
-                        <strong class="engine-bench-mult">${esc(row.multiple)}</strong>
-                        <div class="engine-bench-meta">
-                          <span class="engine-bench-rate">${esc(row.rate || row.detail || "")}</span>
-                          ${row.equiv ? `<span class="engine-bench-equiv">${esc(row.equiv)}</span>` : ""}
+              ${card.id === "speed" && bench ? (() => {
+                const maxVal = Math.max(1, ...bench.rows.map((r) => Number(r.value) || 0));
+                const linearPct = (v) => Math.max(0, Math.min(100, ((Number(v) || 0) / maxVal) * 100));
+                const axisTicks = [
+                  { label: "0", pct: 0 },
+                  { label: "50,000×", pct: 25 },
+                  { label: "100,000×", pct: 50 },
+                  { label: "150,000×", pct: 75 },
+                  { label: "200,000×", pct: 100 },
+                ];
+                return `
+                  <div class="engine-bench-box" id="engineBenchBox">
+                    <div class="engine-bench-head">
+                      <span class="engine-bench-title">${esc(bench.title)}</span>
+                    </div>
+                    <div class="engine-bench-chart" id="engineBenchChart" role="list" aria-label="${esc(bench.title)}">
+                      ${bench.rows.map((row) => {
+                        const pct = linearPct(row.value);
+                        return `
+                          <div class="engine-bench-row is-${esc(row.tone)}" role="listitem">
+                            <div class="engine-bench-row-meta">
+                              <span class="engine-bench-label">${esc(row.label)}</span>
+                              ${row.equiv ? `<span class="engine-bench-equiv">${esc(row.equiv)}</span>` : ""}
+                            </div>
+                            <div class="engine-bench-track" aria-hidden="true">
+                              <span class="engine-bench-bar is-${esc(row.tone)}" style="width: ${pct.toFixed(4)}%;"></span>
+                            </div>
+                            <strong class="engine-bench-mult">${esc(row.multiple)}</strong>
+                          </div>
+                        `;
+                      }).join("")}
+                      <div class="engine-bench-axis" aria-hidden="true">
+                        <span></span>
+                        <div class="engine-bench-ticks">
+                          ${axisTicks.map((tk) => `<span class="engine-bench-tick" style="left: ${tk.pct}%;">${esc(tk.label)}</span>`).join("")}
                         </div>
+                        <span></span>
                       </div>
-                    `).join("")}
+                    </div>
                   </div>
-                  <div class="engine-bench-note">${esc(bench.footnote)}</div>
-                </div>
-              ` : ""}
+                `;
+              })() : ""}
             </article>
           `).join("")}
         </div>
@@ -2759,7 +3012,7 @@ function renderReplaysView(state, siteConfig, t) {
           </div>
           <div class="replays-wip-actions">
             <a class="btn btn-primary" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
-            ${renderQqGroupControl(siteConfig, t, { variant: "btn" })}
+            ${renderCommunityControls(siteConfig, t, { variant: "btn" })}
           </div>
         </section>
 
@@ -2907,6 +3160,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     leaderboardEntries: [],
     leaderboardWarmupRankOnly: null,
     leaderboardQueryKey: "",
+    highlights: [],
+    highlightsLoaded: false,
     trackPools: null,
     trackPoolsLoaded: false,
     weeklyTracks: null,
@@ -2923,6 +3178,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     oauthSessionLoading: Boolean(readStoredSession()),
     myTeams: [],
     issuedToken: null,
+    registerCardOpen: undefined,
     registerFormOpen: false,
     registerEntryType: "",
     registerSkillLevel: "",
@@ -2988,6 +3244,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!state.turnstileSiteKey || state.oauthSession) return;
     const slot = rootEl ? rootEl.querySelector("#turnstileSlot") : document.getElementById("turnstileSlot");
     if (!slot) return;
+    const parentDetails = slot.closest("details");
+    if (parentDetails && !parentDetails.open) return;
     try {
       await loadTurnstileScript();
       if (!slot.isConnected || !window.turnstile || typeof window.turnstile.render !== "function") return;
@@ -3546,14 +3804,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (navToggle) navToggle.setAttribute("aria-label", t.meta.navToggleAria);
     if (footerTagline) footerTagline.textContent = t.meta.footerTagline;
     if (footerCommunity) {
-      const qqHtml = renderQqGroupControl(SITE_CONFIG, t, { variant: "footer" });
-      const discordHtml = SITE_CONFIG.discordUrl
-        ? extLink(SITE_CONFIG.discordUrl, esc(t.common.discordShort), "footer-comm-btn")
-        : "";
+      const commHtml = renderCommunityControls(SITE_CONFIG, t, { variant: "footer" });
       const ghHtml = SITE_CONFIG.githubUrl
         ? extLink(SITE_CONFIG.githubUrl, "GitHub", "footer-comm-btn")
         : "";
-      footerCommunity.innerHTML = `${qqHtml}${discordHtml}${ghHtml}`;
+      footerCommunity.innerHTML = `${commHtml}${ghHtml}`;
       for (const qBtn of footerCommunity.querySelectorAll("[data-copy-qq]")) {
         qBtn.addEventListener("click", () => {
           const qq = qBtn.getAttribute("data-copy-qq");
@@ -3643,6 +3898,29 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const tab = link.getAttribute("data-preset-guide-tab");
         if (tab === "human" || tab === "model") {
           state.guideTab = tab;
+        }
+      });
+    }
+
+    for (const card of rootEl.querySelectorAll("#leaderboardRecordFeed [data-record-board]")) {
+      card.addEventListener("click", (ev) => {
+        const nextBoard = card.getAttribute("data-record-board");
+        const nextTrack = card.getAttribute("data-record-track") || "";
+        if (!nextBoard || !VALID_PORTAL_BOARD_IDS.has(nextBoard)) return;
+        ev.preventDefault();
+        state.activeBoardId = isPortalBoardHidden(nextBoard) ? "tt_single" : nextBoard;
+        if (state.activeBoardId === "tt_single" && SAFE_TRACK_PARAM_RX.test(nextTrack)) {
+          state.selectedSingleTrackId = nextTrack;
+          if (!state.scoredSingleTrackIds.includes(nextTrack)) {
+            state.scoredSingleTrackIds = [...state.scoredSingleTrackIds, nextTrack];
+          }
+        }
+        state.leaderboardExpanded = true;
+        rerenderLeaderboard();
+        loadLeaderboardEntries(true);
+        const lbEl = document.getElementById("leaderboardSection");
+        if (lbEl && typeof lbEl.scrollIntoView === "function") {
+          lbEl.scrollIntoView({ behavior: "smooth", block: "start" });
         }
       });
     }
@@ -3748,6 +4026,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const container = btn.closest(".code-box, .prompt-card");
         const codeEl = container ? container.querySelector("code") : null;
         if (codeEl) copyText(codeEl.textContent || "", btn);
+      });
+    }
+
+    const regDisclosure =
+      rootEl.id === "teamRegisterCard"
+        ? rootEl
+        : rootEl.querySelector("#teamRegisterCard");
+    if (regDisclosure && regDisclosure.tagName === "DETAILS") {
+      regDisclosure.addEventListener("toggle", () => {
+        state.registerCardOpen = regDisclosure.open;
+        if (regDisclosure.open) {
+          mountTurnstileWidget(regDisclosure);
+        }
       });
     }
 
@@ -4348,6 +4639,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.trackPools = doc;
         if (state.routeId === "rules") rerenderCatalogSection();
         if (state.routeId === "leaderboard") rerenderLeaderboard();
+        if (state.routeId === "overview" || state.routeId === "leaderboard") rerenderRecordFeed();
       }
     } catch {
       // stay graceful offline
@@ -4423,6 +4715,37 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     bindDynamicEvents(updated);
     mountTurnstileWidget(updated);
     syncOtpCooldownTimer();
+  }
+
+  function rerenderRecordFeed() {
+    const t = getLocaleBundle(state.locale);
+    const homeEl = document.getElementById("homeRecordFeed");
+    if (homeEl) {
+      homeEl.outerHTML = renderRecordFeedStrip(state, SITE_CONFIG, t, { variant: "home" });
+      bindDynamicEvents(document.getElementById("homeRecordFeed"));
+    }
+    const lbEl = document.getElementById("leaderboardRecordFeed");
+    if (lbEl) {
+      lbEl.outerHTML = renderRecordFeedStrip(state, SITE_CONFIG, t, { variant: "leaderboard" });
+      bindDynamicEvents(document.getElementById("leaderboardRecordFeed"));
+    }
+  }
+
+  async function loadHighlights(force = false) {
+    if (!SITE_CONFIG.apiUrl) return;
+    if (state.highlightsLoaded && !force) return;
+    state.highlightsLoaded = true;
+    try {
+      const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/highlights?limit=12`, { cache: "no-store" });
+      if (!res.ok) return;
+      const doc = await res.json();
+      if (doc && doc.ok && Array.isArray(doc.items)) {
+        state.highlights = doc.items;
+        rerenderRecordFeed();
+      }
+    } catch {
+      // stay graceful offline
+    }
   }
 
   function rerenderLeaderboard() {
@@ -4666,12 +4989,38 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       } else if (!hashParams) {
         state.guideTab = "model";
       }
+      if (
+        state.pendingScrollTarget === "quickstartMigrationSection" ||
+        state.pendingScrollTarget === "discordTechniquesSection"
+      ) {
+        state.guideTab = "model";
+        state.workbenchTemplate = "advanced";
+      }
+    } else if (routeId === "leaderboard" && hashParams) {
+      const boardParam = String(hashParams.get("board") || "").trim();
+      const trackParam = String(hashParams.get("track") || "").trim();
+      if (boardParam && VALID_PORTAL_BOARD_IDS.has(boardParam) && !isPortalBoardHidden(boardParam)) {
+        state.activeBoardId = boardParam;
+        state.leaderboardExpanded = true;
+      }
+      if (trackParam && SAFE_TRACK_PARAM_RX.test(trackParam) && !trackParam.includes("..")) {
+        state.selectedSingleTrackId = trackParam;
+        if (!state.scoredSingleTrackIds.includes(trackParam)) {
+          state.scoredSingleTrackIds = [...state.scoredSingleTrackIds, trackParam];
+        }
+        state.leaderboardExpanded = true;
+      }
     }
     const baseCanonical = getRouteHashById(routeId);
     const canonicalHash =
       routeId === "quickstart" && (state.guideTab === "human" || (hashParams && hashParams.get("tab") === "model"))
         ? `${baseCanonical}?tab=${state.guideTab}`
-        : baseCanonical;
+        : routeId === "leaderboard" && hashParams && hashParams.get("board") && VALID_PORTAL_BOARD_IDS.has(hashParams.get("board"))
+          ? buildRecordDeepLinkHref(
+              isPortalBoardHidden(hashParams.get("board")) ? "tt_single" : hashParams.get("board"),
+              hashParams.get("track") && SAFE_TRACK_PARAM_RX.test(hashParams.get("track")) ? hashParams.get("track") : ""
+            )
+          : baseCanonical;
 
     if (rawHash !== canonicalHash && window.history && window.history.replaceState) {
       const qs = window.location.search || "";
@@ -4690,6 +5039,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (routeId === "leaderboard") {
       loadRegisteredTeams(false);
       loadLeaderboardEntries(true);
+      loadHighlights(true);
       loadAuthConfig();
       hydrateOAuthCallbackOrSession();
       mountTurnstileWidget(appEl);
@@ -4697,11 +5047,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       loadTrackPools();
       if (!isPortalBoardHidden("tt_weekly_3")) loadWeeklyTracks();
       loadKartNames();
-    } else if (routeId === "overview" && isCompetitionStarted(state)) {
+    } else if (routeId === "overview") {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();
-      loadLeaderboardEntries(true);
-      loadKartNames();
+      loadHighlights(false);
+      loadTrackPools();
+      if (isCompetitionStarted(state)) {
+        loadLeaderboardEntries(true);
+        loadKartNames();
+      }
     } else if (routeId === "rules") {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();
@@ -4720,7 +5074,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const targetEl = scrollTargetId ? document.getElementById(scrollTargetId) : null;
     if (targetEl) {
       const parentDetails = targetEl.tagName === "DETAILS" ? targetEl : targetEl.closest("details");
-      if (parentDetails) parentDetails.open = true;
+      if (parentDetails) {
+        parentDetails.open = true;
+        if (parentDetails.id === "teamRegisterCard") {
+          state.registerCardOpen = true;
+          mountTurnstileWidget(parentDetails);
+        }
+      }
       if (typeof targetEl.scrollIntoView === "function") {
         targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
       }

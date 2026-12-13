@@ -6,3 +6,4 @@
  * Arena CLI/Dashboard/Portal, and cross-engine evaluation share one codebase.
  */
 export * from "../../WebClient/public/play/ksvx-codec.js";
+export * from "../../WebClient/public/play/ksvx-bin.js";

@@ -57,6 +57,7 @@ import {
   loadReplayKsvxById,
   recordReplay,
 } from "./replay-runner.mjs";
+import { isKsvxBinary } from "../verify-physics/ksvx-codec.mjs";
 import { TRAINING_STATUS_SCHEMA, createDefaultRunId } from "./train-starter.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -70,6 +71,8 @@ const STATIC_ESM_WHITELIST = Object.freeze({
   "/vendor/three.module.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.module.js"),
   "/vendor/three.core.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.core.js"),
   "/vendor/fflate.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "fflate.js"),
+  "/play/ksvx-codec.js": path.resolve(REPO_ROOT, "WebClient", "public", "play", "ksvx-codec.js"),
+  "/play/ksvx-bin.js": path.resolve(REPO_ROOT, "WebClient", "public", "play", "ksvx-bin.js"),
   "/engine/coord-frame.js": path.resolve(
     REPO_ROOT,
     "WebClient",
@@ -2322,20 +2325,24 @@ export function createDashboardServer({
           sendJson(res, 400, { ok: false, error: "Empty .ksvx payload" });
           return;
         }
-        let ksvxText = rawBuf.toString("utf8");
-        try {
-          const maybeWrapper = JSON.parse(ksvxText);
-          if (maybeWrapper && typeof maybeWrapper === "object" && !Array.isArray(maybeWrapper) && maybeWrapper.ksvx !== undefined && !maybeWrapper.cars) {
-            ksvxText = typeof maybeWrapper.ksvx === "string" ? maybeWrapper.ksvx : JSON.stringify(maybeWrapper.ksvx);
-            if (maybeWrapper.fileName) fileName = String(maybeWrapper.fileName);
-            if (maybeWrapper.replayId) replayId = String(maybeWrapper.replayId).trim();
+        let importInput = rawBuf;
+        if (!isKsvxBinary(rawBuf)) {
+          let ksvxText = rawBuf.toString("utf8");
+          try {
+            const maybeWrapper = JSON.parse(ksvxText);
+            if (maybeWrapper && typeof maybeWrapper === "object" && !Array.isArray(maybeWrapper) && maybeWrapper.ksvx !== undefined && !maybeWrapper.cars) {
+              ksvxText = typeof maybeWrapper.ksvx === "string" ? maybeWrapper.ksvx : JSON.stringify(maybeWrapper.ksvx);
+              if (maybeWrapper.fileName) fileName = String(maybeWrapper.fileName);
+              if (maybeWrapper.replayId) replayId = String(maybeWrapper.replayId).trim();
+            }
+          } catch {
+            // let importKsvxToReplay report exact JSON error
           }
-        } catch {
-          // let importKsvxToReplay report exact JSON error
+          importInput = ksvxText;
         }
         try {
           const imported = importKsvxToReplay({
-            ksvxText,
+            ...(typeof importInput === "string" ? { ksvxText: importInput } : { ksvxBytes: importInput }),
             fileName: path.basename(fileName),
             packDir: config.packDir || null,
             outDir: resolvedReplaysDir,
@@ -2420,11 +2427,15 @@ export function createDashboardServer({
         }
         const subAction = replayMatch[2] || "";
         if (subAction === "ksvx") {
+          const encParam = String(urlObj.searchParams.get("encoding") || urlObj.searchParams.get("format") || "kxb1")
+            .trim()
+            .toLowerCase();
           const ksvx = loadReplayKsvxById({
             replayId,
             replaysDir: resolvedReplaysDir,
             runsDir: resolvedRunsDir,
             packDir: config.packDir,
+            encoding: encParam === "json" ? "json" : "kxb1",
           });
           if (!ksvx) {
             sendJson(res, 404, { ok: false, error: `KSVX replay not found: ${replayId}` });

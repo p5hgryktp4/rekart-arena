@@ -40,6 +40,7 @@ const SUBCOMMAND_SCRIPTS = Object.freeze({
   dashboard: path.resolve(__dirname, "..", "dashboard", "serve-dashboard.mjs"),
   replay: path.resolve(__dirname, "..", "dashboard", "replay-cli.mjs"),
   "compare-ksvx": path.resolve(__dirname, "..", "verify-physics", "compare-ksvx.mjs"),
+  "ksvx-pack": path.resolve(__dirname, "..", "verify-physics", "ksvx-pack.mjs"),
   prepare: path.resolve(__dirname, "rekart-arena-prepare.mjs"),
   scaffold: path.resolve(__dirname, "rekart-arena-prepare.mjs"),
   verify: path.resolve(__dirname, "rekart-arena-verify.mjs"),
@@ -66,6 +67,7 @@ Commands:
   dashboard  Launch local browser Training Control Panel (progress bar, curves, start/stop & verify)
   replay       Record AI replay (.ksvx) or import .ksvx / .ksv and launch Local Replay Studio
   compare-ksvx Evaluate .ksvx telemetry against ReKart or external physics engines (ghost .ksvx output)
+  ksvx-pack    Losslessly pack/unpack .ksvx between KXB1 binary and UTF-8 JSON (--verify for 0-ULP check)
   prepare    Assemble a submission directory from --sampler + --model and auto-generate manifest.json (alias: scaffold)
   verify     Run static hygiene, ONNX audit, isolated live rollout & determinism replay
   pack       Pack a submission directory into a clean submission.zip archive
@@ -86,6 +88,7 @@ Examples:
   node arena/cli/rekart-arena.mjs bc --ksvx arena/verify-physics/golden/village_R01.ksvx --train-out ./my_bc_bot
   node arena/cli/rekart-arena.mjs train --team my-team --steps 4096 --envs 4
   node arena/cli/rekart-arena.mjs prepare --sampler ./sampler.mjs --model ./model.onnx --team my-team --out ./my_bot --verify
+  node arena/cli/rekart-arena.mjs prepare --tas ./run.ksvx --team my-team --out ./my_tas --verify
   node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
   node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
   node arena/cli/rekart-arena.mjs upload ./my_bot --privacy standard --endpoint https://api.arena.rekart.racing --board classic_tt

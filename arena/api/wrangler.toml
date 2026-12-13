@@ -23,10 +23,15 @@ EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>"
 #   wrangler secret put TURNSTILE_SECRET_KEY
 #   wrangler secret put JUDGE_RUNNER_SECRET
 #   wrangler secret put GITHUB_DISPATCH_TOKEN
+#   wrangler secret put DISCORD_WEBHOOK_URL   # Trilingual record highlights channel webhook
 # Optional private ops repo for instant repository_dispatch to self-hosted standard judge runner:
 JUDGE_DISPATCH_REPO = "p5hgryktp4/rekart-arena-ops"
 # Public Cloudflare Turnstile site key (matches TURNSTILE_SECRET_KEY widget):
 TURNSTILE_SITE_KEY = "0x4AAAAAAGorKk2fSSv5_rk4"
+
+[triggers]
+# Drain pending highlight notifications from KV outbox every minute (isolated subrequest budget).
+crons = ["* * * * *"]
 
 # Optional R2 storage for zero-RAM / zero-CPU direct binary uploads up to 64 MiB (both standard ZIPs & TEE ciphertexts).
 # Without R2 enabled, POST /v1/submissions/uploads automatically uses 8 MiB raw binary KV chunks

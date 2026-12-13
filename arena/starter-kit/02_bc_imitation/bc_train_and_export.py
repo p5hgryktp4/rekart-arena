@@ -274,13 +274,30 @@ def _estimate_body_angvel(
     return (dx * scale, dy * scale, dz * scale)
 
 
+def _load_ksvx_file(fpath: Path) -> dict:
+    raw = fpath.read_bytes()
+    if raw[:4] == b"KXB1":
+        parents = Path(__file__).resolve().parents
+        repo_ai_dir = (parents[3] / "ai") if len(parents) > 3 else None
+        if repo_ai_dir is not None and repo_ai_dir.is_dir() and str(repo_ai_dir) not in sys.path:
+            sys.path.insert(0, str(repo_ai_dir))
+        try:
+            import ksvx as _ksvx_mod  # type: ignore
+            return _ksvx_mod.decode_ksvx_binary(raw)
+        except ImportError as exc:
+            raise RuntimeError(
+                f"{fpath} is a KXB1 binary .ksvx file; unpack via `rekart-arena ksvx-pack --unpack` or run inside the ReKart repo with ai/ksvx.py available"
+            ) from exc
+    return json.loads(raw.decode("utf-8"))
+
+
 def _extract_ksvx_python(ksvx_files: list[Path], car_index: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """Pure-Python 32D feature extractor matching 02_bc_imitation/sampler.mjs (zero BYOA pack required)."""
     obs_list: list[np.ndarray] = []
     mask_list: list[np.ndarray] = []
 
     for fpath in ksvx_files:
-        doc = json.loads(fpath.read_text(encoding="utf-8"))
+        doc = _load_ksvx_file(fpath)
         cars = doc.get("cars") or []
         if car_index >= len(cars):
             raise ValueError(f"{fpath} has no car at index {car_index}")

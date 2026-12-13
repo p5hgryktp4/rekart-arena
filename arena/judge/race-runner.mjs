@@ -55,6 +55,14 @@ import {
 } from "../../WebClient/public/play/ksv-codec.js";
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 import { applyOfficialKartCollisionBounds } from "../byoa/official-hashes.mjs";
+import {
+  ARENA_BATTLE_BOARD_KEYS,
+  ARENA_LIMITS,
+  resolveTasReplayRelPathForTrack,
+  scanSubmissionEntries,
+  validateManifest,
+  validateTasReplayBytes,
+} from "../cli/submission-spec.mjs";
 
 import {
   DEFAULT_STEP_TIMEOUT_MS,
@@ -510,6 +518,10 @@ async function createConfiguredCarEngine({
   fallbackGridPose = null,
   draftState = null,
   kart,
+  kartId = null,
+  dualBoostAuto = null,
+  standingStart = false,
+  stepDtMs = ARENA_STEP_DT_MS,
   kartsimPath = null,
   kartsimModule = null,
 }) {
@@ -545,12 +557,19 @@ async function createConfiguredCarEngine({
 
   const assets = loadDefaultRekartPhysAssets();
   const rawKartSpec = kart || assets.demoKart;
+  const resolvedKartId = String(kartId || rawKartSpec.id || "demo_kart");
   const kartSpec = applyOfficialKartCollisionBounds(
-    String(rawKartSpec.id || "demo_kart"),
+    resolvedKartId,
     rawKartSpec
   ).kart;
   const activeDraftState = draftState || { active: false, draftActive: false, chargingVisual: false };
   let activeStartPose = customStartPose || fallbackGridPose || track.startPose;
+
+  const effectiveRuntime =
+    typeof dualBoostAuto === "boolean"
+      ? { ...(kartSpec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto }
+      : kartSpec.runtime;
+  const isNativeFrame = Boolean(track && track.coordinateFrame === "native");
 
   const engine = await createArenaEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
@@ -565,34 +584,40 @@ async function createConfiguredCarEngine({
       wasmModule: assets.wasmModule,
       sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
       expected: { sha256: assets.wasmSha256 },
-      callerDataProvider: (frame) => {
-        const sp = activeStartPose || {};
-        const fallbackSnap = {
-          right: Array.isArray(sp.right) ? sp.right : [1, 0, 0],
-          up: Array.isArray(sp.up) ? sp.up : [0, 0, 1],
-          forward: Array.isArray(sp.forward) ? sp.forward : [0, -1, 0],
-          velocity: Array.isArray(sp.velocity) ? sp.velocity : [0, 0, 0],
-          speed: 0,
-          grounded: true,
-        };
-        const snap = frame && frame.previousSnapshot ? frame.previousSnapshot : fallbackSnap;
-        const mapped = legacySnapshotToCallerData(snap);
-        if (!mapped || mapped.ok === false) {
-          return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
-        }
-        return {
-          ok: true,
-          data: {
-            ...mapped,
-            DRAFT: activeDraftState.active ? 1 : 0,
-            RESERVED_FLAG_1: BOOST_FLAG_DRAFT_BIT,
-          },
-        };
-      },
+      ...(draftState
+        ? {
+            callerDataProvider: (frame) => {
+              const sp = activeStartPose || {};
+              const fallbackSnap = {
+                right: Array.isArray(sp.right) ? sp.right : [1, 0, 0],
+                up: Array.isArray(sp.up) ? sp.up : [0, 0, 1],
+                forward: Array.isArray(sp.forward) ? sp.forward : [0, -1, 0],
+                velocity: Array.isArray(sp.velocity) ? sp.velocity : [0, 0, 0],
+                speed: 0,
+                grounded: true,
+              };
+              const snap = frame && frame.previousSnapshot ? frame.previousSnapshot : fallbackSnap;
+              const mapped = legacySnapshotToCallerData(snap);
+              if (!mapped || mapped.ok === false) {
+                return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
+              }
+              return {
+                ok: true,
+                data: {
+                  ...mapped,
+                  DRAFT: activeDraftState.active ? 1 : 0,
+                  RESERVED_FLAG_1: BOOST_FLAG_DRAFT_BIT,
+                },
+              };
+            },
+          }
+        : {}),
       kart: {
-        id: String(kartSpec.id || "demo_kart"),
+        id: resolvedKartId,
+        ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
+        ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
         core: kartSpec.core,
-        runtime: kartSpec.runtime,
+        runtime: effectiveRuntime,
         geometry: kartSpec.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
       },
       track: {
@@ -606,19 +631,30 @@ async function createConfiguredCarEngine({
         startPose: activeStartPose,
         lapCount: Number(track.laps) || 1,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: isNativeFrame ? 1.0 : 0.6 },
       ground: { enabled: true },
       race: { lapCount: Number(track.laps) || 1 },
     },
   });
 
-  const initInfo = await engine.init();
+  const initInfo = await engine.init(
+    Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0
+      ? { stepDtMs: Math.trunc(Number(stepDtMs)) }
+      : undefined
+  );
   const backend = engine.backend;
+  if (backend && typeof backend.setItemInventoryMax === "function") {
+    const slotCap =
+      Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+        ? kartSpec.speedSlotCapacity
+        : 2;
+    backend.setItemInventoryMax(slotCap);
+  }
   const mp = backend && typeof backend.mpExports === "function" ? backend.mpExports() : null;
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
 
-  if (!customStartPose && mp) {
+  if (!customStartPose && mp && !(standingStart && slotIndex === 0 && isNativeFrame)) {
     const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
       raycastDown:
         typeof backend.queryTrackRay === "function"
@@ -630,10 +666,11 @@ async function createConfiguredCarEngine({
     }
   }
 
-  const initialFrame = engine.reset({
-    startPose: activeStartPose,
-    immediateRelease: true,
-  });
+  const resetOpts =
+    standingStart && track.fromByoaPack
+      ? { startPose: activeStartPose, standingGoTemplate: true, seedStartLine: true }
+      : { startPose: activeStartPose, immediateRelease: true };
+  const initialFrame = engine.reset(resetOpts);
   if (mp) {
     resetDraftState(mp);
   }
@@ -799,6 +836,9 @@ export async function runBattleMatch({
         fallbackGridPose: gridPoses[i],
         draftState,
         kart: r.kart || kart,
+        kartId: r.kartId || (r.kart && r.kart.id) || (kart && kart.id) || null,
+        dualBoostAuto: typeof r.dualBoostAuto === "boolean" ? r.dualBoostAuto : null,
+        stepDtMs,
         kartsimPath,
         kartsimModule,
       });
@@ -1326,6 +1366,186 @@ export async function runBattleMatch({
  * to emit an objective `tasClassification` tag without ever rejecting or altering
  * the official Time Trial score.
  */
+/**
+ * Execute a deterministic, unrestricted-frequency open-loop TAS input timeline
+ * (`dtMs >= 1` integer ms fixed or variable + ordered intra-step `actionEvents`)
+ * on a single official Time Trial track without spawning any ONNX/sampler sandbox.
+ */
+export async function runTasReplayTrack({
+  engineId = ARENA_ENGINE_IDS.PRIMARY,
+  track,
+  racer = { racerId: "tas_racer", teamId: "tas_team" },
+  timeline,
+  dualBoostAuto = null,
+  kart = null,
+  kartsimPath = null,
+  kartsimModule = null,
+  exportKsv = true,
+  maxEvalWallMs = ARENA_LIMITS.TAS_MAX_EVAL_WALL_MS,
+} = {}) {
+  assertSupportedArenaEngineId(engineId);
+  if (!track || typeof track !== "object") {
+    throw new Error("race-runner: runTasReplayTrack requires a valid track object");
+  }
+  const steps = Array.isArray(timeline && timeline.steps) ? timeline.steps : [];
+  if (steps.length === 0) {
+    return {
+      finished: false,
+      dnf: true,
+      finishTimeMs: null,
+      distanceMeters: 0,
+      finalLap: 0,
+      stepsExecuted: 0,
+      simTimeMs: 0,
+      evalWallMs: 0,
+      engineSha256: "",
+      ksvBytes: null,
+      reason: "TAS_REPLAY_NO_STEPS",
+    };
+  }
+
+  const initStepDtMs =
+    Number.isInteger(timeline.stepDtMs) && timeline.stepDtMs > 0
+      ? timeline.stepDtMs
+      : (Number.isInteger(timeline.minStepDtMs) && timeline.minStepDtMs > 0 ? timeline.minStepDtMs : ARENA_STEP_DT_MS);
+  const { engine, initialFrame, engineSha256 } = await createConfiguredCarEngine({
+    engineId,
+    track,
+    slotIndex: 0,
+    customStartPose: racer.startPose || null,
+    fallbackGridPose: track.startPose,
+    kart: racer.kart || kart,
+    kartId: racer.kartId || (racer.kart && racer.kart.id) || (kart && kart.id) || null,
+    dualBoostAuto: typeof dualBoostAuto === "boolean" ? dualBoostAuto : (typeof racer.dualBoostAuto === "boolean" ? racer.dualBoostAuto : null),
+    standingStart: true,
+    stepDtMs: initStepDtMs,
+    kartsimPath,
+    kartsimModule,
+  });
+
+  try {
+    const initialNormalized = { ...initialFrame, timeMs: 0 };
+    const frames = exportKsv ? [initialNormalized] : null;
+    const masks = exportKsv ? [0] : null;
+    const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
+    const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
+    let sv = 0;
+    let lastPos = initialNormalized.position.slice();
+    let distanceMeters = 0;
+    let simTimeMs = 0;
+    let finished = false;
+    let finishTimeMs = null;
+    let finalLap = Number(initialNormalized.lap) || 0;
+    let stepsExecuted = 0;
+    let reason = null;
+    const t0 = performance.now();
+
+    for (let i = 0; i < steps.length; i += 1) {
+      const st = steps[i];
+      const dt = Number(st.dtMs);
+      if (!Number.isInteger(dt) || dt < ARENA_LIMITS.TAS_MIN_STEP_DT_MS || dt > ARENA_LIMITS.TAS_MAX_STEP_DT_MS) {
+        reason = "TAS_INVALID_STEP_DT";
+        break;
+      }
+      if (simTimeMs + dt > ARENA_LIMITS.TAS_MAX_DURATION_MS) {
+        reason = "TAS_DURATION_EXCEEDED";
+        break;
+      }
+      if (engine.backend && typeof engine.backend.grantGaugeItem === "function") {
+        engine.backend.grantGaugeItem();
+      }
+      const mask = (Number(st.mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
+      let nextFrame;
+      if (Array.isArray(st.actionEvents)) {
+        if (st.actionEvents.length > ARENA_LIMITS.TAS_MAX_EVENTS_PER_STEP) {
+          reason = "TAS_ACTION_EVENTS_EXCEEDED";
+          break;
+        }
+        for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
+          const ev = st.actionEvents[eIdx];
+          const d = Boolean(ev.down);
+          switch (ev.action) {
+            case 0: ks.left = d; sv = d ? 1 : (ks.right ? -1 : 0); break;
+            case 1: ks.right = d; sv = d ? -1 : (ks.left ? 1 : 0); break;
+            case 2: ks.up = d; break;
+            case 3: ks.down = d; break;
+            case 4: ks.shift = d; break;
+            case 5: ks.ctrl = d; break;
+            case 8: ks.exceed = d; break;
+            default: break;
+          }
+        }
+        const stepSteer = hasMirrorX ? -sv : sv;
+        nextFrame = engine.step(dt, mask, {
+          actionEvents: st.actionEvents,
+          steer: stepSteer,
+        });
+      } else {
+        nextFrame = engine.step(dt, mask);
+      }
+      simTimeMs += dt;
+      stepsExecuted += 1;
+
+      const dx = nextFrame.position[0] - lastPos[0];
+      const dy = nextFrame.position[1] - lastPos[1];
+      const dz = nextFrame.position[2] - lastPos[2];
+      distanceMeters += Math.hypot(dx, dy, dz);
+      lastPos = nextFrame.position.slice();
+      finalLap = Number(nextFrame.lap) || finalLap;
+
+      if (exportKsv) {
+        frames.push({ ...nextFrame, timeMs: simTimeMs });
+        masks.push(mask);
+      }
+
+      if (checkCarFinished(nextFrame, distanceMeters, track)) {
+        finished = true;
+        finishTimeMs = simTimeMs;
+        break;
+      }
+
+      if ((i & 511) === 511 && performance.now() - t0 > maxEvalWallMs) {
+        reason = "TAS_WALL_TIMEOUT";
+        break;
+      }
+    }
+
+    let ksvBytes = null;
+    if (exportKsv && frames && frames.length >= 2) {
+      const ghost = buildGhostRecordFromFrames({
+        trackId: track.trackId || track.id || "arena_floor",
+        kartId: String(racer.kartId || (kart && kart.id) || "demo_kart"),
+        driverId: String(racer.driverId || "demo_driver"),
+        physicsBackend: engineId,
+        frames,
+        masks,
+        stepDtMs: initStepDtMs,
+        riderName: String(racer.racerId || racer.teamId || "ReKart_TAS"),
+        trackTransform: track.transform || null,
+      });
+      ksvBytes = exportRaceToKsv([ghost]);
+    }
+
+    return {
+      finished,
+      dnf: !finished,
+      finishTimeMs,
+      distanceMeters: Number(distanceMeters.toFixed(3)),
+      finalLap,
+      stepsExecuted,
+      simTimeMs,
+      evalWallMs: Number((performance.now() - t0).toFixed(2)),
+      engineSha256,
+      ksvBytes,
+      reason: finished ? null : (reason || "DNF"),
+    };
+  } finally {
+    if (engine && typeof engine.dispose === "function") {
+      try { engine.dispose(); } catch {}
+    }
+  }
+}
+
 export const OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK = 10;
 
 export async function runTimeTrialEvent({
@@ -1351,6 +1571,240 @@ export async function runTimeTrialEvent({
   assertSupportedArenaEngineId(engineId);
   if (!Array.isArray(tracks) || tracks.length === 0) {
     throw new Error("race-runner: runTimeTrialEvent requires at least one track");
+  }
+
+  // Native open-loop TAS Time Trial path (`tas-submission-zip` or `tas-replay`):
+  // unrestricted frequency (integer dtMs >= 1 fixed or variable) + ordered actionEvents, no ONNX sandbox.
+  const botSpec = racer && racer.botSpec && typeof racer.botSpec === "object" ? racer.botSpec : null;
+  if (botSpec && (botSpec.kind === "tas-submission-zip" || botSpec.kind === "tas-replay")) {
+    if (ARENA_BATTLE_BOARD_KEYS.has(String(boardKey || ""))) {
+      throw Object.assign(
+        new Error(`Native TAS submissions are disallowed on battle board "${boardKey}"`),
+        { code: "TAS_BATTLE_FORBIDDEN" }
+      );
+    }
+    const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
+    let rawZipEntries = null;
+    let scannedFiles = null;
+    let tasManifest = null;
+    try {
+      if (botSpec.kind === "tas-submission-zip") {
+        const zipBuf = botSpec.zipBytes
+          ? (Buffer.isBuffer(botSpec.zipBytes) ? botSpec.zipBytes : Buffer.from(botSpec.zipBytes))
+          : fs.readFileSync(path.resolve(botSpec.zipPath));
+        rawZipEntries = unzipSync(new Uint8Array(zipBuf.buffer, zipBuf.byteOffset, zipBuf.byteLength));
+        const entryMap = new Map();
+        for (const [k, v] of Object.entries(rawZipEntries)) {
+          if (k.endsWith("/")) continue;
+          entryMap.set(k.replace(/^\/+/, ""), v);
+        }
+        const scan = scanSubmissionEntries(entryMap, { archiveBytes: zipBuf.byteLength });
+        if (!scan.ok) {
+          const first = scan.errors[0];
+          throw Object.assign(new Error((first && first.message) || "TAS archive scan failed"), {
+            code: (first && first.code) || "TAS_ARCHIVE_INVALID",
+          });
+        }
+        scannedFiles = scan.files;
+        const manifestBytes = scannedFiles.get("manifest.json");
+        if (!manifestBytes) {
+          throw Object.assign(new Error("TAS archive missing manifest.json"), { code: "MISSING_MANIFEST" });
+        }
+        const manifestObj = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
+        const mCheck = validateManifest(manifestObj, { boardKey });
+        if (!mCheck.ok || !mCheck.normalized || mCheck.normalized.submissionKind !== "tas") {
+          const first = mCheck.errors && mCheck.errors[0];
+          throw Object.assign(new Error((first && first.message) || "Invalid TAS manifest"), {
+            code: (first && first.code) || "INVALID_TAS_MANIFEST",
+          });
+        }
+        tasManifest = mCheck.normalized;
+      }
+
+      let lastEngineSha256 = "";
+      let lastKsvBytes = null;
+      let primaryTimingSummary = null;
+      const finishTimesMs = {};
+      const attemptSummaries = {};
+
+      const scheduleResult = await runFailFastTimeTrial({
+        tracks,
+        concurrency: Math.min(tracks.length, Math.max(1, Math.trunc(Number(concurrency) || 1))),
+        async evaluateTrack(track, orderIdx) {
+          const tid = String(track.trackId || track.id || `track_${orderIdx}`);
+          let trackTimeline = null;
+          let trackTimingSummary = null;
+          let trackDualBoostAuto =
+            typeof racer.dualBoostAuto === "boolean"
+              ? racer.dualBoostAuto
+              : (tasManifest && typeof tasManifest.dualBoostAuto === "boolean" ? tasManifest.dualBoostAuto : null);
+
+          if (botSpec.kind === "tas-replay") {
+            if (botSpec.timeline) {
+              trackTimeline = botSpec.timeline;
+              trackTimingSummary = botSpec.timingSummary || null;
+            } else if (botSpec.ksvxBytes) {
+              const check = validateTasReplayBytes(
+                botSpec.ksvxBytes instanceof Uint8Array ? botSpec.ksvxBytes : new Uint8Array(botSpec.ksvxBytes),
+                { relPath: `${tid}.ksvx` }
+              );
+              if (!check.ok) {
+                return {
+                  finished: false,
+                  dnf: true,
+                  finishTimeMs: null,
+                  attempts: 1,
+                  reason: (check.errors[0] && check.errors[0].code) || "TAS_INVALID_KSVX",
+                  distanceMeters: 0,
+                  _meta: { trackId: tid, engineSha256: "", bestKsv: null, timingSummary: null },
+                };
+              }
+              trackTimeline = check.timeline;
+              trackTimingSummary = check.timingSummary;
+              if (trackDualBoostAuto === null && typeof check.dualBoostAuto === "boolean") {
+                trackDualBoostAuto = check.dualBoostAuto;
+              }
+            }
+          } else {
+            const relPath = resolveTasReplayRelPathForTrack(tasManifest, tid);
+            const fileBytes = relPath ? scannedFiles.get(relPath) : null;
+            if (!relPath || !fileBytes) {
+              return {
+                finished: false,
+                dnf: true,
+                finishTimeMs: null,
+                attempts: 1,
+                reason: "MISSING_TAS_TRACK_REPLAY",
+                distanceMeters: 0,
+                _meta: { trackId: tid, engineSha256: "", bestKsv: null, timingSummary: null },
+              };
+            }
+            const check = validateTasReplayBytes(fileBytes, { relPath, expectedTrackId: tid });
+            if (!check.ok) {
+              return {
+                finished: false,
+                dnf: true,
+                finishTimeMs: null,
+                attempts: 1,
+                reason: (check.errors[0] && check.errors[0].code) || "TAS_INVALID_KSVX",
+                distanceMeters: 0,
+                _meta: { trackId: tid, engineSha256: "", bestKsv: null, timingSummary: null },
+              };
+            }
+            trackTimeline = check.timeline;
+            trackTimingSummary = check.timingSummary;
+            if (trackDualBoostAuto === null && typeof check.dualBoostAuto === "boolean") {
+              trackDualBoostAuto = check.dualBoostAuto;
+            }
+          }
+
+          const res = await runTasReplayTrack({
+            engineId,
+            track,
+            racer,
+            timeline: trackTimeline,
+            dualBoostAuto: trackDualBoostAuto,
+            kart,
+            kartsimPath,
+            kartsimModule,
+            exportKsv,
+          });
+          return {
+            finished: res.finished,
+            dnf: res.dnf,
+            finishTimeMs: res.finishTimeMs,
+            attempts: 1,
+            reason: res.reason,
+            distanceMeters: res.distanceMeters,
+            _meta: {
+              trackId: tid,
+              engineSha256: res.engineSha256,
+              bestKsv: res.ksvBytes,
+              timingSummary: trackTimingSummary,
+              attemptSummary: {
+                attempts: 1,
+                completedAttempts: res.finished ? 1 : 0,
+                bestFinishTimeMs: res.finishTimeMs,
+              },
+            },
+          };
+        },
+      });
+
+      for (let i = 0; i < scheduleResult.trackResults.length; i += 1) {
+        const tr = scheduleResult.trackResults[i];
+        const meta = tr && tr.rawResult && tr.rawResult._meta;
+        const tid = (meta && meta.trackId) || tr.trackId;
+        finishTimesMs[tid] = tr.finishTimeMs;
+        if (meta) {
+          if (meta.attemptSummary) attemptSummaries[tid] = meta.attemptSummary;
+          if (meta.engineSha256) lastEngineSha256 = meta.engineSha256;
+          if (meta.bestKsv) lastKsvBytes = meta.bestKsv;
+          if (!primaryTimingSummary && meta.timingSummary) primaryTimingSummary = meta.timingSummary;
+          delete tr.rawResult._meta;
+        }
+      }
+
+      if (!lastEngineSha256 && engineId === ARENA_ENGINE_IDS.PRIMARY) {
+        lastEngineSha256 = loadDefaultRekartPhysAssets().wasmSha256;
+      }
+
+      const tasAnalysis = classifySubmissionTas({
+        declaredTas: true,
+        nominalRun: {
+          masks: [],
+          positions: [],
+          finished: Boolean(scheduleResult.passed),
+          stepDtMs: (primaryTimingSummary && primaryTimingSummary.stepDtMs) || stepDtMs,
+        },
+        thresholds: tasThresholds,
+      });
+
+      const egress = whitelistEgress({
+        runId,
+        engineId,
+        engineSha256: lastEngineSha256,
+        leaderboardId,
+        finishTimesMs,
+        standings: [
+          {
+            rank: 1,
+            racerId: String(racer.racerId || racer.teamId || "tas_racer"),
+            teamId: String(racer.teamId || racer.racerId || "tas_team"),
+            slotIndex: 0,
+            finishTimeMs: scheduleResult.passed ? scheduleResult.totalTimeMs : null,
+            dnf: !scheduleResult.passed,
+            lapsCompleted: scheduleResult.evaluatedTrackIds.length,
+            distanceMeters: scheduleResult.trackResults.reduce(
+              (acc, tr) => acc + (Number(tr.rawResult && tr.rawResult.distanceMeters) || 0),
+              0
+            ),
+          },
+        ],
+        ratingDeltas: [],
+        ksvBytes: lastKsvBytes,
+        tasClassification: sanitizeTasClassification(tasAnalysis),
+      });
+
+      return {
+        egress,
+        schedule: scheduleResult,
+        attemptSummaries,
+        tasAnalysis,
+        tasTimingSummary: primaryTimingSummary,
+      };
+    } finally {
+      if (rawZipEntries) {
+        for (const arr of Object.values(rawZipEntries)) {
+          if (arr && typeof arr.fill === "function") arr.fill(0);
+        }
+      }
+      if (scannedFiles) {
+        for (const arr of scannedFiles.values()) {
+          if (arr && typeof arr.fill === "function") arr.fill(0);
+        }
+      }
+    }
   }
   const cleanAttempts = Math.max(1, Math.trunc(Number(attemptsPerTrack) || 1));
   const cleanConcurrency = Math.max(1, Math.trunc(Number(concurrency) || 1));

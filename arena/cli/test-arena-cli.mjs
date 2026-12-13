@@ -25,7 +25,10 @@ import {
   ARENA_TEE_ENVELOPE_SCHEMA,
   isValidTeamSlug,
   validateManifest,
+  validateTasReplayBytes,
 } from "./submission-spec.mjs";
+import { buildSampleDemoKsvx } from "../../WebClient/public/play/ksvx-codec.js";
+import { encodeKsvxBinary } from "../../WebClient/public/play/ksvx-bin.js";
 import {
   auditOnnxModel,
   buildMinimalOnnxConvTransposeModel,
@@ -1829,6 +1832,248 @@ export function sample(frameState, queries, _opponents, dynamicWorld) {
       await manage.listTeamSubmissions({ ...parsedDefault, endpoint: "https://api.arena.rekart.racing", token: tok, fetchImpl: mockFetch });
       assert.strictEqual(calls[calls.length - 1].url, "https://api.arena.rekart.racing/v1/teams/my-team/submissions");
       assert.throws(() => manage.parseManageCliArgs(["battle-slot", "--board", "battle_single", "--set", "sub_12345678", "--withdraw"]), /mutually exclusive/);
+    });
+
+    // 40. Option A: Unrestricted-frequency native TAS submission (`submissionKind: "tas"`, 8 ms / 1 ms / variable-dt + actionEvents)
+    await runTest("native TAS submission supports unrestricted dtMs >= 1 ms, variable-dt, actionEvents, dualBoostAuto & forbids battle boards", async () => {
+      // Build 8 ms (125 Hz) ksvx/v1.1 with ordered intra-step actionEvents & dualBoostAuto: false
+      const ksvx8ms = buildSampleDemoKsvx({ stepDtMs: 8 });
+      ksvx8ms.schema = "ksvx/v1.1";
+      ksvx8ms.meta = { dualBoostAuto: false };
+      const nSteps = ksvx8ms.cars[0].frames.length - 1;
+      ksvx8ms.cars[0].inputLog = {
+        actionSpace: "7bit",
+        stepDtMs: 8,
+        masks: Array.from({ length: nSteps }, () => 1),
+        frameEvents: Array.from({ length: nSteps }, (_, idx) =>
+          idx === 0
+            ? [{ action: 2, down: true, timeMs: 4 }, { action: 2, down: false, timeMs: 4 }, { action: 2, down: true, timeMs: 4 }]
+            : []
+        ),
+      };
+      const tasSrcPath = path.join(tmpRoot, "demo_8ms.ksvx");
+      fs.writeFileSync(tasSrcPath, JSON.stringify(ksvx8ms), "utf8");
+
+      // Also verify KXB1 binary .ksvx passes validateTasReplayBytes with identical 8ms/actionEvents timeline
+      const kxbCheck = validateTasReplayBytes(encodeKsvxBinary(ksvx8ms), { relPath: "demo_8ms_kxb1.ksvx" });
+      assert.strictEqual(kxbCheck.ok, true, `KXB1 TAS validation failed: ${JSON.stringify(kxbCheck.errors)}`);
+      assert.strictEqual(kxbCheck.dualBoostAuto, false);
+      assert.strictEqual(kxbCheck.timeline.steps.length, nSteps);
+      assert.strictEqual(kxbCheck.timeline.steps[0].actionEvents.length, 3);
+
+      const tasDir = path.join(tmpRoot, "tas_8ms_sub");
+      const prep = await prepareSubmissionDir({
+        submissionKind: "tas",
+        tasReplayPath: tasSrcPath,
+        team: "tas-speedrunner",
+        kartId: "demo_kart",
+        outDir: tasDir,
+      });
+      assert.strictEqual(prep.ok, true, `prepare TAS failed: ${JSON.stringify(prep.errors)}`);
+      assert.strictEqual(prep.manifest.submissionKind, "tas");
+      assert.strictEqual(prep.manifest.stepDtMs, 8);
+      assert.strictEqual(prep.manifest.timingMode, "fixed");
+      assert.strictEqual(prep.manifest.declaredTas, true);
+      assert.strictEqual(prep.manifest.dualBoostAuto, false);
+      assert.strictEqual(prep.manifest.model, undefined);
+      assert.strictEqual(prep.manifest.sampler, undefined);
+
+      // Verify live rollout + determinism without ONNX/sampler
+      const ver = await verifySubmission(tasDir, { noDefaultByoa: true });
+      assert.strictEqual(ver.ok, true, `verify TAS failed: ${JSON.stringify(ver.errors)}`);
+      assert.strictEqual(ver.phases.onnxAudit.skipped, true);
+      assert.strictEqual(ver.phases.tasReplay.ok, true);
+      assert.strictEqual(ver.phases.determinism.ok, true);
+      assert.strictEqual(ver.metrics.submissionKind, "tas");
+      assert.strictEqual(ver.metrics.stepDtMs, 8);
+      assert.strictEqual(ver.metrics.timingLabel, "125Hz");
+
+      // Battle board must fail closed for native TAS in manifest validation & submitSubmission
+      const battleCheck = validateManifest(prep.manifest, { boardKey: "battle_single" });
+      assert.strictEqual(battleCheck.ok, false);
+      assert.ok(battleCheck.errors.some((e) => e.code === "TAS_BATTLE_FORBIDDEN"));
+
+      const submitBattleRes = await submitSubmission({
+        inputPath: tasDir,
+        endpoint: "https://api.arena.rekart.racing",
+        privacy: "standard",
+        board: "battle_single",
+        dryRun: true,
+      });
+      assert.strictEqual(submitBattleRes.ok, false);
+      assert.ok(submitBattleRes.errors.some((e) => e.code === "TAS_BATTLE_FORBIDDEN"));
+
+      const submitConfBattleRes = await submitSubmission({
+        inputPath: tasDir,
+        endpoint: "https://api.arena.rekart.racing",
+        privacy: "confidential",
+        board: "battle_single",
+        dryRun: true,
+      });
+      assert.strictEqual(submitConfBattleRes.ok, false);
+      assert.ok(submitConfBattleRes.errors.some((e) => e.code === "TAS_BATTLE_FORBIDDEN"));
+
+      // Standard & Confidential (JSON + binary) TAS uploads must all forward submissionKind: "tas"
+      const { publicKey: tasTeePub } = crypto.generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      });
+      const tasMeas = "b".repeat(96);
+      const tasNonce = "tas-conf-nonce-01";
+      const tasAttestation = {
+        schema: ARENA_TEE_ATTESTATION_SCHEMA,
+        teeType: "amd-sev-snp",
+        measurementSha256: tasMeas,
+        measurementSha384: tasMeas,
+        pkTeePem: tasTeePub,
+        issuedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        nonce: tasNonce,
+        reportDataSha256: computeReportDataBinding(tasTeePub, tasNonce),
+      };
+      const tasAttPath = path.join(tmpRoot, "tas_attestation.json");
+      fs.writeFileSync(tasAttPath, JSON.stringify(tasAttestation), "utf8");
+      const capturedBodies = [];
+      const tasUploadFetch = async (url, init = {}) => {
+        const u = String(url);
+        if (u.endsWith("/v1/submissions")) {
+          const parsedBody = JSON.parse(String(init.body || "{}"));
+          capturedBodies.push({ route: "/v1/submissions", body: parsedBody });
+          return new Response(
+            JSON.stringify({ ok: true, submissionId: "sub_tas_json", submissionKind: parsedBody.submissionKind || "model" }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (u.endsWith("/v1/submissions/uploads")) {
+          const parsedBody = JSON.parse(String(init.body || "{}"));
+          capturedBodies.push({ route: "/v1/submissions/uploads", body: parsedBody });
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              uploadId: "upl_tas_bin",
+              uploadMode: "kv_chunked",
+              chunkSizeBytes: 1024 * 1024,
+              partCount: 1,
+              partUrlTemplate: "/v1/submissions/uploads/upl_tas_bin/parts/{partIndex}",
+              completeUrl: "/v1/submissions/uploads/upl_tas_bin/complete",
+              abortUrl: "/v1/submissions/uploads/upl_tas_bin",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (u.includes("/parts/")) {
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (u.endsWith("/complete")) {
+          return new Response(JSON.stringify({ ok: true, submissionId: "sub_tas_bin", submissionKind: "tas" }), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const stdUp = await submitSubmission({
+        inputPath: tasDir,
+        endpoint: "https://api.arena.rekart.racing",
+        privacy: "standard",
+        board: "single_tt",
+        trackId: "village_R01",
+        token: "tok_tas_test",
+        skipVerify: true,
+        fetchImpl: tasUploadFetch,
+      });
+      assert.strictEqual(stdUp.ok, true, `standard TAS upload failed: ${JSON.stringify(stdUp.errors)}`);
+
+      const confJsonUp = await submitSubmission({
+        inputPath: tasDir,
+        endpoint: "https://api.arena.rekart.racing",
+        attestationPath: tasAttPath,
+        expectedMeasurement: tasMeas,
+        privacy: "confidential",
+        board: "single_tt",
+        trackId: "village_R01",
+        token: "tok_tas_test",
+        skipVerify: true,
+        fetchImpl: tasUploadFetch,
+      });
+      assert.strictEqual(confJsonUp.ok, true, `confidential JSON TAS upload failed: ${JSON.stringify(confJsonUp.errors)}`);
+
+      const confBinUp = await submitSubmission({
+        inputPath: tasDir,
+        endpoint: "https://api.arena.rekart.racing",
+        attestationPath: tasAttPath,
+        expectedMeasurement: tasMeas,
+        privacy: "confidential",
+        board: "single_tt",
+        trackId: "village_R01",
+        token: "tok_tas_test",
+        uploadTransport: "binary",
+        skipVerify: true,
+        fetchImpl: tasUploadFetch,
+      });
+      assert.strictEqual(confBinUp.ok, true, `confidential binary TAS upload failed: ${JSON.stringify(confBinUp.errors)}`);
+
+      assert.strictEqual(capturedBodies.length, 3);
+      assert.strictEqual(capturedBodies[0].body.privacyMode, "standard");
+      assert.strictEqual(capturedBodies[0].body.submissionKind, "tas");
+      assert.strictEqual(capturedBodies[1].body.privacyMode, "confidential");
+      assert.strictEqual(capturedBodies[1].body.submissionKind, "tas");
+      assert.strictEqual(capturedBodies[2].route, "/v1/submissions/uploads");
+      assert.strictEqual(capturedBodies[2].body.privacyMode, "confidential");
+      assert.strictEqual(capturedBodies[2].body.submissionKind, "tas");
+
+      // Variable-dt (e.g. 1 ms, 4 ms, 8 ms) integer timestamps must pass
+      const varDoc = buildSampleDemoKsvx({ stepDtMs: 8 });
+      varDoc.timingMode = "variable";
+      varDoc.stepDtMs = null;
+      varDoc.sampleRateHz = null;
+      const dts = [1, 4, 8, 2, 16];
+      let accT = 0;
+      varDoc.cars[0].frames = varDoc.cars[0].frames.slice(0, dts.length + 1).map((f, i) => {
+        const copy = f.slice();
+        copy[0] = accT;
+        if (i < dts.length) accT += dts[i];
+        return copy;
+      });
+      const varCheck = validateTasReplayBytes(Buffer.from(JSON.stringify(varDoc), "utf8"), { relPath: "var.ksvx" });
+      assert.strictEqual(varCheck.ok, true, `variable-dt TAS failed: ${JSON.stringify(varCheck.errors)}`);
+      assert.strictEqual(varCheck.timingSummary.timingMode, "variable");
+      assert.strictEqual(varCheck.timingSummary.minStepDtMs, 1);
+      assert.strictEqual(varCheck.timingSummary.maxStepDtMs, 16);
+
+      // Anti-DoS: non-integer dtMs & >16 actionEvents per step must fail closed
+      const fracDoc = buildSampleDemoKsvx({ stepDtMs: 16 });
+      fracDoc.timingMode = "variable";
+      fracDoc.stepDtMs = null;
+      fracDoc.sampleRateHz = null;
+      fracDoc.cars[0].frames = fracDoc.cars[0].frames.slice(0, 3).map((f, i) => {
+        const copy = f.slice();
+        copy[0] = i * 8.5;
+        return copy;
+      });
+      const fracCheck = validateTasReplayBytes(Buffer.from(JSON.stringify(fracDoc), "utf8"), { relPath: "frac.ksvx" });
+      assert.strictEqual(fracCheck.ok, false);
+      assert.ok(fracCheck.errors.some((e) => e.code === "TAS_NON_INTEGER_STEP_DT"));
+
+      const spamDoc = buildSampleDemoKsvx({ stepDtMs: 8 });
+      spamDoc.schema = "ksvx/v1.1";
+      const spamSteps = spamDoc.cars[0].frames.length - 1;
+      spamDoc.cars[0].inputLog = {
+        actionSpace: "7bit",
+        stepDtMs: 8,
+        masks: Array.from({ length: spamSteps }, () => 1),
+        frameEvents: Array.from({ length: spamSteps }, (_, idx) =>
+          idx === 0 ? Array.from({ length: 17 }, () => ({ action: 2, down: true })) : []
+        ),
+      };
+      const spamCheck = validateTasReplayBytes(Buffer.from(JSON.stringify(spamDoc), "utf8"), { relPath: "spam.ksvx" });
+      assert.strictEqual(spamCheck.ok, false);
+      assert.ok(spamCheck.errors.some((e) => e.code === "TAS_ACTION_EVENTS_EXCEEDED"));
     });
 
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);

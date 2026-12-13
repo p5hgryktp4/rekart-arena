@@ -20,6 +20,7 @@ import {
   CONFIDENTIAL_ACTIVE_ATTESTATION_KEY,
   CONFIDENTIAL_BATCH_SCHEDULE,
   DAILY_COMPUTE_POINTS_LIMIT,
+  HIGHLIGHTS_SCHEMA,
   JUDGE_QUEUE_CONFIDENTIAL_KEY,
   JUDGE_QUEUE_STANDARD_KEY,
   KV_BINARY_CHUNK_BYTES,
@@ -35,11 +36,19 @@ import {
   createStreamingSha256,
   getUtc8DateKey,
   handleArenaApiRequest,
+  handleArenaScheduledEvent,
+  highlightsStorageKey,
   isValidTeamSlug,
   mintSessionToken,
   mintTeamApiToken,
   verifyEnvelopeMeasurements,
 } from "./worker.mjs";
+import {
+  MAX_DELIVERY_ATTEMPTS,
+  SAME_BOARD_COOLDOWN_MS,
+  buildDiscordHighlightPayload,
+  isValidDiscordWebhookUrl,
+} from "./record-events.mjs";
 import {
   encryptSubmissionForTee,
   submitSubmission,
@@ -4913,7 +4922,498 @@ async function main() {
 
     realEnclave.destroy();
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops)");
+    // 24. Objective Leaderboard Highlights, Outbox + Cron Trilingual Discord Delivery & Warmup Strategy A
+    {
+      // 24a. Webhook URL SSRF validation
+      assert.equal(
+        isValidDiscordWebhookUrl("https://discord.com/api/webhooks/1581525307037450251/AbCdEf_123-xyz"),
+        true
+      );
+      assert.equal(isValidDiscordWebhookUrl("https://evil.example.com/api/webhooks/123/abc"), false);
+      assert.equal(isValidDiscordWebhookUrl("http://discord.com/api/webhooks/123/abc"), false);
+      assert.equal(
+        isValidDiscordWebhookUrl("https://discord.com/channels/1580129799123370006/1581525307037450251"),
+        false,
+        "Channel URL must not be accepted as a webhook URL"
+      );
+
+      // 24b. Warmup Strategy A (phase0_prep): objective milestones recorded & sent to Discord WITHOUT any exact times
+      const hlWarmKv = createMemoryKv();
+      const hlWarmWebhook = "https://discord.com/api/webhooks/1581525307037450251/WarmupTestToken_01";
+      const hlWarmEnv = {
+        ...makeMockEnv(hlWarmKv),
+        SEASON_PHASE: "phase0_prep",
+        DISCORD_WEBHOOK_URL: hlWarmWebhook,
+      };
+      let hlNow = Date.parse("2026-12-13T10:00:00+08:00");
+      const hlExp = Math.floor(hlNow / 1000) + 86400;
+
+      // Seed mixed-case team display slugs (matches real registration behavior)
+      const seedRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${hlWarmEnv.JUDGE_RUNNER_SECRET}` },
+          body: JSON.stringify({ teams: ["TeamAlpha", "TeamBeta", "TeamGamma", "TeamDelta", "TeamEcho"] }),
+        }),
+        hlWarmEnv,
+        hlNow
+      );
+      assert.equal(seedRes.status, 200);
+
+      const submitAndScore = async (envObj, team, { board = "single_tt", trackId = "village_R01", finishTimeMs, tasTag = "AI", kartId = "whiteKnightXUN", trackResults = [], syncSingleTracks } = {}) => {
+        const tok = await mintTeamApiToken({ team, secret: envObj.API_TOKEN_SIGNING_SECRET, expUnixSec: Math.floor(hlNow / 1000) + 86400 });
+        const zip = Buffer.from(`PK\x03\x04hl-${team}-${board}-${trackId || ""}-${finishTimeMs}-${hlNow}`);
+        const sha = crypto.createHash("sha256").update(zip).digest("hex");
+        const upRes = await handleArenaApiRequest(
+          new Request("https://api.arena.rekart.racing/v1/submissions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
+            body: JSON.stringify({
+              schema: UPLOAD_REQUEST_SCHEMA,
+              privacyMode: "standard",
+              standardPrivacyAcknowledged: true,
+              board,
+              ...(board === "single_tt" ? { trackId } : {}),
+              ...(typeof syncSingleTracks === "boolean" ? { syncSingleTracks } : {}),
+              team,
+              kartId,
+              packageBase64: zip.toString("base64"),
+              packageSha256: sha,
+            }),
+          }),
+          envObj,
+          hlNow
+        );
+        assert.equal(upRes.status, 201, `upload failed for ${team}`);
+        const upDoc = await upRes.json();
+        const res = await handleArenaApiRequest(
+          new Request(`https://api.arena.rekart.racing/v1/judge/submissions/${upDoc.submissionId}/result`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${envObj.JUDGE_RUNNER_SECRET}` },
+            body: JSON.stringify({
+              passed: true,
+              finishTimeMs,
+              tasTag,
+              trackResults,
+              runnerId: "hl-judge-1",
+            }),
+          }),
+          envObj,
+          hlNow
+        );
+        assert.equal(res.status, 200, `score failed for ${team}`);
+        return res.json();
+      };
+
+      // (1) First finish on featured single_tt village_R01 -> first_benchmark (NO times in warmup!)
+      const w1 = await submitAndScore(hlWarmEnv, "TeamAlpha", { finishTimeMs: 52345 });
+      assert.equal(w1.highlight.kind, "first_benchmark");
+      assert.equal(w1.highlight.warmupRankOnly, true);
+      assert.equal(w1.highlight.finishTimeMs, undefined, "Warmup highlight MUST strip finishTimeMs");
+      assert.equal(w1.highlight.improvementMs, undefined, "Warmup highlight MUST strip improvementMs");
+
+      // (2) Cold non-featured single_tt track (abyss_R01) 0->1 -> NO spam!
+      hlNow += 10000;
+      const wCold1 = await submitAndScore(hlWarmEnv, "TeamAlpha", { trackId: "abyss_R01", finishTimeMs: 91200 });
+      assert.equal(wCold1.highlight, undefined, "Cold non-featured single track 0->1 must not spam");
+
+      // (3) Beating abyss_R01 #1 -> crown_change!
+      hlNow += 10000;
+      const wCold2 = await submitAndScore(hlWarmEnv, "TeamBeta", { trackId: "abyss_R01", finishTimeMs: 89500 });
+      assert.equal(wCold2.highlight.kind, "crown_change");
+      assert.equal(wCold2.highlight.previousLeaderTeam, "TeamAlpha");
+      assert.equal(wCold2.highlight.finishTimeMs, undefined);
+
+      // (4) Crown change on village_R01 -> TeamBeta beats TeamAlpha!
+      hlNow += 10000;
+      const w2 = await submitAndScore(hlWarmEnv, "TeamBeta", { finishTimeMs: 51111 });
+      assert.equal(w2.highlight.kind, "crown_change");
+      assert.equal(w2.highlight.previousLeaderTeam, "TeamAlpha");
+      assert.equal(w2.highlight.finishTimeMs, undefined);
+
+      // (5) 3rd entrant on village_R01 (N=3 < 4) -> NO podium/tier spam despite Challenger top-down fill!
+      hlNow += 10000;
+      const w3 = await submitAndScore(hlWarmEnv, "TeamGamma", { finishTimeMs: 54000 });
+      assert.equal(w3.highlight, undefined, "N=3 entrant at #3 must not trigger podium or Challenger spam");
+
+      // (6) 4th entrant entering #4 -> NO highlight; 5th entrant jumping straight into #2 (N=5 >= 4) -> podium_entry!
+      hlNow += 10000;
+      const w4 = await submitAndScore(hlWarmEnv, "TeamDelta", { finishTimeMs: 56000 });
+      assert.equal(w4.highlight, undefined, "Rank #4 entry must not trigger highlight");
+      hlNow += 10000;
+      const w4Pb = await submitAndScore(hlWarmEnv, "TeamDelta", { finishTimeMs: 55000 });
+      assert.equal(w4Pb.highlight, undefined, "Non-leader self-improvement staying #4 must NEVER trigger highlight");
+      hlNow += 10000;
+      const w5 = await submitAndScore(hlWarmEnv, "TeamEcho", { finishTimeMs: 51500 });
+      assert.equal(w5.highlight.kind, "podium_entry");
+      assert.equal(w5.highlight.rank, 2);
+      assert.equal(w5.highlight.finishTimeMs, undefined);
+
+      // Verify GET /v1/highlights & GET /v1/highlights.xml strictly omit all timing numbers in warmup
+      const hlGetRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/highlights?limit=10"),
+        hlWarmEnv,
+        hlNow
+      );
+      assert.equal(hlGetRes.status, 200);
+      const hlGetDoc = await hlGetRes.json();
+      assert.equal(hlGetDoc.schema, HIGHLIGHTS_SCHEMA);
+      assert.equal(hlGetDoc.warmupRankOnly, true);
+      assert.equal(hlGetDoc.count, 4);
+      const rawHlJson = JSON.stringify(hlGetDoc);
+      for (const secretTime of ["52345", "51111", "51500", "89500", "0:51", "0:52", "delivery", "finishTimeMs", "improvementMs"]) {
+        assert.equal(rawHlJson.includes(secretTime), false, `Warmup /v1/highlights must not leak ${secretTime}`);
+      }
+
+      const rssRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/highlights.xml"),
+        hlWarmEnv,
+        hlNow
+      );
+      assert.equal(rssRes.status, 200);
+      assert.ok((rssRes.headers.get("content-type") || "").includes("application/rss+xml"));
+      const rssText = await rssRes.text();
+      assert.ok(rssText.includes("<rss version=\"2.0\">") && rssText.includes("TeamBeta"));
+      assert.equal(rssText.includes("0:51"), false, "Warmup RSS must not leak exact race times");
+
+      // Cron scheduled() delivers all 4 warmup events trilingually (中文/EN/한국어), oldest first,
+      // handles 429 retry cleanly, never leaks times, and is strictly idempotent!
+      const discordPosts = [];
+      let simulate429Once = true;
+      const mockDiscordFetch = async (url, init) => {
+        if (simulate429Once) {
+          simulate429Once = false;
+          return new Response("rate limited", { status: 429, headers: { "Retry-After": "10" } });
+        }
+        discordPosts.push({ url, body: JSON.parse(init.body) });
+        return new Response(null, { status: 204 });
+      };
+
+      const cron1 = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 1000, mockDiscordFetch);
+      assert.equal(cron1.retried, 1);
+      assert.equal(cron1.sent, 3);
+      assert.equal(discordPosts.length, 3);
+
+      // Before retry-after (10s) elapses -> 0 sends
+      const cronEarly = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 5000, mockDiscordFetch);
+      assert.equal(cronEarly.processed, 0);
+      assert.equal(discordPosts.length, 3);
+
+      // After retry-after elapses -> remaining 1st event sends; 3rd cron run sends 0 (idempotent!)
+      const cron2 = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 15000, mockDiscordFetch);
+      assert.equal(cron2.sent, 1);
+      assert.equal(discordPosts.length, 4);
+      const cron3 = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 60000, mockDiscordFetch);
+      assert.equal(cron3.processed, 0);
+      assert.equal(discordPosts.length, 4);
+
+      for (const post of discordPosts) {
+        assert.equal(post.url, hlWarmWebhook);
+        assert.deepEqual(post.body.allowed_mentions, { parse: [] });
+        const emb = post.body.embeds[0];
+        assert.ok(emb.description.includes("**中文**") && emb.description.includes("**EN**") && emb.description.includes("**한국어**"));
+        assert.ok(emb.url.startsWith("https://arena.rekart.racing/#/leaderboard?board=tt_single&track="));
+        const embStr = JSON.stringify(emb);
+        assert.equal(embStr.includes("0:51"), false, "Warmup Discord embed must never leak exact times");
+        assert.equal(embStr.includes("0:52"), false, "Warmup Discord embed must never leak exact times");
+      }
+
+      // 24c. Stage 1 Live (phase1_live): exact times + deltas, TAS vs pure-AI #1, record_broken threshold & cooldown, multi-track folding
+      const hlLiveKv = createMemoryKv();
+      const hlLiveEnv = {
+        ...makeMockEnv(hlLiveKv),
+        SEASON_PHASE: "phase1_live",
+        DISCORD_WEBHOOK_URL: hlWarmWebhook,
+      };
+      hlNow = Date.parse("2026-12-22T12:00:00+08:00");
+      await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/teams/seed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${hlLiveEnv.JUDGE_RUNNER_SECRET}` },
+          body: JSON.stringify({ teams: ["AiTeam1", "AiTeam2", "TasMaster", "WeeklyKing"] }),
+        }),
+        hlLiveEnv,
+        hlNow
+      );
+
+      // First benchmark in Stage 1 -> includes exact finishTimeMs
+      const l1 = await submitAndScore(hlLiveEnv, "AiTeam1", { finishTimeMs: 51000, tasTag: "AI" });
+      assert.equal(l1.highlight.kind, "first_benchmark");
+      assert.equal(l1.highlight.warmupRankOnly, false);
+      assert.equal(l1.highlight.finishTimeMs, 51000);
+
+      // TAS takes overall #1 -> crown_change with improvementMs
+      hlNow += 60000;
+      const lTas = await submitAndScore(hlLiveEnv, "TasMaster", { finishTimeMs: 49500, tasTag: "TAS" });
+      assert.equal(lTas.highlight.kind, "crown_change");
+      assert.equal(lTas.highlight.previousLeaderTeam, "AiTeam1");
+      assert.equal(lTas.highlight.finishTimeMs, 49500);
+      assert.equal(lTas.highlight.improvementMs, 1500);
+
+      // Pure AI takes Pure-AI #1 (50,200 ms: slower than TAS 49,500, faster than AiTeam1 51,000) -> ai_crown_change!
+      hlNow += 60000;
+      const lAiCrown = await submitAndScore(hlLiveEnv, "AiTeam2", { finishTimeMs: 50200, tasTag: "AI" });
+      assert.equal(lAiCrown.highlight.kind, "ai_crown_change");
+      assert.equal(lAiCrown.highlight.previousLeaderTeam, "AiTeam1");
+      assert.equal(lAiCrown.highlight.finishTimeMs, 50200);
+      assert.equal(lAiCrown.highlight.improvementMs, 800);
+
+      // Overall TAS #1 team (TasMaster, 49,500 TAS) submits a 49,900 AI run -> takes Pure-AI #1 with AI time (49,900, NOT TAS 49,500!)
+      hlNow += 60000;
+      const lTasTeamAiCrown = await submitAndScore(hlLiveEnv, "TasMaster", { finishTimeMs: 49900, tasTag: "AI" });
+      assert.equal(lTasTeamAiCrown.highlight.kind, "ai_crown_change");
+      assert.equal(lTasTeamAiCrown.highlight.previousLeaderTeam, "AiTeam2");
+      assert.equal(lTasTeamAiCrown.highlight.finishTimeMs, 49900, "Pure-AI crown highlight must report AI finishTimeMs, never TAS time");
+      assert.equal(lTasTeamAiCrown.highlight.improvementMs, 300);
+
+      // Tiny #1 improvement (< 100ms on single_tt) -> NO spam!
+      hlNow += 60000;
+      const lTiny = await submitAndScore(hlLiveEnv, "TasMaster", { finishTimeMs: 49450, tasTag: "TAS" });
+      assert.equal(lTiny.highlight, undefined, "<100ms single_tt #1 improvement must not trigger");
+
+      // Significant #1 extension (>= 100ms) within 30m cooldown -> suppressed; after 30m -> emitted!
+      hlNow += 60000;
+      const lCooldown = await submitAndScore(hlLiveEnv, "TasMaster", { finishTimeMs: 49200, tasTag: "TAS" });
+      assert.equal(lCooldown.highlight, undefined, "Repeated #1 extension within 30m cooldown must be suppressed");
+      hlNow += SAME_BOARD_COOLDOWN_MS + 5000;
+      const lAfterCd = await submitAndScore(hlLiveEnv, "TasMaster", { finishTimeMs: 49000, tasTag: "TAS" });
+      assert.equal(lAfterCd.highlight.kind, "record_broken");
+      assert.equal(lAfterCd.highlight.finishTimeMs, 49000);
+      assert.equal(lAfterCd.highlight.improvementMs, 200);
+
+      // Multi-track weekly_tt with syncSingleTracks breaks village_R01 #1 -> folded into 1 event with syncedTrackRecords!
+      hlNow += 60000;
+      const lWeekly = await submitAndScore(hlLiveEnv, "WeeklyKing", {
+        board: "weekly_tt",
+        finishTimeMs: 180000,
+        tasTag: "AI",
+        syncSingleTracks: true,
+        trackResults: [
+          { trackId: "village_R01", finished: true, finishTimeMs: 48500, attempts: 1 },
+          { trackId: "forest_R02", finished: true, finishTimeMs: 65000, attempts: 1 },
+          { trackId: "mine_R01", finished: true, finishTimeMs: 66500, attempts: 1 },
+        ],
+      });
+      assert.equal(lWeekly.highlight.kind, "first_benchmark");
+      assert.equal(lWeekly.highlight.board, "weekly_tt");
+      assert.equal(lWeekly.highlight.syncedTrackRecords.length, 1);
+      assert.equal(lWeekly.highlight.syncedTrackRecords[0].trackId, "village_R01");
+      assert.equal(lWeekly.highlight.syncedTrackRecords[0].finishTimeMs, 48500);
+
+      const liveEmbed = buildDiscordHighlightPayload(lWeekly.highlight);
+      assert.ok(liveEmbed.embeds[0].description.includes("3:00.000"));
+      assert.ok(liveEmbed.embeds[0].fields.some((f) => f.value.includes("village_R01") && f.value.includes("0:48.500")));
+
+      // 24d. Unconfigured webhook = 0 KV writes; stale (>24h) pending item skipped; retry exhausts to failed; admin endpoints enforced
+      const unconfKv = makeCountingKv();
+      await unconfKv.put(
+        highlightsStorageKey("phase1_live"),
+        JSON.stringify({
+          schema: HIGHLIGHTS_SCHEMA,
+          phase: "phase1_live",
+          updatedAt: new Date(hlNow - 48 * 3600 * 1000).toISOString(),
+          items: [
+            {
+              ...l1.highlight,
+              evaluatedAt: new Date(hlNow - 48 * 3600 * 1000).toISOString(),
+              delivery: { discord: { status: "pending", attempts: 0, nextAttemptAtMs: 0, sentAt: null, lastError: null } },
+            },
+          ],
+        })
+      );
+      unconfKv.resetOps();
+      const unconfRes = await handleArenaScheduledEvent({ ...makeMockEnv(unconfKv), SEASON_PHASE: "phase1_live" }, hlNow);
+      assert.equal(unconfRes.configuredChannels.length, 0);
+      assert.equal(unconfKv.getOps(), 0, "Unconfigured webhook must perform 0 KV ops");
+
+      const staleRes = await handleArenaScheduledEvent(
+        { ...makeMockEnv(unconfKv), SEASON_PHASE: "phase1_live", DISCORD_WEBHOOK_URL: hlWarmWebhook },
+        hlNow,
+        async () => {
+          throw new Error("Stale >24h item must NOT be sent");
+        }
+      );
+      assert.equal(staleRes.skipped, 1);
+
+      // Admin endpoints: 401 unauthorized, 503 unconfigured, 200 configured
+      const unauthTest = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/notifications/test", { method: "POST" }),
+        hlLiveEnv,
+        hlNow
+      );
+      assert.equal(unauthTest.status, 401);
+      const unconfTest = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/notifications/test", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${hlLiveEnv.JUDGE_RUNNER_SECRET}` },
+        }),
+        { ...hlLiveEnv, DISCORD_WEBHOOK_URL: "" },
+        hlNow
+      );
+      assert.equal(unconfTest.status, 503);
+      assert.equal((await unconfTest.json()).code, "DISCORD_WEBHOOK_NOT_CONFIGURED");
+
+      const testPosts = [];
+      const okTest = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/notifications/test", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${hlLiveEnv.JUDGE_RUNNER_SECRET}` },
+        }),
+        hlLiveEnv,
+        hlNow,
+        async (url, init) => {
+          testPosts.push({ url, body: JSON.parse(init.body) });
+          return new Response(null, { status: 204 });
+        }
+      );
+      assert.equal(okTest.status, 200);
+      assert.equal(testPosts.length, 1);
+      assert.ok(testPosts[0].body.embeds[0].description.includes("**中文**") && testPosts[0].body.embeds[0].description.includes("**한국어**"));
+
+      // Repeated 500 exhausts MAX_DELIVERY_ATTEMPTS -> failed
+      let failClock = hlNow + 1000;
+      const failEnv = { ...makeMockEnv(createMemoryKv()), SEASON_PHASE: "phase1_live", DISCORD_WEBHOOK_URL: hlWarmWebhook };
+      await submitAndScore(failEnv, "RetryTeam", { finishTimeMs: 50000 });
+      for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+        const step = await handleArenaScheduledEvent(failEnv, failClock, async () => new Response("err", { status: 500 }));
+        if (attempt < MAX_DELIVERY_ATTEMPTS) {
+          assert.equal(step.retried, 1);
+        } else {
+          assert.equal(step.failed, 1);
+        }
+        failClock += 2 * 3600 * 1000;
+      }
+      const afterFail = await handleArenaScheduledEvent(failEnv, failClock, async () => {
+        throw new Error("Failed item must not keep retrying indefinitely");
+      });
+      assert.equal(afterFail.processed, 0);
+    }
+
+    // 28. Native unrestricted-frequency TAS (`submissionKind: "tas"`): battle reject + TT tasTiming preservation
+    {
+      const tasKv = createMemoryKv();
+      const tasEnv = { ...makeMockEnv(tasKv), SEASON_PHASE: "phase1_live" };
+      const tasNow = Date.UTC(2026, 11, 13, 4, 0, 0);
+      const tasTeam = "tas-api-team";
+      const tasTok = await mintTeamApiToken({
+        team: tasTeam,
+        secret: tasEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: Math.floor(tasNow / 1000) + 3600,
+      });
+      const dummyZip = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(60, 0x41)]);
+      const dummySha = crypto.createHash("sha256").update(dummyZip).digest("hex");
+
+      // Battle board upload with submissionKind: "tas" must be rejected with 400 TAS_BATTLE_FORBIDDEN
+      const rejBattle = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/submissions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tasTok}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schema: "rekart-arena-upload-request/v1",
+            privacyMode: "standard",
+            standardPrivacyAcknowledged: true,
+            board: "battle_single",
+            submissionKind: "tas",
+            team: tasTeam,
+            engineId: "rekart_phys",
+            kartId: "whiteknightxun",
+            packageBytes: dummyZip.byteLength,
+            packageSha256: dummySha,
+            packageBase64: dummyZip.toString("base64"),
+          }),
+        }),
+        tasEnv,
+        tasNow
+      );
+      assert.equal(rejBattle.status, 400);
+      assert.equal((await rejBattle.json()).code, "TAS_BATTLE_FORBIDDEN");
+
+      // single_tt upload with submissionKind: "tas" succeeds and persists tasTiming on leaderboard
+      const okTt = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/submissions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tasTok}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schema: "rekart-arena-upload-request/v1",
+            privacyMode: "standard",
+            standardPrivacyAcknowledged: true,
+            board: "single_tt",
+            trackId: "village_R01",
+            submissionKind: "tas",
+            team: tasTeam,
+            engineId: "rekart_phys",
+            kartId: "whiteknightxun",
+            packageBytes: dummyZip.byteLength,
+            packageSha256: dummySha,
+            packageBase64: dummyZip.toString("base64"),
+          }),
+        }),
+        tasEnv,
+        tasNow
+      );
+      assert.equal(okTt.status, 201);
+      const okTtDoc = await okTt.json();
+      assert.equal(okTtDoc.submissionKind, "tas");
+
+      // Reusing a TAS submission to enter a battle board must fail closed with 400 TAS_BATTLE_FORBIDDEN
+      const rejEnter = await handleArenaApiRequest(
+        new Request(`https://api.arena.rekart.racing/v1/submissions/${okTtDoc.submissionId}/enter`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tasTok}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ board: "battle_single" }),
+        }),
+        tasEnv,
+        tasNow + 1000
+      );
+      assert.equal(rejEnter.status, 400);
+      assert.equal((await rejEnter.json()).code, "TAS_BATTLE_FORBIDDEN");
+
+      // Judge reports scored 90968 ms with 125 Hz TAS timing metadata -> exposed in public leaderboard
+      const scoreRes = await handleArenaApiRequest(
+        new Request(`https://api.arena.rekart.racing/v1/judge/submissions/${okTtDoc.submissionId}/result`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tasEnv.JUDGE_RUNNER_SECRET}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            passed: true,
+            finishTimeMs: 90968,
+            tasTag: "TAS",
+            runnerId: "tas-api-runner",
+            trackResults: [{ trackId: "village_R01", finished: true, finishTimeMs: 90968, attempts: 1 }],
+            metrics: {
+              submissionKind: "tas",
+              timingMode: "fixed",
+              stepDtMs: 8,
+              sampleRateHz: 125,
+              effectiveSampleRateHz: 125,
+              hasActionEvents: true,
+            },
+          }),
+        }),
+        tasEnv,
+        tasNow + 2000
+      );
+      assert.equal(scoreRes.status, 200);
+
+      const lbRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01&tas=tas"),
+        tasEnv,
+        tasNow + 3000
+      );
+      assert.equal(lbRes.status, 200);
+      const lbDoc = await lbRes.json();
+      assert.equal(lbDoc.entries.length, 1);
+      assert.equal(lbDoc.entries[0].finishTimeMs, 90968);
+      assert.equal(lbDoc.entries[0].tasTag, "TAS");
+      assert.deepEqual(lbDoc.entries[0].tasTiming, {
+        timingMode: "fixed",
+        stepDtMs: 8,
+        sampleRateHz: 125,
+        effectiveSampleRateHz: 125,
+        hasActionEvents: true,
+      });
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

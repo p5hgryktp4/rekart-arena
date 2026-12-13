@@ -41,6 +41,8 @@ import {
   computeKsvHeaderHash,
   parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
+import { buildSampleDemoKsvx } from "../../WebClient/public/play/ksvx-codec.js";
+import { prepareSubmissionDir } from "../cli/rekart-arena-prepare.mjs";
 import { zipSync } from "../../WebClient/public/vendor/fflate.js";
 
 import {
@@ -3647,6 +3649,109 @@ async function testConfidentialJudgeConsumerEndToEnd() {
   );
 }
 
+async function testNativeUnrestrictedFrequencyTasJudgeEndToEnd() {
+  const tmpTasDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-judge-tas-"));
+  try {
+    // Build an 8 ms (125 Hz) synthetic-track ksvx/v1.1 holding UP for 300 ticks (2400 ms) so synthetic track finishes!
+    const demoDoc = buildSampleDemoKsvx({ stepDtMs: 8 });
+    demoDoc.schema = "ksvx/v1.1";
+    demoDoc.trackId = "village_R01";
+    demoDoc.meta = { dualBoostAuto: false };
+    const f0 = demoDoc.cars[0].frames[0].slice();
+    f0[0] = 0;
+    const frames = [f0];
+    const frameEvents = [];
+    for (let i = 1; i <= 320; i += 1) {
+      const f = f0.slice();
+      f[0] = i * 8;
+      f[12] = 1; // UP
+      frames.push(f);
+      frameEvents.push(i === 1 ? [{ action: 2, down: true, timeMs: 4 }] : []);
+    }
+    demoDoc.cars[0].frames = frames;
+    demoDoc.cars[0].inputLog = {
+      actionSpace: "7bit",
+      stepDtMs: 8,
+      masks: Array.from({ length: frameEvents.length }, () => 1),
+      frameEvents,
+    };
+    const ksvxPath = path.join(tmpTasDir, "tas_125hz.ksvx");
+    fs.writeFileSync(ksvxPath, JSON.stringify(demoDoc), "utf8");
+
+    const subDir = path.join(tmpTasDir, "sub");
+    const prep = await prepareSubmissionDir({
+      submissionKind: "tas",
+      tasReplayPath: ksvxPath,
+      team: "tas-judge-team",
+      kartId: "demo_kart",
+      outDir: subDir,
+    });
+    assert.strictEqual(prep.ok, true, `prepare TAS failed: ${JSON.stringify(prep.errors)}`);
+    const zipPath = path.join(tmpTasDir, "tas_sub.zip");
+    const packed = packSubmissionZip(subDir, zipPath);
+    const zipBuf = fs.readFileSync(zipPath);
+
+    // 1. Standard judge evaluates unrestricted-frequency TAS ZIP cleanly on synthetic track
+    const stdRes = await evaluateLocalStandardJob({
+      job: {
+        submissionId: "sub_20261213_tasstd01",
+        team: "tas-judge-team",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "demo_kart",
+        packageSha256: packed.sha256,
+      },
+      zipPath,
+      allowSynthetic: true,
+      runnerId: "tas-test-std",
+    });
+    assert.strictEqual(stdRes.passed, true, `standard TAS judge failed: ${JSON.stringify(stdRes)}`);
+    assert.strictEqual(stdRes.tasTag, "TAS");
+    assert.strictEqual(stdRes.metrics.submissionKind, "tas");
+    assert.strictEqual(stdRes.metrics.stepDtMs, 8);
+    assert.strictEqual(stdRes.metrics.sampleRateHz, 125);
+    assert.strictEqual(stdRes.metrics.hasActionEvents, true);
+
+    // 2. Confidential in-RAM judge evaluates identical TAS ZIP with exact same finishTimeMs
+    const { evaluateConfidentialPlaintextInMemory } = await import("./judge-confidential-cli.mjs");
+    const confRes = await evaluateConfidentialPlaintextInMemory({
+      job: {
+        submissionId: "sub_20261213_tasconf1",
+        team: "tas-judge-team",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "demo_kart",
+      },
+      plaintextBuffer: Buffer.from(zipBuf),
+      allowSynthetic: true,
+      runnerId: "tas-test-conf",
+    });
+    assert.strictEqual(confRes.passed, true, `confidential TAS judge failed: ${JSON.stringify(confRes)}`);
+    assert.strictEqual(confRes.tasTag, "TAS");
+    assert.strictEqual(confRes.finishTimeMs, stdRes.finishTimeMs);
+    assert.strictEqual(confRes.metrics.stepDtMs, 8);
+
+    // 3. Battle board must fail closed with TAS_BATTLE_FORBIDDEN
+    const battleRes = await evaluateLocalStandardJob({
+      job: {
+        submissionId: "sub_20261213_tasbtl01",
+        team: "tas-judge-team",
+        board: "battle_single",
+        kartId: "demo_kart",
+        packageSha256: packed.sha256,
+      },
+      zipPath,
+      allowSynthetic: true,
+      runnerId: "tas-test-std",
+    });
+    assert.strictEqual(battleRes.passed, false);
+    assert.strictEqual(battleRes.failureCode, "TAS_BATTLE_FORBIDDEN");
+  } finally {
+    fs.rmSync(tmpTasDir, { recursive: true, force: true });
+  }
+  console.log("  [15/15] PASS Native Unrestricted-Frequency TAS Judge E2E (8ms/125Hz + actionEvents standard/confidential parity + battle forbid OK)");
+}
+
 async function main() {
   console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
   await testTeeAttestationEncryptionAndEgress();
@@ -3662,7 +3767,8 @@ async function main() {
   await testSixTiersAndThirtyTwoSlotPromotionGauntlet();
   await testStandardJudgeConsumerEndToEnd();
   await testConfidentialJudgeConsumerEndToEnd();
-  console.log("PASS test-judge (14/14 suites green)");
+  await testNativeUnrestrictedFrequencyTasJudgeEndToEnd();
+  console.log("PASS test-judge (15/15 suites green)");
 }
 
 main().catch((err) => {

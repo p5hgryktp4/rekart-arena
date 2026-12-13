@@ -27,6 +27,7 @@ import {
   evaluateTrackObstacles,
   getObstacleStaticMeshIndices,
 } from "/engine/rekart-phys-obstacles.js";
+import { parseKsvxBytes } from "/play/ksvx-bin.js";
 
 export const REPLAY_FRAME_FIELDS = Object.freeze([
   "tMs",
@@ -1605,7 +1606,8 @@ export class ArenaReplayViewer {
   }
 
   /**
-   * Load a `.ksvx` replay JSON object (schema `ksvx/v1.0` or legacy `rekart-arena-replay/v1`) or URL.
+   * Load a `.ksvx` replay object (`ksvx/v1.0` / `ksvx/v1.1` / legacy `rekart-arena-replay/v1`),
+   * raw `KXB1`/UTF-8 bytes (`Uint8Array` / `ArrayBuffer`), or URL.
    */
   async loadReplay(replayInput, loadOptions = {}) {
     if (this._disposed) return { ok: false, reason: "disposed" };
@@ -1617,10 +1619,21 @@ export class ArenaReplayViewer {
       if (!resp.ok) {
         throw new Error(`Failed to fetch replay (${resp.status})`);
       }
-      replay = await resp.json();
+      const rawBuf = await resp.arrayBuffer();
       if (this._disposed || loadToken !== this._loadToken) {
         return { ok: false, reason: "superseded" };
       }
+      const parsed = parseKsvxBytes(new Uint8Array(rawBuf));
+      if (!parsed.ok || !parsed.doc) {
+        throw new Error(`Invalid .ksvx replay: ${(parsed.errors || ["Malformed .ksvx"]).join("; ")}`);
+      }
+      replay = parsed.doc;
+    } else if (replayInput instanceof Uint8Array || replayInput instanceof ArrayBuffer) {
+      const parsed = parseKsvxBytes(replayInput);
+      if (!parsed.ok || !parsed.doc) {
+        throw new Error(`Invalid .ksvx replay: ${(parsed.errors || ["Malformed .ksvx"]).join("; ")}`);
+      }
+      replay = parsed.doc;
     }
     if (!replay || typeof replay !== "object" || !Array.isArray(replay.cars)) {
       throw new Error("Invalid replay payload: expected ksvx/v1.0 object with cars[]");
@@ -1680,7 +1693,9 @@ export class ArenaReplayViewer {
     const showLabels = rawCars.length > 1;
     for (let ci = 0; ci < rawCars.length; ci += 1) {
       const carSpec = rawCars[ci];
-      const slot = Number.isInteger(carSpec.slot) ? carSpec.slot : ci;
+      const slot = Number.isInteger(carSpec.slot)
+        ? carSpec.slot
+        : (Number.isInteger(carSpec.carIndex) ? carSpec.carIndex : ci);
       const palette = TEAM_PALETTE[ci % TEAM_PALETTE.length];
       const isGhost = mode === "ghost" && ci > 0;
       const actor = this._createCarActor(carSpec, slot, palette, isGhost, showLabels);
@@ -1912,7 +1927,16 @@ export class ArenaReplayViewer {
     }
 
     const frames = Array.isArray(carSpec.frames) ? carSpec.frames : [];
-    const debugFrames = Array.isArray(carSpec.debugFrames) ? carSpec.debugFrames : [];
+    const debugFrames = Array.isArray(carSpec.debugFrames)
+      ? carSpec.debugFrames
+      : (Array.isArray(carSpec.meta?.debugFrames) ? carSpec.meta.debugFrames : []);
+    const rawFinish = carSpec.finishMs !== undefined && carSpec.finishMs !== null
+      ? carSpec.finishMs
+      : carSpec.finishTimeMs;
+    const finishTimeMs =
+      rawFinish !== null && rawFinish !== undefined && Number.isFinite(Number(rawFinish))
+        ? Number(rawFinish)
+        : null;
 
     return {
       slot,
@@ -1920,7 +1944,7 @@ export class ArenaReplayViewer {
       team: String(carSpec.team || ""),
       kartId: String(carSpec.kartId || "demo_kart"),
       finished: Boolean(carSpec.finished),
-      finishTimeMs: Number.isFinite(carSpec.finishTimeMs) ? carSpec.finishTimeMs : null,
+      finishTimeMs,
       maxSpeedKmh: finiteOr(carSpec.maxSpeedKmh, 0),
       frames,
       debugFrames,
@@ -3116,8 +3140,11 @@ export class ArenaReplayViewer {
     if (focusedActor) {
       pickDebugFrame(focusedActor.debugFrames, `car${focusedActor.slot}`);
     }
-    if (Array.isArray(this._replay.debugFrames)) {
-      pickDebugFrame(this._replay.debugFrames, "global");
+    const globalDebugFrames = Array.isArray(this._replay.debugFrames)
+      ? this._replay.debugFrames
+      : (Array.isArray(this._replay.meta?.debugFrames) ? this._replay.meta.debugFrames : null);
+    if (globalDebugFrames) {
+      pickDebugFrame(globalDebugFrames, "global");
     }
 
     this._debugRoot.visible = activeSets.length > 0;

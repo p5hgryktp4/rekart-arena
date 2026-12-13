@@ -75,9 +75,13 @@ import {
   loadDefaultRekartPhysAssets,
 } from "../judge/race-runner.mjs";
 import {
+  KSVX_BIN_MIME_TYPE,
   KSVX_FRAME_FIELDS,
   KSVX_MIME_TYPE,
   KSVX_SCHEMA,
+  encodeKsvxBinary,
+  isKsvxBinary,
+  parseKsvxBytes,
   parseKsvxText,
   serializeKsvxDoc,
 } from "../verify-physics/ksvx-codec.mjs";
@@ -194,7 +198,12 @@ function readJsonIfExists(filePath) {
   const st = safeStat(filePath);
   if (!st || !st.isFile()) return null;
   try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const buf = fs.readFileSync(filePath);
+    if (isKsvxBinary(buf)) {
+      const parsed = parseKsvxBytes(buf);
+      return parsed.ok ? parsed.doc : null;
+    }
+    return JSON.parse(buf.toString("utf8"));
   } catch {
     return null;
   }
@@ -222,8 +231,14 @@ function atomicWriteFile(filePath, data, encoding = undefined) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function atomicWriteJson(filePath, obj) {
-  atomicWriteFile(filePath, JSON.stringify(obj) + "\n", "utf8");
+function atomicWriteKsvx(filePath, doc, { encoding = "kxb1" } = {}) {
+  const mode = String(encoding || "kxb1").trim().toLowerCase();
+  if (mode === "json") {
+    atomicWriteFile(filePath, serializeKsvxDoc(doc, { pretty: false }) + "\n", "utf8");
+    return;
+  }
+  const bin = encodeKsvxBinary(doc);
+  atomicWriteFile(filePath, Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength));
 }
 
 function toUint8Array(input) {
@@ -807,7 +822,12 @@ function finalizeCarRecord(car, { totalLaps = 2, hasRail = false } = {}) {
     : hasRail
       ? Math.max(0, finalLap - 1)
       : Math.max(0, finalLap);
+  const finishMs = car.finished ? car.finishTimeMs : null;
+  const lapProg = car.finished ? 1 : finalLapProgress;
+  const distM = round4(car.distanceMeters);
+  const debugFrames = car.debugFrames.length > 0 ? car.debugFrames : null;
   return {
+    carIndex: car.slot,
     slot: car.slot,
     label: car.label,
     team: car.team,
@@ -815,17 +835,27 @@ function finalizeCarRecord(car, { totalLaps = 2, hasRail = false } = {}) {
     driverId: car.driverId,
     color: CAR_PALETTE[car.slot % CAR_PALETTE.length],
     finished: car.finished,
-    finishTimeMs: car.finished ? car.finishTimeMs : null,
+    finishMs,
+    finishTimeMs: finishMs,
+    finalLap,
     lap: finalLap,
     lapsCompleted,
-    lapProgress: car.finished ? 1 : finalLapProgress,
-    distanceMeters: round4(car.distanceMeters),
+    finalLapProgress: lapProg,
+    lapProgress: lapProg,
+    totalDistance: distM,
+    distanceMeters: distM,
     maxSpeedKmh: round4(maxSpeed),
     avgSpeedKmh: round4(avgSpeed),
     collisionCount: car.collisionCount,
     draftSteps: car.draftActiveSteps,
     frames: car.packedFrames,
-    debugFrames: car.debugFrames.length > 0 ? car.debugFrames : null,
+    debugFrames,
+    meta: {
+      lapsCompleted,
+      collisionCount: car.collisionCount,
+      draftSteps: car.draftActiveSteps,
+      ...(debugFrames ? { debugFrames } : {}),
+    },
   };
 }
 
@@ -877,6 +907,7 @@ export async function recordReplay({
   maxDurationMs = null,
   outDir = null,
   replayId = null,
+  ksvxEncoding = "kxb1",
 } = {}) {
   const cleanMode = String(mode || "tt").trim().toLowerCase();
   if (!VALID_MODES.has(cleanMode)) {
@@ -1304,7 +1335,7 @@ export async function recordReplay({
       const resolvedOut = path.resolve(outDir);
       fs.mkdirSync(resolvedOut, { recursive: true });
       ksvxPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksvx`);
-      atomicWriteJson(ksvxPath, replay);
+      atomicWriteKsvx(ksvxPath, replay, { encoding: ksvxEncoding });
       if (ksvBytes) {
         ksvPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksv`);
         atomicWriteFile(ksvPath, ksvBytes);
@@ -1393,6 +1424,7 @@ export function importKsvToReplay({
   packDir = null,
   outDir = null,
   replayId = null,
+  ksvxEncoding = "kxb1",
 } = {}) {
   const u8 = toUint8Array(ksvBytes);
   const parsed = parseKsvFile(u8);
@@ -1489,6 +1521,7 @@ export function importKsvToReplay({
       `Racer #${idx + 1}`;
 
     return {
+      carIndex: idx,
       slot: idx,
       label,
       team: (typeof ksvMeta.club === "string" && ksvMeta.club.trim()) || label,
@@ -1496,7 +1529,9 @@ export function importKsvToReplay({
       driverId: tape.driverId || "demo_driver",
       color: CAR_PALETTE[idx % CAR_PALETTE.length],
       finished: finishTimeMs > 0,
+      finishMs: finishTimeMs > 0 ? finishTimeMs : null,
       finishTimeMs: finishTimeMs > 0 ? finishTimeMs : null,
+      totalDistance: round4(distanceMeters),
       distanceMeters: round4(distanceMeters),
       maxSpeedKmh: round4(maxSpeedKmh),
       avgSpeedKmh: count > 0 ? round4(speedSum / count) : 0,
@@ -1544,7 +1579,7 @@ export function importKsvToReplay({
     const resolvedOut = path.resolve(outDir);
     fs.mkdirSync(resolvedOut, { recursive: true });
     ksvxPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksvx`);
-    atomicWriteJson(ksvxPath, replay);
+    atomicWriteKsvx(ksvxPath, replay, { encoding: ksvxEncoding });
     ksvPath = resolveContainedFile(resolvedOut, `${resolvedReplayId}.ksv`);
     atomicWriteFile(ksvPath, ksvBuffer);
   }
@@ -1566,22 +1601,24 @@ export function importKsvToReplay({
  */
 export function importKsvxToReplay({
   ksvxText,
+  ksvxBytes = null,
   fileName = "imported.ksvx",
   packDir = null,
   outDir = null,
   replayId = null,
+  ksvxEncoding = "kxb1",
 } = {}) {
-  const rawStr = Buffer.isBuffer(ksvxText)
-    ? ksvxText.toString("utf8")
-    : ksvxText instanceof Uint8Array
-      ? Buffer.from(ksvxText.buffer, ksvxText.byteOffset, ksvxText.byteLength).toString("utf8")
-      : typeof ksvxText === "string"
-        ? ksvxText
-        : ksvxText && typeof ksvxText === "object"
-          ? JSON.stringify(ksvxText)
-          : "";
-
-  const parsed = parseKsvxText(rawStr);
+  const payload = ksvxBytes !== null && ksvxBytes !== undefined ? ksvxBytes : ksvxText;
+  let parsed;
+  if (Buffer.isBuffer(payload) || payload instanceof Uint8Array || payload instanceof ArrayBuffer) {
+    parsed = parseKsvxBytes(payload);
+  } else if (typeof payload === "string") {
+    parsed = parseKsvxText(payload);
+  } else if (payload && typeof payload === "object") {
+    parsed = parseKsvxText(JSON.stringify(payload));
+  } else {
+    parsed = parseKsvxText("");
+  }
   if (!parsed.ok || !parsed.doc) {
     throw new Error(`Invalid .ksvx file: ${(parsed.errors || ["Malformed .ksvx"]).join("; ")}`);
   }
@@ -1639,7 +1676,7 @@ export function importKsvxToReplay({
     const resolvedOut = path.resolve(outDir);
     fs.mkdirSync(resolvedOut, { recursive: true });
     ksvxPath = resolveContainedFile(resolvedOut, `${candidateId}.ksvx`);
-    atomicWriteJson(ksvxPath, normalized);
+    atomicWriteKsvx(ksvxPath, normalized, { encoding: ksvxEncoding });
   }
 
   return {
@@ -1658,14 +1695,21 @@ export function importKsvxToReplay({
 
 function summarizeReplayDoc(doc, { replayId, hasKsv, runId = null }) {
   const cars = Array.isArray(doc.cars)
-    ? doc.cars.map((c, i) => ({
-        slot: Number.isInteger(c.slot) ? c.slot : i,
-        label: String(c.label || `Car ${i + 1}`),
-        kartId: String(c.kartId || "demo_kart"),
-        finishTimeMs: Number.isFinite(Number(c.finishTimeMs)) ? Number(c.finishTimeMs) : null,
-        finished: Boolean(c.finished),
-        maxSpeedKmh: Number.isFinite(Number(c.maxSpeedKmh)) ? Number(c.maxSpeedKmh) : 0,
-      }))
+    ? doc.cars.map((c, i) => {
+        const rawFin = c.finishMs !== undefined && c.finishMs !== null ? c.finishMs : c.finishTimeMs;
+        const finishTimeMs =
+          rawFin !== null && rawFin !== undefined && Number.isFinite(Number(rawFin))
+            ? Number(rawFin)
+            : null;
+        return {
+          slot: Number.isInteger(c.slot) ? c.slot : (Number.isInteger(c.carIndex) ? c.carIndex : i),
+          label: String(c.label || `Car ${i + 1}`),
+          kartId: String(c.kartId || "demo_kart"),
+          finishTimeMs,
+          finished: Boolean(c.finished),
+          maxSpeedKmh: Number.isFinite(Number(c.maxSpeedKmh)) ? Number(c.maxSpeedKmh) : 0,
+        };
+      })
     : [];
 
   const summary = {
@@ -1930,19 +1974,32 @@ export function loadReplayById({ replayId, replaysDir = null, runsDir = null, pa
 }
 
 /**
- * Load canonical `.ksvx` (`ksvx/v1.0`) UTF-8 JSON bytes by safe `replayId`
+ * Load canonical `.ksvx` (`ksvx/v1.0` / `ksvx/v1.1`) bytes by safe `replayId`
  * (automatically normalizing legacy `.replay.json` or `.ksv` replays).
+ * Defaults to compact lossless `KXB1` binary (`encoding = "kxb1"`); pass
+ * `encoding = "json"` for UTF-8 JSON.
  */
-export function loadReplayKsvxById({ replayId, replaysDir = null, runsDir = null, packDir = null } = {}) {
+export function loadReplayKsvxById({ replayId, replaysDir = null, runsDir = null, packDir = null, encoding = "kxb1" } = {}) {
   const doc = loadReplayById({ replayId, replaysDir, runsDir, packDir });
   if (!doc) return null;
   try {
-    const text = serializeKsvxDoc(doc, { pretty: false });
+    const fileName = `${replayId.replace(/[^A-Za-z0-9._-]/g, "_")}.ksvx`;
+    const enc = String(encoding || "kxb1").trim().toLowerCase();
+    if (enc === "json") {
+      const text = serializeKsvxDoc(doc, { pretty: false });
+      return {
+        replayId,
+        fileName,
+        mimeType: `${KSVX_MIME_TYPE}; charset=utf-8`,
+        bytes: Buffer.from(text, "utf8"),
+      };
+    }
+    const bin = encodeKsvxBinary(doc);
     return {
       replayId,
-      fileName: `${replayId.replace(/[^A-Za-z0-9._-]/g, "_")}.ksvx`,
-      mimeType: `${KSVX_MIME_TYPE}; charset=utf-8`,
-      bytes: Buffer.from(text, "utf8"),
+      fileName,
+      mimeType: KSVX_BIN_MIME_TYPE,
+      bytes: Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength),
     };
   } catch {
     return null;

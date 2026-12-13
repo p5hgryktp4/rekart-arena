@@ -40,6 +40,7 @@ import { fileURLToPath } from "node:url";
 
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 import {
+  ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
   ARENA_TEE_ATTESTATION_SCHEMA,
   ARENA_TEE_ENVELOPE_SCHEMA,
@@ -815,6 +816,7 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     envelopeHeader,
   };
   return runBinaryUploadTransfer({
@@ -886,6 +888,7 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     envelope,
   };
 
@@ -966,6 +969,7 @@ export async function uploadStandardPackageBinary(endpointUrl, zipBytes, opts = 
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     packageBytes: zipBuf.byteLength,
     packageSha256,
   };
@@ -1020,6 +1024,7 @@ export async function uploadStandardPackage(endpointUrl, zipBytes, opts = {}) {
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     packageBytes: zipBuf.byteLength,
     packageSha256,
     packageBase64: zipBuf.toString("base64"),
@@ -1072,6 +1077,10 @@ function extractManifestMetaFromZip(zipBuf) {
       team: typeof m.team === "string" && m.team.trim() ? m.team.trim() : null,
       engineId: typeof m.engineId === "string" && m.engineId.trim() ? m.engineId.trim() : null,
       kartId: typeof m.kartId === "string" && m.kartId.trim() ? m.kartId.trim() : null,
+      submissionKind:
+        typeof m.submissionKind === "string" && m.submissionKind.trim()
+          ? m.submissionKind.trim().toLowerCase()
+          : "model",
     };
   } catch {
     return null;
@@ -1173,7 +1182,12 @@ export async function submitSubmission(opts = {}) {
   }
 
   let zipBytes;
-  let manifestMeta = { team: opts.team || null, engineId: opts.engineId || null, kartId: opts.kartId || null };
+  let manifestMeta = {
+    team: opts.team || null,
+    engineId: opts.engineId || null,
+    kartId: opts.kartId || null,
+    submissionKind: "model",
+  };
   let tempDir = null;
   let packedFromDir = false;
 
@@ -1189,16 +1203,34 @@ export async function submitSubmission(opts = {}) {
             team: opts.team || m.team || null,
             engineId: opts.engineId || m.engineId || null,
             kartId: opts.kartId || m.kartId || null,
+            submissionKind:
+              typeof m.submissionKind === "string" && m.submissionKind.trim()
+                ? m.submissionKind.trim().toLowerCase()
+                : "model",
           };
         } catch {
           // Let verifySubmission report malformed manifest
         }
       }
 
+      if (manifestMeta.submissionKind === "tas" && opts.board && ARENA_BATTLE_BOARD_KEYS.has(opts.board)) {
+        return {
+          ok: false,
+          errors: [
+            {
+              code: "TAS_BATTLE_FORBIDDEN",
+              message: `Native TAS submissions are only permitted on Time Trial boards (disallowed on "${opts.board}")`,
+            },
+          ],
+        };
+      }
+
       const { packSubmissionZip, verifySubmission } = await import("./rekart-arena-verify.mjs");
       if (!opts.skipVerify) {
         const vRes = await verifySubmission(inputResolved, {
           engineId: opts.engineId || undefined,
+          boardKey: opts.board || undefined,
+          trackId: opts.trackId || undefined,
           kartsimPath: opts.kartsimPath || undefined,
         });
         if (!vRes.ok) {
@@ -1221,6 +1253,18 @@ export async function submitSubmission(opts = {}) {
           team: opts.team || zipMeta.team || null,
           engineId: opts.engineId || zipMeta.engineId || null,
           kartId: opts.kartId || zipMeta.kartId || null,
+          submissionKind: zipMeta.submissionKind || "model",
+        };
+      }
+      if (manifestMeta.submissionKind === "tas" && opts.board && ARENA_BATTLE_BOARD_KEYS.has(opts.board)) {
+        return {
+          ok: false,
+          errors: [
+            {
+              code: "TAS_BATTLE_FORBIDDEN",
+              message: `Native TAS submissions are only permitted on Time Trial boards (disallowed on "${opts.board}")`,
+            },
+          ],
         };
       }
     }
@@ -1256,6 +1300,7 @@ export async function submitSubmission(opts = {}) {
           team: manifestMeta.team,
           engineId: manifestMeta.engineId,
           kartId: manifestMeta.kartId,
+          submissionKind: manifestMeta.submissionKind,
           standardPrivacyAcknowledged: true,
           uploadTransport: opts.uploadTransport || null,
           fetchImpl: opts.fetchImpl,
@@ -1385,6 +1430,7 @@ export async function submitSubmission(opts = {}) {
         team: manifestMeta.team,
         engineId: manifestMeta.engineId,
         kartId: manifestMeta.kartId,
+        submissionKind: manifestMeta.submissionKind,
         uploadTransport: opts.uploadTransport || null,
         fetchImpl: opts.fetchImpl,
       });

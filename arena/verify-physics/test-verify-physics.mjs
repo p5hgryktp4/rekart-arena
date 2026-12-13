@@ -55,6 +55,8 @@ import {
   buildSampleDemoKsvx,
   compareKsvxCars,
   extractInputTimelineFromKsvxCar,
+  isKsvxBinary,
+  parseKsvxBytes,
   parseKsvxSchema,
   parseKsvxText,
   serializeKsvxDoc,
@@ -576,7 +578,9 @@ async function testKsvxCodecAndComparisonPipeline() {
     ]);
     assert.strictEqual(vecCli.status, 0, `run-verify-vectors --emit-ksvx failed: ${vecCli.stderr}`);
     assert.strictEqual(fs.existsSync(vecKsvxPath), true);
-    const vecKsvxParsed = parseKsvxText(fs.readFileSync(vecKsvxPath, "utf8"));
+    const vecKsvxRaw = fs.readFileSync(vecKsvxPath);
+    assert.strictEqual(isKsvxBinary(vecKsvxRaw), true, "run-verify-vectors --emit-ksvx must default to KXB1 binary");
+    const vecKsvxParsed = parseKsvxBytes(vecKsvxRaw);
     assert.strictEqual(vecKsvxParsed.ok, true, `Emitted vector .ksvx invalid: ${vecKsvxParsed.errors.join("; ")}`);
 
     // 4. Direct `.ksvx` vs `.ksvx` diff (identical => exact 0 delta; tampered => detects divergence + ghost `.ksvx`)
@@ -610,7 +614,9 @@ async function testKsvxCodecAndComparisonPipeline() {
     assert.ok(Math.abs(diffJson.comparisons[0].deltas.speedMaxDeltaKmh - 8.5) < 1e-6);
     assert.strictEqual(fs.existsSync(ghostPath), true);
     assert.strictEqual(fs.existsSync(reportPath), true);
-    const ghostParsed = parseKsvxText(fs.readFileSync(ghostPath, "utf8"));
+    const ghostRaw = fs.readFileSync(ghostPath);
+    assert.strictEqual(isKsvxBinary(ghostRaw), true, "compare-ksvx --emit-ghost-ksvx must default to KXB1 binary");
+    const ghostParsed = parseKsvxBytes(ghostRaw);
     assert.strictEqual(ghostParsed.ok, true);
     assert.strictEqual(ghostParsed.doc.mode, "ghost");
     assert.strictEqual(ghostParsed.doc.cars.length, 2);
@@ -650,7 +656,9 @@ export async function createSession() {
     assert.strictEqual(rolloutRes.comparisons[0].engineId, "rekart_phys");
     assert.strictEqual(rolloutRes.comparisons[1].engineId, "competitor_engine_sim");
     assert.ok(rolloutRes.comparisons[0].throughput.stepsPerSec > 0);
-    const threeWayParsed = parseKsvxText(fs.readFileSync(rolloutGhostPath, "utf8"));
+    const threeWayRaw = fs.readFileSync(rolloutGhostPath);
+    assert.strictEqual(isKsvxBinary(threeWayRaw), true);
+    const threeWayParsed = parseKsvxBytes(threeWayRaw);
     assert.strictEqual(threeWayParsed.ok, true);
     assert.strictEqual(threeWayParsed.doc.cars.length, 3);
   } finally {

@@ -11,6 +11,8 @@
 export const DEFAULT_GITHUB_URL = "https://github.com/p5hgryktp4/rekart-arena";
 export const DEFAULT_SITE_URL = "https://arena.rekart.racing";
 export const DEFAULT_DISCORD_URL = "https://discord.gg/drfAbpUkv2";
+export const DEFAULT_DISCORD_RECORDS_URL =
+  "https://discord.com/channels/1580129799123370006/1581525307037450251";
 export const DEFAULT_QQ_GROUP = "";
 export const DEFAULT_QQ_GROUP_URL = "";
 export const DEFAULT_API_URL = "https://api.arena.rekart.racing";
@@ -59,6 +61,10 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_DISCORD_URL ?? source.discordUrl,
     DEFAULT_DISCORD_URL
   );
+  const discordRecordsUrl = normalizeSafeHttpsUrl(
+    source.REKART_ARENA_DISCORD_RECORDS_URL ?? source.discordRecordsUrl,
+    DEFAULT_DISCORD_RECORDS_URL
+  );
   const qqGroup = normalizeQqGroup(
     source.REKART_ARENA_QQ_GROUP ?? source.qqGroup,
     DEFAULT_QQ_GROUP
@@ -86,6 +92,7 @@ export function resolveSiteConfig(env) {
     githubUrl,
     siteUrl,
     discordUrl,
+    discordRecordsUrl,
     qqGroup,
     qqGroupUrl,
     apiUrl,

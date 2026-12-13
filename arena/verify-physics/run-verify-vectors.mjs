@@ -64,6 +64,7 @@ import {
 import {
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  encodeKsvxBinary,
   serializeKsvxDoc,
 } from "./ksvx-codec.mjs";
 
@@ -670,6 +671,7 @@ export async function runVerifyVectors({
   kartId = "",
   emitDiffReportPath = "",
   emitKsvxPath = "",
+  emitBinary = true,
   tolerance = 0,
 } = {}) {
   assertSupportedArenaEngineId(engineId);
@@ -1075,7 +1077,11 @@ export async function runVerifyVectors({
     };
     emittedKsvxPath = path.resolve(emitKsvxPath);
     fs.mkdirSync(path.dirname(emittedKsvxPath), { recursive: true });
-    fs.writeFileSync(emittedKsvxPath, serializeKsvxDoc(ksvxDoc, { pretty: true }), "utf8");
+    if (emitBinary) {
+      fs.writeFileSync(emittedKsvxPath, encodeKsvxBinary(ksvxDoc));
+    } else {
+      fs.writeFileSync(emittedKsvxPath, serializeKsvxDoc(ksvxDoc, { pretty: true }), "utf8");
+    }
   }
 
   return {
@@ -1141,6 +1147,7 @@ function parseCliArgs(argv) {
     kart: "",
     emitDiffReport: "",
     emitKsvx: "",
+    emitBinary: true,
     tolerance: 0,
     json: false,
     help: false,
@@ -1156,6 +1163,8 @@ function parseCliArgs(argv) {
     else if (a === "--kart" && argv[i + 1]) opts.kart = argv[++i];
     else if (a === "--emit-diff-report" && argv[i + 1]) opts.emitDiffReport = argv[++i];
     else if (a === "--emit-ksvx" && argv[i + 1]) opts.emitKsvx = argv[++i];
+    else if (a === "--ksvx-json") opts.emitBinary = false;
+    else if (a === "--binary") opts.emitBinary = true;
     else if (a === "--tolerance" && argv[i + 1]) opts.tolerance = Number(argv[++i]);
     else if (a === "--json") opts.json = true;
     else if (a === "--help" || a === "-h") opts.help = true;
@@ -1180,7 +1189,8 @@ async function runCli() {
         "  --byoa-pack <cache-dir>       Local verified BYOA cache for cross-client official-track cases",
         "  --kart <kartId>               Verified kart ID inside --byoa-pack/karts/",
         "  --emit-diff-report <out.json> Write standardized rekart-physics-diff-report/v1 JSON",
-        "  --emit-ksvx <out.ksvx>        Export primary case trace as open .ksvx (ksvx/v1) replay file",
+        "  --emit-ksvx <out.ksvx>        Export primary case trace as .ksvx (compact KXB1 binary by default)",
+        "  --ksvx-json                   Write --emit-ksvx as UTF-8 JSON instead of KXB1 binary",
         "  --tolerance <num>             Numeric tolerance for verification pass/fail (default: 0)",
         "  --json                        Emit machine-readable JSON summary",
       ].join("\n")
@@ -1198,6 +1208,7 @@ async function runCli() {
     kartId: opts.kart,
     emitDiffReportPath: opts.emitDiffReport,
     emitKsvxPath: opts.emitKsvx,
+    emitBinary: opts.emitBinary,
     tolerance: opts.tolerance,
   });
 

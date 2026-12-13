@@ -138,6 +138,7 @@ function resolvePortalConfig(options = {}) {
   if (options.githubUrl) merged.REKART_ARENA_GITHUB_URL = options.githubUrl;
   if (options.siteUrl) merged.REKART_ARENA_SITE_URL = options.siteUrl;
   if (options.discordUrl) merged.REKART_ARENA_DISCORD_URL = options.discordUrl;
+  if (options.discordRecordsUrl) merged.REKART_ARENA_DISCORD_RECORDS_URL = options.discordRecordsUrl;
   if (options.qqGroup !== undefined && options.qqGroup !== "") {
     merged.REKART_ARENA_QQ_GROUP = options.qqGroup;
   }
@@ -157,7 +158,7 @@ function resolvePortalConfig(options = {}) {
 
 function resolveMediaDir(options = {}) {
   const baseEnv = options.env && typeof options.env === "object" ? options.env : process.env;
-  const raw = String(options.mediaDir ?? baseEnv.REKART_ARENA_MEDIA_DIR ?? "").trim();
+  const raw = String(options.mediaDir || baseEnv.REKART_ARENA_MEDIA_DIR || "").trim();
   return raw ? path.resolve(raw) : "";
 }
 
@@ -177,6 +178,7 @@ export function renderSiteConfigModule(siteConfig) {
   const githubLiteral = JSON.stringify(siteConfig.githubUrl);
   const siteLiteral = JSON.stringify(siteConfig.siteUrl);
   const discordLiteral = JSON.stringify(siteConfig.discordUrl);
+  const discordRecordsLiteral = JSON.stringify(siteConfig.discordRecordsUrl || "");
   const qqGroupLiteral = JSON.stringify(siteConfig.qqGroup || "");
   const qqGroupUrlLiteral = JSON.stringify(siteConfig.qqGroupUrl || "");
   const apiLiteral = JSON.stringify(siteConfig.apiUrl);
@@ -194,6 +196,7 @@ export function renderSiteConfigModule(siteConfig) {
 export const DEFAULT_GITHUB_URL = ${githubLiteral};
 export const DEFAULT_SITE_URL = ${siteLiteral};
 export const DEFAULT_DISCORD_URL = ${discordLiteral};
+export const DEFAULT_DISCORD_RECORDS_URL = ${discordRecordsLiteral};
 export const DEFAULT_QQ_GROUP = ${qqGroupLiteral};
 export const DEFAULT_QQ_GROUP_URL = ${qqGroupUrlLiteral};
 export const DEFAULT_API_URL = ${apiLiteral};
@@ -242,6 +245,10 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_DISCORD_URL ?? source.discordUrl,
     DEFAULT_DISCORD_URL
   );
+  const discordRecordsUrl = normalizeSafeHttpsUrl(
+    source.REKART_ARENA_DISCORD_RECORDS_URL ?? source.discordRecordsUrl,
+    DEFAULT_DISCORD_RECORDS_URL
+  );
   const qqGroup = normalizeQqGroup(
     source.REKART_ARENA_QQ_GROUP ?? source.qqGroup,
     DEFAULT_QQ_GROUP
@@ -269,6 +276,7 @@ export function resolveSiteConfig(env) {
     githubUrl,
     siteUrl,
     discordUrl,
+    discordRecordsUrl,
     qqGroup,
     qqGroupUrl,
     apiUrl,
@@ -616,6 +624,7 @@ function parseCliArgs(argv) {
     githubUrl: "",
     siteUrl: "",
     discordUrl: "",
+    discordRecordsUrl: "",
     qqGroup: "",
     qqGroupUrl: "",
     apiUrl: "",
@@ -635,6 +644,8 @@ function parseCliArgs(argv) {
     else if (a.startsWith("--site-url=")) opts.siteUrl = a.slice("--site-url=".length);
     else if (a === "--discord-url" && argv[i + 1]) opts.discordUrl = String(argv[++i]);
     else if (a.startsWith("--discord-url=")) opts.discordUrl = a.slice("--discord-url=".length);
+    else if (a === "--discord-records-url" && argv[i + 1]) opts.discordRecordsUrl = String(argv[++i]);
+    else if (a.startsWith("--discord-records-url=")) opts.discordRecordsUrl = a.slice("--discord-records-url=".length);
     else if (a === "--qq-group" && argv[i + 1]) opts.qqGroup = String(argv[++i]);
     else if (a.startsWith("--qq-group=")) opts.qqGroup = a.slice("--qq-group=".length);
     else if (a === "--qq-group-url" && argv[i + 1]) opts.qqGroupUrl = String(argv[++i]);
@@ -659,6 +670,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     githubUrl: opts.githubUrl,
     siteUrl: opts.siteUrl,
     discordUrl: opts.discordUrl,
+    discordRecordsUrl: opts.discordRecordsUrl,
     qqGroup: opts.qqGroup,
     qqGroupUrl: opts.qqGroupUrl,
     apiUrl: opts.apiUrl,

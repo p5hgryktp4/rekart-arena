@@ -45,6 +45,7 @@ import {
   transformNormalInverseTranspose,
 } from "./geometry-normals.js";
 import { DEFAULT_MAX_STEPS, runReplayCli } from "./replay-cli.mjs";
+import { isKsvxBinary, parseKsvxBytes } from "../verify-physics/ksvx-codec.mjs";
 import {
   DEFAULT_REPLAY_MAX_STEPS,
   HARD_REPLAY_MAX_STEPS,
@@ -258,9 +259,29 @@ async function main() {
       `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}/ksvx`
     );
     assert.equal(autoKsvxRes.status, 200);
-    const autoKsvxDoc = JSON.parse(autoKsvxRes.buf.toString("utf8"));
+    assert.equal(isKsvxBinary(autoKsvxRes.buf), true, "Default /api/replays/:id/ksvx must emit KXB1 binary");
+    const autoKsvxParsed = parseKsvxBytes(autoKsvxRes.buf);
+    assert.equal(autoKsvxParsed.ok, true, `Auto-saved KXB1 parse failed: ${(autoKsvxParsed.errors || []).join("; ")}`);
+    const autoKsvxDoc = autoKsvxParsed.doc;
     assert.equal(autoKsvxDoc.schema, "ksvx/v1.0");
     assert.equal(autoKsvxDoc.cars[0].frames.length, autoReplayRes.json.cars[0].frames.length);
+
+    // Explicit ?encoding=json must still emit valid UTF-8 JSON
+    const autoKsvxJsonRes = await fetchBytes(
+      baseUrl,
+      `/api/replays/${encodeURIComponent(finalDetail.run.bestReplayPublicId)}/ksvx?encoding=json`
+    );
+    assert.equal(autoKsvxJsonRes.status, 200);
+    assert.equal(isKsvxBinary(autoKsvxJsonRes.buf), false);
+    const autoKsvxJsonDoc = JSON.parse(autoKsvxJsonRes.buf.toString("utf8"));
+    assert.equal(autoKsvxJsonDoc.schema, "ksvx/v1.0");
+    assert.equal(autoKsvxJsonDoc.cars[0].frames.length, autoKsvxDoc.cars[0].frames.length);
+
+    // Whitelisted browser ESM for replay-viewer.js KXB1 URL decoding must be served
+    const ksvxBinJsRes = await fetchBytes(baseUrl, "/play/ksvx-bin.js");
+    assert.equal(ksvxBinJsRes.status, 200);
+    const ksvxCodecJsRes = await fetchBytes(baseUrl, "/play/ksvx-codec.js");
+    assert.equal(ksvxCodecJsRes.status, 200);
 
     const autoKsvRes = await fetchBytes(
       baseUrl,
@@ -407,7 +428,10 @@ async function main() {
       `/api/replays/${encodeURIComponent(recBattle.json.replayId)}/ksvx`
     );
     assert.equal(battleKsvx.status, 200);
-    const parsedBattleKsvx = JSON.parse(battleKsvx.buf.toString("utf8"));
+    assert.equal(isKsvxBinary(battleKsvx.buf), true, "Battle /ksvx export must default to KXB1 binary");
+    const parsedBattleRes = parseKsvxBytes(battleKsvx.buf);
+    assert.equal(parsedBattleRes.ok, true, `Battle KXB1 parse failed: ${(parsedBattleRes.errors || []).join("; ")}`);
+    const parsedBattleKsvx = parsedBattleRes.doc;
     assert.equal(parsedBattleKsvx.schema, "ksvx/v1.0");
     assert.equal("format" in parsedBattleKsvx, false);
     assert.equal("version" in parsedBattleKsvx, false);
@@ -416,13 +440,13 @@ async function main() {
     assert.equal(parsedBattleKsvx.sampleRateHz, 62.5);
     assert.equal(parsedBattleKsvx.cars.length, 2);
 
-    // Import exported .ksvx back via POST /api/replays/import-ksvx
+    // Import exported KXB1 binary .ksvx back via POST /api/replays/import-ksvx
     const importedKsvx = await fetchJson(baseUrl, "/api/replays/import-ksvx?fileName=roundtrip_battle.ksvx", {
       method: "POST",
-      headers: { "Content-Type": "application/vnd.rekart.ksvx+json; charset=utf-8" },
+      headers: { "Content-Type": "application/vnd.rekart.ksvx" },
       body: battleKsvx.buf,
     });
-    assert.equal(importedKsvx.status, 201, `KSVX import failed: ${importedKsvx.text}`);
+    assert.equal(importedKsvx.status, 201, `KSVX binary import failed: ${importedKsvx.text}`);
     assert.equal(importedKsvx.json.schema, "ksvx/v1.0");
     assert.equal(importedKsvx.json.carCount, 2);
 

@@ -16,9 +16,15 @@ import {
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 export { arenaDurationMsToSteps };
+import {
+  extractInputTimelineFromKsvxCar,
+} from "../../WebClient/public/play/ksvx-codec.js";
+import { parseKsvxBytes } from "../../WebClient/public/play/ksvx-bin.js";
 import { hashKartId } from "../byoa/canonical-hash.mjs";
 
 export const ARENA_SUBMISSION_SCHEMA = "rekart-arena-submission/v2";
+export const ARENA_SUBMISSION_KINDS = Object.freeze(["model", "tas"]);
+export const ARENA_BATTLE_BOARD_KEYS = Object.freeze(new Set(["battle_single", "battle_classic", "battle_hard"]));
 export const ARENA_TEE_ATTESTATION_SCHEMA = "rekart-arena-tee-attestation/v1";
 export const ARENA_TEE_ENVELOPE_SCHEMA = "rekart-arena-tee-envelope/v1";
 export const TEAM_SLUG_RX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -53,6 +59,15 @@ export const ARENA_LIMITS = Object.freeze({
   ONNX_OPSET_MAX: 21,
   ONNX_IR_VERSION_MIN: 4,
   ONNX_IR_VERSION_MAX: 12,
+
+  // Native open-loop TAS input tape guardrails (Time Trial only; unrestricted frequency >= 1 ms)
+  TAS_MIN_STEP_DT_MS: 1, // 1000 Hz ceiling (integer ms aligned with engine clock)
+  TAS_MAX_STEP_DT_MS: 500, // 2 Hz floor (native rekart_phys step ceiling)
+  TAS_MAX_DURATION_MS: 384_000, // 6.4 min TT cap
+  TAS_MAX_STEPS: 384_000, // Allows full 384 s even at 1 ms / 1000 Hz
+  TAS_MAX_EVENTS_PER_STEP: 16, // Anti-DoS cap on ordered intra-step actionEvents
+  TAS_MAX_EVAL_WALL_MS: 30_000, // 30 s wall-time cap per track
+  TAS_MAX_TRACKS: 64, // Max per-track .ksvx entries in one multi-track TAS bundle
 });
 
 export const ALLOWED_SAMPLER_FORMATS = Object.freeze(["mjs", "wasi", "wasm"]);
@@ -611,13 +626,37 @@ export function validateManifest(manifest, opts = {}) {
     }
   }
 
-  // Optional step / speed / action space declarations must match official rules
-  if (manifest.stepDtMs !== undefined && Number(manifest.stepDtMs) !== ARENA_LIMITS.STEP_DT_MS) {
+  // Submission kind: "model" (default, 16 ms closed-loop ONNX) or "tas" (unrestricted-frequency TT input tape)
+  const rawSubmissionKind =
+    manifest.submissionKind !== undefined ? String(manifest.submissionKind).trim().toLowerCase() : "model";
+  const submissionKind = ARENA_SUBMISSION_KINDS.includes(rawSubmissionKind) ? rawSubmissionKind : "model";
+  if (manifest.submissionKind !== undefined && !ARENA_SUBMISSION_KINDS.includes(rawSubmissionKind)) {
     errors.push({
-      code: "INVALID_STEP_DT",
-      message: `stepDtMs must be ${ARENA_LIMITS.STEP_DT_MS}, got ${manifest.stepDtMs}`,
+      code: "MANIFEST_INVALID_SUBMISSION_KIND",
+      message: `manifest.submissionKind must be one of ${ARENA_SUBMISSION_KINDS.join(", ")}, got "${String(manifest.submissionKind)}"`,
     });
   }
+
+  // Optional official in-game setting: dual-boost auto trigger (`AutoBoost`, default engine policy when omitted)
+  let dualBoostAuto = null;
+  if (manifest.dualBoostAuto !== undefined && manifest.dualBoostAuto !== null) {
+    if (typeof manifest.dualBoostAuto !== "boolean") {
+      errors.push({
+        code: "MANIFEST_INVALID_DUAL_BOOST_AUTO",
+        message: `manifest.dualBoostAuto must be a boolean when provided, got ${typeof manifest.dualBoostAuto}`,
+      });
+    } else {
+      dualBoostAuto = manifest.dualBoostAuto;
+    }
+  }
+
+  if (submissionKind === "tas" && opts.boardKey && ARENA_BATTLE_BOARD_KEYS.has(String(opts.boardKey))) {
+    errors.push({
+      code: "TAS_BATTLE_FORBIDDEN",
+      message: `Native TAS submissions are only permitted on Time Trial boards (disallowed on "${opts.boardKey}")`,
+    });
+  }
+
   if (
     manifest.speedTier !== undefined &&
     manifest.speedTier !== "official_default" &&
@@ -626,6 +665,189 @@ export function validateManifest(manifest, opts = {}) {
     errors.push({
       code: "INVALID_SPEED_TIER",
       message: `speedTier must be "official_default", got "${String(manifest.speedTier)}"`,
+    });
+  }
+
+  // Native TAS branch: unrestricted frequency (integer dtMs >= 1 or variable) + .ksvx input replay(s), no ONNX/sampler required
+  if (submissionKind === "tas") {
+    let tasStepDtMs = null;
+    if (manifest.stepDtMs !== undefined && manifest.stepDtMs !== null) {
+      const n = Number(manifest.stepDtMs);
+      if (!Number.isInteger(n) || n < ARENA_LIMITS.TAS_MIN_STEP_DT_MS || n > ARENA_LIMITS.TAS_MAX_STEP_DT_MS) {
+        errors.push({
+          code: "INVALID_STEP_DT",
+          message: `TAS stepDtMs must be null (variable) or an integer in [${ARENA_LIMITS.TAS_MIN_STEP_DT_MS}, ${ARENA_LIMITS.TAS_MAX_STEP_DT_MS}], got ${manifest.stepDtMs}`,
+        });
+      } else {
+        tasStepDtMs = n;
+      }
+    }
+
+    let timingMode = null;
+    if (manifest.timingMode !== undefined && manifest.timingMode !== null) {
+      const tm = String(manifest.timingMode).trim().toLowerCase();
+      if (tm !== "fixed" && tm !== "variable") {
+        errors.push({
+          code: "MANIFEST_INVALID_TIMING_MODE",
+          message: `manifest.timingMode must be "fixed" or "variable", got "${String(manifest.timingMode)}"`,
+        });
+      } else {
+        timingMode = tm;
+      }
+    }
+
+    if (manifest.declaredTas === false) {
+      errors.push({
+        code: "MANIFEST_INVALID_DECLARED_TAS",
+        message: 'manifest.declaredTas cannot be false when submissionKind is "tas"',
+      });
+    } else if (manifest.declaredTas !== undefined && typeof manifest.declaredTas !== "boolean") {
+      errors.push({
+        code: "MANIFEST_INVALID_DECLARED_TAS",
+        message: `manifest.declaredTas must be a boolean when provided, got ${typeof manifest.declaredTas}`,
+      });
+    }
+
+    let tasReplayPath = null;
+    let tasTrackId = null;
+    if (manifest.replay !== undefined && manifest.replay !== null) {
+      let rawReplayPath = "";
+      if (typeof manifest.replay === "string") {
+        rawReplayPath = manifest.replay.trim();
+      } else if (typeof manifest.replay === "object" && !Array.isArray(manifest.replay)) {
+        rawReplayPath = String(manifest.replay.path || manifest.replay.entry || "").trim();
+        if (typeof manifest.replay.trackId === "string" && manifest.replay.trackId.trim()) {
+          tasTrackId = manifest.replay.trackId.trim();
+        }
+      } else {
+        errors.push({
+          code: "MANIFEST_INVALID_TAS_REPLAY",
+          message: "manifest.replay must be a relative .ksvx path string or { path, trackId? } object",
+        });
+      }
+      if (rawReplayPath) {
+        const normReplay = normalizeRelPath(rawReplayPath);
+        if (!normReplay.ok) {
+          errors.push({
+            code: "MANIFEST_INVALID_TAS_REPLAY",
+            message: `manifest.replay path invalid: ${normReplay.message}`,
+          });
+        } else if (path.posix.extname(normReplay.path).toLowerCase() !== ".ksvx") {
+          errors.push({
+            code: "MANIFEST_UNSUPPORTED_TAS_EXT",
+            message: `TAS replay "${normReplay.path}" must be a .ksvx file`,
+          });
+        } else {
+          tasReplayPath = normReplay.path;
+        }
+      } else if (errors.length === 0) {
+        errors.push({
+          code: "MANIFEST_INVALID_TAS_REPLAY",
+          message: "manifest.replay path must be a non-empty .ksvx relative path",
+        });
+      }
+    }
+
+    let tasTracks = null;
+    if (manifest.tracks !== undefined && manifest.tracks !== null) {
+      if (typeof manifest.tracks !== "object" || Array.isArray(manifest.tracks)) {
+        errors.push({
+          code: "MANIFEST_INVALID_TAS_TRACKS",
+          message: "manifest.tracks must be an object mapping trackId -> relative .ksvx path",
+        });
+      } else {
+        const entries = Object.entries(manifest.tracks);
+        if (entries.length > ARENA_LIMITS.TAS_MAX_TRACKS) {
+          errors.push({
+            code: "MANIFEST_TOO_MANY_TAS_TRACKS",
+            message: `manifest.tracks contains ${entries.length} entries, exceeding cap ${ARENA_LIMITS.TAS_MAX_TRACKS}`,
+          });
+        } else {
+          tasTracks = {};
+          for (const [rawTid, rawVal] of entries) {
+            const tid = String(rawTid || "").trim();
+            if (!tid || tid.length > 128 || tid.includes("..") || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(tid)) {
+              errors.push({
+                code: "MANIFEST_INVALID_TAS_TRACKS",
+                message: `Invalid trackId "${rawTid}" in manifest.tracks`,
+              });
+              continue;
+            }
+            const rawP = typeof rawVal === "string"
+              ? rawVal.trim()
+              : (rawVal && typeof rawVal === "object" ? String(rawVal.path || "").trim() : "");
+            const normP = normalizeRelPath(rawP);
+            if (!normP.ok) {
+              errors.push({
+                code: "MANIFEST_INVALID_TAS_REPLAY",
+                message: `manifest.tracks["${tid}"] path invalid: ${normP.message}`,
+              });
+              continue;
+            }
+            if (path.posix.extname(normP.path).toLowerCase() !== ".ksvx") {
+              errors.push({
+                code: "MANIFEST_UNSUPPORTED_TAS_EXT",
+                message: `manifest.tracks["${tid}"] ("${normP.path}") must be a .ksvx file`,
+              });
+              continue;
+            }
+            tasTracks[tid] = normP.path;
+          }
+          if (Object.keys(tasTracks).length === 0) {
+            tasTracks = null;
+          }
+        }
+      }
+    }
+
+    if (!tasReplayPath && !tasTracks) {
+      errors.push({
+        code: "MANIFEST_MISSING_TAS_REPLAY",
+        message: 'TAS submission manifest must specify "replay" (.ksvx) and/or non-empty "tracks" map',
+      });
+    }
+
+    const leaderboardId = isSupportedArenaEngineId(engineId)
+      ? resolveArenaLeaderboardId(engineId, opts.boardKey || "default")
+      : null;
+
+    return {
+      ok: errors.length === 0,
+      errors,
+      warnings,
+      normalized: {
+        schema: ARENA_SUBMISSION_SCHEMA,
+        submissionKind: "tas",
+        team,
+        engineId,
+        leaderboardId,
+        kartId,
+        dualBoostAuto,
+        samplerPath: null,
+        samplerFormat: null,
+        modelPath: null,
+        declaredOpset: null,
+        modelIoHints: null,
+        precomputeModelPath: null,
+        precomputeModelOpset: null,
+        obsBytes: 0,
+        hiddenStateBytes: 0,
+        declaredTas: true,
+        stepDtMs: tasStepDtMs,
+        timingMode,
+        tasReplayPath,
+        tasTrackId,
+        tasTracks,
+        controlMask: ARENA_LIMITS.CONTROL_MASK,
+      },
+    };
+  }
+
+  // Optional step / speed / action space declarations must match official rules for closed-loop AI models
+  if (manifest.stepDtMs !== undefined && Number(manifest.stepDtMs) !== ARENA_LIMITS.STEP_DT_MS) {
+    errors.push({
+      code: "INVALID_STEP_DT",
+      message: `stepDtMs must be ${ARENA_LIMITS.STEP_DT_MS}, got ${manifest.stepDtMs}`,
     });
   }
 
@@ -856,10 +1078,12 @@ export function validateManifest(manifest, opts = {}) {
     warnings,
     normalized: {
       schema: ARENA_SUBMISSION_SCHEMA,
+      submissionKind: "model",
       team,
       engineId,
       leaderboardId,
       kartId,
+      dualBoostAuto,
       samplerPath,
       samplerFormat,
       modelPath,
@@ -878,6 +1102,10 @@ export function validateManifest(manifest, opts = {}) {
       hiddenStateBytes,
       declaredTas,
       stepDtMs: ARENA_LIMITS.STEP_DT_MS,
+      timingMode: "fixed",
+      tasReplayPath: null,
+      tasTrackId: null,
+      tasTracks: null,
       controlMask: ARENA_LIMITS.CONTROL_MASK,
     },
   };
@@ -957,4 +1185,248 @@ export function scanSubmissionEntries(entriesMap, opts = {}) {
     archiveBytes,
     files: cleanFiles,
   };
+}
+
+/**
+ * Resolve which relative `.ksvx` file in a `submissionKind === "tas"` manifest
+ * supplies the input tape for a given `trackId`.
+ */
+export function resolveTasReplayRelPathForTrack(normalizedManifest, trackId = null) {
+  if (!normalizedManifest || normalizedManifest.submissionKind !== "tas") return null;
+  const cleanTid = trackId ? String(trackId).trim() : "";
+  if (cleanTid && normalizedManifest.tasTracks && typeof normalizedManifest.tasTracks === "object") {
+    if (Object.prototype.hasOwnProperty.call(normalizedManifest.tasTracks, cleanTid)) {
+      return normalizedManifest.tasTracks[cleanTid];
+    }
+    const lowerTid = cleanTid.toLowerCase();
+    for (const [k, v] of Object.entries(normalizedManifest.tasTracks)) {
+      if (k.toLowerCase() === lowerTid) return v;
+    }
+  }
+  if (normalizedManifest.tasReplayPath) {
+    if (!cleanTid || !normalizedManifest.tasTrackId || normalizedManifest.tasTrackId.toLowerCase() === cleanTid.toLowerCase()) {
+      return normalizedManifest.tasReplayPath;
+    }
+    // Single-file TAS targeting another trackId does not satisfy an unrelated track
+    return null;
+  }
+  if (!cleanTid && normalizedManifest.tasTracks) {
+    const keys = Object.keys(normalizedManifest.tasTracks);
+    if (keys.length > 0) return normalizedManifest.tasTracks[keys[0]];
+  }
+  return null;
+}
+
+/**
+ * Parse and strictly validate a `.ksvx` (`ksvx/v1.0` / `ksvx/v1.1`) input tape
+ * for native TAS submission (`submissionKind === "tas"`).
+ *
+ * Security invariant: extracts ONLY per-step `{ dtMs, mask7Bit, actionEvents }`
+ * (plus optional official player option `meta.dualBoostAuto`). Never trusts
+ * pose, velocity, lap, or finish time recorded inside the uploaded file.
+ */
+export function validateTasReplayBytes(rawBytes, opts = {}) {
+  const relPath = String(opts.relPath || "replay.ksvx");
+  const errors = [];
+  const warnings = [];
+
+  if (!(rawBytes instanceof Uint8Array) || rawBytes.byteLength === 0) {
+    return {
+      ok: false,
+      errors: [{ code: "TAS_REPLAY_EMPTY", message: `${relPath}: TAS replay file is empty` }],
+      warnings,
+      trackId: null,
+      kartId: null,
+      dualBoostAuto: null,
+      coordinateFrame: null,
+      timeline: null,
+      timingSummary: null,
+    };
+  }
+
+  const parsed = parseKsvxBytes(rawBytes);
+  if (!parsed.ok || !parsed.doc) {
+    for (const msg of parsed.errors || ["Invalid .ksvx document"]) {
+      errors.push({ code: "TAS_INVALID_KSVX", message: `${relPath}: ${msg}` });
+    }
+    return {
+      ok: false,
+      errors,
+      warnings: (parsed.warnings || []).map((w) => ({ code: "TAS_KSVX_WARNING", message: `${relPath}: ${w}` })),
+      trackId: null,
+      kartId: null,
+      dualBoostAuto: null,
+      coordinateFrame: null,
+      timeline: null,
+      timingSummary: null,
+    };
+  }
+  for (const w of parsed.warnings || []) {
+    warnings.push({ code: "TAS_KSVX_WARNING", message: `${relPath}: ${w}` });
+  }
+
+  const doc = parsed.doc;
+  const car = Array.isArray(doc.cars) && doc.cars.length > 0 ? doc.cars[0] : null;
+  if (!car || !Array.isArray(car.frames) || car.frames.length < 2) {
+    errors.push({
+      code: "TAS_REPLAY_NO_STEPS",
+      message: `${relPath}: .ksvx replay must contain at least 1 input step (>= 2 frames)`,
+    });
+    return {
+      ok: false,
+      errors,
+      warnings,
+      trackId: doc.trackId || null,
+      kartId: (car && car.kartId) || null,
+      dualBoostAuto: null,
+      coordinateFrame: doc.coordinateFrame || null,
+      timeline: null,
+      timingSummary: null,
+    };
+  }
+
+  if (opts.expectedTrackId && doc.trackId && String(doc.trackId).trim().toLowerCase() !== String(opts.expectedTrackId).trim().toLowerCase()) {
+    errors.push({
+      code: "TAS_TRACK_MISMATCH",
+      message: `${relPath}: .ksvx trackId "${doc.trackId}" does not match expected track "${opts.expectedTrackId}"`,
+    });
+  }
+
+  const timeline = extractInputTimelineFromKsvxCar(car, doc.stepDtMs);
+  const steps = Array.isArray(timeline.steps) ? timeline.steps : [];
+  if (steps.length === 0) {
+    errors.push({
+      code: "TAS_REPLAY_NO_STEPS",
+      message: `${relPath}: extracted input timeline has 0 steps`,
+    });
+  } else if (steps.length > ARENA_LIMITS.TAS_MAX_STEPS) {
+    errors.push({
+      code: "TAS_STEPS_EXCEEDED",
+      message: `${relPath}: step count ${steps.length} exceeds cap ${ARENA_LIMITS.TAS_MAX_STEPS}`,
+    });
+  }
+
+  let minStepDtMs = Infinity;
+  let maxStepDtMs = 0;
+  let totalDurationMs = 0;
+  let maxEventsPerStep = 0;
+  let nonIntegerDtHit = null;
+  let outOfRangeDtHit = null;
+  let eventCapHit = null;
+  const sanitizedSteps = new Array(steps.length);
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = steps[i];
+    const dt = Number(st.dtMs);
+    if (!Number.isInteger(dt)) {
+      if (nonIntegerDtHit === null) nonIntegerDtHit = { step: i, dt };
+    } else if (dt < ARENA_LIMITS.TAS_MIN_STEP_DT_MS || dt > ARENA_LIMITS.TAS_MAX_STEP_DT_MS) {
+      if (outOfRangeDtHit === null) outOfRangeDtHit = { step: i, dt };
+    } else {
+      if (dt < minStepDtMs) minStepDtMs = dt;
+      if (dt > maxStepDtMs) maxStepDtMs = dt;
+      totalDurationMs += dt;
+    }
+
+    const mask7Bit = (Number(st.mask7Bit) | 0) & ARENA_LIMITS.CONTROL_MASK;
+    let actionEvents = null;
+    if (Array.isArray(st.actionEvents)) {
+      if (st.actionEvents.length > ARENA_LIMITS.TAS_MAX_EVENTS_PER_STEP) {
+        if (eventCapHit === null) eventCapHit = { step: i, count: st.actionEvents.length };
+      }
+      if (st.actionEvents.length > maxEventsPerStep) maxEventsPerStep = st.actionEvents.length;
+      actionEvents = st.actionEvents.map((ev) => ({
+        action: ev.action,
+        down: Boolean(ev.down),
+        ...(Number.isInteger(ev.timeMs) ? { timeMs: ev.timeMs } : {}),
+      }));
+    }
+    sanitizedSteps[i] = {
+      step: i,
+      dtMs: dt,
+      mask7Bit,
+      ...(actionEvents !== null ? { actionEvents } : {}),
+    };
+  }
+
+  if (nonIntegerDtHit) {
+    errors.push({
+      code: "TAS_NON_INTEGER_STEP_DT",
+      message: `${relPath}: step[${nonIntegerDtHit.step}].dtMs (${nonIntegerDtHit.dt}) must be a positive integer millisecond`,
+    });
+  }
+  if (outOfRangeDtHit) {
+    errors.push({
+      code: "TAS_INVALID_STEP_DT",
+      message: `${relPath}: step[${outOfRangeDtHit.step}].dtMs (${outOfRangeDtHit.dt}) outside [${ARENA_LIMITS.TAS_MIN_STEP_DT_MS}, ${ARENA_LIMITS.TAS_MAX_STEP_DT_MS}]`,
+    });
+  }
+  if (totalDurationMs > ARENA_LIMITS.TAS_MAX_DURATION_MS) {
+    errors.push({
+      code: "TAS_DURATION_EXCEEDED",
+      message: `${relPath}: total duration ${totalDurationMs} ms exceeds cap ${ARENA_LIMITS.TAS_MAX_DURATION_MS} ms`,
+    });
+  }
+  if (eventCapHit) {
+    errors.push({
+      code: "TAS_ACTION_EVENTS_EXCEEDED",
+      message: `${relPath}: step[${eventCapHit.step}] has ${eventCapHit.count} actionEvents, exceeding anti-DoS cap ${ARENA_LIMITS.TAS_MAX_EVENTS_PER_STEP}`,
+    });
+  }
+
+  const isFixed = Number.isFinite(minStepDtMs) && minStepDtMs === maxStepDtMs;
+  const fixedDtMs = isFixed ? minStepDtMs : null;
+  const effectiveSampleRateHz =
+    steps.length > 0 && totalDurationMs > 0
+      ? Math.round(((steps.length * 1000) / totalDurationMs) * 100) / 100
+      : null;
+  const sampleRateHz = fixedDtMs !== null ? Math.round((1000 / fixedDtMs) * 100) / 100 : null;
+  const timingSummary = {
+    timingMode: isFixed ? "fixed" : "variable",
+    stepDtMs: fixedDtMs,
+    sampleRateHz,
+    effectiveSampleRateHz,
+    minStepDtMs: Number.isFinite(minStepDtMs) ? minStepDtMs : null,
+    maxStepDtMs: maxStepDtMs > 0 ? maxStepDtMs : null,
+    stepCount: steps.length,
+    durationMs: totalDurationMs,
+    hasActionEvents: Boolean(timeline.hasActionEvents),
+    maxEventsPerStep,
+  };
+
+  const dualBoostAuto =
+    doc.meta && typeof doc.meta.dualBoostAuto === "boolean" ? doc.meta.dualBoostAuto : null;
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    trackId: doc.trackId || null,
+    kartId: car.kartId || null,
+    dualBoostAuto,
+    coordinateFrame: doc.coordinateFrame || null,
+    timeline: {
+      ...timingSummary,
+      steps: sanitizedSteps,
+    },
+    timingSummary,
+  };
+}
+
+export function formatTasTimingLabel(timingSummary) {
+  if (!timingSummary || typeof timingSummary !== "object") return "";
+  if (timingSummary.timingMode === "variable" || timingSummary.stepDtMs === null) {
+    const hz = Number(timingSummary.effectiveSampleRateHz);
+    if (Number.isFinite(hz) && hz > 0) {
+      return `var (~${Math.round(hz)}Hz)`;
+    }
+    return "var-dt";
+  }
+  const dt = Number(timingSummary.stepDtMs);
+  if (Number.isFinite(dt) && dt > 0) {
+    const hz = Math.round((1000 / dt) * 10) / 10;
+    const hzStr = Number.isInteger(hz) ? `${hz}Hz` : `${hz.toFixed(1)}Hz`;
+    return `${hzStr}`;
+  }
+  return "";
 }

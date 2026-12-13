@@ -52,6 +52,7 @@ import {
 import {
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  encodeKsvxBinary,
 } from "../verify-physics/ksvx-codec.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -388,10 +389,14 @@ function recordDeterministicReplay({
 
   fs.mkdirSync(replaysDir, { recursive: true });
   for (const replayId of ["best", "latest"]) {
-    atomicWriteJson(path.join(replaysDir, `${replayId}.ksvx`), {
+    const ksvxBin = encodeKsvxBinary({
       ...baseReplay,
       replayId,
     });
+    atomicWriteFile(
+      path.join(replaysDir, `${replayId}.ksvx`),
+      Buffer.from(ksvxBin.buffer, ksvxBin.byteOffset, ksvxBin.byteLength)
+    );
     atomicWriteFile(path.join(replaysDir, `${replayId}.ksv`), ksvEncoded.bytes);
   }
 
