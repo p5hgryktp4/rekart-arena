@@ -1,0 +1,39 @@
+{
+  "name": "rekart-arena-video",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Programmatic tri-locale (zh/en/ko) intro video studio for ReKart Arena (Remotion + Qwen3-TTS MLX + Portal Single-Source Data)",
+  "scripts": {
+    "setup:assets": "node ./scripts/setup-assets.mjs",
+    "setup:tts": "python3.12 -m venv .venv-tts && ./.venv-tts/bin/pip install -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple -U mlx-audio soundfile modelscope",
+    "bgm": "node ./scripts/generate-bgm.mjs",
+    "tts": "node ./scripts/generate-tts.mjs",
+    "tts:zh": "node ./scripts/generate-tts.mjs --locale zh --provider qwen3",
+    "tts:en": "node ./scripts/generate-tts.mjs --locale en --provider qwen3",
+    "tts:ko": "node ./scripts/generate-tts.mjs --locale ko --provider qwen3",
+    "tts:all": "npm run tts:zh && npm run tts:en && npm run tts:ko",
+    "studio": "npx remotion studio src/index.ts",
+    "render": "node ./scripts/render-video.mjs",
+    "render:zh": "node ./scripts/render-video.mjs --locale zh",
+    "render:en": "node ./scripts/render-video.mjs --locale en",
+    "render:ko": "node ./scripts/render-video.mjs --locale ko",
+    "render:all": "npm run render:zh && npm run render:en && npm run render:ko",
+    "export:portal": "node ./scripts/export-portal-media.mjs",
+    "typecheck": "npx tsc --noEmit",
+    "build:zh": "npm run tts:zh && npm run render:zh",
+    "build:all": "npm run setup:assets && npm run bgm && npm run tts:all && npm run render:all && npm run export:portal"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.242",
+    "@remotion/transitions": "^4.0.242",
+    "msedge-tts": "^2.0.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.242"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.3"
+  }
+}

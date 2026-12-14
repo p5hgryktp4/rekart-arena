@@ -6,6 +6,8 @@
  *   rekart-arena register  [args...] -> Anonymous GitHub Device Flow team registration & upload token
  *   rekart-arena init      [args...] -> BYOA local asset init & SHA-256 verification
  *   rekart-arena convert   [args...] -> Zero-key converter for locally unpacked geometry (.1s/.ktrk/JSON -> BYOA pack)
+ *   rekart-arena export-rkpack [args...] -> Convert Demo or local BYOA pack into .rkpack for GPU VecEnv
+ *   rekart-arena gpu-install   [args...] -> Download & SHA-256 verify prebuilt GPU accelerator binaries (Metal/CUDA)
  *   rekart-arena train     [args...] -> Zero-dependency starter policy trainer (exports verified submission)
  *   rekart-arena bc        [args...] -> Extract .ksvx BC dataset (.npz) & optional zero-PyTorch JS BC trainer
  *   rekart-arena dashboard [args...] -> Local Training Control Panel (http://127.0.0.1:4180/)
@@ -35,6 +37,8 @@ const SUBCOMMAND_SCRIPTS = Object.freeze({
   register: path.resolve(__dirname, "rekart-arena-register.mjs"),
   init: path.resolve(__dirname, "..", "byoa", "rekart-arena-init.mjs"),
   convert: path.resolve(__dirname, "..", "byoa", "convert-unpacked.mjs"),
+  "export-rkpack": path.resolve(__dirname, "..", "byoa", "export-rkpack.mjs"),
+  "gpu-install": path.resolve(__dirname, "..", "starter-kit", "04_gpu_vecenv", "fetch_gpu_runtime.mjs"),
   train: path.resolve(__dirname, "..", "dashboard", "train-starter.mjs"),
   bc: path.resolve(__dirname, "..", "starter-kit", "02_bc_imitation", "extract-ksvx-dataset.mjs"),
   dashboard: path.resolve(__dirname, "..", "dashboard", "serve-dashboard.mjs"),
@@ -62,6 +66,8 @@ Commands:
   register   Register a team anonymously via GitHub Device Flow & mint REKART_ARENA_TOKEN
   init       Initialize local BYOA physics cache (--demo | --pack <dir> | --client-dir <dir>; tolerant across client versions, --strict for exact-only)
   convert    Convert locally unpacked tracks & karts (.1s / param*.xml/.kml/.bml / .ktrk / JSON) into BYOA pack (zero keys)
+  export-rkpack Convert Demo or local BYOA pack into .rkpack track bundles for 0-ULP GPU VecEnv
+  gpu-install   Install & SHA-256 verify prebuilt closed-source GPU accelerator binaries (Metal / CUDA)
   train      Run zero-dependency starter RL training on local rekart_phys.wasm and export submission
   bc         Extract .npz dataset from .ksvx replays & optional zero-PyTorch BC training + ONNX export
   dashboard  Launch local browser Training Control Panel (progress bar, curves, start/stop & verify)
@@ -81,6 +87,8 @@ Examples:
   node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot"
   node arena/cli/rekart-arena.mjs init --demo
   node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-tracks --out ./my-byoa-pack
+  node arena/cli/rekart-arena.mjs export-rkpack --demo --out ./rkpacks
+  node arena/cli/rekart-arena.mjs gpu-install --check
   node arena/cli/rekart-arena.mjs dashboard --port 4180
   node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 600 --no-serve
   node arena/cli/rekart-arena.mjs replay --ksvx ./race.ksvx

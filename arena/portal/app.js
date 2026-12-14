@@ -1589,6 +1589,9 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
   if (!vs) return "";
   const rawWatchUrl = siteConfig && siteConfig.videoWatchUrl ? String(siteConfig.videoWatchUrl).trim() : "";
   const watchUrl = isSafeExternalHttpUrl(rawWatchUrl) ? rawWatchUrl : "";
+  const videoLocale = t && (t.locale === "en" || t.locale === "ko") ? t.locale : "zh";
+  const videoSrc = `./media/arena-intro-${videoLocale}.mp4`;
+  const posterSrc = `./media/arena-intro-${videoLocale}-poster.jpg`;
 
   const innerHtml = `
         <div class="video-showcase-head">
@@ -1600,8 +1603,8 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
           <video
             id="homeShowcaseVideo"
             class="video-showcase-player"
-            src="./media/arena-highlight.mp4"
-            poster="./media/arena-highlight-poster.jpg"
+            src="${videoSrc}"
+            poster="${posterSrc}"
             controls
             playsinline
             preload="metadata"
@@ -2991,6 +2994,232 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
   `;
 }
 
+const SAFE_PORTAL_REPLAY_REL_RX =
+  /^\/v1\/replays\/[A-Za-z0-9][A-Za-z0-9._-]{3,119}\/(video|poster|poster\.webp|ksvx|ksv)$/;
+
+function resolveReplayAssetHref(rawUrl, siteConfig) {
+  const s = String(rawUrl || "").trim();
+  if (!s || /[\u0000-\u001f\u007f\s]/.test(s) || s.includes("..")) return "";
+  if (SAFE_PORTAL_REPLAY_REL_RX.test(s)) {
+    const apiBase = String((siteConfig && (siteConfig.apiUrl || siteConfig.apiBaseUrl)) || "").trim().replace(/\/+$/, "");
+    return apiBase ? `${apiBase}${s}` : s;
+  }
+  try {
+    const parsed = new URL(s);
+    if (parsed.username || parsed.password) return "";
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost";
+    if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopback)) {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function formatReplayClockMs(ms, fallback = "—") {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  const rounded = Math.round(n);
+  const mins = Math.floor(rounded / 60000);
+  const secs = Math.floor((rounded % 60000) / 1000);
+  const millis = rounded % 1000;
+  return `${mins}:${String(secs).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
+}
+
+function resolveReplayTrackLabel(trackId, trackPools, locale) {
+  const clean = String(trackId || "").trim();
+  if (!clean) return "";
+  const pools = [
+    trackPools && trackPools.allNormalRaceTracks && trackPools.allNormalRaceTracks.details,
+    trackPools && trackPools.classicRandomPool && trackPools.classicRandomPool.details,
+    trackPools && trackPools.hardRandomPool && trackPools.hardRandomPool.details,
+  ];
+  for (const list of pools) {
+    if (!Array.isArray(list)) continue;
+    const entry = list.find((d) => d && d.id === clean);
+    if (entry) return getLocalizedTrackName(entry, locale) || clean;
+  }
+  return clean;
+}
+
+function resolveReplayKartLabelText(kartNames, kartId, locale, fallbackDash = "—") {
+  const info = resolveKartDisplayName(kartNames, kartId, locale);
+  if (info && typeof info === "object") {
+    return info.missing ? fallbackDash : String(info.text || fallbackDash);
+  }
+  return typeof info === "string" && info ? info : fallbackDash;
+}
+
+function renderReplaysShowcaseSection(state, siteConfig, t) {
+  const rp = t.replays;
+  const g = rp.gallery;
+  const allItems = Array.isArray(state && state.replaysItems) ? state.replaysItems : [];
+  const stageLive = isCompetitionStarted(state);
+
+  if (allItems.length === 0 && !stageLive) {
+    return `
+        <section class="card replays-wip-card" id="replaysWipCard">
+          <div class="replays-wip-main">
+            <span class="replays-wip-badge">${esc(rp.wipBadge)}</span>
+            <h2 class="replays-wip-title">${esc(rp.wipTitle)}</h2>
+            <p class="replays-wip-body">${esc(rp.wipBody)}</p>
+          </div>
+          <div class="replays-wip-actions">
+            <a class="btn btn-primary" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
+            ${renderCommunityControls(siteConfig, t, { variant: "btn" })}
+          </div>
+        </section>`;
+  }
+
+  const filterBoard = String((state && state.replayFilterBoard) || "all");
+  const filterTrack = String((state && state.replayFilterTrack) || "all");
+  const filterEngine = String((state && state.replayFilterEngine) || "all");
+  const filterTag = String((state && state.replayFilterTag) || "all").toUpperCase();
+
+  const filtered = allItems.filter((it) => {
+    if (!it || !it.replayId) return false;
+    if (filterBoard !== "all" && it.board !== filterBoard) return false;
+    if (filterTrack !== "all" && it.trackId !== filterTrack) return false;
+    if (filterEngine !== "all" && it.engineId !== filterEngine) return false;
+    if ((filterTag === "AI" || filterTag === "TAS") && String(it.tasTag || "AI").toUpperCase() !== filterTag) {
+      return false;
+    }
+    return true;
+  });
+
+  const hasFilters =
+    filterBoard !== "all" || filterTrack !== "all" || filterEngine !== "all" || filterTag !== "ALL";
+  const selectedId = String((state && state.selectedReplayId) || "");
+  const active =
+    filtered.find((it) => it.replayId === selectedId) ||
+    (!hasFilters ? allItems.find((it) => it.replayId === selectedId) : null) ||
+    filtered[0] ||
+    null;
+
+  const boardOptions = [...new Set(allItems.map((it) => it && it.board).filter(Boolean))];
+  const trackOptions = [...new Set(allItems.map((it) => it && it.trackId).filter(Boolean))];
+  const engineOptions = [...new Set(allItems.map((it) => it && it.engineId).filter(Boolean))];
+
+  const kartLocale = t.locale || DEFAULT_LOCALE;
+  const activeTrackLabel = active ? resolveReplayTrackLabel(active.trackId, state.trackPools, kartLocale) : "";
+  const activeKartLabel = active
+    ? resolveReplayKartLabelText(state.kartNames, active.kartId, kartLocale, t.common.dash)
+    : "";
+  const activeVideoHref = active ? resolveReplayAssetHref(active.videoUrl, siteConfig) : "";
+  const activePosterHref = active ? resolveReplayAssetHref(active.posterUrl, siteConfig) : "";
+  const activeKsvxHref = active ? resolveReplayAssetHref(active.ksvxUrl, siteConfig) : "";
+  const activeKsvHref = active ? resolveReplayAssetHref(active.ksvUrl, siteConfig) : "";
+  const activeShareHash = active ? `#/replays?id=${encodeURIComponent(active.replayId)}` : "#/replays";
+  const activeBoardLabel = active ? ((g.boardLabels && g.boardLabels[active.board]) || active.board) : "";
+  const activeTag = active && String(active.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+
+  return `
+        <section class="card replays-showcase" id="replaysShowcase">
+          <div class="replays-filter-bar" id="replaysFilterBar">
+            <div class="replays-filter-selects">
+              <select class="replays-select" id="replayBoardFilter" data-replay-filter="board" aria-label="${esc(g.filterAllBoards)}">
+                <option value="all"${filterBoard === "all" ? " selected" : ""}>${esc(g.filterAllBoards)}</option>
+                ${boardOptions.map((b) => `<option value="${esc(b)}"${filterBoard === b ? " selected" : ""}>${esc((g.boardLabels && g.boardLabels[b]) || b)}</option>`).join("")}
+              </select>
+              <select class="replays-select" id="replayTrackFilter" data-replay-filter="track" aria-label="${esc(g.filterAllTracks)}">
+                <option value="all"${filterTrack === "all" ? " selected" : ""}>${esc(g.filterAllTracks)}</option>
+                ${trackOptions.map((tid) => `<option value="${esc(tid)}"${filterTrack === tid ? " selected" : ""}>${esc(resolveReplayTrackLabel(tid, state.trackPools, kartLocale))}</option>`).join("")}
+              </select>
+              <select class="replays-select" id="replayEngineFilter" data-replay-filter="engine" aria-label="${esc(g.filterAllEngines)}">
+                <option value="all"${filterEngine === "all" ? " selected" : ""}>${esc(g.filterAllEngines)}</option>
+                ${engineOptions.map((eng) => `<option value="${esc(eng)}"${filterEngine === eng ? " selected" : ""}>${esc(eng)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="replays-filter-right">
+              <div class="segmented" role="group">
+                <button type="button" class="seg-btn${filterTag === "ALL" ? " is-active" : ""}" data-replay-tag="all" aria-pressed="${filterTag === "ALL" ? "true" : "false"}">${esc(g.tagAll)}</button>
+                <button type="button" class="seg-btn${filterTag === "AI" ? " is-active" : ""}" data-replay-tag="AI" aria-pressed="${filterTag === "AI" ? "true" : "false"}">${esc(g.tagAi)}</button>
+                <button type="button" class="seg-btn${filterTag === "TAS" ? " is-active" : ""}" data-replay-tag="TAS" aria-pressed="${filterTag === "TAS" ? "true" : "false"}">${esc(g.tagTas)}</button>
+              </div>
+              <span class="replays-count">${esc(g.countLabel(filtered.length))}</span>
+            </div>
+          </div>
+
+          ${active ? `
+            <div class="replays-player-stage" id="replaysPlayerStage" data-active-replay-id="${esc(active.replayId)}">
+              <div class="replays-video-wrap">
+                <video
+                  id="replaysVideoPlayer"
+                  class="replays-video"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  aria-label="${esc(g.ariaPlayer)}"
+                  ${activePosterHref ? `poster="${esc(activePosterHref)}"` : ""}
+                  ${activeVideoHref ? `src="${esc(activeVideoHref)}"` : ""}
+                ></video>
+              </div>
+              <div class="replays-player-meta">
+                <div class="replays-player-title-row">
+                  <h2 class="replays-player-title" id="replaysPlayerTitle">${esc(activeTrackLabel)} · ${esc(active.team)}</h2>
+                  <div class="replays-player-badges">
+                    <span class="lb-tag-pill ${activeTag === "TAS" ? "is-tas" : "is-ai"}">${esc(activeTag)}</span>
+                    <span class="replays-meta-chip">${esc(active.engineId || "rekart_phys")}</span>
+                    <span class="replays-meta-chip">${esc(activeBoardLabel)}</span>
+                  </div>
+                </div>
+                <div class="replays-player-sub">
+                  <span id="replaysPlayerKart">${esc(activeKartLabel)}</span>
+                  <strong class="replays-player-time">${esc(formatReplayClockMs(active.finishTimeMs || active.durationMs, t.common.dash))}</strong>
+                </div>
+                <div class="replays-player-actions" id="replaysPlayerActions">
+                  ${activeKsvxHref ? `<a class="btn btn-primary" id="replayDownloadKsvxBtn" href="${esc(activeKsvxHref)}" download="${esc(active.replayId)}.ksvx">${esc(g.downloadKsvx)}</a>` : ""}
+                  ${activeKsvHref ? `<a class="btn btn-ghost" id="replayDownloadKsvBtn" href="${esc(activeKsvHref)}" download="${esc(active.replayId)}.ksv">${esc(g.downloadKsv)}</a>` : ""}
+                  <button type="button" class="btn btn-ghost" id="replayCopyLinkBtn" data-copy-replay-link="${esc(activeShareHash)}" data-copy-replay-id="${esc(active.replayId)}">${esc(g.copyLink)}</button>
+                </div>
+              </div>
+            </div>
+          ` : `
+            <div class="replays-empty-state" id="replaysEmptyState">
+              <p>${esc(hasFilters ? g.emptyFiltered : g.emptyPublished)}</p>
+              ${hasFilters ? `<button type="button" class="btn btn-ghost" data-replay-reset-filters>${esc(g.resetFilters)}</button>` : ""}
+            </div>
+          `}
+
+          ${filtered.length > 0 ? `
+            <div class="replays-grid" id="replaysGrid" role="list" aria-label="${esc(g.ariaGrid)}">
+              ${filtered.map((item) => {
+                const isAct = active && item.replayId === active.replayId;
+                const tLabel = resolveReplayTrackLabel(item.trackId, state.trackPools, kartLocale);
+                const kLabel = resolveReplayKartLabelText(state.kartNames, item.kartId, kartLocale, t.common.dash);
+                const posterHref = resolveReplayAssetHref(item.posterUrl, siteConfig);
+                const iTag = String(item.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+                return `
+                  <button
+                    type="button"
+                    class="replay-card${isAct ? " is-active" : ""}"
+                    role="listitem"
+                    data-select-replay="${esc(item.replayId)}"
+                    ${isAct ? 'aria-current="true"' : ""}
+                  >
+                    <div class="replay-card-thumb">
+                      ${posterHref ? `<img src="${esc(posterHref)}" alt="${esc(tLabel)}" loading="lazy" decoding="async" />` : `<div class="replay-card-thumb-placeholder"></div>`}
+                      <span class="replay-card-time">${esc(formatReplayClockMs(item.finishTimeMs || item.durationMs, t.common.dash))}</span>
+                    </div>
+                    <div class="replay-card-body">
+                      <div class="replay-card-head">
+                        <strong class="replay-card-track" data-replay-track-id="${esc(item.trackId)}">${esc(tLabel)}</strong>
+                        <span class="lb-tag-pill ${iTag === "TAS" ? "is-tas" : "is-ai"}">${esc(iTag)}</span>
+                      </div>
+                      <div class="replay-card-meta">
+                        <span>${esc(item.team)}</span>
+                        <span data-replay-kart-id="${esc(item.kartId || "")}">${esc(kLabel)}</span>
+                      </div>
+                    </div>
+                  </button>`;
+              }).join("")}
+            </div>
+          ` : ""}
+        </section>`;
+}
+
 function renderReplaysView(state, siteConfig, t) {
   const rp = t.replays;
   const officialHref = `${(siteConfig || SITE_CONFIG).officialGameUrl}/`;
@@ -3006,17 +3235,9 @@ function renderReplaysView(state, siteConfig, t) {
 
     <div class="container page-body">
       <div class="replays-stack">
-        <section class="card replays-wip-card" id="replaysWipCard">
-          <div class="replays-wip-main">
-            <span class="replays-wip-badge">${esc(rp.wipBadge)}</span>
-            <h2 class="replays-wip-title">${esc(rp.wipTitle)}</h2>
-            <p class="replays-wip-body">${esc(rp.wipBody)}</p>
-          </div>
-          <div class="replays-wip-actions">
-            <a class="btn btn-primary" href="#/leaderboard">${esc(rp.ctaLeaderboard)}</a>
-            ${renderCommunityControls(siteConfig, t, { variant: "btn" })}
-          </div>
-        </section>
+        <div id="replaysTopSlot">
+          ${renderReplaysShowcaseSection(state, siteConfig, t)}
+        </div>
 
         ${renderReplaysKsvxWorkbench(state, siteConfig, t)}
 
@@ -3191,6 +3412,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     authNotice: null,
     loadedKsvx: null,
     ksvxStatus: null,
+    replaysItems: [],
+    replaysLoaded: false,
+    replayFilterBoard: "all",
+    replayFilterTrack: "all",
+    replayFilterEngine: "all",
+    replayFilterTag: "all",
+    selectedReplayId: "",
+    copiedReplayLinkId: "",
     emailOtpStep: "input",
     emailOtpEmail: "",
     emailOtpCooldownUntil: 0,
@@ -4548,6 +4777,156 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         rerenderKsvxWorkbench();
       });
     }
+
+    for (const sel of rootEl.querySelectorAll("[data-replay-filter]")) {
+      sel.addEventListener("change", () => {
+        const kind = sel.getAttribute("data-replay-filter");
+        if (kind === "board") state.replayFilterBoard = sel.value || "all";
+        else if (kind === "track") state.replayFilterTrack = sel.value || "all";
+        else if (kind === "engine") state.replayFilterEngine = sel.value || "all";
+        rerenderReplaysTopSlot();
+      });
+    }
+
+    for (const tagBtn of rootEl.querySelectorAll("[data-replay-tag]")) {
+      tagBtn.addEventListener("click", () => {
+        state.replayFilterTag = tagBtn.getAttribute("data-replay-tag") || "all";
+        rerenderReplaysTopSlot();
+      });
+    }
+
+    for (const resetBtn of rootEl.querySelectorAll("[data-replay-reset-filters]")) {
+      resetBtn.addEventListener("click", () => {
+        state.replayFilterBoard = "all";
+        state.replayFilterTrack = "all";
+        state.replayFilterEngine = "all";
+        state.replayFilterTag = "all";
+        rerenderReplaysTopSlot();
+      });
+    }
+
+    for (const cardBtn of rootEl.querySelectorAll("[data-select-replay]")) {
+      cardBtn.addEventListener("click", () => {
+        const rid = cardBtn.getAttribute("data-select-replay") || "";
+        if (!rid) return;
+        state.selectedReplayId = rid;
+        state.copiedReplayLinkId = "";
+        if (window.history && window.history.replaceState) {
+          const qs = window.location.search || "";
+          window.history.replaceState(null, "", `${window.location.pathname}${qs}#/replays?id=${encodeURIComponent(rid)}`);
+        }
+        rerenderReplaysTopSlot();
+      });
+    }
+
+    for (const copyBtn of rootEl.querySelectorAll("[data-copy-replay-link]")) {
+      copyBtn.addEventListener("click", async () => {
+        const hash = copyBtn.getAttribute("data-copy-replay-link") || "#/replays";
+        const fullUrl = `${window.location.origin}${window.location.pathname}${hash}`;
+        const t = getLocaleBundle(state.locale);
+        const g = t.replays && t.replays.gallery;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(fullUrl);
+          }
+          // Update button text in place so active HTML5 <video> playback is NEVER interrupted!
+          if (g && g.copiedLink) copyBtn.textContent = g.copiedLink;
+          window.setTimeout(() => {
+            if (copyBtn.isConnected && g && g.copyLink) {
+              copyBtn.textContent = g.copyLink;
+            }
+          }, 2200);
+        } catch {
+          // ignore clipboard permission errors
+        }
+      });
+    }
+  }
+
+  function refreshReplaysLabelsInPlace() {
+    if (state.routeId !== "replays") return;
+    const slot = document.getElementById("replaysTopSlot");
+    if (!slot) return;
+    const videoEl = slot.querySelector("#replaysVideoPlayer");
+    if (videoEl && !videoEl.paused && videoEl.currentTime > 0) {
+      // Video is playing: patch text labels in place without resetting playback
+      const t = getLocaleBundle(state.locale);
+      const locale = t.locale || DEFAULT_LOCALE;
+      const stageEl = slot.querySelector("#replaysPlayerStage");
+      const activeId = stageEl ? stageEl.getAttribute("data-active-replay-id") : "";
+      const active = (state.replaysItems || []).find((it) => it && it.replayId === activeId);
+      if (active) {
+        const titleEl = slot.querySelector("#replaysPlayerTitle");
+        if (titleEl) titleEl.textContent = `${resolveReplayTrackLabel(active.trackId, state.trackPools, locale)} · ${active.team}`;
+        const kartEl = slot.querySelector("#replaysPlayerKart");
+        if (kartEl) kartEl.textContent = resolveReplayKartLabelText(state.kartNames, active.kartId, locale, t.common.dash);
+      }
+      for (const el of slot.querySelectorAll("[data-replay-track-id]")) {
+        const tid = el.getAttribute("data-replay-track-id") || "";
+        el.textContent = resolveReplayTrackLabel(tid, state.trackPools, locale);
+      }
+      for (const el of slot.querySelectorAll("[data-replay-kart-id]")) {
+        const kid = el.getAttribute("data-replay-kart-id") || "";
+        el.textContent = resolveReplayKartLabelText(state.kartNames, kid, locale, t.common.dash);
+      }
+      const trackSel = slot.querySelector("#replayTrackFilter");
+      if (trackSel) {
+        for (const opt of trackSel.options) {
+          if (opt.value && opt.value !== "all") {
+            opt.textContent = resolveReplayTrackLabel(opt.value, state.trackPools, locale);
+          }
+        }
+      }
+      return;
+    }
+    rerenderReplaysTopSlot();
+  }
+
+  function rerenderReplaysTopSlot() {
+    if (state.routeId !== "replays") return;
+    const slot = document.getElementById("replaysTopSlot");
+    if (!slot) return;
+    const t = getLocaleBundle(state.locale);
+    slot.innerHTML = renderReplaysShowcaseSection(state, SITE_CONFIG, t);
+    bindDynamicEvents(slot);
+  }
+
+  async function loadPublishedReplays(force = false) {
+    if (state.replaysLoaded && !force) return;
+    const apiBase = String(SITE_CONFIG.apiUrl || SITE_CONFIG.apiBaseUrl || "").trim().replace(/\/+$/, "");
+    if (!apiBase) return;
+    state.replaysLoaded = true;
+    try {
+      const res = await fetch(`${apiBase}/v1/replays?limit=60`, { headers: { Accept: "application/json" } });
+      let items = [];
+      if (res.ok) {
+        const doc = await res.json();
+        if (doc && doc.ok && Array.isArray(doc.items)) {
+          items = doc.items.slice();
+        }
+      }
+      // Deep-link fallback: if `#/replays?id=<olderId>` is outside the latest 60 items, fetch it directly.
+      const wantId = String(state.selectedReplayId || "").trim();
+      if (wantId && !items.some((it) => it && it.replayId === wantId)) {
+        try {
+          const singleRes = await fetch(`${apiBase}/v1/replays/${encodeURIComponent(wantId)}`, {
+            headers: { Accept: "application/json" },
+          });
+          if (singleRes.ok) {
+            const singleDoc = await singleRes.json();
+            if (singleDoc && singleDoc.ok && singleDoc.replay && singleDoc.replay.replayId) {
+              items.unshift(singleDoc.replay);
+            }
+          }
+        } catch {
+          // ignore single fallback error
+        }
+      }
+      state.replaysItems = items;
+      rerenderReplaysTopSlot();
+    } catch {
+      // Keep graceful Stage 0 / offline fallback
+    }
   }
 
   let portalKsvxCodecPromise = null;
@@ -4642,6 +5021,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (state.routeId === "rules") rerenderCatalogSection();
         if (state.routeId === "leaderboard") rerenderLeaderboard();
         if (state.routeId === "overview" || state.routeId === "leaderboard") rerenderRecordFeed();
+        if (state.routeId === "replays") refreshReplaysLabelsInPlace();
       }
     } catch {
       // stay graceful offline
@@ -4674,6 +5054,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (doc && doc.names && typeof doc.names === "object" && !Array.isArray(doc.names)) {
         state.kartNames = doc.names;
         if (state.routeId === "leaderboard" || state.routeId === "overview") rerenderLeaderboard();
+        if (state.routeId === "replays") refreshReplaysLabelsInPlace();
       }
     } catch {
       // stay graceful offline (rows fall back to raw kart ids)
@@ -5012,6 +5393,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
         state.leaderboardExpanded = true;
       }
+    } else if (routeId === "replays") {
+      const replayParam = hashParams ? hashParams.get("id") : null;
+      state.selectedReplayId = replayParam ? replayParam.trim().slice(0, 120) : "";
     }
     const baseCanonical = getRouteHashById(routeId);
     const canonicalHash =
@@ -5022,6 +5406,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
               isPortalBoardHidden(hashParams.get("board")) ? "tt_single" : hashParams.get("board"),
               hashParams.get("track") && SAFE_TRACK_PARAM_RX.test(hashParams.get("track")) ? hashParams.get("track") : ""
             )
+        : routeId === "replays" && state.selectedReplayId
+          ? `${baseCanonical}?id=${encodeURIComponent(state.selectedReplayId)}`
           : baseCanonical;
 
     if (rawHash !== canonicalHash && window.history && window.history.replaceState) {
@@ -5063,6 +5449,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       syncOtpCooldownTimer();
       loadTrackPools();
       if (!isPortalBoardHidden("tt_weekly_3")) loadWeeklyTracks();
+    } else if (routeId === "replays") {
+      cleanupTurnstileWidget();
+      syncOtpCooldownTimer();
+      loadPublishedReplays(true);
+      loadTrackPools();
+      loadKartNames();
     } else if (routeId === "engine") {
       cleanupTurnstileWidget();
       syncOtpCooldownTimer();

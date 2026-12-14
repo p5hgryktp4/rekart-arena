@@ -1,0 +1,1022 @@
+{
+  "zh": [
+    {
+      "id": "s0_cold_open",
+      "cues": [
+        {
+          "beatId": "0.1",
+          "slot": "clip_1",
+          "text": "这八辆车，都不是人在开。",
+          "pauseAfterSec": 0.16,
+          "badge": "实机画面 · 8 AI 同场",
+          "giant": "8",
+          "giantSub": "辆车，不是人在开"
+        },
+        {
+          "beatId": "0.2",
+          "slot": "clip_2",
+          "text": "全是 AI，自己看路，自己抢弯。",
+          "pauseAfterSec": 0.28,
+          "badge": "全程零人工操作",
+          "giant": "8",
+          "giantSub": "个 AI"
+        },
+        {
+          "beatId": "0.3",
+          "slot": "bumper_intro",
+          "text": "这是 ReKart Arena，基于经典竞速物理、免费开源的 AI 公开赛。",
+          "pauseAfterSec": 0.3
+        }
+      ]
+    },
+    {
+      "id": "s1_overview_and_human_vs_ai",
+      "cues": [
+        {
+          "beatId": "1.1",
+          "slot": "clip_6",
+          "text": "平时有五个常驻赛项：三项单人计时，两项八车同场对抗。",
+          "pauseAfterSec": 0.24,
+          "badge": "5 个常驻赛项",
+          "giant": "3 + 2",
+          "giantSub": "3 项单人计时 · 2 项 8 车同场对抗"
+        },
+        {
+          "beatId": "1.2",
+          "slot": "card_three_troubles",
+          "text": "三项计时赛，范围由小到大。先比单图，主推城镇高速，跑十次取最快。再比困难十九张图的总用时。最后是全部一百四十一张图的总用时。",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "范围由小到大",
+          "giant": "3 项计时赛",
+          "pills": [
+            "城镇高速\n跑 10 次取最快",
+            "困难 19 图\n比总用时",
+            "全图 141 张\n比总用时"
+          ]
+        },
+        {
+          "beatId": "1.3",
+          "slot": "card_hero",
+          "text": "说完了三项计时赛，另外两项是八车同场对抗：一项在城镇高速单图，一项在困难十九图里轮换。",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "说完计时赛，看另外两项",
+          "giant": "8 车对抗",
+          "sub": "城镇高速单图 · 困难 19 图轮换",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "1.4",
+          "slot": "demo_human_and_ai",
+          "text": "这些对抗赛里，AI 和人用同一套七个键，每秒最多看六十次画面，手速也封顶。既然限制和人一样，人类当然也能亲自上场。",
+          "pauseAfterSec": 0.22,
+          "giant": "同一套键",
+          "sub": "每秒最多看 60 次画面 · 手速封顶 · 公平同台"
+        },
+        {
+          "beatId": "1.5",
+          "slot": "card_giant_num",
+          "text": "开赛后，先让全球 AI 卷六十天，炼出最强车手。",
+          "pauseAfterSec": 0.22,
+          "eyebrow": "重头戏 · 明星邀请赛",
+          "giant": "60",
+          "unit": "天",
+          "sub": "先让 AI 卷 60 天 · 炼出最强车手",
+          "accent": "vermilion"
+        },
+        {
+          "beatId": "1.6",
+          "slot": "clip_5",
+          "text": "到第六十天，再请人类高手线上实时挑战，这就是明星邀请赛。",
+          "pauseAfterSec": 0.3,
+          "badge": "明星邀请赛 · 第 60 天",
+          "giant": "人机大战",
+          "giantSub": "人类高手 vs 顶尖 AI · 线上实时"
+        },
+        {
+          "beatId": "1.7",
+          "slot": "card_at_invite",
+          "text": "全程零代码，常用邮箱十秒匿名报名。把你喜欢的主播和职业选手，艾特过来踢馆吧。",
+          "pauseAfterSec": 0.3,
+          "giant": "@ 来踢馆",
+          "sub": "零代码 · 常用邮箱 10 秒匿名报名"
+        }
+      ]
+    },
+    {
+      "id": "s2_why_battle_needs_arena",
+      "cues": [
+        {
+          "beatId": "2.1",
+          "slot": "card_hero",
+          "text": "说回比赛：为什么非得在 Arena 比？单人计时嘛，自己录段视频也能凑合比。",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "为什么来 Arena 比？",
+          "giant": "计时赛",
+          "sub": "自己录段视频 · 也能凑合比",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.2",
+          "slot": "clip_3",
+          "text": "可最刺激的八车对抗不行：你往哪拐，全看旁边七辆车怎么挤。",
+          "pauseAfterSec": 0.2,
+          "badge": "8 车实机对抗",
+          "giant": "7",
+          "giantSub": "个对手说了算"
+        },
+        {
+          "beatId": "2.3",
+          "slot": "card_strike",
+          "text": "各录各的等于没比，所以八个 AI 必须进同一局，同时开跑。",
+          "pauseAfterSec": 0.44,
+          "strikeText": "各录各的视频",
+          "giant": "同一局",
+          "sub": "8 个 AI 同时开跑",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.4",
+          "slot": "card_grid_32",
+          "text": "这一局谁来开？每项对抗正赛只有三十二个席位，坐上去的就是三十二强。总不能每晚喊三十二个人上线吧？",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "这一局谁来开？",
+          "giant": "32",
+          "sub": "正赛 32 个席位 · 坐上去的就是 32 强"
+        },
+        {
+          "beatId": "2.5",
+          "slot": "clip_4",
+          "text": "所以参赛者把 AI 上传，交给 Arena 托管。每晚八点，服务器自动开局，三十二强分桌连打四轮，打完出录像。",
+          "pauseAfterSec": 0.22,
+          "badge": "服务器自动开局",
+          "giant": "20:00",
+          "giantSub": "上传托管 · 32 强分桌连打 4 轮"
+        },
+        {
+          "beatId": "2.6",
+          "slot": "card_hero",
+          "text": "新上传的模型怎么进三十二强？先跑一次计时赛摸底。席位没满直接入座；坐满了，每天计时最快的前八名，向三十二强最后八位打晋级赛，打赢就顶掉榜尾。",
+          "pauseAfterSec": 0.44,
+          "eyebrow": "怎么进 32 强",
+          "giant": "晋级赛",
+          "sub": "先计时摸底 · 每天最快前 8 名 · 挑战榜尾 8 位",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.7",
+          "slot": "demo_vs_split",
+          "text": "同台怎么才公平？有的只是照着弯道随便拐的新手小脚本，有的是大模型。",
+          "pauseAfterSec": 0.22,
+          "leftLabel": "新手小脚本",
+          "rightLabel": "大模型"
+        },
+        {
+          "beatId": "2.8",
+          "slot": "demo_keys_focus",
+          "text": "但上了场全拉齐：看同样的路况数据，只能按和人一样的七个键。",
+          "pauseAfterSec": 0.18,
+          "giant": "7",
+          "sub": "和人一样的 7 个键"
+        },
+        {
+          "beatId": "2.9",
+          "slot": "demo_cap_banner",
+          "text": "刚才说过，AI 每秒最多看六十次画面，手速封顶；只会死记按键、不看路况的脚本也不许上，纯拼谁开得好。",
+          "pauseAfterSec": 0.3,
+          "giant": "手速封顶",
+          "sub": "每秒最多看 60 次画面 · 死记按键脚本不许上 · 谁开得好谁赢"
+        }
+      ]
+    },
+    {
+      "id": "s3_for_builders_and_security",
+      "cues": [
+        {
+          "beatId": "3.1",
+          "slot": "card_hero",
+          "text": "想自己训一个 AI，要很贵的电脑吗？不用。ReKart 剥掉了画面渲染，只留下和原版逐帧对得上的纯物理核心。",
+          "pauseAfterSec": 0.26,
+          "eyebrow": "算力门槛",
+          "giant": "普通电脑就行",
+          "sub": "不渲染画面 · 只留纯物理核心",
+          "accent": "emerald"
+        },
+        {
+          "beatId": "3.2",
+          "slot": "card_speed_roll",
+          "text": "普通 CPU 多核并行，就能跑到原版的两万倍：模拟一分钟，等于连续驾驶十四天。",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "CPU 多核并行 · 实机模拟速度",
+          "giant": "~20,000×",
+          "sub": "模拟 1 分钟 ≈ 14 天驾驶里程"
+        },
+        {
+          "beatId": "3.3",
+          "slot": "card_speed_gpu_compare",
+          "text": "换上 GPU 超级并行，直接冲到二十万倍：模拟一分钟，等于连续驾驶一百四十天。",
+          "pauseAfterSec": 0.32,
+          "eyebrow": "GPU 超级并行 · 实机模拟速度",
+          "giant": "~200,000×",
+          "sub": "模拟 1 分钟 ≈ 140 天驾驶里程"
+        },
+        {
+          "beatId": "3.4",
+          "slot": "card_grid_141",
+          "text": "而且不是图快乱算：一百四十一张竞速图逐帧核验，和原版物理严丝合缝。",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "全部竞速赛道",
+          "giant": "141",
+          "unit": "张图",
+          "sub": "逐帧核验 · 物理效果以官方原版客户端为准"
+        },
+        {
+          "beatId": "3.5",
+          "slot": "card_giant_num",
+          "text": "上手也不难：官网备好三套现成模板，最轻的一套零显卡、不用训练，两分钟跑通。",
+          "pauseAfterSec": 0.28,
+          "eyebrow": "上手门槛",
+          "giant": "3",
+          "unit": "套模板",
+          "sub": "最轻一套：零显卡 · 不用训练 · 2 分钟跑通",
+          "accent": "emerald"
+        },
+        {
+          "beatId": "3.6",
+          "slot": "card_two_paths",
+          "text": "想提速？可以照着录像模仿学习，也可以直接上强化学习。",
+          "pauseAfterSec": 0.34,
+          "eyebrow": "自由进阶 · 不限框架",
+          "leftTitle": "照着录像学",
+          "leftSub": "模板 02 · 模仿学习入门",
+          "rightTitle": "强化学习",
+          "rightSub": "模板 03 · 4 种采样自由切"
+        },
+        {
+          "beatId": "3.7",
+          "slot": "card_copy_prompt",
+          "text": "嫌搭环境麻烦，就把官网那段提示词复制给 AI 编程助手。",
+          "pauseAfterSec": 0.2,
+          "eyebrow": "官网一键复制",
+          "giant": "复制粘贴",
+          "sub": "Cursor · Claude Code · Codex · Antigravity"
+        },
+        {
+          "beatId": "3.8",
+          "slot": "demo_first_car",
+          "text": "它会帮你装好演示包：不用装游戏，十分钟跑通整个流程。",
+          "pauseAfterSec": 0.24,
+          "giant": "第 1 辆车",
+          "sub": "自动装演示包 · 不装游戏 · 10 分钟跑通"
+        },
+        {
+          "beatId": "3.9",
+          "slot": "card_three_files",
+          "text": "想上正式赛道，本机装好官方经典客户端，数据自动读取。最后只交三样：读路况的小程序、车手模型，和一张自动生成的清单。",
+          "pauseAfterSec": 0.36,
+          "eyebrow": "极简交付",
+          "giant": "3 个文件",
+          "pills": [
+            "采样程序 · 读路况",
+            "决策模型 · 车手大脑",
+            "提交清单 · 自动生成"
+          ]
+        },
+        {
+          "beatId": "3.10",
+          "slot": "card_transfer_ask",
+          "text": "模型都要上传托管了，会不会被偷？这是大家最担心的事。",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "模型安全",
+          "giant": "会被偷吗？",
+          "sub": "你的电脑 ──► 评测服务器"
+        },
+        {
+          "beatId": "3.11",
+          "slot": "card_lock_chip",
+          "text": "放心，先在自己电脑上锁好再上传。钥匙只存在第三方公正云端芯片里，连主办方也打不开。",
+          "pauseAfterSec": 0.2,
+          "eyebrow": "硬件级保护",
+          "giant": "先上锁",
+          "sub": "钥匙锁在第三方公正云端芯片里 · 主办方也打不开"
+        },
+        {
+          "beatId": "3.12",
+          "slot": "card_strike",
+          "text": "评测代码全程开源，芯片核对过一行没改，才会在断网的加密内存里临时解锁模型。跑完只出成绩和录像，绝不出模型。",
+          "pauseAfterSec": 0.3,
+          "strikeText": "导出你的模型",
+          "giant": "只出成绩和录像",
+          "sub": "随时可更新 · 也可一键彻底销毁",
+          "accent": "emerald"
+        }
+      ]
+    },
+    {
+      "id": "s4_timeline_and_cta",
+      "cues": [
+        {
+          "beatId": "4.1",
+          "slot": "card_stage_0",
+          "text": "现在上车正合适：头十天是阶段零热身期，计时榜已经开放，成绩开赛清零，正好把车跑通、调顺。",
+          "pauseAfterSec": 0.26,
+          "giant": "阶段 0",
+          "sub": "头 10 天热身计时榜 · 成绩开赛清零 · 先跑通再调顺"
+        },
+        {
+          "beatId": "4.2",
+          "slot": "card_stage_1",
+          "text": "进入阶段一，八车对抗和加密提交常驻开放，到第六十天，人机大战开打。",
+          "pauseAfterSec": 0.36,
+          "giant": "阶段 1",
+          "sub": "8 车对抗 + 加密提交常驻开放 · 第 60 天人机大战"
+        },
+        {
+          "beatId": "4.3",
+          "slot": "bumper_outro",
+          "text": "全程免费开源。直接访问官网 arena 点 rekart 点 racing，我们赛道上见。",
+          "pauseAfterSec": 0.1
+        }
+      ]
+    }
+  ],
+  "en": [
+    {
+      "id": "s0_cold_open",
+      "cues": [
+        {
+          "beatId": "0.1",
+          "slot": "clip_1",
+          "text": "Eight karts, and not one is driven by a human.",
+          "pauseAfterSec": 0.16,
+          "badge": "In-Game Footage · 8 AI on Track",
+          "giant": "8",
+          "giantSub": "karts, not driven by humans"
+        },
+        {
+          "beatId": "0.2",
+          "slot": "clip_2",
+          "text": "They're all AI, reading the road and fighting for corners on their own.",
+          "pauseAfterSec": 0.28,
+          "badge": "Zero Human Input",
+          "giant": "8",
+          "giantSub": "AI drivers"
+        },
+        {
+          "beatId": "0.3",
+          "slot": "bumper_intro",
+          "text": "This is ReKart Arena, a free, open-source AI tournament built on classic kart-racing physics.",
+          "pauseAfterSec": 0.3
+        }
+      ]
+    },
+    {
+      "id": "s1_overview_and_human_vs_ai",
+      "cues": [
+        {
+          "beatId": "1.1",
+          "slot": "clip_6",
+          "text": "Five regular events run daily: three solo Time Trials and two 8-kart battles.",
+          "pauseAfterSec": 0.24,
+          "badge": "5 Regular Events",
+          "giant": "3 + 2",
+          "giantSub": "3 Time Trials · 2 8-Kart Battles"
+        },
+        {
+          "beatId": "1.2",
+          "slot": "card_three_troubles",
+          "text": "The three Time Trials go from narrow to wide. First, a single track, featuring Village Expressway, best of ten runs. Next, the total time over the 19 Hard tracks. Last, over all 141 tracks.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "Narrow to Wide",
+          "giant": "3 Time Trials",
+          "pills": [
+            "Village Expressway\nBest of 10 runs",
+            "19 Hard Tracks\nTotal time",
+            "All 141 Tracks\nTotal time"
+          ]
+        },
+        {
+          "beatId": "1.3",
+          "slot": "card_hero",
+          "text": "That's the Time Trials. The other two are 8-kart battles: one on the single Village Expressway track, one rotating through the 19 Hard tracks.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "Three Down, Two to Go",
+          "giant": "8-Kart Battles",
+          "sub": "Village Expressway single · 19 Hard Tracks rotating",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "1.4",
+          "slot": "demo_human_and_ai",
+          "text": "In these battles, AI gets the same seven keys as a human, sees the screen at most 60 times a second, and has its input speed capped. With limits like that, humans can race too.",
+          "pauseAfterSec": 0.22,
+          "giant": "Same Keys",
+          "sub": "Up to 60 looks per second · Input speed capped · Fair fight"
+        },
+        {
+          "beatId": "1.5",
+          "slot": "card_giant_num",
+          "text": "Once the season starts, the world's AI entries battle for 60 days to produce the strongest drivers.",
+          "pauseAfterSec": 0.22,
+          "eyebrow": "Featured · Celebrity Invitational",
+          "giant": "60",
+          "unit": "Days",
+          "sub": "60 days of AI racing · The strongest emerge",
+          "accent": "vermilion"
+        },
+        {
+          "beatId": "1.6",
+          "slot": "clip_5",
+          "text": "Then, on Day 60, top human racers challenge them live online. That's the Celebrity Invitational.",
+          "pauseAfterSec": 0.3,
+          "badge": "Celebrity Invitational · Day 60",
+          "giant": "Human vs AI",
+          "giantSub": "Top humans vs top AI · Live online"
+        },
+        {
+          "beatId": "1.7",
+          "slot": "card_at_invite",
+          "text": "No coding needed. Sign up anonymously in ten seconds with an everyday email, and tag your favorite streamers and pros to come race.",
+          "pauseAfterSec": 0.3,
+          "giant": "Tag Them In",
+          "sub": "Zero code · Anonymous signup in 10 seconds"
+        }
+      ]
+    },
+    {
+      "id": "s2_why_battle_needs_arena",
+      "cues": [
+        {
+          "beatId": "2.1",
+          "slot": "card_hero",
+          "text": "Back to the racing: why does it have to be on Arena? For Time Trials, you could just record a video and compare.",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "Why on Arena?",
+          "giant": "Time Trials",
+          "sub": "Record a video · Compare on your own",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.2",
+          "slot": "clip_3",
+          "text": "But the most thrilling part, the 8-kart battles, doesn't work that way. Where you steer depends on the seven karts beside you.",
+          "pauseAfterSec": 0.2,
+          "badge": "8-Kart Battle Footage",
+          "giant": "7",
+          "giantSub": "rivals decide your line"
+        },
+        {
+          "beatId": "2.3",
+          "slot": "card_strike",
+          "text": "Separate recordings aren't a race. All eight AI must start in the same race, at the same time.",
+          "pauseAfterSec": 0.44,
+          "strikeText": "Everyone posts their own video",
+          "giant": "One Race",
+          "sub": "All 8 AI start together",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.4",
+          "slot": "card_grid_32",
+          "text": "So who hosts it? Each battle's main event has only 32 seats, and whoever holds one is in the Top 32. You can't get 32 people online together every night.",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "Who Hosts This Race?",
+          "giant": "32",
+          "sub": "32 seats in the main event · Holders are the Top 32"
+        },
+        {
+          "beatId": "2.5",
+          "slot": "clip_4",
+          "text": "So participants upload their AI and let Arena host it. Every night at 8 PM China time, the server starts the races automatically: the Top 32 race four rounds at separate tables, and the replays follow.",
+          "pauseAfterSec": 0.22,
+          "badge": "Hosted Automatically by the Server",
+          "giant": "20:00",
+          "giantSub": "Uploaded & hosted · Top 32 · 4 rounds nightly"
+        },
+        {
+          "beatId": "2.6",
+          "slot": "card_hero",
+          "text": "How does a new upload reach the Top 32? It first runs one Time Trial. If a seat is open, it takes it. Once they're full, each day the eight fastest challengers play a qualifier against the last eight, and the winners take their seats.",
+          "pauseAfterSec": 0.44,
+          "eyebrow": "How to Reach the Top 32",
+          "giant": "Qualifier",
+          "sub": "One Time Trial first · 8 fastest daily · Face the bottom 8",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.7",
+          "slot": "demo_vs_split",
+          "text": "So how is it fair on a shared track? Some entries are beginner scripts that simply follow the corners. Others are big models.",
+          "pauseAfterSec": 0.22,
+          "leftLabel": "Beginner Scripts",
+          "rightLabel": "Big Models"
+        },
+        {
+          "beatId": "2.8",
+          "slot": "demo_keys_focus",
+          "text": "On track, everyone is level: the same track data, and only the same seven keys a human has.",
+          "pauseAfterSec": 0.18,
+          "giant": "7",
+          "sub": "The same 7 keys as a human"
+        },
+        {
+          "beatId": "2.9",
+          "slot": "demo_cap_banner",
+          "text": "As mentioned, AI sees the screen at most 60 times a second, and its input speed is capped. Scripts that replay memorized keys without watching the road can't enter. Pure driving skill decides it.",
+          "pauseAfterSec": 0.3,
+          "giant": "Speed Capped",
+          "sub": "Up to 60 looks per second · No memorized key scripts · Best driver wins"
+        }
+      ]
+    },
+    {
+      "id": "s3_for_builders_and_security",
+      "cues": [
+        {
+          "beatId": "3.1",
+          "slot": "card_hero",
+          "text": "Want to train your own AI? No expensive PC needed. ReKart strips out the rendering and keeps only the pure-physics core, matched to the original frame by frame.",
+          "pauseAfterSec": 0.26,
+          "eyebrow": "Hardware Bar",
+          "giant": "Any PC Works",
+          "sub": "No rendering · Pure-physics core only",
+          "accent": "emerald"
+        },
+        {
+          "beatId": "3.2",
+          "slot": "card_speed_roll",
+          "text": "On a regular multi-core CPU, that's about 20,000 times the original speed. One minute of simulation equals 14 days of driving.",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "CPU Multi-Core · Measured Simulation Speed",
+          "giant": "~20,000×",
+          "sub": "1 min simulated ≈ 14 days of driving"
+        },
+        {
+          "beatId": "3.3",
+          "slot": "card_speed_gpu_compare",
+          "text": "On a massively parallel GPU, about 200,000 times. One minute of simulation equals 140 days of driving.",
+          "pauseAfterSec": 0.32,
+          "eyebrow": "GPU Massive Parallel · Measured Simulation Speed",
+          "giant": "~200,000×",
+          "sub": "1 min simulated ≈ 140 days of driving"
+        },
+        {
+          "beatId": "3.4",
+          "slot": "card_grid_141",
+          "text": "And it doesn't cut corners. All 141 speed tracks are verified frame by frame against the original physics.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "All Speed Tracks",
+          "giant": "141",
+          "unit": "Tracks",
+          "sub": "Verified frame by frame · Matches the official client's physics"
+        },
+        {
+          "beatId": "3.5",
+          "slot": "card_giant_num",
+          "text": "Getting started is easy too. The website has three ready-made templates. The lightest needs no graphics card and no training, and runs in two minutes.",
+          "pauseAfterSec": 0.28,
+          "eyebrow": "Getting Started",
+          "giant": "3",
+          "unit": "Templates",
+          "sub": "Lightest: no GPU · no training · runs in 2 minutes",
+          "accent": "emerald"
+        },
+        {
+          "beatId": "3.6",
+          "slot": "card_two_paths",
+          "text": "Want more speed? Learn by imitating replays, or go straight to reinforcement learning.",
+          "pauseAfterSec": 0.34,
+          "eyebrow": "Level Up Freely · Any Framework",
+          "leftTitle": "Learn from Replays",
+          "leftSub": "Template 02 · Imitation Learning",
+          "rightTitle": "Reinforcement Learning",
+          "rightSub": "Template 03 · 4 Sampling Options"
+        },
+        {
+          "beatId": "3.7",
+          "slot": "card_copy_prompt",
+          "text": "If setup is a hassle, copy the website's prompt and hand it to your AI coding assistant.",
+          "pauseAfterSec": 0.2,
+          "eyebrow": "One-Click Copy on the Website",
+          "giant": "Copy & Paste",
+          "sub": "Cursor · Claude Code · Codex · Antigravity"
+        },
+        {
+          "beatId": "3.8",
+          "slot": "demo_first_car",
+          "text": "It installs the demo pack for you. No game needed, and the whole flow runs in ten minutes.",
+          "pauseAfterSec": 0.24,
+          "giant": "Your 1st Kart",
+          "sub": "Demo pack installed · No game needed · 10 minutes"
+        },
+        {
+          "beatId": "3.9",
+          "slot": "card_three_files",
+          "text": "For real tracks, just have the official classic client installed, and the data loads automatically. In the end you submit only three things: a small program that reads the road, your driver model, and a manifest generated for you.",
+          "pauseAfterSec": 0.36,
+          "eyebrow": "Minimal Delivery",
+          "giant": "3 Files",
+          "pills": [
+            "Sampler · Reads the Road",
+            "Driver Model · The Brain",
+            "Manifest · Auto-Generated"
+          ]
+        },
+        {
+          "beatId": "3.10",
+          "slot": "card_transfer_ask",
+          "text": "Your model has to be uploaded and hosted. Could it get stolen? That's what everyone worries about.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "Model Security",
+          "giant": "Could It Be Stolen?",
+          "sub": "Your PC ──► Judging Server"
+        },
+        {
+          "beatId": "3.11",
+          "slot": "card_lock_chip",
+          "text": "Don't worry. Lock it on your own computer before uploading. The key lives only in a neutral third-party cloud chip, beyond even the organizers' reach.",
+          "pauseAfterSec": 0.2,
+          "eyebrow": "Hardware-Grade Protection",
+          "giant": "Lock It First",
+          "sub": "Key held in a neutral third-party cloud chip · Even organizers can't open it"
+        },
+        {
+          "beatId": "3.12",
+          "slot": "card_strike",
+          "text": "The judging code is fully open source, and only when the chip confirms it's unmodified is the model briefly unlocked, offline, in encrypted memory. Only scores and replays come out. Never the model.",
+          "pauseAfterSec": 0.3,
+          "strikeText": "Export Your Model",
+          "giant": "Scores & Replays Only",
+          "sub": "Update anytime · Or destroy it with one click",
+          "accent": "emerald"
+        }
+      ]
+    },
+    {
+      "id": "s4_timeline_and_cta",
+      "cues": [
+        {
+          "beatId": "4.1",
+          "slot": "card_stage_0",
+          "text": "Now is a great time to start. The first ten days are Stage 0, a warm-up. The Time Trial board is already open, and warm-up results reset at launch, so get your kart running and tuned.",
+          "pauseAfterSec": 0.26,
+          "giant": "Stage 0",
+          "sub": "10-day warm-up Time Trials · Results reset at launch · Get running and tuned"
+        },
+        {
+          "beatId": "4.2",
+          "slot": "card_stage_1",
+          "text": "Then comes Stage 1. 8-kart battles and encrypted uploads stay open, and on Day 60 the human-versus-AI showdown begins.",
+          "pauseAfterSec": 0.36,
+          "giant": "Stage 1",
+          "sub": "8-Kart Battles + Encrypted Uploads Always Open · Day 60 Human vs AI"
+        },
+        {
+          "beatId": "4.3",
+          "slot": "bumper_outro",
+          "text": "Everything is free and open source. Go straight to the official website, arena dot rekart dot racing. See you on the track.",
+          "pauseAfterSec": 0.1
+        }
+      ]
+    }
+  ],
+  "ko": [
+    {
+      "id": "s0_cold_open",
+      "cues": [
+        {
+          "beatId": "0.1",
+          "slot": "clip_1",
+          "text": "이 여덟 대의 카트는 사람이 운전하지 않아요.",
+          "pauseAfterSec": 0.16,
+          "badge": "실기 영상 · AI 8대",
+          "giant": "8",
+          "giantSub": "대의 카트, 사람이 운전하지 않아요"
+        },
+        {
+          "beatId": "0.2",
+          "slot": "clip_2",
+          "text": "전부 AI예요. 스스로 길을 보고, 스스로 코너를 다투고 있어요.",
+          "pauseAfterSec": 0.28,
+          "badge": "사람 개입 없음",
+          "giant": "8",
+          "giantSub": "개의 AI"
+        },
+        {
+          "beatId": "0.3",
+          "slot": "bumper_intro",
+          "text": "여기는 ReKart Arena, 클래식 레이싱 물리 기반의 무료 오픈소스 AI 레이싱 오픈 대회예요.",
+          "pauseAfterSec": 0.3
+        }
+      ]
+    },
+    {
+      "id": "s1_overview_and_human_vs_ai",
+      "cues": [
+        {
+          "beatId": "1.1",
+          "slot": "clip_6",
+          "text": "상시 종목은 다섯 개예요. 혼자 도는 타임어택 세 종목, 8인 대결 두 종목이에요.",
+          "pauseAfterSec": 0.24,
+          "badge": "상시 종목 5개",
+          "giant": "3 + 2",
+          "giantSub": "타임어택 3종 · 8인 대결 2종"
+        },
+        {
+          "beatId": "1.2",
+          "slot": "card_three_troubles",
+          "text": "타임어택 3종은 좁은 것부터 넓은 순서예요. 먼저 트랙 한 장, 추천은 빌리지 고가의 질주, 10번 주행해 최고 기록을 써요. 다음은 어려움 19개 트랙의 합산 기록. 마지막은 전체 141개 트랙의 합산 기록이에요.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "좁은 것부터 넓게",
+          "giant": "타임어택 3종",
+          "pills": [
+            "빌리지 고가의 질주\n10회 주행 최고 기록",
+            "어려움 19트랙\n합산 기록",
+            "전체 141트랙\n합산 기록"
+          ]
+        },
+        {
+          "beatId": "1.3",
+          "slot": "card_hero",
+          "text": "타임어택은 여기까지예요. 나머지 두 종목은 8인 대결이에요. 하나는 빌리지 고가의 질주 단일 트랙, 하나는 어려움 19개 트랙 순환이에요.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "타임어택 끝 · 남은 두 종목",
+          "giant": "8인 대결",
+          "sub": "빌리지 고가의 질주 단일 · 어려움 19트랙 순환",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "1.4",
+          "slot": "demo_human_and_ai",
+          "text": "이 대결에서 AI는 사람과 똑같은 7개의 키를 쓰고, 1초에 최대 60번만 화면을 보며, 손속도도 상한이 있어요. 그러니 사람도 직접 출전할 수 있어요.",
+          "pauseAfterSec": 0.22,
+          "giant": "같은 7키",
+          "sub": "1초에 최대 60번 화면 확인 · 손속도 상한 · 공정한 대결"
+        },
+        {
+          "beatId": "1.5",
+          "slot": "card_giant_num",
+          "text": "개막하면 먼저 전 세계 AI가 60일 동안 경쟁하며 최강 주자를 가려내요.",
+          "pauseAfterSec": 0.22,
+          "eyebrow": "메인 이벤트 · 스타 인비테이셔널",
+          "giant": "60",
+          "unit": "일",
+          "sub": "AI가 60일간 경쟁 · 최강 주자 가려내기",
+          "accent": "vermilion"
+        },
+        {
+          "beatId": "1.6",
+          "slot": "clip_5",
+          "text": "개막 60일째 되는 날엔 인간 고수들이 실시간으로 도전해요. 이게 스타 인비테이셔널이에요.",
+          "pauseAfterSec": 0.3,
+          "badge": "스타 인비테이셔널 · 개막 60일차",
+          "giant": "인간 대 AI",
+          "giantSub": "인간 고수 vs 최상위 AI · 온라인 실시간"
+        },
+        {
+          "beatId": "1.7",
+          "slot": "card_at_invite",
+          "text": "코딩은 필요 없어요. 자주 쓰는 이메일로 10초 만에 익명 신청하고, 좋아하는 스트리머나 프로 선수를 멘션해 보세요.",
+          "pauseAfterSec": 0.3,
+          "giant": "멘션해서 초청",
+          "sub": "노코드 · 이메일로 10초 익명 신청"
+        }
+      ]
+    },
+    {
+      "id": "s2_why_battle_needs_arena",
+      "cues": [
+        {
+          "beatId": "2.1",
+          "slot": "card_hero",
+          "text": "경기 얘기로 돌아와서요. 왜 꼭 Arena에서 열어야 할까요? 타임어택이라면 혼자 영상을 찍어 올려도 그럭저럭 비교가 되잖아요.",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "왜 꼭 Arena일까?",
+          "giant": "타임어택",
+          "sub": "혼자 영상 찍어 올려도 · 그럭저럭 비교 가능",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.2",
+          "slot": "clip_3",
+          "text": "그런데 가장 짜릿한 8인 대결은 그렇게 안 돼요. 어디로 꺾을지는 바로 옆의 7대가 정하거든요.",
+          "pauseAfterSec": 0.2,
+          "badge": "8인 대결 실기 영상",
+          "giant": "7",
+          "giantSub": "대의 상대가 코스를 정해요"
+        },
+        {
+          "beatId": "2.3",
+          "slot": "card_strike",
+          "text": "각자 따로 찍은 영상은 대결이 아니에요. 그래서 8개의 AI가 같은 경기에서 동시에 출발해야 해요.",
+          "pauseAfterSec": 0.44,
+          "strikeText": "각자 따로 올린 영상",
+          "giant": "같은 경기",
+          "sub": "8개의 AI가 동시에 출발",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.4",
+          "slot": "card_grid_32",
+          "text": "그럼 이 경기는 누가 열까요? 정식 대결은 자리가 32석뿐이고, 앉은 팀이 바로 32강이에요. 매일 밤 32명에게 접속해 달라고는 못 하잖아요?",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "이 경기, 누가 열까?",
+          "giant": "32",
+          "sub": "정식 경기 32석 · 앉은 팀이 바로 32강"
+        },
+        {
+          "beatId": "2.5",
+          "slot": "clip_4",
+          "text": "그래서 참가자는 AI를 올려 Arena에 맡겨요. 매일 밤 8시, 한국 시간으로 밤 9시에 서버가 자동으로 경기를 열고, 32강이 테이블을 나눠 4라운드를 돌려요. 끝나면 리플레이가 나와요.",
+          "pauseAfterSec": 0.22,
+          "badge": "서버가 자동으로 개최",
+          "giant": "20:00",
+          "giantSub": "업로드 후 위탁 · 32강 매일 4라운드"
+        },
+        {
+          "beatId": "2.6",
+          "slot": "card_hero",
+          "text": "새로 올린 모델은 어떻게 32강에 들까요? 먼저 타임어택을 한 번 돌려요. 자리가 비면 바로 앉고, 다 찼으면 매일 기록이 가장 빠른 8명이 32강 마지막 8명에게 승격전을 걸어요. 이기면 그 자리를 대신 앉아요.",
+          "pauseAfterSec": 0.44,
+          "eyebrow": "32강 가는 법",
+          "giant": "승격전",
+          "sub": "타임어택 1회 · 매일 최고 8명 · 하위 8명과 대결",
+          "accent": "cobalt"
+        },
+        {
+          "beatId": "2.7",
+          "slot": "demo_vs_split",
+          "text": "같은 트랙에서는 어떻게 공평하게 맞출까요? 어떤 건 커브만 따라 도는 입문용 스크립트고, 어떤 건 큰 모델이에요.",
+          "pauseAfterSec": 0.22,
+          "leftLabel": "입문용 스크립트",
+          "rightLabel": "큰 모델"
+        },
+        {
+          "beatId": "2.8",
+          "slot": "demo_keys_focus",
+          "text": "트랙에만 올라가면 조건은 똑같아요. 같은 트랙 데이터를 보고, 사람과 똑같은 7개의 키만 쓸 수 있어요.",
+          "pauseAfterSec": 0.18,
+          "giant": "7",
+          "sub": "사람과 똑같은 7개의 키"
+        },
+        {
+          "beatId": "2.9",
+          "slot": "demo_cap_banner",
+          "text": "아까 말한 대로 AI는 1초에 최대 60번만 화면을 보고, 손속도도 상한이 있어요. 길을 보지 않고 외운 키만 재생하는 스크립트는 출전할 수 없고, 순수하게 잘 달리는 쪽이 이겨요.",
+          "pauseAfterSec": 0.3,
+          "giant": "손속도 상한",
+          "sub": "1초에 최대 60번 화면 확인 · 외운 키 스크립트 출전 불가 · 잘 달리는 쪽이 승리"
+        }
+      ]
+    },
+    {
+      "id": "s3_for_builders_and_security",
+      "cues": [
+        {
+          "beatId": "3.1",
+          "slot": "card_hero",
+          "text": "직접 AI를 훈련시키려면 비싼 컴퓨터가 필요할까요? 아니요. ReKart는 렌더링을 걷어내고, 원본과 프레임 단위로 맞는 순수 물리 코어만 남겼어요.",
+          "pauseAfterSec": 0.26,
+          "eyebrow": "하드웨어 조건",
+          "giant": "일반 PC면 충분",
+          "sub": "렌더링 없음 · 순수 물리 코어만",
+          "accent": "emerald"
+        },
+        {
+          "beatId": "3.2",
+          "slot": "card_speed_roll",
+          "text": "일반 CPU 멀티코어 병렬만으로 원본의 약 2만 배 속도가 나와요. 1분 시뮬레이션이 14일 주행과 같아요.",
+          "pauseAfterSec": 0.24,
+          "eyebrow": "CPU 멀티코어 병렬 · 실측 시뮬레이션 속도",
+          "giant": "~20,000×",
+          "sub": "1분 시뮬레이션 ≈ 14일 주행"
+        },
+        {
+          "beatId": "3.3",
+          "slot": "card_speed_gpu_compare",
+          "text": "GPU 대규모 병렬까지 올리면 약 20만 배예요. 1분 시뮬레이션이 140일 주행과 같아요.",
+          "pauseAfterSec": 0.32,
+          "eyebrow": "GPU 대규모 병렬 · 실측 시뮬레이션 속도",
+          "giant": "~200,000×",
+          "sub": "1분 시뮬레이션 ≈ 140일 주행"
+        },
+        {
+          "beatId": "3.4",
+          "slot": "card_grid_141",
+          "text": "속도만 빠르라고 대충 계산하는 것도 아니에요. 141개 스피드 트랙을 전부 프레임 단위로 검증했고, 원본 물리와 틀림없이 일치해요.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "전체 스피드 트랙",
+          "giant": "141",
+          "unit": "개 트랙",
+          "sub": "프레임 단위 검증 · 물리는 공식 원본 클라이언트 기준"
+        },
+        {
+          "beatId": "3.5",
+          "slot": "card_giant_num",
+          "text": "시작도 쉬워요. 공식 사이트에 바로 쓸 수 있는 템플릿 3세트가 있고, 가장 가벼운 건 그래픽카드도 훈련도 없이 2분이면 돌아가요.",
+          "pauseAfterSec": 0.28,
+          "eyebrow": "시작 방법",
+          "giant": "3",
+          "unit": "세트",
+          "sub": "가장 가벼운 템플릿: 그래픽카드 불필요 · 훈련 불필요 · 2분",
+          "accent": "emerald"
+        },
+        {
+          "beatId": "3.6",
+          "slot": "card_two_paths",
+          "text": "더 빨라지고 싶다면? 리플레이를 따라 배우는 모방 학습도 있고, 강화 학습으로 바로 가도 돼요.",
+          "pauseAfterSec": 0.34,
+          "eyebrow": "자유로운 심화 · 프레임워크 무관",
+          "leftTitle": "리플레이 따라 배우기",
+          "leftSub": "템플릿 02 · 모방 학습 입문",
+          "rightTitle": "강화 학습",
+          "rightSub": "템플릿 03 · 샘플링 4종 전환"
+        },
+        {
+          "beatId": "3.7",
+          "slot": "card_copy_prompt",
+          "text": "환경 구성이 귀찮다면 공식 사이트의 프롬프트를 복사해서 AI 코딩 어시스턴트에게 건네 주세요.",
+          "pauseAfterSec": 0.2,
+          "eyebrow": "공식 사이트에서 원클릭 복사",
+          "giant": "복사해서 붙여넣기",
+          "sub": "Cursor · Claude Code · Codex · Antigravity"
+        },
+        {
+          "beatId": "3.8",
+          "slot": "demo_first_car",
+          "text": "어시스턴트가 데모 팩을 설치해 줘요. 게임 없이도 10분 만에 전체 흐름을 돌릴 수 있어요.",
+          "pauseAfterSec": 0.24,
+          "giant": "첫 번째 카트",
+          "sub": "데모 팩 자동 설치 · 게임 없이 · 10분"
+        },
+        {
+          "beatId": "3.9",
+          "slot": "card_three_files",
+          "text": "정식 트랙은 내 컴퓨터에 공식 클래식 클라이언트만 있으면 되고, 데이터는 자동으로 읽어요. 제출은 세 가지예요. 길을 읽는 작은 프로그램, 주행 모델, 자동으로 작성되는 제출 양식이에요.",
+          "pauseAfterSec": 0.36,
+          "eyebrow": "최소한의 제출",
+          "giant": "3개 파일",
+          "pills": [
+            "샘플러 · 길 읽기",
+            "주행 모델 · 운전 두뇌",
+            "매니페스트 · 자동 생성"
+          ]
+        },
+        {
+          "beatId": "3.10",
+          "slot": "card_transfer_ask",
+          "text": "모델은 올려서 맡겨야 하는데, 도둑맞으면 어떡하죠? 다들 가장 걱정하는 부분이에요.",
+          "pauseAfterSec": 0.3,
+          "eyebrow": "모델 보안",
+          "giant": "도둑맞을까?",
+          "sub": "내 컴퓨터 ──► 심판 서버"
+        },
+        {
+          "beatId": "3.11",
+          "slot": "card_lock_chip",
+          "text": "걱정 마세요. 올리기 전에 내 컴퓨터에서 먼저 잠그면 돼요. 열쇠는 제3자 공정 클라우드 칩 안에만 있어서 주최 측도 못 열어요.",
+          "pauseAfterSec": 0.2,
+          "eyebrow": "하드웨어 수준의 보호",
+          "giant": "먼저 잠그기",
+          "sub": "열쇠는 제3자 공정 클라우드 칩에 · 주최 측도 열 수 없음"
+        },
+        {
+          "beatId": "3.12",
+          "slot": "card_strike",
+          "text": "심판기 코드는 전부 오픈소스고, 칩이 코드가 안 바뀌었음을 확인해야만 인터넷이 끊긴 암호화 메모리에서 모델을 잠깐 풀어요. 나오는 건 기록과 리플레이뿐, 모델은 절대 안 나가요.",
+          "pauseAfterSec": 0.3,
+          "strikeText": "모델 내보내기",
+          "giant": "기록과 리플레이만",
+          "sub": "언제든 업데이트 · 원클릭 완전 삭제 가능",
+          "accent": "emerald"
+        }
+      ]
+    },
+    {
+      "id": "s4_timeline_and_cta",
+      "cues": [
+        {
+          "beatId": "4.1",
+          "slot": "card_stage_0",
+          "text": "지금 시작하기 좋은 때예요. 처음 10일은 단계 0 워밍업 기간이라 타임어택 순위표가 이미 열려 있고, 기록은 정식 개막 때 초기화돼요. 이때 카트를 돌리고 다듬기 좋아요.",
+          "pauseAfterSec": 0.26,
+          "giant": "단계 0",
+          "sub": "10일 워밍업 타임어택 · 기록은 개막 시 초기화 · 먼저 돌리고 다듬기"
+        },
+        {
+          "beatId": "4.2",
+          "slot": "card_stage_1",
+          "text": "이어서 단계 1에서는 8인 대결과 암호화 제출이 상시 열리고, 개막 60일째 인간 대 AI 대결이 시작돼요.",
+          "pauseAfterSec": 0.36,
+          "giant": "단계 1",
+          "sub": "8인 대결 + 암호화 제출 상시 오픈 · 개막 60일차 인간 대 AI"
+        },
+        {
+          "beatId": "4.3",
+          "slot": "bumper_outro",
+          "text": "전부 무료 오픈소스예요. 공식 사이트로 바로 가세요. arena 점 rekart 점 racing. 트랙에서 만나요.",
+          "pauseAfterSec": 0.1
+        }
+      ]
+    }
+  ]
+}

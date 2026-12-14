@@ -1,0 +1,43 @@
+{
+  "schema": "rekart-gpu-releases/v1",
+  "version": "2026.12.1-gpu.1",
+  "releasedAt": "2026-12-14",
+  "arenaAbiVersion": 1,
+  "wasmSha256": "ff11a6bada740f463fb0fff3faca4cf7dbbb3bf78723529da064ca5af740ad69",
+  "releaseTag": "gpu-v2026.12.1-1",
+  "repository": "p5hgryktp4/rekart-arena",
+  "platforms": {
+    "darwin-arm64-metal": {
+      "os": "darwin",
+      "arch": "arm64",
+      "backend": "metal",
+      "description": "Apple Silicon Metal (M1/M2/M3/M4, macOS 14+, stripped dylib + metallib)",
+      "archive": "rekart-arena-gpu-v2026.12.1-1-darwin-arm64-metal.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.1-1/rekart-arena-gpu-v2026.12.1-1-darwin-arm64-metal.tar.gz",
+      "sha256": "3dae11b701b1901f43f58671d2595cdaffb7e3fad09de32308a2c32a6ea5579e",
+      "bytes": 1274184,
+      "status": "published",
+      "files": [
+        "librekart_phys_rl.so",
+        "librekart_gpu_metal.dylib",
+        "rk_metal_megakernel.metallib"
+      ]
+    },
+    "linux-x86_64-cuda": {
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "description": "NVIDIA CUDA Linux x86_64 (Turing/Ampere/Ada/Hopper cubin-only sm_75..sm_90, CUDA 12+)",
+      "cudaArchitectures": ["sm_75", "sm_80", "sm_86", "sm_89", "sm_90"],
+      "archive": "rekart-arena-gpu-v2026.12.1-1-linux-x86_64-cuda.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.1-1/rekart-arena-gpu-v2026.12.1-1-linux-x86_64-cuda.tar.gz",
+      "sha256": "09199b9df5c8fe18c07bfc101212215b47863b3ab8446e7c217cc6696a18279a",
+      "bytes": 6130932,
+      "status": "published",
+      "files": [
+        "librekart_phys_rl.so",
+        "librekart_gpu_cuda_f64native.so"
+      ]
+    }
+  }
+}

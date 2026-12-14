@@ -61,8 +61,12 @@ const MIME_TYPES = Object.freeze({
 });
 
 const MEDIA_ALLOWLIST = new Map([
-  ["/media/arena-highlight.mp4", "arena-highlight.mp4"],
-  ["/media/arena-highlight-poster.jpg", "arena-highlight-poster.jpg"],
+  ["/media/arena-intro-zh.mp4", "arena-intro-zh.mp4"],
+  ["/media/arena-intro-zh-poster.jpg", "arena-intro-zh-poster.jpg"],
+  ["/media/arena-intro-en.mp4", "arena-intro-en.mp4"],
+  ["/media/arena-intro-en-poster.jpg", "arena-intro-en-poster.jpg"],
+  ["/media/arena-intro-ko.mp4", "arena-intro-ko.mp4"],
+  ["/media/arena-intro-ko-poster.jpg", "arena-intro-ko-poster.jpg"],
 ]);
 
 function sanitizePublicTeamsRegistry(doc) {

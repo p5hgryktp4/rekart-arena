@@ -1,0 +1,46 @@
+{
+  "schema": "rekart-arena-video-footage/v1",
+  "defaultArchiveDir": "~/.cache/rekart-arena-video-assets",
+  "files": [
+    {
+      "name": "clip-1.mp4",
+      "bytes": 37215764,
+      "sha256": "c3ed73fb4d853ac44ace8ef99c4b26fce23e7b92037c26cd68f0ec1478374c53"
+    },
+    {
+      "name": "clip-2.mp4",
+      "bytes": 10171815,
+      "sha256": "7adfb0e4729e95dce2b2f52bda00e73dd1d0f8054bea7b5aa6f069ab341a4b49"
+    },
+    {
+      "name": "clip-3.mp4",
+      "bytes": 18374699,
+      "sha256": "da075179b46534579b203c21f58bd1e029485cefda88dd8ab67b38a9b195e2ac"
+    },
+    {
+      "name": "clip-4.mp4",
+      "bytes": 24376245,
+      "sha256": "33d8b43a2f517d12922fab1479e9e13f841177f29d9d00fa4256ee93cef8d92b"
+    },
+    {
+      "name": "clip-5.mp4",
+      "bytes": 45518371,
+      "sha256": "be5df6616f043f8035e7ce77475e2c51256a59b8a60319530edebeb98e9d150b"
+    },
+    {
+      "name": "clip-6.mp4",
+      "bytes": 43610742,
+      "sha256": "5daf34a79d2575b062baea36cb5c70d4183518db81d19ab5cc4f7f82708f0916"
+    },
+    {
+      "name": "intro-light.mp4",
+      "bytes": 1361368,
+      "sha256": "f03f554ea2faa0a8b08519a52cfdd6ceb60a670faf86f894389add40cb686ea4"
+    },
+    {
+      "name": "outro-light.mp4",
+      "bytes": 1852623,
+      "sha256": "209d8bd7c596f77b721551b8507b4b8a49d9a832c1d82e9be2c3d4e76c769446"
+    }
+  ]
+}

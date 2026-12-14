@@ -141,6 +141,11 @@ cd WebClient && npm test
 node arena/verify-physics/run-verify-vectors.mjs
 node arena/cli/rekart-arena.mjs compare-ksvx --suite arena/verify-physics/golden --byoa-pack ./.rekart-arena-cache
 
+# Optional 0-ULP GPU accelerator (Apple Metal / NVIDIA CUDA via GitHub Releases)
+node arena/cli/rekart-arena.mjs gpu-install
+node arena/cli/rekart-arena.mjs export-rkpack --demo --out ./rkpacks
+python3 arena/starter-kit/04_gpu_vecenv/train_ppo_gpu.py --rkpack ./rkpacks/arena_verify_track.rkpack --envs 256 --updates 10
+
 # Preview the trilingual (zh / en / ko) static portal locally
 node arena/portal/serve-portal.mjs --port 4173
 ```

@@ -324,13 +324,13 @@ async function run() {
       "homeShowcaseFrame",
       "homeShowcaseVideo",
       "homeShowcaseCaption",
-      "视频中的所有车手均为 AI",
-      'src="./media/arena-highlight.mp4"',
-      'poster="./media/arena-highlight-poster.jpg"',
+      "从 8 车对抗、明星邀请赛到 10 分钟上手参赛",
+      'src="./media/arena-intro-zh.mp4"',
+      'poster="./media/arena-intro-zh-poster.jpg"',
       'preload="metadata"',
       "playsinline",
       "homeShowcaseFallback",
-      "比赛实况：8 个 AI 同场竞速",
+      "官方介绍视频",
       "homeTracksSplit",
       "homeTrackHumanCard",
       "homeTrackModelCard",
@@ -2389,7 +2389,7 @@ async function run() {
       [
         "en",
         {
-          overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", "All drivers in this video are AI", "Live Action: 8 AI Cars Racing", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
+          overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-en.mp4"', 'poster="./media/arena-intro-en-poster.jpg"', "8-kart battles, Day 60 Human vs AI", "Official Intro Video", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
           leaderboard: ["Signup &amp; Leaderboards", "3 Time Trials · 2 8-Car Battles", "5 Boards", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Hard 19", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "We never store or display your email address or GitHub username on this site", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "~60 observations per second", "1 key press per 32 ms", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
@@ -2401,7 +2401,7 @@ async function run() {
       [
         "ko",
         {
-          overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", "영상 속 모든 레이서는 AI이며", "실기 영상: 8 AI 동시 레이싱", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-ko.mp4"', 'poster="./media/arena-intro-ko-poster.jpg"', "8인 대결, 개막 60일차 인간 대 AI", "공식 소개 영상", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
           leaderboard: ["참가 신청 및 순위표", "타임어택 3종 · 8인 대결 2종", "5개 순위표", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "참가 신청 / 로그인", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "어려움 19", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "초당 최대 60회 관측", "32 ms", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
@@ -2797,15 +2797,17 @@ async function run() {
     assert.deepEqual(parseSingleByteRange("bytes=1000-", 1000), { kind: "unsatisfiable" });
     assert.deepEqual(parseSingleByteRange("bytes=50-10", 1000), { kind: "unsatisfiable" });
 
-    // Live HTTP test for /media/arena-highlight.mp4 suffix range + symlink rejection
+    // Live HTTP test for /media/arena-intro-{zh,en,ko}.mp4 suffix range + symlink rejection
     const tmpMedia = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-media-range-"));
     const tmpOutside = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-media-outside-"));
     const payload = Buffer.alloc(1000);
     for (let i = 0; i < 1000; i += 1) payload[i] = i % 251;
-    fs.writeFileSync(path.join(tmpMedia, "arena-highlight.mp4"), payload);
+    fs.writeFileSync(path.join(tmpMedia, "arena-intro-zh.mp4"), payload);
+    fs.writeFileSync(path.join(tmpMedia, "arena-intro-en.mp4"), payload);
+    fs.writeFileSync(path.join(tmpMedia, "arena-intro-ko.mp4"), payload);
     const outsideSecret = path.join(tmpOutside, "secret.jpg");
     fs.writeFileSync(outsideSecret, "SECRET");
-    fs.symlinkSync(outsideSecret, path.join(tmpMedia, "arena-highlight-poster.jpg"));
+    fs.symlinkSync(outsideSecret, path.join(tmpMedia, "arena-intro-zh-poster.jpg"));
 
     const srv = createPortalServer({ mediaDir: tmpMedia });
     await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -2821,38 +2823,40 @@ async function run() {
           }).on("error", reject);
         });
 
-      const r1 = await reqRange("/media/arena-highlight.mp4", "bytes=-100");
+      const r1 = await reqRange("/media/arena-intro-zh.mp4", "bytes=-100");
       assert.equal(r1.status, 206);
       assert.equal(r1.headers["content-range"], "bytes 900-999/1000");
       assert.equal(r1.body.length, 100);
       assert.ok(r1.body.equals(payload.subarray(900, 1000)));
 
-      const r2 = await reqRange("/media/arena-highlight.mp4", "bytes=-800");
+      const r2 = await reqRange("/media/arena-intro-en.mp4", "bytes=-800");
       assert.equal(r2.status, 206);
       assert.equal(r2.headers["content-range"], "bytes 200-999/1000");
       assert.equal(r2.body.length, 800);
       assert.ok(r2.body.equals(payload.subarray(200, 1000)));
 
-      const r3 = await reqRange("/media/arena-highlight.mp4", "bytes=-");
+      const r3 = await reqRange("/media/arena-intro-ko.mp4", "bytes=-");
       assert.equal(r3.status, 200);
       assert.equal(r3.body.length, 1000);
 
-      const r4 = await reqRange("/media/arena-highlight.mp4", "bytes=1500-2000");
+      const r4 = await reqRange("/media/arena-intro-zh.mp4", "bytes=1500-2000");
       assert.equal(r4.status, 416);
 
       // Symlink escaping mediaDir must be rejected with 404
-      const rSym = await reqRange("/media/arena-highlight-poster.jpg");
+      const rSym = await reqRange("/media/arena-intro-zh-poster.jpg");
       assert.equal(rSym.status, 404);
 
       // Empty CLI `mediaDir: ""` must fall back to `REKART_ARENA_MEDIA_DIR` env var
       const tmpExport = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-media-env-export-"));
       try {
         exportStaticBundle(tmpExport, { mediaDir: "", env: { REKART_ARENA_MEDIA_DIR: tmpMedia } });
-        assert.equal(
-          fs.existsSync(path.join(tmpExport, "media", "arena-highlight.mp4")),
-          true,
-          "exportStaticBundle must honor REKART_ARENA_MEDIA_DIR when CLI mediaDir is empty"
-        );
+        for (const loc of ["zh", "en", "ko"]) {
+          assert.equal(
+            fs.existsSync(path.join(tmpExport, "media", `arena-intro-${loc}.mp4`)),
+            true,
+            `exportStaticBundle must export arena-intro-${loc}.mp4 when REKART_ARENA_MEDIA_DIR is set`
+          );
+        }
       } finally {
         fs.rmSync(tmpExport, { recursive: true, force: true });
       }
@@ -2920,6 +2924,129 @@ async function run() {
     assert.ok(html.includes("TAS · 125Hz"), "Expected fixed-frequency TAS pill label");
     assert.ok(html.includes("TAS · var (~200Hz)"), "Expected variable-dt TAS pill label");
     assert.ok(html.includes('<span class="lb-tag-pill">AI</span>'), "Expected clean AI pill label");
+  });
+
+  await test("11. X-108 Route A #/replays video showcase renders player, filters, deep links, .ksvx/.ksv downloads & tri-locale copy", () => {
+    const defaultCfg = resolveSiteConfig({});
+    const kartNamesDoc = JSON.parse(fs.readFileSync(path.join(__dirname, "kart-names.json"), "utf8"));
+    const trackPools = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8"));
+    const sampleReplays = [
+      {
+        replayId: "rpl_alpha_village_R01",
+        board: "single_tt",
+        trackId: "village_R01",
+        team: "apex-zero",
+        kartId: "whiteknightxun",
+        engineId: "rekart_phys",
+        finishTimeMs: 50432,
+        durationMs: 50432,
+        tasTag: "AI",
+        videoUrl: "/v1/replays/rpl_alpha_village_R01/video",
+        posterUrl: "/v1/replays/rpl_alpha_village_R01/poster",
+        ksvxUrl: "/v1/replays/rpl_alpha_village_R01/ksvx",
+        ksvUrl: "/v1/replays/rpl_alpha_village_R01/ksv",
+      },
+      {
+        replayId: "rpl_beta_tomb_R01",
+        board: "classic_tt",
+        trackId: "tomb_R01",
+        team: "tas-lab",
+        kartId: "saberv1",
+        engineId: "kartsim",
+        finishTimeMs: 28704,
+        durationMs: 28704,
+        tasTag: "TAS",
+        videoUrl: "https://media.arena.rekart.racing/public/replays/rpl_beta_tomb_R01/abc.mp4",
+        posterUrl: "https://media.arena.rekart.racing/public/replays/rpl_beta_tomb_R01/abc.jpg",
+        ksvxUrl: "https://media.arena.rekart.racing/public/replays/rpl_beta_tomb_R01/abc.ksvx.gz",
+        ksvUrl: null,
+      },
+    ];
+
+    for (const locale of ["zh", "en", "ko"]) {
+      const liveHtml = renderViewHtml("replays", {
+        locale,
+        siteConfig: defaultCfg,
+        replaysItems: sampleReplays,
+        trackPools,
+        kartNames: kartNamesDoc.names,
+      });
+      assert.ok(liveHtml.includes('id="replaysShowcase"'), `${locale}: missing #replaysShowcase`);
+      assert.equal(liveHtml.includes('id="replaysWipCard"'), false, `${locale}: must replace WIP card when videos exist`);
+      assert.ok(liveHtml.includes('id="replaysVideoPlayer"'), `${locale}: missing native HTML5 <video>`);
+      assert.ok(liveHtml.includes("controls") && liveHtml.includes("playsinline") && liveHtml.includes('preload="metadata"'));
+      assert.ok(liveHtml.includes(`${defaultCfg.apiUrl}/v1/replays/rpl_alpha_village_R01/video`), `${locale}: relative video URL must resolve against apiUrl`);
+      assert.ok(liveHtml.includes('id="replayDownloadKsvxBtn"'), `${locale}: missing .ksvx download link`);
+      assert.ok(liveHtml.includes('id="replayDownloadKsvBtn"'), `${locale}: missing .ksv download link`);
+      assert.ok(liveHtml.includes('id="replayCopyLinkBtn"'), `${locale}: missing share button`);
+      assert.ok(liveHtml.includes('data-copy-replay-link="#/replays?id=rpl_alpha_village_R01"'), `${locale}: missing deep-link share button`);
+      assert.ok(liveHtml.includes("0:50.432"), `${locale}: missing formatted finish clock`);
+      // P0-6 & P1-4 regression: kart display text must NEVER render [object Object], and uses styled .lb-tag-pill / .btn-ghost
+      assert.equal(liveHtml.includes("[object Object]"), false, `${locale}: kart name must NOT render [object Object]`);
+      assert.ok(liveHtml.includes("lb-tag-pill"), `${locale}: badges must use defined .lb-tag-pill class`);
+      assert.equal(liveHtml.includes("btn-secondary"), false, `${locale}: must not use undefined .btn-secondary class`);
+      if (locale === "zh") {
+        assert.ok(liveHtml.includes("光明骑士 迅"), "zh must render localized kart name");
+      } else {
+        assert.ok(liveHtml.includes("White Knight XUN"), `${locale} must render English kart name`);
+      }
+    }
+
+    // Deep-link selection picks the requested replay card & TAS filter narrows list
+    const deepHtml = renderViewHtml("replays", {
+      locale: "zh",
+      siteConfig: defaultCfg,
+      replaysItems: sampleReplays,
+      selectedReplayId: "rpl_beta_tomb_R01",
+      replayFilterTag: "TAS",
+      trackPools,
+      kartNames: kartNamesDoc.names,
+    });
+    assert.ok(deepHtml.includes('data-active-replay-id="rpl_beta_tomb_R01"'));
+    assert.ok(deepHtml.includes("https://media.arena.rekart.racing/public/replays/rpl_beta_tomb_R01/abc.mp4"));
+    assert.equal(deepHtml.includes('data-select-replay="rpl_alpha_village_R01"'), false, "TAS filter must exclude AI item");
+
+    // P1-3 regression: selected replay excluded by active filter -> renders empty state + Reset Filters button!
+    const emptyFilterHtml = renderViewHtml("replays", {
+      locale: "zh",
+      siteConfig: defaultCfg,
+      replaysItems: sampleReplays,
+      selectedReplayId: "rpl_alpha_village_R01",
+      replayFilterTrack: "tomb_R01",
+      replayFilterTag: "AI",
+      trackPools,
+      kartNames: kartNamesDoc.names,
+    });
+    assert.ok(emptyFilterHtml.includes('id="replaysEmptyState"'), "zero-match filter must show #replaysEmptyState even when selectedReplayId is set");
+    assert.ok(emptyFilterHtml.includes("data-replay-reset-filters"), "zero-match filter must show reset button");
+
+    // Stage 1 empty state renders showcase empty notice without WIP card
+    const stage1Empty = renderViewHtml("replays", {
+      locale: "en",
+      siteConfig: defaultCfg,
+      nowMs: Date.parse("2026-12-22T00:00:00+08:00"),
+      replaysItems: [],
+    });
+    assert.ok(stage1Empty.includes('id="replaysShowcase"') && stage1Empty.includes('id="replaysEmptyState"'));
+    assert.equal(stage1Empty.includes('id="replaysWipCard"'), false);
+
+    // Unsafe javascript:, credential-bearing, and path-traversal media URLs must be stripped (P1-4)
+    const xssHtml = renderViewHtml("replays", {
+      locale: "en",
+      siteConfig: defaultCfg,
+      replaysItems: [
+        {
+          ...sampleReplays[0],
+          videoUrl: "javascript:alert(1)",
+          posterUrl: "https://user:pass@evil.example/p.jpg",
+          ksvxUrl: "/v1/replays/../../etc/passwd",
+          ksvUrl: "javascript:alert(2)",
+        },
+      ],
+    });
+    assert.equal(xssHtml.includes("javascript:"), false, "must reject javascript: URLs in replay showcase");
+    assert.equal(xssHtml.includes("user:pass@"), false, "must reject credential-bearing URLs");
+    assert.equal(xssHtml.includes("/etc/passwd"), false, "must reject path-traversal relative URLs");
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);
