@@ -7,61 +7,76 @@
   "poolSize": 140,
   "excludedFeaturedTrack": "village_R01",
   "cycle": 1,
-  "updatedAt": "2026-12-10T10:11:00+08:00",
+  "updatedAt": "2026-12-14T14:07:29+08:00",
   "currentWeek": {
-    "weekId": "2026-W50",
+    "weekId": "2026-W51",
     "cycle": 1,
-    "startsAt": "2026-12-07T00:00:00+08:00",
-    "endsAt": "2026-12-14T00:00:00+08:00",
+    "startsAt": "2026-12-14T00:00:00+08:00",
+    "endsAt": "2026-12-21T00:00:00+08:00",
     "tracks": [
-      "china_R06",
-      "camelot_R02",
-      "castle_R02"
+      "pirate_R06_kd",
+      "wkc_R04",
+      "mine_R06"
     ],
     "details": [
       {
-        "id": "china_R06",
-        "theme": "china",
+        "id": "pirate_R06_kd",
+        "theme": "pirate",
+        "difficulty": 5,
+        "laps": 2,
+        "names": {
+          "zh": "海盗 破裂海浪",
+          "ko": "해적 갈라진 파도",
+          "en": "Pirate Sundered Waves"
+        },
+        "sha256": "bb231e5ca7c3594f77638f4d66fb6896f206a8a43a6210837bfb191229d6e127"
+      },
+      {
+        "id": "wkc_R04",
+        "theme": "wkc",
         "difficulty": 2,
         "laps": 2,
         "names": {
-          "zh": "龙行华夏 海韵",
-          "ko": "차이나 바다의 운율",
-          "en": "China Sea Breeze Melody"
+          "zh": "WKC 灵岩环道",
+          "ko": "WKC 코리아 서킷",
+          "en": "WKC Korea Circuit"
         },
-        "sha256": "f40574f62a23cbf67fde65b3bcf4462ca6d1b287b10290a616b3aa4e43e6370b"
+        "sha256": "a54a42f38cd8ed265b96806038b8b75f841a23284aa87589b3de29e854afa18c"
       },
       {
-        "id": "camelot_R02",
-        "theme": "camelot",
-        "difficulty": 3,
+        "id": "mine_R06",
+        "theme": "mine",
+        "difficulty": 4,
         "laps": 2,
         "names": {
-          "zh": "亚瑟传说 潘德拉贡之城",
-          "ko": "카멜롯 펜드래건 캐슬",
-          "en": "Camelot Pendragon Castle"
+          "zh": "矿山 矿物传送带",
+          "ko": "광산 광물 컨베이어 벨트",
+          "en": "Mine Ore Conveyor Belt"
         },
-        "sha256": "f50c4c374921ea340ac831c2df615541e6df17cead693ab507f0b3d477116bbf"
-      },
-      {
-        "id": "castle_R02",
-        "theme": "castle",
-        "difficulty": 2,
-        "laps": 2,
-        "names": {
-          "zh": "大城堡 悠闲的下午",
-          "ko": "대저택 오후의 휴일",
-          "en": "Grand Manor Lazy Afternoon"
-        },
-        "sha256": "e35b3a608d525b57e371d6675a7fca3a51a8514747f095859e1eb6c144e3cc7a"
+        "sha256": "774d3ad3bd637305470c0eb645a65b70c785097293e1185668913e2b192f3f67"
       }
     ]
   },
-  "remainingInCycle": 137,
+  "remainingInCycle": 134,
   "usedTrackIds": [
     "camelot_R02",
     "castle_R02",
-    "china_R06"
+    "china_R06",
+    "mine_R06",
+    "pirate_R06_kd",
+    "wkc_R04"
   ],
-  "history": []
+  "history": [
+    {
+      "weekId": "2026-W50",
+      "cycle": 1,
+      "startsAt": "2026-12-07T00:00:00+08:00",
+      "endsAt": "2026-12-14T00:00:00+08:00",
+      "tracks": [
+        "china_R06",
+        "camelot_R02",
+        "castle_R02"
+      ]
+    }
+  ]
 }
