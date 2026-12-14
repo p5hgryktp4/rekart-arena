@@ -221,8 +221,15 @@ export async function precompute(trackWorld, vehicleSpec, precomputeCtx) {
   //   routeSections, bounds, startPose, laps
   // }
   // vehicleSpec (只读冻结): {
-  //   schema, kartId, mass, halfExtents: [hx, hy, hz],
-  //   geometry: { halfWidth, halfLength, halfHeight }, core, runtime
+  //   schema, kartId, mass, speedSlotCapacity, engineGrade, itemId,
+  //   halfExtents: [hx, hy, hz],
+  //   geometry: { halfWidth, halfLength, halfHeight },
+  //   capabilities: {
+  //     dualEligible, dualBoostAuto, chargerEligible, exceedEnabled,
+  //     useTransformBooster, useExtendedAfterBooster, useExtendedAfterBoosterMore,
+  //     motorcycle, isTransformAutoCharge
+  //   },
+  //   core, runtime
   // }
   // 若 manifest 声明了 precomputeModel，可在此调用一次：
   // const staticOut = await precomputeCtx.runPrecomputeModel({ track_tokens: ... });
@@ -252,7 +259,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 ### WASI `sampler.wasm` 原生 ABI（C / Rust / Zig）
 
 可将高性能 C / Rust / Zig 采样器编译为 WASI Preview1 Reactor（例如 `zig cc -target wasm32-wasi -Os -mexec-model=reactor -Wl,--export-memory -o sampler.wasm sampler.c`）：
-- **必需导出**：`memory`、`arena_precompute(worldPtr, worldLen, vehPtr, vehLen) -> i32`、`arena_sample(framePtr, frameBytes, oppPtr, oppCount, outPtr, outCap) -> writtenBytes`（另可选 `arena_alloc` / `arena_free` 或静态指针导出 `arena_frame_ptr` / `arena_opp_ptr` / `arena_out_ptr`）。
+- **必需导出**：`memory`、`arena_precompute(worldPtr, worldLen, vehPtr, vehLen) -> i32`、`arena_sample(framePtr, frameBytes, oppPtr, oppCount, outPtr, outCap) -> writtenBytes`（另可选 `arena_alloc` / `arena_free` 或静态指针导出 `arena_frame_ptr` / `arena_opp_ptr` / `arena_out_ptr` / `arena_veh_ptr` / `arena_veh_cap`）。
 - **只读宿主导入 (`arena_env`)**：
   - `query_rays_batch(origPtr, dirPtr, maxDistF32, rayCount, flags, layerMask, outPtr) -> hitCount`（每条写 `float32[5]`: `[dist, nx, ny, nz, surfaceCode]`）
   - `query_heightfield_batch(ptsPtr, count, zRefOffset, maxDrop, flags, layerMask, outPtr) -> hitCount`（每点写 `float32[5]`: `[z, nx, ny, nz, surfaceCode]`）
@@ -267,7 +274,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
    - 接触与进度：`wallContact`、`wallContactCount`、`groundSurfaceCode`、`groundEventKind`、`courseElementId`、`lap`、`lapProgress`、`finished`
 2. **`trackWorld`（静态，开赛前传入 `precompute`）、`vehicleSpec`（只读冻结车参）与 `dynamicWorld`（动态，每步第 4 参数）**：
    - 静态：仅含参与物理碰撞的赛道三角网格 + 事件触发面（已剥离装饰模型、贴图、UV 与原版名称），外加完整含近道岔路与匿名化传送门布尔标记 `isPortal` 的 `courseGraph`；
-   - 只读车参：`vehicleSpec` 提供所选官方车型的只读质量、碰撞半尺寸 `halfExtents: [hx, hy, hz]` 与标准核心/运行时参数（严禁覆盖篡改）；
+   - 只读车参：`vehicleSpec` 提供所选官方车型的只读质量、氮气槽上限 `speedSlotCapacity`、世代 `engineGrade`、碰撞半尺寸 `halfExtents: [hx, hy, hz]`、生效能力开关 `capabilities`（`dualEligible` / `dualBoostAuto` / `chargerEligible` / `exceedEnabled` / `motorcycle` 等）与核心/运行时参数（严禁覆盖篡改；GPU 训练端可用 `arena_gpu_env.py:load_byoa_vehicle_spec()` 获取同构字典）；
    - 动态：`dynamicWorld.dynamicObstacles`（默认提供全部动态障碍物紧凑 AABB 与速度；声明 `subscribe: { dynamicObstacleTriangles: true }` 后额外提供精确世界坐标三角形与速度）、`movableSurfaces`（活动路面）、`eventZones`（动态事件面）。
 3. **`queries`（WASM SIMD128 BVH 加速的沙箱内零 IPC 几何库）**：
    - **完全可选**：不调用任何方法时，内置空间索引（BVH）不会构建，零额外耗时与内存；

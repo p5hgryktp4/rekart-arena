@@ -339,6 +339,10 @@ export async function rolloutEngineFromKsvx({
         expected: { sha256: engineSha256 },
         kart: {
           id: String(resolvedKartId || kart.id || "demo_kart"),
+          ...(kart.paramStatus !== undefined ? { paramStatus: kart.paramStatus } : {}),
+          ...(Number.isInteger(kart.engineGrade) ? { engineGrade: kart.engineGrade } : {}),
+          ...(Number.isInteger(kart.itemId) ? { itemId: kart.itemId } : {}),
+          speedSlotCapacity: slotCapacity,
           core: kart.core,
           runtime: kart.runtime,
           geometry: kart.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },

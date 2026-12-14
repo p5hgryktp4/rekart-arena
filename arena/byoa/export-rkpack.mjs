@@ -32,6 +32,7 @@ import {
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import * as courseActions from "../../WebClient/public/engine/rekart-phys-course-actions.js";
 import * as obsMod from "../../WebClient/public/engine/rekart-phys-obstacles.js";
+import { stepConfigIoIndex, stepFlagIoIndex } from "../../WebClient/public/engine/rekart-phys-step.js";
 import {
   buildSyntheticArenaTrack,
   createLiveArenaTestEngine,
@@ -729,6 +730,13 @@ export async function exportRkpackTrack({
     const ioPtr = ex.rekart_phys_step_io_ptr() >>> 0;
     const ioFloats = ex.rekart_phys_step_io_floats() >>> 0;
     initIoCopy = new Float32Array(new Float32Array(ex.memory.buffer, ioPtr, ioFloats));
+    if (backend._kart && backend._kart.chargerEligible === true && backend._kart.chargerSystemboosterUseCount > 0) {
+      initIoCopy[stepFlagIoIndex("SLOT_EQUIPPED")] = 1;
+      initIoCopy[stepConfigIoIndex("ITEM_USE_COUNT")] = Math.trunc(backend._kart.chargerSystemboosterUseCount);
+      initIoCopy[stepConfigIoIndex("ITEM_USE_TIME")] = backend._kart.chargerSystemUseTime > 0
+        ? backend._kart.chargerSystemUseTime
+        : 0;
+    }
 
     const queryPtr = ex.rekart_phys_step_query_ptr() >>> 0;
     const queryWords = ex.rekart_phys_step_query_words() >>> 0;

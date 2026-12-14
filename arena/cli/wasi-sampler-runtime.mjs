@@ -443,6 +443,8 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
   let framePtr = 0;
   let oppPtr = 0;
   let outPtr = 0;
+  let staticVehPtr = 0;
+  let staticVehCap = 0;
   let outCap = maxObsBytes;
   const declaredObsBytes =
     obsInputs && obsInputs.length > 0
@@ -485,6 +487,20 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
       }
       outPtr = p;
       outCap = Math.min(maxObsBytes, memory.buffer.byteLength - p);
+    }
+    if (typeof ex.arena_veh_ptr === "function") {
+      const p = ex.arena_veh_ptr() >>> 0;
+      const cap =
+        typeof ex.arena_veh_cap === "function"
+          ? ex.arena_veh_cap() >>> 0
+          : Math.max(0, memory.buffer.byteLength - p);
+      if (cap === 0 || !checkWasmRange(p, cap, 1)) {
+        const err = new Error(`WASI arena_veh_ptr() returned invalid/OOB range ptr=${p} cap=${cap}`);
+        err.code = "WASI_INVALID_POINTER";
+        throw err;
+      }
+      staticVehPtr = p;
+      staticVehCap = cap;
     }
   }
 
@@ -542,6 +558,7 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
       let worldLen = 0;
       let vehPtr = 0;
       let vehLen = 0;
+      let vehAllocated = false;
       try {
         if (allocFn && trackWorld) {
           const worldBin = encodeTrackWorldBinary(trackWorld);
@@ -551,10 +568,22 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
             worldLen = worldBin.byteLength;
           }
         }
-        if (allocFn && vehicleSpec) {
+        if (vehicleSpec && (allocFn || (staticVehPtr > 0 && staticVehCap > 0))) {
           const vehBytes = TEXT_ENCODER.encode(JSON.stringify(vehicleSpec));
           if (vehBytes.byteLength > 0) {
-            vehPtr = safeAlloc(vehBytes.byteLength, 1, "vehicleSpec");
+            if (allocFn) {
+              vehPtr = safeAlloc(vehBytes.byteLength, 1, "vehicleSpec");
+              vehAllocated = true;
+            } else {
+              if (vehBytes.byteLength > staticVehCap || !checkWasmRange(staticVehPtr, vehBytes.byteLength, 1)) {
+                const err = new Error(
+                  `WASI static vehicleSpec buffer too small (${staticVehCap}B < ${vehBytes.byteLength}B)`
+                );
+                err.code = "WASI_ALLOC_FAILED";
+                throw err;
+              }
+              vehPtr = staticVehPtr;
+            }
             new Uint8Array(memory.buffer, vehPtr, vehBytes.byteLength).set(vehBytes);
             vehLen = vehBytes.byteLength;
           }
@@ -579,7 +608,7 @@ export async function createWasiSamplerHandle(wasmBytes, opts = {}) {
       } finally {
         if (freeFn) {
           if (worldPtr) freeFn(worldPtr);
-          if (vehPtr) freeFn(vehPtr);
+          if (vehAllocated && vehPtr) freeFn(vehPtr);
         }
       }
     },

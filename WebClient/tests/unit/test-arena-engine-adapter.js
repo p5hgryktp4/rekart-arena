@@ -277,6 +277,11 @@ export async function createSession() {
     await engine.init();
     await engine.loadTrack(byoaTrack);
     await engine.loadKart({ id: "demo_kart", ...demoKart });
+    assert.ok(engine.vehicleSpec && Object.isFrozen(engine.vehicleSpec), "kartsim engine.vehicleSpec must be frozen");
+    assert.strictEqual(engine.vehicleSpec.kartId, "demo_kart");
+    assert.strictEqual(engine.vehicleSpec.speedSlotCapacity, 2);
+    assert.strictEqual(Object.isFrozen(engine.vehicleSpec.capabilities), true);
+    assert.strictEqual(engine.vehicleSpec.capabilities.exceedEnabled, true);
 
     const f0 = engine.reset({ position: [0, 5, 10], orientation: [1, 0, 0, 0] });
     assert.strictEqual(f0.engineId, "kartsim");
@@ -376,6 +381,22 @@ export async function createSession() {
   assert.strictEqual(Object.isFrozen(primary.vehicleSpec), true, "vehicleSpec must be frozen");
   assert.strictEqual(Object.isFrozen(primary.vehicleSpec.geometry), true, "vehicleSpec.geometry must be frozen");
   assert.strictEqual(primary.vehicleSpec.kartId, "demo_kart");
+  assert.strictEqual(primary.vehicleSpec.speedSlotCapacity, 2);
+  assert.ok(
+    primary.vehicleSpec.engineGrade === null || Number.isInteger(primary.vehicleSpec.engineGrade),
+    "vehicleSpec.engineGrade must be null or integer"
+  );
+  assert.ok(
+    primary.vehicleSpec.itemId === null || Number.isInteger(primary.vehicleSpec.itemId),
+    "vehicleSpec.itemId must be null or integer"
+  );
+  assert.strictEqual(Object.isFrozen(primary.vehicleSpec.capabilities), true, "vehicleSpec.capabilities must be frozen");
+  assert.strictEqual(primary.vehicleSpec.capabilities.dualEligible, true);
+  assert.strictEqual(primary.vehicleSpec.capabilities.dualBoostAuto, true);
+  assert.strictEqual(primary.vehicleSpec.capabilities.chargerEligible, false);
+  assert.strictEqual(primary.vehicleSpec.capabilities.exceedEnabled, true);
+  assert.strictEqual(primary.vehicleSpec.capabilities.useTransformBooster, true);
+  assert.strictEqual(primary.vehicleSpec.capabilities.motorcycle, false);
   near(primary.vehicleSpec.geometry.halfWidth, 0.754264, 1e-5, "vehicleSpec halfWidth");
   near(primary.vehicleSpec.geometry.halfLength, 1.095991, 1e-5, "vehicleSpec halfLength");
   near(primary.vehicleSpec.geometry.halfHeight, 0.42, 1e-5, "vehicleSpec halfHeight (0.7 * f220)");
@@ -384,6 +405,71 @@ export async function createSession() {
   assert.throws(() => {
     primary.vehicleSpec.geometry.halfWidth = 99;
   }, TypeError, "mutating frozen vehicleSpec must throw");
+  assert.throws(() => {
+    primary.vehicleSpec.capabilities.dualBoostAuto = false;
+  }, TypeError, "mutating frozen vehicleSpec.capabilities must throw");
+
+  // Authoritative vehicleSpec fields for 3-slot XUN kart & sentinel itemId overrides
+  const xunSpec = arenaMod.buildReadOnlyVehicleSpec(
+    "xun_sentinel_test",
+    {
+      paramStatus: "oracle",
+      speedSlotCapacity: 3,
+      engineGrade: 9,
+      itemId: 1097,
+      core: demoKart.core,
+      runtime: { ...demoKart.runtime, dualBoosterSetAutoOption: true, motorcycleType: 1 },
+      geometry: { halfWidth: 1.25, halfLength: 1.15 },
+    },
+    null
+  );
+  assert.strictEqual(xunSpec.speedSlotCapacity, 3);
+  assert.strictEqual(xunSpec.engineGrade, 9);
+  assert.strictEqual(xunSpec.itemId, 1097);
+  near(xunSpec.geometry.halfWidth, 0.98, 1e-6, "halfWidth clamped to 0.98m");
+  assert.strictEqual(xunSpec.capabilities.dualEligible, true);
+  assert.strictEqual(xunSpec.capabilities.dualBoostAuto, false, "itemId=1097 forces manual dual boost");
+  assert.strictEqual(xunSpec.capabilities.chargerEligible, true, "engineGrade=9 enables charger");
+  assert.strictEqual(xunSpec.capabilities.motorcycle, true);
+
+  const primaryOverride = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart_xun",
+        paramStatus: "oracle",
+        speedSlotCapacity: 3,
+        engineGrade: 9,
+        itemId: 1097,
+        core: demoKart.core,
+        runtime: { ...demoKart.runtime, dualBoosterSetAutoOption: true },
+        geometry: { halfWidth: 0.8, halfLength: 1.1 },
+      },
+      track: {
+        id: "arena_floor",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+      ground: { enabled: true },
+      race: { laps: 3 },
+    },
+  });
+  await primaryOverride.init();
+  assert.strictEqual(primaryOverride.vehicleSpec.speedSlotCapacity, 3);
+  assert.strictEqual(primaryOverride.vehicleSpec.engineGrade, 9);
+  assert.strictEqual(primaryOverride.vehicleSpec.itemId, 1097);
+  assert.strictEqual(primaryOverride.vehicleSpec.capabilities.dualEligible, true);
+  assert.strictEqual(primaryOverride.vehicleSpec.capabilities.dualBoostAuto, false);
+  assert.strictEqual(primaryOverride.vehicleSpec.capabilities.chargerEligible, true);
+  near(primaryOverride.vehicleSpec.geometry.halfHeight, 0.7, 1e-5, "halfHeight matches 0.7 * f220");
+  primaryOverride.dispose();
 
   const p0 = primary.reset({ immediateRelease: true });
   assert.strictEqual(p0.engineId, "rekart_phys");

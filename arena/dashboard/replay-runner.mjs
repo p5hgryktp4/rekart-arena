@@ -523,8 +523,16 @@ async function loadSubmissionController(entrySpec, staticGeometry, packDir = nul
     const team = String(entrySpec.team || manifest.team || path.basename(entrySpec.sourcePath));
     const label = String(entrySpec.label || team);
     const kartId = String(entrySpec.kartId || manifest.kartId || "demo_kart");
+    const dualBoostAuto = typeof manifest.dualBoostAuto === "boolean" ? manifest.dualBoostAuto : null;
     const loadedKart = loadKartSpecForReplay({ packDir, kartId });
-    const vehicleSpec = buildReadOnlyVehicleSpec(loadedKart.kartId, loadedKart.spec, null);
+    const precomputeKartSpec =
+      typeof dualBoostAuto === "boolean"
+        ? {
+            ...loadedKart.spec,
+            runtime: { ...(loadedKart.spec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto },
+          }
+        : loadedKart.spec;
+    const vehicleSpec = buildReadOnlyVehicleSpec(loadedKart.kartId, precomputeKartSpec, null);
 
     let preActive = true;
     let preInvoked = false;
@@ -584,6 +592,7 @@ async function loadSubmissionController(entrySpec, staticGeometry, packDir = nul
       label,
       team,
       kartId,
+      dualBoostAuto,
       driverId: entrySpec.driverId || "demo_driver",
       decisionStepDtMs,
       subscribe,
@@ -706,6 +715,7 @@ async function createReplayCarInstance({
   track,
   kartId,
   kartSpec,
+  dualBoostAuto = null,
   slotIndex,
   fallbackGridPose,
   enableGridSlot,
@@ -720,6 +730,10 @@ async function createReplayCarInstance({
     Number.isFinite(kartSpec.geometry.halfLength)
       ? { halfWidth: kartSpec.geometry.halfWidth, halfLength: kartSpec.geometry.halfLength }
       : { halfWidth: 0.754264, halfLength: 1.095991 };
+  const effectiveRuntime =
+    typeof dualBoostAuto === "boolean"
+      ? { ...(kartSpec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto }
+      : kartSpec.runtime;
 
   const engine = await createArenaEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
@@ -757,8 +771,14 @@ async function createReplayCarInstance({
       },
       kart: {
         id: kartId,
+        ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
+        ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
+        ...(Number.isInteger(kartSpec.itemId) ? { itemId: kartSpec.itemId } : {}),
+        ...(Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+          ? { speedSlotCapacity: kartSpec.speedSlotCapacity }
+          : {}),
         core: kartSpec.core,
-        runtime: kartSpec.runtime,
+        runtime: effectiveRuntime,
         geometry: kartGeom,
       },
       track: {
@@ -780,6 +800,13 @@ async function createReplayCarInstance({
 
   const initInfo = await engine.init({ stepDtMs: ARENA_PHYSICS_STEP_DT_MS });
   const backend = engine.backend;
+  if (backend && typeof backend.setItemInventoryMax === "function") {
+    const slotCap =
+      Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+        ? kartSpec.speedSlotCapacity
+        : 2;
+    backend.setItemInventoryMax(slotCap);
+  }
   const mp = backend && typeof backend.mpExports === "function" ? backend.mpExports() : null;
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
@@ -980,6 +1007,7 @@ export async function recordReplay({
           track,
           kartId: loadedKart.kartId,
           kartSpec: loadedKart.spec,
+          dualBoostAuto: typeof ctrl.dualBoostAuto === "boolean" ? ctrl.dualBoostAuto : null,
           slotIndex: 0,
           fallbackGridPose: null,
           enableGridSlot: false,
@@ -1069,6 +1097,7 @@ export async function recordReplay({
           track,
           kartId: loadedKart.kartId,
           kartSpec: loadedKart.spec,
+          dualBoostAuto: typeof ctrl.dualBoostAuto === "boolean" ? ctrl.dualBoostAuto : null,
           slotIndex: isBattle ? i : 0,
           fallbackGridPose: gridPoses[i],
           enableGridSlot: isBattle,

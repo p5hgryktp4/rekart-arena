@@ -15,6 +15,7 @@ import {
   ARENA_ENGINE_CONTRACT_VERSION,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  buildReadOnlyVehicleSpec,
   normalizePublicFrameState,
   wxyzToXyzw,
   xyzwToWxyz,
@@ -248,11 +249,15 @@ export async function createKartSimEngineAdapter(options = {}) {
   let translatedTrack = null;
   let translatedKart = null;
   let lastFrame = null;
+  let resolvedVehicleSpec = null;
 
   return {
     contractVersion: ARENA_ENGINE_CONTRACT_VERSION,
     engineId: ARENA_ENGINE_IDS.SECONDARY,
     engineSha256,
+    get vehicleSpec() {
+      return resolvedVehicleSpec;
+    },
 
     async init(initOpts = {}) {
       session = await mod.createSession({
@@ -273,6 +278,11 @@ export async function createKartSimEngineAdapter(options = {}) {
       if (!session) throw new Error("KartSim adapter not initialized; call init() first");
       translatedKart = translateByoaKartToKartSim(byoaKart);
       await session.loadKart(translatedKart);
+      resolvedVehicleSpec = buildReadOnlyVehicleSpec(
+        (byoaKart && byoaKart.id) || "demo_kart",
+        byoaKart,
+        null
+      );
       return translatedKart;
     },
 
@@ -346,6 +356,7 @@ export async function createKartSimEngineAdapter(options = {}) {
       translatedTrack = null;
       translatedKart = null;
       lastFrame = null;
+      resolvedVehicleSpec = null;
     },
   };
 }

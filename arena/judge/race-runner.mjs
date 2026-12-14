@@ -605,6 +605,7 @@ export function buildKsvxDocFromCarStates({
       c.gaugeCap ??
       (c.kartMeta && c.kartMeta.runtime && c.kartMeta.runtime.driftMaxGauge) ??
       (c.kartMeta && c.kartMeta.driftMaxGauge) ??
+      (c.vehicleSpec && c.vehicleSpec.runtime && c.vehicleSpec.runtime.driftMaxGauge) ??
       (c.vehicleSpec && c.vehicleSpec.driftMaxGauge)
     );
     return {
@@ -745,7 +746,7 @@ async function createConfiguredCarEngine({
       engineSha256: engine.engineSha256,
       mp: null,
       kartMeta: null,
-      vehicleSpec: buildReadOnlyVehicleSpec(resolvedKart.id || "demo_kart", resolvedKart, null),
+      vehicleSpec: engine.vehicleSpec || buildReadOnlyVehicleSpec(resolvedKart.id || "demo_kart", resolvedKart, null),
       resolvedStartPose,
     };
   }
@@ -812,6 +813,9 @@ async function createConfiguredCarEngine({
         ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
         ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
         ...(Number.isInteger(kartSpec.itemId) ? { itemId: kartSpec.itemId } : {}),
+        ...(Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+          ? { speedSlotCapacity: kartSpec.speedSlotCapacity }
+          : {}),
         core: kartSpec.core,
         runtime: effectiveRuntime,
         geometry: kartSpec.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
@@ -968,6 +972,17 @@ function resolveRacerDeclaredTas(racer) {
   return Boolean(manifest && manifest.declaredTas === true);
 }
 
+function resolveRacerDualBoostAuto(racer) {
+  if (!racer || typeof racer !== "object") return null;
+  if (typeof racer.dualBoostAuto === "boolean") {
+    return racer.dualBoostAuto;
+  }
+  const manifest = readRacerManifestObject(racer);
+  return manifest && typeof manifest.dualBoostAuto === "boolean"
+    ? manifest.dualBoostAuto
+    : null;
+}
+
 function resolveRacerDecisionStepDtMs(racer, physicsStepDtMs = ARENA_PHYSICS_STEP_DT_MS) {
   if (!racer || typeof racer !== "object") return physicsStepDtMs;
   if (racer.decisionStepDtMs !== undefined) {
@@ -1074,7 +1089,7 @@ export async function runBattleMatch({
         draftState,
         kart: r.kart || kart,
         kartId: r.kartId || (r.kart && r.kart.id) || (kart && kart.id) || null,
-        dualBoostAuto: typeof r.dualBoostAuto === "boolean" ? r.dualBoostAuto : null,
+        dualBoostAuto: resolveRacerDualBoostAuto(r),
         stepDtMs,
         kartsimPath,
         kartsimModule,

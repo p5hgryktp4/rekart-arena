@@ -33,6 +33,7 @@ import {
   runTimeTrialEvent,
 } from "../judge/race-runner.mjs";
 import { runFailFastTimeTrial } from "../judge/scheduler.mjs";
+import { recordReplay } from "../dashboard/replay-runner.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -607,7 +608,9 @@ function buildFallbackWasiSamplerWasm() {
   // func 3: arena_frame_ptr  (type 3)
   // func 4: arena_opp_ptr    (type 3)
   // func 5: arena_out_ptr    (type 3)
-  const funcSec = sec(3, vec([[1], [2], [3], [3], [3]]));
+  // func 6: arena_veh_ptr    (type 3)
+  // func 7: arena_veh_cap    (type 3)
+  const funcSec = sec(3, vec([[1], [2], [3], [3], [3], [3], [3]]));
   // Memory section: 6 pages (384 KB, safely fits static buffers + 256 KB max obs cap)
   const memSec = sec(5, vec([[0x00, 6]]));
   // Export section
@@ -618,6 +621,8 @@ function buildFallbackWasiSamplerWasm() {
     [...str("arena_frame_ptr"), 0x00, 3],
     [...str("arena_opp_ptr"), 0x00, 4],
     [...str("arena_out_ptr"), 0x00, 5],
+    [...str("arena_veh_ptr"), 0x00, 6],
+    [...str("arena_veh_cap"), 0x00, 7],
   ]));
   const body = (code) => [...lebU(code.length + 2), 0, ...code, 0x0b];
   const i32c = (v) => [0x41, ...lebS(v)];
@@ -625,8 +630,19 @@ function buildFallbackWasiSamplerWasm() {
   const f32Store = (ptrCode, offset, valCode) => [...ptrCode, ...valCode, 0x38, 0x02, ...lebU(offset)];
   const f32Load = (ptrCode, offset) => [...ptrCode, 0x2a, 0x02, ...lebU(offset)];
 
-  // func 1: return 64
-  const fnPre = body([...i32c(64)]);
+  // func 1: validate static vehicleSpec JSON when veh_len > 0 (first byte '{' = 0x7b), return max(64, veh_len)
+  // locals: 0=world_ptr, 1=world_len, 2=veh_ptr, 3=veh_len
+  const fnPre = body([
+    0x20, 3, ...i32c(0), 0x4a, // local.get 3 > 0 (i32.gt_s)
+    0x04, 0x40,                // if (void)
+      0x20, 2, 0x2d, 0x00, 0x00, ...i32c(0x7b), 0x47, // i32.load8_u(veh_ptr) != '{'
+      0x04, 0x40,
+        ...i32c(-2), 0x0f,     // return -2
+      0x0b,
+      0x20, 3, 0x0f,           // return veh_len
+    0x0b,
+    ...i32c(64),
+  ]);
   // func 2: copy pos -> orig@8192 (z+1), dir=(0,0,-1)@8208, call query_rays_batch, write outPtr[0]=1, [1..6]=-1, return 64
   const fnSample = body([
     ...f32Store(i32c(8192), 0, f32Load([0x20, 0], 0)),
@@ -651,7 +667,9 @@ function buildFallbackWasiSamplerWasm() {
   const fnFramePtr = body([...i32c(1024)]);
   const fnOppPtr = body([...i32c(2048)]);
   const fnOutPtr = body([...i32c(4096)]);
-  const codeSec = sec(10, vec([fnPre, fnSample, fnFramePtr, fnOppPtr, fnOutPtr]));
+  const fnVehPtr = body([...i32c(16384)]);
+  const fnVehCap = body([...i32c(16384)]);
+  const codeSec = sec(10, vec([fnPre, fnSample, fnFramePtr, fnOppPtr, fnOutPtr, fnVehPtr, fnVehCap]));
 
   return new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -861,25 +879,37 @@ export function sample(frame) {
     });
 
     // 4. Read-only vehicleSpec + opponents[i].halfExtents + PublicFrameState granular fields in sandbox
-    await runTest("Read-only frozen vehicleSpec, opponents[i].halfExtents & granular PublicFrameState inside sandbox", async () => {
+    await runTest("Read-only frozen vehicleSpec, capabilities/dualBoostAuto, opponents[i].halfExtents & granular PublicFrameState inside sandbox", async () => {
       const modelBytes = buildMinimalValidOnnxLinearModel({ inDim: 16, outDim: 7 });
       const dir = makeDir(tmpRoot, "sub-meta-check", {
-        "manifest.json": makeManifest({ obsBytes: 64, hiddenStateBytes: 0 }),
+        "manifest.json": makeManifest({ obsBytes: 64, hiddenStateBytes: 0, dualBoostAuto: false }),
         "sampler.mjs": `
 let cachedHalfWidth = 0;
 export function precompute(trackWorld, vehicleSpec) {
   if (!vehicleSpec || vehicleSpec.kartId !== "demo_kart") {
     throw new Error("missing vehicleSpec in precompute");
   }
-  if (!Object.isFrozen(vehicleSpec) || !Object.isFrozen(vehicleSpec.geometry)) {
+  if (!Object.isFrozen(vehicleSpec) || !Object.isFrozen(vehicleSpec.geometry) || !Object.isFrozen(vehicleSpec.capabilities)) {
     throw new Error("vehicleSpec must be frozen read-only");
   }
   if (!Array.isArray(vehicleSpec.halfExtents) || vehicleSpec.halfExtents.length !== 3) {
     throw new Error("vehicleSpec.halfExtents missing");
   }
+  if (vehicleSpec.speedSlotCapacity !== 2) {
+    throw new Error("expected speedSlotCapacity === 2, got " + vehicleSpec.speedSlotCapacity);
+  }
+  if (vehicleSpec.capabilities.dualEligible !== true || vehicleSpec.capabilities.dualBoostAuto !== false || vehicleSpec.capabilities.exceedEnabled !== true) {
+    throw new Error("unexpected capabilities: " + JSON.stringify(vehicleSpec.capabilities));
+  }
+  if (!(vehicleSpec.core && vehicleSpec.core.forward > 0) || !(vehicleSpec.runtime && vehicleSpec.runtime.driftMaxGauge > 0)) {
+    throw new Error("missing core/runtime performance specs");
+  }
   let threw = false;
   try { vehicleSpec.geometry.halfWidth = 99; } catch { threw = true; }
   if (!threw) throw new Error("vehicleSpec mutation did not throw");
+  let capThrew = false;
+  try { vehicleSpec.capabilities.dualBoostAuto = true; } catch { capThrew = true; }
+  if (!capThrew) throw new Error("vehicleSpec.capabilities mutation did not throw");
   cachedHalfWidth = vehicleSpec.geometry.halfWidth;
   return { cacheBytes: 64 };
 }
@@ -928,10 +958,27 @@ export function sample(frame, _queries, opponents) {
         `meta_a violation: ${JSON.stringify(battle.diagnostics.sandboxes[0].stats.violation)}`
       );
       assert.equal(battle.diagnostics.sandboxes[0].stats.stepsCompleted, 20);
+
+      const replayRes = await recordReplay({
+        mode: "tt",
+        entries: [dir],
+        maxSteps: 8,
+      });
+      assert.ok(replayRes && replayRes.ok === true && replayRes.replay && replayRes.replay.cars.length === 1, "replay-runner must pass full vehicleSpec with dualBoostAuto");
     });
 
     // 5. Real WASI sampler.wasm live execution (Verify + Judge dir + Judge RAM zip)
     await runTest("Real WASI sampler.wasm live execution (zero FS preopens + arena_env queries, verify + Judge dir/zip)", async () => {
+      // Always verify allocator-free static arena_veh_ptr / arena_veh_cap delivery of vehicleSpec JSON
+      const staticWasiHandle = await createWasiSamplerHandle(buildFallbackWasiSamplerWasm(), {});
+      const staticPre = staticWasiHandle.precompute(null, {
+        schema: "rekart-arena-vehicle-spec/v1",
+        kartId: "demo_kart",
+        speedSlotCapacity: 2,
+        capabilities: { dualEligible: true, dualBoostAuto: false },
+      });
+      assert.ok(staticPre && staticPre.cacheBytes >= 64, "static WASI arena_veh_ptr must receive vehicleSpec JSON");
+
       const wasmBytes = compileWasiSamplerWithZig(tmpRoot) || buildFallbackWasiSamplerWasm();
       assert.ok(wasmBytes && wasmBytes.byteLength > 64, "WASM sampler binary required");
       const modelBytes = buildMinimalValidOnnxLinearModel({ inDim: 16, outDim: 7 });

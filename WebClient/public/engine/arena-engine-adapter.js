@@ -160,18 +160,96 @@ export function buildReadOnlyVehicleSpec(kartId = "demo_kart", kartSpec = null, 
       ? Number(core.mass)
       : 100.0;
 
+  const coreRecord = freezePlainRecord(
+    meta.effectiveCore && typeof meta.effectiveCore === "object"
+      ? { ...core, ...meta.effectiveCore }
+      : core
+  );
+  const runtimeRecord = freezePlainRecord(
+    meta.effectiveRuntime && typeof meta.effectiveRuntime === "object"
+      ? { ...runtime, ...meta.effectiveRuntime }
+      : runtime
+  );
+
+  const speedSlotCapacity =
+    Number.isInteger(meta.speedSlotCapacity) && meta.speedSlotCapacity > 0
+      ? meta.speedSlotCapacity
+      : Number.isInteger(spec.speedSlotCapacity) && spec.speedSlotCapacity > 0
+        ? spec.speedSlotCapacity
+        : 2;
+  const engineGrade =
+    Number.isInteger(meta.engineGrade)
+      ? meta.engineGrade
+      : Number.isInteger(spec.engineGrade)
+        ? spec.engineGrade
+        : null;
+  const itemId =
+    Number.isInteger(meta.itemId)
+      ? meta.itemId
+      : Number.isInteger(spec.itemId)
+        ? spec.itemId
+        : null;
+
+  const isOracleKart = spec.paramStatus === "oracle";
+  const engineSound = typeof runtimeRecord.engineSound === "string" ? runtimeRecord.engineSound : null;
+  const instAccelGaugeLengthVal = Number(runtimeRecord.instAccelGaugeLength) || 0;
+  const dualEligible =
+    typeof meta.dualEligible === "boolean"
+      ? meta.dualEligible
+      : engineGrade !== null
+        ? (itemId === 0 || engineGrade > 6)
+        : isOracleKart
+          ? (engineSound === "X" || engineSound === "V1" || instAccelGaugeLengthVal > 0)
+          : true;
+  const dualBoostAuto =
+    typeof meta.dualBoostAuto === "boolean"
+      ? meta.dualBoostAuto
+      : itemId === 1097
+        ? false
+        : (itemId === 1096 || itemId === 1106)
+          ? true
+          : runtimeRecord.dualBoosterSetAutoOption !== undefined
+            ? Boolean(runtimeRecord.dualBoosterSetAutoOption)
+            : true;
+  const chargerEligible =
+    typeof meta.chargerEligible === "boolean"
+      ? meta.chargerEligible
+      : runtimeRecord.chargerEligible !== undefined
+        ? Boolean(runtimeRecord.chargerEligible)
+        : engineGrade === 9;
+
+  const capabilities = Object.freeze({
+    dualEligible,
+    dualBoostAuto,
+    chargerEligible,
+    exceedEnabled: instAccelGaugeLengthVal > 0,
+    useTransformBooster: runtimeRecord.useTransformBooster === true,
+    useExtendedAfterBooster: runtimeRecord.useExtendedAfterBooster === true,
+    useExtendedAfterBoosterMore: runtimeRecord.useExtendedAfterBoosterMore === true,
+    motorcycle: runtimeRecord.motorcycleType === true || runtimeRecord.motorcycleType === 1,
+    isTransformAutoCharge:
+      runtimeRecord.isTransformAutoCharge === undefined ||
+      runtimeRecord.isTransformAutoCharge === null ||
+      runtimeRecord.isTransformAutoCharge === true ||
+      runtimeRecord.isTransformAutoCharge === 1,
+  });
+
   return Object.freeze({
     schema: ARENA_VEHICLE_SPEC_SCHEMA,
     kartId: String(kartId || spec.id || "demo_kart"),
     mass,
+    speedSlotCapacity,
+    engineGrade,
+    itemId,
     halfExtents: Object.freeze([hx, hy, hz]),
     geometry: Object.freeze({
       halfWidth: hx,
       halfLength: hy,
       halfHeight: hz,
     }),
-    core: freezePlainRecord(core),
-    runtime: freezePlainRecord(runtime),
+    capabilities,
+    core: coreRecord,
+    runtime: runtimeRecord,
   });
 }
 
@@ -857,8 +935,38 @@ export async function createArenaEngine(options = {}) {
         (initOpts && initOpts.kart) ||
         options.kart ||
         null;
-      const kartMeta =
+      const baseKartMeta =
         backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
+      const resolvedBackendKart =
+        backend && backend._kart && typeof backend._kart === "object" ? backend._kart : null;
+      const kartMeta =
+        baseKartMeta || resolvedBackendKart
+          ? {
+              ...(baseKartMeta || {}),
+              ...(resolvedBackendKart
+                ? {
+                    engineGrade: Number.isInteger(resolvedBackendKart.engineGrade)
+                      ? resolvedBackendKart.engineGrade
+                      : null,
+                    itemId: Number.isInteger(resolvedBackendKart.itemId)
+                      ? resolvedBackendKart.itemId
+                      : null,
+                    dualEligible: Boolean(resolvedBackendKart.dualEligible),
+                    dualBoostAuto: Boolean(resolvedBackendKart.dualAuto),
+                    chargerEligible: Boolean(resolvedBackendKart.chargerEligible),
+                    effectiveCore: {
+                      steerConstraint: resolvedBackendKart.steerConstraint,
+                      cornerDraw: resolvedBackendKart.cornerDraw,
+                      drag: resolvedBackendKart.drag,
+                    },
+                    effectiveRuntime: {
+                      boostAccelFactor: resolvedBackendKart.boostAccelFactor,
+                      transAccelFactor: resolvedBackendKart.transAccelFactor,
+                    },
+                  }
+                : {}),
+            }
+          : null;
       resolvedVehicleSpec = buildReadOnlyVehicleSpec(
         (rawCtxKart && rawCtxKart.id) || "demo_kart",
         rawCtxKart,

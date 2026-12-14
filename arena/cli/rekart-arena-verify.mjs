@@ -393,7 +393,7 @@ export async function createLiveArenaTestEngine({
     return {
       engine,
       staticGeometry: trackBundle.staticGeometry,
-      vehicleSpec: buildReadOnlyVehicleSpec(kartId, { ...kartSpec, geometry: kartGeom }, null),
+      vehicleSpec: engine.vehicleSpec || buildReadOnlyVehicleSpec(kartId, { ...kartSpec, geometry: kartGeom }, null),
       startPose: trackBundle.startPose,
       transform: trackBundle.transform || null,
       trackId: trackBundle.trackId,
@@ -422,6 +422,9 @@ export async function createLiveArenaTestEngine({
         ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
         ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
         ...(Number.isInteger(kartSpec.itemId) ? { itemId: kartSpec.itemId } : {}),
+        ...(Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+          ? { speedSlotCapacity: kartSpec.speedSlotCapacity }
+          : {}),
         core: kartSpec.core,
         runtime: effectiveKartRuntime,
         geometry: kartGeom,
@@ -1934,6 +1937,7 @@ export async function verifySubmission(targetPath, opts = {}) {
       kartId: norm.kartId,
       packDir: opts.packDir || null,
       trackId: opts.trackId || null,
+      dualBoostAuto: typeof norm.dualBoostAuto === "boolean" ? norm.dualBoostAuto : null,
       stepDtMs: physicsStepDtMs,
       kartsimPath: opts.kartsimPath || null,
     });

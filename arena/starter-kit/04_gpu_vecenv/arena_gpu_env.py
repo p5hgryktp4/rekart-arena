@@ -372,6 +372,158 @@ def load_byoa_kart_spec(kart_json_path: str | Path) -> RlKartSpec:
     )
 
 
+def _plain_scalar_dict(obj: Any) -> Dict[str, Any]:
+    if not isinstance(obj, dict):
+        return {}
+    return {
+        k: v
+        for k, v in obj.items()
+        if isinstance(v, (int, float, bool, str))
+    }
+
+
+def _opt_int(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    return None
+
+
+def _pos_float(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if np.isfinite(num) and num > 0.0 else None
+
+
+def load_byoa_vehicle_spec(
+    kart_json_path: str | Path,
+    *,
+    kart_id: Optional[str] = None,
+    dual_boost_auto: Optional[bool] = None,
+    f220: float = 0.6,
+) -> Dict[str, Any]:
+    """
+    Build the canonical read-only `vehicleSpec` dictionary (`rekart-arena-vehicle-spec/v1`)
+    matching JS `buildReadOnlyVehicleSpec()` in `WebClient/public/engine/arena-engine-adapter.js`.
+
+    Use this during GPU RL training so vehicle-attribute features extracted in Python
+    match the `vehicleSpec` passed to `sampler.precompute(trackWorld, vehicleSpec)` at evaluation.
+    """
+    p = Path(kart_json_path)
+    entry = json.loads(p.read_text(encoding="utf-8"))
+    resolved_id = str(kart_id or entry.get("id") or p.stem or "demo_kart")
+    core = _plain_scalar_dict(entry.get("core"))
+    runtime = _plain_scalar_dict(entry.get("runtime"))
+    if isinstance(dual_boost_auto, bool):
+        runtime["dualBoosterSetAutoOption"] = dual_boost_auto
+    geom = dict(entry.get("geometry")) if isinstance(entry.get("geometry"), dict) else {}
+
+    engine_grade = _opt_int(entry.get("engineGrade"))
+    item_id = _opt_int(entry.get("itemId"))
+    if resolved_id.strip().lower() != "demo_kart":
+        hashes_path = REPO_ROOT / "arena" / "byoa" / "official-hashes.json"
+        if hashes_path.is_file():
+            try:
+                manifest = json.loads(hashes_path.read_text(encoding="utf-8"))
+                id_hash = hashlib.sha256(resolved_id.strip().lower().encode("utf-8")).hexdigest()
+                bounds_tbl = manifest.get("kartCollisionBoundsByIdHash") or {}
+                if isinstance(bounds_tbl, dict) and id_hash in bounds_tbl:
+                    b = bounds_tbl[id_hash]
+                    if isinstance(b, dict):
+                        bw = _pos_float(b.get("halfWidth"))
+                        bl = _pos_float(b.get("halfLength"))
+                        if bw is not None and bl is not None:
+                            geom["halfWidth"] = float(np.float32(min(bw, 0.98)))
+                            geom["halfLength"] = float(np.float32(bl))
+                meta_tbl = manifest.get("kartEngineMetaByIdHash") or {}
+                if isinstance(meta_tbl, dict) and id_hash in meta_tbl:
+                    m = meta_tbl[id_hash]
+                    if isinstance(m, dict):
+                        if engine_grade is None:
+                            engine_grade = _opt_int(m.get("engineGrade"))
+                        if item_id is None:
+                            mi = _opt_int(m.get("itemId"))
+                            if mi in (0, 1096, 1097, 1106):
+                                item_id = mi
+            except Exception:
+                pass
+
+    raw_hx = _pos_float(geom.get("halfWidth"))
+    hx = min(0.98, raw_hx) if raw_hx is not None else 0.754264
+    raw_hy = _pos_float(geom.get("halfLength"))
+    hy = raw_hy if raw_hy is not None else 1.095991
+    raw_hz = _pos_float(geom.get("halfHeight"))
+    hz = raw_hz if raw_hz is not None else 0.7 * (float(f220) if float(f220) > 0.0 else 0.6)
+
+    mass = _pos_float(core.get("mass")) or 100.0
+    slot_cap = _opt_int(entry.get("speedSlotCapacity"))
+    speed_slot_capacity = slot_cap if (slot_cap is not None and slot_cap > 0) else 2
+
+    is_oracle = entry.get("paramStatus") == "oracle"
+    engine_sound = runtime.get("engineSound") if isinstance(runtime.get("engineSound"), str) else None
+    inst_len = _fnum(runtime, "instAccelGaugeLength", 0.0)
+    if engine_grade is not None:
+        dual_eligible = item_id == 0 or engine_grade > 6
+    elif is_oracle:
+        dual_eligible = engine_sound in ("X", "V1") or inst_len > 0.0
+    else:
+        dual_eligible = True
+
+    if item_id == 1097:
+        resolved_dual_auto = False
+    elif item_id in (1096, 1106):
+        resolved_dual_auto = True
+    elif "dualBoosterSetAutoOption" in runtime:
+        resolved_dual_auto = bool(runtime["dualBoosterSetAutoOption"])
+    else:
+        resolved_dual_auto = True
+
+    if "chargerEligible" in runtime:
+        charger_eligible = bool(runtime["chargerEligible"])
+    else:
+        charger_eligible = engine_grade == 9
+
+    is_tx_auto_charge_raw = runtime.get("isTransformAutoCharge")
+    is_tx_auto_charge = (
+        is_tx_auto_charge_raw is None
+        or is_tx_auto_charge_raw is True
+        or is_tx_auto_charge_raw == 1
+    )
+
+    return {
+        "schema": "rekart-arena-vehicle-spec/v1",
+        "kartId": resolved_id,
+        "mass": mass,
+        "speedSlotCapacity": speed_slot_capacity,
+        "engineGrade": engine_grade,
+        "itemId": item_id,
+        "halfExtents": [hx, hy, hz],
+        "geometry": {
+            "halfWidth": hx,
+            "halfLength": hy,
+            "halfHeight": hz,
+        },
+        "capabilities": {
+            "dualEligible": dual_eligible,
+            "dualBoostAuto": resolved_dual_auto,
+            "chargerEligible": charger_eligible,
+            "exceedEnabled": inst_len > 0.0,
+            "useTransformBooster": runtime.get("useTransformBooster") is True,
+            "useExtendedAfterBooster": runtime.get("useExtendedAfterBooster") is True,
+            "useExtendedAfterBoosterMore": runtime.get("useExtendedAfterBoosterMore") is True,
+            "motorcycle": runtime.get("motorcycleType") is True or runtime.get("motorcycleType") == 1,
+            "isTransformAutoCharge": is_tx_auto_charge,
+        },
+        "core": core,
+        "runtime": runtime,
+    }
+
+
 def _detect_backend(backend: str) -> str:
     if backend != "auto":
         if backend not in ("metal", "cuda"):
