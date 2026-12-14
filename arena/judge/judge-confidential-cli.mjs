@@ -74,6 +74,13 @@ import {
   runTimeTrialEvent,
 } from "./race-runner.mjs";
 import {
+  MAX_REPLAY_FRAME_BYTES,
+  formatReplayArtifactFrame,
+  packJudgeTrackReplays,
+  parseReplayArtifactFrame,
+  uploadJudgeTrackReplays,
+} from "./replay-artifacts.mjs";
+import {
   SUPPORTED_TEE_PLATFORMS,
   TEE_ENVELOPE_SCHEMA,
   TEE_PLATFORM_AMD_SEV,
@@ -121,6 +128,8 @@ export const SAFE_CONFIDENTIAL_ENVELOPE_URL_RX =
   /^\/v1\/judge\/confidential\/submissions\/(sub_[a-z0-9_-]{8,64})\/envelope$/;
 export const SAFE_CONFIDENTIAL_RESULT_URL_RX =
   /^\/v1\/judge\/confidential\/submissions\/(sub_[a-z0-9_-]{8,64})\/result$/;
+export const SAFE_CONFIDENTIAL_REPLAYS_URL_RX =
+  /^\/v1\/judge\/confidential\/submissions\/(sub_[a-z0-9_-]{8,64})\/replays$/;
 export const GCP_KMS_KEY_VERSION_RX =
   /^projects\/[a-z0-9-]{4,63}\/locations\/[a-z0-9-]{2,64}\/keyRings\/[A-Za-z0-9_-]{1,63}\/cryptoKeys\/[A-Za-z0-9_-]{1,63}\/cryptoKeyVersions\/[1-9]\d{0,9}$/;
 export const DOCKER_IMAGE_DIGEST_RX = /^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$/;
@@ -1089,6 +1098,12 @@ function assertSafeConfidentialJobUrls(job) {
   if (!envMatch || !resMatch || envMatch[1] !== subId || resMatch[1] !== subId) {
     throw new Error(`Refusing untrusted confidential job URLs for ${subId}`);
   }
+  if (job.replaysUrl) {
+    const repMatch = SAFE_CONFIDENTIAL_REPLAYS_URL_RX.exec(String(job.replaysUrl));
+    if (!repMatch || repMatch[1] !== subId) {
+      throw new Error(`Refusing untrusted confidential job replaysUrl for ${subId}`);
+    }
+  }
 }
 
 /**
@@ -1897,6 +1912,7 @@ export async function evaluateConfidentialPlaintextInMemory({
   maxSteps = DEFAULT_OFFICIAL_MAX_STEPS,
   runnerId = "confidential-sev-snp-runner",
   teeAttestationSummary = null,
+  exportReplays = true,
 } = {}) {
   if (!job || typeof job !== "object" || !job.submissionId) {
     throw new Error("evaluateConfidentialPlaintextInMemory requires a valid job object");
@@ -1984,7 +2000,8 @@ export async function evaluateConfidentialPlaintextInMemory({
       concurrency,
       maxSteps,
       kart: kartLoaded.spec,
-      exportKsv: false,
+      exportKsv: Boolean(exportReplays),
+      exportKsvx: Boolean(exportReplays),
     });
   } catch (err) {
     return {
@@ -2025,7 +2042,7 @@ export async function evaluateConfidentialPlaintextInMemory({
     ...(tr.reason ? { reason: String(tr.reason).slice(0, 160) } : {}),
   }));
 
-  return {
+  const evalOut = {
     passed,
     finishTimeMs,
     tasTag,
@@ -2038,6 +2055,15 @@ export async function evaluateConfidentialPlaintextInMemory({
     metrics: audit.metrics,
     ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
   };
+  const packedReplays = passed && exportReplays
+    ? packJudgeTrackReplays(ttRes.trackReplays || [])
+    : [];
+  Object.defineProperty(evalOut, "_packedReplays", {
+    value: packedReplays,
+    enumerable: false,
+    configurable: true,
+  });
+  return evalOut;
 }
 
 /**
@@ -2267,9 +2293,29 @@ function runConfidentialInAirGappedDocker({
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: timeoutMs,
-      maxBuffer: 2 * 1024 * 1024,
+      maxBuffer: MAX_REPLAY_FRAME_BYTES + 2 * 1024 * 1024,
     });
-    return parseFramedConfidentialStdout(stdout, frameNonce, runnerId, teeAttestationSummary);
+    const parsed = parseFramedConfidentialStdout(stdout, frameNonce, runnerId, teeAttestationSummary);
+    let expectedTrackIds = null;
+    try {
+      expectedTrackIds = new Set(resolveBoardTrackIds(job.board, job.trackId || null));
+    } catch {
+      expectedTrackIds = null;
+    }
+    let packedReplays = [];
+    if (parsed.passed) {
+      try {
+        packedReplays = parseReplayArtifactFrame(stdout, frameNonce, { expectedTrackIds });
+      } catch {
+        packedReplays = [];
+      }
+    }
+    Object.defineProperty(parsed, "_packedReplays", {
+      value: packedReplays,
+      enumerable: false,
+      configurable: true,
+    });
+    return parsed;
   } finally {
     try {
       execFileSync(dockerBin, ["rm", "-f", containerName], {
@@ -2495,12 +2541,30 @@ export async function runConfidentialJudgeCycle({
       }
     }
 
+    let replayArtifacts = [];
+    const packedReplays = Array.isArray(evalResult._packedReplays) ? evalResult._packedReplays : [];
+    if (evalResult.passed && job.replaysUrl && packedReplays.length > 0) {
+      replayArtifacts = await uploadJudgeTrackReplays({
+        baseUrl: base,
+        replaysUrl: job.replaysUrl,
+        authHeaders,
+        packedReplays,
+        fetchImpl,
+        withRequestInit: withFetchTimeout,
+      });
+    }
+
+    const resultPayload =
+      replayArtifacts.length > 0
+        ? { ...evalResult, replayArtifacts }
+        : evalResult;
+
     const postRes = await fetchImpl(
       `${base}${job.resultUrl}`,
       withFetchTimeout({
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify(evalResult),
+        body: JSON.stringify(resultPayload),
       })
     );
     const postBody = await postRes.json().catch(() => null);
@@ -2858,8 +2922,12 @@ async function main() {
       zipBuf.fill(0);
     }
     if (args.outPath === "-") {
-      const markers = buildFrameMarkers(args.frameNonce || crypto.randomBytes(16).toString("hex"));
+      const nonce = args.frameNonce || crypto.randomBytes(16).toString("hex");
+      const markers = buildFrameMarkers(nonce);
       process.stdout.write(`\n${markers.start}\n${JSON.stringify(result)}\n${markers.end}\n`);
+      if (result.passed && Array.isArray(result._packedReplays) && result._packedReplays.length > 0) {
+        process.stdout.write(formatReplayArtifactFrame(result._packedReplays, nonce));
+      }
     } else {
       const resolvedOut = path.resolve(args.outPath);
       fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });

@@ -12,7 +12,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { runReplayRenderWorkerCycle } from "../replays/render-worker-cli.mjs";
 
 import {
   BINARY_UPLOAD_INIT_SCHEMA,
@@ -98,6 +100,21 @@ function createMemoryKv() {
       map.delete(k);
       putOpts.delete(k);
     },
+    async list({ prefix = "", limit = 1000 } = {}) {
+      const pfx = String(prefix || "");
+      const cap = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 1000)));
+      const matched = [];
+      for (const key of map.keys()) {
+        if (!pfx || key.startsWith(pfx)) {
+          matched.push({ name: key });
+        }
+      }
+      matched.sort((a, b) => a.name.localeCompare(b.name));
+      return {
+        keys: matched.slice(0, cap),
+        list_complete: matched.length <= cap,
+      };
+    },
   };
 }
 
@@ -121,6 +138,51 @@ function createMemoryR2() {
   return {
     _objects: objects,
     _multiparts: multiparts,
+    async put(key, data, opts = {}) {
+      let arr;
+      if (data && typeof data.getReader === "function") {
+        const reader = data.getReader();
+        const chunks = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          const u8 = value instanceof Uint8Array ? value : new Uint8Array(value);
+          chunks.push(u8);
+          total += u8.byteLength;
+        }
+        arr = new Uint8Array(total);
+        let off = 0;
+        for (const c of chunks) {
+          arr.set(c, off);
+          off += c.byteLength;
+        }
+      } else {
+        arr =
+          data instanceof Uint8Array
+            ? data
+            : data instanceof ArrayBuffer
+              ? new Uint8Array(data)
+              : ArrayBuffer.isView(data)
+                ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+                : new TextEncoder().encode(String(data || ""));
+      }
+      if (opts && opts.sha256) {
+        const actualHex = crypto.createHash("sha256").update(arr).digest("hex");
+        const expectedHex =
+          typeof opts.sha256 === "string"
+            ? opts.sha256.toLowerCase()
+            : Buffer.from(opts.sha256).toString("hex");
+        if (actualHex !== expectedHex) {
+          throw new Error(`R2 sha256 checksum mismatch (${actualHex} != ${expectedHex})`);
+        }
+      }
+      const copy = new Uint8Array(arr.byteLength);
+      copy.set(arr);
+      objects.set(key, { bytes: copy, sha256: null, httpMetadata: opts?.httpMetadata || null });
+      return { key, size: copy.byteLength };
+    },
     putDirect(key, bytes, sha256Bytes = null) {
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
@@ -2529,7 +2591,9 @@ async function main() {
     // 21a. /v1/health reports confidentialChannelOpen=false in gateway_prep without ALLOW_PREP_CONFIDENTIAL=1,
     //      and confidential uploads fail closed with 503 CONFIDENTIAL_CHANNEL_NOT_OPEN_YET
     const warmHealth = await (await warmFetch("https://api.arena.rekart.racing/v1/health")).json();
-    assert.equal(warmHealth.version, "1.4.0");
+    assert.equal(warmHealth.version, "1.5.0");
+    assert.equal(warmHealth.endpoints.replays, "/v1/replays");
+    assert.equal(warmHealth.endpoints.replayDetail, "/v1/replays/:id");
     assert.equal(warmHealth.confidentialChannelOpen, false);
     assert.equal(warmHealth.battleBoardsOpen, false);
     assert.equal(warmHealth.endpoints.leaderboard, "/v1/leaderboard");
@@ -5449,7 +5513,387 @@ async function main() {
       });
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules)");
+    // 25. X-108 Route A: Judge replay staging -> auto-enqueue ALL passing TT runs -> isolated ARENA_MEDIA_R2
+    //     -> self-hosted render worker claim/render/upload/publish -> public /v1/replays + Range 206 + CDN URLs
+    {
+      const rplKv = createMemoryKv();
+      const privateCipherR2 = createMemoryR2();
+      const publicMediaR2 = createMemoryR2();
+      const stdSec = "std_judge_secret_x108_123456";
+      const confSec = "conf_judge_secret_x108_654321";
+      const pubSec = "replay_pub_secret_x108_987654";
+
+      const rplEnv = {
+        ARENA_STORE: rplKv,
+        ARENA_R2: privateCipherR2,
+        ARENA_MEDIA_R2: publicMediaR2,
+        SEASON_PHASE: "phase1_live",
+        ENCLAVE_MODE: "gateway_prep",
+        API_TOKEN_SIGNING_SECRET: "api_sign_x108_secret_000111222",
+        JUDGE_RUNNER_SECRET: stdSec,
+        CONFIDENTIAL_JUDGE_SECRET: confSec,
+        REPLAY_PUBLISHER_SECRET: pubSec,
+      };
+      const rplNow = Date.parse("2026-12-22T12:00:00+08:00");
+      const rplFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), rplEnv, rplNow);
+
+      // 23a. Health reports mediaR2Connected & replayPublisherSecretDistinct
+      const hDoc = await (await rplFetch("https://api.arena.rekart.racing/v1/health")).json();
+      assert.equal(hDoc.mediaR2Connected, true);
+      assert.equal(hDoc.replayPublisherConfigured, true);
+      assert.equal(hDoc.replayPublisherSecretDistinct, true);
+
+      // 23b. Colliding REPLAY_PUBLISHER_SECRET with JUDGE_RUNNER_SECRET fails closed with 503
+      const collideEnv = { ...rplEnv, REPLAY_PUBLISHER_SECRET: stdSec };
+      const collideRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/replays/queue/claim", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSec}`, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        collideEnv,
+        rplNow,
+      );
+      assert.equal(collideRes.status, 503);
+      assert.equal((await collideRes.json()).code, "REPLAY_PUBLISHER_SECRET_NOT_DISTINCT");
+
+      // 23c. Submit standard single_tt run, claim job (includes replaysUrl), stage .ksvx.gz + .ksv, post passed /result
+      const rplTok = await mintTeamApiToken({
+        team: "speed-lab",
+        secret: rplEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: Math.floor(rplNow / 1000) + 7200,
+      });
+      const subRes = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+        board: "single_tt",
+        trackId: "village_R01",
+        team: "speed-lab",
+        kartId: "whiteknightxun",
+        token: rplTok,
+        standardPrivacyAcknowledged: true,
+        fetchImpl: rplFetch,
+      });
+      assert.equal(subRes.status, 201);
+      const subId = subRes.receipt.submissionId;
+
+      const claimDoc = await (
+        await rplFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSec}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ runnerId: "std-node-1" }),
+        })
+      ).json();
+      assert.ok(claimDoc.job);
+      assert.equal(claimDoc.job.replaysUrl, `/v1/judge/submissions/${subId}/replays`);
+
+      // Stage gzipped .ksvx + .ksv via judge replays endpoint
+      const sampleKsvxObj = {
+        schema: "ksvx/v1.0",
+        replayId: `rpl_${subId}`,
+        mode: "tt",
+        source: "recorded",
+        engineId: "rekart_phys",
+        engineSha256: "a".repeat(64),
+        trackId: "village_R01",
+        laps: 1,
+        timingMode: "fixed",
+        stepDtMs: 16,
+        durationMs: 50432,
+        coordinateSpace: "native",
+        coordinateFrame: "native",
+        cars: [{ carIndex: 0, label: "speed-lab", team: "speed-lab", kartId: "whiteknightxun", frames: [[0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1,0,0]] }],
+      };
+      const ksvxJsonBuf = Buffer.from(JSON.stringify(sampleKsvxObj), "utf8");
+      const ksvxGzBuf = zlib.gzipSync(ksvxJsonBuf);
+      const ksvxSha = crypto.createHash("sha256").update(ksvxJsonBuf).digest("hex");
+      const ksvxGzSha = crypto.createHash("sha256").update(ksvxGzBuf).digest("hex");
+      const dummyKsvBuf = Buffer.from("KSV_TEST_BYTES_0123456789");
+      const ksvSha = crypto.createHash("sha256").update(dummyKsvBuf).digest("hex");
+
+      // Confidential endpoint must reject standard submission with 403
+      const crossDeny = await rplFetch(`https://api.arena.rekart.racing/v1/judge/confidential/submissions/${subId}/replays`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${confSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ trackId: "village_R01", ksvxGzipBase64: ksvxGzBuf.toString("base64") }),
+      });
+      assert.equal(crossDeny.status, 403);
+
+      const stageRes = await rplFetch(`https://api.arena.rekart.racing${claimDoc.job.replaysUrl}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${stdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          trackId: "village_R01",
+          engineId: "rekart_phys",
+          engineSha256: "a".repeat(64),
+          kartId: "whiteknightxun",
+          laps: 1,
+          stepDtMs: 16,
+          durationMs: 50432,
+          finishTimeMs: 50432,
+          frameCount: 3152,
+          ksvxSha256: ksvxSha,
+          ksvxGzipSha256: ksvxGzSha,
+          ksvxBytes: ksvxJsonBuf.byteLength,
+          ksvxGzipBytes: ksvxGzBuf.byteLength,
+          ksvxGzipBase64: ksvxGzBuf.toString("base64"),
+          ksvSha256: ksvSha,
+          ksvBytes: dummyKsvBuf.byteLength,
+          ksvBase64: dummyKsvBuf.toString("base64"),
+        }),
+      });
+      assert.equal(stageRes.status, 200);
+      const stageDoc = await stageRes.json();
+      assert.equal(stageDoc.ok, true);
+      assert.equal(stageDoc.storageBackend, "media_r2");
+      const replayId = stageDoc.replayId;
+
+      // Post passed /result -> auto-enqueues into replay_render_queue:v1
+      const resPost = await rplFetch(`https://api.arena.rekart.racing${claimDoc.job.resultUrl}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${stdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 50432,
+          tasTag: "AI",
+          runnerId: "std-node-1",
+          trackResults: [{ trackId: "village_R01", finished: true, finishTimeMs: 50432, attempts: 10 }],
+          replayArtifacts: [{ replayId, trackId: "village_R01", finishTimeMs: 50432, ksvxSha256: ksvxSha }],
+        }),
+      });
+      assert.equal(resPost.status, 200);
+      const resDoc = await resPost.json();
+      assert.deepEqual(resDoc.queuedReplays, [replayId]);
+
+      // Before rendering completes, public /v1/replays returns 0 ready items
+      const preList = await (await rplFetch("https://api.arena.rekart.racing/v1/replays")).json();
+      assert.equal(preList.total, 0);
+
+      // 23d. Run self-hosted render worker cycle E2E (mock renderer writes valid MP4 + JPG/WebP bytes)
+      const fakeMp4 = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(2048, 0x5a)]);
+      const fakeJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+      const fakeWebp = Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ");
+      const workerCycle = await runReplayRenderWorkerCycle({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: pubSec,
+        workerId: "mac-m4-render-01",
+        overlay: "telemetry",
+        fetchImpl: rplFetch,
+        renderImpl: async (opts) => {
+          assert.ok(fs.existsSync(opts.ksvx), "render worker must pass downloaded .ksvx source");
+          fs.writeFileSync(opts.out, fakeMp4);
+          fs.writeFileSync(opts.poster, fakeJpg);
+          if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, fakeWebp);
+          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+        },
+      });
+      assert.equal(workerCycle.processedCount, 1);
+      assert.equal(workerCycle.processed[0].status, "ready");
+      assert.equal(workerCycle.processed[0].replayId, replayId);
+
+      // 23e. Bucket isolation check: ALL replay artifacts live in publicMediaR2; privateCipherR2 has ZERO replay objects!
+      const publicKeys = [...publicMediaR2._objects.keys()];
+      const privateKeys = [...privateCipherR2._objects.keys()];
+      assert.ok(publicKeys.some((k) => k.endsWith(".mp4")), "MP4 must be stored in dedicated ARENA_MEDIA_R2");
+      assert.ok(publicKeys.some((k) => k.endsWith(".jpg")), "poster JPG must be stored in dedicated ARENA_MEDIA_R2");
+      assert.ok(publicKeys.some((k) => k.endsWith(".ksvx.gz")), "ksvx must be stored in dedicated ARENA_MEDIA_R2");
+      assert.equal(
+        privateKeys.some((k) => k.includes("public/replays/")),
+        false,
+        "private ARENA_R2 must NEVER receive public replay artifacts"
+      );
+
+      // 23f. Public GET /v1/replays list, filtering, detail, Range 206 video streaming, .ksvx & .ksv downloads
+      const pubList = await (await rplFetch("https://api.arena.rekart.racing/v1/replays?board=single_tt&track=village_R01&tag=AI")).json();
+      assert.equal(pubList.total, 1);
+      assert.equal(pubList.items[0].replayId, replayId);
+      assert.equal(pubList.items[0].cameraMode, "chase_near");
+      assert.equal(pubList.items[0].videoUrl, `/v1/replays/${replayId}/video`);
+
+      const tasFiltered = await (await rplFetch("https://api.arena.rekart.racing/v1/replays?tag=TAS")).json();
+      assert.equal(tasFiltered.total, 0);
+
+      const detailDoc = await (await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}`)).json();
+      assert.equal(detailDoc.ok, true);
+      assert.equal(detailDoc.replay.finishTimeMs, 50432);
+
+      const rangeRes = await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/video`, {
+        headers: { Range: "bytes=0-127" },
+      });
+      assert.equal(rangeRes.status, 206);
+      assert.equal(rangeRes.headers.get("Content-Type"), "video/mp4");
+      assert.equal(rangeRes.headers.get("Content-Range"), `bytes 0-127/${fakeMp4.byteLength}`);
+      const rangeBytes = Buffer.from(await rangeRes.arrayBuffer());
+      assert.ok(rangeBytes.equals(fakeMp4.subarray(0, 128)));
+
+      const ksvxDown = await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/ksvx`);
+      assert.equal(ksvxDown.status, 200);
+      assert.equal(ksvxDown.headers.get("Content-Encoding"), "gzip");
+      assert.ok(String(ksvxDown.headers.get("Content-Disposition") || "").includes(`${replayId}.ksvx`));
+
+      const ksvDown = await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/ksv`);
+      assert.equal(ksvDown.status, 200);
+      assert.ok(Buffer.from(await ksvDown.arrayBuffer()).equals(dummyKsvBuf));
+
+      // 23g. Manual re-record enqueue by replayId + HEAD /video + R2 metadata + dynamic CDN list URLs + symmetric secret distinctness
+      const headVideo = await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/video`, { method: "HEAD" });
+      assert.equal(headVideo.status, 200);
+      assert.equal(headVideo.headers.get("Accept-Ranges"), "bytes");
+      assert.equal(headVideo.headers.get("Content-Length"), String(fakeMp4.byteLength));
+
+      // Verify R2 httpMetadata carries contentEncoding & contentDisposition for direct CDN downloads (P1-2)
+      const ksvxR2Key = publicKeys.find((k) => k.endsWith(".ksvx.gz"));
+      assert.equal(publicMediaR2._objects.get(ksvxR2Key).httpMetadata.contentEncoding, "gzip");
+      assert.ok(String(publicMediaR2._objects.get(ksvxR2Key).httpMetadata.contentDisposition).includes("attachment"));
+
+      // Symmetric secret distinctness on judge claim when JUDGE_RUNNER_SECRET === REPLAY_PUBLISHER_SECRET
+      const symCollideRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/judge/claim", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSec}`, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        { ...rplEnv, REPLAY_PUBLISHER_SECRET: stdSec },
+        rplNow,
+      );
+      assert.equal(symCollideRes.status, 503);
+      assert.equal((await symCollideRes.json()).code, "REPLAY_PUBLISHER_SECRET_NOT_DISTINCT");
+
+      // P0-3 regression: render-worker MUST reject SSRF publishUrl, path-traversal replayId, and non-HTTPS remote endpoint
+      await assert.rejects(
+        () =>
+          runReplayRenderWorkerCycle({
+            endpoint: "http://evil.example",
+            secret: pubSec,
+            fetchImpl: rplFetch,
+            renderImpl: async () => ({ ok: true }),
+          }),
+        /https:\/\//i
+      );
+      await assert.rejects(
+        () =>
+          runReplayRenderWorkerCycle({
+            endpoint: "https://api.arena.rekart.racing",
+            secret: pubSec,
+            fetchImpl: async () =>
+              new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    replayId: "rpl_good_1234",
+                    sourceUrl: "/v1/replays/queue/rpl_good_1234/source",
+                    videoUploadUrl: "/v1/replays/rpl_good_1234/media/video",
+                    posterUploadUrl: "/v1/replays/rpl_good_1234/media/poster",
+                    publishUrl: "@attacker.example/steal",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            renderImpl: async () => ({ ok: true }),
+          }),
+        /Refusing untrusted replay job URLs/i
+      );
+      await assert.rejects(
+        () =>
+          runReplayRenderWorkerCycle({
+            endpoint: "https://api.arena.rekart.racing",
+            secret: pubSec,
+            fetchImpl: async () =>
+              new Response(
+                JSON.stringify({
+                  ok: true,
+                  job: {
+                    replayId: "../../escape",
+                    sourceUrl: "/v1/replays/queue/..%2F..%2Fescape/source",
+                    videoUploadUrl: "/v1/replays/..%2F..%2Fescape/media/video",
+                    posterUploadUrl: "/v1/replays/..%2F..%2Fescape/media/poster",
+                  },
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            renderImpl: async () => ({ ok: true }),
+          }),
+        /Refusing untrusted replay job replayId/i
+      );
+
+      // P0-4 regression: 19-track hard_tt + syncSingleTracks + 19 replayArtifacts stays strictly < 50 KV ops!
+      const kvOpsCounter = { ops: 0 };
+      const countedKv = {
+        async get(k, type) { kvOpsCounter.ops += 1; return rplKv.get(k, type); },
+        async put(k, v, opts) { kvOpsCounter.ops += 1; return rplKv.put(k, v, opts); },
+        async delete(k) { kvOpsCounter.ops += 1; return rplKv.delete(k); },
+        async list(opts) { kvOpsCounter.ops += 1; return rplKv.list(opts); },
+      };
+      const hardEnv = { ...rplEnv, ARENA_STORE: countedKv };
+      const hardFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), hardEnv, rplNow);
+      const hardSub = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+        board: "hard_tt",
+        team: "speed-lab",
+        kartId: "whiteknightxun",
+        token: rplTok,
+        standardPrivacyAcknowledged: true,
+        syncSingleTracks: true,
+        fetchImpl: hardFetch,
+      });
+      assert.equal(hardSub.status, 201);
+      const hardId = hardSub.receipt.submissionId;
+      const hardSubPart = hardId.replace(/^sub_/, "");
+      const hardTracks19 = Array.from({ length: 19 }, (_, idx) => `hard_R${String(idx + 1).padStart(2, "0")}`);
+      kvOpsCounter.ops = 0;
+      const hardResultRes = await hardFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${hardId}/result`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${stdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 950_000,
+          tasTag: "AI",
+          runnerId: "std-node-1",
+          trackResults: hardTracks19.map((tid) => ({ trackId: tid, finished: true, finishTimeMs: 50_000, attempts: 10 })),
+          replayArtifacts: hardTracks19.map((tid) => ({
+            replayId: `rpl_${hardSubPart}_${tid}`,
+            trackId: tid,
+            finishTimeMs: 50_000,
+          })),
+        }),
+      });
+      assert.equal(hardResultRes.status, 200);
+      const hardResDoc = await hardResultRes.json();
+      assert.equal(hardResDoc.queuedReplays.length, 19);
+      assert.ok(
+        kvOpsCounter.ops < 50,
+        `19-track hard_tt + syncSingleTracks + 19 queued replays MUST stay < 50 KV ops, got ${kvOpsCounter.ops}`
+      );
+
+      const reEnqueueRes = await rplFetch("https://api.arena.rekart.racing/v1/replays/queue/enqueue", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${pubSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ replayId }),
+      });
+      assert.equal(reEnqueueRes.status, 200);
+      assert.deepEqual((await reEnqueueRes.json()).queuedReplays, [replayId]);
+
+      // Dynamic CDN URL resolution on BOTH GET /v1/replays AND GET /v1/replays/:id (P2-5)
+      const cdnEnv = { ...rplEnv, MEDIA_PUBLIC_BASE_URL: "https://media.arena.rekart.racing" };
+      const cdnDetail = await (
+        await handleArenaApiRequest(
+          new Request(`https://api.arena.rekart.racing/v1/replays/${replayId}`),
+          cdnEnv,
+          rplNow,
+        )
+      ).json();
+      const cdnList = await (
+        await handleArenaApiRequest(
+          new Request("https://api.arena.rekart.racing/v1/replays"),
+          cdnEnv,
+          rplNow,
+        )
+      ).json();
+      assert.ok(
+        cdnDetail.replay.videoUrl.startsWith("https://media.arena.rekart.racing/public/replays/"),
+        `Expected CDN video URL, got ${cdnDetail.replay.videoUrl}`
+      );
+      assert.equal(cdnList.items[0].videoUrl, cdnDetail.replay.videoUrl);
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

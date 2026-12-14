@@ -13,7 +13,7 @@ id = "ec718919c84b4dc19fbda47348d1de8b"
 
 [vars]
 SEASON_PHASE = "phase0_prep"
-ENCLAVE_MODE = "gateway_prep"
+ENCLAVE_MODE = "sev_snp_live"
 ATTESTATION_KEY_ID = "rekart-arena-gateway-v1"
 TEE_TCB_VERSION = "1.55.0"
 PORTAL_BASE_URL = "https://arena.rekart.racing"
@@ -22,18 +22,23 @@ EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>"
 #   wrangler secret put RESEND_API_KEY
 #   wrangler secret put TURNSTILE_SECRET_KEY
 #   wrangler secret put JUDGE_RUNNER_SECRET
+#   wrangler secret put CONFIDENTIAL_JUDGE_SECRET
+#   wrangler secret put REPLAY_PUBLISHER_SECRET
 #   wrangler secret put GITHUB_DISPATCH_TOKEN
 #   wrangler secret put DISCORD_WEBHOOK_URL   # Trilingual record highlights channel webhook
 # Optional private ops repo for instant repository_dispatch to self-hosted standard judge runner:
 JUDGE_DISPATCH_REPO = "p5hgryktp4/rekart-arena-ops"
 # Public Cloudflare Turnstile site key (matches TURNSTILE_SECRET_KEY widget):
 TURNSTILE_SITE_KEY = "0x4AAAAAAGorKk2fSSv5_rk4"
+# Optional public CDN base URL for `ARENA_MEDIA_R2` once enabled (e.g. "https://media.arena.rekart.racing"):
+# MEDIA_PUBLIC_BASE_URL = "https://media.arena.rekart.racing"
 
 [triggers]
 # Drain pending highlight notifications from KV outbox every minute (isolated subrequest budget).
 crons = ["* * * * *"]
 
-# Optional R2 storage for zero-RAM / zero-CPU direct binary uploads up to 64 MiB (both standard ZIPs & TEE ciphertexts).
+# Optional PRIVATE R2 storage for zero-RAM / zero-CPU direct binary uploads up to 64 MiB (both standard ZIPs & TEE ciphertexts).
+# Strictly isolated from public replay media — NEVER expose `rekart-arena-ciphertexts` publicly!
 # Without R2 enabled, POST /v1/submissions/uploads automatically uses 8 MiB raw binary KV chunks
 # staged under TTL-bounded `upload_bin:` keys and promoted to `cipher_bin:` / `pkg_bin:` only on /complete
 # (keeping Worker peak RAM <= 10 MiB and total KV subrequests <= 35 on complete / <= 40 on rollback for a 64 MiB package).
@@ -50,3 +55,15 @@ crons = ["* * * * *"]
 # [[r2_buckets]]
 # binding = "ARENA_R2"
 # bucket_name = "rekart-arena-ciphertexts"
+
+# Dedicated PUBLIC Replay Media R2 bucket (`X-108` Route A).
+# STRICTLY ISOLATED from `ARENA_R2` (`rekart-arena-ciphertexts`): stores ONLY rendered MP4 videos,
+# poster images, and whitelisted `.ksvx`/`.ksv` replay downloads (ZERO model weights or ciphertexts).
+# To activate once R2 is enabled in Cloudflare Dashboard:
+#   1. npx wrangler r2 bucket create rekart-arena-media
+#   2. Attach a public custom domain (e.g. media.arena.rekart.racing) or let Worker stream via /v1/replays/:id/:kind
+#   3. Uncomment [[r2_buckets]] below, run `wrangler secret put REPLAY_PUBLISHER_SECRET`, and deploy.
+#
+# [[r2_buckets]]
+# binding = "ARENA_MEDIA_R2"
+# bucket_name = "rekart-arena-media"

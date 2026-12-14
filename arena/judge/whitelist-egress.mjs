@@ -16,7 +16,11 @@ import {
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   isKsvBytes,
+  parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
+import {
+  validateKsvxDoc,
+} from "../../WebClient/public/play/ksvx-codec.js";
 import {
   sanitizeTasClassification,
 } from "./tas-detector.mjs";
@@ -30,6 +34,7 @@ export const EGRESS_ALLOWED_KEYS = Object.freeze([
   "standings",
   "ratingDeltas",
   "ksvBytes",
+  "ksvxDoc",
   "tasClassification",
 ]);
 
@@ -62,6 +67,54 @@ const ALLOWED_TAS_CLASSIFICATION_KEYS = new Set([
   "reasons",
 ]);
 
+const ALLOWED_KSVX_TOP_KEYS = new Set([
+  "schema",
+  "replayId",
+  "mode",
+  "source",
+  "createdAt",
+  "engineId",
+  "engineSha256",
+  "trackId",
+  "laps",
+  "timingMode",
+  "stepDtMs",
+  "sampleRateHz",
+  "durationMs",
+  "coordinateSpace",
+  "coordinateFrame",
+  "transform",
+  "frameFields",
+  "cars",
+  "meta",
+]);
+
+const ALLOWED_KSVX_CAR_KEYS = new Set([
+  "carIndex",
+  "label",
+  "team",
+  "kartId",
+  "driverId",
+  "officialColorId",
+  "color",
+  "finished",
+  "finishMs",
+  "finalLap",
+  "finalLapProgress",
+  "totalDistance",
+  "maxSpeedKmh",
+  "avgSpeedKmh",
+  "frames",
+  "debugPrimitives",
+]);
+
+const ALLOWED_KSVX_META_KEYS = new Set([
+  "collisionEvents",
+  "draftSteps",
+  "boardKey",
+  "tasTag",
+]);
+
 export const FORBIDDEN_EGRESS_KEY_PATTERNS = Object.freeze([
   /weight/i,
   /tensor/i,
@@ -87,6 +140,31 @@ const MAX_SHORT_ID_LEN = 128;
 const MAX_SHA256_LEN = 64;
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const STACK_TRACE_RE = /(?:^|\n)\s+at\s+\S+/;
+const SAFE_ASSET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const SAFE_REPLAY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+function assertSafeIdentifier(value, fieldName, rx = SAFE_ASSET_ID_RE, maxLen = 64) {
+  const clean = assertSafeShortString(value, fieldName, maxLen);
+  if (clean.includes("..") || clean.includes("/") || clean.includes("\\") || !rx.test(clean)) {
+    throw new Error(`whitelist-egress: ${fieldName} failed strict identifier validation (blocked)`);
+  }
+  return clean;
+}
+
+function sanitizeStrictIsoTimestamp(value) {
+  if (value === null || value === undefined || value === "") {
+    return new Date().toISOString();
+  }
+  if (typeof value !== "string" || value.length > 32 || !STRICT_ISO_UTC_RE.test(value.trim())) {
+    throw new Error("whitelist-egress: ksvxDoc.createdAt must be a strict ISO-8601 UTC timestamp (blocked)");
+  }
+  const ms = Date.parse(value.trim());
+  if (!Number.isFinite(ms)) {
+    throw new Error("whitelist-egress: ksvxDoc.createdAt is not a valid timestamp");
+  }
+  return new Date(ms).toISOString();
+}
 
 function assertSafeShortString(value, fieldName, maxLen = MAX_SHORT_ID_LEN) {
   if (typeof value !== "string") {
@@ -148,6 +226,25 @@ export function inspectEgressCandidate(rawResult) {
         `ratingDeltas[${i}]`,
         strippedKeys
       );
+    }
+  }
+  if (rawResult.ksvxDoc !== null && rawResult.ksvxDoc !== undefined) {
+    if (typeof rawResult.ksvxDoc !== "object" || Array.isArray(rawResult.ksvxDoc)) {
+      strippedKeys.push("ksvxDoc");
+    } else {
+      collectExtraKeys(rawResult.ksvxDoc, ALLOWED_KSVX_TOP_KEYS, "ksvxDoc", strippedKeys);
+      if (rawResult.ksvxDoc.meta && typeof rawResult.ksvxDoc.meta === "object" && !Array.isArray(rawResult.ksvxDoc.meta)) {
+        collectExtraKeys(rawResult.ksvxDoc.meta, ALLOWED_KSVX_META_KEYS, "ksvxDoc.meta", strippedKeys);
+      }
+      if (Array.isArray(rawResult.ksvxDoc.cars)) {
+        for (let i = 0; i < rawResult.ksvxDoc.cars.length; i += 1) {
+          const car = rawResult.ksvxDoc.cars[i];
+          collectExtraKeys(car, ALLOWED_KSVX_CAR_KEYS, `ksvxDoc.cars[${i}]`, strippedKeys);
+          if (car && Array.isArray(car.debugPrimitives) && car.debugPrimitives.length > 0) {
+            strippedKeys.push(`ksvxDoc.cars[${i}].debugPrimitives`);
+          }
+        }
+      }
     }
   }
   if (rawResult.tasClassification !== null && rawResult.tasClassification !== undefined) {
@@ -296,14 +393,148 @@ function sanitizeKsvBytes(rawKsv) {
   if (!isKsvBytes(bytes)) {
     throw new Error("whitelist-egress: ksvBytes failed KSV envelope magic/framing check (blocked)");
   }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const pktLen = view.getUint32(0, true);
+  if (4 + pktLen !== bytes.byteLength) {
+    throw new Error("whitelist-egress: ksvBytes contains trailing bytes past KSV packet envelope (blocked)");
+  }
+  let parsedKsv;
+  try {
+    parsedKsv = parseKsvFile(bytes);
+  } catch (err) {
+    throw new Error(`whitelist-egress: ksvBytes failed full KSV structural/Adler-32 check: ${err && err.message ? err.message : err}`);
+  }
+  if (
+    parsedKsv &&
+    parsedKsv.blob &&
+    (parsedKsv.blob.length > 4 || parsedKsv.blob.some((b) => b !== 0))
+  ) {
+    throw new Error("whitelist-egress: ksvBytes contains non-zero or oversized header blob (blocked)");
+  }
   return bytes;
+}
+
+/**
+ * Strictly sanitize a `.ksvx` replay document for TEE/Judge egress (`X-108` M2):
+ *   - Validates schema (`ksvx/v1.0`/`ksvx/v1.1`), finite 24-column tuples, and 7-bit `mask`
+ *     via single-source `validateKsvxDoc`.
+ *   - Strips all non-whitelisted keys, per-car `meta`, and forces `debugPrimitives = []`
+ *     so model weights, hidden states, stack traces, or arbitrary text can NEVER exfiltrate.
+ *   - Enforces strict identifier regexes (no `..` or path separators) and strict ISO-8601 UTC `createdAt`.
+ *   - Preserves complete 7-bit `mask` uniformly across standard & confidential channels
+ *     per `D-REKART-ARENA-REPLAY-ROUTE-A` user confirmation (2026-12-13).
+ */
+export function sanitizeKsvxEgressDoc(rawKsvx) {
+  if (rawKsvx === null || rawKsvx === undefined) return null;
+  if (typeof rawKsvx !== "object" || Array.isArray(rawKsvx)) {
+    throw new Error("whitelist-egress: ksvxDoc must be an object or null");
+  }
+  const checked = validateKsvxDoc(rawKsvx);
+  if (!checked.ok || !checked.normalized) {
+    throw new Error(`whitelist-egress: ksvxDoc failed validation (${(checked.errors || []).join("; ")})`);
+  }
+  const doc = checked.normalized;
+  const replayId = assertSafeIdentifier(doc.replayId, "ksvxDoc.replayId", SAFE_REPLAY_ID_RE, 120);
+  const engineId = assertSafeIdentifier(doc.engineId, "ksvxDoc.engineId", SAFE_ASSET_ID_RE, 32);
+  assertSupportedArenaEngineId(engineId);
+  const trackId = assertSafeIdentifier(doc.trackId, "ksvxDoc.trackId", SAFE_ASSET_ID_RE, 64);
+  const createdAt = sanitizeStrictIsoTimestamp(rawKsvx.createdAt);
+
+  let engineSha256 = "";
+  if (doc.engineSha256) {
+    const cleanSha = String(doc.engineSha256).trim().toLowerCase();
+    if (cleanSha.length !== MAX_SHA256_LEN || !HEX_64_RE.test(cleanSha)) {
+      throw new Error("whitelist-egress: ksvxDoc.engineSha256 must be a 64-char lowercase hex SHA-256");
+    }
+    engineSha256 = cleanSha;
+  }
+
+  const cleanMeta = {};
+  if (rawKsvx.meta && typeof rawKsvx.meta === "object" && !Array.isArray(rawKsvx.meta)) {
+    if (Number.isFinite(Number(rawKsvx.meta.collisionEvents)) && Number(rawKsvx.meta.collisionEvents) >= 0) {
+      cleanMeta.collisionEvents = Math.trunc(Number(rawKsvx.meta.collisionEvents));
+    }
+    if (Number.isFinite(Number(rawKsvx.meta.draftSteps)) && Number(rawKsvx.meta.draftSteps) >= 0) {
+      cleanMeta.draftSteps = Math.trunc(Number(rawKsvx.meta.draftSteps));
+    }
+    if (typeof rawKsvx.meta.boardKey === "string" && rawKsvx.meta.boardKey.trim()) {
+      cleanMeta.boardKey = assertSafeIdentifier(rawKsvx.meta.boardKey, "ksvxDoc.meta.boardKey", SAFE_ASSET_ID_RE, 64);
+    }
+    if (rawKsvx.meta.tasTag === "AI" || rawKsvx.meta.tasTag === "TAS") {
+      cleanMeta.tasTag = rawKsvx.meta.tasTag;
+    }
+  }
+
+  const cleanCars = doc.cars.map((car, idx) => {
+    const cleanCar = {
+      carIndex: idx,
+      label: assertSafeIdentifier(car.label || car.team || `car_${idx}`, `ksvxDoc.cars[${idx}].label`, SAFE_ASSET_ID_RE, 64),
+      team: assertSafeIdentifier(car.team || car.label || `team_${idx}`, `ksvxDoc.cars[${idx}].team`, SAFE_ASSET_ID_RE, 64),
+      kartId: assertSafeIdentifier(car.kartId || "demo_kart", `ksvxDoc.cars[${idx}].kartId`, SAFE_ASSET_ID_RE, 64),
+      color: typeof car.color === "string" && /^#[0-9a-fA-F]{6}$/.test(car.color) ? car.color : "#3b82f6",
+      finished: Boolean(car.finished),
+      finishMs: car.finished && Number.isFinite(Number(car.finishMs)) ? Math.round(Number(car.finishMs)) : null,
+      finalLap: Number.isFinite(Number(car.finalLap)) ? Math.max(0, Math.trunc(Number(car.finalLap))) : 0,
+      finalLapProgress: Number.isFinite(Number(car.finalLapProgress))
+        ? Math.max(0, Math.min(1, Number(car.finalLapProgress)))
+        : 0,
+      totalDistance: Number.isFinite(Number(car.totalDistance)) ? Number(car.totalDistance) : 0,
+      maxSpeedKmh: Number.isFinite(Number(car.maxSpeedKmh)) ? Number(car.maxSpeedKmh) : 0,
+      avgSpeedKmh: Number.isFinite(Number(car.avgSpeedKmh)) ? Number(car.avgSpeedKmh) : 0,
+      frames: car.frames,
+      debugPrimitives: [],
+    };
+    if (typeof car.driverId === "string" && car.driverId.trim()) {
+      cleanCar.driverId = assertSafeIdentifier(car.driverId, `ksvxDoc.cars[${idx}].driverId`, SAFE_ASSET_ID_RE, 64);
+    }
+    if (Number.isInteger(car.officialColorId) && car.officialColorId >= 0 && car.officialColorId <= 999) {
+      cleanCar.officialColorId = car.officialColorId;
+    }
+    const carGaugeCap = Number(car.meta && car.meta.gaugeCap);
+    if (Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000) {
+      cleanCar.meta = { gaugeCap: Math.round(carGaugeCap * 1000) / 1000 };
+    }
+    return cleanCar;
+  });
+
+  const cleanTransform =
+    doc.transform && typeof doc.transform === "object"
+      ? {
+          centerX: Number(doc.transform.centerX) || 0,
+          centerY: Number(doc.transform.centerY) || 0,
+          groundZ: Number(doc.transform.groundZ) || 0,
+          mirrorX: Boolean(doc.transform.mirrorX),
+        }
+      : null;
+
+  return {
+    schema: doc.schema,
+    replayId,
+    mode: doc.mode,
+    source: "recorded",
+    createdAt,
+    engineId,
+    engineSha256,
+    trackId,
+    laps: doc.laps,
+    timingMode: doc.timingMode,
+    stepDtMs: doc.stepDtMs,
+    sampleRateHz: doc.sampleRateHz,
+    durationMs: doc.durationMs,
+    coordinateSpace: doc.coordinateSpace,
+    coordinateFrame: doc.coordinateFrame,
+    transform: cleanTransform,
+    frameFields: doc.frameFields.slice(),
+    cars: cleanCars,
+    meta: cleanMeta,
+  };
 }
 
 /**
  * Hardcoded TEE whitelist egress filter.
  *
  * Emits ONLY:
- *   `{ runId, engineId, engineSha256, leaderboardId, finishTimesMs, standings, ratingDeltas, ksvBytes, tasClassification }`
+ *   `{ runId, engineId, engineSha256, leaderboardId, finishTimesMs, standings, ratingDeltas, ksvBytes, ksvxDoc, tasClassification }`
  *
  * Structurally strips any unauthorized fields (weights, observations, logits,
  * hidden states, raw action masks, stack traces, secrets). Set `{ strictReject: true }`
@@ -339,6 +570,7 @@ export function whitelistEgress(rawResult, { strictReject = false, allowEmptySha
   const standings = sanitizeStandings(rawResult.standings);
   const ratingDeltas = sanitizeRatingDeltas(rawResult.ratingDeltas);
   const ksvBytes = sanitizeKsvBytes(rawResult.ksvBytes);
+  const ksvxDoc = sanitizeKsvxEgressDoc(rawResult.ksvxDoc);
   const tasClassification = sanitizeTasClassification(rawResult.tasClassification);
 
   return {
@@ -350,6 +582,7 @@ export function whitelistEgress(rawResult, { strictReject = false, allowEmptySha
     standings,
     ratingDeltas,
     ksvBytes,
+    ksvxDoc,
     tasClassification,
   };
 }

@@ -40,6 +40,13 @@ import {
   loadDefaultRekartPhysAssets,
   runTimeTrialEvent,
 } from "./race-runner.mjs";
+import {
+  MAX_REPLAY_FRAME_BYTES,
+  formatReplayArtifactFrame,
+  packJudgeTrackReplays,
+  parseReplayArtifactFrame,
+  uploadJudgeTrackReplays,
+} from "./replay-artifacts.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +60,7 @@ const VALID_ASSET_ID_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const HEX_64_RX = /^[0-9a-f]{64}$/;
 const SAFE_PACKAGE_URL_RX = /^\/v1\/judge\/submissions\/sub_[a-z0-9_-]{8,64}\/package$/;
 const SAFE_RESULT_URL_RX = /^\/v1\/judge\/submissions\/sub_[a-z0-9_-]{8,64}\/result$/;
+const SAFE_REPLAYS_URL_RX = /^\/v1\/judge\/submissions\/sub_[a-z0-9_-]{8,64}\/replays$/;
 const MAX_RESULT_JSON_BYTES = 256 * 1024;
 const RESULT_FRAME_START = "___REKART_JUDGE_RESULT_JSON_START___";
 const RESULT_FRAME_END = "___REKART_JUDGE_RESULT_JSON_END___";
@@ -216,6 +224,7 @@ export async function evaluateLocalStandardJob({
   maxSteps = DEFAULT_OFFICIAL_MAX_STEPS,
   verifySteps = 128,
   runnerId = "standard-runner",
+  exportReplays = true,
 } = {}) {
   if (!job || typeof job !== "object" || !job.submissionId) {
     throw new Error("evaluateLocalStandardJob requires a valid job object");
@@ -372,7 +381,8 @@ export async function evaluateLocalStandardJob({
       concurrency,
       maxSteps,
       kart: kartLoaded.spec,
-      exportKsv: false,
+      exportKsv: Boolean(exportReplays),
+      exportKsvx: Boolean(exportReplays),
     });
   } catch (err) {
     return {
@@ -429,7 +439,7 @@ export async function evaluateLocalStandardJob({
     ...(Number.isFinite(normalizedManifest.obsBytes) && normalizedManifest.obsBytes > 0 ? { obsBytes: normalizedManifest.obsBytes } : {}),
   };
 
-  return {
+  const evalOut = {
     passed,
     finishTimeMs,
     tasTag,
@@ -441,6 +451,15 @@ export async function evaluateLocalStandardJob({
     trackResults,
     metrics,
   };
+  const packedReplays = passed && exportReplays
+    ? packJudgeTrackReplays(ttRes.trackReplays || [])
+    : [];
+  Object.defineProperty(evalOut, "_packedReplays", {
+    value: packedReplays,
+    enumerable: false,
+    configurable: true,
+  });
+  return evalOut;
 }
 
 function validateParsedEvalResult(raw, runnerId) {
@@ -468,13 +487,25 @@ function validateParsedEvalResult(raw, runnerId) {
   };
 }
 
-function parseFramedContainerStdout(stdoutStr, runnerId) {
-  const startIdx = stdoutStr.lastIndexOf(RESULT_FRAME_START);
-  const endIdx = startIdx >= 0 ? stdoutStr.indexOf(RESULT_FRAME_END, startIdx + RESULT_FRAME_START.length) : -1;
+function buildStandardFrameMarkers(nonce = "") {
+  const clean = String(nonce || "").trim();
+  if (!clean) {
+    return { start: RESULT_FRAME_START, end: RESULT_FRAME_END };
+  }
+  return {
+    start: `___REKART_JUDGE_RESULT_JSON_START_${clean}___`,
+    end: `___REKART_JUDGE_RESULT_JSON_END_${clean}___`,
+  };
+}
+
+function parseFramedContainerStdout(stdoutStr, runnerId, frameNonce = "") {
+  const markers = buildStandardFrameMarkers(frameNonce);
+  const startIdx = stdoutStr.lastIndexOf(markers.start);
+  const endIdx = startIdx >= 0 ? stdoutStr.indexOf(markers.end, startIdx + markers.start.length) : -1;
   if (startIdx < 0 || endIdx < 0) {
     throw new Error("Container did not emit framed evaluation result");
   }
-  const jsonBody = stdoutStr.slice(startIdx + RESULT_FRAME_START.length, endIdx).trim();
+  const jsonBody = stdoutStr.slice(startIdx + markers.start.length, endIdx).trim();
   if (Buffer.byteLength(jsonBody, "utf8") > MAX_RESULT_JSON_BYTES) {
     throw new Error("Container evaluation result exceeded size limit");
   }
@@ -501,8 +532,10 @@ function runInAirGappedDocker({
   cpusLimit = "4",
   timeoutMs = 12 * 60 * 1000,
   runnerId = "standard-runner",
+  expectedTrackIds = null,
 }) {
   const containerName = `rekart-judge-${crypto.randomBytes(6).toString("hex")}`;
+  const frameNonce = crypto.randomBytes(16).toString("hex");
   const args = [
     "run",
     "--rm",
@@ -554,6 +587,8 @@ function runInAirGappedDocker({
     "/in/submission.zip",
     "--out",
     "-",
+    "--frame-nonce",
+    frameNonce,
     "--attempts",
     String(attemptsPerTrack),
     "--concurrency",
@@ -573,9 +608,23 @@ function runInAirGappedDocker({
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: timeoutMs,
-      maxBuffer: 2 * 1024 * 1024,
+      maxBuffer: MAX_REPLAY_FRAME_BYTES + 2 * 1024 * 1024,
     });
-    return parseFramedContainerStdout(stdout, runnerId);
+    const parsed = parseFramedContainerStdout(stdout, runnerId, frameNonce);
+    let packedReplays = [];
+    if (parsed.passed) {
+      try {
+        packedReplays = parseReplayArtifactFrame(stdout, frameNonce, { expectedTrackIds });
+      } catch {
+        packedReplays = [];
+      }
+    }
+    Object.defineProperty(parsed, "_packedReplays", {
+      value: packedReplays,
+      enumerable: false,
+      configurable: true,
+    });
+    return parsed;
   } finally {
     try {
       execFileSync(dockerBin, ["rm", "-f", containerName], {
@@ -684,6 +733,9 @@ export async function runJudgeWorkerCycle({
     const job = claimDoc.job;
     if (!SAFE_PACKAGE_URL_RX.test(String(job.packageUrl || "")) || !SAFE_RESULT_URL_RX.test(String(job.resultUrl || ""))) {
       throw new Error(`Refusing untrusted job endpoint URLs for ${String(job.submissionId || "unknown")}`);
+    }
+    if (job.replaysUrl && !SAFE_REPLAYS_URL_RX.test(String(job.replaysUrl))) {
+      throw new Error(`Refusing untrusted job replaysUrl for ${String(job.submissionId || "unknown")}`);
     }
 
     const expectedSha = String(job.packageSha256 || "").trim().toLowerCase();
@@ -796,6 +848,12 @@ export async function runJudgeWorkerCycle({
 
       let evalResult;
       if (dockerImage) {
+        let expectedTrackIds = null;
+        try {
+          expectedTrackIds = new Set(resolveBoardTrackIds(job.board, job.trackId || null));
+        } catch {
+          expectedTrackIds = null;
+        }
         try {
           evalResult = runInAirGappedDocker({
             dockerImage,
@@ -808,6 +866,7 @@ export async function runJudgeWorkerCycle({
             maxSteps,
             timeoutMs: effectiveContainerTimeoutMs,
             runnerId,
+            expectedTrackIds,
           });
         } catch {
           // Never echo raw host/parse/docker exception strings back to the submitter (prevents secret oracle leaks)
@@ -834,10 +893,27 @@ export async function runJudgeWorkerCycle({
         });
       }
 
+      let replayArtifacts = [];
+      const packedReplays = Array.isArray(evalResult._packedReplays) ? evalResult._packedReplays : [];
+      if (evalResult.passed && job.replaysUrl && packedReplays.length > 0) {
+        replayArtifacts = await uploadJudgeTrackReplays({
+          baseUrl: base,
+          replaysUrl: job.replaysUrl,
+          authHeaders,
+          packedReplays,
+          fetchImpl,
+        });
+      }
+
+      const resultPayload =
+        replayArtifacts.length > 0
+          ? { ...evalResult, replayArtifacts }
+          : evalResult;
+
       const postRes = await fetchImpl(`${base}${job.resultUrl}`, {
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify(evalResult),
+        body: JSON.stringify(resultPayload),
       });
       const postBody = await postRes.json().catch(() => null);
       if (!postRes.ok) {
@@ -883,6 +959,7 @@ function parseCliArgs(argv) {
     evalLocalPath: null,
     zipPath: null,
     outPath: null,
+    frameNonce: "",
     boards: null,
     json: false,
     help: false,
@@ -900,6 +977,7 @@ function parseCliArgs(argv) {
       args.evalLocalPath = argv[++i];
     } else if (a === "--zip" && argv[i + 1]) args.zipPath = argv[++i];
     else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
+    else if (a === "--frame-nonce" && argv[i + 1]) args.frameNonce = argv[++i];
     else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
     else if (a === "--secret" && argv[i + 1]) args.secret = argv[++i];
     else if (a === "--runner-id" && argv[i + 1]) args.runnerId = argv[++i];
@@ -966,7 +1044,11 @@ async function main() {
       runnerId: args.runnerId,
     });
     if (args.outPath === "-") {
-      process.stdout.write(`\n${RESULT_FRAME_START}\n${JSON.stringify(result)}\n${RESULT_FRAME_END}\n`);
+      const markers = buildStandardFrameMarkers(args.frameNonce);
+      process.stdout.write(`\n${markers.start}\n${JSON.stringify(result)}\n${markers.end}\n`);
+      if (result.passed && Array.isArray(result._packedReplays) && result._packedReplays.length > 0) {
+        process.stdout.write(formatReplayArtifactFrame(result._packedReplays, args.frameNonce));
+      }
     } else {
       const resolvedOut = path.resolve(args.outPath);
       fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });

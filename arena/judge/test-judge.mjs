@@ -60,7 +60,13 @@ import {
   EGRESS_ALLOWED_KEYS,
   assertNoForbiddenEgress,
   inspectEgressCandidate,
+  sanitizeKsvxEgressDoc,
 } from "./whitelist-egress.mjs";
+import {
+  formatReplayArtifactFrame,
+  packJudgeTrackReplays,
+  parseReplayArtifactFrame,
+} from "./replay-artifacts.mjs";
 import {
   ARENA_SANDBOX_LIMITS,
   buildDockerSandboxArgs,
@@ -3361,6 +3367,7 @@ async function testConfidentialJudgeConsumerEndToEnd() {
       "arena/byoa/track-pools.json",
       "arena/registry/weekly-tracks.json",
       "arena/judge/judge-confidential-cli.mjs",
+      "arena/judge/replay-artifacts.mjs",
     ]) {
       assert.ok(
         dockerfileText.includes(reqCopy),
@@ -3836,7 +3843,146 @@ async function testNativeUnrestrictedFrequencyTasJudgeEndToEnd() {
   } finally {
     fs.rmSync(tmpTasDir, { recursive: true, force: true });
   }
-  console.log("  [15/15] PASS Native Unrestricted-Frequency TAS Judge E2E (8ms/125Hz + actionEvents standard/confidential parity + battle forbid OK)");
+  console.log("  [15/16] PASS Native Unrestricted-Frequency TAS Judge E2E (8ms/125Hz + actionEvents standard/confidential parity + battle forbid OK)");
+}
+
+async function testX108ReplayKsvxEgressAndFraming() {
+  const track = buildSyntheticArenaTrack({
+    trackId: "x108_replay_track",
+    targetDistanceMeters: 18,
+    historicalDnfRate: 0.1,
+  });
+
+  // 1. runTimeTrialEvent with exportKsvx: true & exportKsv: true retains winning attempt's .ksvx + .ksv
+  const tt = await runTimeTrialEvent({
+    runId: "x108_tt_01",
+    boardKey: "single_tt",
+    tracks: [track],
+    racer: {
+      racerId: "x108_team",
+      teamId: "x108_team",
+      kartId: "demo_kart",
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+    attemptsPerTrack: 2,
+    concurrency: 2,
+    maxSteps: 180,
+    exportKsv: true,
+    exportKsvx: true,
+  });
+
+  assert.strictEqual(tt.schedule.passed, true);
+  assert.ok(tt.egress.ksvxDoc, "egress.ksvxDoc must be populated when exportKsvx=true");
+  assert.strictEqual(tt.egress.ksvxDoc.schema, "ksvx/v1.0");
+  assert.strictEqual(tt.egress.ksvxDoc.trackId, "x108_replay_track");
+  assert.strictEqual(tt.egress.ksvxDoc.stepDtMs, 16);
+  assert.strictEqual(tt.egress.ksvxDoc.cars.length, 1);
+  assert.ok(tt.egress.ksvxDoc.cars[0].frames.length >= 20, "winning .ksvx must have recorded frames");
+  assert.ok(
+    tt.egress.ksvxDoc.cars[0].frames.some((f) => (f[12] & 1) !== 0),
+    "uniform public .ksvx must preserve complete 7-bit mask (UP key present)"
+  );
+  assert.deepStrictEqual(tt.egress.ksvxDoc.cars[0].debugPrimitives, []);
+  if (tt.egress.ksvxDoc.cars[0].meta) {
+    assert.ok(
+      Number.isFinite(tt.egress.ksvxDoc.cars[0].meta.gaugeCap) && tt.egress.ksvxDoc.cars[0].meta.gaugeCap >= 100,
+      "car.meta.gaugeCap must be positive finite when present"
+    );
+  }
+  assert.strictEqual(tt.trackReplays.length, 1);
+  assert.ok(tt.trackReplays[0].ksvBytes instanceof Uint8Array && tt.trackReplays[0].ksvBytes.length > 64);
+
+  // 2. Anti-exfiltration: whitelistEgress / sanitizeKsvxEgressDoc strip & reject smuggled keys/debugPrimitives
+  const dirtyKsvx = {
+    ...tt.egress.ksvxDoc,
+    leakedWeights: [1, 2, 3],
+    meta: { ...tt.egress.ksvxDoc.meta, stackTrace: "at evil.js:1", secretToken: "nope" },
+    cars: [
+      {
+        ...tt.egress.ksvxDoc.cars[0],
+        logits: [0.9, 0.1],
+        debugPrimitives: [{ type: "text", value: "EXFIL_SECRET" }],
+      },
+    ],
+  };
+  assert.throws(
+    () =>
+      whitelistEgress(
+        {
+          ...tt.egress,
+          ksvxDoc: dirtyKsvx,
+        },
+        { strictReject: true }
+      ),
+    /blocked non-whitelisted egress keys/
+  );
+  const cleanKsvx = sanitizeKsvxEgressDoc(dirtyKsvx);
+  assert.strictEqual(cleanKsvx.leakedWeights, undefined);
+  assert.strictEqual(cleanKsvx.meta.stackTrace, undefined);
+  assert.strictEqual(cleanKsvx.meta.secretToken, undefined);
+  assert.strictEqual(cleanKsvx.cars[0].logits, undefined);
+  assert.deepStrictEqual(cleanKsvx.cars[0].debugPrimitives, []);
+
+  // 3. Container stdout replay artifact framing + host-side fail-closed re-validation (P0-1, P0-2, P1-1)
+  const packed = packJudgeTrackReplays(tt.trackReplays);
+  assert.strictEqual(packed.length, 1);
+  assert.ok(packed[0].ksvxGzipBytes > 20 && packed[0].ksvxGzipBytes < packed[0].ksvxBytes);
+  assert.ok(packed[0].ksvBytes > 64);
+  const nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const framedStdout = `noise\n${formatReplayArtifactFrame(packed, nonce)}\ntrailer`;
+  const hostParsed = parseReplayArtifactFrame(framedStdout, nonce, {
+    expectedTrackIds: new Set(["x108_replay_track"]),
+  });
+  assert.strictEqual(hostParsed.length, 1);
+  assert.strictEqual(hostParsed[0].trackId, "x108_replay_track");
+  assert.strictEqual(hostParsed[0].ksvxSha256, packed[0].ksvxSha256);
+  // Host reconstructs clean valid `.ksv` deterministically (never trusting raw container ksvBase64)
+  assert.ok(hostParsed[0].ksvBytes > 64);
+
+  // P0-1 regression: trailing-bytes forged KSV packet MUST fail closed in whitelistEgress
+  const forgedKsv = Buffer.alloc(64, 0x41);
+  forgedKsv.writeUInt32LE(1, 0);
+  forgedKsv[4] = 0x53;
+  forgedKsv[5] = 0x00;
+  assert.throws(
+    () => whitelistEgress({ ...tt.egress, ksvBytes: forgedKsv }),
+    /trailing bytes|KSV/i
+  );
+
+  // P0-2 regression: RFC-2822 comment smuggling in createdAt & path traversal in trackId/kartId MUST fail closed
+  assert.throws(
+    () =>
+      sanitizeKsvxEgressDoc({
+        ...tt.egress.ksvxDoc,
+        createdAt: "2026-01-01 (SECRET_WEIGHTS\n at leak.js:1)",
+      }),
+    /createdAt/i
+  );
+  assert.throws(
+    () => sanitizeKsvxEgressDoc({ ...tt.egress.ksvxDoc, trackId: "../../etc/passwd" }),
+    /identifier/i
+  );
+  assert.throws(
+    () =>
+      sanitizeKsvxEgressDoc({
+        ...tt.egress.ksvxDoc,
+        cars: [{ ...tt.egress.ksvxDoc.cars[0], kartId: "../../secret" }],
+      }),
+    /identifier/i
+  );
+
+  // P1-1 regression: unexpected trackId outside board pool MUST fail closed
+  assert.throws(
+    () =>
+      parseReplayArtifactFrame(framedStdout, nonce, {
+        expectedTrackIds: new Set(["village_R01"]),
+      }),
+    /unexpected trackId/i
+  );
+
+  console.log(
+    `  [16/16] PASS X-108 Judge .ksvx/.ksv Egress & Container Framing (frames=${tt.egress.ksvxDoc.cars[0].frames.length}, gzip=${packed[0].ksvxGzipBytes}B/${packed[0].ksvxBytes}B, hostKsv=${hostParsed[0].ksvBytes}B, P0-1/P0-2/P1-1 anti-exfil=OK)`
+  );
 }
 
 async function main() {
@@ -3855,7 +4001,8 @@ async function main() {
   await testStandardJudgeConsumerEndToEnd();
   await testConfidentialJudgeConsumerEndToEnd();
   await testNativeUnrestrictedFrequencyTasJudgeEndToEnd();
-  console.log("PASS test-judge (15/15 suites green)");
+  await testX108ReplayKsvxEgressAndFraming();
+  console.log("PASS test-judge (16/16 suites green)");
 }
 
 main().catch((err) => {

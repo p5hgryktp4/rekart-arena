@@ -101,6 +101,7 @@ COPY --chown=root:rekart --chmod=0444 arena/judge/judge-runner-cli.mjs /app/aren
 COPY --chown=root:rekart --chmod=0444 arena/judge/matchmaker.mjs /app/arena/judge/matchmaker.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/quota-ledger.mjs /app/arena/judge/quota-ledger.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/race-runner.mjs /app/arena/judge/race-runner.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/replay-artifacts.mjs /app/arena/judge/replay-artifacts.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/sandbox-host.mjs /app/arena/judge/sandbox-host.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/sandbox-spec.mjs /app/arena/judge/sandbox-spec.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/sandbox-worker.mjs /app/arena/judge/sandbox-worker.mjs

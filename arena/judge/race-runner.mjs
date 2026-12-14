@@ -53,6 +53,11 @@ import {
   encodeGhostTapesToKsv,
   parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
+import {
+  KSVX_FRAME_FIELDS,
+  KSVX_SCHEMA,
+  validateKsvxDoc,
+} from "../../WebClient/public/play/ksvx-codec.js";
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
 import {
@@ -92,6 +97,7 @@ import {
 } from "./tas-detector.mjs";
 import {
   EGRESS_ALLOWED_KEYS,
+  sanitizeKsvxEgressDoc,
   whitelistEgress,
 } from "./whitelist-egress.mjs";
 
@@ -108,6 +114,7 @@ export {
   parseKsvFile,
   planDailyBattleSchedule,
   runFailFastTimeTrial,
+  sanitizeKsvxEgressDoc,
   sanitizeTasClassification,
   sortTracksHardestFirst,
   updatePlackettLuceRatings,
@@ -468,6 +475,188 @@ export function exportRaceToKsv(records, options = {}) {
   });
 }
 
+const KSVX_CAR_PALETTE = Object.freeze([
+  "#3b82f6",
+  "#ef4444",
+  "#10b981",
+  "#f59e0b",
+  "#8b5cf6",
+  "#ec4899",
+  "#06b6d4",
+  "#84cc16",
+]);
+
+function roundNum(v, digits = 6) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  const f = 10 ** digits;
+  const r = Math.round(n * f) / f;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function sanitizeKsvxSlug(raw, fallback = "arena-replay") {
+  const cleaned = String(raw || "")
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, 120);
+  if (!cleaned || cleaned.includes("..")) return fallback;
+  return cleaned;
+}
+
+/**
+ * Build a validated, TEE-egress-sanitized canonical `ksvx/v1.0` document from
+ * recorded judge car states (`PublicFrameState v2` + 7-bit control masks).
+ */
+export function buildKsvxDocFromCarStates({
+  runId = "arena_run",
+  mode = "tt",
+  engineId = ARENA_ENGINE_IDS.PRIMARY,
+  engineSha256 = "",
+  track = null,
+  carStates = [],
+  stepDtMs = ARENA_STEP_DT_MS,
+  boardKey = "",
+  tasTag = null,
+  collisionEvents = 0,
+  draftSteps = 0,
+} = {}) {
+  const playable = (Array.isArray(carStates) ? carStates : []).filter(
+    (c) => c && Array.isArray(c.frames) && c.frames.length >= 2
+  );
+  if (playable.length === 0) return null;
+
+  const trackId = String((track && (track.id || track.trackId)) || "arena_floor");
+  const laps = Math.max(1, Math.trunc(Number(track && track.laps) || 1));
+  const activeTransform =
+    track && hasNonIdentityTrackTransform(track.transform)
+      ? normalizeTrackTransformOption(track.transform)
+      : null;
+  const coordinateSpace = activeTransform ? "web-track" : "native";
+  const coordinateFrame = activeTransform ? "web-mirrored" : "native";
+
+  let durationMs = 0;
+  const cars = playable.map((c, idx) => {
+    const tuples = [];
+    let maxSpeedKmh = 0;
+    let speedSum = 0;
+    let prevT = -1;
+    for (let i = 0; i < c.frames.length; i += 1) {
+      const f = c.frames[i];
+      const m = Number((c.masks && c.masks[i]) || 0) & ARENA_CONTROL_BITS.MASK;
+      let tMs =
+        f && f.timeMs !== null && f.timeMs !== undefined && Number.isFinite(Number(f.timeMs))
+          ? Math.round(Number(f.timeMs))
+          : i * stepDtMs;
+      if (i === 0 && tMs < 0) tMs = 0;
+      if (i > 0 && tMs < prevT) tMs = prevT;
+      prevT = tMs;
+
+      const pos = Array.isArray(f.position) ? f.position : [0, 0, 0];
+      const quat = normalizeUnitQuat(f.orientation);
+      const vel = Array.isArray(f.velocity) ? f.velocity : [0, 0, 0];
+      const speedKmh = Number.isFinite(Number(f.speedKmh))
+        ? Math.max(0, Number(f.speedKmh))
+        : Math.hypot(Number(vel[0]) || 0, Number(vel[1]) || 0, Number(vel[2]) || 0) * 3.6;
+      if (speedKmh > maxSpeedKmh) maxSpeedKmh = speedKmh;
+      speedSum += speedKmh;
+
+      tuples.push([
+        tMs,
+        roundNum(pos[0], 5),
+        roundNum(pos[1], 5),
+        roundNum(pos[2], 5),
+        roundNum(quat[0], 6),
+        roundNum(quat[1], 6),
+        roundNum(quat[2], 6),
+        roundNum(quat[3], 6),
+        roundNum(vel[0], 4),
+        roundNum(vel[1], 4),
+        roundNum(vel[2], 4),
+        roundNum(speedKmh, 3),
+        m,
+        roundNum(f.driftGauge, 3),
+        Math.max(0, Math.min(3, Math.trunc(Number(f.nitroSlots) || 0))),
+        f.boostActive ? 1 : 0,
+        f.miniBoostReady ? 1 : 0,
+        f.dualBoostReady ? 1 : 0,
+        roundNum(f.exceedGauge, 3),
+        f.exceedActive ? 1 : 0,
+        f.drifting ? 1 : 0,
+        f.grounded ? 1 : 0,
+        Math.max(0, Math.trunc(Number(f.lap) || 0)),
+        roundNum(Math.max(0, Math.min(1, Number(f.lapProgress) || 0)), 6),
+      ]);
+    }
+
+    const lastTuple = tuples[tuples.length - 1];
+    if (lastTuple && lastTuple[0] > durationMs) durationMs = lastTuple[0];
+    const finishMs =
+      c.finished && Number.isFinite(Number(c.finishTimeMs)) && Number(c.finishTimeMs) > 0
+        ? Math.round(Number(c.finishTimeMs))
+        : null;
+    const carGaugeCap = Number(
+      c.gaugeCap ??
+      (c.kartMeta && c.kartMeta.runtime && c.kartMeta.runtime.driftMaxGauge) ??
+      (c.kartMeta && c.kartMeta.driftMaxGauge) ??
+      (c.vehicleSpec && c.vehicleSpec.driftMaxGauge)
+    );
+    return {
+      carIndex: idx,
+      label: String(c.racerId || c.teamId || `car_${idx}`).slice(0, 64),
+      team: String(c.teamId || c.racerId || `team_${idx}`).slice(0, 64),
+      kartId: String(c.kartId || "demo_kart").slice(0, 80),
+      color: KSVX_CAR_PALETTE[idx % KSVX_CAR_PALETTE.length],
+      finished: Boolean(c.finished),
+      finishMs,
+      finalLap: lastTuple ? lastTuple[22] : 0,
+      finalLapProgress: c.finished ? 1 : (lastTuple ? lastTuple[23] : 0),
+      totalDistance: roundNum(c.distanceMeters, 3),
+      maxSpeedKmh: roundNum(maxSpeedKmh, 2),
+      avgSpeedKmh: tuples.length > 0 ? roundNum(speedSum / tuples.length, 2) : 0,
+      ...(Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000
+        ? { meta: { gaugeCap: roundNum(carGaugeCap, 3) } }
+        : {}),
+      frames: tuples,
+      debugPrimitives: [],
+    };
+  });
+
+  const cleanStepDtMs = Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0 ? Number(stepDtMs) : ARENA_STEP_DT_MS;
+  const rawDoc = {
+    schema: KSVX_SCHEMA,
+    replayId: sanitizeKsvxSlug(`${runId}-${trackId}`, "arena-replay"),
+    mode: mode === "battle" ? "battle" : "tt",
+    source: "recorded",
+    createdAt: new Date().toISOString(),
+    engineId,
+    engineSha256: String(engineSha256 || "").trim().toLowerCase(),
+    trackId,
+    laps,
+    timingMode: "fixed",
+    stepDtMs: cleanStepDtMs,
+    sampleRateHz: roundNum(1000 / cleanStepDtMs, 4),
+    durationMs: Math.max(1, Math.round(durationMs)),
+    coordinateSpace,
+    coordinateFrame,
+    transform: activeTransform,
+    frameFields: [...KSVX_FRAME_FIELDS],
+    cars,
+    meta: {
+      collisionEvents: Math.max(0, Math.trunc(Number(collisionEvents) || 0)),
+      draftSteps: Math.max(0, Math.trunc(Number(draftSteps) || 0)),
+      ...(boardKey ? { boardKey: String(boardKey).slice(0, 64) } : {}),
+      ...(tasTag === "AI" || tasTag === "TAS" ? { tasTag } : {}),
+    },
+  };
+
+  const checked = validateKsvxDoc(rawDoc);
+  if (!checked.ok) {
+    throw new Error(`race-runner: generated invalid .ksvx (${checked.errors.join("; ")})`);
+  }
+  return sanitizeKsvxEgressDoc(checked.normalized);
+}
+
 const BOOST_FLAG_DRAFT_BIT = 1 << 7;
 
 function dot3(a, b) {
@@ -789,6 +978,7 @@ export async function runBattleMatch({
   kartsimModule = null,
   kart = null,
   exportKsv = true,
+  exportKsvx = false,
   ratingsByTeam = {},
   extraLeakedFieldsForTest = null,
   includeTraceDiagnostics = false,
@@ -1293,6 +1483,22 @@ export async function runBattleMatch({
       }
     }
 
+    let ksvxDoc = null;
+    if (exportKsvx) {
+      ksvxDoc = buildKsvxDocFromCarStates({
+        runId,
+        mode: carStates.length > 1 ? "battle" : "tt",
+        engineId,
+        engineSha256: resolvedEngineSha256,
+        track: activeTrack,
+        carStates,
+        stepDtMs,
+        boardKey,
+        collisionEvents,
+        draftSteps,
+      });
+    }
+
     const rawEgressCandidate = {
       runId,
       engineId,
@@ -1302,6 +1508,7 @@ export async function runBattleMatch({
       standings,
       ratingDeltas,
       ksvBytes,
+      ksvxDoc,
       ...(extraLeakedFieldsForTest && typeof extraLeakedFieldsForTest === "object"
         ? extraLeakedFieldsForTest
         : {}),
@@ -1382,6 +1589,9 @@ export async function runTasReplayTrack({
   kartsimPath = null,
   kartsimModule = null,
   exportKsv = true,
+  exportKsvx = false,
+  runId = "tas_run",
+  boardKey = "single_tt",
   maxEvalWallMs = ARENA_LIMITS.TAS_MAX_EVAL_WALL_MS,
 } = {}) {
   assertSupportedArenaEngineId(engineId);
@@ -1401,6 +1611,7 @@ export async function runTasReplayTrack({
       evalWallMs: 0,
       engineSha256: "",
       ksvBytes: null,
+      ksvxDoc: null,
       reason: "TAS_REPLAY_NO_STEPS",
     };
   }
@@ -1426,8 +1637,9 @@ export async function runTasReplayTrack({
 
   try {
     const initialNormalized = { ...initialFrame, timeMs: 0 };
-    const frames = exportKsv ? [initialNormalized] : null;
-    const masks = exportKsv ? [0] : null;
+    const recordFrames = Boolean(exportKsv || exportKsvx);
+    const frames = recordFrames ? [initialNormalized] : null;
+    const masks = recordFrames ? [0] : null;
     const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
     const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
     let sv = 0;
@@ -1494,7 +1706,7 @@ export async function runTasReplayTrack({
       lastPos = nextFrame.position.slice();
       finalLap = Number(nextFrame.lap) || finalLap;
 
-      if (exportKsv) {
+      if (recordFrames) {
         frames.push({ ...nextFrame, timeMs: simTimeMs });
         masks.push(mask);
       }
@@ -1524,7 +1736,41 @@ export async function runTasReplayTrack({
         riderName: String(racer.racerId || racer.teamId || "ReKart_TAS"),
         trackTransform: track.transform || null,
       });
-      ksvBytes = exportRaceToKsv([ghost]);
+      const encoded = exportRaceToKsv([ghost], {
+        trackId: track.trackId || track.id || "arena_floor",
+        trackTransform: track.transform || null,
+        title: `ReKart Arena ${runId}`,
+        description: `engine=${engineId} sha=${String(engineSha256 || "").slice(0, 12)}`,
+        playerNames: [String(racer.racerId || racer.teamId || "ReKart_TAS")],
+      });
+      ksvBytes = encoded && encoded.bytes ? encoded.bytes : null;
+    }
+
+    let ksvxDoc = null;
+    if (exportKsvx && frames && frames.length >= 2) {
+      ksvxDoc = buildKsvxDocFromCarStates({
+        runId,
+        mode: "tt",
+        engineId,
+        engineSha256,
+        track,
+        carStates: [
+          {
+            racerId: String(racer.racerId || racer.teamId || "ReKart_TAS"),
+            teamId: String(racer.teamId || racer.racerId || "ReKart_TAS"),
+            kartId: String(racer.kartId || (kart && kart.id) || "demo_kart"),
+            kartMeta: kart || null,
+            finished,
+            finishTimeMs,
+            distanceMeters,
+            frames,
+            masks,
+          },
+        ],
+        stepDtMs: initStepDtMs,
+        boardKey,
+        tasTag: "TAS",
+      });
     }
 
     return {
@@ -1538,6 +1784,7 @@ export async function runTasReplayTrack({
       evalWallMs: Number((performance.now() - t0).toFixed(2)),
       engineSha256,
       ksvBytes,
+      ksvxDoc,
       reason: finished ? null : (reason || "DNF"),
     };
   } finally {
@@ -1566,6 +1813,7 @@ export async function runTimeTrialEvent({
   kartsimModule = null,
   kart = null,
   exportKsv = true,
+  exportKsvx = false,
   tasProbeConfig = DEFAULT_TAS_PROBE_CONFIG,
   tasThresholds = {},
 } = {}) {
@@ -1709,6 +1957,9 @@ export async function runTimeTrialEvent({
             kartsimPath,
             kartsimModule,
             exportKsv,
+            exportKsvx,
+            runId: `${runId}_tas`,
+            boardKey,
           });
           return {
             finished: res.finished,
@@ -1721,6 +1972,7 @@ export async function runTimeTrialEvent({
               trackId: tid,
               engineSha256: res.engineSha256,
               bestKsv: res.ksvBytes,
+              bestKsvx: res.ksvxDoc,
               timingSummary: trackTimingSummary,
               attemptSummary: {
                 attempts: 1,
@@ -1732,6 +1984,8 @@ export async function runTimeTrialEvent({
         },
       });
 
+      const tasTrackReplays = [];
+      let lastTasKsvxDoc = null;
       for (let i = 0; i < scheduleResult.trackResults.length; i += 1) {
         const tr = scheduleResult.trackResults[i];
         const meta = tr && tr.rawResult && tr.rawResult._meta;
@@ -1741,6 +1995,15 @@ export async function runTimeTrialEvent({
           if (meta.attemptSummary) attemptSummaries[tid] = meta.attemptSummary;
           if (meta.engineSha256) lastEngineSha256 = meta.engineSha256;
           if (meta.bestKsv) lastKsvBytes = meta.bestKsv;
+          if (meta.bestKsvx) lastTasKsvxDoc = meta.bestKsvx;
+          if (tr.finished && (meta.bestKsvx || meta.bestKsv)) {
+            tasTrackReplays.push({
+              trackId: tid,
+              finishTimeMs: tr.finishTimeMs,
+              ksvxDoc: meta.bestKsvx || null,
+              ksvBytes: meta.bestKsv || null,
+            });
+          }
           if (!primaryTimingSummary && meta.timingSummary) primaryTimingSummary = meta.timingSummary;
           delete tr.rawResult._meta;
         }
@@ -1784,6 +2047,7 @@ export async function runTimeTrialEvent({
         ],
         ratingDeltas: [],
         ksvBytes: lastKsvBytes,
+        ksvxDoc: lastTasKsvxDoc,
         tasClassification: sanitizeTasClassification(tasAnalysis),
       });
 
@@ -1793,6 +2057,7 @@ export async function runTimeTrialEvent({
         attemptSummaries,
         tasAnalysis,
         tasTimingSummary: primaryTimingSummary,
+        trackReplays: tasTrackReplays,
       };
     } finally {
       if (rawZipEntries) {
@@ -1821,6 +2086,8 @@ export async function runTimeTrialEvent({
   const declaredTas = resolveRacerDeclaredTas(racer);
   let lastEngineSha256 = "";
   let lastKsvBytes = null;
+  let lastKsvxDoc = null;
+  const trackReplays = [];
   const finishTimesMs = {};
   const attemptSummaries = {};
   let firstTrack = null;
@@ -1863,6 +2130,7 @@ export async function runTimeTrialEvent({
             kartsimModule,
             kart,
             exportKsv,
+            exportKsvx,
             includeTraceDiagnostics: orderIdx === 0 && attemptIdx === 0,
           });
           attemptOutcomes[attemptIdx] = match;
@@ -1876,6 +2144,7 @@ export async function runTimeTrialEvent({
       let bestRow = null;
       let bestDiag = null;
       let bestKsv = null;
+      let bestKsvx = null;
       let trackEngineSha256 = "";
       let nominalDiag = null;
       const attemptResultsMs = [];
@@ -1898,11 +2167,15 @@ export async function runTimeTrialEvent({
           bestRow = row;
           bestDiag = diag;
           bestKsv = match.egress.ksvBytes || null;
+          bestKsvx = match.egress.ksvxDoc || null;
         } else if (bestRow === null) {
           bestRow = row;
           bestDiag = diag;
           if (!bestKsv && match.egress.ksvBytes) bestKsv = match.egress.ksvBytes;
+          if (!bestKsvx && match.egress.ksvxDoc) bestKsvx = match.egress.ksvxDoc;
         }
+        // Release slower attempt replay payloads immediately so memory stays O(1) across 10x attempts.
+        attemptOutcomes[attemptIdx] = null;
       }
 
       return {
@@ -1918,6 +2191,7 @@ export async function runTimeTrialEvent({
           effectiveMaxSteps,
           engineSha256: trackEngineSha256,
           bestKsv,
+          bestKsvx,
           nominalDiag,
           attemptSummary: {
             attempts: cleanAttempts,
@@ -1929,7 +2203,7 @@ export async function runTimeTrialEvent({
     },
   });
 
-  // Assemble finishTimesMs, attemptSummaries, and lastKsvBytes strictly in deterministic
+  // Assemble finishTimesMs, attemptSummaries, and winning replays strictly in deterministic
   // schedule order so concurrency > 1 produces bit-identical egress to concurrency === 1.
   for (let i = 0; i < scheduleResult.trackResults.length; i += 1) {
     const tr = scheduleResult.trackResults[i];
@@ -1940,6 +2214,15 @@ export async function runTimeTrialEvent({
       attemptSummaries[tid] = meta.attemptSummary;
       if (meta.engineSha256) lastEngineSha256 = meta.engineSha256;
       if (meta.bestKsv) lastKsvBytes = meta.bestKsv;
+      if (meta.bestKsvx) lastKsvxDoc = meta.bestKsvx;
+      if (tr.finished && (meta.bestKsvx || meta.bestKsv)) {
+        trackReplays.push({
+          trackId: tid,
+          finishTimeMs: tr.finishTimeMs,
+          ksvxDoc: meta.bestKsvx || null,
+          ksvBytes: meta.bestKsv || null,
+        });
+      }
       if (i === 0) {
         firstTrack = meta.track;
         firstTrackMaxSteps = meta.effectiveMaxSteps;
@@ -2081,6 +2364,23 @@ export async function runTimeTrialEvent({
     });
   }
 
+  const cleanTas = sanitizeTasClassification(tasAnalysis);
+  const resolvedTasTag = cleanTas && cleanTas.tag === "TAS" ? "TAS" : "AI";
+  for (const tr of trackReplays) {
+    if (tr.ksvxDoc) {
+      tr.ksvxDoc = sanitizeKsvxEgressDoc({
+        ...tr.ksvxDoc,
+        meta: { ...(tr.ksvxDoc.meta || {}), tasTag: resolvedTasTag },
+      });
+    }
+  }
+  if (lastKsvxDoc) {
+    lastKsvxDoc = sanitizeKsvxEgressDoc({
+      ...lastKsvxDoc,
+      meta: { ...(lastKsvxDoc.meta || {}), tasTag: resolvedTasTag },
+    });
+  }
+
   const egress = whitelistEgress({
     runId,
     engineId,
@@ -2104,7 +2404,8 @@ export async function runTimeTrialEvent({
     ],
     ratingDeltas: [],
     ksvBytes: lastKsvBytes,
-    tasClassification: sanitizeTasClassification(tasAnalysis),
+    ksvxDoc: lastKsvxDoc,
+    tasClassification: cleanTas,
   });
 
   return {
@@ -2112,6 +2413,7 @@ export async function runTimeTrialEvent({
     schedule: scheduleResult,
     attemptSummaries,
     tasAnalysis,
+    trackReplays,
   };
 }
 

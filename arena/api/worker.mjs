@@ -43,12 +43,26 @@ import {
 
 export { HIGHLIGHTS_SCHEMA, highlightsStorageKey };
 
-export const API_VERSION = "1.4.0";
+export const API_VERSION = "1.5.0";
 export const JUDGE_QUEUE_STANDARD_KEY = "judge_queue:standard";
 export const JUDGE_QUEUE_CONFIDENTIAL_KEY = "judge_queue:confidential";
 export const CONFIDENTIAL_ACTIVE_ATTESTATION_KEY = "confidential:active_attestation";
 export const LEADERBOARD_SCHEMA = "rekart-arena-leaderboard/v1";
 export const BATTLE_POOL_SCHEMA = "rekart-arena-battle-pool/v1";
+export const REPLAYS_SCHEMA = "rekart-arena-replays/v1";
+export const REPLAY_INDEX_KV_KEY = "replays:index:v1";
+export const REPLAY_RENDER_QUEUE_KV_KEY = "replay_render_queue:v1";
+export const REPLAY_PENDING_PREFIX = "replay_pending:";
+export const MAX_REPLAY_INDEX_ENTRIES = 500;
+export const MAX_REPLAY_QUEUE_LENGTH = 500;
+export const DEFAULT_REPLAY_LEASE_MS = 10 * 60 * 1000;
+export const MAX_REPLAY_RENDER_ATTEMPTS = 3;
+export const MAX_REPLAY_KSVX_GZIP_BYTES = 4 * 1024 * 1024;
+export const MAX_REPLAY_KSV_BYTES = 1 * 1024 * 1024;
+export const MAX_REPLAY_POSTER_BYTES = 4 * 1024 * 1024;
+export const MAX_REPLAY_VIDEO_R2_BYTES = 200 * 1024 * 1024;
+export const MAX_REPLAY_VIDEO_KV_BYTES = 20 * 1024 * 1024;
+export const VALID_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
 export const MAX_BLOB_REFS = 32;
 export const SINGLE_SYNC_ELIGIBLE_BOARDS = new Set(["weekly_tt", "classic_tt", "hard_tt"]);
 export const DEFAULT_SYNC_SINGLE_BOARDS = new Set(["weekly_tt"]);
@@ -2630,6 +2644,15 @@ function authenticateJudgeRunnerRequest(req, env) {
       error: "JUDGE_RUNNER_SECRET is not configured on gateway",
     };
   }
+  const pubSecret = String(env.REPLAY_PUBLISHER_SECRET || "").trim();
+  if (pubSecret && constantTimeStrEqual(secret, pubSecret)) {
+    return {
+      ok: false,
+      status: 503,
+      code: "REPLAY_PUBLISHER_SECRET_NOT_DISTINCT",
+      error: "JUDGE_RUNNER_SECRET must be strictly distinct from REPLAY_PUBLISHER_SECRET",
+    };
+  }
   const authHeader = String(req.headers.get("Authorization") || "").trim();
   const match = authHeader.match(/^Bearer\s+(\S+)$/i);
   if (!match || !constantTimeStrEqual(match[1], secret)) {
@@ -2662,6 +2685,15 @@ function authenticateConfidentialJudgeRequest(req, env) {
       error: "CONFIDENTIAL_JUDGE_SECRET must be strictly distinct from JUDGE_RUNNER_SECRET",
     };
   }
+  const pubSecret = String(env.REPLAY_PUBLISHER_SECRET || "").trim();
+  if (pubSecret && constantTimeStrEqual(secret, pubSecret)) {
+    return {
+      ok: false,
+      status: 503,
+      code: "REPLAY_PUBLISHER_SECRET_NOT_DISTINCT",
+      error: "CONFIDENTIAL_JUDGE_SECRET must be strictly distinct from REPLAY_PUBLISHER_SECRET",
+    };
+  }
   const authHeader = String(req.headers.get("Authorization") || "").trim();
   const match = authHeader.match(/^Bearer\s+(\S+)$/i);
   if (!match || !constantTimeStrEqual(match[1], secret)) {
@@ -2673,6 +2705,586 @@ function authenticateConfidentialJudgeRequest(req, env) {
     };
   }
   return { ok: true };
+}
+
+function authenticateReplayPublisherRequest(req, env) {
+  const secret = String(env.REPLAY_PUBLISHER_SECRET || "").trim();
+  if (!secret || secret.length < 16) {
+    return {
+      ok: false,
+      status: 503,
+      code: "REPLAY_PUBLISHER_AUTH_NOT_CONFIGURED",
+      error: "REPLAY_PUBLISHER_SECRET is not configured on gateway",
+    };
+  }
+  const stdSecret = String(env.JUDGE_RUNNER_SECRET || "").trim();
+  const confSecret = String(env.CONFIDENTIAL_JUDGE_SECRET || "").trim();
+  if (
+    (stdSecret && constantTimeStrEqual(secret, stdSecret)) ||
+    (confSecret && constantTimeStrEqual(secret, confSecret))
+  ) {
+    return {
+      ok: false,
+      status: 503,
+      code: "REPLAY_PUBLISHER_SECRET_NOT_DISTINCT",
+      error: "REPLAY_PUBLISHER_SECRET must be strictly distinct from judge secrets",
+    };
+  }
+  const authHeader = String(req.headers.get("Authorization") || "").trim();
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (!match || !constantTimeStrEqual(match[1], secret)) {
+    return {
+      ok: false,
+      status: 401,
+      code: "REPLAY_PUBLISHER_AUTH_INVALID",
+      error: "Valid replay publisher Bearer secret is required",
+    };
+  }
+  return { ok: true };
+}
+
+const VALID_ENGINE_IDS_SET = new Set(["rekart_phys", "kartsim"]);
+const VALID_REPLAY_OVERLAY_STYLES = new Set(["clean", "telemetry", "visor"]);
+
+function sanitizeReplayId(raw) {
+  const clean = String(raw || "")
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, 116);
+  if (!clean || clean.includes("..") || !VALID_REPLAY_ID_RX.test(clean)) return null;
+  return clean;
+}
+
+function buildDeterministicReplayId(submissionId, trackId) {
+  const subPart = String(submissionId || "").replace(/^sub_/, "").slice(0, 48);
+  const trackPart = String(trackId || "").replace(/[^A-Za-z0-9_.-]+/g, "").slice(0, 48);
+  return sanitizeReplayId(`rpl_${subPart}_${trackPart}`);
+}
+
+function resolvePublicReplayAssetUrl(env, replayId, kind, r2Key, storageBackend) {
+  const mediaPublicBase = String(env && env.MEDIA_PUBLIC_BASE_URL ? env.MEDIA_PUBLIC_BASE_URL : "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (mediaPublicBase && storageBackend === "media_r2" && r2Key) {
+    return `${mediaPublicBase}/${String(r2Key).replace(/^\/+/, "")}`;
+  }
+  return `/v1/replays/${encodeURIComponent(replayId)}/${kind}`;
+}
+
+async function putPublicReplayBlob(
+  mediaR2,
+  store,
+  { r2Key, kvKey, bytes, contentType, cacheControl, contentEncoding = null, contentDisposition = null, kvTtlSec = null },
+) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (mediaR2) {
+    await mediaR2.put(r2Key, buf, {
+      httpMetadata: {
+        contentType,
+        ...(cacheControl ? { cacheControl } : {}),
+        ...(contentEncoding ? { contentEncoding } : {}),
+        ...(contentDisposition ? { contentDisposition } : {}),
+      },
+    });
+    return { storageBackend: "media_r2", r2Key, kvKey: null };
+  }
+  if (!store) {
+    throw new Error("Gateway storage unavailable for replay artifact");
+  }
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  const putOpts = Number.isFinite(Number(kvTtlSec)) && Number(kvTtlSec) > 0
+    ? { expirationTtl: Math.trunc(Number(kvTtlSec)) }
+    : undefined;
+  await store.put(kvKey, ab, putOpts);
+  return { storageBackend: "kv_replay", r2Key: null, kvKey };
+}
+
+function parseSingleByteRangeHeader(rangeHdr, total) {
+  const clean = String(rangeHdr || "").trim();
+  if (!clean) return { kind: "none" };
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(clean);
+  if (!m || (m[1] === "" && m[2] === "")) return { kind: "none" };
+  let start = m[1] === "" ? 0 : Number.parseInt(m[1], 10);
+  let end = m[2] === "" ? total - 1 : Number.parseInt(m[2], 10);
+  if (m[1] === "" && m[2] !== "") {
+    const suffix = Number.parseInt(m[2], 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) return { kind: "invalid" };
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+    return { kind: "invalid" };
+  }
+  end = Math.min(total - 1, end);
+  return { kind: "range", start, end, length: end - start + 1 };
+}
+
+async function getPublicReplayBlob(mediaR2, store, { storageBackend, r2Key, kvKey }) {
+  if (storageBackend === "media_r2") {
+    if (!mediaR2 || !r2Key) return null;
+    const obj = await mediaR2.get(r2Key);
+    if (!obj) return null;
+    const ab = typeof obj.arrayBuffer === "function" ? await obj.arrayBuffer() : null;
+    return ab ? new Uint8Array(ab) : null;
+  }
+  if (!store || !kvKey) return null;
+  const ab = await store.get(kvKey, "arrayBuffer");
+  return ab ? new Uint8Array(ab) : null;
+}
+
+function buildRangedBinaryResponse(req, bytes, headers) {
+  const total = bytes.byteLength;
+  const parsed = parseSingleByteRangeHeader(req.headers.get("Range"), total);
+  const baseHeaders = corsHeaders({
+    "Accept-Ranges": "bytes",
+    ...headers,
+  });
+  if (req.method === "HEAD") {
+    return new Response(null, {
+      status: 200,
+      headers: { ...baseHeaders, "Content-Length": String(total) },
+    });
+  }
+  if (parsed.kind === "invalid") {
+    return new Response(null, {
+      status: 416,
+      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+    });
+  }
+  if (parsed.kind === "range") {
+    const slice = bytes.subarray(parsed.start, parsed.end + 1);
+    return new Response(slice, {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        "Content-Range": `bytes ${parsed.start}-${parsed.end}/${total}`,
+        "Content-Length": String(slice.byteLength),
+      },
+    });
+  }
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      ...baseHeaders,
+      "Content-Length": String(total),
+    },
+  });
+}
+
+/**
+ * Zero-RAM R2 streaming response for GET/HEAD public replay assets (including HTTP 206 Range).
+ * Never calls `.arrayBuffer()` on large MP4 objects, avoiding Cloudflare's 128 MiB isolate OOM limit.
+ */
+async function buildStreamingR2MediaResponse(req, mediaR2, r2Key, headers, { ranged = false } = {}) {
+  if (!mediaR2 || !r2Key) return null;
+  const headObj = typeof mediaR2.head === "function" ? await mediaR2.head(r2Key) : null;
+  if (!headObj) return null;
+  const total = Math.max(0, Number(headObj.size) || 0);
+  const baseHeaders = corsHeaders({
+    ...(ranged ? { "Accept-Ranges": "bytes" } : {}),
+    ...headers,
+  });
+
+  if (req.method === "HEAD") {
+    return new Response(null, {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        "Content-Length": String(total),
+      },
+    });
+  }
+
+  if (ranged) {
+    const parsed = parseSingleByteRangeHeader(req.headers.get("Range"), total);
+    if (parsed.kind === "invalid") {
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+      });
+    }
+    if (parsed.kind === "range") {
+      const obj = await mediaR2.get(r2Key, { range: { offset: parsed.start, length: parsed.length } });
+      if (!obj || !obj.body) return null;
+      return new Response(obj.body, {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          "Content-Range": `bytes ${parsed.start}-${parsed.end}/${total}`,
+          "Content-Length": String(parsed.length),
+        },
+      });
+    }
+  }
+
+  const obj = await mediaR2.get(r2Key);
+  if (!obj || !obj.body) return null;
+  return new Response(obj.body, {
+    status: 200,
+    headers: {
+      ...baseHeaders,
+      "Content-Length": String(total),
+    },
+  });
+}
+
+async function loadReplayRenderQueue(store) {
+  const raw = await kvReadJson(store, REPLAY_RENDER_QUEUE_KV_KEY);
+  return Array.isArray(raw) ? raw : [];
+}
+
+async function saveReplayRenderQueue(store, queue) {
+  const trimmed = Array.isArray(queue) ? queue.slice(-MAX_REPLAY_QUEUE_LENGTH) : [];
+  await store.put(REPLAY_RENDER_QUEUE_KV_KEY, JSON.stringify(trimmed));
+  return trimmed;
+}
+
+function buildReplayQueueEntry(j, nowMs) {
+  return {
+    replayId: j.replayId,
+    submissionId: j.submissionId || null,
+    board: j.board || "single_tt",
+    trackId: j.trackId,
+    team: j.team,
+    kartId: j.kartId || "demo_kart",
+    engineId: j.engineId || "rekart_phys",
+    tasTag: j.tasTag === "TAS" ? "TAS" : "AI",
+    finishTimeMs: Number.isFinite(Number(j.finishTimeMs)) ? Math.round(Number(j.finishTimeMs)) : null,
+    status: "queued",
+    attempts: 0,
+    enqueuedAt: new Date(nowMs).toISOString(),
+    enqueuedAtMs: nowMs,
+    leaseExpiresAtMs: 0,
+    workerId: null,
+  };
+}
+
+async function enqueueReplayRenderJobs(store, jobs = [], nowMs = Date.now()) {
+  if (!store || !Array.isArray(jobs) || jobs.length === 0) return [];
+  const queue = await loadReplayRenderQueue(store);
+  const byId = new Map();
+  for (const item of queue) {
+    if (item && item.replayId) byId.set(item.replayId, item);
+  }
+  const enqueuedIds = [];
+  for (const j of jobs) {
+    if (!j || !j.replayId) continue;
+    byId.set(j.replayId, buildReplayQueueEntry(j, nowMs));
+    enqueuedIds.push(j.replayId);
+  }
+  await saveReplayRenderQueue(store, [...byId.values()]);
+  return enqueuedIds;
+}
+
+/**
+ * O(1) single-KV-op staging for automatic replay enqueue inside `finalizeJudgeSubmissionResult`.
+ * Uses 1 `put` (0 `get`s, zero concurrent read-modify-write races) when `store.list` is available
+ * (standard Cloudflare Workers KV); drained into `replay_render_queue:v1` by `/v1/replays/queue/claim`.
+ */
+async function stagePendingReplayRenderJobs(store, submissionId, jobs = [], nowMs = Date.now()) {
+  if (!store || !Array.isArray(jobs) || jobs.length === 0) return [];
+  if (typeof store.list !== "function") {
+    return enqueueReplayRenderJobs(store, jobs, nowMs);
+  }
+  const entries = [];
+  const enqueuedIds = [];
+  for (const j of jobs) {
+    if (!j || !j.replayId) continue;
+    entries.push(buildReplayQueueEntry(j, nowMs));
+    enqueuedIds.push(j.replayId);
+  }
+  if (entries.length === 0) return [];
+  const batchKey = `${REPLAY_PENDING_PREFIX}${String(submissionId || nowMs)}`;
+  await store.put(batchKey, JSON.stringify({ submissionId: submissionId || null, entries, enqueuedAtMs: nowMs }), {
+    expirationTtl: RETENTION_TTL_SECONDS,
+  });
+  return enqueuedIds;
+}
+
+async function drainPendingReplayBatchesIntoQueue(store, queue) {
+  if (!store || typeof store.list !== "function") return { queue, drained: false };
+  const listed = await store.list({ prefix: REPLAY_PENDING_PREFIX, limit: 12 });
+  const keys = listed && Array.isArray(listed.keys) ? listed.keys : [];
+  if (keys.length === 0) return { queue, drained: false };
+  const byId = new Map();
+  for (const item of queue) {
+    if (item && item.replayId) byId.set(item.replayId, item);
+  }
+  let drainedAny = false;
+  for (const k of keys) {
+    const keyName = typeof k === "string" ? k : (k && k.name);
+    if (!keyName || !keyName.startsWith(REPLAY_PENDING_PREFIX)) continue;
+    const batch = await kvReadJson(store, keyName);
+    const entries = batch && Array.isArray(batch.entries) ? batch.entries : [];
+    for (const ent of entries) {
+      if (ent && ent.replayId && !byId.has(ent.replayId)) {
+        byId.set(ent.replayId, ent);
+        drainedAny = true;
+      }
+    }
+    await store.delete(keyName);
+  }
+  return { queue: [...byId.values()], drained: drainedAny || keys.length > 0 };
+}
+
+async function removeReplayFromRenderQueue(store, replayId) {
+  if (!store || !replayId) return;
+  const queue = await loadReplayRenderQueue(store);
+  const next = queue.filter((q) => q && q.replayId !== replayId);
+  if (next.length !== queue.length) {
+    await saveReplayRenderQueue(store, next);
+  }
+}
+
+async function loadReplayIndex(store) {
+  const raw = await kvReadJson(store, REPLAY_INDEX_KV_KEY);
+  if (raw && raw.schema === REPLAYS_SCHEMA && Array.isArray(raw.items)) {
+    return raw;
+  }
+  return {
+    schema: REPLAYS_SCHEMA,
+    updatedAt: null,
+    items: [],
+  };
+}
+
+function buildPublicReplayView(rec, env) {
+  if (!rec || typeof rec !== "object") return null;
+  const videoUrl =
+    rec.externalVideoUrl ||
+    (rec.videoAsset
+      ? resolvePublicReplayAssetUrl(env, rec.replayId, "video", rec.videoAsset.r2Key, rec.videoAsset.storageBackend)
+      : null);
+  const posterUrl =
+    rec.externalPosterUrl ||
+    (rec.posterAsset
+      ? resolvePublicReplayAssetUrl(env, rec.replayId, "poster", rec.posterAsset.r2Key, rec.posterAsset.storageBackend)
+      : null);
+  const posterWebpUrl =
+    rec.externalPosterWebpUrl ||
+    (rec.posterWebpAsset
+      ? resolvePublicReplayAssetUrl(
+          env,
+          rec.replayId,
+          "poster.webp",
+          rec.posterWebpAsset.r2Key,
+          rec.posterWebpAsset.storageBackend,
+        )
+      : null);
+  const ksvxUrl =
+    rec.externalKsvxUrl ||
+    (rec.ksvxAsset
+      ? resolvePublicReplayAssetUrl(env, rec.replayId, "ksvx", rec.ksvxAsset.r2Key, rec.ksvxAsset.storageBackend)
+      : null);
+  const ksvUrl =
+    rec.externalKsvUrl ||
+    (rec.ksvAsset
+      ? resolvePublicReplayAssetUrl(env, rec.replayId, "ksv", rec.ksvAsset.r2Key, rec.ksvAsset.storageBackend)
+      : null);
+
+  return {
+    replayId: rec.replayId,
+    submissionId: rec.submissionId || null,
+    board: rec.board,
+    trackId: rec.trackId,
+    team: rec.team,
+    kartId: rec.kartId || null,
+    engineId: rec.engineId || "rekart_phys",
+    engineSha256: rec.engineSha256 || "",
+    finishTimeMs: Number.isFinite(Number(rec.finishTimeMs)) ? Math.round(Number(rec.finishTimeMs)) : null,
+    durationMs: Number.isFinite(Number(rec.durationMs)) ? Math.round(Number(rec.durationMs)) : null,
+    laps: Number.isFinite(Number(rec.laps)) ? Math.max(1, Math.trunc(Number(rec.laps))) : 1,
+    stepDtMs: Number.isFinite(Number(rec.stepDtMs)) ? Number(rec.stepDtMs) : 16,
+    tasTag: rec.tasTag === "TAS" ? "TAS" : "AI",
+    cameraMode: rec.cameraMode || "chase_near",
+    overlayStyle: rec.overlayStyle || "telemetry",
+    width: Number(rec.width) || 1920,
+    height: Number(rec.height) || 1080,
+    fps: Number(rec.fps) || 60,
+    videoBytes: Number(rec.videoBytes) || 0,
+    videoSha256: rec.videoSha256 || null,
+    ksvxBytes: Number(rec.ksvxBytes) || 0,
+    ksvxSha256: rec.ksvxSha256 || null,
+    ksvBytes: Number(rec.ksvBytes) || 0,
+    ksvSha256: rec.ksvSha256 || null,
+    videoUrl,
+    posterUrl,
+    posterWebpUrl,
+    ksvxUrl,
+    ksvUrl,
+    recordedAt: rec.recordedAt || rec.updatedAt || null,
+  };
+}
+
+async function handleJudgeReplayUpload({
+  req,
+  store,
+  mediaR2,
+  meta,
+  submissionId,
+  nowMs,
+}) {
+  // Base64 of <= 4 MiB gzipped .ksvx + <= 1 MiB .ksv + JSON wrapper fits inside 7.5 MiB cap
+  const bounded = await readBoundedTextBody(req, 7.5 * 1024 * 1024);
+  if (!bounded.ok) {
+    return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Replay upload exceeds 7.5 MiB cap" }, 413);
+  }
+  let body;
+  try {
+    body = JSON.parse(bounded.text);
+  } catch (err) {
+    return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ ok: false, code: "INVALID_REPLAY_UPLOAD", error: "JSON object required" }, 400);
+  }
+
+  const trackId = String(body.trackId || "").trim();
+  if (!TRACK_ID_RX.test(trackId) || trackId.includes("..")) {
+    return jsonResponse({ ok: false, code: "INVALID_TRACK_ID", error: "Valid trackId required" }, 400);
+  }
+  const engineId = String(body.engineId || meta.engineId || "rekart_phys").trim();
+  if (!VALID_ENGINE_IDS_SET.has(engineId)) {
+    return jsonResponse({ ok: false, code: "INVALID_ENGINE_ID", error: "Unsupported engineId" }, 400);
+  }
+  const ksvxGzipB64 = typeof body.ksvxGzipBase64 === "string" ? body.ksvxGzipBase64.trim() : "";
+  if (!ksvxGzipB64) {
+    return jsonResponse({ ok: false, code: "MISSING_KSVX", error: "ksvxGzipBase64 is required" }, 400);
+  }
+
+  let ksvxGzipBytes;
+  try {
+    ksvxGzipBytes = base64ToBytes(ksvxGzipB64);
+  } catch {
+    return jsonResponse({ ok: false, code: "INVALID_BASE64", error: "Invalid ksvxGzipBase64" }, 400);
+  }
+  if (
+    ksvxGzipBytes.byteLength < 20 ||
+    ksvxGzipBytes.byteLength > MAX_REPLAY_KSVX_GZIP_BYTES ||
+    ksvxGzipBytes[0] !== 0x1f ||
+    ksvxGzipBytes[1] !== 0x8b
+  ) {
+    return jsonResponse(
+      { ok: false, code: "INVALID_KSVX_GZIP", error: "ksvxGzipBase64 must be a bounded gzip stream (<= 4 MiB)" },
+      400,
+    );
+  }
+
+  const actualGzSha = await sha256Hex(ksvxGzipBytes);
+  const declaredGzSha = String(body.ksvxGzipSha256 || "").trim().toLowerCase();
+  if (declaredGzSha && declaredGzSha !== actualGzSha) {
+    return jsonResponse({ ok: false, code: "KSVX_GZIP_SHA_MISMATCH", error: "ksvxGzipSha256 mismatch" }, 400);
+  }
+  const ksvxSha256 = HEX_64_RX.test(String(body.ksvxSha256 || "").trim().toLowerCase())
+    ? String(body.ksvxSha256).trim().toLowerCase()
+    : actualGzSha;
+
+  const replayId = buildDeterministicReplayId(submissionId, trackId);
+  if (!replayId) {
+    return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Could not derive valid replayId" }, 400);
+  }
+
+  const ksvxAsset = await putPublicReplayBlob(mediaR2, store, {
+    r2Key: `public/replays/${replayId}/${ksvxSha256.slice(0, 16)}.ksvx.gz`,
+    kvKey: `replay_blob:${replayId}:ksvx_gz`,
+    bytes: ksvxGzipBytes,
+    contentType: "application/vnd.rekart.ksvx+json; charset=utf-8",
+    contentEncoding: "gzip",
+    contentDisposition: `attachment; filename="${replayId}.ksvx"`,
+    cacheControl: "public, max-age=31536000, immutable",
+    kvTtlSec: RETENTION_TTL_SECONDS,
+  });
+  ksvxAsset.gzipped = true;
+
+  let ksvAsset = null;
+  let ksvSha256 = null;
+  let ksvBytesLen = 0;
+  if (typeof body.ksvBase64 === "string" && body.ksvBase64.trim()) {
+    let ksvBytes;
+    try {
+      ksvBytes = base64ToBytes(body.ksvBase64.trim());
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_BASE64", error: "Invalid ksvBase64" }, 400);
+    }
+    if (ksvBytes.byteLength === 0 || ksvBytes.byteLength > MAX_REPLAY_KSV_BYTES) {
+      return jsonResponse({ ok: false, code: "INVALID_KSV_SIZE", error: "ksvBase64 exceeds 1 MiB limit" }, 400);
+    }
+    const actualKsvSha = await sha256Hex(ksvBytes);
+    const declaredKsvSha = String(body.ksvSha256 || "").trim().toLowerCase();
+    if (declaredKsvSha && declaredKsvSha !== actualKsvSha) {
+      return jsonResponse({ ok: false, code: "KSV_SHA_MISMATCH", error: "ksvSha256 mismatch" }, 400);
+    }
+    ksvSha256 = actualKsvSha;
+    ksvBytesLen = ksvBytes.byteLength;
+    ksvAsset = await putPublicReplayBlob(mediaR2, store, {
+      r2Key: `public/replays/${replayId}/${ksvSha256.slice(0, 16)}.ksv`,
+      kvKey: `replay_blob:${replayId}:ksv`,
+      bytes: ksvBytes,
+      contentType: "application/octet-stream",
+      contentDisposition: `attachment; filename="${replayId}.ksv"`,
+      cacheControl: "public, max-age=31536000, immutable",
+      kvTtlSec: RETENTION_TTL_SECONDS,
+    });
+  }
+
+  const finishTimeMs =
+    Number.isFinite(Number(body.finishTimeMs)) && Number(body.finishTimeMs) > 0
+      ? Math.round(Number(body.finishTimeMs))
+      : null;
+  const durationMs =
+    Number.isFinite(Number(body.durationMs)) && Number(body.durationMs) > 0
+      ? Math.round(Number(body.durationMs))
+      : finishTimeMs;
+
+  const replayMeta = {
+    replayId,
+    submissionId,
+    status: "staged",
+    privacyMode: meta.privacyMode,
+    board: meta.board,
+    trackId,
+    team: meta.team,
+    kartId: String(body.kartId || meta.kartId || "demo_kart").slice(0, 80),
+    engineId,
+    engineSha256: HEX_64_RX.test(String(body.engineSha256 || "").trim().toLowerCase())
+      ? String(body.engineSha256).trim().toLowerCase()
+      : "",
+    laps: Math.max(1, Math.trunc(Number(body.laps) || 1)),
+    stepDtMs: Number.isFinite(Number(body.stepDtMs)) && Number(body.stepDtMs) > 0 ? Number(body.stepDtMs) : 16,
+    durationMs,
+    finishTimeMs,
+    frameCount: Math.max(0, Math.trunc(Number(body.frameCount) || 0)),
+    tasTag: "AI",
+    ksvxSha256,
+    ksvxGzipSha256: actualGzSha,
+    ksvxBytes: Math.max(0, Math.trunc(Number(body.ksvxBytes) || ksvxGzipBytes.byteLength)),
+    ksvxGzipBytes: ksvxGzipBytes.byteLength,
+    ksvxAsset,
+    ksvSha256,
+    ksvBytes: ksvBytesLen,
+    ksvAsset,
+    videoAsset: null,
+    posterAsset: null,
+    posterWebpAsset: null,
+    stagedAt: new Date(nowMs).toISOString(),
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+
+  await store.put(`replay_meta:${replayId}`, JSON.stringify(replayMeta));
+
+  return jsonResponse({
+    ok: true,
+    replayId,
+    submissionId,
+    trackId,
+    ksvxSha256,
+    ksvxGzipSha256: actualGzSha,
+    ksvxGzipBytes: ksvxGzipBytes.byteLength,
+    ksvSha256,
+    ksvBytes: ksvBytesLen,
+    storageBackend: ksvxAsset.storageBackend,
+  });
 }
 
 function authenticateAdminOrJudgeRequest(req, env) {
@@ -3370,8 +3982,12 @@ async function finalizeJudgeSubmissionResult({
   const effectivePhase = meta.phase || seasonPhase;
 
   if (passed && TIME_TRIAL_BOARD_IDS.has(meta.board)) {
-    // Hoist displayTeam resolution ONCE across primary board + all synced single tracks (keeps 19-track hard_tt < 50 KV ops!)
-    const displayTeam = await resolveTeamDisplaySlug(store, String(meta.team || "").toLowerCase(), nowMs);
+    // Hoist displayTeam resolution ONCE (0 KV ops when persisted on `meta.teamDisplay` at intake;
+    // keeps 19-track hard_tt + syncSingleTracks + highlight + replays strictly < 50 KV ops!).
+    const displayTeam =
+      typeof meta.teamDisplay === "string" && meta.teamDisplay.trim()
+        ? meta.teamDisplay.trim()
+        : await resolveTeamDisplaySlug(store, String(meta.team || "").toLowerCase(), nowMs);
     leaderboardUpdate = await upsertTimeTrialLeaderboardEntry(
       store,
       {
@@ -3441,12 +4057,13 @@ async function finalizeJudgeSubmissionResult({
       if (syncedSingleTracks.length > 0) {
         const tKey = scoredTracksStorageKey(effectivePhase);
         const existingTracks = (await kvReadJson(store, tKey)) || [];
-        const set = new Set([
-          DEFAULT_SINGLE_TT_TRACK,
-          ...(Array.isArray(existingTracks) ? existingTracks : []),
-          ...syncedSingleTracks,
-        ]);
-        await store.put(tKey, JSON.stringify([...set]));
+        const prevList = Array.isArray(existingTracks) ? existingTracks : [];
+        const set = new Set([DEFAULT_SINGLE_TT_TRACK, ...prevList]);
+        const beforeSize = set.size;
+        for (const tid of syncedSingleTracks) set.add(tid);
+        if (!Array.isArray(existingTracks) || set.size !== beforeSize || !prevList.includes(DEFAULT_SINGLE_TT_TRACK)) {
+          await store.put(tKey, JSON.stringify([...set]));
+        }
         updatedMeta.evaluation.syncedSingleTracks = syncedSingleTracks;
       }
     }
@@ -3462,6 +4079,46 @@ async function finalizeJudgeSubmissionResult({
       const hlRes = await recordHighlightEvent(store, effectivePhase, mergedHighlight, nowMs);
       if (hlRes && hlRes.recorded) {
         highlightPublished = hlRes.event;
+      }
+    }
+
+    // X-108 Route A: Auto-enqueue ALL passing Time Trial submission replays in constant 2 KV ops
+    // (1 queue read + 1 queue put, regardless of whether board has 1, 19, or 141 tracks;
+    // keeps 19-track hard_tt safely under Cloudflare Workers' 50 KV subrequest ceiling!).
+    if (Array.isArray(body.replayArtifacts) && body.replayArtifacts.length > 0) {
+      const jobsToEnqueue = [];
+      const seenRids = new Set();
+      for (const art of body.replayArtifacts.slice(0, 160)) {
+        if (!art || typeof art !== "object") continue;
+        const tid = String(art.trackId || "").trim();
+        if (!TRACK_ID_RX.test(tid) || tid.includes("..")) continue;
+        const expectedRid = buildDeterministicReplayId(submissionId, tid);
+        const rid = sanitizeReplayId(art.replayId);
+        if (!rid || !expectedRid || rid !== expectedRid || seenRids.has(rid)) continue;
+        seenRids.add(rid);
+        jobsToEnqueue.push({
+          replayId: rid,
+          submissionId,
+          board: meta.board,
+          trackId: tid,
+          team: displayTeam || meta.team,
+          kartId: meta.kartId || "demo_kart",
+          engineId: meta.engineId || "rekart_phys",
+          tasTag,
+          finishTimeMs:
+            Number.isFinite(Number(art.finishTimeMs)) && Number(art.finishTimeMs) > 0
+              ? Math.round(Number(art.finishTimeMs))
+              : finishTimeMs,
+        });
+      }
+      if (jobsToEnqueue.length > 0) {
+        const queuedReplayIds = await stagePendingReplayRenderJobs(store, submissionId, jobsToEnqueue, nowMs);
+        updatedMeta.evaluation.replayIds = queuedReplayIds;
+        updatedMeta.evaluation.replayEntries = jobsToEnqueue.map((j) => ({
+          replayId: j.replayId,
+          trackId: j.trackId,
+          finishTimeMs: j.finishTimeMs,
+        }));
       }
     }
   } else if (passed && BATTLE_BOARD_IDS.has(meta.board) && meta.submissionKind !== "tas" && !(metrics && metrics.submissionKind === "tas")) {
@@ -3506,6 +4163,9 @@ async function finalizeJudgeSubmissionResult({
     leaderboard: publicLeaderboardSummary,
     ...(highlightPublished ? { highlight: highlightPublished } : {}),
     ...(syncedSingleTracks.length > 0 ? { syncedSingleTracks } : {}),
+    ...(updatedMeta.evaluation.replayIds && updatedMeta.evaluation.replayIds.length > 0
+      ? { queuedReplays: updatedMeta.evaluation.replayIds }
+      : {}),
     ...(battleSlotUpdate ? { battleSlot: battleSlotUpdate } : {}),
   });
 }
@@ -3528,6 +4188,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
   const store = env.ARENA_STORE || null;
   const r2Bucket = env.ARENA_R2 || null;
+  const mediaR2 = env.ARENA_MEDIA_R2 || null;
   const uploadCaps = resolveBinaryUploadCapabilities(env);
   const enclaveMode = String(env.ENCLAVE_MODE || "gateway_prep").trim();
   const seasonPhase = String(env.SEASON_PHASE || "phase0_prep").trim();
@@ -3557,8 +4218,13 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         : null;
     const rawConfSecret = String(env.CONFIDENTIAL_JUDGE_SECRET || "").trim();
     const rawStdSecret = String(env.JUDGE_RUNNER_SECRET || "").trim();
+    const rawReplayPubSecret = String(env.REPLAY_PUBLISHER_SECRET || "").trim();
     const confidentialSecretDistinct =
       rawConfSecret.length >= 16 && !(rawStdSecret && constantTimeStrEqual(rawConfSecret, rawStdSecret));
+    const replayPublisherSecretDistinct =
+      rawReplayPubSecret.length >= 16 &&
+      !(rawStdSecret && constantTimeStrEqual(rawReplayPubSecret, rawStdSecret)) &&
+      !(rawConfSecret && constantTimeStrEqual(rawReplayPubSecret, rawConfSecret));
     const confidentialJudgeConfigured = confidentialSecretDistinct;
     const staticAttestationConfigured = Boolean(
       normalizePem(env.TEE_PUBLIC_KEY_PEM) &&
@@ -3578,6 +4244,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const confidentialEndpoints = {
       claim: "/v1/judge/confidential/claim",
       envelope: "/v1/judge/confidential/submissions/:id/envelope",
+      replays: "/v1/judge/confidential/submissions/:id/replays",
       result: "/v1/judge/confidential/submissions/:id/result",
       publishAttestation: "/v1/judge/confidential/attestation/publish",
     };
@@ -3590,6 +4257,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       enclaveMode,
       storageConnected: Boolean(store),
       r2Connected: uploadCaps.r2Connected,
+      mediaR2Connected: Boolean(mediaR2),
+      replayPublisherConfigured: replayPublisherSecretDistinct,
+      replayPublisherSecretDistinct,
       binaryUploadMode: uploadCaps.mode,
       privacyModes: PRIVACY_MODES,
       confidentialChannelOpen: isConfidentialChannelOpen(env),
@@ -3636,6 +4306,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         leaderboard: "/v1/leaderboard",
         highlights: "/v1/highlights",
         highlightsRss: "/v1/highlights.xml",
+        replays: "/v1/replays",
+        replayDetail: "/v1/replays/:id",
         quota: "/v1/quota/:team",
         purgeTeam: "/v1/teams/:team/purge",
         teams: "/v1/teams",
@@ -4889,6 +5561,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const syncSingleTracks = resolveSyncSingleTracks(board, body.syncSingleTracks);
     const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
     const newUsed = prevUsed + costPoints;
+    const teamDisplay = store ? await resolveTeamDisplaySlug(store, team, nowMs) : team;
 
     let meta;
     if (isStandard) {
@@ -4912,6 +5585,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ...(trackId ? { trackId } : {}),
         ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
         team,
+        teamDisplay,
         ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
@@ -4951,6 +5625,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ...(trackId ? { trackId } : {}),
         ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
         team,
+        teamDisplay,
         ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
@@ -5275,6 +5950,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const expiresAt = new Date(expiresAtMs).toISOString();
 
     const syncSingleTracks = resolveSyncSingleTracks(board, body.syncSingleTracks);
+    const teamDisplay = store ? await resolveTeamDisplaySlug(store, team, nowMs) : team;
     const baseSession = {
       uploadId,
       submissionId,
@@ -5283,6 +5959,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       queueTier,
       payloadKind: isStandard ? "standard_zip" : "tee_ciphertext",
       team,
+      teamDisplay,
       ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
       board,
       ...(trackId ? { trackId } : {}),
@@ -5983,6 +6660,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             ? { syncSingleTracks: resolveSyncSingleTracks(session.board, session.syncSingleTracks) }
             : {}),
           team: session.team,
+          ...(session.teamDisplay ? { teamDisplay: session.teamDisplay } : {}),
           ...(session.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
           engineId: session.engineId,
           kartId: session.kartId,
@@ -6015,6 +6693,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
             ? { syncSingleTracks: resolveSyncSingleTracks(session.board, session.syncSingleTracks) }
             : {}),
           team: session.team,
+          ...(session.teamDisplay ? { teamDisplay: session.teamDisplay } : {}),
           ...(session.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
           engineId: session.engineId,
           kartId: session.kartId,
@@ -6334,6 +7013,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ...(trackId ? { trackId } : {}),
       ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
       team,
+      ...(sourceMeta.teamDisplay ? { teamDisplay: sourceMeta.teamDisplay } : {}),
       ...(sourceMeta.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
       engineId: sourceMeta.engineId || "rekart_phys",
       kartId: sourceMeta.kartId || null,
@@ -6885,6 +7565,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         attempts: updatedEntry.attempts,
         leaseExpiresAt,
         packageUrl: `/v1/judge/submissions/${meta.submissionId}/package`,
+        replaysUrl: `/v1/judge/submissions/${meta.submissionId}/replays`,
         resultUrl: `/v1/judge/submissions/${meta.submissionId}/result`,
       }),
     });
@@ -7134,6 +7815,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         attempts: updatedEntry.attempts,
         leaseExpiresAt,
         envelopeUrl: `/v1/judge/confidential/submissions/${meta.submissionId}/envelope`,
+        replaysUrl: `/v1/judge/confidential/submissions/${meta.submissionId}/replays`,
         resultUrl: `/v1/judge/confidential/submissions/${meta.submissionId}/result`,
       }),
     });
@@ -7697,6 +8379,811 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         502
       );
     }
+  }
+
+  // 12. Standard Judge Runner — Out-of-band `.ksvx` (gzipped) + `.ksv` replay staging (`X-108` M2/M3)
+  const stdReplaysMatch = pathname.match(/^\/v1\/judge\/submissions\/([^/]+)\/replays$/);
+  if (req.method === "POST" && stdReplaysMatch) {
+    const jAuth = authenticateJudgeRunnerRequest(req, env);
+    if (!jAuth.ok) {
+      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(stdReplaysMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const meta = await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (meta.privacyMode !== PRIVACY_MODE_STANDARD || meta.payloadKind !== "standard_zip") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "CONFIDENTIAL_PACKAGE_FORBIDDEN",
+          error: "Standard judge replay endpoint refuses confidential ciphertext submissions",
+        },
+        403,
+      );
+    }
+    return handleJudgeReplayUpload({ req, store, mediaR2, meta, submissionId, nowMs });
+  }
+
+  // 12b. Confidential Judge Runner — Out-of-band `.ksvx` (gzipped) + `.ksv` replay staging (`X-108` M2/M3)
+  const confReplaysMatch = pathname.match(/^\/v1\/judge\/confidential\/submissions\/([^/]+)\/replays$/);
+  if (req.method === "POST" && confReplaysMatch) {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(confReplaysMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const meta = await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    if (meta.privacyMode !== PRIVACY_MODE_CONFIDENTIAL || meta.payloadKind !== "tee_ciphertext") {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "STANDARD_PACKAGE_FORBIDDEN",
+          error: "Confidential judge replay endpoint refuses standard plaintext submissions",
+        },
+        403,
+      );
+    }
+    return handleJudgeReplayUpload({ req, store, mediaR2, meta, submissionId, nowMs });
+  }
+
+  // 13a. Replay Render Worker — Manual enqueue / re-record by `replayId` or `submissionId`
+  if (req.method === "POST" && pathname === "/v1/replays/queue/enqueue") {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Body exceeds 16 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text || "{}");
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON body" }, 400);
+    }
+
+    const targets = [];
+    if (body.replayId) {
+      const rid = sanitizeReplayId(body.replayId);
+      if (!rid) return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+      const rmeta = await kvReadJson(store, `replay_meta:${rid}`);
+      if (!rmeta) return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Replay not found" }, 404);
+      targets.push(rmeta);
+    } else if (body.submissionId) {
+      const sid = String(body.submissionId || "").trim();
+      if (!VALID_SUB_ID_RX.test(sid)) {
+        return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+      }
+      const subMeta = await kvReadJson(store, `meta:${sid}`);
+      const evalObj = subMeta && subMeta.evaluation ? subMeta.evaluation : null;
+      const entries = evalObj && Array.isArray(evalObj.replayEntries) ? evalObj.replayEntries : [];
+      if (entries.length > 0) {
+        for (const ent of entries) {
+          if (!ent || !ent.replayId || !ent.trackId) continue;
+          targets.push({
+            replayId: ent.replayId,
+            submissionId: sid,
+            board: subMeta.board,
+            trackId: ent.trackId,
+            team: subMeta.team,
+            kartId: subMeta.kartId || "demo_kart",
+            engineId: subMeta.engineId || "rekart_phys",
+            tasTag: evalObj.tasTag || "AI",
+            finishTimeMs: ent.finishTimeMs || evalObj.finishTimeMs || null,
+          });
+        }
+      } else {
+        const rids = evalObj && Array.isArray(evalObj.replayIds) ? evalObj.replayIds : [];
+        for (const rid of rids.slice(0, 32)) {
+          const rmeta = await kvReadJson(store, `replay_meta:${rid}`);
+          if (rmeta) targets.push(rmeta);
+        }
+      }
+      if (targets.length === 0) {
+        return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "No staged replays for submissionId" }, 404);
+      }
+    } else {
+      return jsonResponse({ ok: false, code: "MISSING_TARGET", error: "Provide replayId or submissionId" }, 400);
+    }
+
+    const queuedIds = await enqueueReplayRenderJobs(store, targets, nowMs);
+    return jsonResponse({ ok: true, queuedCount: queuedIds.length, queuedReplays: queuedIds });
+  }
+
+  // 13b. Replay Render Worker — Claim next queued Time Trial replay recording job (lease-based)
+  if (req.method === "POST" && pathname === "/v1/replays/queue/claim") {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    let body = {};
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (bounded.ok && bounded.text.trim()) {
+      try {
+        body = JSON.parse(bounded.text);
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid claim JSON body" }, 400);
+      }
+    }
+    const workerId = String(body.workerId || "render-node").trim().slice(0, 64) || "render-node";
+    const reqLease = Number(body.leaseMs);
+    const leaseMs = Number.isFinite(reqLease)
+      ? Math.max(60_000, Math.min(30 * 60 * 1000, Math.trunc(reqLease)))
+      : DEFAULT_REPLAY_LEASE_MS;
+    const boardFilter = Array.isArray(body.boards) && body.boards.length > 0
+      ? new Set(body.boards.map((b) => normalizeBoardId(b)).filter(Boolean))
+      : null;
+
+    const initialQueue = await loadReplayRenderQueue(store);
+    const { queue, drained: drainedPending } = await drainPendingReplayBatchesIntoQueue(store, initialQueue);
+    let claimedJob = null;
+    let queueDirty = Boolean(drainedPending);
+    const kept = [];
+
+    for (const entry of queue) {
+      if (!entry || !entry.replayId) {
+        queueDirty = true;
+        continue;
+      }
+      const isExpired = entry.status === "rendering" && Number(entry.leaseExpiresAtMs || 0) <= nowMs;
+      if (
+        !claimedJob &&
+        (entry.status === "queued" || isExpired) &&
+        (!boardFilter || boardFilter.has(entry.board))
+      ) {
+        const nextAttempts = (Number(entry.attempts) || 0) + 1;
+        if (nextAttempts > MAX_REPLAY_RENDER_ATTEMPTS) {
+          queueDirty = true;
+          continue;
+        }
+        const rmeta = await kvReadJson(store, `replay_meta:${entry.replayId}`);
+        if (!rmeta || !rmeta.ksvxAsset) {
+          queueDirty = true;
+          continue;
+        }
+        const leaseExpiresAtMs = nowMs + leaseMs;
+        const leaseExpiresAt = new Date(leaseExpiresAtMs).toISOString();
+        const updatedEntry = {
+          ...entry,
+          status: "rendering",
+          attempts: nextAttempts,
+          workerId,
+          claimedAt: new Date(nowMs).toISOString(),
+          leaseExpiresAtMs,
+          leaseExpiresAt,
+        };
+        kept.push(updatedEntry);
+        queueDirty = true;
+        claimedJob = {
+          replayId: rmeta.replayId,
+          submissionId: rmeta.submissionId || null,
+          board: rmeta.board,
+          trackId: rmeta.trackId,
+          team: entry.team || rmeta.team,
+          kartId: rmeta.kartId || "demo_kart",
+          engineId: rmeta.engineId || "rekart_phys",
+          engineSha256: rmeta.engineSha256 || "",
+          laps: rmeta.laps || 1,
+          stepDtMs: rmeta.stepDtMs || 16,
+          durationMs: rmeta.durationMs,
+          finishTimeMs: rmeta.finishTimeMs || entry.finishTimeMs || null,
+          tasTag: (entry.tasTag || rmeta.tasTag) === "TAS" ? "TAS" : "AI",
+          ksvxSha256: rmeta.ksvxSha256 || null,
+          ksvSha256: rmeta.ksvSha256 || null,
+          attempts: nextAttempts,
+          leaseExpiresAt,
+          sourceUrl: `/v1/replays/queue/${encodeURIComponent(rmeta.replayId)}/source`,
+          videoUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/video`,
+          posterUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/poster`,
+          posterWebpUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/poster_webp`,
+          publishUrl: "/v1/replays/publish",
+          failUrl: `/v1/replays/queue/${encodeURIComponent(rmeta.replayId)}/fail`,
+        };
+        continue;
+      }
+      kept.push(entry);
+    }
+
+    if (queueDirty) {
+      await saveReplayRenderQueue(store, kept);
+    }
+    return jsonResponse({ ok: true, job: claimedJob, remainingQueued: kept.length });
+  }
+
+  // 13c. Replay Render Worker — Download staged gzipped `.ksvx.gz` source for offline recording
+  const replaySrcMatch = pathname.match(/^\/v1\/replays\/queue\/([^/]+)\/source$/);
+  if (req.method === "GET" && replaySrcMatch) {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replaySrcMatch[1]));
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    const rmeta = await kvReadJson(store, `replay_meta:${replayId}`);
+    if (!rmeta || !rmeta.ksvxAsset) {
+      return jsonResponse({ ok: false, code: "REPLAY_SOURCE_MISSING", error: "Replay source not found" }, 404);
+    }
+    const bytes = await getPublicReplayBlob(mediaR2, store, rmeta.ksvxAsset);
+    if (!bytes) {
+      return jsonResponse({ ok: false, code: "REPLAY_BLOB_MISSING", error: "Replay source blob missing" }, 404);
+    }
+    return new Response(bytes, {
+      status: 200,
+      headers: corsHeaders({
+        "Content-Type": rmeta.ksvxAsset.gzipped ? "application/gzip" : "application/vnd.rekart.ksvx+json; charset=utf-8",
+        "Content-Length": String(bytes.byteLength),
+        "X-Replay-Id": replayId,
+        "X-Ksvx-Sha256": String(rmeta.ksvxSha256 || ""),
+        "X-Ksvx-Gzip-Sha256": String(rmeta.ksvxGzipSha256 || ""),
+        "X-Track-Id": String(rmeta.trackId || ""),
+        "Cache-Control": "no-store",
+      }),
+    });
+  }
+
+  // 13d. Replay Render Worker — Report permanent render failure
+  const replayFailMatch = pathname.match(/^\/v1\/replays\/queue\/([^/]+)\/fail$/);
+  if (req.method === "POST" && replayFailMatch) {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayFailMatch[1]));
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    let body = {};
+    if (bounded.ok && bounded.text.trim()) {
+      try {
+        body = JSON.parse(bounded.text);
+      } catch {
+        body = {};
+      }
+    }
+    const rmeta = await kvReadJson(store, `replay_meta:${replayId}`);
+    if (rmeta) {
+      rmeta.status = "render_failed";
+      rmeta.renderError = String(body.reason || body.error || "Render failed").slice(0, 300);
+      rmeta.updatedAt = new Date(nowMs).toISOString();
+      await store.put(`replay_meta:${replayId}`, JSON.stringify(rmeta));
+    }
+    await removeReplayFromRenderQueue(store, replayId);
+    return jsonResponse({ ok: true, replayId, status: "render_failed" });
+  }
+
+  // 13e. Replay Render Worker — Upload rendered public media artifact into isolated `ARENA_MEDIA_R2`
+  const replayMediaUpMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/(video|poster|poster_webp|ksvx|ksv)$/);
+  if (req.method === "POST" && replayMediaUpMatch) {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayMediaUpMatch[1]));
+    const kind = replayMediaUpMatch[2];
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    const capBytes =
+      kind === "video"
+        ? mediaR2
+          ? MAX_REPLAY_VIDEO_R2_BYTES
+          : MAX_REPLAY_VIDEO_KV_BYTES
+        : kind === "poster" || kind === "poster_webp"
+          ? MAX_REPLAY_POSTER_BYTES
+          : kind === "ksvx"
+            ? MAX_REPLAY_KSVX_GZIP_BYTES
+            : MAX_REPLAY_KSV_BYTES;
+
+    const expectedSha = String(req.headers.get("X-Content-Sha256") || "").trim().toLowerCase();
+    if (expectedSha && !HEX_64_RX.test(expectedSha)) {
+      return jsonResponse({ ok: false, code: "INVALID_CONTENT_SHA256", error: "Invalid X-Content-Sha256 header" }, 400);
+    }
+
+    const clHeader = Number(req.headers.get("Content-Length"));
+    if (Number.isFinite(clHeader) && clHeader > capBytes) {
+      return jsonResponse({ ok: false, code: "MEDIA_TOO_LARGE", error: `Media exceeds ${capBytes} bytes limit` }, 413);
+    }
+
+    let asset;
+    let actualSha = expectedSha;
+    let byteLength = 0;
+    const kindMetaBase = {
+      video: { ext: "mp4", ct: "video/mp4", urlKind: "video", field: "videoAsset", disp: null },
+      poster: { ext: "jpg", ct: "image/jpeg", urlKind: "poster", field: "posterAsset", disp: null },
+      poster_webp: { ext: "webp", ct: "image/webp", urlKind: "poster.webp", field: "posterWebpAsset", disp: null },
+      ksvx: {
+        ext: "ksvx",
+        ct: "application/vnd.rekart.ksvx+json; charset=utf-8",
+        urlKind: "ksvx",
+        field: "ksvxAsset",
+        disp: `attachment; filename="${replayId}.ksvx"`,
+      },
+      ksv: {
+        ext: "ksv",
+        ct: "application/octet-stream",
+        urlKind: "ksv",
+        field: "ksvAsset",
+        disp: `attachment; filename="${replayId}.ksv"`,
+      },
+    }[kind];
+
+    // Zero-RAM streaming direct to `ARENA_MEDIA_R2` for large MP4 videos when `X-Content-Sha256` & stream body are present
+    if (mediaR2 && kind === "video" && expectedSha && req.body && typeof req.body.getReader === "function") {
+      const r2Key = `public/replays/${replayId}/${expectedSha.slice(0, 16)}.mp4`;
+      let putRes;
+      try {
+        putRes = await mediaR2.put(r2Key, req.body, {
+          sha256: expectedSha,
+          httpMetadata: {
+            contentType: kindMetaBase.ct,
+            cacheControl: "public, max-age=31536000, immutable",
+          },
+        });
+      } catch (err) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "MEDIA_SHA_MISMATCH",
+            error: `Streaming R2 upload rejected: ${err && err.message ? err.message : "checksum mismatch"}`,
+          },
+          400,
+        );
+      }
+      byteLength = Number(putRes && putRes.size) || (Number.isFinite(clHeader) && clHeader > 0 ? Math.trunc(clHeader) : 0);
+      if (byteLength <= 0) {
+        const headAfter = typeof mediaR2.head === "function" ? await mediaR2.head(r2Key) : null;
+        byteLength = Number(headAfter && headAfter.size) || 0;
+      }
+      if (byteLength <= 0 || byteLength > capBytes) {
+        if (typeof mediaR2.delete === "function") await mediaR2.delete(r2Key);
+        return jsonResponse({ ok: false, code: "MEDIA_TOO_LARGE", error: `Video size out of bounds (1..${capBytes} B)` }, 413);
+      }
+      asset = { storageBackend: "media_r2", r2Key, kvKey: null };
+    } else {
+      const ab = await req.arrayBuffer();
+      if (!ab || ab.byteLength === 0) {
+        return jsonResponse({ ok: false, code: "EMPTY_MEDIA_BODY", error: "Non-empty binary media body required" }, 400);
+      }
+      if (ab.byteLength > capBytes) {
+        return jsonResponse({ ok: false, code: "MEDIA_TOO_LARGE", error: `Media exceeds ${capBytes} bytes limit` }, 413);
+      }
+      const bytes = new Uint8Array(ab);
+      actualSha = await sha256Hex(bytes);
+      if (expectedSha && expectedSha !== actualSha) {
+        return jsonResponse({ ok: false, code: "MEDIA_SHA_MISMATCH", error: "X-Content-Sha256 mismatch" }, 400);
+      }
+      byteLength = bytes.byteLength;
+      const isKsvxGz = kind === "ksvx" && bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+      const ext = isKsvxGz ? "ksvx.gz" : kindMetaBase.ext;
+      asset = await putPublicReplayBlob(mediaR2, store, {
+        r2Key: `public/replays/${replayId}/${actualSha.slice(0, 16)}.${ext}`,
+        kvKey: `replay_blob:${replayId}:${kind}`,
+        bytes,
+        contentType: kindMetaBase.ct,
+        contentEncoding: isKsvxGz ? "gzip" : null,
+        contentDisposition: kindMetaBase.disp,
+        cacheControl: "public, max-age=31536000, immutable",
+      });
+      if (isKsvxGz) {
+        asset.gzipped = true;
+      }
+    }
+
+    const existing = (await kvReadJson(store, `replay_meta:${replayId}`)) || {
+      replayId,
+      status: "staged",
+      stagedAt: new Date(nowMs).toISOString(),
+    };
+    existing[kindMetaBase.field] = asset;
+    if (kind === "video") {
+      existing.videoSha256 = actualSha;
+      existing.videoBytes = byteLength;
+    } else if (kind === "ksvx") {
+      existing.ksvxSha256 = existing.ksvxSha256 || actualSha;
+      existing.ksvxBytes = byteLength;
+    } else if (kind === "ksv") {
+      existing.ksvSha256 = actualSha;
+      existing.ksvBytes = byteLength;
+    }
+    existing.updatedAt = new Date(nowMs).toISOString();
+    await store.put(`replay_meta:${replayId}`, JSON.stringify(existing));
+
+    return jsonResponse({
+      ok: true,
+      replayId,
+      kind,
+      sha256: actualSha,
+      bytes: byteLength,
+      storageBackend: asset.storageBackend,
+      r2Key: asset.r2Key,
+      url: resolvePublicReplayAssetUrl(env, replayId, kindMetaBase.urlKind, asset.r2Key, asset.storageBackend),
+    });
+  }
+
+  // 13f. Replay Render Worker — Publish rendered replay metadata into public `#/replays` index
+  if (req.method === "POST" && pathname === "/v1/replays/publish") {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const bounded = await readBoundedTextBody(req, 64 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Publish payload exceeds 64 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return jsonResponse({ ok: false, code: "INVALID_PUBLISH_PAYLOAD", error: "JSON object required" }, 400);
+    }
+
+    const replayId = sanitizeReplayId(body.replayId);
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Valid replayId is required" }, 400);
+    }
+    const existing = (await kvReadJson(store, `replay_meta:${replayId}`)) || {};
+
+    const board = normalizeBoardId(body.board || existing.board || "single_tt");
+    if (!board || !TIME_TRIAL_BOARD_IDS.has(board)) {
+      return jsonResponse({ ok: false, code: "INVALID_BOARD", error: "Valid Time Trial board is required" }, 400);
+    }
+    const trackId = String(body.trackId || existing.trackId || "").trim();
+    if (!TRACK_ID_RX.test(trackId) || trackId.includes("..")) {
+      return jsonResponse({ ok: false, code: "INVALID_TRACK_ID", error: "Valid trackId is required" }, 400);
+    }
+    const team = String(body.team || existing.team || "").trim().slice(0, 64);
+    if (!team) {
+      return jsonResponse({ ok: false, code: "INVALID_TEAM", error: "team is required" }, 400);
+    }
+    const engineId = String(body.engineId || existing.engineId || "rekart_phys").trim();
+    if (!VALID_ENGINE_IDS_SET.has(engineId)) {
+      return jsonResponse({ ok: false, code: "INVALID_ENGINE_ID", error: "Unsupported engineId" }, 400);
+    }
+
+    const SAFE_REL_REPLAY_ASSET_RX =
+      /^\/v1\/replays\/[A-Za-z0-9][A-Za-z0-9._-]{3,119}\/(video|poster|poster\.webp|ksvx|ksv)$/;
+    const hasSafeExternalUrl = (u) => {
+      if (typeof u !== "string" || !u.trim()) return null;
+      const clean = u.trim();
+      if (/[\u0000-\u001f\u007f\s]/.test(clean) || clean.includes("..")) return null;
+      if (SAFE_REL_REPLAY_ASSET_RX.test(clean)) return clean;
+      try {
+        const parsed = new URL(clean);
+        if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+          return parsed.toString();
+        }
+      } catch {
+        // reject non-https
+      }
+      return null;
+    };
+
+    const externalVideoUrl = hasSafeExternalUrl(body.videoUrl);
+    if (!existing.videoAsset && !externalVideoUrl) {
+      return jsonResponse(
+        { ok: false, code: "VIDEO_ASSET_REQUIRED", error: "Upload video via /media/video or provide https videoUrl" },
+        400,
+      );
+    }
+    const externalPosterUrl = hasSafeExternalUrl(body.posterUrl);
+    const externalPosterWebpUrl = hasSafeExternalUrl(body.posterWebpUrl);
+    const externalKsvxUrl = hasSafeExternalUrl(body.ksvxUrl);
+    const externalKsvUrl = hasSafeExternalUrl(body.ksvUrl);
+
+    const finishTimeMs = Number.isFinite(Number(body.finishTimeMs))
+      ? Math.round(Number(body.finishTimeMs))
+      : existing.finishTimeMs ?? null;
+    const durationMs = Number.isFinite(Number(body.durationMs))
+      ? Math.round(Number(body.durationMs))
+      : existing.durationMs ?? finishTimeMs;
+    const overlayStyle = VALID_REPLAY_OVERLAY_STYLES.has(String(body.overlayStyle || "").toLowerCase())
+      ? String(body.overlayStyle).toLowerCase()
+      : existing.overlayStyle || "telemetry";
+    const recordedAt =
+      typeof body.recordedAt === "string" && body.recordedAt.trim()
+        ? body.recordedAt.trim().slice(0, 40)
+        : new Date(nowMs).toISOString();
+
+    const publishedMeta = {
+      ...existing,
+      replayId,
+      submissionId: body.submissionId || existing.submissionId || null,
+      status: "ready",
+      board,
+      trackId,
+      team,
+      kartId: String(body.kartId || existing.kartId || "demo_kart").slice(0, 80),
+      engineId,
+      engineSha256: HEX_64_RX.test(String(body.engineSha256 || existing.engineSha256 || "").trim().toLowerCase())
+        ? String(body.engineSha256 || existing.engineSha256).trim().toLowerCase()
+        : "",
+      finishTimeMs,
+      durationMs,
+      laps: Math.max(1, Math.trunc(Number(body.laps || existing.laps) || 1)),
+      stepDtMs: Number.isFinite(Number(body.stepDtMs || existing.stepDtMs))
+        ? Number(body.stepDtMs || existing.stepDtMs)
+        : 16,
+      tasTag: String(body.tasTag || existing.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI",
+      cameraMode: "chase_near",
+      overlayStyle,
+      width: Math.max(320, Math.trunc(Number(body.width) || 1920)),
+      height: Math.max(180, Math.trunc(Number(body.height) || 1080)),
+      fps: Math.max(15, Math.min(120, Math.trunc(Number(body.fps) || 60))),
+      videoBytes: Number(body.videoBytes || existing.videoBytes) || 0,
+      videoSha256: HEX_64_RX.test(String(body.videoSha256 || existing.videoSha256 || "").toLowerCase())
+        ? String(body.videoSha256 || existing.videoSha256).toLowerCase()
+        : null,
+      ...(externalVideoUrl ? { externalVideoUrl } : {}),
+      ...(externalPosterUrl ? { externalPosterUrl } : {}),
+      ...(externalPosterWebpUrl ? { externalPosterWebpUrl } : {}),
+      ...(externalKsvxUrl ? { externalKsvxUrl } : {}),
+      ...(externalKsvUrl ? { externalKsvUrl } : {}),
+      recordedAt,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+
+    await store.put(`replay_meta:${replayId}`, JSON.stringify(publishedMeta));
+    await removeReplayFromRenderQueue(store, replayId);
+
+    const publicView = buildPublicReplayView(publishedMeta, env);
+    const indexRecord = {
+      ...publicView,
+      ...(publishedMeta.videoAsset ? { videoAsset: publishedMeta.videoAsset } : {}),
+      ...(publishedMeta.posterAsset ? { posterAsset: publishedMeta.posterAsset } : {}),
+      ...(publishedMeta.posterWebpAsset ? { posterWebpAsset: publishedMeta.posterWebpAsset } : {}),
+      ...(publishedMeta.ksvxAsset ? { ksvxAsset: publishedMeta.ksvxAsset } : {}),
+      ...(publishedMeta.ksvAsset ? { ksvAsset: publishedMeta.ksvAsset } : {}),
+      ...(publishedMeta.externalVideoUrl ? { externalVideoUrl: publishedMeta.externalVideoUrl } : {}),
+      ...(publishedMeta.externalPosterUrl ? { externalPosterUrl: publishedMeta.externalPosterUrl } : {}),
+      ...(publishedMeta.externalPosterWebpUrl ? { externalPosterWebpUrl: publishedMeta.externalPosterWebpUrl } : {}),
+      ...(publishedMeta.externalKsvxUrl ? { externalKsvxUrl: publishedMeta.externalKsvxUrl } : {}),
+      ...(publishedMeta.externalKsvUrl ? { externalKsvUrl: publishedMeta.externalKsvUrl } : {}),
+    };
+    const indexDoc = await loadReplayIndex(store);
+    const filtered = indexDoc.items.filter((it) => it && it.replayId !== replayId);
+    filtered.unshift(indexRecord);
+    const nextIndex = {
+      schema: REPLAYS_SCHEMA,
+      updatedAt: new Date(nowMs).toISOString(),
+      items: filtered.slice(0, MAX_REPLAY_INDEX_ENTRIES),
+    };
+    await store.put(REPLAY_INDEX_KV_KEY, JSON.stringify(nextIndex));
+
+    return jsonResponse({
+      ok: true,
+      replayId,
+      status: "ready",
+      replay: publicView,
+      totalPublished: nextIndex.items.length,
+    });
+  }
+
+  // 14a. Public Read-Only — List published official Time Trial replay videos (`#/replays`)
+  if (req.method === "GET" && pathname === "/v1/replays") {
+    if (!store) {
+      return jsonResponse({
+        ok: true,
+        schema: REPLAYS_SCHEMA,
+        updatedAt: null,
+        total: 0,
+        limit: 24,
+        offset: 0,
+        items: [],
+        facets: { boards: [], tracks: [], engines: [] },
+      });
+    }
+    const indexDoc = await loadReplayIndex(store);
+    const allItems = Array.isArray(indexDoc.items) ? indexDoc.items : [];
+
+    const boardQ = normalizeBoardId(url.searchParams.get("board") || "");
+    const trackQ = String(url.searchParams.get("track") || "").trim();
+    const engineQ = String(url.searchParams.get("engine") || "").trim();
+    const tagQ = String(url.searchParams.get("tag") || "").trim().toUpperCase();
+    const teamQ = String(url.searchParams.get("team") || "").trim().toLowerCase();
+    const sortQ = String(url.searchParams.get("sort") || "newest").trim().toLowerCase();
+    const limit = Math.max(1, Math.min(100, Math.trunc(Number(url.searchParams.get("limit")) || 24)));
+    const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset")) || 0));
+
+    let matched = allItems.filter((it) => {
+      if (!it || !it.replayId) return false;
+      if (boardQ && it.board !== boardQ) return false;
+      if (trackQ && it.trackId !== trackQ) return false;
+      if (engineQ && it.engineId !== engineQ) return false;
+      if ((tagQ === "AI" || tagQ === "TAS") && String(it.tasTag || "AI").toUpperCase() !== tagQ) return false;
+      if (teamQ && String(it.team || "").toLowerCase() !== teamQ) return false;
+      return true;
+    });
+
+    if (sortQ === "fastest") {
+      matched = matched.slice().sort((a, b) => {
+        const ta = Number.isFinite(Number(a.finishTimeMs)) ? Number(a.finishTimeMs) : Infinity;
+        const tb = Number.isFinite(Number(b.finishTimeMs)) ? Number(b.finishTimeMs) : Infinity;
+        return ta - tb;
+      });
+    }
+
+    const facets = {
+      boards: [...new Set(allItems.map((it) => it && it.board).filter(Boolean))],
+      tracks: [...new Set(allItems.map((it) => it && it.trackId).filter(Boolean))],
+      engines: [...new Set(allItems.map((it) => it && it.engineId).filter(Boolean))],
+    };
+
+    return jsonResponse({
+      ok: true,
+      schema: REPLAYS_SCHEMA,
+      updatedAt: indexDoc.updatedAt,
+      total: matched.length,
+      limit,
+      offset,
+      items: matched.slice(offset, offset + limit).map((it) => buildPublicReplayView(it, env)),
+      facets,
+    });
+  }
+
+  // 14b. Public Read-Only — Serve published replay media binary (GET & HEAD, zero-RAM R2 streaming + Range 206)
+  const replayAssetGetMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/(video|poster|poster\.webp|ksvx|ksv)$/);
+  if ((req.method === "GET" || req.method === "HEAD") && replayAssetGetMatch) {
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayAssetGetMatch[1]));
+    const kind = replayAssetGetMatch[2];
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    const rmeta = await kvReadJson(store, `replay_meta:${replayId}`);
+    if (!rmeta || rmeta.status !== "ready") {
+      return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
+    }
+
+    const assetMap = {
+      video: {
+        asset: rmeta.videoAsset,
+        headers: {
+          "Content-Type": "video/mp4",
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+        ranged: true,
+      },
+      poster: {
+        asset: rmeta.posterAsset,
+        headers: {
+          "Content-Type": "image/jpeg",
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+        ranged: false,
+      },
+      "poster.webp": {
+        asset: rmeta.posterWebpAsset,
+        headers: {
+          "Content-Type": "image/webp",
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+        ranged: false,
+      },
+      ksvx: {
+        asset: rmeta.ksvxAsset,
+        headers: {
+          "Content-Type": "application/vnd.rekart.ksvx+json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${replayId}.ksvx"`,
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+        ranged: false,
+      },
+      ksv: {
+        asset: rmeta.ksvAsset,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename="${replayId}.ksv"`,
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+        ranged: false,
+      },
+    };
+
+    const spec = assetMap[kind];
+    if (!spec || !spec.asset) {
+      return jsonResponse({ ok: false, code: "REPLAY_ASSET_NOT_FOUND", error: `Asset "${kind}" not available` }, 404);
+    }
+    const extraHeaders = { ...spec.headers };
+    if (kind === "ksvx" && spec.asset.gzipped) {
+      extraHeaders["Content-Encoding"] = "gzip";
+    }
+    if (spec.asset.storageBackend === "media_r2") {
+      const streamed = await buildStreamingR2MediaResponse(req, mediaR2, spec.asset.r2Key, extraHeaders, {
+        ranged: spec.ranged,
+      });
+      if (!streamed) {
+        return jsonResponse({ ok: false, code: "REPLAY_BLOB_MISSING", error: `Asset "${kind}" blob missing` }, 404);
+      }
+      return streamed;
+    }
+    const bytes = await getPublicReplayBlob(mediaR2, store, spec.asset);
+    if (!bytes) {
+      return jsonResponse({ ok: false, code: "REPLAY_BLOB_MISSING", error: `Asset "${kind}" blob missing` }, 404);
+    }
+    if (spec.ranged) {
+      return buildRangedBinaryResponse(req, bytes, extraHeaders);
+    }
+    if (req.method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: corsHeaders({
+          ...extraHeaders,
+          "Content-Length": String(bytes.byteLength),
+        }),
+      });
+    }
+    return new Response(bytes, {
+      status: 200,
+      headers: corsHeaders({
+        ...extraHeaders,
+        "Content-Length": String(bytes.byteLength),
+      }),
+    });
+  }
+
+  // 14c. Public Read-Only — Fetch single published replay metadata
+  const replayDetailMatch = pathname.match(/^\/v1\/replays\/([^/]+)$/);
+  if (req.method === "GET" && replayDetailMatch) {
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayDetailMatch[1]));
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    const rmeta = await kvReadJson(store, `replay_meta:${replayId}`);
+    if (!rmeta || rmeta.status !== "ready") {
+      return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
+    }
+    return jsonResponse({
+      ok: true,
+      schema: REPLAYS_SCHEMA,
+      replay: buildPublicReplayView(rmeta, env),
+    });
   }
 
   return jsonResponse({ ok: false, error: "Endpoint not found" }, 404);
