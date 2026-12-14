@@ -37,6 +37,8 @@ import {
   SUPPORTED_LOCALES,
 } from "./i18n.js";
 import {
+  ARENA_PHYSICS_STEP_HZ,
+  ARENA_PHYSICS_STEP_MS,
   BATTLE_BOARDS,
   CLASSIC_SPEED_TRACKS,
   computeScheduleSnapshot,
@@ -48,6 +50,7 @@ import {
   HIDDEN_PORTAL_BOARD_IDS,
   HIGHEST_VERIFIED_CLIENT_DATE,
   MAX_ACTIVE_BATTLE_POOL,
+  MODEL_DECISION_STEP_MS,
   PORTAL_ROUTES,
   RULES_EVENTS,
   SEASON_PHASES,
@@ -274,6 +277,9 @@ async function run() {
     assert.equal(HIGHEST_VERIFIED_CLIENT_DATE, trackPools.clientSupport.highestVerifiedReleaseDate);
     assert.equal(HIGHEST_VERIFIED_CLIENT_DATE, "2026-11-26");
     assert.equal(MAX_ACTIVE_BATTLE_POOL, 32);
+    assert.equal(ARENA_PHYSICS_STEP_MS, 8);
+    assert.equal(ARENA_PHYSICS_STEP_HZ, 125);
+    assert.deepEqual(MODEL_DECISION_STEP_MS, { min: 8, default: 16, max: 496 });
     assert.deepEqual(
       [...HIDDEN_PORTAL_BOARD_IDS].sort(),
       ["battle_classic_12", "tt_classic_12", "tt_weekly_3"],
@@ -491,10 +497,12 @@ async function run() {
       assert.equal(overviewDefault.includes(token), false, `overview must not contain: ${token}`);
     }
 
-    // Home hero must NOT expose .ksv or technical 16ms jargon
+    // Home hero & overview must NOT expose .ksv, technical ms/Hz jargon, or removed human-parity cap wording
     assert.equal(overviewDefault.includes(".ksv"), false, "homepage should not emphasize .ksv");
-    assert.equal(overviewDefault.includes("16ms"), false, "homepage must not contain 16ms");
-    assert.equal(overviewDefault.includes("16 毫秒"), false, "homepage must not contain 16 毫秒");
+    for (const forbiddenHome of ["8ms", "16ms", "32ms", "8 毫秒", "16 毫秒", "32 毫秒", "手速", "观察频率", "每秒最多观察", "为了公平"]) {
+      assert.equal(overviewDefault.includes(forbiddenHome), false, `homepage must not contain ${forbiddenHome}`);
+    }
+    assert.ok(overviewDefault.includes("从人类级到超人级"), "homepage must describe Invitational AI levels in plain language");
 
     // Verify deterministic 3D driving-demo loop frames across human & AI phases (rendered on #/engine)
     const demoFrames = Array.from({ length: 40 }, (_, i) => evaluateDrivingDemoFrame(i / 40));
@@ -1407,8 +1415,9 @@ async function run() {
       "先免费跑一次计时赛摸底",
       "rulesStarInvitationalCard",
       "明星邀请赛 · 人类 vs AI 线上实时赛",
-      "每秒最多观察 60 次",
+      "目前最短 8 毫秒",
       "32 毫秒",
+      "榜单的「标记」列会写明每辆车的间隔",
       "分享给你喜欢的职业选手",
       "每日 20:00 (UTC+8)",
       "rulesTracksSection",
@@ -1507,7 +1516,7 @@ async function run() {
       "humanGuideSection",
       "零代码参与：明星邀请赛与观赛",
       "10 秒匿名报名并关注开赛通知",
-      "60 帧下每两帧最多操作一次",
+      "从人类级到超人级",
     ]) {
       assert.ok(quickstartHuman.includes(htok), `quickstart human tab missing: ${htok}`);
     }
@@ -1589,10 +1598,14 @@ async function run() {
       "采样函数输入",
       "采样函数输出",
       "模型输出与循环状态",
+      "按键间隔",
+      "但也越难训练",
       "算力与体积上限",
+      "明星邀请赛",
+      "只满足上一行的耗时上限还不够",
       "256 KB",
       "64 KB",
-      "99% 帧不超过 5 毫秒",
+      "99% 不超过 5 毫秒",
       "50 亿次乘加",
       "128 MB",
       "ONNX",
@@ -1985,6 +1998,22 @@ async function run() {
       "V1 超载",
       "V1 Exceed",
       "V1 익시드",
+      "手速",
+      "观察频率",
+      "观察与手速",
+      "每秒最多观察",
+      "key-rate",
+      "Key-Rate",
+      "observations per second",
+      "observation and key",
+      "is capped too",
+      "the AI is capped",
+      "입력 속도",
+      "입력 상한",
+      "입력 빈도 제한",
+      "관측",
+      "공정한 인간",
+      "공정성을 위해",
       "按 tMs",
       "tMs time alignment",
       "tMs 기준",
@@ -2389,11 +2418,11 @@ async function run() {
       [
         "en",
         {
-          overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-en.mp4"', 'poster="./media/arena-intro-en-poster.jpg"', "8-kart battles, Day 60 Human vs AI", "Official Intro Video", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
+          overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-en.mp4"', 'poster="./media/arena-intro-en-poster.jpg"', "8-kart battles, Day 60 Human vs AI", "Official Intro Video", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "human-level to superhuman", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
           leaderboard: ["Signup &amp; Leaderboards", "3 Time Trials · 2 8-Car Battles", "5 Boards", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Hard 19", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "We never store or display your email address or GitHub username on this site", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
-          rules: ["Rules &amp; Track Pools", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "~60 observations per second", "1 key press per 32 ms", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
-          quickstart: ["How to Join", "client-version-callout", "steps-3", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "limitsSpecDisclosure", "What Do You Actually Submit?", "quotaCostNote", "Submission quota (100 pts/team/day)", "Single Track Best 1 pt / run", "All Speed Tracks 20 pts / run", "Village Expressway 8-Car Battle 5 pts / submit", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register &amp; Get Upload Token →", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "Compact State", "Advanced · Skills &amp; KartSim Migration"],
+          rules: ["Rules &amp; Track Pools", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "The race advances in 8 ms steps", "from human-level to superhuman", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
+          quickstart: ["How to Join", "client-version-callout", "steps-3", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "limitsSpecDisclosure", "What Do You Actually Submit?", "Key Interval", "harder training", "cannot keep up in real time cannot enter", "quotaCostNote", "Submission quota (100 pts/team/day)", "Single Track Best 1 pt / run", "All Speed Tracks 20 pts / run", "Village Expressway 8-Car Battle 5 pts / submit", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register &amp; Get Upload Token →", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "Compact State", "Advanced · Skills &amp; KartSim Migration"],
           security: ["Model Security", "techHubTabs", "securityStage0Notice", "Nobody—Not Even Organizers—Can Repurpose Your Model", "20:00 (UTC+8)", "How to Verify Even Organizers Cannot Misuse Your Model in 3 Steps", "One Scoring Batch a Day: 32-Slot Battles Stay Open and Your Model Still Can't Be Misused", ".ksvx / .ksv"],
           engine: ["Physics Engine", "techHubTabs", "howItWorksDemo", "How Does AI Drive Like a Human?", "engineRekartSection", "ReKart High-Speed Training Engine", "High-Speed Compiled Headless Core", "engineBenchChart", "CPU Multi-Core", "~20,000×", "GPU Massive Parallel", "~200,000×", "engineKsvxVerifySection", "How to Compare Physics Engines", ".ksvx", "Full command usage and parameter reference", "engineMigrationPointer"],
         },
@@ -2401,11 +2430,11 @@ async function run() {
       [
         "ko",
         {
-          overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-ko.mp4"', 'poster="./media/arena-intro-ko-poster.jpg"', "8인 대결, 개막 60일차 인간 대 AI", "공식 소개 영상", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
+          overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-ko.mp4"', 'poster="./media/arena-intro-ko-poster.jpg"', "8인 대결, 개막 60일차 인간 대 AI", "공식 소개 영상", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "인간급부터 초인급", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
           leaderboard: ["참가 신청 및 순위표", "타임어택 3종 · 8인 대결 2종", "5개 순위표", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "참가 신청 / 로그인", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "어려움 19", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
-          rules: ["규정 및 트랙 풀", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "초당 최대 60회 관측", "32 ms", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
-          quickstart: ["참가 안내", "client-version-callout", "steps-3", "2026-11-26", "클래식 PC 공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "limitsSpecDisclosure", "무엇을 제출하나요?", "quotaCostNote", "제출 한도(팀당 매일 100포인트)", "단일 트랙 최속 1포인트 / 회", "전체 스피드 트랙 최속 20포인트 / 회", "빌리지 고가 8인 대결 5포인트 / 회", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "로컬 AI 도우미에게 맡기세요", "참가 신청 및 업로드 토큰 발급 →", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "기본 차체 상태", "심화 · 주행 기법 · KartSim 이식"],
+          rules: ["규정 및 트랙 풀", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "8밀리초마다 한 걸음씩 진행", "인간급부터 초인급", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
+          quickstart: ["참가 안내", "client-version-callout", "steps-3", "2026-11-26", "클래식 PC 공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "limitsSpecDisclosure", "무엇을 제출하나요?", "키 결정 주기", "훈련은 더 어려워짐", "실시간 속도를 따라오지 못하는 모델은 출전할 수 없습니다", "quotaCostNote", "제출 한도(팀당 매일 100포인트)", "단일 트랙 최속 1포인트 / 회", "전체 스피드 트랙 최속 20포인트 / 회", "빌리지 고가 8인 대결 5포인트 / 회", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "로컬 AI 도우미에게 맡기세요", "참가 신청 및 업로드 토큰 발급 →", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "기본 차체 상태", "심화 · 주행 기법 · KartSim 이식"],
           security: ["모델 보안", "techHubTabs", "securityStage0Notice", "주최측을 포함한 누구도 모델을 전용할 수 없습니다", "20:00 (UTC+8)", "주최측도 전용할 수 없음을 참가자가 직접 3단계로 검증하는 방법", "매일 1회 일괄 채점: 32강 대결이 상시 열려도 모델은 가져갈 수 없습니다", ".ksvx / .ksv"],
           engine: ["물리 엔진", "techHubTabs", "howItWorksDemo", "AI는 어떻게 사람처럼 운전할까요?", "engineRekartSection", "ReKart 초고속 훈련 엔진", "고속 컴파일형 헤드리스 훈련 코어", "engineBenchChart", "CPU 멀티코어 병렬", "~20,000×", "GPU 대규모 병렬", "~200,000×", "engineKsvxVerifySection", "물리 엔진 비교 방법", ".ksvx", "전체 명령 사용법과 옵션 설명", "engineMigrationPointer"],
         },
@@ -2429,6 +2458,11 @@ async function run() {
         });
         for (const tok of tokens) {
           assert.ok(html.includes(tok), `[${locale}/${routeId}] missing expected text: ${tok}`);
+        }
+        if (routeId === "overview") {
+          for (const badHome of ["8ms", "16ms", "32ms", "8 ms", "16 ms", "32 ms", "8밀리초", "16밀리초", "32밀리초"]) {
+            assert.equal(html.includes(badHome), false, `[${locale}/overview] homepage must not contain technical timing jargon: ${badHome}`);
+          }
         }
         if (routeId !== "replays" && routeId !== "quickstart") {
           assert.equal(
@@ -2914,16 +2948,54 @@ async function run() {
         {
           rank: 3,
           tier: "master",
-          team: "pure-ai",
+          team: "pure-ai-8ms",
+          kartId: "whiteknightxun",
+          finishTimeMs: 94000,
+          tasTag: "AI",
+          decisionStepDtMs: 8,
+        },
+        {
+          rank: 4,
+          tier: "master",
+          team: "pure-ai-16ms",
           kartId: "whiteknightxun",
           finishTimeMs: 95000,
+          tasTag: "AI",
+          decisionStepDtMs: 16,
+        },
+        {
+          rank: 5,
+          tier: "master",
+          team: "pure-ai-legacy",
+          kartId: "whiteknightxun",
+          finishTimeMs: 96000,
           tasTag: "AI",
         },
       ],
     });
     assert.ok(html.includes("TAS · 125Hz"), "Expected fixed-frequency TAS pill label");
     assert.ok(html.includes("TAS · var (~200Hz)"), "Expected variable-dt TAS pill label");
-    assert.ok(html.includes('<span class="lb-tag-pill">AI</span>'), "Expected clean AI pill label");
+    assert.ok(html.includes('<span class="lb-tag-pill">AI · 8ms</span>'), "Expected 8ms AI interval pill on TT board");
+    assert.ok(html.includes('<span class="lb-tag-pill">AI · 16ms</span>'), "Expected 16ms AI interval pill on TT board");
+    assert.ok(html.includes('<span class="lb-tag-pill">AI</span>'), "Expected legacy AI pill fallback without interval");
+
+    // Battle board uses colTag header (标记 / Tag / 태그) and displays per-car interval pills (8ms / 16ms / 32ms)
+    for (const [loc, expectedHeader] of [["zh", "标记"], ["en", "Tag"], ["ko", "태그"]]) {
+      const bHtml = renderViewHtml("leaderboard", {
+        locale: loc,
+        competitionStage: "phase1",
+        activeBoardId: "battle_single",
+        leaderboardEntries: [
+          { rank: 1, tier: "challenger", team: "bot-8", kartId: "whiteknightxun", rating: 1720, tasTag: "AI", decisionStepDtMs: 8 },
+          { rank: 2, tier: "diamond", team: "bot-16", kartId: "whiteknightxun", rating: 1650, tasTag: "AI", decisionStepDtMs: 16 },
+          { rank: 3, tier: "platinum", team: "bot-32", kartId: "whiteknightxun", rating: 1580, tasTag: "AI", decisionStepDtMs: 32 },
+        ],
+      });
+      assert.ok(bHtml.includes(`<th scope="col">${expectedHeader}</th>`), `[${loc}] battle board must use colTag header`);
+      assert.ok(bHtml.includes('<span class="lb-tag-pill">8ms</span>'), `[${loc}] battle row must display 8ms pill`);
+      assert.ok(bHtml.includes('<span class="lb-tag-pill">16ms</span>'), `[${loc}] battle row must display 16ms pill`);
+      assert.ok(bHtml.includes('<span class="lb-tag-pill">32ms</span>'), `[${loc}] battle row must display 32ms pill`);
+    }
   });
 
   await test("11. X-108 Route A #/replays video showcase renders player, filters, deep links, .ksvx/.ksv downloads & tri-locale copy", () => {

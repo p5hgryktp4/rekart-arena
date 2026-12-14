@@ -792,7 +792,7 @@ async function testHardestFirstFailFastTimeTrial() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: passTracks,
-    maxSteps: 100,
+    maxSteps: 220,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
@@ -1615,7 +1615,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 120,
+    maxSteps: 240,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1666,7 +1666,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 120,
+    maxSteps: 240,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1783,7 +1783,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 120,
+    maxSteps: 240,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1814,7 +1814,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     boardKey: "classic_tt",
     tracks: [track],
-    maxSteps: 120,
+    maxSteps: 240,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: false,
@@ -1853,7 +1853,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       boardKey: "classic_tt",
       tracks: [track],
-      maxSteps: 130,
+      maxSteps: 260,
       stepTimeoutMs: 120,
       firstStepTimeoutMs: 300,
       initTimeoutMs: 8000,
@@ -1882,7 +1882,7 @@ async function testTasAutoTaggingAndEgressSanitization() {
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       boardKey: "classic_tt",
       tracks: [track],
-      maxSteps: 130,
+      maxSteps: 260,
       stepTimeoutMs: 120,
       firstStepTimeoutMs: 300,
       initTimeoutMs: 8000,
@@ -2506,7 +2506,7 @@ async function testTenAttemptTimeTrialAndEliminationBrackets() {
     boardKey: "single_tt",
     tracks: [track],
     attemptsPerTrack: 3,
-    maxSteps: 120,
+    maxSteps: 240,
     stepTimeoutMs: 120,
     firstStepTimeoutMs: 300,
     exportKsv: true,
@@ -2808,7 +2808,7 @@ async function testStandardJudgeConsumerEndToEnd() {
     allowSynthetic: true,
     attemptsPerTrack: 1,
     concurrency: 1,
-    maxSteps: 180,
+    maxSteps: 360,
     fetchImpl: apiFetch,
   });
   assert.strictEqual(cycleRes.ok, true);
@@ -2936,7 +2936,7 @@ async function testConfidentialJudgeConsumerEndToEnd() {
     trackId: "village_R01",
     team: "sev-local-sim",
     attemptsPerTrack: 1,
-    maxSteps: 180,
+    maxSteps: 360,
   });
   assert.strictEqual(selfTest.ok, true);
   assert.strictEqual(selfTest.cycle.processedCount, 1);
@@ -3171,7 +3171,7 @@ async function testConfidentialJudgeConsumerEndToEnd() {
       allowSynthetic: true,
       attemptsPerTrack: 1,
       concurrency: 1,
-      maxSteps: 180,
+      maxSteps: 360,
       fetchImpl: r2Fetch,
     });
     assert.strictEqual(multiCycle.ok, true);
@@ -3866,7 +3866,7 @@ async function testX108ReplayKsvxEgressAndFraming() {
     },
     attemptsPerTrack: 2,
     concurrency: 2,
-    maxSteps: 180,
+    maxSteps: 360,
     exportKsv: true,
     exportKsvx: true,
   });
@@ -3875,7 +3875,7 @@ async function testX108ReplayKsvxEgressAndFraming() {
   assert.ok(tt.egress.ksvxDoc, "egress.ksvxDoc must be populated when exportKsvx=true");
   assert.strictEqual(tt.egress.ksvxDoc.schema, "ksvx/v1.0");
   assert.strictEqual(tt.egress.ksvxDoc.trackId, "x108_replay_track");
-  assert.strictEqual(tt.egress.ksvxDoc.stepDtMs, 16);
+  assert.strictEqual(tt.egress.ksvxDoc.stepDtMs, 8);
   assert.strictEqual(tt.egress.ksvxDoc.cars.length, 1);
   assert.ok(tt.egress.ksvxDoc.cars[0].frames.length >= 20, "winning .ksvx must have recorded frames");
   assert.ok(
@@ -3985,6 +3985,137 @@ async function testX108ReplayKsvxEgressAndFraming() {
   );
 }
 
+async function testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride() {
+  const track = buildSyntheticArenaTrack({
+    trackId: "arena_mixed_freq_track",
+    targetDistanceMeters: 500, // keep all 3 cars running full 32 physics ticks (256 ms @ 8 ms)
+  });
+
+  // Inline bot asserts it ALWAYS receives its own declared `frame.stepDtMs` (insulated from 8 ms physics),
+  // and toggles CTRL on odd decision calls so we can verify non-decision physics frames hold the previous mask!
+  const makeInsulatedBot = (expectedDtMs) => `
+    function step(frame, _opponents, _ctx, stepIndex) {
+      if (frame.stepDtMs !== ${expectedDtMs}) {
+        throw new Error("Expected insulated frame.stepDtMs=" + ${expectedDtMs} + ", got " + frame.stepDtMs);
+      }
+      return BITS.UP | ((stepIndex % 2 === 1) ? BITS.CTRL : 0);
+    }
+  `;
+
+  const battle = await runBattleMatch({
+    runId: "mixed_freq_battle_01",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "battle_single",
+    track,
+    maxSteps: 32, // 32 physics ticks @ 8 ms = 256 ms
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    exportKsvx: true,
+    includeTraceDiagnostics: true,
+    racers: [
+      {
+        racerId: "car_8ms",
+        teamId: "team_8ms",
+        decisionStepDtMs: 8,
+        botSpec: { kind: "inline", code: makeInsulatedBot(8) },
+      },
+      {
+        racerId: "car_16ms",
+        teamId: "team_16ms",
+        decisionStepDtMs: 16,
+        botSpec: { kind: "inline", code: makeInsulatedBot(16) },
+      },
+      {
+        racerId: "car_32ms",
+        teamId: "team_32ms",
+        decisionStepDtMs: 32,
+        botSpec: { kind: "inline", code: makeInsulatedBot(32) },
+      },
+    ],
+  });
+
+  const sbByTeam = new Map(battle.diagnostics.sandboxes.map((s) => [s.teamId, s]));
+  const s8 = sbByTeam.get("team_8ms");
+  const s16 = sbByTeam.get("team_16ms");
+  const s32 = sbByTeam.get("team_32ms");
+
+  assert.strictEqual(s8.disqualified, false, JSON.stringify(s8.violation));
+  assert.strictEqual(s16.disqualified, false, JSON.stringify(s16.violation));
+  assert.strictEqual(s32.disqualified, false, JSON.stringify(s32.violation));
+
+  assert.strictEqual(s8.decisionStepDtMs, 8);
+  assert.strictEqual(s8.decisionStride, 1);
+  assert.strictEqual(s8.decisionStepsExecuted, 32, "8 ms car must decide on all 32 physics ticks");
+
+  assert.strictEqual(s16.decisionStepDtMs, 16);
+  assert.strictEqual(s16.decisionStride, 2);
+  assert.strictEqual(s16.decisionStepsExecuted, 16, "16 ms car must decide on 16/32 physics ticks");
+
+  assert.strictEqual(s32.decisionStepDtMs, 32);
+  assert.strictEqual(s32.decisionStride, 4);
+  assert.strictEqual(s32.decisionStepsExecuted, 8, "32 ms car must decide on 8/32 physics ticks");
+
+  // Non-decision physics ticks MUST hold the previous mask verbatim
+  assert.strictEqual(s32.actionMasks.length, 32);
+  for (let b = 0; b < 8; b += 1) {
+    const expectedMask = 1 | (b % 2 === 1 ? 32 : 0);
+    for (let k = 0; k < 4; k += 1) {
+      assert.strictEqual(
+        s32.actionMasks[b * 4 + k],
+        expectedMask,
+        `32ms car tick ${b * 4 + k} must hold mask ${expectedMask}`
+      );
+    }
+  }
+
+  // Whitelisted egress standings preserve validated decisionStepDtMs & ksvx runs at unified 8 ms
+  const standingByTeam = new Map(battle.egress.standings.map((r) => [r.teamId, r]));
+  assert.strictEqual(standingByTeam.get("team_8ms").decisionStepDtMs, 8);
+  assert.strictEqual(standingByTeam.get("team_16ms").decisionStepDtMs, 16);
+  assert.strictEqual(standingByTeam.get("team_32ms").decisionStepDtMs, 32);
+  assert.strictEqual(battle.egress.ksvxDoc.stepDtMs, 8);
+  assert.strictEqual(battle.egress.ksvxDoc.sampleRateHz, 125);
+  assert.strictEqual(battle.egress.ksvxDoc.cars.length, 3);
+
+  // Submission-dir manifest `stepDtMs: 8` & default `16` work seamlessly in runTimeTrialEvent
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-8ms-manifest-"));
+  try {
+    const baseManifest = JSON.parse(fs.readFileSync(path.join(RULE_BOT_DIR, "manifest.json"), "utf8"));
+    fs.writeFileSync(path.join(tmpDir, "manifest.json"), JSON.stringify({ ...baseManifest, stepDtMs: 8 }, null, 2));
+    fs.copyFileSync(path.join(RULE_BOT_DIR, "sampler.mjs"), path.join(tmpDir, "sampler.mjs"));
+    fs.copyFileSync(path.join(RULE_BOT_DIR, "model.onnx"), path.join(tmpDir, "model.onnx"));
+
+    const shortTrack = buildSyntheticArenaTrack({ trackId: "tt_8ms_model", targetDistanceMeters: 12 });
+    const tt8 = await runTimeTrialEvent({
+      runId: "tt_8ms_01",
+      boardKey: "single_tt",
+      tracks: [shortTrack],
+      maxSteps: 260,
+      stepTimeoutMs: 120,
+      firstStepTimeoutMs: 300,
+      initTimeoutMs: 8000,
+      exportKsv: false,
+      exportKsvx: true,
+      racer: {
+        racerId: "bot_8ms",
+        teamId: "team_8ms_tt",
+        botSpec: { kind: "submission-dir", dirPath: tmpDir },
+      },
+    });
+    assert.strictEqual(tt8.schedule.passed, true);
+    assert.strictEqual(tt8.decisionStepDtMs, 8);
+    assert.strictEqual(tt8.egress.standings[0].decisionStepDtMs, 8);
+    assert.strictEqual(tt8.egress.ksvxDoc.stepDtMs, 8);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log(
+    "  [17/17] PASS Unified 8 ms physics + mixed-frequency (8ms/16ms/32ms) battle stride, frame.stepDtMs insulation & 8ms TT"
+  );
+}
+
 async function main() {
   console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
   await testTeeAttestationEncryptionAndEgress();
@@ -4002,7 +4133,8 @@ async function main() {
   await testConfidentialJudgeConsumerEndToEnd();
   await testNativeUnrestrictedFrequencyTasJudgeEndToEnd();
   await testX108ReplayKsvxEgressAndFraming();
-  console.log("PASS test-judge (16/16 suites green)");
+  await testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride();
+  console.log("PASS test-judge (17/17 suites green)");
 }
 
 main().catch((err) => {

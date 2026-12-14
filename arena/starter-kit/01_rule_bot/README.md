@@ -2,7 +2,7 @@
 
 Zero-training pipeline smoke test that verifies the ReKart Arena v2 contract (manifest, sampler isolation, ONNX audit, compute budget, and determinism) in under 2 minutes.
 
-> **Smoke test only:** `rekart-arena verify` runs a short 128-step (~2 s @ 16 ms) compliance and latency check — it does **not** prove full-lap completion. After building or training your own policy, validate full-race completion (`finished: true`) with `rekart-arena replay --steps 18000 --no-serve --json` across official tracks.
+> **Smoke test only:** `rekart-arena verify` runs a short 128-decision-step (~2 s @ 16 ms) compliance and latency check — it does **not** prove full-lap completion. After building or training your own policy, validate full-race completion (`finished: true`) with `rekart-arena replay --steps 36000 --no-serve --json` (288 s @ 8 ms physics) across official tracks.
 
 ## Contents
 
@@ -16,8 +16,8 @@ Zero-training pipeline smoke test that verifies the ReKart Arena v2 contract (ma
 # 1. Pre-flight compliance, budget & determinism check (128-step / ~2s smoke test)
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
 
-# 2. Full-race completion check on a local BYOA official track (check finished / lapsCompleted / finishTimeMs)
-node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json
+# 2. Full-race completion check on a local BYOA official track (check finished / lapsCompleted / finishTimeMs; 36000 x 8 ms physics = 288 s)
+node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json
 
 # 3. Package submission.zip and verify archive
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out /tmp/01_rule_bot.zip

@@ -13,6 +13,7 @@
 
 import {
   assertSupportedArenaEngineId,
+  isValidArenaModelStepDtMs,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   isKsvBytes,
@@ -49,6 +50,7 @@ const ALLOWED_STANDING_KEYS = new Set([
   "dnf",
   "lapsCompleted",
   "distanceMeters",
+  "decisionStepDtMs",
 ]);
 
 const ALLOWED_RATING_DELTA_KEYS = new Set([
@@ -332,6 +334,9 @@ function sanitizeStandings(rawList) {
     const distanceMeters = Number.isFinite(Number(row.distanceMeters))
       ? Number(Number(row.distanceMeters).toFixed(3))
       : 0;
+    const decisionStepDtMs = isValidArenaModelStepDtMs(row.decisionStepDtMs)
+      ? Math.trunc(Number(row.decisionStepDtMs))
+      : null;
     return {
       rank,
       racerId,
@@ -341,6 +346,7 @@ function sanitizeStandings(rawList) {
       dnf,
       lapsCompleted,
       distanceMeters,
+      ...(decisionStepDtMs !== null ? { decisionStepDtMs } : {}),
     };
   });
 }

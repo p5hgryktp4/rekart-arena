@@ -443,15 +443,37 @@ export function sample() {
       assert.strictEqual(resKill.ok, false);
       assert.ok(hasErrorCode(resKill, "E2E_STEP_HARD_KILL"), JSON.stringify(resKill.errors));
 
-      // Legacy stepDtMs: 32 manifest must fail closed with INVALID_STEP_DT
-      const legacyStepDir = makeTempSubmission(tmpRoot, "legacy_32ms_manifest", {
-        manifest: { ...VALID_MANIFEST_BASE, stepDtMs: 32 },
-        samplerCode: FAST_DETERMINISTIC_SAMPLER,
-        modelBytes: validLinearOnnx,
-      });
-      const resLegacy = await verifySubmission(legacyStepDir, { steps: 4 });
-      assert.strictEqual(resLegacy.ok, false);
-      assert.ok(hasErrorCode(resLegacy, "INVALID_STEP_DT"), JSON.stringify(resLegacy.errors));
+      // Valid positive multiples of 8 ms in [8, 496] (8ms, 32ms) must PASS on unified 8ms physics step
+      // while non-multiples / out-of-range values (4ms, 12ms, 504ms) must fail closed with INVALID_STEP_DT.
+      for (const [label, dtMs, expectedStride] of [
+        ["valid_8ms_manifest", 8, 1],
+        ["valid_32ms_manifest", 32, 4],
+      ]) {
+        const dtDir = makeTempSubmission(tmpRoot, label, {
+          manifest: { ...VALID_MANIFEST_BASE, stepDtMs: dtMs },
+          samplerCode: FAST_DETERMINISTIC_SAMPLER,
+          modelBytes: validLinearOnnx,
+        });
+        const resDt = await verifySubmission(dtDir, { steps: 6 });
+        assert.strictEqual(resDt.ok, true, `${label} should pass: ${JSON.stringify(resDt.errors)}`);
+        assert.strictEqual(resDt.metrics.physicsStepDtMs, 8);
+        assert.strictEqual(resDt.metrics.stepDtMs, dtMs);
+        assert.strictEqual(resDt.metrics.decisionStepDtMs, dtMs);
+        assert.strictEqual(resDt.metrics.decisionStride, expectedStride);
+        assert.strictEqual(resDt.metrics.stepsExecuted, 6);
+        assert.strictEqual(resDt.metrics.physicsStepsExecuted, 6 * expectedStride);
+      }
+
+      for (const [idx, badDt] of [4, 12, 504, 0, null, [8], "0x10"].entries()) {
+        const badStepDir = makeTempSubmission(tmpRoot, `invalid_${idx}_manifest`, {
+          manifest: { ...VALID_MANIFEST_BASE, stepDtMs: badDt },
+          samplerCode: FAST_DETERMINISTIC_SAMPLER,
+          modelBytes: validLinearOnnx,
+        });
+        const resBad = await verifySubmission(badStepDir, { steps: 4 });
+        assert.strictEqual(resBad.ok, false, `stepDtMs=${JSON.stringify(badDt)} must fail`);
+        assert.ok(hasErrorCode(resBad, "INVALID_STEP_DT"), JSON.stringify(resBad.errors));
+      }
     });
 
     // 14. Rejection: non-deterministic sampler caught by 2-run replay check
@@ -613,6 +635,9 @@ export function sample() {
     await runTest("03_rl_vecenv ArenaVecEnv drives concurrent live rekart_phys.wasm instances", async () => {
       const vec = await createArenaVecEnv({ numEnvs: 2, maxSteps: 100 });
       try {
+        assert.strictEqual(vec.physicsStepDtMs, 8);
+        assert.strictEqual(vec.stepDtMs, 16);
+        assert.strictEqual(vec.decisionStride, 2);
         const r0 = vec.reset();
         assert.strictEqual(r0.obs.length, 2);
         assert.strictEqual(r0.obs[0].length, 36);
@@ -621,10 +646,26 @@ export function sample() {
           stepRes = vec.step([ARENA_CONTROL_BITS.UP, ARENA_CONTROL_BITS.UP | ARENA_CONTROL_BITS.RIGHT]);
         }
         assert.strictEqual(stepRes.rewards.length, 2);
+        assert.strictEqual(stepRes.infos[0].timeMs, 320);
+        assert.strictEqual(stepRes.frames[0].stepDtMs, 16);
         assert.ok(stepRes.infos[0].speedKmh > 20, `Expected env 0 speed > 20 km/h, got ${stepRes.infos[0].speedKmh}`);
         assert.ok(stepRes.infos[1].speedKmh > 20, `Expected env 1 speed > 20 km/h, got ${stepRes.infos[1].speedKmh}`);
       } finally {
         vec.dispose();
+      }
+      // Also verify 8 ms (125 Hz, stride = 1) decision interval
+      const vec8 = await createArenaVecEnv({ numEnvs: 1, stepDtMs: 8, maxSteps: 100 });
+      try {
+        assert.strictEqual(vec8.physicsStepDtMs, 8);
+        assert.strictEqual(vec8.stepDtMs, 8);
+        assert.strictEqual(vec8.decisionStride, 1);
+        vec8.reset();
+        let s8 = null;
+        for (let t = 0; t < 10; t += 1) s8 = vec8.step([ARENA_CONTROL_BITS.UP]);
+        assert.strictEqual(s8.infos[0].timeMs, 80);
+        assert.strictEqual(s8.frames[0].stepDtMs, 8);
+      } finally {
+        vec8.dispose();
       }
     });
 

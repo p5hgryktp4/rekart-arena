@@ -165,7 +165,7 @@ const ZH_BUNDLE = Object.freeze({
         title: "明星邀请赛（人类 vs AI）",
         lead: "无需编程或配环境，亲自上场与顶尖 AI 线上实时对决。",
         points: [
-          "开赛第 60 天举办线上实时人机大战，AI 的观察频率与手速同样受限",
+          "开赛第 60 天举办线上实时人机大战，从人类级到超人级，每个级别最强的 AI 同场出战",
           "10 秒邮箱匿名报名，普通玩家与职业车手都能参加",
           "欢迎把比赛分享给你喜欢的职业选手或主播，请他们来踢馆",
         ],
@@ -241,7 +241,7 @@ const ZH_BUNDLE = Object.freeze({
       dateSuffix: "（UTC+8；如果阶段 0 延长，比赛日期相应顺延）",
       countdownPending: (d, h) => (d > 0 ? `距举办还有 ${d} 天 ${h} 小时` : h > 0 ? `距举办还有 ${h} 小时` : "即将举办"),
       countdownReached: "已达第 60 天举办窗口",
-      body: "在官网报名「明星邀请赛」就能参加，也欢迎分享给你喜欢的职业选手。名额和赛制还在社区讨论中。为了公平，AI 的观察频率和按键手速都和人类一样受限。",
+      body: "在官网报名「明星邀请赛」就能参加，也欢迎分享给你喜欢的职业选手。名额和赛制还在社区讨论中。参赛的 AI 操作从人类级到超人级，每个级别都由最强的出战。",
       ctaRegister: "前往报名明星邀请赛 →",
     },
     scheduleStatus: {
@@ -397,7 +397,7 @@ const ZH_BUNDLE = Object.freeze({
     registerFieldBioHuman: "个人说明（可选）",
     registerFieldBioPlaceholder: "例如：本地强化学习 / 模仿学习模型（≤160 字）",
     registerFieldBioHumanPlaceholder: "例如：擅长竞速赛道、历史成绩或常用模式（≤160 字，可选）",
-    registerFieldRules: "我已阅读并同意遵守 ReKart Arena 的比赛规则，包括模型的计算量上限，以及对抗赛中 AI 的观察频率与按键频率上限",
+    registerFieldRules: "我已阅读并同意遵守 ReKart Arena 的比赛规则，包括模型的计算量上限",
     registerSubmitBtn: "提交报名并领取上传凭证",
     registerSubmitBtnHuman: "提交明星邀请赛报名",
     registerSubmittingBtn: "提交中…",
@@ -435,7 +435,6 @@ const ZH_BUNDLE = Object.freeze({
     warmupOwnTimeTag: "仅自己可见",
     colRating: "战力分",
     colTag: "标记",
-    colPoolStatus: "状态",
     emptyBeforeAllTt: "阶段 0 即将开启 · 届时开放匿名热身计时榜（现可在本页提前完成报名）",
     emptyWarmupTt: "阶段 0 匿名热身计时榜已开放 · 暂无上榜记录（完成本页报名并上传模型即可参与热身）",
     emptyStage0Battle: "阶段 1 正式开赛后开启（32 强常驻席位 · 每日 20:00 (UTC+8) 自动连打 4 轮）",
@@ -573,7 +572,7 @@ const ZH_BUNDLE = Object.freeze({
       title: "明星邀请赛 · 人类 vs AI 线上实时赛",
       countdownPending: (d, h) => (d > 0 ? `距举办还有 ${d} 天 ${h} 小时` : h > 0 ? `距举办还有 ${h} 小时` : "即将举办"),
       countdownReached: "已达第 60 天举办窗口",
-      note: "欢迎报名「明星邀请赛」，也欢迎分享给你喜欢的职业选手（名额和联机方式还在讨论中）。AI 和人类一样，要遵守下面的观察与手速限制。",
+      note: "欢迎报名「明星邀请赛」，也欢迎分享给你喜欢的职业选手（名额和联机方式还在讨论中）。参赛的 AI 操作从人类级到超人级，每个级别都由最强的出战。",
       cta: "前往报名明星邀请赛 →",
     },
     whatTitle: "5 个常驻赛项",
@@ -660,11 +659,11 @@ const ZH_BUNDLE = Object.freeze({
     coreRules: [
       {
         title: "物理与自由选赛",
-        body: "计时赛中，模型每 16 毫秒决定一次按哪些键；统一使用官方默认的速度档位，并开启氮气超载。合法车型随便选，但不能修改车辆参数。每个赛项、每张赛道都可以单独参加，也可以换用不同的模型和车型（每次提交对应 1 辆车和 1 个主模型；AI 和 TAS 分开记录）。",
+        body: "比赛每 8 毫秒推进一步，所有车都一样；AI 自己决定隔多久换一次按键，也就是按键间隔：目前最短 8 毫秒，也可以是 16 毫秒、32 毫秒或更久，间隔越短操作越快，从人类级一直到超人级。统一使用官方默认的速度档位，并开启氮气超载。合法车型随便选，但不能修改车辆参数。每个赛项、每张赛道都可以单独参加，也可以换用不同的模型和车型（每次提交对应 1 辆车和 1 个主模型；同一队伍用不同按键间隔跑出的最佳 AI 成绩分别上榜、互不覆盖，AI 和 TAS 分开记录）。",
       },
       {
-        title: "对抗手速限制",
-        body: "8 车对抗与明星邀请赛仅限能实时看路况、当场做反应的 AI（预先背好按键的 TAS 不能上场）；观察频率与按键手速设上限（暂定每秒最多观察 60 次、最快每 32 毫秒按一次，阶段 0 讨论确定）。",
+        title: "对抗赛出场规则",
+        body: "8 车对抗与明星邀请赛只接受能实时看路况、当场做反应的 AI（预先背好按键的 TAS 不能上场）。8 车对抗里，不同按键间隔的 AI 同场比赛，每队 1 台车，一起争 32 强常驻席位。榜单的「标记」列会写明每辆车的间隔，比如 8ms、16ms、32ms。",
       },
       {
         title: "32 强对抗升降级",
@@ -743,7 +742,7 @@ const ZH_BUNDLE = Object.freeze({
     tabHuman: "明星邀请赛（零代码）",
     humanGuide: {
       title: "零代码参与：明星邀请赛与观赛",
-      sub: "不用写代码、不用装任何训练环境——一眼看懂报名步骤、公平规则与开赛第 60 天的比赛安排。",
+      sub: "不用写代码、不用装任何训练环境——一眼看懂报名步骤、你的 AI 对手和开赛第 60 天的比赛安排。",
       steps: [
         {
           step: "01",
@@ -752,8 +751,8 @@ const ZH_BUNDLE = Object.freeze({
         },
         {
           step: "02",
-          title: "公平人机对决：限制 AI 按键频率",
-          body: "开赛第 60 天举办线上实时人机大战。为了公平，AI 同样受限：每秒最多观察 60 次路况、按键最快每 32 毫秒才能改一次（暂定，相当于 60 帧下每两帧最多操作一次），纯拼漂移路线与实战对抗。",
+          title: "你的对手：从人类级到超人级操作的顶尖 AI",
+          body: "开赛第 60 天举办线上实时人机大战，参赛的 AI 操作从人类级到超人级，每个级别都由最强的出战。",
         },
         {
           step: "03",
@@ -785,7 +784,7 @@ const ZH_BUNDLE = Object.freeze({
         "请帮我快速搭建 ReKart Arena 本地参赛环境、初始化我的第一个自定义提交并直接跑通完整闭环：",
         `1. 克隆仓库 ${cfg.githubUrl} 到本地目录，阅读根目录 README.md、arena/README.md 与 arena/SUBMISSION-GUIDE.md（内含目标客户端兼容说明与完整的 init / prepare / verify / pack / upload 命令行流程）；`,
         "2. 检查本机 Node.js 环境，先执行 `node arena/cli/rekart-arena.mjs init --demo` 跑通内置演示包；然后主动询问我本机是否已安装兼容的原版经典 PC 客户端——若尚未安装，请严格按根目录 README.md 顶部的兼容与免责声明，明确告知我对应的免费经典 PC 端游戏名称并引导我自行前往官方正版网站下载安装（注意区分经典 PC 端与其他衍生/手游版本），同时说明安装后如何按 `arena/byoa/BYOA-SCHEMA.md` 准备本地纯物理赛道数据（以及可在社区讨论区求助）；",
-        "3. 先执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 确认官方模板预检通过，再立即为我新建一个专属工作目录（如 `./my_submission`），基于本机可用环境直接初始化我自己的初始采样函数（`sampler.mjs`）与初始可导出模型/训练脚本（导出 `model.onnx`，不锁死后续算法路线），并直接跑通 `prepare` 组装、`verify` 预检以及全赛程回放校验（默认专注钻研「城镇高速公路 `village_R01`」单图——不需要主动向我推荐跑多个赛道，先精通这一张再按需延伸；若暂未导入官方客户端赛道包，则先用演示赛道跑通闭环，导入官方赛道后聚焦 `village_R01`。注意：`verify` 仅跑 128 步约 2 秒预检，不代表能跑完全程；请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json` 验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
+        "3. 先执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 确认官方模板预检通过，再立即为我新建一个专属工作目录（如 `./my_submission`），基于本机可用环境直接初始化我自己的初始采样函数（`sampler.mjs`）与初始可导出模型/训练脚本（导出 `model.onnx`，不锁死后续算法路线），并直接跑通 `prepare` 组装、`verify` 预检以及全赛程回放校验（默认专注钻研「城镇高速公路 `village_R01`」单图——不需要主动向我推荐跑多个赛道，先精通这一张再按需延伸；若暂未导入官方客户端赛道包，则先用演示赛道跑通闭环，导入官方赛道后聚焦 `village_R01`。注意：`verify` 仅跑 128 步约 2 秒预检，不代表能跑完全程；请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json` 验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
         "4. 启动本地控制面板 `node arena/cli/rekart-arena.mjs dashboard`（浏览器打开 http://127.0.0.1:4180/ ；内置 `train` 为极简流程脚手架而非强基线，控制面板也兼容自定义 PyTorch 脚本写入 `metrics.jsonl`，并在配置本地已解包目录后支持官方美术 3D 回放，缺失 `model.1s` 的车型会在下拉框自动标注白模），方便我直观查看训练曲线与 3D 跑圈效果；",
         `5. 初始闭环跑通后，聚焦先把「城镇高速公路 \`village_R01\`」练透提速（不要主动向我推荐跑多个赛道，等我要求再延伸），结合刚跑出的本地回放表现，向我简明说明采样函数的输入与模型的输出边界，并从特征采样、模型结构、训练策略（不预设单一算法路线）及耗时优化等方向给出具体可执行的改进建议；同时引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取）。在帮我上传提交前，请先询问并让我选择「标准提交（不加密，立即出分）」还是「硬件加密提交（包括主办方在内的任何人都无法查看或挪用模型，每 24 小时于每日 20:00 UTC+8 统一批处理出分；注：阶段 0 热身期仅开放标准提交，硬件加密通道待阶段 1 开放）」，不要替我默认选择。`,
       ].join("\n"),
@@ -865,8 +864,16 @@ const ZH_BUNDLE = Object.freeze({
         limit: "7 位按键控制信号（前、后、左、右、漂移、氮气、超载）；可选多张量循环隐状态（带记忆的模型如 GRU / LSTM 使用，输入/输出状态对，总计不超过 64 KB）",
       },
       {
+        item: "按键间隔",
+        limit: "多久决定一次按键：8 毫秒的任意整数倍（8ms / 16ms / 32ms …，数字越小，反应越快，但也越难训练）",
+      },
+      {
         item: "算力与体积上限",
-        limit: "采样 + 推理合并计时：99% 帧不超过 5 毫秒，单步超过 15 毫秒直接终止（不单独限制采样或推理各自的耗时）；赛道预计算 ≤ 5 秒 / 缓存 ≤ 128 MB（可选 precompute.onnx 单次上限 50 亿次乘加）；主模型 ONNX 单步不超过 1 亿次乘加；单沙盒内存 1 GB，整包压缩不超过 64 MB，不提交 .py/.pt 脚本或自定义车辆参数",
+        limit: "采样 + 推理合并计时，按每次决策计算（8ms 间隔也是同一标准）：99% 不超过 5 毫秒，单次超过 15 毫秒直接终止（不单独限制采样或推理各自的耗时）；赛道预计算 ≤ 5 秒 / 缓存 ≤ 128 MB（可选 precompute.onnx 单次上限 50 亿次乘加）；主模型 ONNX 每次决策不超过 1 亿次乘加；单沙盒内存 1 GB，整包压缩不超过 64 MB，不提交 .py/.pt 脚本或自定义车辆参数",
+      },
+      {
+        item: "明星邀请赛",
+        limit: "从 8ms、16ms、32ms 里各选最强的 AI 参赛。这是线上实时比赛，AI 必须能实时跑动：只满足上一行的耗时上限还不够，跑不到实时速度的不能上场",
       },
     ],
     submitGuide: {
@@ -1072,7 +1079,7 @@ const ZH_BUNDLE = Object.freeze({
         {
           num: "01",
           title: "24 列全量数据 · 任意频率",
-          body: "完整记录浮点位姿/四元数/3D 速度、7 键按键掩码、漂移集气、氮气槽、小喷/双喷窗口与氮气超载；支持 16 ms 赛场步长及 60 Hz / 100 Hz / 变步长轨迹，跨频率对比按毫秒时间戳自动对齐。",
+          body: "完整记录浮点位姿/四元数/3D 速度、7 键按键掩码、漂移集气、氮气槽、小喷/双喷窗口与氮气超载；支持 8 ms 赛场步长及 60 Hz / 100 Hz / 变步长轨迹，跨频率对比按毫秒时间戳自动对齐。",
         },
         {
           num: "02",
@@ -1209,7 +1216,7 @@ const EN_BUNDLE = Object.freeze({
         title: "Celebrity Invitational (Human vs AI)",
         lead: "No coding or setup—race top AI entries live online on Day 60.",
         points: [
-          "Live online Human vs AI showdown, with the AI's observation and key-press rates capped too",
+          "Live online Human vs AI showdown on Day 60, with the strongest AI at every level from human-level to superhuman",
           "10-second anonymous email signup—open to casual & pro players",
           "Share with your favorite pro drivers or streamers to join the grid",
         ],
@@ -1285,7 +1292,7 @@ const EN_BUNDLE = Object.freeze({
       dateSuffix: " (UTC+8; moves if Stage 0 is extended)",
       countdownPending: (d, h) => (d > 0 ? `Starts in ${d}d ${h}h` : h > 0 ? `Starts in ${h}h` : "Starting soon"),
       countdownReached: "Day-60 Window Open",
-      body: "Sign up for the Celebrity Invitational and invite your favorite pro players. Slots and format are still being discussed in the community. For fairness, the AI observes and presses keys no faster than a human.",
+      body: "Sign up for the Celebrity Invitational and invite your favorite pro players. Slots and format are still being discussed in the community. The AI lineup spans from human-level to superhuman control, with the strongest entry representing each tier.",
       ctaRegister: "Sign Up for the Celebrity Invitational →",
     },
     scheduleStatus: {
@@ -1441,7 +1448,7 @@ const EN_BUNDLE = Object.freeze({
     registerFieldBioHuman: "Personal Bio (optional)",
     registerFieldBioPlaceholder: "e.g., Local RL / imitation learning agent (≤160 chars)",
     registerFieldBioHumanPlaceholder: "e.g., Favorite tracks, past records, or regular tier (≤160 chars, optional)",
-    registerFieldRules: "I confirm my entry complies with ReKart Arena rules, compute/key-rate caps, and fair-play policy",
+    registerFieldRules: "I confirm my entry complies with ReKart Arena rules and the model compute caps",
     registerSubmitBtn: "Register & Get Upload Token",
     registerSubmitBtnHuman: "Submit Celebrity Invitational Entry",
     registerSubmittingBtn: "Submitting…",
@@ -1479,7 +1486,6 @@ const EN_BUNDLE = Object.freeze({
     warmupOwnTimeTag: "Only you",
     colRating: "Rating",
     colTag: "Tag",
-    colPoolStatus: "Status",
     emptyBeforeAllTt: "Stage 0 discussion & warmup opens soon — anonymous warmup Time Trials will open then (you can register on this page now)",
     emptyWarmupTt: "Stage 0 Anonymous Warmup Time Trial Ranking is open · No entries yet",
     emptyStage0Battle: "Opens at Stage 1 launch · 32 permanent slots · 4 automated daily rounds at 20:00 (UTC+8)",
@@ -1617,7 +1623,7 @@ const EN_BUNDLE = Object.freeze({
       title: "Celebrity Invitational · Live Human vs AI Match",
       countdownPending: (d, h) => (d > 0 ? `Starts in ${d}d ${h}h` : h > 0 ? `Starts in ${h}h` : "Starting soon"),
       countdownReached: "Day-60 Window Open",
-      note: "Sign up for the Celebrity Invitational and invite your favorite pro players (slots & format still being discussed in the community). For fairness, the AI follows the observation and key-rate caps below, just like human players.",
+      note: "Sign up for the Celebrity Invitational and invite your favorite pro players (slots & format still being discussed in the community). The AI lineup spans from human-level to superhuman control, with the strongest entry representing each tier.",
       cta: "Sign Up for the Celebrity Invitational →",
     },
     whatTitle: "5 Permanent Events",
@@ -1704,11 +1710,11 @@ const EN_BUNDLE = Object.freeze({
     coreRules: [
       {
         title: "Physics & Event Freedom",
-        body: "In Time Trials the model decides its keys every 16 ms, with the default speed tier and Nitro Exceed on. Any legal kart is allowed, but its parameters cannot be modified. Enter any event or track you like, with a different model or kart for each (1 kart + 1 main model per submission; AI and TAS are recorded separately).",
+        body: "The race advances in 8 ms steps for every car; each AI picks how often it updates its keys—its key interval—currently as fast as 8 ms, or 16 ms, 32 ms, or longer (shorter intervals mean faster control, from human-level to superhuman). Default speed tier and Nitro Exceed are on. Any legal kart is allowed, but its parameters cannot be modified. Enter any event or track you like, with a different model or kart for each (1 kart + 1 main model per submission; a team's best AI runs at different key intervals are ranked separately without overwriting each other, and AI and TAS are recorded separately).",
       },
       {
-        title: "Battle Key-Rate Cap",
-        body: "8-Car Battles and the Celebrity Invitational require AI that reacts live to the road (pre-scripted TAS cannot enter), capped at ~60 observations per second and at most 1 key press per 32 ms (tentative, finalized in Stage 0).",
+        title: "Who Can Enter Battles",
+        body: "8-Car Battles and the Celebrity Invitational are open only to AI that reacts live to the road (pre-scripted TAS cannot enter). In 8-Car Battles, AI entries with different key intervals race in the same matches, one car per team, competing together for the 32 permanent slots. The board's Tag column shows each car's interval, such as 8ms, 16ms, or 32ms.",
       },
       {
         title: "32-Slot Battle Promotion",
@@ -1787,7 +1793,7 @@ const EN_BUNDLE = Object.freeze({
     tabHuman: "Celebrity Invitational (Zero Code)",
     humanGuide: {
       title: "Zero-Code Participation: Celebrity Invitational & Spectating",
-      sub: "No coding or local setup required—clear answers on signup, fair rules, and Day-60 match check-in.",
+      sub: "No coding or local setup required—clear answers on signup, the AI you'll race, and Day-60 match check-in.",
       steps: [
         {
           step: "01",
@@ -1796,8 +1802,8 @@ const EN_BUNDLE = Object.freeze({
         },
         {
           step: "02",
-          title: "Fair Human vs AI Rules (AI Key-Rate Cap)",
-          body: "On Day 60, race top AI entries live online. For fairness the AI is capped too: it sees the road at most 60 times per second and may change its keys at most once every 32 ms (tentative—at most one key update every 2 frames at 60 FPS), so matches come down to lines, drifting, and racecraft.",
+          title: "Your Opponents: Top AI from Human-Level to Superhuman",
+          body: "On Day 60, race top AI entries live online. The AI lineup spans from human-level to superhuman control, with the strongest entry representing each tier.",
         },
         {
           step: "03",
@@ -1829,7 +1835,7 @@ const EN_BUNDLE = Object.freeze({
         "Please help me set up my local ReKart Arena environment, initialize my first custom submission, and run the complete initial end-to-end loop:",
         `1. Clone ${cfg.githubUrl} locally and read root README.md, arena/README.md, and arena/SUBMISSION-GUIDE.md (covers client compatibility and the full init / prepare / verify / pack / upload CLI flow);`,
         "2. Check local Node.js and run `node arena/cli/rekart-arena.mjs init --demo` first. Then proactively ask whether I already have the compatible classic PC client installed—if I do not, follow the Compatibility Notice at the top of root README.md to clearly tell me the exact free classic PC game edition and guide me to download and install it from its official publisher website (distinguishing the classic PC edition from newer spin-offs/mobile), explain the local official-track physics conversion flow (`arena/byoa/BYOA-SCHEMA.md`), and note that community discussion channels are available for setup help;",
-        "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to confirm the official starter passes pre-flight, then immediately create a dedicated workspace for me (e.g., `./my_submission`), initialize my own starter sampler (`sampler.mjs`) and initial exportable model / training script (exporting `model.onnx` without locking me into one fixed paradigm), and run the full initial loop through `prepare`, `verify`, and a full-race replay check (focus exclusively on mastering Village Expressway `village_R01` first—do not proactively push me onto multiple tracks until I ask to expand; if official tracks aren't unpacked yet, run the demo track first and then focus on `village_R01`; note: `verify` is a 128-step / ~2s smoke check only, not a full-lap finish test—validate completion via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
+        "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to confirm the official starter passes pre-flight, then immediately create a dedicated workspace for me (e.g., `./my_submission`), initialize my own starter sampler (`sampler.mjs`) and initial exportable model / training script (exporting `model.onnx` without locking me into one fixed paradigm), and run the full initial loop through `prepare`, `verify`, and a full-race replay check (focus exclusively on mastering Village Expressway `village_R01` first—do not proactively push me onto multiple tracks until I ask to expand; if official tracks aren't unpacked yet, run the demo track first and then focus on `village_R01`; note: `verify` is a 128-step / ~2s smoke check only, not a full-lap finish test—validate completion via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
         "4. Launch the Local Training Control Panel & 3D Replay Studio via `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/ — note built-in `train` is a minimal workflow scaffold rather than a competitive baseline; the dashboard also auto-discovers custom PyTorch `metrics.jsonl` runs and marks karts missing `model.1s` as (white-box) when local art is configured) so I can inspect curves and 3D laps directly;",
         `5. Once the initial loop passes, stay focused on mastering and speeding up Village Expressway \`village_R01\` first (do not proactively recommend training across multiple tracks until I ask to expand); use the local replay results to briefly explain the sampler input and model output boundaries and give me concrete, actionable improvement suggestions across feature sampling, model architecture, training strategy (without prescribing one single algorithm), and step latency. Also guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux). Before uploading any submission, ALWAYS ask me to choose between "Standard upload (unencrypted, scored immediately)" and "Hardware-encrypted upload (nobody—not even the organizers—can inspect, copy, or repurpose your model; scored in a scheduled daily 24-hour batch at 20:00 UTC+8; note: Stage 0 warmup accepts Standard uploads only, and the Hardware-encrypted channel opens in Stage 1)"—do not choose a default for me.`,
       ].join("\n"),
@@ -1909,8 +1915,16 @@ const EN_BUNDLE = Object.freeze({
         limit: "7 key control signals (up, down, left, right, drift, nitro, Exceed); optional multi-tensor recurrent hidden state pairs (for memory models such as GRU / LSTM; up to 64 KB total)",
       },
       {
+        item: "Key Interval",
+        limit: "How often the model decides its keys: any whole multiple of 8 ms (8ms / 16ms / 32ms …; smaller numbers mean faster reactions, but harder training)",
+      },
+      {
         item: "Compute & Size Caps",
-        limit: "Sampler + inference share one budget: 99% of steps ≤ 5 ms; any single step over 15 ms is terminated outright (no separate caps for sampling vs. inference); track precompute ≤ 5 s / static cache ≤ 128 MB (optional precompute.onnx ≤ 5B multiply-adds once); standard ONNX model ≤ 100M multiply-adds/step; 1 GB sandbox RAM, compressed package ≤ 64 MB, no .py/.pt scripts or custom kart parameters",
+        limit: "Sampler + inference share one budget, counted per decision (the same standard for 8ms entries): 99% of decisions ≤ 5 ms; any single decision over 15 ms is terminated outright (no separate caps for sampling vs. inference); track precompute ≤ 5 s / static cache ≤ 128 MB (optional precompute.onnx ≤ 5B multiply-adds once); standard ONNX model ≤ 100M multiply-adds per decision; 1 GB sandbox RAM, compressed package ≤ 64 MB, no .py/.pt scripts or custom kart parameters",
+      },
+      {
+        item: "Celebrity Invitational",
+        limit: "Picks the strongest AI from each of 8ms, 16ms, and 32ms. Because this is a live online match, the AI must run in real time: passing the latency cap above alone is not enough—models that cannot keep up in real time cannot enter",
       },
     ],
     submitGuide: {
@@ -2116,7 +2130,7 @@ const EN_BUNDLE = Object.freeze({
         {
           num: "01",
           title: "24-Field Full-State · Any Frequency",
-          body: "Records full float pose/quaternion/3D velocity, 7-key input mask, drift gauge, nitro slots, mini/double-boost windows, and Nitro Exceed; supports 16 ms competition ticks as well as 60 Hz, 100 Hz, or variable-dt captures auto-aligned by timestamp.",
+          body: "Records full float pose/quaternion/3D velocity, 7-key input mask, drift gauge, nitro slots, mini/double-boost windows, and Nitro Exceed; supports 8 ms competition ticks as well as 60 Hz, 100 Hz, or variable-dt captures auto-aligned by timestamp.",
         },
         {
           num: "02",
@@ -2253,7 +2267,7 @@ const KO_BUNDLE = Object.freeze({
         title: "스타 인비테이셔널 (인간 vs AI)",
         lead: "코딩도 설치도 없이 개막 60일차에 최상위 AI와 실시간 대결을 펼칩니다.",
         points: [
-          "개막 60일차 실시간 인간 vs AI 대결 — AI에도 사람 수준 입력 상한 적용",
+          "개막 60일차 실시간 인간 vs AI 대결 — 인간급부터 초인급까지 각 단계 최강 AI가 함께 출전",
           "10초 이메일 익명 신청 — 일반·프로 선수 모두 환영",
           "좋아하는 프로 선수나 스트리머에게도 대회를 공유해 주세요",
         ],
@@ -2329,7 +2343,7 @@ const KO_BUNDLE = Object.freeze({
       dateSuffix: " (UTC+8, 단계 0이 연장되면 함께 순연)",
       countdownPending: (d, h) => (d > 0 ? `개최까지 ${d}일 ${h}시간 남음` : h > 0 ? `개최까지 ${h}시간 남음` : "곧 개최"),
       countdownReached: "개막 60일차 개최 기간 도달",
-      body: "웹에서 '스타 인비테이셔널'로 신청하면 참가할 수 있으며, 좋아하는 프로 선수에게도 공유해 주세요. 정원과 방식은 아직 커뮤니티에서 논의 중입니다. 공정성을 위해 AI도 사람과 같은 관측 및 키 입력 속도 상한을 따릅니다.",
+      body: "웹에서 '스타 인비테이셔널'로 신청하면 참가할 수 있으며, 좋아하는 프로 선수에게도 공유해 주세요. 정원과 방식은 아직 커뮤니티에서 논의 중입니다. 출전 AI는 인간급부터 초인급 조작까지 단계별로 최강 모델이 나섭니다.",
       ctaRegister: "스타 인비테이셔널 참가 신청 →",
     },
     scheduleStatus: {
@@ -2485,7 +2499,7 @@ const KO_BUNDLE = Object.freeze({
     registerFieldBioHuman: "개인 소개 (선택)",
     registerFieldBioPlaceholder: "예: 로컬 강화학습 / 모방학습 에이전트 (최대 160자)",
     registerFieldBioHumanPlaceholder: "예: 주력 트랙, 과거 기록 또는 자주 플레이하는 모드 (최대 160자, 선택)",
-    registerFieldRules: "제출 및 참가 내용이 대회 규정, 연산·입력 빈도 제한 및 공정 경쟁 규칙을 준수함을 확인합니다",
+    registerFieldRules: "제출 및 참가 내용이 대회 규정과 모델 연산량 상한을 준수함을 확인합니다",
     registerSubmitBtn: "등록 및 업로드 토큰 발급",
     registerSubmitBtnHuman: "스타 인비테이셔널 참가 신청 제출",
     registerSubmittingBtn: "등록 중…",
@@ -2523,7 +2537,6 @@ const KO_BUNDLE = Object.freeze({
     warmupOwnTimeTag: "본인만 공개",
     colRating: "레이팅",
     colTag: "태그",
-    colPoolStatus: "상태",
     emptyBeforeAllTt: "단계 0 토론 및 워밍업 기간이 곧 시작됩니다 — 시작과 함께 익명 워밍업 타임어택이 열립니다 (이 페이지에서 사전 등록 가능)",
     emptyWarmupTt: "단계 0 익명 워밍업 타임어택 순위표 개방 중 · 등록 기록 없음",
     emptyStage0Battle: "단계 1 정식 개막 후 오픈 (32강 상시 시트 · 매일 20:00 (UTC+8) 4라운드 자동 대결)",
@@ -2661,7 +2674,7 @@ const KO_BUNDLE = Object.freeze({
       title: "스타 인비테이셔널 · 인간 vs AI 실시간 대결",
       countdownPending: (d, h) => (d > 0 ? `개최까지 ${d}일 ${h}시간 남음` : h > 0 ? `개최까지 ${h}시간 남음` : "곧 개최"),
       countdownReached: "개막 60일차 개최 기간 도달",
-      note: "스타 인비테이셔널로 신청하고 좋아하는 프로 선수에게도 공유해 주세요(정원·방식은 아직 논의 중). AI도 사람과 마찬가지로 아래의 관측·입력 속도 제한을 따릅니다.",
+      note: "스타 인비테이셔널로 신청하고 좋아하는 프로 선수에게도 공유해 주세요(정원·방식은 아직 논의 중). 출전 AI는 인간급부터 초인급 조작까지 단계별로 최강 모델이 나섭니다.",
       cta: "스타 인비테이셔널 참가 신청 →",
     },
     whatTitle: "5개 상시 종목",
@@ -2748,11 +2761,11 @@ const KO_BUNDLE = Object.freeze({
     coreRules: [
       {
         title: "물리 기준 · 종목 및 모델 자유 선택",
-        body: "타임어택에서 모델은 16밀리초마다 누를 키를 결정하며, 기본 속도 채널과 니트로 익시드를 사용합니다. 합법 카트는 자유롭게 고를 수 있지만 파라미터는 수정할 수 없습니다. 종목·트랙별로 서로 다른 모델과 카트를 자유롭게 선택할 수 있습니다(제출 1건당 카트 1대·주 모델 1개, AI와 TAS는 분리 기록).",
+        body: "경기는 모든 차량이 8밀리초마다 한 걸음씩 진행되며, AI는 키를 바꾸는 간격(키 결정 주기)을 직접 고릅니다. 현재 최단 8밀리초부터 16밀리초, 32밀리초 이상까지 선택할 수 있고, 간격이 짧을수록 인간급에서 초인급까지 더 빠르게 조작합니다. 기본 속도 채널과 니트로 익시드를 사용합니다. 합법 카트는 자유롭게 고를 수 있지만 파라미터는 수정할 수 없습니다. 종목·트랙별로 서로 다른 모델과 카트를 자유롭게 선택할 수 있습니다(제출 1건당 카트 1대·주 모델 1개, 같은 팀이 서로 다른 키 결정 주기로 낸 최고 AI 기록은 각각 별도로 올라가 서로 덮어쓰지 않으며 AI와 TAS는 분리 기록).",
       },
       {
-        title: "대결 입력 속도 제한",
-        body: "8인 대결과 스타 인비테이셔널은 도로를 실시간으로 보고 그 자리에서 반응하는 AI만 허용되며(미리 입력을 외워 재생하는 TAS는 출전 불가) 초당 최대 60회 관측·32 ms마다 최대 1회의 키 입력 상한(잠정, 단계 0 확정)이 적용됩니다.",
+        title: "대결 출전 규칙",
+        body: "8인 대결과 스타 인비테이셔널은 도로를 실시간으로 보고 그 자리에서 반응하는 AI만 출전할 수 있습니다(미리 입력을 외워 재생하는 TAS는 출전 불가). 8인 대결에서는 키 결정 주기가 다른 AI도 같은 경기에 함께 출전해 팀당 1대씩 32강 상시 시트를 두고 겨루며, 순위표의 '태그' 열에 각 차량의 주기(예: 8ms, 16ms, 32ms)가 표시됩니다.",
       },
       {
         title: "32강 대결 승강전",
@@ -2831,7 +2844,7 @@ const KO_BUNDLE = Object.freeze({
     tabHuman: "스타 인비테이셔널 (노코드)",
     humanGuide: {
       title: "노코드 참여: 스타 인비테이셔널 & 관전",
-      sub: "코딩이나 설치 없이 참가 신청, 공정 규칙, 개막 60일차 경기 안내까지 한눈에 확인하세요.",
+      sub: "코딩이나 설치 없이 참가 신청, 맞붙게 될 AI, 개막 60일차 경기 안내까지 한눈에 확인하세요.",
       steps: [
         {
           step: "01",
@@ -2840,8 +2853,8 @@ const KO_BUNDLE = Object.freeze({
         },
         {
           step: "02",
-          title: "공정한 인간 vs AI 규칙 (AI 입력 속도 제한)",
-          body: "개막 60일차 온라인 실시간 대결에서 AI도 똑같이 제한을 따릅니다: 초당 최대 60회까지만 상황을 관측하고 키 입력은 32 ms마다 최대 1회만 바꿀 수 있어(잠정, 60 FPS 기준 2프레임당 최대 1회 조작) 순수 주행 라인과 드리프트 실력으로 승부합니다.",
+          title: "나의 상대: 인간급부터 초인급 조작의 최강 AI",
+          body: "개막 60일차 온라인 실시간 인간 vs AI 대결입니다. 출전 AI는 인간급부터 초인급 조작까지 단계별로 최강 모델이 나섭니다.",
         },
         {
           step: "03",
@@ -2873,7 +2886,7 @@ const KO_BUNDLE = Object.freeze({
         "ReKart Arena 로컬 훈련 환경을 빠르게 구축하고 나만의 첫 커스텀 제출을 초기화해 초기 루프를 끝까지 실행해 주세요:",
         `1. 저장소 ${cfg.githubUrl} 를 로컬에 클론하고 루트 README.md, arena/README.md, arena/SUBMISSION-GUIDE.md(클라이언트 호환 안내 및 전체 init / prepare / verify / pack / upload 명령 흐름 포함)를 확인해 주세요.`,
         "2. 로컬 Node.js 환경을 점검하고 먼저 `node arena/cli/rekart-arena.mjs init --demo` 로 데모 데이터를 초기화한 뒤, 호환되는 클래식 PC 클라이언트가 설치되어 있는지 물어봐 주세요. 아직 없다면 루트 README.md 상단의 호환 안내에 따라 정확한 무료 클래식 PC 버전 게임명을 알려주고 공식 배급사 웹사이트에서 직접 다운로드·설치하도록 안내해 주세요(신작/모바일 버전과 구분). 설치 후 `arena/byoa/BYOA-SCHEMA.md` 절차 및 커뮤니티 토론 채널 도움 안내도 함께 해 주세요.",
-        "3. 먼저 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 로 공식 스타터 사전 점검을 확인한 뒤, 곧바로 내 전용 작업 폴더(예: `./my_submission`)를 만들고 로컬 환경에 맞춰 나만의 초기 샘플러(`sampler.mjs`)와 내보내기 가능한 초기 모델/훈련 스크립트(`model.onnx` 출력, 향후 알고리즘 방향은 제한하지 않음)를 초기화해 `prepare` 조립, `verify` 점검, 전체 주행 리플레이 검증까지 한 번에 돌려 주세요(기본적으로 빌리지 고가의 질주 `village_R01` 한 트랙에만 집중해 주세요—내가 요청하기 전에는 여러 트랙 주행을 먼저 권하지 말고 한 트랙부터 완성한 뒤 확장합니다. 공식 트랙이 아직 준비되지 않았다면 데모 트랙으로 먼저 루프를 통과한 뒤 `village_R01` 에 집중해 주세요. 참고: `verify`는 128스텝·약 2초 스모크 테스트이며 완주 검증이 아닙니다. `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json` 으로 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
+        "3. 먼저 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 로 공식 스타터 사전 점검을 확인한 뒤, 곧바로 내 전용 작업 폴더(예: `./my_submission`)를 만들고 로컬 환경에 맞춰 나만의 초기 샘플러(`sampler.mjs`)와 내보내기 가능한 초기 모델/훈련 스크립트(`model.onnx` 출력, 향후 알고리즘 방향은 제한하지 않음)를 초기화해 `prepare` 조립, `verify` 점검, 전체 주행 리플레이 검증까지 한 번에 돌려 주세요(기본적으로 빌리지 고가의 질주 `village_R01` 한 트랙에만 집중해 주세요—내가 요청하기 전에는 여러 트랙 주행을 먼저 권하지 말고 한 트랙부터 완성한 뒤 확장합니다. 공식 트랙이 아직 준비되지 않았다면 데모 트랙으로 먼저 루프를 통과한 뒤 `village_R01` 에 집중해 주세요. 참고: `verify`는 128스텝·약 2초 스모크 테스트이며 완주 검증이 아닙니다. `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json` 으로 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
         "4. 훈련 진행률과 3D 리플레이를 바로 확인할 수 있도록 로컬 훈련 제어판 `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/)를 실행해 주세요(내장 `train`은 경쟁용 기준선이 아닌 최소 워크플로우 스캐폴드이며, 커스텀 PyTorch `metrics.jsonl`과 로컬 언팩 아트 기반 3D 리플레이를 지원하고 `model.1s`가 없는 카트는 드롭다운에 화이트박스로 표시됩니다).",
         `5. 초기 루프가 통과하면 우선 빌리지 고가의 질주 \`village_R01\` 한 트랙을 완벽히 익히고 기록을 단축하는 데 집중해 주세요(내가 요청하기 전에는 여러 트랙 주행을 먼저 권하지 마세요). 방금 나온 로컬 리플레이 결과를 바탕으로 샘플러 입력과 모델 출력 경계를 간략히 설명하고, 피처 샘플링·모델 구조·훈련 전략(단일 알고리즘을 강제하지 않음)·추론 지연 최적화 관점에서 구체적이고 바로 실행할 수 있는 개선 제안을 해 주세요. 아울러 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내해 주세요(Windows/macOS/Linux 자동 인식). 업로드를 실행하기 전에는 반드시 저에게 「표준 제출(암호화 없음, 즉시 채점)」과 「하드웨어 암호화 제출(주최측을 포함한 누구도 모델을 열람·복제·전용 불가, 매일 20:00 UTC+8 24시간 주기 일괄 채점; 참고: 단계 0 워밍업 기간에는 표준 제출만 열려 있으며 하드웨어 암호화 채널은 단계 1에 개방됩니다)」 중 어떤 방식을 쓸지 먼저 물어보고 확인을 받아 주세요(임의로 기본값을 선택하지 마세요).`,
       ].join("\n"),
@@ -2953,8 +2966,16 @@ const KO_BUNDLE = Object.freeze({
         limit: "7비트 키 제어 신호(전진, 후진, 좌, 우, 드리프트, 부스터, 익시드); 선택적 다중 텐서 순환 은닉 상태 쌍(기억을 쓰는 GRU / LSTM 같은 모델용, 합계 64 KB 이하)",
       },
       {
+        item: "키 결정 주기",
+        limit: "키를 결정하는 간격: 8밀리초의 양의 정수배(8ms / 16ms / 32ms …, 숫자가 작을수록 반응은 빠르지만 훈련은 더 어려워짐)",
+      },
+      {
         item: "연산 · 용량 상한",
-        limit: "샘플링 + 추론은 하나의 예산으로 합산: 스텝의 99%가 5 ms 이하, 한 스텝이 15 ms를 넘으면 즉시 종료(샘플링·추론 각각의 별도 상한 없음); 트랙 사전 계산 ≤ 5초 / 정적 캐시 ≤ 128 MB(선택 precompute.onnx 1회 최대 50억 곱셈-덧셈); 주 ONNX 모델 스텝당 1억 곱셈-덧셈 이하; 샌드박스 메모리 1 GB, 전체 패키지 64 MB 이하, .py/.pt 스크립트 및 임의 차량 파라미터 제출 불가",
+        limit: "샘플링 + 추론은 하나의 예산으로 합산하며 결정마다 동일하게 적용(8ms 주기도 같은 기준): 결정의 99%가 5 ms 이하, 한 결정이 15 ms를 넘으면 즉시 종료(샘플링·추론 각각의 별도 상한 없음); 트랙 사전 계산 ≤ 5초 / 정적 캐시 ≤ 128 MB(선택 precompute.onnx 1회 최대 50억 곱셈-덧셈); 주 ONNX 모델은 결정당 1억 곱셈-덧셈 이하; 샌드박스 메모리 1 GB, 전체 패키지 64 MB 이하, .py/.pt 스크립트 및 임의 차량 파라미터 제출 불가",
+      },
+      {
+        item: "스타 인비테이셔널",
+        limit: "8ms·16ms·32ms 각 주기별 최강 AI가 출전합니다. 온라인 실시간 경기이므로 AI가 실시간으로 동작해야 합니다. 위 행의 지연 상한만 통과해서는 부족하며, 실시간 속도를 따라오지 못하는 모델은 출전할 수 없습니다",
       },
     ],
     submitGuide: {
@@ -3160,7 +3181,7 @@ const KO_BUNDLE = Object.freeze({
         {
           num: "01",
           title: "24개 전체 물리 필드 · 임의 주파수",
-          body: "부동소수점 위치·사원수·3D 속도, 7키 입력 마스크, 드리프트 게이지, 부스터 슬롯, 순부/더블부스터 창 및 니트로 익시드를 기록하며 16ms뿐 아니라 60Hz·100Hz·가변 스텝도 타임스탬프 기준 자동 정렬 비교합니다.",
+          body: "부동소수점 위치·사원수·3D 속도, 7키 입력 마스크, 드리프트 게이지, 부스터 슬롯, 순부/더블부스터 창 및 니트로 익시드를 기록하며 8ms뿐 아니라 60Hz·100Hz·가변 스텝도 타임스탬프 기준 자동 정렬 비교합니다.",
         },
         {
           num: "02",

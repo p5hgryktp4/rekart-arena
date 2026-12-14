@@ -224,6 +224,7 @@ export function formatReplayArtifactFrame(packedReplays = [], nonce = "") {
   const markers = buildReplayFrameMarkers(nonce);
   const selected = [];
   let runningBytes = 128; // JSON envelope overhead
+  let runningJsonBytes = 0;
   let truncated = false;
 
   for (const item of packedReplays) {
@@ -234,12 +235,20 @@ export function formatReplayArtifactFrame(packedReplays = [], nonce = "") {
       ksvxGzipBase64: item.ksvxGzipBase64,
     };
     const itemBytes = Buffer.byteLength(JSON.stringify(wireItem), "utf8") + 2;
-    if (runningBytes + itemBytes > MAX_REPLAY_FRAME_BYTES) {
+    const itemJsonBytes =
+      Number.isFinite(Number(item.ksvxBytes)) && Number(item.ksvxBytes) > 0
+        ? Math.trunc(Number(item.ksvxBytes))
+        : 0;
+    if (
+      runningBytes + itemBytes > MAX_REPLAY_FRAME_BYTES ||
+      (itemJsonBytes > 0 && runningJsonBytes + itemJsonBytes > MAX_CUMULATIVE_KSVX_JSON_BYTES)
+    ) {
       truncated = true;
       break;
     }
     selected.push(wireItem);
     runningBytes += itemBytes;
+    runningJsonBytes += itemJsonBytes;
   }
   if (selected.length === 0) return "";
 

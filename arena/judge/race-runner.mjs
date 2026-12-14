@@ -3,7 +3,8 @@
  *
  * Orchestrates:
  *   1. Single-track & multi-track Offline Time Trial with Hardest-First Fail-Fast
- *      (`scheduler.mjs`), unified `16 ms` (`62.5 Hz`) physics step & V1 Exceed 7-bit control mask.
+ *      (`scheduler.mjs`), unified `8 ms` (`125 Hz`) physics step, per-car decision stride
+ *      (default `16 ms`, multiples of `8 ms` in `8..496 ms`) & V1 Exceed 7-bit control mask.
  *   2. Multi-AI Battle (up to 8 isolated 1-Car-1-Sandbox OS processes stepping in
  *      lockstep via `createArenaEngine`), symmetric grid-slot rotation, and
  *      Plackett-Luce / Elo rating updates (`matchmaker.mjs`).
@@ -22,13 +23,18 @@ import { fileURLToPath } from "node:url";
 
 import {
   ARENA_CONTROL_BITS,
+  ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_ENGINE_IDS,
+  ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
   assertSameEngineLeaderboard,
   assertSupportedArenaEngineId,
   buildReadOnlyVehicleSpec,
+  computeArenaDecisionStride,
   createArenaEngine,
+  isValidArenaModelStepDtMs,
+  normalizeArenaModelStepDtMs,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
@@ -723,7 +729,7 @@ async function createConfiguredCarEngine({
       kartsimPath,
       kartsimModule,
     });
-    await engine.init();
+    await engine.init({ stepDtMs: ARENA_PHYSICS_STEP_DT_MS });
     await engine.loadTrack(track);
     const rawResolvedKart = kart || { id: "demo_kart", ...loadDefaultRekartPhysAssets().demoKart };
     const resolvedKart = resolveOfficialKartRuntimeSpec(
@@ -893,22 +899,18 @@ function checkCarFinished(frame, distanceMeters, track) {
   return false;
 }
 
-function resolveRacerDeclaredTas(racer) {
-  if (!racer || typeof racer !== "object") return false;
-  if (typeof racer.declaredTas === "boolean") {
-    return racer.declaredTas;
-  }
+function readRacerManifestObject(racer) {
+  if (!racer || typeof racer !== "object") return null;
   const spec = racer.botSpec;
-  if (!spec || typeof spec !== "object") return false;
+  if (!spec || typeof spec !== "object") return null;
 
   try {
     if (spec.kind === "submission-dir") {
       const rawDir = String(spec.dirPath || spec.path || "").trim();
-      if (!rawDir) return false;
+      if (!rawDir) return null;
       const manifestPath = path.join(path.resolve(rawDir), "manifest.json");
-      if (!fs.existsSync(manifestPath)) return false;
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-      return Boolean(manifest && manifest.declaredTas === true);
+      if (!fs.existsSync(manifestPath)) return null;
+      return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     }
 
     if (spec.kind === "submission-zip") {
@@ -931,7 +933,7 @@ function resolveRacerDeclaredTas(racer) {
           localZipCopy = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
         }
       }
-      if (!localZipCopy || localZipCopy.byteLength === 0) return false;
+      if (!localZipCopy || localZipCopy.byteLength === 0) return null;
       try {
         const rawEntries = unzipSync(localZipCopy);
         let manifestBytes = rawEntries["manifest.json"] || null;
@@ -944,24 +946,68 @@ function resolveRacerDeclaredTas(racer) {
             manifestBytes = rawEntries[nestedKeys[0]];
           }
         }
-        if (!manifestBytes) return false;
-        const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
-        return Boolean(manifest && manifest.declaredTas === true);
+        if (!manifestBytes) return null;
+        return JSON.parse(Buffer.from(manifestBytes).toString("utf8"));
       } finally {
         localZipCopy.fill(0);
       }
     }
   } catch {
-    return false;
+    return null;
   }
 
-  return false;
+  return null;
+}
+
+function resolveRacerDeclaredTas(racer) {
+  if (!racer || typeof racer !== "object") return false;
+  if (typeof racer.declaredTas === "boolean") {
+    return racer.declaredTas;
+  }
+  const manifest = readRacerManifestObject(racer);
+  return Boolean(manifest && manifest.declaredTas === true);
+}
+
+function resolveRacerDecisionStepDtMs(racer, physicsStepDtMs = ARENA_PHYSICS_STEP_DT_MS) {
+  if (!racer || typeof racer !== "object") return physicsStepDtMs;
+  if (racer.decisionStepDtMs !== undefined) {
+    if (!isValidArenaModelStepDtMs(racer.decisionStepDtMs)) {
+      throw new Error(
+        `Invalid racer.decisionStepDtMs (${racer.decisionStepDtMs}): must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+      );
+    }
+    return Math.trunc(Number(racer.decisionStepDtMs));
+  }
+  if (racer.stepDtMs !== undefined) {
+    if (!isValidArenaModelStepDtMs(racer.stepDtMs)) {
+      throw new Error(
+        `Invalid racer.stepDtMs (${racer.stepDtMs}): must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+      );
+    }
+    return Math.trunc(Number(racer.stepDtMs));
+  }
+  const spec = racer.botSpec && typeof racer.botSpec === "object" ? racer.botSpec : null;
+  if (spec && (spec.kind === "submission-dir" || spec.kind === "submission-zip")) {
+    const manifest = readRacerManifestObject(racer);
+    if (manifest && manifest.stepDtMs !== undefined) {
+      if (!isValidArenaModelStepDtMs(manifest.stepDtMs)) {
+        throw new Error(
+          `Invalid submission manifest.stepDtMs (${manifest.stepDtMs}): must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+        );
+      }
+      return Math.trunc(Number(manifest.stepDtMs));
+    }
+    return ARENA_DEFAULT_DECISION_STEP_DT_MS;
+  }
+  // Builtin synthetic test bots without an explicit decisionStepDtMs step at the loop's physics step
+  return physicsStepDtMs;
 }
 
 /**
  * Execute a multi-car (1..8) lockstep race with 1-Car-1-Sandbox process isolation,
- * real `createArenaEngine` physics (`16 ms`), optional Plackett-Luce rating update,
- * real `.ksv` export, and hardcoded `whitelistEgress` filtering.
+ * unified `8 ms` (`125 Hz`) physics frames + per-car self-chosen decision stride
+ * (`decisionStepDtMs` = positive multiple of `8 ms`, default `16 ms` for model submissions),
+ * optional Plackett-Luce rating update, real `.ksv` / `.ksvx` export, and hardcoded `whitelistEgress`.
  */
 export async function runBattleMatch({
   runId = `run_${Date.now()}`,
@@ -969,7 +1015,7 @@ export async function runBattleMatch({
   boardKey = "battle_pool",
   track = null,
   racers = [],
-  stepDtMs = ARENA_STEP_DT_MS,
+  stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
   maxSteps = arenaDurationMsToSteps(2880, stepDtMs),
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 40,
@@ -1074,6 +1120,9 @@ export async function runBattleMatch({
             ? kartMeta.halfExtents.slice(0, 3)
             : [0.754264, 1.095991, 0.42];
 
+      const decisionStepDtMs = resolveRacerDecisionStepDtMs(r, stepDtMs);
+      const decisionStride = computeArenaDecisionStride(decisionStepDtMs, stepDtMs);
+
       carStates.push({
         index: i,
         slotIndex,
@@ -1081,6 +1130,12 @@ export async function runBattleMatch({
         teamId: String(r.teamId || r.racerId || `team_${i}`),
         kartId: String(r.kartId || "demo_kart"),
         driverId: String(r.driverId || "demo_driver"),
+        decisionStepDtMs,
+        decisionStride,
+        lastActionMask: 0,
+        decisionMasks: [],
+        decisionPositions: [],
+        decisionStepsExecuted: 0,
         engine,
         mp,
         kartMeta,
@@ -1115,7 +1170,8 @@ export async function runBattleMatch({
       engineId === ARENA_ENGINE_IDS.PRIMARY && primaryMp && carStates.length > 1
     );
 
-    // Lockstep simulation loop at unified 16 ms step.
+    // Lockstep simulation loop at unified physics frame (`stepDtMs`, default 8 ms / 125 Hz)
+    // with per-car decision stride (`decisionStride = decisionStepDtMs / stepDtMs`).
     for (let stepIdx = 0; stepIdx < maxSteps; stepIdx += 1) {
       const activeCars = carStates.filter((c) => !c.finished && !c.disqualified);
       if (activeCars.length === 0) break;
@@ -1132,23 +1188,34 @@ export async function runBattleMatch({
         halfExtents: c.halfExtents,
       }));
 
-      // Step all active car OS sandboxes concurrently (1-Car-1-Sandbox).
-      const results = await Promise.allSettled(
-        activeCars.map((c) => {
-          const opponents = publicFramesByCar.filter((p) => p.slotIndex !== c.slotIndex);
-          const sub = (c.sandbox && c.sandbox.subscribe) || {};
-          const dynamicWorld =
-            typeof c.engine.getDynamicWorld === "function"
-              ? c.engine.getDynamicWorld({
-                  includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
-                  includeMovableSurfaces: sub.movableSurfaces !== false,
-                  includeEventZones: sub.eventZones !== false,
-                  opponents,
-                })
-              : null;
-          return c.sandbox.step(c.currentFrame, opponents, dynamicWorld);
-        })
-      );
+      // Step ONLY active cars due for a decision on this physics frame concurrently (1-Car-1-Sandbox);
+      // non-decision physics frames hold each car's previous 7-bit mask with zero IPC overhead.
+      const decisionCars = activeCars.filter((c) => stepIdx % c.decisionStride === 0);
+      const decisionResults =
+        decisionCars.length > 0
+          ? await Promise.allSettled(
+              decisionCars.map((c) => {
+                const opponents = publicFramesByCar.filter((p) => p.slotIndex !== c.slotIndex);
+                const sub = (c.sandbox && c.sandbox.subscribe) || {};
+                const dynamicWorld =
+                  typeof c.engine.getDynamicWorld === "function"
+                    ? c.engine.getDynamicWorld({
+                        includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+                        includeMovableSurfaces: sub.movableSurfaces !== false,
+                        includeEventZones: sub.eventZones !== false,
+                        opponents,
+                      })
+                    : null;
+                // Insulate model from underlying physics step by passing its declared decisionStepDtMs
+                const modelFrame = { ...c.currentFrame, stepDtMs: c.decisionStepDtMs };
+                return c.sandbox.step(modelFrame, opponents, dynamicWorld);
+              })
+            )
+          : [];
+      const decisionOutcomeByCar = new Map();
+      for (let d = 0; d < decisionCars.length; d += 1) {
+        decisionOutcomeByCar.set(decisionCars[d], decisionResults[d]);
+      }
 
       // Update per-racer slipstream / draft state before physics integration so
       // `DRAFT` flows directly into `rekart_phys.wasm` via `callerDataProvider`.
@@ -1204,18 +1271,26 @@ export async function runBattleMatch({
       const steppedThisTick = [];
       for (let k = 0; k < activeCars.length; k += 1) {
         const c = activeCars[k];
-        const outcome = results[k];
-        let mask = 0;
-        if (outcome.status === "fulfilled") {
-          mask = outcome.value.mask;
-        } else {
-          const err = outcome.reason;
-          c.disqualified = true;
-          c.violation =
-            err instanceof SandboxViolationError
-              ? { code: err.code, message: err.message }
-              : { code: "SANDBOX_ERROR", message: String((err && err.message) || "unknown error") };
-          continue;
+        let mask = c.lastActionMask;
+        if (decisionOutcomeByCar.has(c)) {
+          const outcome = decisionOutcomeByCar.get(c);
+          if (outcome.status === "fulfilled") {
+            mask = outcome.value.mask;
+            c.lastActionMask = mask;
+            c.decisionStepsExecuted += 1;
+            if (includeTraceDiagnostics) {
+              c.decisionMasks.push(mask);
+              c.decisionPositions.push(c.currentFrame.position.slice());
+            }
+          } else {
+            const err = outcome.reason;
+            c.disqualified = true;
+            c.violation =
+              err instanceof SandboxViolationError
+                ? { code: err.code, message: err.message }
+                : { code: "SANDBOX_ERROR", message: String((err && err.message) || "unknown error") };
+            continue;
+          }
         }
 
         const nextFrame = c.engine.step(stepDtMs, mask);
@@ -1416,6 +1491,9 @@ export async function runBattleMatch({
               : (Number(c.currentFrame.lap) || 0)
           ),
       distanceMeters: Number(c.distanceMeters.toFixed(3)),
+      ...(isValidArenaModelStepDtMs(c.decisionStepDtMs)
+        ? { decisionStepDtMs: Math.trunc(Number(c.decisionStepDtMs)) }
+        : {}),
     }));
 
     const finishTimesMs = {};
@@ -1530,6 +1608,9 @@ export async function runBattleMatch({
         racerId: c.racerId,
         teamId: c.teamId,
         slotIndex: c.slotIndex,
+        decisionStepDtMs: c.decisionStepDtMs,
+        decisionStride: c.decisionStride,
+        decisionStepsExecuted: c.decisionStepsExecuted,
         finished: c.finished,
         disqualified: c.disqualified,
         violation: c.violation,
@@ -1546,6 +1627,8 @@ export async function runBattleMatch({
               resolvedStartPose: c.resolvedStartPose,
               actionMasks: c.masks.slice(1),
               positions: c.frames.slice(1).map((f) => f.position.slice()),
+              decisionMasks: c.decisionMasks.slice(),
+              decisionPositions: c.decisionPositions.slice(),
             }
           : {}),
       })),
@@ -1804,7 +1887,7 @@ export async function runTimeTrialEvent({
   racer = { racerId: "solo_bot", teamId: "solo_team", botSpec: { kind: "builtin", policy: "straight" } },
   attemptsPerTrack = 1,
   concurrency = 1,
-  stepDtMs = ARENA_STEP_DT_MS,
+  stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
   maxSteps = arenaDurationMsToSteps(2880, stepDtMs),
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 80,
@@ -2237,16 +2320,28 @@ export async function runTimeTrialEvent({
   }
 
   // Automatic TAS classification (tag-only; never alters or rejects Time Trial results).
+  // Evaluate at the model's decision cadence (`decisionMasks` @ `decisionStepDtMs`) so multi-rate models
+  // (8 ms / 16 ms / 32 ms) share the exact same 512 ms minimum duration & feedback thresholds.
   let tasAnalysis;
-  const nominalMasks =
-    firstNominalDiag && Array.isArray(firstNominalDiag.actionMasks)
+  const resolvedDecisionStepDtMs =
+    (firstNominalDiag && isValidArenaModelStepDtMs(firstNominalDiag.decisionStepDtMs)
+      ? Math.trunc(Number(firstNominalDiag.decisionStepDtMs))
+      : resolveRacerDecisionStepDtMs(racer, stepDtMs));
+  const useDecisionTrace = Boolean(
+    firstNominalDiag && Array.isArray(firstNominalDiag.decisionMasks) && firstNominalDiag.decisionMasks.length > 0
+  );
+  const nominalMasks = useDecisionTrace
+    ? firstNominalDiag.decisionMasks
+    : firstNominalDiag && Array.isArray(firstNominalDiag.actionMasks)
       ? firstNominalDiag.actionMasks
       : [];
-  const nominalPositions =
-    firstNominalDiag && Array.isArray(firstNominalDiag.positions)
+  const nominalPositions = useDecisionTrace && Array.isArray(firstNominalDiag.decisionPositions)
+    ? firstNominalDiag.decisionPositions
+    : firstNominalDiag && Array.isArray(firstNominalDiag.positions)
       ? firstNominalDiag.positions
       : [];
   const nominalFinished = Boolean(firstNominalDiag && firstNominalDiag.finished);
+  const tasEvalStepDtMs = useDecisionTrace ? resolvedDecisionStepDtMs : stepDtMs;
 
   if (declaredTas) {
     tasAnalysis = classifySubmissionTas({
@@ -2255,7 +2350,7 @@ export async function runTimeTrialEvent({
         masks: nominalMasks,
         positions: nominalPositions,
         finished: nominalFinished,
-        stepDtMs,
+        stepDtMs: tasEvalStepDtMs,
       },
       thresholds: tasThresholds,
     });
@@ -2322,15 +2417,26 @@ export async function runTimeTrialEvent({
     });
 
     const probeDiag = probeMatch.diagnostics.sandboxes[0] || null;
-    const probeMasks = probeDiag && Array.isArray(probeDiag.actionMasks) ? probeDiag.actionMasks : [];
-    const probePositions = probeDiag && Array.isArray(probeDiag.positions) ? probeDiag.positions : [];
+    const probeMasks = useDecisionTrace && probeDiag && Array.isArray(probeDiag.decisionMasks)
+      ? probeDiag.decisionMasks
+      : probeDiag && Array.isArray(probeDiag.actionMasks)
+        ? probeDiag.actionMasks
+        : [];
+    const probePositions = useDecisionTrace && probeDiag && Array.isArray(probeDiag.decisionPositions)
+      ? probeDiag.decisionPositions
+      : probeDiag && Array.isArray(probeDiag.positions)
+        ? probeDiag.positions
+        : [];
     const probeFinished = Boolean(probeDiag && probeDiag.finished);
     const probeDisqualified = Boolean(probeDiag && probeDiag.disqualified);
+    const nominalPhysicsLen = firstNominalDiag && Array.isArray(firstNominalDiag.actionMasks)
+      ? firstNominalDiag.actionMasks.length
+      : nominalMasks.length;
     const probeTruncated = Boolean(
       !probeFinished &&
       !probeDisqualified &&
       probeMaxSteps < firstTrackMaxSteps &&
-      nominalMasks.length > probeMaxSteps - 4
+      nominalPhysicsLen > probeMaxSteps - 4
     );
 
     tasAnalysis = classifySubmissionTas({
@@ -2339,14 +2445,14 @@ export async function runTimeTrialEvent({
         masks: nominalMasks,
         positions: nominalPositions,
         finished: nominalFinished,
-        stepDtMs,
+        stepDtMs: tasEvalStepDtMs,
       },
       perturbedRun: {
         masks: probeMasks,
         positions: probePositions,
         finished: probeFinished,
         probeTruncated,
-        stepDtMs,
+        stepDtMs: tasEvalStepDtMs,
       },
       thresholds: tasThresholds,
     });
@@ -2357,7 +2463,7 @@ export async function runTimeTrialEvent({
         masks: nominalMasks,
         positions: nominalPositions,
         finished: nominalFinished,
-        stepDtMs,
+        stepDtMs: tasEvalStepDtMs,
       },
       perturbedRun: null,
       thresholds: tasThresholds,
@@ -2400,6 +2506,9 @@ export async function runTimeTrialEvent({
           (acc, tr) => acc + (Number(tr.rawResult && tr.rawResult.distanceMeters) || 0),
           0
         ),
+        ...(isValidArenaModelStepDtMs(resolvedDecisionStepDtMs)
+          ? { decisionStepDtMs: resolvedDecisionStepDtMs }
+          : {}),
       },
     ],
     ratingDeltas: [],
@@ -2414,6 +2523,7 @@ export async function runTimeTrialEvent({
     attemptSummaries,
     tasAnalysis,
     trackReplays,
+    decisionStepDtMs: resolvedDecisionStepDtMs,
   };
 }
 
@@ -2428,7 +2538,7 @@ export async function runBattleRotationSeries({
   track = null,
   racers = [],
   roundCount = null,
-  stepDtMs = ARENA_STEP_DT_MS,
+  stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
   maxSteps = arenaDurationMsToSteps(2560, stepDtMs),
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 40,

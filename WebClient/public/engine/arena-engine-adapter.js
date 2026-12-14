@@ -10,7 +10,7 @@
  *                         `right = [1, 0, 0]`, `forward = [0, -1, 0]`, `up = [0, 0, 1]`, columns `[right, -forward, up]`)
  *   - Quaternion layout : `[w, x, y, z]` (identity `[1, 0, 0, 0]`, aligned with `rekart_phys`)
  *   - Control mask      : 7-bit mask (`0x7F`, `UP/DOWN/LEFT/RIGHT/SHIFT/CTRL/EXCEED_X`)
- *   - Unified step      : `16 ms` (`62.5 Hz`)
+ *   - Unified physics   : `8 ms` (`125 Hz`); model decision intervals are positive integer multiples of `8 ms` in `[8, 496]` (default `16 ms`)
  *
  * Zero external dependencies; runs identically in Node.js (headless CLI / TEE judge)
  * and browsers.
@@ -24,7 +24,79 @@ import {
 export const ARENA_ENGINE_CONTRACT_VERSION = 1;
 export const ARENA_PUBLIC_FRAME_SCHEMA = "rekart-arena-public-frame/v2";
 export const ARENA_VEHICLE_SPEC_SCHEMA = "rekart-arena-vehicle-spec/v1";
-export const ARENA_STEP_DT_MS = 16;
+/** Unified official Arena physics frame interval (8 ms / 125 Hz) shared by Time Trials & 8-Car Battles. */
+export const ARENA_PHYSICS_STEP_DT_MS = 8;
+/** Default backward-compatible closed-loop model decision interval (16 ms / 62.5 Hz). */
+export const ARENA_DEFAULT_DECISION_STEP_DT_MS = 16;
+/** Fastest currently permitted closed-loop model decision interval (8 ms / 125 Hz). */
+export const ARENA_MIN_MODEL_STEP_DT_MS = 8;
+/** Maximum permitted closed-loop model decision interval (62 * 8 = 496 ms <= 500 ms engine frame clamp). */
+export const ARENA_MAX_MODEL_STEP_DT_MS = 496;
+/** Backward-compatible 16 ms alias retained for starter templates and legacy 16 ms physics test vectors. */
+export const ARENA_STEP_DT_MS = ARENA_DEFAULT_DECISION_STEP_DT_MS;
+
+function parseStrictDecimalInt(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? value : NaN;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return NaN;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : NaN;
+  }
+  return NaN;
+}
+
+/**
+ * Validate whether `value` is a legal closed-loop model decision interval `stepDtMs`:
+ * positive integer multiple of `ARENA_PHYSICS_STEP_DT_MS` (8 ms) in `[8, 496]`.
+ */
+export function isValidArenaModelStepDtMs(value) {
+  const n = parseStrictDecimalInt(value);
+  return (
+    Number.isInteger(n) &&
+    n >= ARENA_MIN_MODEL_STEP_DT_MS &&
+    n <= ARENA_MAX_MODEL_STEP_DT_MS &&
+    n % ARENA_PHYSICS_STEP_DT_MS === 0
+  );
+}
+
+/**
+ * Normalize a model decision interval `stepDtMs`, returning `fallback` (default `16`) when omitted or invalid.
+ */
+export function normalizeArenaModelStepDtMs(value, fallback = ARENA_DEFAULT_DECISION_STEP_DT_MS) {
+  return isValidArenaModelStepDtMs(value) ? parseStrictDecimalInt(value) : fallback;
+}
+
+/**
+ * Compute how many unified `physicsStepDtMs` frames elapse per model decision call.
+ * Fails closed (throws RangeError) if inputs are not positive integers or if
+ * `decisionStepDtMs` is smaller than or not an exact multiple of `physicsStepDtMs`.
+ */
+export function computeArenaDecisionStride(
+  decisionStepDtMs = ARENA_DEFAULT_DECISION_STEP_DT_MS,
+  physicsStepDtMs = ARENA_PHYSICS_STEP_DT_MS
+) {
+  const phys = parseStrictDecimalInt(physicsStepDtMs);
+  if (!Number.isInteger(phys) || phys <= 0) {
+    throw new RangeError(`computeArenaDecisionStride: invalid physicsStepDtMs (${physicsStepDtMs})`);
+  }
+  const dec = parseStrictDecimalInt(decisionStepDtMs);
+  if (!Number.isInteger(dec) || dec <= 0 || dec < phys || dec % phys !== 0) {
+    throw new RangeError(
+      `computeArenaDecisionStride: decisionStepDtMs (${decisionStepDtMs}) must be a positive integer multiple of physicsStepDtMs (${phys})`
+    );
+  }
+  return dec / phys;
+}
+
+/** Format a decision interval as a compact badge string (e.g. `"8ms"`, `"16ms"`, `"32ms"`). */
+export function formatArenaDecisionStepLabel(decisionStepDtMs) {
+  const n = Number(decisionStepDtMs);
+  if (!Number.isInteger(n) || n <= 0) return "";
+  return `${n}ms`;
+}
 
 /**
  * Convert a wall/simulation duration in milliseconds to an integer step count

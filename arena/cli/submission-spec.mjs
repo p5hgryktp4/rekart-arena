@@ -9,13 +9,25 @@
 import path from "node:path";
 import {
   ARENA_CONTROL_BITS,
+  ARENA_DEFAULT_DECISION_STEP_DT_MS,
+  ARENA_MAX_MODEL_STEP_DT_MS,
+  ARENA_MIN_MODEL_STEP_DT_MS,
+  ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   ARENA_SUPPORTED_ENGINE_IDS,
   arenaDurationMsToSteps,
+  computeArenaDecisionStride,
   isSupportedArenaEngineId,
+  isValidArenaModelStepDtMs,
+  normalizeArenaModelStepDtMs,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
-export { arenaDurationMsToSteps };
+export {
+  arenaDurationMsToSteps,
+  computeArenaDecisionStride,
+  isValidArenaModelStepDtMs,
+  normalizeArenaModelStepDtMs,
+};
 import {
   extractInputTimelineFromKsvxCar,
 } from "../../WebClient/public/play/ksvx-codec.js";
@@ -34,7 +46,11 @@ export function isValidTeamSlug(slug) {
 }
 
 export const ARENA_LIMITS = Object.freeze({
-  STEP_DT_MS: ARENA_STEP_DT_MS, // 16 ms (62.5 Hz)
+  PHYSICS_STEP_DT_MS: ARENA_PHYSICS_STEP_DT_MS, // 8 ms (125 Hz) unified competition physics frame
+  DEFAULT_MODEL_STEP_DT_MS: ARENA_DEFAULT_DECISION_STEP_DT_MS, // 16 ms (62.5 Hz) default model decision interval
+  MIN_MODEL_STEP_DT_MS: ARENA_MIN_MODEL_STEP_DT_MS, // 8 ms (125 Hz)
+  MAX_MODEL_STEP_DT_MS: ARENA_MAX_MODEL_STEP_DT_MS, // 496 ms (62 * 8 ms <= 500 ms engine frame clamp)
+  STEP_DT_MS: ARENA_STEP_DT_MS, // 16 ms backward-compat alias (default model decision interval)
   CONTROL_MASK_BITS: 7,
   CONTROL_MASK: ARENA_CONTROL_BITS.MASK, // 0x7F (V1 Exceed enabled)
   SPEED_TIER: "official_default",
@@ -47,7 +63,7 @@ export const ARENA_LIMITS = Object.freeze({
   MAX_SANDBOX_MEMORY_BYTES: 1_073_741_824, // 1 GB per car sandbox
   MAX_SANDBOX_MEMORY_MB: 1024,
 
-  // Compute & unified end-to-end latency budgets (single-core CPU deterministic @ 16 ms / 62.5 Hz)
+  // Compute & unified end-to-end latency budgets (single-core CPU deterministic per decision step, identical across all intervals)
   MAX_SAMPLER_PRECOMPUTE_MS: 5000, // 5 s (includes optional precompute.onnx)
   MAX_MODEL_MACS: 100_000_000, // 100M MACs/step anti-DoS static guardrail
   MAX_PRECOMPUTE_MODEL_MACS: 5_000_000_000, // 5B MACs one-shot per track (bounded by 5 s timer)
@@ -843,12 +859,18 @@ export function validateManifest(manifest, opts = {}) {
     };
   }
 
-  // Optional step / speed / action space declarations must match official rules for closed-loop AI models
-  if (manifest.stepDtMs !== undefined && Number(manifest.stepDtMs) !== ARENA_LIMITS.STEP_DT_MS) {
-    errors.push({
-      code: "INVALID_STEP_DT",
-      message: `stepDtMs must be ${ARENA_LIMITS.STEP_DT_MS}, got ${manifest.stepDtMs}`,
-    });
+  // Closed-loop model decision interval `stepDtMs`: positive integer multiple of 8 ms in [8, 496] (default 16 ms).
+  // Explicit `null` is rejected for closed-loop models (only legal for variable-dt native TAS).
+  let modelStepDtMs = ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS;
+  if (manifest.stepDtMs !== undefined) {
+    if (!isValidArenaModelStepDtMs(manifest.stepDtMs)) {
+      errors.push({
+        code: "INVALID_STEP_DT",
+        message: `stepDtMs must be a positive integer multiple of ${ARENA_LIMITS.PHYSICS_STEP_DT_MS} in [${ARENA_LIMITS.MIN_MODEL_STEP_DT_MS}, ${ARENA_LIMITS.MAX_MODEL_STEP_DT_MS}], got ${manifest.stepDtMs}`,
+      });
+    } else {
+      modelStepDtMs = Math.trunc(Number(manifest.stepDtMs));
+    }
   }
 
   // Sampler descriptor
@@ -1101,7 +1123,10 @@ export function validateManifest(manifest, opts = {}) {
       obsBytes,
       hiddenStateBytes,
       declaredTas,
-      stepDtMs: ARENA_LIMITS.STEP_DT_MS,
+      stepDtMs: modelStepDtMs,
+      decisionStepDtMs: modelStepDtMs,
+      physicsStepDtMs: ARENA_LIMITS.PHYSICS_STEP_DT_MS,
+      decisionStride: computeArenaDecisionStride(modelStepDtMs, ARENA_LIMITS.PHYSICS_STEP_DT_MS),
       timingMode: "fixed",
       tasReplayPath: null,
       tasTrackId: null,

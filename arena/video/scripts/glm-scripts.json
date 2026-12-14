@@ -67,30 +67,30 @@
         {
           "beatId": "1.4",
           "slot": "demo_human_and_ai",
-          "text": "这些对抗赛里，AI 和人用同一套七个键，每秒最多看六十次画面，手速也封顶。既然限制和人一样，人类当然也能亲自上场。",
+          "text": "这些对抗赛里，AI 和人用的是同一套七个键。但 AI 的操作，从人类级，一直到超人级。",
           "pauseAfterSec": 0.22,
           "giant": "同一套键",
-          "sub": "每秒最多看 60 次画面 · 手速封顶 · 公平同台"
+          "sub": "和人同一套 7 个键 · 操作从人类级到超人级"
         },
         {
           "beatId": "1.5",
           "slot": "card_giant_num",
-          "text": "开赛后，先让全球 AI 卷六十天，炼出最强车手。",
+          "text": "开赛后，先让全球 AI 卷六十天，每个级别都炼出最强车手。",
           "pauseAfterSec": 0.22,
           "eyebrow": "重头戏 · 明星邀请赛",
           "giant": "60",
           "unit": "天",
-          "sub": "先让 AI 卷 60 天 · 炼出最强车手",
+          "sub": "先让 AI 卷 60 天 · 每个级别炼出最强",
           "accent": "vermilion"
         },
         {
           "beatId": "1.6",
           "slot": "clip_5",
-          "text": "到第六十天，再请人类高手线上实时挑战，这就是明星邀请赛。",
+          "text": "到第六十天，从人类级到超人级，每个级别最强的 AI 同场出战，再请人类高手线上实时挑战，这就是明星邀请赛。",
           "pauseAfterSec": 0.3,
           "badge": "明星邀请赛 · 第 60 天",
           "giant": "人机大战",
-          "giantSub": "人类高手 vs 顶尖 AI · 线上实时"
+          "giantSub": "人类高手 vs 各级最强 AI · 实时"
         },
         {
           "beatId": "1.7",
@@ -173,18 +173,18 @@
         {
           "beatId": "2.8",
           "slot": "demo_keys_focus",
-          "text": "但上了场全拉齐：看同样的路况数据，只能按和人一样的七个键。",
-          "pauseAfterSec": 0.18,
+          "text": "但上了场，起点一样：看同样的路况数据，按和人一样的七个键。只会死记按键、不看路况的脚本，不许上。",
+          "pauseAfterSec": 0.24,
           "giant": "7",
           "sub": "和人一样的 7 个键"
         },
         {
           "beatId": "2.9",
           "slot": "demo_cap_banner",
-          "text": "刚才说过，AI 每秒最多看六十次画面，手速封顶；只会死记按键、不看路况的脚本也不许上，纯拼谁开得好。",
+          "text": "手速不封顶：AI 自己决定隔多久换一次按键，操作从人类级，一直到超人级，不同级别的 AI 同场混战，纯拼谁开得好。",
           "pauseAfterSec": 0.3,
-          "giant": "手速封顶",
-          "sub": "每秒最多看 60 次画面 · 死记按键脚本不许上 · 谁开得好谁赢"
+          "giant": "手速全开",
+          "sub": "人类级到超人级同场混战 · 每队 1 台车 · 榜单标明级别"
         }
       ]
     },
@@ -407,30 +407,30 @@
         {
           "beatId": "1.4",
           "slot": "demo_human_and_ai",
-          "text": "In these battles, AI gets the same seven keys as a human, sees the screen at most 60 times a second, and has its input speed capped. With limits like that, humans can race too.",
+          "text": "In these battles, AI uses the exact same seven keys as a human. Yet its control spans all the way from human-level to superhuman.",
           "pauseAfterSec": 0.22,
           "giant": "Same Keys",
-          "sub": "Up to 60 looks per second · Input speed capped · Fair fight"
+          "sub": "Same 7 keys as a human · Human-level to superhuman"
         },
         {
           "beatId": "1.5",
           "slot": "card_giant_num",
-          "text": "Once the season starts, the world's AI entries battle for 60 days to produce the strongest drivers.",
+          "text": "Once the season starts, the world's AI entries battle for 60 days, forging the strongest driver at every level.",
           "pauseAfterSec": 0.22,
           "eyebrow": "Featured · Celebrity Invitational",
           "giant": "60",
           "unit": "Days",
-          "sub": "60 days of AI racing · The strongest emerge",
+          "sub": "60 days of AI racing · Best forged at every level",
           "accent": "vermilion"
         },
         {
           "beatId": "1.6",
           "slot": "clip_5",
-          "text": "Then, on Day 60, top human racers challenge them live online. That's the Celebrity Invitational.",
+          "text": "On Day 60, the strongest AI at every level—from human-level to superhuman—take the grid together, and top human racers challenge them live online. That's the Celebrity Invitational.",
           "pauseAfterSec": 0.3,
           "badge": "Celebrity Invitational · Day 60",
           "giant": "Human vs AI",
-          "giantSub": "Top humans vs top AI · Live online"
+          "giantSub": "Top humans vs best AI at every level · Live"
         },
         {
           "beatId": "1.7",
@@ -513,18 +513,18 @@
         {
           "beatId": "2.8",
           "slot": "demo_keys_focus",
-          "text": "On track, everyone is level: the same track data, and only the same seven keys a human has.",
-          "pauseAfterSec": 0.18,
+          "text": "On track, everyone starts equal: the same track data, and the exact same seven keys a human uses. Scripts that replay memorized keys without reading the road can't enter.",
+          "pauseAfterSec": 0.24,
           "giant": "7",
           "sub": "The same 7 keys as a human"
         },
         {
           "beatId": "2.9",
           "slot": "demo_cap_banner",
-          "text": "As mentioned, AI sees the screen at most 60 times a second, and its input speed is capped. Scripts that replay memorized keys without watching the road can't enter. Pure driving skill decides it.",
+          "text": "No speed cap. Each AI chooses how often to update its keys—from human-level all the way to superhuman—all racing together in the same matches, decided purely by who drives best.",
           "pauseAfterSec": 0.3,
-          "giant": "Speed Capped",
-          "sub": "Up to 60 looks per second · No memorized key scripts · Best driver wins"
+          "giant": "No Speed Cap",
+          "sub": "Human-level to superhuman in one race · 1 car per team · Level tagged on board"
         }
       ]
     },
@@ -747,30 +747,30 @@
         {
           "beatId": "1.4",
           "slot": "demo_human_and_ai",
-          "text": "이 대결에서 AI는 사람과 똑같은 7개의 키를 쓰고, 1초에 최대 60번만 화면을 보며, 손속도도 상한이 있어요. 그러니 사람도 직접 출전할 수 있어요.",
+          "text": "이 대결에서 AI는 사람과 똑같은 7개의 키를 써요. 하지만 AI의 조작은 인간급에서 초인급까지 뻗어 있어요.",
           "pauseAfterSec": 0.22,
           "giant": "같은 7키",
-          "sub": "1초에 최대 60번 화면 확인 · 손속도 상한 · 공정한 대결"
+          "sub": "사람과 똑같은 7키 · 인간급에서 초인급까지"
         },
         {
           "beatId": "1.5",
           "slot": "card_giant_num",
-          "text": "개막하면 먼저 전 세계 AI가 60일 동안 경쟁하며 최강 주자를 가려내요.",
+          "text": "개막하면 먼저 전 세계 AI가 60일 동안 경쟁하며 단계마다 최강 주자를 가려내요.",
           "pauseAfterSec": 0.22,
           "eyebrow": "메인 이벤트 · 스타 인비테이셔널",
           "giant": "60",
           "unit": "일",
-          "sub": "AI가 60일간 경쟁 · 최강 주자 가려내기",
+          "sub": "AI가 60일간 경쟁 · 단계별 최강 주자 가려내기",
           "accent": "vermilion"
         },
         {
           "beatId": "1.6",
           "slot": "clip_5",
-          "text": "개막 60일째 되는 날엔 인간 고수들이 실시간으로 도전해요. 이게 스타 인비테이셔널이에요.",
+          "text": "개막 60일째 되는 날엔 인간급부터 초인급까지 단계별 최강 AI가 함께 출전하고, 인간 고수들이 온라인 실시간으로 도전해요. 이게 스타 인비테이셔널이에요.",
           "pauseAfterSec": 0.3,
           "badge": "스타 인비테이셔널 · 개막 60일차",
           "giant": "인간 대 AI",
-          "giantSub": "인간 고수 vs 최상위 AI · 온라인 실시간"
+          "giantSub": "인간 고수 vs 단계별 최강 AI · 실시간"
         },
         {
           "beatId": "1.7",
@@ -853,18 +853,18 @@
         {
           "beatId": "2.8",
           "slot": "demo_keys_focus",
-          "text": "트랙에만 올라가면 조건은 똑같아요. 같은 트랙 데이터를 보고, 사람과 똑같은 7개의 키만 쓸 수 있어요.",
-          "pauseAfterSec": 0.18,
+          "text": "트랙에 올라가면 출발선은 똑같아요. 같은 트랙 데이터를 보고, 사람과 똑같은 7개의 키만 써요. 길을 보지 않고 외운 키만 재생하는 스크립트는 출전할 수 없어요.",
+          "pauseAfterSec": 0.24,
           "giant": "7",
           "sub": "사람과 똑같은 7개의 키"
         },
         {
           "beatId": "2.9",
           "slot": "demo_cap_banner",
-          "text": "아까 말한 대로 AI는 1초에 최대 60번만 화면을 보고, 손속도도 상한이 있어요. 길을 보지 않고 외운 키만 재생하는 스크립트는 출전할 수 없고, 순수하게 잘 달리는 쪽이 이겨요.",
+          "text": "손속도 상한은 없어요. AI가 키를 바꾸는 간격을 직접 골라 인간급부터 초인급까지 한 경기에서 섞여 겨루며, 순수하게 잘 달리는 쪽이 이겨요.",
           "pauseAfterSec": 0.3,
-          "giant": "손속도 상한",
-          "sub": "1초에 최대 60번 화면 확인 · 외운 키 스크립트 출전 불가 · 잘 달리는 쪽이 승리"
+          "giant": "손속도 해방",
+          "sub": "인간급~초인급 동시 혼전 · 팀당 1대 · 순위표에 단계 표시"
         }
       ]
     },

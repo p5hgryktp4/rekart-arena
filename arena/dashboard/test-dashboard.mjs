@@ -381,10 +381,10 @@ async function main() {
       `Expected coordinateFrame on recorded replay, got ${battleDocRes.json.coordinateFrame}`
     );
 
-    // Duration-derived step caps must stay scaled for 16 ms (19.2 s default / 16 min hard cap)
-    assert.equal(DEFAULT_REPLAY_MAX_STEPS, 1200);
-    assert.equal(DEFAULT_MAX_STEPS, 1200);
-    assert.equal(HARD_REPLAY_MAX_STEPS, 60000);
+    // Duration-derived step caps must stay scaled for unified 8 ms physics (19.2 s default / 16 min hard cap)
+    assert.equal(DEFAULT_REPLAY_MAX_STEPS, 2400);
+    assert.equal(DEFAULT_MAX_STEPS, 2400);
+    assert.equal(HARD_REPLAY_MAX_STEPS, 120000);
 
     const recGhost = await fetchJson(baseUrl, "/api/replays/record", {
       method: "POST",
@@ -404,7 +404,7 @@ async function main() {
     assert.equal(recGhost.json.carCount, 2);
     assert.equal(recGhost.json.durationMs, 1024);
 
-    // Invalid / non-finite step/duration payloads must fall back to default (800 steps = 12800ms), never collapse to 16 steps
+    // Invalid / non-finite step/duration payloads must fall back to default (1600 physics steps @ 8ms = 12800ms), never collapse to 16 steps
     const recFallback = await fetchJson(baseUrl, "/api/replays/record", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -418,9 +418,10 @@ async function main() {
     assert.equal(recFallback.status, 201, `Fallback record failed: ${recFallback.text}`);
     assert.ok(recFallback.json.durationMs > 1000, `Expected default fallback duration, got ${recFallback.json.durationMs}`);
 
-    // Confirm replay-panel.js browser script matches 18750-step / 5-min server cap (no stale 4000 truncation)
+    // Confirm replay-panel.js browser script matches 37500-step (5-min @ 8ms) server cap (no stale 18750 / 4000 truncation)
     const panelSrc = fs.readFileSync(path.join(__dirname, "replay-panel.js"), "utf8");
-    assert.equal(panelSrc.includes("Math.min(18750"), true, "replay-panel.js must allow up to 18750 steps");
+    assert.equal(panelSrc.includes("Math.min(37500"), true, "replay-panel.js must allow up to 37500 physics steps (5 min @ 8ms)");
+    assert.equal(panelSrc.includes("Math.min(18750"), false, "replay-panel.js must not retain stale 18750-step (16ms) cap");
     assert.equal(panelSrc.includes("Math.min(4000"), false, "replay-panel.js must not retain stale 4000-step cap");
 
     const battleKsvx = await fetchBytes(
@@ -436,8 +437,8 @@ async function main() {
     assert.equal("format" in parsedBattleKsvx, false);
     assert.equal("version" in parsedBattleKsvx, false);
     assert.equal(parsedBattleKsvx.timingMode, "fixed");
-    assert.equal(parsedBattleKsvx.stepDtMs, 16);
-    assert.equal(parsedBattleKsvx.sampleRateHz, 62.5);
+    assert.equal(parsedBattleKsvx.stepDtMs, 8);
+    assert.equal(parsedBattleKsvx.sampleRateHz, 125);
     assert.equal(parsedBattleKsvx.cars.length, 2);
 
     // Import exported KXB1 binary .ksvx back via POST /api/replays/import-ksvx

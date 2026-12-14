@@ -33,7 +33,20 @@ npm run setup:tts      # Creates Python 3.12 .venv-tts with mlx-audio + modelsco
    npm run typecheck
    npm run studio
    ```
-3. **Synthesize TTS & render (single locale or all 3)**:
+3. **Cloud TTS via Fish Audio S3 Pro (recommended)**:
+   Put your key (and optional voice ID) in gitignored `arena/video/.env.local`:
+   ```sh
+   FISH_API_KEY="your_fish_audio_api_key"
+   FISH_AUDIO_MODEL="s3-pro"      # or s3-pro-free ($0 dev tier)
+   FISH_VOICE_ID_ZH=""            # pick via npm run fish:voices below
+   ```
+   Browse Chinese voices, audition 3 key beats (`0.1, 1.4, 2.9`), then build the full Chinese video:
+   ```sh
+   npm run fish:voices -- --locale zh --limit 15
+   npm run fish:sample:zh -- --voice <reference_id>
+   npm run build:zh:fish          # beats are cached in .cache/fish-audio/
+   ```
+4. **Local TTS fallback (Qwen3-TTS) & multi-locale render**:
    ```sh
    # Single locale (e.g. zh)
    npm run build:zh
@@ -42,11 +55,11 @@ npm run setup:tts      # Creates Python 3.12 .venv-tts with mlx-audio + modelsco
    npm run tts:all
    npm run render:all
    ```
-4. **Compress & export to portal (strictly `< 25 MiB` for Cloudflare Workers Assets)**:
+5. **Compress & export to portal (strictly `< 25 MiB` for Cloudflare Workers Assets)**:
    ```sh
    npm run export:portal
    ```
-5. **Rebuild & deploy portal** (from repo root, per `docs/agents/HOSTS.md` §1.2):
+6. **Rebuild & deploy portal** (from repo root, per `docs/agents/HOSTS.md` §1.2):
    ```sh
    rm -rf arena/portal/dist/media
    REKART_ARENA_MEDIA_DIR=.rekart-arena-media \

@@ -24,9 +24,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   ARENA_CONTROL_BITS,
+  ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_ENGINE_IDS,
+  ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
+  computeArenaDecisionStride,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   createSandboxWorldQueryEngine,
@@ -63,10 +66,10 @@ export const POLICY_HIDDEN_DIM = 16;
 export const POLICY_OUT_DIM = 7;
 
 const REPLAY_THROTTLE_MS = 2500;
-const REPLAY_MAX_DURATION_MS = 10_240; // ~10.2 s preview replay (640 steps @ 16 ms)
-const REPLAY_MAX_STEPS_CAP = arenaDurationMsToSteps(REPLAY_MAX_DURATION_MS, ARENA_STEP_DT_MS);
-const DEFAULT_EVAL_DURATION_MS = 2048; // ~2.0 s per eval episode (128 steps @ 16 ms)
-const DEFAULT_TRAIN_EPISODE_DURATION_MS = 8192; // ~8.2 s cap (512 steps @ 16 ms)
+const REPLAY_MAX_DURATION_MS = 10_240; // ~10.2 s preview replay (640 decisions @ 16 ms / 1280 physics steps @ 8 ms)
+const REPLAY_MAX_STEPS_CAP = arenaDurationMsToSteps(REPLAY_MAX_DURATION_MS, ARENA_DEFAULT_DECISION_STEP_DT_MS);
+const DEFAULT_EVAL_DURATION_MS = 2048; // ~2.0 s per eval episode (128 decisions @ 16 ms)
+const DEFAULT_TRAIN_EPISODE_DURATION_MS = 8192; // ~8.2 s cap (512 decisions @ 16 ms)
 
 let atomicWriteSeq = 0;
 
@@ -273,10 +276,19 @@ function recordDeterministicReplay({
 }) {
   const { engine, staticGeometry } = replayHandle;
   const queries = makeReplayQueries(engine, staticGeometry);
-  const stepLimit = Math.max(2, Math.min(Number(maxSteps) || arenaDurationMsToSteps(DEFAULT_TRAIN_EPISODE_DURATION_MS, ARENA_STEP_DT_MS), REPLAY_MAX_STEPS_CAP));
+  const decisionStepDtMs = ARENA_DEFAULT_DECISION_STEP_DT_MS;
+  const decisionStride = computeArenaDecisionStride(decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS);
+  const decisionLimit = Math.max(
+    2,
+    Math.min(
+      Number(maxSteps) || arenaDurationMsToSteps(DEFAULT_TRAIN_EPISODE_DURATION_MS, decisionStepDtMs),
+      REPLAY_MAX_STEPS_CAP
+    )
+  );
+  const physicsLimit = decisionLimit * decisionStride;
 
   const initFrame = engine.reset({ immediateRelease: true });
-  let curFrame = { ...initFrame, timeMs: 0 };
+  let curFrame = { ...initFrame, timeMs: 0, stepDtMs: decisionStepDtMs };
 
   const rawFrames = [curFrame];
   const rawMasks = [0];
@@ -284,27 +296,30 @@ function recordDeterministicReplay({
   let maxSpeedKmh = Number(curFrame.speedKmh) || 0;
   let finished = Boolean(curFrame.finished);
   let finishTimeMs = finished ? 0 : null;
+  let heldMask = 0;
 
   const sub = replaySubscribe || {};
-  for (let s = 0; s < stepLimit; s += 1) {
-    const dyn = typeof engine.getDynamicWorld === "function"
-      ? engine.getDynamicWorld({
-          includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
-          includeMovableSurfaces: sub.movableSurfaces !== false,
-          includeEventZones: sub.eventZones !== false,
-          opponents: [],
-        })
-      : null;
-    if (dyn && typeof queries.setDynamicWorld === "function") queries.setDynamicWorld(dyn);
-    const obs = extractObsArray(replaySampler.sample(curFrame, queries, [], dyn));
-    const mask = forwardPolicyMask(policy, obs, hBuf);
-    const nextFrame = engine.step(ARENA_STEP_DT_MS, mask);
-    const simTimeMs = (s + 1) * ARENA_STEP_DT_MS;
-    const stamped = { ...nextFrame, timeMs: simTimeMs };
+  for (let s = 0; s < physicsLimit; s += 1) {
+    if (s % decisionStride === 0) {
+      const dyn = typeof engine.getDynamicWorld === "function"
+        ? engine.getDynamicWorld({
+            includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+            includeMovableSurfaces: sub.movableSurfaces !== false,
+            includeEventZones: sub.eventZones !== false,
+            opponents: [],
+          })
+        : null;
+      if (dyn && typeof queries.setDynamicWorld === "function") queries.setDynamicWorld(dyn);
+      const obs = extractObsArray(replaySampler.sample(curFrame, queries, [], dyn));
+      heldMask = forwardPolicyMask(policy, obs, hBuf);
+    }
+    const nextFrame = engine.step(ARENA_PHYSICS_STEP_DT_MS, heldMask);
+    const simTimeMs = (s + 1) * ARENA_PHYSICS_STEP_DT_MS;
+    const stamped = { ...nextFrame, timeMs: simTimeMs, stepDtMs: decisionStepDtMs };
 
     rawFrames.push(stamped);
-    rawMasks.push(mask);
-    compactFrames.push(packCompactReplayFrame(stamped, mask));
+    rawMasks.push(heldMask);
+    compactFrames.push(packCompactReplayFrame(stamped, heldMask));
 
     const spd = Number(stamped.speedKmh) || 0;
     if (spd > maxSpeedKmh) maxSpeedKmh = spd;
@@ -323,7 +338,7 @@ function recordDeterministicReplay({
     }
     const outOfBounds =
       stamped.position[2] < -5.0 || (near && Number.isFinite(near.distance) && near.distance > 35.0);
-    if (outOfBounds && s >= 1) {
+    if (outOfBounds && s >= decisionStride) {
       break;
     }
     curFrame = stamped;
@@ -337,7 +352,7 @@ function recordDeterministicReplay({
     physicsBackend: ARENA_ENGINE_IDS.PRIMARY,
     frames: rawFrames,
     masks: rawMasks,
-    stepDtMs: ARENA_STEP_DT_MS,
+    stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
     riderName: team,
     trackTransform,
   });
@@ -363,8 +378,8 @@ function recordDeterministicReplay({
     laps: 2,
     kartId,
     timingMode: "fixed",
-    stepDtMs: ARENA_STEP_DT_MS,
-    sampleRateHz: Number((1000 / ARENA_STEP_DT_MS).toFixed(4)),
+    stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
+    sampleRateHz: Number((1000 / ARENA_PHYSICS_STEP_DT_MS).toFixed(4)),
     durationMs,
     createdAt,
     coordinateSpace: isWebTrack ? "web-track" : "raw-ksv",

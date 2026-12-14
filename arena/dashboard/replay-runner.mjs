@@ -2,7 +2,7 @@
  * ReKart Arena — Unified Replay Recorder, `.ksv` Importer & Catalog Manager
  *
  * Supports:
- *   1. Recording 16 ms (62.5 Hz) physics replays in 3 modes:
+ *   1. Recording 8 ms (125 Hz) physics replays (with per-submission decision stride) in 3 modes:
  *        - `"tt"`     : 1 car solo time-trial rollout with optional debug primitives
  *        - `"battle"` : 2..8 cars simultaneous race with native collision & slipstream
  *        - `"ghost"`  : 2..8 cars independent zero-collision runs merged onto one timeline
@@ -22,17 +22,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   ARENA_CONTROL_BITS,
+  ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_ENGINE_IDS,
+  ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
   buildReadOnlyVehicleSpec,
+  computeArenaDecisionStride,
   createArenaEngine,
+  isValidArenaModelStepDtMs,
+  normalizeArenaModelStepDtMs,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 
-export const DEFAULT_REPLAY_DURATION_MS = 19_200; // 19.2 s (1200 steps @ 16 ms)
-export const MAX_REPLAY_DURATION_MS = 960_000; // 16 min hard cap (60000 steps @ 16 ms)
-export const DEFAULT_REPLAY_MAX_STEPS = arenaDurationMsToSteps(DEFAULT_REPLAY_DURATION_MS, ARENA_STEP_DT_MS);
-export const HARD_REPLAY_MAX_STEPS = arenaDurationMsToSteps(MAX_REPLAY_DURATION_MS, ARENA_STEP_DT_MS);
+export const DEFAULT_REPLAY_DURATION_MS = 19_200; // 19.2 s (2400 physics steps @ 8 ms)
+export const MAX_REPLAY_DURATION_MS = 960_000; // 16 min hard cap (120000 physics steps @ 8 ms)
+export const DEFAULT_REPLAY_MAX_STEPS = arenaDurationMsToSteps(DEFAULT_REPLAY_DURATION_MS, ARENA_PHYSICS_STEP_DT_MS);
+export const HARD_REPLAY_MAX_STEPS = arenaDurationMsToSteps(MAX_REPLAY_DURATION_MS, ARENA_PHYSICS_STEP_DT_MS);
 import {
   createSandboxWorldQueryEngine,
   normalizePrecomputeResult,
@@ -565,11 +570,22 @@ async function loadSubmissionController(entrySpec, staticGeometry, packDir = nul
     const { subscribe } = normalizePrecomputeResult(preRes);
     let hiddenState = null;
 
+    if (manifest.stepDtMs !== undefined && !isValidArenaModelStepDtMs(manifest.stepDtMs)) {
+      throw new RangeError(
+        `Submission manifest.stepDtMs (${manifest.stepDtMs}) must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+      );
+    }
+    const decisionStepDtMs = normalizeArenaModelStepDtMs(
+      manifest.stepDtMs,
+      ARENA_DEFAULT_DECISION_STEP_DT_MS
+    );
+
     return {
       label,
       team,
       kartId,
       driverId: entrySpec.driverId || "demo_driver",
+      decisionStepDtMs,
       subscribe,
       async step(frameState, queries, opponents, dynamicWorld) {
         const rawSample = await sampler.sample(frameState, queries, opponents, dynamicWorld);
@@ -762,7 +778,7 @@ async function createReplayCarInstance({
     },
   });
 
-  const initInfo = await engine.init();
+  const initInfo = await engine.init({ stepDtMs: ARENA_PHYSICS_STEP_DT_MS });
   const backend = engine.backend;
   const mp = backend && typeof backend.mpExports === "function" ? backend.mpExports() : null;
   const kartMeta =
@@ -872,7 +888,7 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
       physicsBackend: ARENA_ENGINE_IDS.PRIMARY,
       frames: c.publicFrames,
       masks: c.masks,
-      stepDtMs: ARENA_STEP_DT_MS,
+      stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
       riderName: c.label,
       trackTransform,
     })
@@ -892,7 +908,7 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
 // ---------------------------------------------------------------------------
 
 /**
- * Record a deterministic 16 ms (62.5 Hz) replay across `"tt"` (1 car), `"battle"` (2..8 cars
+ * Record a deterministic 8 ms (125 Hz) physics replay (with per-submission decision stride) across `"tt"` (1 car), `"battle"` (2..8 cars
  * with collision & slipstream), or `"ghost"` (2..8 independent cars merged onto one
  * synchronized timeline). Writes `<outDir>/<replayId>.replay.json` + `.ksv` atomically
  * when `outDir` is provided.
@@ -933,7 +949,7 @@ export async function recordReplay({
     Number.isFinite(parsedMaxSteps) && parsedMaxSteps > 0
       ? Math.trunc(parsedMaxSteps)
       : Number.isFinite(parsedMaxDurationMs) && parsedMaxDurationMs > 0
-        ? arenaDurationMsToSteps(parsedMaxDurationMs, ARENA_STEP_DT_MS)
+        ? arenaDurationMsToSteps(parsedMaxDurationMs, ARENA_PHYSICS_STEP_DT_MS)
         : DEFAULT_REPLAY_MAX_STEPS;
   const stepsLimit = Math.max(1, Math.min(HARD_REPLAY_MAX_STEPS, rawSteps));
   const track = loadTrackBundleForReplay({ packDir, trackId });
@@ -989,13 +1005,29 @@ export async function recordReplay({
           draftActiveSteps: 0,
         };
 
+        const decisionStepDtMs = normalizeArenaModelStepDtMs(
+          ctrl.decisionStepDtMs,
+          ARENA_DEFAULT_DECISION_STEP_DT_MS
+        );
+        const decisionStride = computeArenaDecisionStride(decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS);
+        let lastMask = 0;
+
         try {
           for (let stepIdx = 0; stepIdx < stepsLimit; stepIdx += 1) {
             if (car.finished) break;
-            const stepRes = await ctrl.step(car.currentFrame, inst.queries, []);
-            const mask = stepRes.mask & ARENA_CONTROL_BITS.MASK;
-            const nextFrame = inst.engine.step(ARENA_STEP_DT_MS, mask);
-            const simTimeMs = (stepIdx + 1) * ARENA_STEP_DT_MS;
+            let debugPrimitives = null;
+            if (stepIdx % decisionStride === 0) {
+              const stepRes = await ctrl.step(
+                { ...car.currentFrame, stepDtMs: decisionStepDtMs },
+                inst.queries,
+                []
+              );
+              lastMask = stepRes.mask & ARENA_CONTROL_BITS.MASK;
+              debugPrimitives = stepRes.debugPrimitives;
+            }
+            const mask = lastMask;
+            const nextFrame = inst.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
+            const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
             const stamped = { ...nextFrame, timeMs: simTimeMs };
             const dx = stamped.position[0] - car.lastPos[0];
             const dy = stamped.position[1] - car.lastPos[1];
@@ -1008,8 +1040,8 @@ export async function recordReplay({
             const snap = inst.backend && typeof inst.backend.snapshot === "function" ? inst.backend.snapshot() : null;
             const telem = inst.backend && typeof inst.backend.aiTelemetry === "function" ? inst.backend.aiTelemetry() : null;
             car.packedFrames.push(packFrameTuple(stamped, mask, snap, telem));
-            if (stepRes.debugPrimitives !== null) {
-              car.debugFrames.push({ tMs: simTimeMs, step: stepIdx + 1, primitives: stepRes.debugPrimitives });
+            if (debugPrimitives !== null) {
+              car.debugFrames.push({ tMs: simTimeMs, step: stepIdx + 1, primitives: debugPrimitives });
             }
             if (stamped.finished === true) {
               car.finished = true;
@@ -1043,12 +1075,21 @@ export async function recordReplay({
         });
         if (!engineSha256) engineSha256 = inst.engineSha256;
 
+        const decisionStepDtMs = normalizeArenaModelStepDtMs(
+          ctrl.decisionStepDtMs,
+          ARENA_DEFAULT_DECISION_STEP_DT_MS
+        );
+        const decisionStride = computeArenaDecisionStride(decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS);
+
         carStates.push({
           slot: i,
           label: ctrl.label,
           team: ctrl.team,
           kartId: loadedKart.kartId,
           driverId: ctrl.driverId,
+          decisionStepDtMs,
+          decisionStride,
+          lastMask: 0,
           controller: ctrl,
           engine: inst.engine,
           backend: inst.backend,
@@ -1097,7 +1138,7 @@ export async function recordReplay({
 
         // Update slipstream / draft state before physics step
         if (enableMpPhysics) {
-          const nowBeforeStepMs = stepIdx * ARENA_STEP_DT_MS;
+          const nowBeforeStepMs = stepIdx * ARENA_PHYSICS_STEP_DT_MS;
           for (let i = 0; i < carStates.length; i += 1) {
             const self = carStates[i];
             if (self.finished || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
@@ -1138,29 +1179,39 @@ export async function recordReplay({
           }
         }
 
-        // Step controllers and advance physics
+        // Step controllers (at each car's own decisionStride) and advance unified 8 ms physics
         const steppedThisTick = [];
         for (let k = 0; k < activeCars.length; k += 1) {
           const c = activeCars[k];
-          const opponents = isBattle ? publicRoster.filter((p) => p.slotIndex !== c.slot) : [];
-          const sub = (c.controller && c.controller.subscribe) || {};
-          const dynamicWorld =
-            typeof c.engine.getDynamicWorld === "function"
-              ? c.engine.getDynamicWorld({
-                  includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
-                  includeMovableSurfaces: sub.movableSurfaces !== false,
-                  includeEventZones: sub.eventZones !== false,
-                  opponents,
-                })
-              : null;
-          if (c.queries && typeof c.queries.setDynamicWorld === "function") {
-            c.queries.setDynamicWorld(dynamicWorld);
+          let debugPrimitives = null;
+          if (stepIdx % c.decisionStride === 0) {
+            const opponents = isBattle ? publicRoster.filter((p) => p.slotIndex !== c.slot) : [];
+            const sub = (c.controller && c.controller.subscribe) || {};
+            const dynamicWorld =
+              typeof c.engine.getDynamicWorld === "function"
+                ? c.engine.getDynamicWorld({
+                    includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+                    includeMovableSurfaces: sub.movableSurfaces !== false,
+                    includeEventZones: sub.eventZones !== false,
+                    opponents,
+                  })
+                : null;
+            if (c.queries && typeof c.queries.setDynamicWorld === "function") {
+              c.queries.setDynamicWorld(dynamicWorld);
+            }
+            const stepRes = await c.controller.step(
+              { ...c.currentFrame, stepDtMs: c.decisionStepDtMs },
+              c.queries,
+              opponents,
+              dynamicWorld
+            );
+            c.lastMask = stepRes.mask & ARENA_CONTROL_BITS.MASK;
+            debugPrimitives = stepRes.debugPrimitives;
           }
-          const stepRes = await c.controller.step(c.currentFrame, c.queries, opponents, dynamicWorld);
-          const mask = stepRes.mask & ARENA_CONTROL_BITS.MASK;
+          const mask = c.lastMask;
 
-          const nextFrame = c.engine.step(ARENA_STEP_DT_MS, mask);
-          const simTimeMs = (stepIdx + 1) * ARENA_STEP_DT_MS;
+          const nextFrame = c.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
+          const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
           const stamped = { ...nextFrame, timeMs: simTimeMs };
           const dx = stamped.position[0] - c.lastPos[0];
           const dy = stamped.position[1] - c.lastPos[1];
@@ -1173,8 +1224,8 @@ export async function recordReplay({
           c.rawSnapshot = c.backend && typeof c.backend.snapshot === "function" ? c.backend.snapshot() : null;
           const telem = c.backend && typeof c.backend.aiTelemetry === "function" ? c.backend.aiTelemetry() : null;
           c.packedFrames.push(packFrameTuple(stamped, mask, c.rawSnapshot, telem));
-          if (stepRes.debugPrimitives !== null) {
-            c.debugFrames.push({ tMs: simTimeMs, step: stepIdx + 1, primitives: stepRes.debugPrimitives });
+          if (debugPrimitives !== null) {
+            c.debugFrames.push({ tMs: simTimeMs, step: stepIdx + 1, primitives: debugPrimitives });
           }
           if (stamped.finished === true) {
             c.finished = true;
@@ -1312,8 +1363,8 @@ export async function recordReplay({
       trackId: track.trackId,
       laps: Number(track.laps) || 2,
       timingMode: "fixed",
-      stepDtMs: ARENA_STEP_DT_MS,
-      sampleRateHz: Number((1000 / ARENA_STEP_DT_MS).toFixed(4)),
+      stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
+      sampleRateHz: Number((1000 / ARENA_PHYSICS_STEP_DT_MS).toFixed(4)),
       durationMs,
       coordinateSpace: hasNonIdentityTrackTransform(track.transform) ? "web-track" : "raw-ksv",
       coordinateFrame: hasNonIdentityTrackTransform(track.transform) && track.transform.mirrorX ? "web-mirrored" : "native",

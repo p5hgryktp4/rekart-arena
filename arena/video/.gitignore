@@ -5,3 +5,6 @@ public/audio/
 public/footage/
 src/generated/
 .remotion/
+.cache/
+.env
+.env.local

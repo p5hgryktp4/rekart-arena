@@ -398,12 +398,14 @@ export function kartMatchesFilters(info, {
 
 /**
  * Fallback empirical performance bounds used when scoring a single kart
- * outside a catalog batch.
+ * outside a catalog batch. Synced to the Gen-12 `V2Specs` karts-index
+ * regeneration; `test-catalog-metadata.js` asserts equality with
+ * `computeNormalKartPerfBounds()` so the fallback cannot silently drift.
  */
 export const KART_PERF_POOL_BOUNDS = Object.freeze({
   forward: Object.freeze([2160, 2310]),
-  boostFactor: Object.freeze([1.3974, 1.8655]),
-  driftEscape: Object.freeze([2600, 4912]),
+  boostFactor: Object.freeze([1.494, 1.8655]),
+  driftEscape: Object.freeze([2600, 4928]),
   driftMaxGauge: Object.freeze([2300, 5650]),
 });
 

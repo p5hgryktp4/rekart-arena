@@ -5893,7 +5893,177 @@ async function main() {
       assert.equal(cdnList.items[0].videoUrl, cdnDetail.replay.videoUrl);
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206)");
+    // 30. Per-interval independent Time Trial AI ranking (8ms / 16ms / 32ms + TAS coexist per team),
+    //     per-interval delete rollback, and battle pool `decisionStepDtMs` persistence.
+    {
+      const freqKv = createMemoryKv();
+      const freqSec = "freq-judge-secret-xyz";
+      const freqNow = Date.parse("2026-12-22T08:00:00Z");
+      const freqEnv = {
+        ...env,
+        SEASON_PHASE: "phase1_live",
+        ALLOW_PREP_BATTLE: "1",
+        ARENA_STORE: freqKv,
+        JUDGE_RUNNER_SECRET: freqSec,
+      };
+      const freqFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), freqEnv, freqNow);
+      const teamTok = await mintTeamApiToken({
+        team: "multi-hz",
+        secret: freqEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: Math.floor(freqNow / 1000) + 7200,
+      });
+
+      const submitAndScore = async ({ board = "single_tt", finishTimeMs, tasTag = "AI", decisionStepDtMs = 16, submissionKind = "model", tasTiming = null }) => {
+        const up = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+          board,
+          trackId: board === "single_tt" ? "village_R01" : undefined,
+          team: "multi-hz",
+          kartId: "whiteknightxun",
+          submissionKind,
+          token: teamTok,
+          standardPrivacyAcknowledged: true,
+          fetchImpl: freqFetch,
+        });
+        assert.equal(up.status, 201, JSON.stringify(up));
+        const subId = up.receipt.submissionId;
+        const res = await freqFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${subId}/result`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${freqSec}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            passed: true,
+            finishTimeMs,
+            tasTag,
+            runnerId: "std-freq-1",
+            metrics: {
+              ...(submissionKind === "tas" ? { submissionKind: "tas" } : { decisionStepDtMs }),
+              ...(tasTiming || {}),
+            },
+          }),
+        });
+        assert.equal(res.status, 200);
+        return subId;
+      };
+
+      const id16Slow = await submitAndScore({ finishTimeMs: 50_200, tasTag: "AI", decisionStepDtMs: 16 });
+      const id8 = await submitAndScore({ finishTimeMs: 49_500, tasTag: "AI", decisionStepDtMs: 8 });
+      const id32 = await submitAndScore({ finishTimeMs: 52_100, tasTag: "AI", decisionStepDtMs: 32 });
+      const idTas = await submitAndScore({
+        finishTimeMs: 48_000,
+        tasTag: "TAS",
+        submissionKind: "tas",
+        tasTiming: { timingMode: "fixed", stepDtMs: 8, sampleRateHz: 125 },
+      });
+      const id16Fast = await submitAndScore({ finishTimeMs: 49_900, tasTag: "AI", decisionStepDtMs: 16 });
+
+      // All 4 distinct tracks (TAS, AI 8ms, AI 16ms, AI 32ms) coexist independently on the leaderboard!
+      const lbAll = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=all")
+      ).json();
+      assert.equal(lbAll.count, 4, `Expected 4 independent rows (TAS + 8ms/16ms/32ms AI), got ${JSON.stringify(lbAll.entries)}`);
+      assert.deepEqual(
+        lbAll.entries.map((e) => [e.tasTag, e.decisionStepDtMs ?? null, e.finishTimeMs]),
+        [
+          ["TAS", null, 48_000],
+          ["AI", 8, 49_500],
+          ["AI", 16, 49_900],
+          ["AI", 32, 52_100],
+        ]
+      );
+      assert.equal(lbAll.entries[2].submissionId, id16Fast);
+
+      // AI-only filter preserves all 3 distinct AI interval rows; TAS-only filter returns only TAS
+      const lbAi = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=ai")
+      ).json();
+      assert.deepEqual(
+        lbAi.entries.map((e) => [e.decisionStepDtMs, e.finishTimeMs]),
+        [[8, 49_500], [16, 49_900], [32, 52_100]]
+      );
+      const lbTas = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=tas")
+      ).json();
+      assert.equal(lbTas.count, 1);
+      assert.equal(lbTas.entries[0].submissionId, idTas);
+
+      // Deleting the faster 16ms submission rolls back ONLY the 16ms row to id16Slow (50,200 ms),
+      // leaving 8ms (id8) and 32ms (id32) untouched!
+      const del16 = await freqFetch(`https://api.arena.rekart.racing/v1/submissions/${id16Fast}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${teamTok}` },
+      });
+      assert.equal(del16.status, 200);
+      const lbAfterDel = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01&tas=ai")
+      ).json();
+      assert.deepEqual(
+        lbAfterDel.entries.map((e) => [e.decisionStepDtMs, e.finishTimeMs, e.submissionId]),
+        [
+          [8, 49_500, id8],
+          [16, 50_200, id16Slow],
+          [32, 52_100, id32],
+        ]
+      );
+
+      // Battle pool slot stores & exposes decisionStepDtMs (single slot per team),
+      // including closed-loop models auto-tagged TAS (must NOT silently coerce 8ms -> 16ms!).
+      const idBattle8 = await submitAndScore({ board: "battle_single", finishTimeMs: 49_600, tasTag: "AI", decisionStepDtMs: 8 });
+      const poolRes = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/judge/battle-pool/battle_single", {
+          headers: { Authorization: `Bearer ${freqSec}` },
+        })
+      ).json();
+      assert.equal(poolRes.count, 1);
+      assert.equal(poolRes.entries[0].submissionId, idBattle8);
+      assert.equal(poolRes.entries[0].decisionStepDtMs, 8);
+
+      const idBattleTas8 = await submitAndScore({ board: "battle_single", finishTimeMs: 48_900, tasTag: "TAS", decisionStepDtMs: 8 });
+      const poolAfterTas = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/judge/battle-pool/battle_single", {
+          headers: { Authorization: `Bearer ${freqSec}` },
+        })
+      ).json();
+      assert.equal(poolAfterTas.count, 1);
+      assert.equal(poolAfterTas.entries[0].submissionId, idBattleTas8);
+      assert.equal(poolAfterTas.entries[0].decisionStepDtMs, 8, "TAS-tagged closed-loop 8ms model must preserve 8ms in battle_pool");
+
+      const slotsView = await (
+        await freqFetch("https://api.arena.rekart.racing/v1/teams/multi-hz/battle-slots", {
+          headers: { Authorization: `Bearer ${teamTok}` },
+        })
+      ).json();
+      assert.equal(slotsView.slots.battle_single.decisionStepDtMs, 8);
+      assert.equal(slotsView.eligibleByBoard.battle_single.length, 2);
+      assert.ok(
+        slotsView.eligibleByBoard.battle_single.every((e) => e.decisionStepDtMs === 8),
+        `eligibleByBoard must expose decisionStepDtMs=8, got ${JSON.stringify(slotsView.eligibleByBoard.battle_single)}`
+      );
+
+      // Explicitly invalid decisionStepDtMs (e.g. 12ms) fails closed with 400 INVALID_DECISION_STEP_DT
+      const upBadDt = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+        board: "single_tt",
+        trackId: "village_R01",
+        team: "multi-hz",
+        kartId: "whiteknightxun",
+        token: teamTok,
+        standardPrivacyAcknowledged: true,
+        fetchImpl: freqFetch,
+      });
+      const badDtRes = await freqFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${upBadDt.receipt.submissionId}/result`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${freqSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 49_000,
+          tasTag: "AI",
+          runnerId: "std-freq-1",
+          metrics: { decisionStepDtMs: 12 },
+        }),
+      });
+      assert.equal(badDtRes.status, 400);
+      assert.equal((await badDtRes.json()).code, "INVALID_DECISION_STEP_DT");
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

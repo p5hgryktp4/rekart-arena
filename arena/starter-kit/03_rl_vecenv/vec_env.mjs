@@ -3,8 +3,9 @@
  * ReKart Arena Starter Template 03 — Parallel Node.js Vectorized Environment
  *
  * Drives N concurrent `createArenaEngine("rekart_phys")` (or BYOE `"kartsim"`)
- * instances at 16 ms (62.5 Hz) with the official 7-bit Exceed control mask (0x7F) and any
- * pluggable sampler (`--sampler <preset-or-path>`).
+ * instances on the unified 8 ms (125 Hz) physics step with a configurable decision interval
+ * (`--step-dt`, any positive multiple of 8 ms in 8..496 ms; default 16 ms / 62.5 Hz), the
+ * official 7-bit Exceed control mask (0x7F), and any pluggable sampler (`--sampler <preset-or-path>`).
  *
  * Built-in sampler presets:
  *   - lidar_1d      (default): `./sampler.mjs` (15-ray 1D lidar fan + kinematics, 36D)
@@ -35,9 +36,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   ARENA_CONTROL_BITS,
+  ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_ENGINE_IDS,
-  ARENA_STEP_DT_MS,
+  ARENA_PHYSICS_STEP_DT_MS,
   arenaDurationMsToSteps,
+  computeArenaDecisionStride,
+  isValidArenaModelStepDtMs,
+  normalizeArenaModelStepDtMs,
 } from "../../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   createSandboxWorldQueryEngine,
@@ -129,11 +134,11 @@ function makeQueries(_engine, staticGeometry) {
  * with a tiny stall penalty and off-track termination penalty only.
  * Competitors are encouraged to design their own reward shaping.
  */
-function computeStepReward(frame, near, outOfBounds = false) {
-  const dtSec = ARENA_STEP_DT_MS / 1000.0;
+function computeStepReward(frame, near, outOfBounds = false, decisionStepDtMs = ARENA_DEFAULT_DECISION_STEP_DT_MS) {
+  const dtSec = decisionStepDtMs / 1000.0;
   const alongCourse = near && near.tangent ? dot3(frame.velocity, near.tangent) : frame.forwardSpeed;
   const progressReward = alongCourse * dtSec * 0.1;
-  // Scale stall penalty by dtSec (-0.625/s -> -0.01/step @ 16 ms) so per-second shaping is dt-invariant.
+  // Scale stall penalty by dtSec (-0.625/s -> -0.01/step @ 16 ms, -0.005/step @ 8 ms) so per-second shaping is dt-invariant.
   const stallPenalty = (Number(frame.speedKmh) || 0) < 1.0 ? -0.625 * dtSec : 0.0;
   const offTrackPenalty = outOfBounds ? -1.0 : 0.0;
   return progressReward + stallPenalty + offTrackPenalty;
@@ -147,8 +152,20 @@ export async function createArenaVecEnv({
   trackId = null,
   kartsimPath = null,
   samplerPath = null,
-  maxSteps = arenaDurationMsToSteps(16_384, ARENA_STEP_DT_MS),
+  stepDtMs = ARENA_DEFAULT_DECISION_STEP_DT_MS,
+  maxSteps = null,
 } = {}) {
+  if (!isValidArenaModelStepDtMs(stepDtMs)) {
+    throw new RangeError(
+      `Invalid stepDtMs (${stepDtMs}): must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+    );
+  }
+  const decisionStepDtMs = normalizeArenaModelStepDtMs(stepDtMs);
+  const decisionStride = computeArenaDecisionStride(decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS);
+  const resolvedMaxSteps =
+    Number.isInteger(maxSteps) && maxSteps > 0
+      ? maxSteps
+      : arenaDurationMsToSteps(16_384, decisionStepDtMs);
   const count = Math.max(1, Math.trunc(Number(numEnvs) || 4));
   const samplerSpec = resolveSamplerSpec(samplerPath, "lidar_1d");
   const samplerMod = await loadSamplerModule(samplerSpec.samplerPath);
@@ -167,6 +184,7 @@ export async function createArenaVecEnv({
       packDir,
       trackId,
       kartsimPath,
+      stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
     });
     staticGeometry = handle.staticGeometry;
     vehicleSpec = handle.vehicleSpec || vehicleSpec;
@@ -199,13 +217,16 @@ export async function createArenaVecEnv({
     if (dyn && typeof env.queries.setDynamicWorld === "function") {
       env.queries.setDynamicWorld(dyn);
     }
-    return extractObsTypedArray(samplerMod.sample(frame, env.queries, opponents, dyn));
+    const insulatedFrame =
+      frame && frame.stepDtMs !== decisionStepDtMs ? { ...frame, stepDtMs: decisionStepDtMs } : frame;
+    return extractObsTypedArray(samplerMod.sample(insulatedFrame, env.queries, opponents, dyn));
   }
 
   function resetOne(env) {
     env.stepCount = 0;
     env.episodeReturn = 0;
-    const frame = env.engine.reset({ immediateRelease: true });
+    const rawFrame = env.engine.reset({ immediateRelease: true });
+    const frame = { ...rawFrame, stepDtMs: decisionStepDtMs };
     env.lastFrame = frame;
     return { obs: sampleObs(env, frame), frame };
   }
@@ -220,7 +241,9 @@ export async function createArenaVecEnv({
     obsDim,
     obsBytes,
     actionBits: 7,
-    stepDtMs: ARENA_STEP_DT_MS,
+    physicsStepDtMs: ARENA_PHYSICS_STEP_DT_MS,
+    stepDtMs: decisionStepDtMs,
+    decisionStride,
     engineId,
     kartId,
     trackId: resolvedTrackId,
@@ -241,8 +264,8 @@ export async function createArenaVecEnv({
       }
       for (let i = 0; i < count; i += 1) {
         if (!obsList[i]) {
-          const f = envs[i].lastFrame || envs[i].engine.snapshot();
-          obsList[i] = sampleObs(f, envs[i].queries);
+          const f = envs[i].lastFrame || { ...envs[i].engine.snapshot(), stepDtMs: decisionStepDtMs };
+          obsList[i] = sampleObs(envs[i], f);
           frames[i] = f;
         }
       }
@@ -261,7 +284,14 @@ export async function createArenaVecEnv({
       for (let i = 0; i < count; i += 1) {
         const env = envs[i];
         const mask = (Number(actionMasks[i]) | 0) & ARENA_CONTROL_BITS.MASK;
-        const frame = env.engine.step(ARENA_STEP_DT_MS, mask);
+        let rawFrame = env.lastFrame;
+        let substepsExecuted = 0;
+        for (let sub = 0; sub < decisionStride; sub += 1) {
+          rawFrame = env.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
+          substepsExecuted += 1;
+          if (rawFrame.finished) break;
+        }
+        const frame = { ...rawFrame, stepDtMs: decisionStepDtMs };
         env.stepCount += 1;
         env.lastFrame = frame;
 
@@ -274,10 +304,11 @@ export async function createArenaVecEnv({
 
         const outOfBounds =
           frame.position[2] < -5.0 || (near && Number.isFinite(near.distance) && near.distance > 35.0);
-        const reward = computeStepReward(frame, near, outOfBounds);
+        const elapsedStepMs = Math.max(ARENA_PHYSICS_STEP_DT_MS, substepsExecuted * ARENA_PHYSICS_STEP_DT_MS);
+        const reward = computeStepReward(frame, near, outOfBounds, elapsedStepMs);
         env.episodeReturn += reward;
 
-        const done = Boolean(frame.finished || outOfBounds || env.stepCount >= maxSteps);
+        const done = Boolean(frame.finished || outOfBounds || env.stepCount >= resolvedMaxSteps);
 
         rewards[i] = reward;
         dones[i] = done ? 1 : 0;
@@ -314,8 +345,9 @@ export async function createArenaVecEnv({
 function parseCliArgs(argv) {
   const args = {
     envs: 4,
-    steps: arenaDurationMsToSteps(2048, ARENA_STEP_DT_MS),
-    maxSteps: arenaDurationMsToSteps(16_384, ARENA_STEP_DT_MS),
+    steps: null,
+    maxSteps: null,
+    stepDtMs: ARENA_DEFAULT_DECISION_STEP_DT_MS,
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     kartId: "demo_kart",
     packDir: null,
@@ -330,6 +362,7 @@ function parseCliArgs(argv) {
     else if (a === "--envs" && argv[i + 1]) args.envs = Number(argv[++i]);
     else if (a === "--steps" && argv[i + 1]) args.steps = Number(argv[++i]);
     else if (a === "--max-steps" && argv[i + 1]) args.maxSteps = Number(argv[++i]);
+    else if ((a === "--step-dt" || a === "--step-dt-ms") && argv[i + 1]) args.stepDtMs = Number(argv[++i]);
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
     else if (a === "--kart-id" && argv[i + 1]) args.kartId = argv[++i];
     else if (a === "--pack" && argv[i + 1]) args.packDir = argv[++i];
@@ -337,6 +370,15 @@ function parseCliArgs(argv) {
     else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
     else if (a === "--sampler" && argv[i + 1]) args.samplerPath = argv[++i];
   }
+  if (!isValidArenaModelStepDtMs(args.stepDtMs)) {
+    throw new RangeError(
+      `Invalid --step-dt (${args.stepDtMs}): must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+    );
+  }
+  const decisionStepDtMs = normalizeArenaModelStepDtMs(args.stepDtMs);
+  args.stepDtMs = decisionStepDtMs;
+  if (args.steps === null) args.steps = arenaDurationMsToSteps(2048, decisionStepDtMs);
+  if (args.maxSteps === null) args.maxSteps = arenaDurationMsToSteps(16_384, decisionStepDtMs);
   return args;
 }
 
@@ -349,6 +391,7 @@ async function runStdioServer(args) {
     trackId: args.trackId,
     kartsimPath: args.kartsimPath,
     samplerPath: args.samplerPath,
+    stepDtMs: args.stepDtMs,
     maxSteps: args.maxSteps,
   });
 
@@ -359,7 +402,9 @@ async function runStdioServer(args) {
       obsDim: vec.obsDim,
       obsBytes: vec.obsBytes,
       actionBits: vec.actionBits,
+      physicsStepDtMs: vec.physicsStepDtMs,
       stepDtMs: vec.stepDtMs,
+      decisionStride: vec.decisionStride,
       engineId: vec.engineId,
       kartId: vec.kartId,
       trackId: vec.trackId,
@@ -424,6 +469,7 @@ async function runBenchmark(args) {
     trackId: args.trackId,
     kartsimPath: args.kartsimPath,
     samplerPath: args.samplerPath,
+    stepDtMs: args.stepDtMs,
     maxSteps: args.maxSteps,
   });
 

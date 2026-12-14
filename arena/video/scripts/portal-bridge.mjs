@@ -6,9 +6,10 @@
 
 import { getLocaleBundle } from "../../portal/i18n.js";
 import {
-  BATTLE_KEY_DECISION_INTERVAL_MS,
-  BATTLE_OBSERVATION_MAX_HZ,
+  ARENA_PHYSICS_STEP_HZ,
+  ARENA_PHYSICS_STEP_MS,
   MAX_ACTIVE_BATTLE_POOL,
+  MODEL_DECISION_STEP_MS,
   STAR_INVITATIONAL_DELAY_DAYS,
   filterVisiblePortalBoards,
 } from "../../portal/portal-data.js";
@@ -30,8 +31,9 @@ export function loadPortalSnapshot(locale = "zh") {
     constants: {
       maxBattlePool: MAX_ACTIVE_BATTLE_POOL,
       starDelayDays: STAR_INVITATIONAL_DELAY_DAYS,
-      battleObsMaxHz: BATTLE_OBSERVATION_MAX_HZ,
-      battleKeyIntervalMs: BATTLE_KEY_DECISION_INTERVAL_MS,
+      physicsStepMs: ARENA_PHYSICS_STEP_MS,
+      physicsStepHz: ARENA_PHYSICS_STEP_HZ,
+      modelDecisionStepMs: MODEL_DECISION_STEP_MS,
       totalTracks: 141,
       hardTracks: 19,
     },

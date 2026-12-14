@@ -3,7 +3,8 @@
  * Generate per-scene TTS audio + exact beat timestamps (with visual directives) + portal snapshot + SRT subtitles.
  *
  * Providers:
- *   --provider qwen3  (default when `.venv-tts` is present) Local Apple Silicon MLX Qwen3-TTS 1.7B CustomVoice
+ *   --provider fish   Fish Audio Cloud TTS (`s3-pro` default, or `s3-pro-free`; auto-default when `FISH_API_KEY` is set)
+ *   --provider qwen3  (fallback when `.venv-tts` is present) Local Apple Silicon MLX Qwen3-TTS 1.7B CustomVoice
  *                     (uses `HF_ENDPOINT=https://hf-mirror.com` automatically for fast China downloads)
  *   --provider edge   Microsoft Edge Neural TTS (`msedge-tts`)
  */
@@ -15,21 +16,34 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
+import {
+  loadLocalEnvFiles,
+  resolveFishConfig,
+  synthesizeFishCue,
+} from "./fish-audio-client.mjs";
 import { loadPortalSnapshot } from "./portal-bridge.mjs";
 import { SCENES_BY_LOCALE, VIDEO_CONFIG, VOICE_PROFILES } from "./script-data.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIDEO_ROOT = path.resolve(__dirname, "..");
+loadLocalEnvFiles(VIDEO_ROOT, process.env);
 
 const args = process.argv.slice(2);
 function getFlag(name, fallback = null) {
   const idx = args.indexOf(name);
-  return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
+  return idx >= 0 && args[idx + 1] && !args[idx + 1].startsWith("--") ? args[idx + 1] : fallback;
+}
+function hasFlag(name) {
+  return args.includes(name);
 }
 
 const locale = getFlag("--locale", "zh");
 const venvPython = path.join(VIDEO_ROOT, ".venv-tts", "bin", "python");
-const defaultProvider = fs.existsSync(venvPython) ? "qwen3" : "edge";
+const defaultProvider = process.env.FISH_API_KEY
+  ? "fish"
+  : fs.existsSync(venvPython)
+    ? "qwen3"
+    : "edge";
 const provider = getFlag("--provider", defaultProvider);
 
 const scenes = SCENES_BY_LOCALE[locale];
@@ -47,6 +61,18 @@ const voiceProfile = {
 const speaker = getFlag("--speaker", voiceProfile.qwenSpeaker || "serena");
 const qwenModel = getFlag("--model", "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit");
 const instruct = getFlag("--instruct", voiceProfile.qwenInstruct || "");
+const fishConfig = resolveFishConfig({
+  locale,
+  voiceProfile,
+  cliModel: getFlag("--fish-model", null),
+  cliVoice: voiceOverride,
+  cliSpeed: getFlag("--speed", null),
+  cliTemperature: getFlag("--temperature", null),
+  cliTopP: getFlag("--top-p", null),
+  cliStyleTag: getFlag("--fish-style", null),
+  env: process.env,
+});
+const useFishCache = !hasFlag("--no-cache");
 
 const audioOutDir = path.join(VIDEO_ROOT, "public", "audio", locale);
 const generatedDir = path.join(VIDEO_ROOT, "src", "generated");
@@ -126,9 +152,10 @@ function buildSilenceWav(durSec, outPath) {
 }
 
 function trimAndNormalizeCueToWav(inPath, outWavPath) {
-  // Preserve gentle natural room decay on sentence endings, apply optional pitch-preserving tempo,
+  // Preserve gentle natural room decay on sentence endings, apply optional pitch-preserving tempo
+  // (Fish Audio controls speed natively via `prosody.speed`, so skip ffmpeg `atempo` for `fish`),
   // and finish with smooth 15ms/35ms micro-fades to avoid clipped edges.
-  const tempo = Number(voiceProfile.tempo || 1.0);
+  const tempo = provider === "fish" ? 1.0 : Number(voiceProfile.tempo || 1.0);
   const tempoFilter = Math.abs(tempo - 1.0) > 0.005 ? `,atempo=${tempo.toFixed(3)}` : "";
   execFileSync("ffmpeg", [
     "-y",
@@ -148,7 +175,11 @@ function trimAndNormalizeCueToWav(inPath, outWavPath) {
 
 async function main() {
   const totalCueCount = scenes.reduce((n, s) => n + s.cues.length, 0);
-  console.log(`[TTS] Building ${totalCueCount}-beat timeline for locale="${locale}" via provider="${provider}" (tempo=${voiceProfile.tempo || 1.0}x)...`);
+  const effectiveSpeedLabel =
+    provider === "fish"
+      ? `model=${fishConfig.model}, voice=${fishConfig.referenceId || "default"}, speed=${fishConfig.speed}x`
+      : `tempo=${voiceProfile.tempo || 1.0}x`;
+  console.log(`[TTS] Building ${totalCueCount}-beat timeline for locale="${locale}" via provider="${provider}" (${effectiveSpeedLabel})...`);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-arena-tts-"));
   const { fps, transitionFrames, defaultLeadPadSec, defaultTailPadSec, cueGapSec } = VIDEO_CONFIG;
 
@@ -156,7 +187,29 @@ async function main() {
     // Stage 1: Synthesize all raw beat audio files
     const rawCueFiles = new Map();
 
-    if (provider === "qwen3") {
+    if (provider === "fish") {
+      let beatNum = 0;
+      let cacheHits = 0;
+      for (let sIdx = 0; sIdx < scenes.length; sIdx += 1) {
+        for (let cIdx = 0; cIdx < scenes[sIdx].cues.length; cIdx += 1) {
+          beatNum += 1;
+          const cue = scenes[sIdx].cues[cIdx];
+          const outWav = path.join(tmpRoot, `s${sIdx}_c${cIdx}_raw.wav`);
+          const res = await synthesizeFishCue({
+            text: cue.text,
+            outWavPath: outWav,
+            config: fishConfig,
+            useCache: useFishCache,
+          });
+          if (res.cacheHit) cacheHits += 1;
+          console.log(
+            `  [Fish ${String(beatNum).padStart(2, "0")}/${totalCueCount}] beat ${cue.beatId} (${res.cacheHit ? "cache" : "live"}, ${(res.bytes / 1024).toFixed(1)} KB)`
+          );
+          rawCueFiles.set(`${sIdx}:${cIdx}`, outWav);
+        }
+      }
+      console.log(`[Fish] Done: ${totalCueCount - cacheHits} live synthesized, ${cacheHits} reused from cache.`);
+    } else if (provider === "qwen3") {
       if (!fs.existsSync(venvPython)) {
         throw new Error(`Missing local MLX TTS venv at ${venvPython}. Run pip install mlx-audio soundfile first.`);
       }
@@ -207,7 +260,7 @@ async function main() {
         }
       }
     } else {
-      throw new Error(`Unsupported --provider "${provider}". Use "qwen3" or "edge".`);
+      throw new Error(`Unsupported --provider "${provider}". Use "fish", "qwen3", or "edge".`);
     }
 
     // Stage 2: Trim silence, stitch per-scene audio with broadcast polish, and measure exact frame timings
@@ -359,8 +412,19 @@ async function main() {
       schema: "rekart-arena-video-timeline/v2",
       generatedAt: new Date().toISOString(),
       locale,
-      ttsEngines: [provider === "qwen3" ? `qwen3-tts:${qwenModel}` : "edge-tts"],
-      voice: provider === "qwen3" ? speaker : voiceProfile.edgeVoice,
+      ttsEngines: [
+        provider === "fish"
+          ? `fish-audio:${fishConfig.model}`
+          : provider === "qwen3"
+            ? `qwen3-tts:${qwenModel}`
+            : "edge-tts",
+      ],
+      voice:
+        provider === "fish"
+          ? fishConfig.referenceId || "fish-default"
+          : provider === "qwen3"
+            ? speaker
+            : voiceProfile.edgeVoice,
       video: {
         ...VIDEO_CONFIG,
         totalFrames,

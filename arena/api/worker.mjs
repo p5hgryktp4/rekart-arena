@@ -38,6 +38,7 @@ import {
   listConfiguredNotificationChannels,
   loadPublicHighlights,
   mergeSubmissionHighlights,
+  normalizeDecisionStepDtMs,
   recordHighlightEvent,
 } from "./record-events.mjs";
 
@@ -2189,7 +2190,7 @@ async function loadBattlePoolDoc(store, phase, board) {
   return { schema: BATTLE_POOL_SCHEMA, phase: String(phase || "phase0_prep").trim(), board, updatedAt: null, slots: {} };
 }
 
-async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, blobId, kartId, privacyMode, qualifierTimeMs, tasTag, activatedAt }, nowMs) {
+async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, blobId, kartId, privacyMode, qualifierTimeMs, tasTag, decisionStepDtMs = null, activatedAt }, nowMs) {
   if (!store || !BATTLE_BOARD_IDS.has(board)) return null;
   const cleanPhase = String(phase || "phase0_prep").trim();
   const normTeam = String(team || "").toLowerCase();
@@ -2197,6 +2198,7 @@ async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, b
   const doc = await loadBattlePoolDoc(store, cleanPhase, board);
   const prev = doc.slots[normTeam] || null;
   const replacedSubmissionId = prev && prev.submissionId !== submissionId ? prev.submissionId : null;
+  const cleanDecisionDt = normalizeDecisionStepDtMs(decisionStepDtMs, 16);
   doc.slots[normTeam] = {
     teamKey: normTeam,
     team: displayTeam,
@@ -2206,6 +2208,7 @@ async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, b
     privacyMode: privacyMode || PRIVACY_MODE_STANDARD,
     qualifierTimeMs: Number.isFinite(Number(qualifierTimeMs)) ? Math.round(Number(qualifierTimeMs)) : null,
     tasTag: normalizeTasTag(tasTag),
+    decisionStepDtMs: cleanDecisionDt,
     activatedAt: activatedAt || new Date(nowMs).toISOString(),
   };
   doc.updatedAt = activatedAt || new Date(nowMs).toISOString();
@@ -2313,14 +2316,20 @@ async function removeManySubmissionsFromJudgeQueue(store, idsSet, queueKey = JUD
   }
 }
 
-function findBestRollbackCandidateFromMetas({ candidateMetas, phase, board, trackId, normTeam, displayTeam, targetTag }) {
+function findBestRollbackCandidateFromMetas({ candidateMetas, phase, board, trackId, normTeam, displayTeam, targetTag, targetDecisionStepDtMs = null }) {
   let bestFallback = null;
   const targetTrack = trackId || DEFAULT_SINGLE_TT_TRACK;
+  const targetKey = leaderboardEntryKey(normTeam, targetTag, targetDecisionStepDtMs);
   for (const cm of candidateMetas) {
     if (!cm || (cm.phase || "phase0_prep") !== phase || cm.status !== "scored") continue;
     const ev = cm.evaluation;
     if (!ev || ev.passed !== true) continue;
-    if (normalizeTasTag(ev.tasTag) !== targetTag) continue;
+    const candTag = normalizeTasTag(ev.tasTag);
+    const candDecisionDt =
+      candTag === "AI"
+        ? normalizeDecisionStepDtMs(ev.decisionStepDtMs ?? (ev.metrics && ev.metrics.decisionStepDtMs), 16)
+        : null;
+    if (leaderboardEntryKey(normTeam, candTag, candDecisionDt) !== targetKey) continue;
 
     let candTimeMs = null;
     if (cm.board === board && (board !== "single_tt" || (cm.trackId || DEFAULT_SINGLE_TT_TRACK) === targetTrack)) {
@@ -2351,6 +2360,7 @@ function findBestRollbackCandidateFromMetas({ candidateMetas, phase, board, trac
           team: displayTeam,
           finishTimeMs: candTimeMs,
           tasTag: targetTag,
+          ...(candDecisionDt !== null ? { decisionStepDtMs: candDecisionDt } : {}),
           submissionId: cm.submissionId,
           kartId: cm.kartId || null,
           evaluatedAt: ev.evaluatedAt || cm.receivedAt || null,
@@ -2564,6 +2574,15 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
       const nextEntries = lbDoc.entries.filter((e) => e && e.submissionId !== submissionId);
       if (!skipRollback && candidateMetas.length > 0) {
         const targetTag = normalizeTasTag(deletedTasTag || (removedRows[0] && removedRows[0].tasTag));
+        const targetDecisionStepDtMs =
+          targetTag === "AI"
+            ? normalizeDecisionStepDtMs(
+                (meta.evaluation && (meta.evaluation.decisionStepDtMs ?? (meta.evaluation.metrics && meta.evaluation.metrics.decisionStepDtMs))) ??
+                  (removedRows[0] && removedRows[0].decisionStepDtMs),
+                16
+              )
+            : null;
+        const targetEntryKey = leaderboardEntryKey(normTeam, targetTag, targetDecisionStepDtMs);
         const fallback = findBestRollbackCandidateFromMetas({
           candidateMetas,
           phase,
@@ -2572,12 +2591,11 @@ async function deleteSubmissionFromStore(store, r2Bucket, submissionId, opts = {
           normTeam,
           displayTeam,
           targetTag,
+          targetDecisionStepDtMs,
         });
         if (fallback) {
           const alreadyExists = nextEntries.some(
-            (e) =>
-              String((e && e.teamKey) || (e && e.team) || "").toLowerCase() === normTeam &&
-              normalizeTasTag(e.tasTag) === targetTag
+            (e) => leaderboardEntryKey(e && (e.teamKey || e.team), e && e.tasTag, e && e.decisionStepDtMs) === targetEntryKey
           );
           if (!alreadyExists) nextEntries.push(fallback);
         }
@@ -3493,19 +3511,22 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
   const normTeam = String(entry.team || "").toLowerCase();
   const displayTeam = opts.displayTeam || (await resolveTeamDisplaySlug(store, normTeam, nowMs));
   const candidateTag = normalizeTasTag(entry.tasTag);
-  // Key per-team best separately by (teamKey, tasTag) so AI and TAS records never overwrite each other!
+  const candidateDecisionDt =
+    candidateTag === "AI" ? normalizeDecisionStepDtMs(entry.decisionStepDtMs, 16) : null;
+  const candidateEntryKey = leaderboardEntryKey(normTeam, candidateTag, candidateDecisionDt);
+  // Key per-team best independently by `(teamKey, "AI", decisionStepDtMs)` & `(teamKey, "TAS")`
+  // so different AI intervals (8ms / 16ms / 32ms ...) and TAS records never overwrite each other!
   const idx = entries.findIndex(
-    (e) =>
-      String((e && e.teamKey) || (e && e.team) || "").toLowerCase() === normTeam &&
-      normalizeTasTag(e && e.tasTag) === candidateTag
+    (e) => leaderboardEntryKey(e && (e.teamKey || e.team), e && e.tasTag, e && e.decisionStepDtMs) === candidateEntryKey
   );
 
-  const cleanTasTiming = sanitizeTasTiming(entry.tasTiming);
+  const cleanTasTiming = candidateTag === "TAS" ? sanitizeTasTiming(entry.tasTiming) : null;
   const candidate = {
     teamKey: normTeam,
     team: displayTeam,
     finishTimeMs: Math.round(Number(entry.finishTimeMs)),
     tasTag: candidateTag,
+    ...(candidateDecisionDt !== null ? { decisionStepDtMs: candidateDecisionDt } : {}),
     ...(cleanTasTiming ? { tasTiming: cleanTasTiming } : {}),
     submissionId: entry.submissionId,
     kartId: entry.kartId || null,
@@ -3556,12 +3577,12 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
     await store.put(tKey, JSON.stringify([...set]));
   }
 
-  // Rank independently by (teamKey, tasTag) so a team's AI and TAS entries never hide each other
+  // Rank independently by (teamKey, "AI", decisionStepDtMs) & (teamKey, "TAS")
   const bestPerEntry = [];
   const seenEntryKeys = new Set();
   for (const row of entries) {
     const tk = String((row && row.teamKey) || (row && row.team) || "").toLowerCase();
-    const ek = leaderboardEntryKey(tk, row && row.tasTag);
+    const ek = leaderboardEntryKey(tk, row && row.tasTag, row && row.decisionStepDtMs);
     if (!ek || seenEntryKeys.has(ek)) continue;
     seenEntryKeys.add(ek);
     bestPerEntry.push(row);
@@ -3569,9 +3590,7 @@ async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts = {}) {
   const ranked = assignLeaderboardTiers(bestPerEntry).entries;
   const myRow =
     ranked.find(
-      (r) =>
-        String(r.teamKey || r.team || "").toLowerCase() === normTeam &&
-        normalizeTasTag(r.tasTag) === candidateTag
+      (r) => leaderboardEntryKey(r.teamKey || r.team, r.tasTag, r.decisionStepDtMs) === candidateEntryKey
     ) || null;
   const highlightEvent = detectBoardHighlight({
     phase: entry.phase,
@@ -3682,13 +3701,13 @@ function buildPublicLeaderboardPayload({
       return String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
     });
 
-  // Key independently by (teamKey, tasTag) in ALL views ("all", "ai", "tas") so a team's
-  // TAS record never covers its own AI record and vice versa.
+  // Key independently by `(teamKey, "AI", decisionStepDtMs)` & `(teamKey, "TAS")` in ALL views
+  // ("all", "ai", "tas") so a team's 8ms / 16ms / 32ms AI and TAS records never hide each other.
   const filtered = [];
   const seenEntryKeys = new Set();
   for (const row of sortedMatches) {
     const tk = String(row.teamKey || row.team || "").toLowerCase();
-    const ek = leaderboardEntryKey(tk, row.tasTag);
+    const ek = leaderboardEntryKey(tk, row.tasTag, row.decisionStepDtMs);
     if (ek && seenEntryKeys.has(ek)) continue;
     if (ek) seenEntryKeys.add(ek);
     filtered.push(row);
@@ -3698,6 +3717,8 @@ function buildPublicLeaderboardPayload({
   const publicEntries = tiered.map((row) => {
     const rowTeamKey = String(row.teamKey || row.team || "").toLowerCase();
     const isMine = Boolean(ownedSet && rowTeamKey && ownedSet.has(rowTeamKey));
+    const rowTag = normalizeTasTag(row.tasTag);
+    const rowDecisionDt = rowTag === "AI" ? normalizeDecisionStepDtMs(row.decisionStepDtMs, 16) : null;
     if (isWarmup) {
       return {
         rank: row.rank,
@@ -3710,8 +3731,9 @@ function buildPublicLeaderboardPayload({
               isMine: true,
             }
           : {}),
-        tasTag: normalizeTasTag(row.tasTag),
-        ...(row.tasTiming ? { tasTiming: row.tasTiming } : {}),
+        tasTag: rowTag,
+        ...(rowDecisionDt !== null ? { decisionStepDtMs: rowDecisionDt } : {}),
+        ...(rowTag === "TAS" && row.tasTiming ? { tasTiming: row.tasTiming } : {}),
         evaluatedAt: row.evaluatedAt || null,
       };
     }
@@ -3721,8 +3743,9 @@ function buildPublicLeaderboardPayload({
       team: String(row.team || row.teamKey || ""),
       finishTimeMs: Math.round(Number(row.finishTimeMs)),
       ...(isMine ? { isMine: true } : {}),
-      tasTag: normalizeTasTag(row.tasTag),
-      ...(row.tasTiming ? { tasTiming: row.tasTiming } : {}),
+      tasTag: rowTag,
+      ...(rowDecisionDt !== null ? { decisionStepDtMs: rowDecisionDt } : {}),
+      ...(rowTag === "TAS" && row.tasTiming ? { tasTiming: row.tasTiming } : {}),
       kartId: row.kartId || null,
       submissionId: row.submissionId || null,
       evaluatedAt: row.evaluatedAt || null,
@@ -3935,11 +3958,47 @@ async function finalizeJudgeSubmissionResult({
   const failureCode = passed ? null : String(body.failureCode || "EVALUATION_FAILED").trim().slice(0, 80);
   const failureReason = passed ? null : String(body.failureReason || "Did not finish").trim().slice(0, 300);
   const trackResults = sanitizeTrackResultsSummary(body.trackResults);
-  const rawTasTiming = sanitizeTasTiming(body.metrics || body.tasTiming);
+  const rawTasTiming = tasTag === "TAS" ? sanitizeTasTiming(body.metrics || body.tasTiming) : null;
+  const isNativeTas =
+    meta.submissionKind === "tas" ||
+    Boolean(body.metrics && typeof body.metrics === "object" && body.metrics.submissionKind === "tas");
+  const explicitDecisionDt =
+    body.decisionStepDtMs !== undefined
+      ? body.decisionStepDtMs
+      : (body.metrics && typeof body.metrics === "object" && body.metrics.decisionStepDtMs !== undefined
+          ? body.metrics.decisionStepDtMs
+          : undefined);
+  const rawModelStepDt =
+    explicitDecisionDt !== undefined
+      ? explicitDecisionDt
+      : (!isNativeTas && tasTag === "AI" && body.metrics && typeof body.metrics === "object" && body.metrics.stepDtMs !== undefined
+          ? body.metrics.stepDtMs
+          : undefined);
+  let decisionStepDtMs = null;
+  if (!isNativeTas) {
+    if (rawModelStepDt !== undefined && rawModelStepDt !== null) {
+      const validatedDecisionDt = normalizeDecisionStepDtMs(rawModelStepDt, null);
+      if (validatedDecisionDt === null) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_DECISION_STEP_DT",
+            error: `Invalid decisionStepDtMs (${rawModelStepDt}): must be a positive integer multiple of 8 in [8, 496]`,
+          },
+          400
+        );
+      }
+      decisionStepDtMs = validatedDecisionDt;
+    } else {
+      decisionStepDtMs = 16;
+    }
+  }
+  const ttDecisionStepDtMs = tasTag === "AI" ? decisionStepDtMs : null;
   const metrics =
     body.metrics && typeof body.metrics === "object"
       ? {
           ...(body.metrics.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
+          ...(decisionStepDtMs !== null ? { decisionStepDtMs } : {}),
           ...(rawTasTiming || {}),
           ...(Number.isFinite(Number(body.metrics.samplerP99Ms)) ? { samplerP99Ms: Number(body.metrics.samplerP99Ms) } : {}),
           ...(Number.isFinite(Number(body.metrics.e2eP99Ms)) ? { e2eP99Ms: Number(body.metrics.e2eP99Ms) } : {}),
@@ -3960,6 +4019,7 @@ async function finalizeJudgeSubmissionResult({
       passed,
       finishTimeMs,
       tasTag,
+      ...(decisionStepDtMs !== null ? { decisionStepDtMs } : {}),
       failureCode,
       failureReason,
       evaluatedAt,
@@ -3997,6 +4057,7 @@ async function finalizeJudgeSubmissionResult({
         team: meta.team,
         finishTimeMs,
         tasTag,
+        ...(ttDecisionStepDtMs !== null ? { decisionStepDtMs: ttDecisionStepDtMs } : {}),
         ...(rawTasTiming ? { tasTiming: rawTasTiming } : {}),
         submissionId,
         kartId: meta.kartId || null,
@@ -4041,6 +4102,7 @@ async function finalizeJudgeSubmissionResult({
             team: meta.team,
             finishTimeMs: bestMs,
             tasTag,
+            ...(ttDecisionStepDtMs !== null ? { decisionStepDtMs: ttDecisionStepDtMs } : {}),
             ...(rawTasTiming ? { tasTiming: rawTasTiming } : {}),
             submissionId,
             kartId: meta.kartId || null,
@@ -4134,6 +4196,7 @@ async function finalizeJudgeSubmissionResult({
         privacyMode: meta.privacyMode,
         qualifierTimeMs: finishTimeMs,
         tasTag,
+        ...(decisionStepDtMs !== null ? { decisionStepDtMs } : {}),
         activatedAt: evaluatedAt,
       },
       nowMs
@@ -7178,6 +7241,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         privacyMode: m.privacyMode,
         qualifierTimeMs: m.evaluation.finishTimeMs,
         tasTag: normalizeTasTag(m.evaluation.tasTag),
+        decisionStepDtMs: normalizeDecisionStepDtMs(
+          m.evaluation.decisionStepDtMs ?? (m.evaluation.metrics && m.evaluation.metrics.decisionStepDtMs),
+          16
+        ),
         evaluatedAt: m.evaluation.evaluatedAt || m.receivedAt,
         isActive: Boolean(slots[m.board] && slots[m.board].submissionId === m.submissionId),
       });
@@ -7319,6 +7386,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         privacyMode: targetMeta.privacyMode,
         qualifierTimeMs: targetMeta.evaluation.finishTimeMs,
         tasTag: targetMeta.evaluation.tasTag,
+        decisionStepDtMs:
+          targetMeta.evaluation.decisionStepDtMs ??
+          (targetMeta.evaluation.metrics && targetMeta.evaluation.metrics.decisionStepDtMs) ??
+          null,
         activatedAt: new Date(nowMs).toISOString(),
       },
       nowMs

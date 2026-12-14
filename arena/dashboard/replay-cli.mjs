@@ -2,7 +2,7 @@
 /*
  * ReKart Arena — Local Replay Recorder, `.ksv` Importer & Viewer Launcher (`rekart-arena replay`)
  *
- * Records a deterministic 16 ms (62.5 Hz) AI replay (`tt`, `battle`, or `ghost`) from one or more
+ * Records a deterministic 8 ms (125 Hz) physics AI replay (`tt`, `battle`, or `ghost`) with per-submission decision intervals,
  * local submissions, or imports an existing `.ksv` replay file into the Local Replay Studio,
  * and optionally launches `serve-dashboard.mjs` pointed directly at the recorded replay.
  *
@@ -15,7 +15,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import {
-  ARENA_STEP_DT_MS,
+  ARENA_PHYSICS_STEP_DT_MS,
   arenaDurationMsToSteps,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
@@ -84,7 +84,7 @@ export function parseReplayCliArgs(argv) {
         throw new Error(`Invalid --duration-sec value: ${argv[i]}`);
       }
       opts.durationSec = s;
-      opts.steps = arenaDurationMsToSteps(s * 1000, ARENA_STEP_DT_MS);
+      opts.steps = arenaDurationMsToSteps(s * 1000, ARENA_PHYSICS_STEP_DT_MS);
     } else if (a === "--ksv" && argv[i + 1]) {
       opts.ksv = argv[++i];
     } else if (a === "--ksvx" && argv[i + 1]) {
@@ -130,7 +130,7 @@ Options:
   --mode <tt|battle|ghost>  Replay mode (default: tt for 1 submission, battle for 2+)
   --track <id>              Track ID from --pack (defaults to pack default or synthetic track)
   --kart <id>               Override kart ID for recorded submissions
-  --steps <n>               Max ${ARENA_STEP_DT_MS} ms simulation steps (default: ${DEFAULT_MAX_STEPS}, ~${((DEFAULT_MAX_STEPS * ARENA_STEP_DT_MS) / 1000).toFixed(1)}s)
+  --steps <n>               Max ${ARENA_PHYSICS_STEP_DT_MS} ms physics simulation steps (default: ${DEFAULT_MAX_STEPS}, ~${((DEFAULT_MAX_STEPS * ARENA_PHYSICS_STEP_DT_MS) / 1000).toFixed(1)}s)
   --duration-sec <sec>      Alternative to --steps: max simulated duration in seconds
   --ksvx <file>             Import an open .ksvx (ksvx/v1.0) full-telemetry replay file
   --ksv <file>              Import an auxiliary single-car or multi-car .ksv replay file

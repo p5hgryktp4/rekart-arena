@@ -59,6 +59,8 @@ import { auditOnnxModel } from "../cli/onnx-static-audit.mjs";
 import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
+  arenaDurationMsToSteps,
+  normalizeArenaModelStepDtMs,
   normalizeRelPath,
   scanSamplerSource,
   scanSubmissionEntries,
@@ -137,7 +139,11 @@ export const PACK_GCS_URI_RX = /^gs:\/\/([a-z0-9][a-z0-9._-]{1,62})(?:\/([^\s,]*
 export const ALLOWED_KMS_ALGORITHMS_RX = /^RSA_DECRYPT_OAEP_(2048|3072|4096)_SHA256$/;
 export const CONFIDENTIAL_TMPFS_DEFAULT_DIR = "/run/submission";
 
-const DEFAULT_OFFICIAL_MAX_STEPS = 18000;
+const DEFAULT_OFFICIAL_MAX_DURATION_MS = 288_000; // 288 s official TT ceiling
+const DEFAULT_OFFICIAL_MAX_STEPS = arenaDurationMsToSteps(
+  DEFAULT_OFFICIAL_MAX_DURATION_MS,
+  ARENA_LIMITS.PHYSICS_STEP_DT_MS
+); // 36,000 physics steps @ 8 ms (125 Hz)
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 const HEX_64_RX = /^[0-9a-f]{64}$/;
 const HEX_96_RX = /^[0-9a-f]{96}$/;
@@ -1878,6 +1884,7 @@ export async function auditPlaintextSubmissionInMemory(zipBuffer) {
     }
 
     const metrics = {
+      decisionStepDtMs: normalizeArenaModelStepDtMs(norm.stepDtMs, ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS),
       ...(onnxAudit.summary && Number.isFinite(onnxAudit.summary.totalMacs)
         ? { macs: onnxAudit.summary.totalMacs }
         : {}),
@@ -1988,6 +1995,9 @@ export async function evaluateConfidentialPlaintextInMemory({
         teamId: job.team,
         kartId,
         declaredTas,
+        ...(!isNativeTas
+          ? { decisionStepDtMs: normalizeArenaModelStepDtMs(normalizedManifest.stepDtMs, ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS) }
+          : {}),
         ...(typeof normalizedManifest.dualBoostAuto === "boolean"
           ? { dualBoostAuto: normalizedManifest.dualBoostAuto }
           : {}),

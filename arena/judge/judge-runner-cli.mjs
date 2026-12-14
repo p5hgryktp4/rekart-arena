@@ -33,7 +33,12 @@ import { fileURLToPath } from "node:url";
 import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
-import { ARENA_BATTLE_BOARD_KEYS, ARENA_LIMITS } from "../cli/submission-spec.mjs";
+import {
+  ARENA_BATTLE_BOARD_KEYS,
+  ARENA_LIMITS,
+  arenaDurationMsToSteps,
+  normalizeArenaModelStepDtMs,
+} from "../cli/submission-spec.mjs";
 import {
   OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
   buildSyntheticArenaTrack,
@@ -55,7 +60,11 @@ const TRACK_POOLS_PATH = path.resolve(__dirname, "..", "byoa", "track-pools.json
 const WEEKLY_TRACKS_PATH = path.resolve(__dirname, "..", "registry", "weekly-tracks.json");
 
 const DEFAULT_SINGLE_TRACK = "village_R01";
-const DEFAULT_OFFICIAL_MAX_STEPS = 18000; // 288s @ 16 ms (62.5 Hz)
+const DEFAULT_OFFICIAL_MAX_DURATION_MS = 288_000; // 288 s (4.8 min) official TT ceiling
+const DEFAULT_OFFICIAL_MAX_STEPS = arenaDurationMsToSteps(
+  DEFAULT_OFFICIAL_MAX_DURATION_MS,
+  ARENA_LIMITS.PHYSICS_STEP_DT_MS
+); // 36,000 physics steps @ 8 ms (125 Hz)
 const VALID_ASSET_ID_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const HEX_64_RX = /^[0-9a-f]{64}$/;
 const SAFE_PACKAGE_URL_RX = /^\/v1\/judge\/submissions\/sub_[a-z0-9_-]{8,64}\/package$/;
@@ -369,6 +378,9 @@ export async function evaluateLocalStandardJob({
         teamId: job.team,
         kartId,
         declaredTas,
+        ...(!isNativeTas
+          ? { decisionStepDtMs: normalizeArenaModelStepDtMs(normalizedManifest.stepDtMs, ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS) }
+          : {}),
         ...(typeof normalizedManifest.dualBoostAuto === "boolean"
           ? { dualBoostAuto: normalizedManifest.dualBoostAuto }
           : {}),
@@ -416,8 +428,11 @@ export async function evaluateLocalStandardJob({
     (ttRes && ttRes.tasTimingSummary) ||
     (verifyRes.metrics && verifyRes.metrics.timingSummary) ||
     null;
+  const modelDecisionStepDtMs = !isNativeTas
+    ? normalizeArenaModelStepDtMs(normalizedManifest.stepDtMs, ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS)
+    : null;
   const metrics = {
-    ...(isNativeTas ? { submissionKind: "tas" } : {}),
+    ...(isNativeTas ? { submissionKind: "tas" } : { decisionStepDtMs: modelDecisionStepDtMs }),
     ...(tasTiming
       ? {
           timingMode: tasTiming.timingMode,

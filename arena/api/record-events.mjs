@@ -172,15 +172,36 @@ export function formatDeltaMs(ms) {
   return `-${(n / 1000).toFixed(3)}s`;
 }
 
-export function leaderboardEntryKey(teamKey, tasTag) {
+export function normalizeDecisionStepDtMs(raw, fallback = 16) {
+  let n = NaN;
+  if (typeof raw === "number") {
+    n = Number.isInteger(raw) ? raw : NaN;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      n = Number.isSafeInteger(parsed) ? parsed : NaN;
+    }
+  }
+  if (Number.isInteger(n) && n >= 8 && n <= 496 && n % 8 === 0) {
+    return n;
+  }
+  return fallback;
+}
+
+export function leaderboardEntryKey(teamKey, tasTag, decisionStepDtMs = null) {
   const tk = String(teamKey || "").trim().toLowerCase();
   if (!tk) return "";
-  return `${tk}:${normalizeTag(tasTag)}`;
+  const tag = normalizeTag(tasTag);
+  if (tag === "TAS") return `${tk}:TAS`;
+  const dt = normalizeDecisionStepDtMs(decisionStepDtMs, 16);
+  return `${tk}:AI:${dt}`;
 }
 
 /**
- * Compute ranked leaderboard view keyed independently by `(teamKey, tasTag)`
- * so the same team's AI and TAS records never overwrite or hide each other
+ * Compute ranked leaderboard view keyed independently by `(teamKey, "AI", decisionStepDtMs)`
+ * and `(teamKey, "TAS")` so the same team's AI entries at different decision intervals
+ * (8ms / 16ms / 32ms ...) and its TAS entry never overwrite or hide each other
  * (matching `buildPublicLeaderboardPayload` in `arena/api/worker.mjs` identically).
  */
 export function buildRankedView(rawEntries, tagFilter = "all") {
@@ -207,7 +228,8 @@ export function buildRankedView(rawEntries, tagFilter = "all") {
   for (const row of filtered) {
     const tk = String(row.teamKey || row.team || "").trim().toLowerCase();
     const tag = normalizeTag(row.tasTag);
-    const key = leaderboardEntryKey(tk, tag);
+    const dt = tag === "AI" ? normalizeDecisionStepDtMs(row.decisionStepDtMs, 16) : null;
+    const key = leaderboardEntryKey(tk, tag, dt);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     bestPerEntry.push({
@@ -215,6 +237,7 @@ export function buildRankedView(rawEntries, tagFilter = "all") {
       team: String(row.team || tk),
       finishTimeMs: Math.round(Number(row.finishTimeMs)),
       tasTag: tag,
+      ...(dt !== null ? { decisionStepDtMs: dt } : {}),
       kartId: row.kartId || null,
       evaluatedAt: row.evaluatedAt || null,
     });
@@ -332,10 +355,12 @@ export function detectBoardHighlight({
 
   const beforeAll = buildRankedView(beforeEntries, "all");
   const afterAll = buildRankedView(afterEntries, "all");
+  const candidateDecisionDt = candidateTag === "AI" ? normalizeDecisionStepDtMs(candidate.decisionStepDtMs, 16) : null;
+  const candidateKey = leaderboardEntryKey(normTeam, candidateTag, candidateDecisionDt);
   const beforeRow =
-    beforeAll.find((r) => r.teamKey === normTeam && r.tasTag === candidateTag) || null;
+    beforeAll.find((r) => leaderboardEntryKey(r.teamKey, r.tasTag, r.decisionStepDtMs) === candidateKey) || null;
   const afterRow =
-    afterAll.find((r) => r.teamKey === normTeam && r.tasTag === candidateTag) || null;
+    afterAll.find((r) => leaderboardEntryKey(r.teamKey, r.tasTag, r.decisionStepDtMs) === candidateKey) || null;
   if (!afterRow) return null;
 
   const beforeLeader = beforeAll[0] || null;

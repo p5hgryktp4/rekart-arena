@@ -36,18 +36,22 @@ import { fileURLToPath } from "node:url";
 
 import {
   ARENA_CONTROL_BITS,
+  ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_ENGINE_IDS,
+  ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
   buildReadOnlyVehicleSpec,
+  computeArenaDecisionStride,
   createArenaEngine,
+  normalizeArenaModelStepDtMs,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 
-export const DEFAULT_VERIFY_DURATION_MS = 2048; // ~2.0 s smoke rollout (128 steps @ 16 ms)
-export const DEFAULT_VERIFY_STEPS = arenaDurationMsToSteps(DEFAULT_VERIFY_DURATION_MS, ARENA_STEP_DT_MS);
-export const RECOMMENDED_FULL_LAP_DURATION_MS = 288_000; // 4.8 min (18000 steps @ 16 ms)
-export const RECOMMENDED_FULL_LAP_STEPS = arenaDurationMsToSteps(RECOMMENDED_FULL_LAP_DURATION_MS, ARENA_STEP_DT_MS);
+export const DEFAULT_VERIFY_DURATION_MS = 2048; // ~2.0 s smoke rollout at default 16 ms decision interval (128 model decisions)
+export const DEFAULT_VERIFY_STEPS = arenaDurationMsToSteps(DEFAULT_VERIFY_DURATION_MS, ARENA_DEFAULT_DECISION_STEP_DT_MS);
+export const RECOMMENDED_FULL_LAP_DURATION_MS = 288_000; // 4.8 min (36000 physics steps @ 8 ms; 18000 decisions @ 16 ms)
+export const RECOMMENDED_FULL_LAP_STEPS = arenaDurationMsToSteps(RECOMMENDED_FULL_LAP_DURATION_MS, ARENA_PHYSICS_STEP_DT_MS);
 import {
   encodeDynamicWorldBinary,
   encodeTrackWorldBinary,
@@ -375,7 +379,7 @@ export async function createLiveArenaTestEngine({
       engineId: ARENA_ENGINE_IDS.SECONDARY,
       kartsimPath: kartsimPath || undefined,
     });
-    await engine.init();
+    await engine.init({ stepDtMs: ARENA_PHYSICS_STEP_DT_MS });
     await engine.loadTrack({
       id: trackBundle.staticGeometry.id,
       laps: trackBundle.laps || 2,
@@ -1912,12 +1916,25 @@ export async function verifySubmission(targetPath, opts = {}) {
       }
     }
 
-    // Create live engine (`rekart_phys.wasm` primary or BYOE `kartsim` secondary)
+    // Unified 8 ms official physics frame + per-model self-chosen decision interval `stepDtMs` (default 16 ms).
+    const physicsStepDtMs = ARENA_PHYSICS_STEP_DT_MS;
+    const decisionStepDtMs = normalizeArenaModelStepDtMs(norm.stepDtMs, ARENA_DEFAULT_DECISION_STEP_DT_MS);
+    const decisionStride = computeArenaDecisionStride(decisionStepDtMs, physicsStepDtMs);
+    const effectiveDecisionSteps =
+      Number.isFinite(rawSteps) && rawSteps > 0
+        ? Math.max(1, Math.trunc(rawSteps))
+        : Number.isFinite(rawDur) && rawDur > 0
+          ? arenaDurationMsToSteps(rawDur, decisionStepDtMs)
+          : DEFAULT_VERIFY_STEPS;
+    report.steps = effectiveDecisionSteps;
+
+    // Create live engine (`rekart_phys.wasm` primary or BYOE `kartsim` secondary) at unified 8 ms physics step.
     const engineBundle = await createLiveArenaTestEngine({
       engineId: norm.engineId,
       kartId: norm.kartId,
       packDir: opts.packDir || null,
       trackId: opts.trackId || null,
+      stepDtMs: physicsStepDtMs,
       kartsimPath: opts.kartsimPath || null,
     });
     const { engine, staticGeometry, vehicleSpec } = engineBundle;
@@ -1978,7 +1995,7 @@ export async function verifySubmission(targetPath, opts = {}) {
 
         // Brief warmup before timing so V8 JIT + lazy WASM BVH stabilize.
         if (doWarmup) {
-          const wFrame = engine.reset({ immediateRelease: true });
+          const wFrame = { ...engine.reset({ immediateRelease: true }), stepDtMs: decisionStepDtMs };
           const wDyn = readDyn();
           for (let w = 0; w < 16; w += 1) {
             const wRes = await worker.sample(wFrame, [], wDyn);
@@ -1998,15 +2015,21 @@ export async function verifySubmission(targetPath, opts = {}) {
         const modelTimesMs = [];
         const e2eTimesMs = [];
         const trace = [];
+        let physicsStepsExecuted = 0;
         let maxObsBytes = 0;
         let maxHiddenBytes = 0;
         let hardKillTriggered = false;
         let e2eHardKillHits = 0;
-        const requiredHardKillHits = ciTimingTolerance ? Math.min(steps, 3) : steps <= 2 ? 1 : 2;
+        const requiredHardKillHits = ciTimingTolerance
+          ? Math.min(effectiveDecisionSteps, 3)
+          : effectiveDecisionSteps <= 2
+            ? 1
+            : 2;
 
-        for (let stepIdx = 0; stepIdx < steps; stepIdx += 1) {
+        for (let stepIdx = 0; stepIdx < effectiveDecisionSteps; stepIdx += 1) {
           const dynWorld = readDyn();
-          const sRes = await worker.sample(frame, [], dynWorld);
+          const modelFrame = { ...frame, stepDtMs: decisionStepDtMs };
+          const sRes = await worker.sample(modelFrame, [], dynWorld);
           if (!sRes.ok) {
             errors.push({
               code: sRes.code || "SAMPLER_INVALID_RETURN",
@@ -2080,7 +2103,10 @@ export async function verifySubmission(targetPath, opts = {}) {
             }
           }
 
-          frame = engine.step(ARENA_STEP_DT_MS, actionMask);
+          for (let sub = 0; sub < decisionStride; sub += 1) {
+            frame = engine.step(physicsStepDtMs, actionMask);
+            physicsStepsExecuted += 1;
+          }
           trace.push({
             step: stepIdx,
             obsBytes: obsPayload.totalBytes,
@@ -2099,6 +2125,7 @@ export async function verifySubmission(targetPath, opts = {}) {
           precomputeModelInvoked: pre.precomputeModelInvoked,
           maxObsBytes,
           maxHiddenBytes,
+          physicsStepsExecuted,
           samplerP50Ms: percentile(samplerTimesMs, 0.5),
           samplerP99Ms: percentile(samplerTimesMs, 0.99),
           samplerMaxMs: Math.max(0, ...samplerTimesMs),
@@ -2122,9 +2149,7 @@ export async function verifySubmission(targetPath, opts = {}) {
       return report;
     }
 
-    // Unified Route A E2E P99 gate (5.0 ms @ 16 ms step). Component timings remain reported for diagnostics.
-    // Shared multi-tenant CI VMs (opt-in REKART_ARENA_CI_TIMING_TOLERANCE=1) can exhibit ~20ms V8/GC
-    // spikes on pure-JS Conv2d fallback; keep strict 5.0 ms P99 whenever ciTimingTolerance is false.
+    // Unified Route A E2E P99 gate (5.0 ms per decision, identical for every stepDtMs).
     const e2eP99Cap = ciTimingTolerance
       ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_P99_MS, 45.0)
       : ARENA_LIMITS.MAX_E2E_STEP_P99_MS;
@@ -2150,8 +2175,12 @@ export async function verifySubmission(targetPath, opts = {}) {
       trackFromPack: engineBundle.trackFromPack,
       samplerFormat: norm.samplerFormat,
       runnerMode,
-      stepDtMs: ARENA_STEP_DT_MS,
+      physicsStepDtMs,
+      stepDtMs: decisionStepDtMs,
+      decisionStepDtMs,
+      decisionStride,
       stepsExecuted: run1.trace.length,
+      physicsStepsExecuted: run1.physicsStepsExecuted,
       precomputeMs: Number(run1.precomputeMs.toFixed(3)),
       precomputeModelInvoked: run1.precomputeModelInvoked,
       samplerP50Ms: Number(run1.samplerP50Ms.toFixed(4)),
@@ -2180,7 +2209,7 @@ export async function verifySubmission(targetPath, opts = {}) {
     };
 
     // Run 2 (bit-for-bit determinism replay check on a fresh cold worker — does not re-enforce latency)
-    if (run1.trace.length === steps) {
+    if (run1.trace.length === effectiveDecisionSteps) {
       const run2 = await executeSingleRun("run2", { doWarmup: false, checkLatency: false });
       if (run2 && run2.trace.length === run1.trace.length) {
         let mismatch = null;
@@ -2302,7 +2331,7 @@ Usage:
   node arena/cli/rekart-arena-verify.mjs --pack-zip <dir> --out <submission.zip>
 
 Options:
-  --steps <N>                     Live rollout steps at ${ARENA_STEP_DT_MS}ms (default: ${DEFAULT_VERIFY_STEPS}, ~${(DEFAULT_VERIFY_DURATION_MS / 1000).toFixed(1)}s)
+  --steps <N>                     Model decision steps for live rollout (unified ${ARENA_PHYSICS_STEP_DT_MS}ms physics; default: ${DEFAULT_VERIFY_STEPS}, ~${(DEFAULT_VERIFY_DURATION_MS / 1000).toFixed(1)}s @ 16ms)
   --pack <dir>                    Optional BYOA cache dir to load real kart/track physics
   --track <trackId>               Track ID inside --pack (default: pack default)
   --blacklist <json>              Additional/override banned kartId JSON blacklist

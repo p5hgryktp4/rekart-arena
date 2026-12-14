@@ -168,7 +168,7 @@ export async function createSession(opts = {}) {
 | Gravity | `[0, 0, -58.8]` | `[0, -58.8, 0]` | Set in `translateByoaTrackToKartSim` |
 | Quaternion Layout | `[w, x, y, z]` (identity `[1, 0, 0, 0]`) | `"wxyz"` (default) or `"xyzw"` (`export const quatOrder = "xyzw"`) | `wxyzToXyzw` / `xyzwToWxyz` + basis conjugation `zUpToYUpQuat` / `yUpToZUpQuat` |
 | Control Mask | 7-bit `0x7F` (`UP, DOWN, LEFT, RIGHT, SHIFT, CTRL, EXCEED_X`) | `{ up, down, left, right, steer, drift, item, exceed }` | `decodeArenaInputMaskToKartSim` (`LEFT -> +1`, `RIGHT -> -1`) |
-| Step Size | `16 ms` (`62.5 Hz`) | `16 ms` passed to `step(dtMs, controls)` | Exact 16 ms lockstep |
+| Step Size | Unified `8 ms` (`125 Hz`) physics step; model decision interval `stepDtMs` is any positive multiple of `8 ms` (default `16 ms`) | `8 ms` passed to `step(dtMs, controls)` on every physics step | Exact 8 ms physics-step lockstep; keys are held between decision steps |
 
 ---
 

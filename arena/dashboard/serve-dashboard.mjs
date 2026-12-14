@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
@@ -1084,8 +1085,8 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
               </div>
             </div>
             <div class="field">
-              <label for="replayStepsInput" data-ri18n="stepsLabel">Max Steps (16ms/step)</label>
-              <input id="replayStepsInput" type="number" min="64" max="18750" step="64" value="800" />
+              <label for="replayStepsInput" data-ri18n="stepsLabel">Max Steps (8ms/step)</label>
+              <input id="replayStepsInput" type="number" min="64" max="37500" step="64" value="1600" />
             </div>
             <div class="field">
               <label data-ri18n="racersLabel">AI Submissions (dir or .zip)</label>
@@ -2272,8 +2273,8 @@ export function createDashboardServer({
         }
         const mode = String(body.mode || (rawEntries.length >= 2 ? "battle" : "tt")).trim().toLowerCase();
         const effPack = body.packDir ? path.resolve(String(body.packDir)) : config.packDir;
-        const defaultDashboardSteps = arenaDurationMsToSteps(12_800, ARENA_STEP_DT_MS);
-        const maxDashboardSteps = arenaDurationMsToSteps(300_000, ARENA_STEP_DT_MS); // 5 min (~18750 steps @ 16 ms)
+        const defaultDashboardSteps = arenaDurationMsToSteps(12_800, ARENA_PHYSICS_STEP_DT_MS);
+        const maxDashboardSteps = arenaDurationMsToSteps(300_000, ARENA_PHYSICS_STEP_DT_MS); // 5 min (37500 physics steps @ 8 ms)
         const rawStepsInput =
           body.maxSteps !== undefined && body.maxSteps !== null && body.maxSteps !== ""
             ? body.maxSteps
@@ -2290,7 +2291,7 @@ export function createDashboardServer({
           Number.isFinite(parsedSteps) && parsedSteps > 0
             ? Math.trunc(parsedSteps)
             : Number.isFinite(rawDurInput) && rawDurInput > 0
-              ? arenaDurationMsToSteps(rawDurInput, ARENA_STEP_DT_MS)
+              ? arenaDurationMsToSteps(rawDurInput, ARENA_PHYSICS_STEP_DT_MS)
               : defaultDashboardSteps;
         const maxSteps = Math.max(16, Math.min(maxDashboardSteps, requestedSteps));
         const recorded = await recordReplay({

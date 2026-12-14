@@ -649,8 +649,24 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         const rankNum = Number.isFinite(parsedRank) && Math.trunc(parsedRank) >= 1 ? Math.trunc(parsedRank) : idx + 1;
         const tierObj = tierById.get(row.tier) || tiers[tiers.length - 1] || { id: row.tier || "bronze", label: row.tier || "", color: "#94a3b8" };
         const tag = String(row.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+        const rawDecisionDtVal = row.decisionStepDtMs;
+        const parsedDecisionDt =
+          typeof rawDecisionDtVal === "number"
+            ? (Number.isInteger(rawDecisionDtVal) ? rawDecisionDtVal : NaN)
+            : (typeof rawDecisionDtVal === "string" && /^\d+$/.test(rawDecisionDtVal.trim())
+                ? Number(rawDecisionDtVal.trim())
+                : NaN);
+        const validDecisionDt =
+          Number.isInteger(parsedDecisionDt) &&
+          parsedDecisionDt >= 8 &&
+          parsedDecisionDt <= 496 &&
+          parsedDecisionDt % 8 === 0
+            ? parsedDecisionDt
+            : null;
         let tagDisplay = tag;
-        if (tag === "TAS" && row.tasTiming && typeof row.tasTiming === "object") {
+        if (!isTimeTrial) {
+          tagDisplay = validDecisionDt !== null ? `${validDecisionDt}ms` : tag;
+        } else if (tag === "TAS" && row.tasTiming && typeof row.tasTiming === "object") {
           const tt = row.tasTiming;
           if (tt.timingMode === "variable" || tt.stepDtMs === null) {
             const effHz = Number(tt.effectiveSampleRateHz);
@@ -665,6 +681,8 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
               tagDisplay = `TAS · ${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}Hz`;
             }
           }
+        } else if (tag === "AI" && validDecisionDt !== null) {
+          tagDisplay = `AI · ${validDecisionDt}ms`;
         }
         const rowTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
         const isMine = row.isMine === true || (Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey));
@@ -689,7 +707,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <td class="lb-team-cell"><code>${esc(row.team || "")}</code></td>
                 <td class="lb-kart-cell">${kartCellHtml}</td>
                 <td class="lb-time-cell">${timeCellHtml}</td>
-                <td><span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(tagDisplay)}</span></td>
+                <td><span class="lb-tag-pill${isTimeTrial && tag === "TAS" ? " is-tas" : ""}">${esc(tagDisplay)}</span></td>
               </tr>`;
       }).join("")
     : `
@@ -782,7 +800,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <th scope="col">${esc(lb.colTeam)}</th>
                 <th scope="col">${esc(lb.colKart)}</th>
                 <th scope="col">${esc(isTimeTrial ? (effectiveWarmupRankOnly ? lb.colTimeWarmup : lb.colTime) : lb.colRating)}</th>
-                <th scope="col">${esc(isTimeTrial ? lb.colTag : lb.colPoolStatus)}</th>
+                <th scope="col">${esc(lb.colTag)}</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}

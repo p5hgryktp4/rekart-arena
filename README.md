@@ -34,12 +34,12 @@ node arena/cli/rekart-arena.mjs dashboard --port 4180
 # Or run the minimal zero-dependency starter workflow trainer (default --eval-steps 128 is a pipeline scaffold, not a competitive baseline):
 # node arena/cli/rekart-arena.mjs train --team my-team --sampler minimal_state --steps 4096 --envs 4
 # Or record a 3D AI replay / multi-car battle / import .ksv and open the 3D Replay Studio:
-# node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 800
+# node arena/cli/rekart-arena.mjs replay --submission arena/starter-kit/01_rule_bot --steps 1600
 
-# 3. Pre-flight compliance verify (128-step / ~2s smoke check) & full-lap completion test
+# 3. Pre-flight compliance verify (128-decision-step / ~2s @ 16ms smoke check) & full-lap completion test
 node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot
-#    Before submitting a trained/custom bot, master and validate full-lap completion (`finished: true`) on Village Expressway (`village_R01`) first:
-#    node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 18000 --no-serve --json
+#    Before submitting a trained/custom bot, master and validate full-lap completion (`finished: true`) on Village Expressway (`village_R01`) first (36000 x 8 ms physics = 288 s):
+#    node arena/cli/rekart-arena.mjs replay --submission ./my_submission --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json
 node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submission.zip
 ```
 
@@ -99,7 +99,7 @@ node arena/cli/rekart-arena.mjs submit ./submission.zip \
 | Item | Requirement |
 |---|---|
 | **Physics Core** | `rekart_phys.wasm` primary leaderboard (`~50×` faster headless throughput, continuously calibrated—not an authoritative oracle; the Official Client is the sole ground truth); external BYOE engines (e.g. `kartsim`) on separate boards + open `.ksvx` cross-engine diffing |
-| **Step & Controls** | Fixed `16 ms` (`62.5 Hz`), 7-bit mask `0x7F` (`UP / DOWN / LEFT / RIGHT / SHIFT / CTRL / EXCEED_X`), official default speed tier, blacklist-only banned karts |
+| **Step & Controls** | Unified `8 ms` (`125 Hz`) physics step for Time Trials and 8-Car Battles; each closed-loop model chooses its own decision interval `stepDtMs` (any positive multiple of `8 ms` in `8..496 ms`, default `16 ms` / `62.5 Hz`) and is called only on its own decision steps while holding its previous 7-bit mask (`0x7F`: `UP / DOWN / LEFT / RIGHT / SHIFT / CTRL / EXCEED_X`); official default speed tier, blacklist-only banned karts |
 | **Submission Package** | `manifest.json` (`rekart-arena-submission/v2`) + `sampler.mjs` / `sampler.wasm` (WASI) + `model.onnx` (Opset `17..21`, static shapes, multi-input & native dtypes) + optional `precompute.onnx`, total `<= 64 MB` |
 | **Compute Budget (Route A)** | Unified `E2E P99 <= 5.0 ms` (hard kill `15.0 ms`, no split sampler/model gates), `obsBytes <= 256 KB` (native dtype), `hiddenStateBytes <= 64 KB` (multi-tensor GRU/LSTM), precompute `<= 5000 ms / 128 MB`, Model `<= 100M MACs`, sandbox RAM `1 GB` (1-core CPU ORT + WASM SIMD128 BVH) |
 | **Client Compatibility** | Official Client verified up to **`2026-11-26`** release (install the newest Official Client available for all 141 speed tracks & recent karts) |

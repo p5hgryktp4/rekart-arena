@@ -28,6 +28,7 @@ function getFlag(name, fallback = null) {
 }
 
 const useCopy = args.includes("--copy");
+const useSymlink = args.includes("--symlink");
 const skipHash = args.includes("--skip-hash");
 const rawSource =
   getFlag("--source-dir", null) ||
@@ -50,7 +51,8 @@ function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-console.log(`[setup-assets] Staging ${manifest.files.length} files from ${sourceDir} -> ${DEST_DIR} (${useCopy ? "copy" : "symlink"})`);
+const modeLabel = useCopy ? "copy" : useSymlink ? "symlink" : "hardlink/copy";
+console.log(`[setup-assets] Staging ${manifest.files.length} files from ${sourceDir} -> ${DEST_DIR} (${modeLabel})`);
 
 for (const entry of manifest.files) {
   const srcPath = path.join(sourceDir, entry.name);
@@ -81,8 +83,15 @@ for (const entry of manifest.files) {
 
   if (useCopy) {
     fs.copyFileSync(srcPath, dstPath);
-  } else {
+  } else if (useSymlink) {
     fs.symlinkSync(srcPath, dstPath);
+  } else {
+    // Remotion's webpack bundler skips symlinks in `public/`; prefer zero-copy APFS hardlink with copy fallback.
+    try {
+      fs.linkSync(srcPath, dstPath);
+    } catch {
+      fs.copyFileSync(srcPath, dstPath);
+    }
   }
   console.log(`  [OK] ${entry.name} (${(stat.size / 1048576).toFixed(2)} MiB)`);
 }

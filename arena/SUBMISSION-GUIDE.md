@@ -51,16 +51,16 @@ node arena/cli/rekart-arena.mjs verify ./my_submission
 2. 文件后缀与二进制魔数安全扫描（拦截 `.pt`/`.pth`/`.pkl`/`.py`/`.so`/`.dll` 等）；
 3. 采样函数静态导入审计（禁止网络/文件系统/子进程/动态代码执行等危险模块）；
 4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、多输入与原生 dtype 识别、MACs `<= 100,000,000`、`obsBytes <= 256 KB`、`hiddenStateBytes <= 64 KB`，可选 `precompute.onnx` `<= 5B MACs`）；
-5. 真实 `rekart_phys.wasm` 实跑 128 步（约 2 秒 @ 16 ms）验证统一端到端单步延迟（`E2E P99 <= 5.0 ms`、单步硬杀 `15.0 ms`，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
+5. 真实 `rekart_phys.wasm` 在统一 `8 ms`（`125 Hz`）物理帧下实跑 128 个模型决策步（按提交自身的 `stepDtMs` 计时，默认 `16 ms` 约 2 秒），验证统一端到端单步延迟（每次决策的采样 + 推理合并计时，`E2E P99 <= 5.0 ms`、单步硬杀 `15.0 ms`，标准不随 `stepDtMs` 变化，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐物理帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
 
-> **注意：`verify` 仅做 128 步（~2 秒）合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
+> **注意：`verify` 仅做 128 个决策步（默认 `16 ms` 下约 2 秒）合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
 >
 > ```sh
 > node arena/cli/rekart-arena.mjs replay \
 >   --submission ./my_submission \
 >   --pack ./.rekart-arena-cache \
 >   --track village_R01 \
->   --steps 18000 \
+>   --steps 36000 \
 >   --no-serve \
 >   --json
 > ```
@@ -161,11 +161,11 @@ my_submission/
 | 字段 | 要求 |
 |---|---|
 | `schema` | 固定 `"rekart-arena-submission/v2"` |
-| `submissionKind` | 可选，默认 `"model"`（16 ms 闭环 AI 模型）；若为 `"tas"` 则为**不限频率开环 TAS 键序提交**（仅限计时赛，直接提交 `.ksvx` 键序，无需 `sampler`/`model.onnx`） |
+| `submissionKind` | 可选，默认 `"model"`（闭环 AI 模型，决策周期由 `stepDtMs` 声明，默认 `16 ms`）；若为 `"tas"` 则为**不限频率开环 TAS 键序提交**（仅限计时赛，直接提交 `.ksvx` 键序，无需 `sampler`/`model.onnx`） |
 | `team` | 1–64 字符，须以字母或数字开头，仅允许 `[a-zA-Z0-9._-]` 且不可含 `..` |
 | `engineId` | `"rekart_phys"`（主榜）或 `"kartsim"`（独立分榜，严禁混排） |
 | `kartId` | 官方合法车型编号（字符串）；严禁内联任何自定义车辆物理参数对象 |
-| `stepDtMs` | 闭环模型固定 `16`（`62.5 Hz`）；原生 TAS（`submissionKind: "tas"`）不限频率，可为任意正整数毫秒 `1..500` 或 `null`（变步长） |
+| `stepDtMs` | 闭环模型的决策周期：取 `8` 的任意正整数倍，范围 `8..496`（即 `8 / 16 / 24 / 32 … 496 ms`；`8 ms` = `125 Hz`），默认 `16`（`62.5 Hz`，向后兼容）。模型仅在自己的决策步被调用一次，其余 `8 ms` 物理帧沿用上一次输出的按键掩码；评测机会把该提交自身的 `stepDtMs` 传给采样函数与模型，使其无需感知物理帧。计时赛与 8 车对抗的物理帧统一为 `8 ms`（`125 Hz`）。原生 TAS（`submissionKind: "tas"`）不受此约束：不限频率，可为任意正整数毫秒 `1..500` 或 `null`（变步长） |
 | `dualBoostAuto` | 可选布尔值；对应原版游戏内「自动双喷」开关（`true` 自动 / `false` 手动，缺省采用车辆默认） |
 | `speedTier` | 固定 `"official_default"` |
 | `sampler` | 闭环模型必选：`{ "path": "sampler.mjs" \| "sampler.wasm", "format": "mjs" \| "wasi" \| "wasm" }`（原生 TAS 省略） |
@@ -178,7 +178,7 @@ my_submission/
 
 ### 2.1 原生不限频率 TAS 键序提交（仅计时赛）
 
-闭环 AI 统一锁定 `16 ms`（`62.5 Hz`）以保证模型间及 8 车对抗的公平锁步；开环 **TAS 键序不限制频率**，且无需套壳伪造 `model.onnx`：
+闭环 AI 模型按自选决策周期（`stepDtMs`，`8 ms` 的正整数倍，默认 `16 ms`，见上表）输出按键；开环 **TAS 键序**则直接提交 `.ksvx` 输入序列，频率不限（任意 `1..500` 整数毫秒或变步长），且无需套壳伪造 `model.onnx`：
 
 ```sh
 # 从已验证的 .ksvx（支持固定 8 ms / 1 ms 或变步长 + 帧内多边沿 actionEvents）一键装配 TAS 提交包
@@ -235,10 +235,11 @@ export async function precompute(trackWorld, vehicleSpec, precomputeCtx) {
 }
 
 /**
- * 每 16 ms（62.5 Hz）物理步调用一次（必选）：
+ * 每个决策步调用一次（必选）：决策周期即 manifest 的 `stepDtMs`（`8 ms` 的正整数倍，默认 `16 ms`），
+ * 非决策物理帧（统一 `8 ms`）不调用、沿用上一次输出的按键掩码；评测机会把该 `stepDtMs` 一并传给采样函数与模型：
  * 返回单个 TypedArray（向后兼容）或命名张量字典 `{ img: Uint8Array, ego: Float32Array, ... }`，
  * 原生 dtype 字节总和须与 manifest.obsBytes 一致（<= 256 KB），支持 float32 / uint8 / float16(Uint16Array) / int32 / int64(BigInt64Array)。
- * 采样 + 推理合并计入统一 E2E P99 <= 5.0 ms（单步硬杀 15.0 ms）。
+ * 采样 + 推理按每次决策合并计入统一 E2E P99 <= 5.0 ms（单步硬杀 15.0 ms），标准不随 `stepDtMs` 变化。
  */
 export function sample(frameState, queries, opponents = [], dynamicWorld = null) {
   const obs = new Float32Array(16);
@@ -292,7 +293,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
   - `0`: `UP`（前进 / 小喷） · `1`: `DOWN`（刹车 / 倒车） · `2`: `LEFT`（左转） · `3`: `RIGHT`（右转） · `4`: `SHIFT`（漂移） · `5`: `CTRL`（氮气） · `6`: `EXCEED_X`（V1 氮气超载）。
 - **多张量循环隐状态**：支持 3D GRU（如 `[1, 1, 256]`）与 LSTM 双隐状态（`h_in/h_out` + `c_in/c_out`），第 0 步由评测机自动按模型真实 shape/dtype 零初始化并绑定；全部隐状态张量总大小 **`<= 64 KB`**（`65,536` 字节）。
 - **可选 `precompute.onnx`**：每条赛道开赛前仅运行 1 次（如 GNN / Transformer / `GlobalTrackEncoder` 赛道先验编码），计入 **`5,000 ms / 128 MB`** 预计算预算（单次算力上限 `5B MACs`），输出静态张量直接传回 `sampler` 供每步 `O(1)` 查询。
-- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT，16 ms / 62.5 Hz）**：单步乘加 **`<= 100,000,000 MACs`**、**统一端到端 `E2E P99 <= 5.0 ms`**（单步硬杀 **`15.0 ms`**，取消独立分项卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
+- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT，统一 `8 ms` / `125 Hz` 物理帧）**：预算按**每次模型决策**计，任何 `stepDtMs`（`8 / 16 / 24 / 32 ms …`）标准完全相同——每次决策乘加 **`<= 100,000,000 MACs`**、**统一端到端 `E2E P99 <= 5.0 ms`**（单步硬杀 **`15.0 ms`**，取消独立分项卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
 
 ---
 
@@ -316,6 +317,9 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 | `battle_hard` | 困难 19 图 8 车对抗（19 图轮换） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；免费 19 图计时准入 + 满 32 席升降级附加赛，模型长期留存 |
 
 - 对抗赛新提交免费跑对应计时赛评估（全图完赛即获入池候选资格，未完赛直接拒收不占对抗算力）；已在 32 强内的队伍提交新模型则原地替换并放宽不确定度快速重定级。
+- **决策周期同价**：`stepDtMs` 选 `8 ms`、`16 ms`、`32 ms` 或其他任意合法值，各赛项扣点与上表完全相同，不随决策频率加价。
+- **8 车对抗混跑**：不同 `stepDtMs` 的模型在同一个 32 强活跃池内同场混跑（不按 `stepDtMs` 分池，也不提供按 `stepDtMs` 的筛选），每队仅 1 台出战车；对抗榜「标记」列直接展示各车的 `stepDtMs`（如 `8ms` / `16ms` / `32ms`）。
+- **明星邀请赛实时要求**：明星邀请赛（第 60 天的线上实时人机比赛）要求参赛模型能在比赛机上实时运行；达不到实时运行要求的模型无法参赛。通过离线评测的单步预算检查（`E2E P99 <= 5.0 ms`、单步硬杀 `15.0 ms`）不等于满足实时要求。
 - 单图计时指定非默认赛道示例：`node arena/cli/rekart-arena.mjs upload ./my_submission --privacy standard --board single_tt --track forest_R02 --endpoint https://api.arena.rekart.racing`（如需硬件加密请改为 `--privacy confidential --expected-measurement <hex>`）。
 - **大包二进制直传（4–64 MB 自动启用，双通道复用）**：小于等于 `4 MB` 的提交包走 `POST /v1/submissions` 快速通道；超过 `4 MB`（最高 `64 MB`）时 CLI 自动切换至 `POST /v1/submissions/uploads` 零 Base64 二进制分块直传或 R2 预签名 PUT（`standard` 与 `confidential` 在存储前缀、魔数校验与队列隔离上完全分离，断网可按块重试，也可用 `--binary-upload` 强制测试）。
 
@@ -324,7 +328,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 1. **按榜单 / 单图完全自由选模选车**：
    - 8 项榜单与 `single_tt` 下 141 张单图各自独立计分——你可以给 `village_R01` 交专精模型 A、给 `mine_R02` 交专精模型 B、给 `classic_tt` 交通用模型 C、给 `battle_single` 交对抗特化模型 D，并可每次自由更换合法 `kartId`，互不覆盖。
    - **单包泛化边界**：单个提交包固定绑定 **1 辆车（`kartId`）+ 1 个主 `model.onnx`（+ 可选 `precompute.onnx`）**。因此单图榜支持逐图专精换车换模；多图综合榜（`weekly_tt` / `classic_tt` / `hard_tt` / `all_tt` / `battle_classic` / `battle_hard`）考核单个提交包 + 单辆车的跨图泛化能力（`precompute(trackWorld, vehicleSpec)` 提供 `trackWorld.id` 与赛道静态几何供包内自适应）。
-2. **纯 AI 与 TAS 分轨保留（互不覆盖）**：同一队伍在同一计时榜上可分别保留最佳纯 `AI` 成绩与最佳 `TAS` 成绩；总榜展示该队最快一条，切到「仅看纯 AI」或「仅看 TAS」筛选时各自保留最优记录。
+2. **按决策周期分档 + 纯 AI 与 TAS 分轨保留（互不覆盖）**：同一队伍在同一计时榜上，每个 `stepDtMs` 档位（如 `8 ms` / `16 ms` / `32 ms`）分别保留该档最佳纯 `AI` 成绩，并与最佳 `TAS` 成绩分开保留，互不覆盖；切到「仅 AI」或「仅 TAS」筛选时各自保留最优记录。计时榜筛选仍只有「全部 / 仅 AI / 仅 TAS」，不提供按 `stepDtMs` 的筛选按钮；「标记」列展示各条成绩的 `stepDtMs`（如 `AI · 8ms`），原生 TAS 维持现有频率展示。
 3. **零重复上传复用、列表查询、删除回滚与对抗出战切换**：
    ```sh
    # 查看本队已上传模型、评测状态与各对抗榜当前出战槽位

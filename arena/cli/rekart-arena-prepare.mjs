@@ -28,6 +28,7 @@ import {
   ARENA_SUBMISSION_SCHEMA,
   FORBIDDEN_FILE_EXTENSIONS,
   formatTasTimingLabel,
+  isValidArenaModelStepDtMs,
   validateManifest,
   validateTasReplayBytes,
 } from "./submission-spec.mjs";
@@ -85,6 +86,21 @@ export async function prepareSubmissionDir(opts = {}) {
   const explicitKartId = typeof opts.kartId === "string" && opts.kartId.trim() ? opts.kartId.trim() : "";
   const kartId = explicitKartId || "demo_kart";
   const declaredTas = Boolean(opts.declaredTas);
+  const rawStepDtOpt =
+    opts.stepDtMs !== undefined && opts.stepDtMs !== null && opts.stepDtMs !== ""
+      ? opts.stepDtMs
+      : null;
+  let modelStepDtMs = ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS;
+  if (!isTasSubmission && rawStepDtOpt !== null) {
+    if (!isValidArenaModelStepDtMs(rawStepDtOpt)) {
+      errors.push({
+        code: "INVALID_STEP_DT",
+        message: `stepDtMs must be a positive integer multiple of ${ARENA_LIMITS.PHYSICS_STEP_DT_MS} in [${ARENA_LIMITS.MIN_MODEL_STEP_DT_MS}, ${ARENA_LIMITS.MAX_MODEL_STEP_DT_MS}], got ${rawStepDtOpt}`,
+      });
+    } else {
+      modelStepDtMs = Math.trunc(Number(rawStepDtOpt));
+    }
+  }
   const overwrite = Boolean(opts.overwrite);
   const extraFiles = Array.isArray(opts.extraFiles) ? opts.extraFiles : [];
 
@@ -424,7 +440,7 @@ export async function prepareSubmissionDir(opts = {}) {
     team,
     engineId,
     kartId,
-    stepDtMs: ARENA_LIMITS.STEP_DT_MS,
+    stepDtMs: modelStepDtMs,
     speedTier: ARENA_LIMITS.SPEED_TIER,
     sampler: {
       path: samplerDestName,
@@ -562,6 +578,7 @@ function parseCliArgs(argv) {
     team: "",
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     kartId: "",
+    stepDtMs: null,
     declaredTas: false,
     dualBoostAuto: null,
     extraFiles: [],
@@ -601,6 +618,7 @@ function parseCliArgs(argv) {
     else if (a === "--team" && argv[i + 1]) args.team = argv[++i];
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
     else if (a === "--kart-id" && argv[i + 1]) args.kartId = argv[++i];
+    else if ((a === "--step-dt" || a === "--step-dt-ms") && argv[i + 1]) args.stepDtMs = Number(argv[++i]);
     else if (a === "--pack" && argv[i + 1]) args.packDir = argv[++i];
     else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
     else if (a === "--extra" && argv[i + 1]) args.extraFiles.push(argv[++i]);
@@ -613,7 +631,7 @@ function printUsage() {
   console.log(`ReKart Arena Submission Assembler (\`rekart-arena prepare\`)
 
 Usage:
-  # Closed-loop AI model submission (16 ms / 62.5 Hz):
+  # Closed-loop AI model submission (unified 8 ms physics; self-chosen decision interval 8..496 ms, default 16 ms):
   node arena/cli/rekart-arena.mjs prepare \\
     --sampler <sampler.mjs|sampler.wasm> \\
     --model <model.onnx> \\
@@ -631,6 +649,7 @@ Options:
   --tas-track <id>=<file.ksvx>    Per-track TAS .ksvx mapping for multi-track TT boards (repeatable)
   --dual-boost-auto <true|false>  Official in-game dual-boost auto trigger setting (default: kart/ksvx default)
   --kart-id <id>                  Official kart ID (default: inferred from .ksvx for TAS, or demo_kart)
+  --step-dt <ms>                  Model decision interval: positive multiple of 8 in 8..496 (default: 16)
   --engine <id>                   Target engine: rekart_phys (default) or kartsim
   --precompute-model <f>          Optional one-shot per-track precompute.onnx model (<= 5s / 128 MB)
   --declared-tas                  Self-declare TAS on model submissions (tagged TAS on time-trial boards)
@@ -663,6 +682,7 @@ async function runCli() {
     team: args.team,
     engineId: args.engineId,
     kartId: args.kartId || undefined,
+    stepDtMs: args.stepDtMs !== null ? args.stepDtMs : undefined,
     declaredTas: args.declaredTas,
     dualBoostAuto: args.dualBoostAuto,
     extraFiles: args.extraFiles,

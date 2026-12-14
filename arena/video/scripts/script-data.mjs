@@ -25,6 +25,9 @@ export const VIDEO_CONFIG = {
 
 export const VOICE_PROFILES = {
   zh: {
+    fishModel: "s3-pro",
+    fishVoiceId: "0f08cacd3e354471a4b94dd00b4cc4a3",
+    fishSpeed: 1.0,
     qwenSpeaker: "Dylan",
     qwenLanguage: "Chinese",
     qwenInstruct: "用自然松弛、语速明快、有节奏感的科技评测博主口吻讲述，清晰有力，像和朋友聊天一样自然。",
@@ -34,6 +37,9 @@ export const VOICE_PROFILES = {
     pitch: "+0Hz",
   },
   en: {
+    fishModel: "s3-pro",
+    fishVoiceId: "0f08cacd3e354471a4b94dd00b4cc4a3",
+    fishSpeed: 1.0,
     qwenSpeaker: "ryan",
     qwenLanguage: "English",
     qwenInstruct: "Speak in a crisp, dynamic, well-paced male tech narrator voice—clear, natural, and conversational.",
@@ -43,6 +49,9 @@ export const VOICE_PROFILES = {
     pitch: "+0Hz",
   },
   ko: {
+    fishModel: "s3-pro",
+    fishVoiceId: "0f08cacd3e354471a4b94dd00b4cc4a3",
+    fishSpeed: 1.0,
     qwenSpeaker: "sohee",
     qwenLanguage: "Korean",
     qwenInstruct: "자연스럽고 또렷하며 리듬감 있는 한국어 테크 크리에이터 톤으로, 친구에게 설명하듯 경쾌하게 말해 주세요.",

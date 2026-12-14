@@ -29,8 +29,17 @@ export const LEGACY_ROUTE_REDIRECTS = Object.freeze({
 export const HIGHEST_VERIFIED_CLIENT_DATE = "2026-11-26";
 export const MAX_ACTIVE_BATTLE_POOL = 32;
 export const STAR_INVITATIONAL_DELAY_DAYS = 60;
-export const BATTLE_OBSERVATION_MAX_HZ = 60;
-export const BATTLE_KEY_DECISION_INTERVAL_MS = 32;
+/**
+ * Official competition timing (portal mirror of `ARENA_LIMITS` in `arena/cli/submission-spec.mjs`).
+ * - Time Trials and 8-Car Battles share one unified 8 ms physics step (125 Hz).
+ * - A closed-loop model picks its own decision interval `stepDtMs`: any positive whole multiple of 8 ms
+ *   (8 / 16 / 24 / 32 ... 496 ms). The model runs only on its own decision steps and keeps its previous
+ *   keys on the physics steps in between; 16 ms stays the default for backward compatibility.
+ * - Human-made AI reaction caps were removed on 2026-12-14; do not reintroduce them.
+ */
+export const ARENA_PHYSICS_STEP_MS = 8;
+export const ARENA_PHYSICS_STEP_HZ = 125;
+export const MODEL_DECISION_STEP_MS = Object.freeze({ min: 8, default: 16, max: 496 });
 export const ENTRY_TYPES = Object.freeze(["model", "human"]);
 export const HUMAN_SKILL_LEVELS = Object.freeze(["pro", "veteran", "enthusiast"]);
 
