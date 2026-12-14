@@ -98,7 +98,7 @@ const UI_STRINGS: Record<
     judgeServer: "评测服务器",
     lockStep1: "① 本地加密后再上传",
     lockStep2: "② 钥匙锁在第三方公正云端芯片 · 主办方也打不开",
-    inviteTags: ["@ 职业车手来踢馆", "@ 竞速区主播", "@ 卡丁车老玩家", "@ 车队天花板"],
+    inviteTags: ["@ 职业车手来踢馆", "@ 竞速区主播", "@ 跑跑老玩家", "@ 车队天花板"],
     tiersTitle: "青铜 → 王者 · 6 档段位",
     tiers: [
       { label: "青铜", color: "#b45309", ink: "#9a3412" },
