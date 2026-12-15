@@ -91,5 +91,15 @@ jobs:
           BATCH_TIMEOUT_SEC: "2700"
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
+          set -euo pipefail
+          if [[ "${PUBLISH_ATTESTATION}" != "1" ]]; then
+            LIVE_MEAS="$(curl -fsSL --max-time 10 "${ARENA_ENDPOINT%/}/v1/attestation" 2>/dev/null \
+              | sed -n 's/.*"measurementSha256"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)".*/\1/p' \
+              | head -n 1 | tr 'A-F' 'a-f' || true)"
+            if [[ -z "${LIVE_MEAS}" || "${LIVE_MEAS}" != "${TEE_MEASUREMENT_SHA256}" ]]; then
+              echo "Attestation drift detected (live=${LIVE_MEAS:-missing}, target=${TEE_MEASUREMENT_SHA256}); auto-enabling PUBLISH_ATTESTATION=1"
+              export PUBLISH_ATTESTATION="1"
+            fi
+          fi
           chmod +x arena/judge/gcp-sev-snp/launch-daily-batch.sh arena/judge/gcp-sev-snp/cvm-bootstrap.sh
           ./arena/judge/gcp-sev-snp/launch-daily-batch.sh

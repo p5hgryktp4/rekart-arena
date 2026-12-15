@@ -2444,6 +2444,313 @@ button.card-link {
   border: 1px solid var(--rule);
 }
 
+/* =========================================================================
+   My Submissions Section (Signed-in Users)
+   ========================================================================= */
+
+.my-submissions-section .my-sub-header {
+  align-items: center;
+  gap: 12px;
+}
+
+.my-sub-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.my-sub-team-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  background: var(--studio);
+  border: 1px solid var(--rule);
+}
+
+.my-sub-team-tab {
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-body);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.my-sub-team-tab:hover {
+  color: var(--ink);
+}
+
+.my-sub-team-tab.is-active {
+  background: var(--ceramic);
+  border-color: var(--cobalt-border);
+  color: var(--cobalt);
+}
+
+.my-sub-team-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  background: var(--studio);
+  border: 1px solid var(--rule);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.my-sub-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  background: var(--cobalt-soft);
+  border: 1px solid var(--cobalt-border);
+  color: var(--cobalt);
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.my-sub-refresh-btn {
+  padding: 5px 12px;
+  font-size: 0.82rem;
+}
+
+.my-sub-error {
+  margin-bottom: 12px;
+}
+
+.my-sub-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 20px;
+  background: var(--studio);
+  border: 1px solid var(--rule);
+  font-size: 0.9rem;
+  color: var(--ink-body);
+}
+
+.my-sub-table-wrap {
+  border: 1px solid var(--rule);
+  background: var(--ceramic);
+}
+
+.my-sub-table th,
+.my-sub-table td {
+  vertical-align: middle;
+}
+
+.my-sub-id-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.my-sub-id-code {
+  display: inline-block;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--ink);
+}
+
+.my-sub-copy-btn {
+  padding: 2px 6px;
+  border: 1px solid var(--rule-strong);
+  background: var(--studio);
+  color: var(--ink-body);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.my-sub-copy-btn:hover {
+  border-color: var(--cobalt-border);
+  color: var(--cobalt);
+}
+
+.my-sub-submeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.my-sub-channel-tag,
+.my-sub-reuse-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  border: 1px solid var(--rule);
+  background: var(--studio);
+  color: var(--ink-body);
+}
+
+.my-sub-channel-tag {
+  border-color: var(--cobalt-border);
+  background: var(--cobalt-soft);
+  color: var(--cobalt);
+}
+
+.my-sub-board-link {
+  font-weight: 700;
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--rule-strong);
+  text-underline-offset: 3px;
+}
+
+.my-sub-board-link:hover {
+  color: var(--cobalt);
+  text-decoration-color: var(--cobalt);
+}
+
+.my-sub-board-text {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.my-sub-status-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.my-sub-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  font-size: 0.76rem;
+  font-weight: 800;
+  white-space: nowrap;
+  border: 1px solid var(--rule);
+  background: var(--studio);
+  color: var(--ink-body);
+}
+
+.my-sub-status-pill.is-ok {
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+}
+
+.my-sub-status-pill.is-fail {
+  border-color: var(--vermilion-border);
+  background: var(--vermilion-soft);
+  color: var(--vermilion);
+}
+
+.my-sub-status-pill.is-running {
+  border-color: var(--cobalt-border);
+  background: var(--cobalt-soft);
+  color: var(--cobalt);
+}
+
+.my-sub-status-pill.is-queued {
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+}
+
+.my-sub-battle-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  font-size: 0.7rem;
+  font-weight: 800;
+  white-space: nowrap;
+  border: 1px solid var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+}
+
+.my-sub-result-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.my-sub-fail-reason {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--vermilion);
+}
+
+.my-sub-meta-note,
+.my-sub-dash,
+.my-sub-deleting {
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.my-sub-actions-cell {
+  white-space: nowrap;
+}
+
+.my-sub-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.my-sub-action-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--rule-strong);
+  background: var(--ceramic);
+  color: var(--ink-body);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.my-sub-action-btn:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.my-sub-action-btn.is-danger {
+  border-color: var(--vermilion-border);
+  color: var(--vermilion);
+}
+
+.my-sub-action-btn.is-danger:hover {
+  background: var(--vermilion-soft);
+}
+
+.my-sub-action-btn.is-confirm {
+  border-color: var(--vermilion);
+  background: var(--vermilion);
+  color: #ffffff;
+}
+
+.my-sub-action-btn.is-confirm:hover {
+  opacity: 0.92;
+  color: #ffffff;
+}
+
 .token-reveal-box {
   margin-top: 14px;
   padding: 16px 18px;
@@ -6288,6 +6595,14 @@ button.card-link {
 
   .record-feed-panel {
     padding: 12px 14px;
+  }
+
+  .my-sub-id-code {
+    max-width: 132px;
+  }
+
+  .my-sub-fail-reason {
+    max-width: 160px;
   }
 
   .wb-template-strip,

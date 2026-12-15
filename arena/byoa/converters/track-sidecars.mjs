@@ -15,6 +15,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { collectUnpackedSearchRoots } from "./unpacked-layout.mjs";
 
 import {
   parseSurfaceEvent,
@@ -431,31 +432,39 @@ export function loadCommonTrackMetadata(inDir) {
     return result;
   }
 
-  const searchDirs = [
-    path.join(resolved, "track", "common"),
-    path.join(resolved, "common"),
-    path.join(resolved, "track_common"),
-    resolved,
-  ];
+  const searchDirs = [];
+  const seenDirs = new Set();
+  for (const rootDir of collectUnpackedSearchRoots(resolved)) {
+    for (const cand of [
+      path.join(rootDir, "track", "common"),
+      path.join(rootDir, "common"),
+      path.join(rootDir, "track_common"),
+      rootDir,
+    ]) {
+      if (seenDirs.has(cand)) continue;
+      seenDirs.add(cand);
+      searchDirs.push(cand);
+    }
+  }
 
   let baseFile = null;
   let localeFile = null;
   for (const dir of searchDirs) {
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
-    const foundBase = findFirstExisting(dir, ["track@zz.xml", "track@zz.bml"]);
-    const foundLocale = findFirstExisting(dir, [
-      "trackLocale@cn.xml",
-      "trackLocale@cn.bml",
-      "trackLocale@kr.xml",
-      "trackLocale@kr.bml",
-      "trackLocale@tw.xml",
-      "trackLocale@tw.bml",
-    ]);
-    if (foundBase || foundLocale) {
-      baseFile = foundBase;
-      localeFile = foundLocale;
-      break;
+    if (!baseFile) {
+      baseFile = findFirstExisting(dir, ["track@zz.xml", "track@zz.bml"]);
     }
+    if (!localeFile) {
+      localeFile = findFirstExisting(dir, [
+        "trackLocale@cn.xml",
+        "trackLocale@cn.bml",
+        "trackLocale@kr.xml",
+        "trackLocale@kr.bml",
+        "trackLocale@tw.xml",
+        "trackLocale@tw.bml",
+      ]);
+    }
+    if (baseFile && localeFile) break;
   }
 
   const orderedFiles = [baseFile, localeFile].filter(Boolean);

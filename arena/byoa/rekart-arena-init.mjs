@@ -45,8 +45,10 @@ import {
   writePackArtSourceHint,
 } from "../cli/local-config.mjs";
 import {
+  collectUnpackedSearchRoots,
   convertUnpackedDirectory,
-  detectEncryptedArchives,
+  formatEncryptedArchiveError,
+  inspectEncryptedArchives,
 } from "./convert-unpacked.mjs";
 import {
   DEFAULT_BLACKLIST_PATH,
@@ -291,18 +293,22 @@ function looksLikeRawUnpackedClientDir(dir) {
   ) {
     return false;
   }
-  if (fs.existsSync(path.join(dir, "track.1s"))) return true;
-  for (const name of ["track", "track_", "kart_", "kart"]) {
-    const sub = path.join(dir, name);
-    if (fs.existsSync(sub) && fs.statSync(sub).isDirectory()) return true;
-  }
-  try {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!ent.isDirectory()) continue;
-      if (fs.existsSync(path.join(dir, ent.name, "track.1s"))) return true;
+  const searchRoots = collectUnpackedSearchRoots(dir);
+  for (let i = 0; i < searchRoots.length; i += 1) {
+    const rootDir = searchRoots[i];
+    if (i === 0 && fs.existsSync(path.join(rootDir, "track.1s"))) return true;
+    for (const name of ["track", "track_", "kart_", "kart"]) {
+      const sub = path.join(rootDir, name);
+      if (fs.existsSync(sub) && fs.statSync(sub).isDirectory()) return true;
     }
-  } catch {
-    return false;
+    try {
+      for (const ent of fs.readdirSync(rootDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        if (fs.existsSync(path.join(rootDir, ent.name, "track.1s"))) return true;
+      }
+    } catch {
+      continue;
+    }
   }
   return false;
 }
@@ -363,11 +369,9 @@ export function initFromExtractedPack({
   if (!fs.existsSync(resolvedPackInput) || !fs.statSync(resolvedPackInput).isDirectory()) {
     throw new Error(`Extracted pack directory does not exist: ${resolvedPackInput}`);
   }
-  if (detectEncryptedArchives(resolvedPackInput)) {
-    throw new Error(
-      `Refused: "${resolvedPackInput}" contains encrypted archive files. ` +
-        "ReKart Arena ships ZERO archive decryption keys; unpack your legally owned files locally first."
-    );
+  const encInfo = inspectEncryptedArchives(resolvedPackInput);
+  if (encInfo.found) {
+    throw new Error(formatEncryptedArchiveError(resolvedPackInput, encInfo));
   }
 
   const trackFilter = resolveTrackFilter({ pool, tracks, trackPoolsPath });
@@ -835,11 +839,9 @@ export function initFromExtractedPack({
       if (!fs.existsSync(explicitArt) || !fs.statSync(explicitArt).isDirectory()) {
         throw new Error(`--art-dir directory does not exist: ${explicitArt}`);
       }
-      if (detectEncryptedArchives(explicitArt)) {
-        throw new Error(
-          `Refused: --art-dir "${explicitArt}" contains encrypted archive files. ` +
-            "Point --art-dir to an already-unpacked directory."
-        );
+      const artEncInfo = inspectEncryptedArchives(explicitArt);
+      if (artEncInfo.found) {
+        throw new Error(formatEncryptedArchiveError(explicitArt, artEncInfo, { role: "art-dir" }));
       }
       writePackArtSourceHint(resolvedOut, explicitArt);
       resolvedArtHintDir = explicitArt;
@@ -962,10 +964,12 @@ export function initFromClientDir({
 
   const trimmedExtractor = String(extractorCmd || "").trim();
   if (!trimmedExtractor) {
+    const encInfo = inspectEncryptedArchives(resolvedClientDir);
     const looksExtracted =
-      fs.existsSync(path.join(resolvedClientDir, "tracks.json")) ||
-      fs.existsSync(path.join(resolvedClientDir, "karts")) ||
-      (!detectEncryptedArchives(resolvedClientDir) && looksLikeRawUnpackedClientDir(resolvedClientDir));
+      !encInfo.found &&
+      (fs.existsSync(path.join(resolvedClientDir, "tracks.json")) ||
+        fs.existsSync(path.join(resolvedClientDir, "karts")) ||
+        looksLikeRawUnpackedClientDir(resolvedClientDir));
     if (looksExtracted) {
       return initFromExtractedPack({
         packDir: resolvedClientDir,
@@ -984,12 +988,20 @@ export function initFromClientDir({
         strict,
       });
     }
+    if (encInfo.found) {
+      throw new Error(
+        [
+          formatEncryptedArchiveError(resolvedClientDir, encInfo),
+          "ReKart Arena ships zero proprietary archive extractors or decryption keys.",
+        ].join(" ")
+      );
+    }
     throw new Error(
       [
-        `No extracted AssetPack layout (tracks.json / karts/) found in "${resolvedClientDir}".`,
+        `No extracted AssetPack layout (tracks.json / karts/) or unpacked plaintext folders (track/ / kart_/) found in "${resolvedClientDir}".`,
         "ReKart Arena ships zero proprietary archive extractors or decryption keys.",
-        'Provide a local user-supplied extractor command via `--extractor "<cmd> {clientDir} {outDir}"`',
-        "(or extract locally first and pass `--pack <extracted-dir>`, or use `--demo` for offline testing).",
+        'Provide a local user-supplied extractor command via `--extractor "<cmd> {clientDir} {outDir}"` (it only needs to unpack plaintext `track/` + `kart_/` into `{outDir}`)',
+        "(or extract locally first and pass `--pack <unpacked-dir>`, or use `--demo` for offline testing).",
       ].join(" ")
     );
   }

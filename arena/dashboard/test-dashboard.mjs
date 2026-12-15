@@ -618,6 +618,17 @@ async function main() {
     });
     assert.equal(cfgReject.status, 400, "Server must refuse directory containing encrypted archive files");
 
+    const badLpkDir = path.join(tmpDir, "encrypted-lpk-fake");
+    fs.mkdirSync(path.join(badLpkDir, "Data"), { recursive: true });
+    fs.writeFileSync(path.join(badLpkDir, "Data", "pack0.lpk"), Buffer.from("FAKE_LPK_ARCHIVE"));
+    const cfgRejectLpk = await fetchJson(baseUrl, "/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artDir: badLpkDir }),
+    });
+    assert.equal(cfgRejectLpk.status, 400, "Server must refuse directory containing .lpk encrypted archives");
+    assert.match(cfgRejectLpk.text, /\.lpk/i);
+
     const synthArtDir = path.join(tmpDir, "unpacked-art");
     const trackTexDir = path.join(synthArtDir, "track", "demo_track");
     const kartModelDir = path.join(synthArtDir, "kart_", "demo_kart");

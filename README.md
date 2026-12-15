@@ -57,11 +57,13 @@ node arena/cli/rekart-arena.mjs pack arena/starter-kit/01_rule_bot --out ./submi
 #    and save the downloaded .rekart-arena.env in the repo root (or use the CLI below):
 node arena/cli/rekart-arena.mjs register --team my-team --bio "Local RL bot" --save-env ./.rekart-arena.env
 
-# 1. Convert locally unpacked tracks (geometry + all physics sidecars) & vehicles (zero keys shipped) and initialize cache
-#    (Version-tolerant across older/latest/future classic PC clients by default; pass --strict for exact-only hash check)
-node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-dir --out ./my-byoa-pack
-node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack
-#    Or pass your already-unpacked directory directly to `init --pack ./my-unpacked-dir` to auto-convert in one step.
+# 1. Initialize local official tracks & vehicles from your locally unpacked plaintext directory (zero keys shipped)
+#    Note: newer 64-bit classic PC clients use `.lpk` archives (legacy `.rho`-only unpackers will not read `.lpk`).
+#    Unpack locally first (flat, nested, or per-archive folders all work), then run one-step auto-convert + verify:
+#    (Version-tolerant by default; add `--pool classic_speed` or `--tracks village_R01` for fast subset setup, `--strict` for exact-only)
+node arena/cli/rekart-arena.mjs init --pack ./my-unpacked-dir
+#    Or run explicit 2-step convert -> init, or pass `--client-dir <dir> --extractor "<unpack-cmd> {clientDir} {outDir}"` (raw unpacked `track/` + `kart_/` output is auto-converted):
+# node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-dir --out ./my-byoa-pack && node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack
 
 # 2. Assemble & verify a submission directory from your own sampler.mjs + model.onnx
 node arena/cli/rekart-arena.mjs prepare \

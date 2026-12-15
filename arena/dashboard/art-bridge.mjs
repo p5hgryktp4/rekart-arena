@@ -27,9 +27,10 @@ import {
   IDENT_MAT4,
   SceneGraphReader,
   convertOneSToKtrk,
-  detectEncryptedArchives,
   det3Mat4,
   expandIndices,
+  formatEncryptedArchiveError,
+  inspectEncryptedArchives,
   mulMat4,
   rtsToMat4,
 } from "../byoa/convert-unpacked.mjs";
@@ -179,18 +180,16 @@ function checkDirectorySafeUnencrypted(dirPath) {
     return { ok: false, resolved: null, reason: `Directory does not exist: ${resolved}` };
   }
   const cacheKey = `${resolved}:${st.mtimeMs}`;
-  let hasEncrypted = encryptedCheckCache.get(cacheKey);
-  if (hasEncrypted === undefined) {
-    hasEncrypted = detectEncryptedArchives(resolved);
-    setBoundedCache(encryptedCheckCache, cacheKey, hasEncrypted, 32);
+  let encInfo = encryptedCheckCache.get(cacheKey);
+  if (encInfo === undefined) {
+    encInfo = inspectEncryptedArchives(resolved);
+    setBoundedCache(encryptedCheckCache, cacheKey, encInfo, 32);
   }
-  if (hasEncrypted) {
+  if (encInfo.found) {
     return {
       ok: false,
       resolved: null,
-      reason:
-        `Refused: "${resolved}" contains encrypted archive files. ` +
-        "ReKart Arena ships zero archive decryption keys; point to an already-unpacked directory.",
+      reason: formatEncryptedArchiveError(resolved, encInfo, { role: "art-dir" }),
     };
   }
   return { ok: true, resolved, reason: null };

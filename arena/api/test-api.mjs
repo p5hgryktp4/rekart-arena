@@ -6063,7 +6063,158 @@ async function main() {
       assert.equal((await badDtRes.json()).code, "INVALID_DECISION_STEP_DT");
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs)");
+    // 26. Portal session auth for "My Submissions" (GET /v1/teams/:team/submissions, GET/DELETE /v1/submissions/:id)
+    {
+      const sessKv = createMemoryKv();
+      const sessNow = Date.parse("2026-12-14T15:00:00+08:00");
+      const sessEnv = {
+        ...makeMockEnv(sessKv),
+        SEASON_PHASE: "phase0_prep",
+        ALLOW_PREP_CONFIDENTIAL: "0",
+        ALLOW_PREP_BATTLE: "0",
+      };
+      const sessFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), sessEnv, sessNow);
+      const sessExp = Math.floor(sessNow / 1000) + 7200;
+      const ownerASess = await mintSessionToken({
+        ownerHash: "a".repeat(32),
+        secret: sessEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: sessExp,
+      });
+      const ownerBSess = await mintSessionToken({
+        ownerHash: "b".repeat(32),
+        secret: sessEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: sessExp,
+      });
+      const expiredSess = await mintSessionToken({
+        ownerHash: "a".repeat(32),
+        secret: sessEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: Math.floor(sessNow / 1000) - 60,
+      });
+
+      const regA = await (
+        await sessFetch("https://api.arena.rekart.racing/v1/teams/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownerASess}` },
+          body: JSON.stringify({ team: "PortalOwnerA", entryType: "model", bio: "A", rulesAccepted: true }),
+        })
+      ).json();
+      assert.equal(regA.ok, true);
+      assert.ok(regA.apiToken);
+
+      const regB = await (
+        await sessFetch("https://api.arena.rekart.racing/v1/teams/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownerBSess}` },
+          body: JSON.stringify({ team: "PortalOwnerB", entryType: "model", bio: "B", rulesAccepted: true }),
+        })
+      ).json();
+      assert.equal(regB.ok, true);
+
+      const up1 = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+        board: "single_tt",
+        trackId: "village_R01",
+        team: "PortalOwnerA",
+        kartId: "whiteknightxun",
+        token: regA.apiToken,
+        standardPrivacyAcknowledged: true,
+        fetchImpl: sessFetch,
+      });
+      assert.ok(up1.receipt && up1.receipt.submissionId);
+      const subId1 = up1.receipt.submissionId;
+
+      const up2 = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+        board: "single_tt",
+        trackId: "forest_R02",
+        team: "PortalOwnerA",
+        kartId: "whiteknightxun",
+        token: regA.apiToken,
+        standardPrivacyAcknowledged: true,
+        fetchImpl: sessFetch,
+      });
+      assert.ok(up2.receipt && up2.receipt.submissionId);
+      const subId2 = up2.receipt.submissionId;
+
+      // Score submission 1 via judge runner
+      const score1 = await (
+        await sessFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${subId1}/result`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessEnv.JUDGE_RUNNER_SECRET}` },
+          body: JSON.stringify({
+            passed: true,
+            finishTimeMs: 49_812,
+            tasTag: "AI",
+            runnerId: "std-sess-1",
+            metrics: { decisionStepDtMs: 8 },
+          }),
+        })
+      ).json();
+      assert.equal(score1.ok, true);
+
+      // Owner A lists own submissions with portal session token (receives both + quota)
+      const listOkRes = await sessFetch("https://api.arena.rekart.racing/v1/teams/PortalOwnerA/submissions", {
+        headers: { Authorization: `Bearer ${ownerASess}` },
+      });
+      assert.equal(listOkRes.status, 200);
+      assert.equal(listOkRes.headers.get("vary"), "Authorization");
+      const listOk = await listOkRes.json();
+      assert.equal(listOk.ok, true);
+      assert.equal(listOk.count, 2);
+      assert.equal(listOk.submissions[0].submissionId, subId2);
+      assert.equal(listOk.submissions[1].submissionId, subId1);
+      assert.equal(listOk.submissions[1].evaluation.finishTimeMs, 49_812);
+      assert.equal(listOk.quota.limit, 100);
+      assert.equal(listOk.quota.used, 2);
+      assert.equal(listOk.quota.remaining, 98);
+
+      // Owner B cannot list, inspect, or delete Owner A's submissions (403 TEAM_FORBIDDEN)
+      const listDeny = await sessFetch("https://api.arena.rekart.racing/v1/teams/PortalOwnerA/submissions", {
+        headers: { Authorization: `Bearer ${ownerBSess}` },
+      });
+      assert.equal(listDeny.status, 403);
+      assert.equal((await listDeny.json()).code, "TEAM_FORBIDDEN");
+
+      const getDeny = await sessFetch(`https://api.arena.rekart.racing/v1/submissions/${subId1}`, {
+        headers: { Authorization: `Bearer ${ownerBSess}` },
+      });
+      assert.equal(getDeny.status, 403);
+
+      const delDeny = await sessFetch(`https://api.arena.rekart.racing/v1/submissions/${subId2}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${ownerBSess}` },
+      });
+      assert.equal(delDeny.status, 403);
+
+      // Expired session fails closed with 401 SESSION_EXPIRED
+      const expRes = await sessFetch("https://api.arena.rekart.racing/v1/teams/PortalOwnerA/submissions", {
+        headers: { Authorization: `Bearer ${expiredSess}` },
+      });
+      assert.equal(expRes.status, 401);
+      assert.equal((await expRes.json()).code, "SESSION_EXPIRED");
+
+      // Owner A can inspect and delete own submission with portal session token
+      const getOk = await sessFetch(`https://api.arena.rekart.racing/v1/submissions/${subId1}`, {
+        headers: { Authorization: `Bearer ${ownerASess}` },
+      });
+      assert.equal(getOk.status, 200);
+      assert.equal((await getOk.json()).submission.submissionId, subId1);
+
+      const delOk = await sessFetch(`https://api.arena.rekart.racing/v1/submissions/${subId2}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${ownerASess}` },
+      });
+      assert.equal(delOk.status, 200);
+      assert.equal((await delOk.json()).purged, true);
+
+      const listAfterDel = await (
+        await sessFetch("https://api.arena.rekart.racing/v1/teams/PortalOwnerA/submissions", {
+          headers: { Authorization: `Bearer ${ownerASess}` },
+        })
+      ).json();
+      assert.equal(listAfterDel.count, 1);
+      assert.equal(listAfterDel.submissions[0].submissionId, subId1);
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

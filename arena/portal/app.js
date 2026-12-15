@@ -589,6 +589,44 @@ function resolveKartDisplayName(kartNames, kartId, locale) {
   return name ? { known: true, missing: false, text: name } : { known: false, missing: false, text: id };
 }
 
+function formatEvalTagDisplay({ isTimeTrial = true, tasTag = "AI", decisionStepDtMs = null, tasTiming = null } = {}) {
+  const tag = String(tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+  const parsedDecisionDt =
+    typeof decisionStepDtMs === "number"
+      ? (Number.isInteger(decisionStepDtMs) ? decisionStepDtMs : NaN)
+      : (typeof decisionStepDtMs === "string" && /^\d+$/.test(decisionStepDtMs.trim())
+          ? Number(decisionStepDtMs.trim())
+          : NaN);
+  const validDecisionDt =
+    Number.isInteger(parsedDecisionDt) &&
+    parsedDecisionDt >= 8 &&
+    parsedDecisionDt <= 496 &&
+    parsedDecisionDt % 8 === 0
+      ? parsedDecisionDt
+      : null;
+  let tagDisplay = tag;
+  if (!isTimeTrial) {
+    tagDisplay = validDecisionDt !== null ? `${validDecisionDt}ms` : tag;
+  } else if (tag === "TAS" && tasTiming && typeof tasTiming === "object") {
+    if (tasTiming.timingMode === "variable" || tasTiming.stepDtMs === null) {
+      const effHz = Number(tasTiming.effectiveSampleRateHz);
+      tagDisplay = Number.isFinite(effHz) && effHz > 0 ? `TAS · var (~${Math.round(effHz)}Hz)` : "TAS · var";
+    } else {
+      const dt = Number(tasTiming.stepDtMs);
+      const hz = Number.isFinite(Number(tasTiming.sampleRateHz)) && Number(tasTiming.sampleRateHz) > 0
+        ? Number(tasTiming.sampleRateHz)
+        : (Number.isFinite(dt) && dt > 0 ? 1000 / dt : NaN);
+      if (Number.isFinite(hz) && hz > 0) {
+        const rounded = Math.round(hz * 10) / 10;
+        tagDisplay = `TAS · ${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}Hz`;
+      }
+    }
+  } else if (tag === "AI" && validDecisionDt !== null) {
+    tagDisplay = `AI · ${validDecisionDt}ms`;
+  }
+  return { tag, tagDisplay };
+}
+
 function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = {}) {
   const tasFilterObj = t.tasFilters.find((f) => f.id === activeTasFilter) || t.tasFilters[0];
   const lb = t.leaderboard;
@@ -648,42 +686,12 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         const parsedRank = Number(row.rank);
         const rankNum = Number.isFinite(parsedRank) && Math.trunc(parsedRank) >= 1 ? Math.trunc(parsedRank) : idx + 1;
         const tierObj = tierById.get(row.tier) || tiers[tiers.length - 1] || { id: row.tier || "bronze", label: row.tier || "", color: "#94a3b8" };
-        const tag = String(row.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
-        const rawDecisionDtVal = row.decisionStepDtMs;
-        const parsedDecisionDt =
-          typeof rawDecisionDtVal === "number"
-            ? (Number.isInteger(rawDecisionDtVal) ? rawDecisionDtVal : NaN)
-            : (typeof rawDecisionDtVal === "string" && /^\d+$/.test(rawDecisionDtVal.trim())
-                ? Number(rawDecisionDtVal.trim())
-                : NaN);
-        const validDecisionDt =
-          Number.isInteger(parsedDecisionDt) &&
-          parsedDecisionDt >= 8 &&
-          parsedDecisionDt <= 496 &&
-          parsedDecisionDt % 8 === 0
-            ? parsedDecisionDt
-            : null;
-        let tagDisplay = tag;
-        if (!isTimeTrial) {
-          tagDisplay = validDecisionDt !== null ? `${validDecisionDt}ms` : tag;
-        } else if (tag === "TAS" && row.tasTiming && typeof row.tasTiming === "object") {
-          const tt = row.tasTiming;
-          if (tt.timingMode === "variable" || tt.stepDtMs === null) {
-            const effHz = Number(tt.effectiveSampleRateHz);
-            tagDisplay = Number.isFinite(effHz) && effHz > 0 ? `TAS · var (~${Math.round(effHz)}Hz)` : "TAS · var";
-          } else {
-            const dt = Number(tt.stepDtMs);
-            const hz = Number.isFinite(Number(tt.sampleRateHz)) && Number(tt.sampleRateHz) > 0
-              ? Number(tt.sampleRateHz)
-              : (Number.isFinite(dt) && dt > 0 ? 1000 / dt : NaN);
-            if (Number.isFinite(hz) && hz > 0) {
-              const rounded = Math.round(hz * 10) / 10;
-              tagDisplay = `TAS · ${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}Hz`;
-            }
-          }
-        } else if (tag === "AI" && validDecisionDt !== null) {
-          tagDisplay = `AI · ${validDecisionDt}ms`;
-        }
+        const { tag, tagDisplay } = formatEvalTagDisplay({
+          isTimeTrial,
+          tasTag: row.tasTag,
+          decisionStepDtMs: row.decisionStepDtMs,
+          tasTiming: row.tasTiming,
+        });
         const rowTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
         const isMine = row.isMine === true || (Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey));
         const hasFinishTime = Number.isFinite(Number(row.finishTimeMs)) && Number(row.finishTimeMs) > 0;
@@ -1230,6 +1238,235 @@ function renderRegisteredTeamsSection(state, siteConfig, t) {
   `;
 }
 
+function resolveSelectedMySubTeam(state) {
+  const myTeams = Array.isArray(state && state.myTeams) ? state.myTeams : [];
+  const modelTeams = myTeams.filter((mt) => mt && mt.teamSlug && mt.entryType !== "human");
+  if (modelTeams.length === 0) return "";
+  const wanted = String((state && state.mySubmissionsTeam) || "").trim().toLowerCase();
+  if (wanted) {
+    const matched = modelTeams.find((mt) => String(mt.teamSlug).toLowerCase() === wanted);
+    if (matched) return String(matched.teamSlug);
+  }
+  return String(modelTeams[0].teamSlug);
+}
+
+function resolveMySubmissionStatusMeta(sub, ms) {
+  const status = String((sub && sub.status) || "");
+  if (status === "scored") {
+    return { label: ms.statusScored, tone: "ok" };
+  }
+  if (status === "failed") {
+    return { label: ms.statusFailed, tone: "fail" };
+  }
+  if (status === "running") {
+    return { label: ms.statusRunning, tone: "running" };
+  }
+  if (status === "queued_ciphertext") {
+    return { label: ms.statusQueuedBatch, tone: "queued" };
+  }
+  if (status === "queued_qualifier_tt") {
+    return { label: ms.statusQueuedQualifier, tone: "queued" };
+  }
+  return { label: ms.statusQueued, tone: "queued" };
+}
+
+function renderMySubmissionsSection(state, siteConfig, t) {
+  const oauthSession = state && state.oauthSession ? String(state.oauthSession) : "";
+  if (!oauthSession) return "";
+
+  const lb = t.leaderboard || {};
+  const ms = lb.mySubmissions;
+  if (!ms) return "";
+
+  const myTeams = Array.isArray(state && state.myTeams) ? state.myTeams : [];
+  const modelTeams = myTeams.filter((mt) => mt && mt.teamSlug && mt.entryType !== "human");
+  const isSessionLoading = Boolean(state && state.oauthSessionLoading === true);
+  const selectedTeam = resolveSelectedMySubTeam(state);
+  const isLoading = Boolean(isSessionLoading || (state && state.mySubmissionsLoading === true));
+  const submissions = Array.isArray(state && state.mySubmissions) ? state.mySubmissions : [];
+  const quota = state && state.mySubmissionsQuota && typeof state.mySubmissionsQuota === "object"
+    ? state.mySubmissionsQuota
+    : null;
+  const errObj = state && state.mySubmissionsError ? state.mySubmissionsError : null;
+  const errText = errObj
+    ? (errObj.key && Object.prototype.hasOwnProperty.call(ms, errObj.key) ? String(ms[errObj.key]) : String(errObj.text || ""))
+    : "";
+  const confirmDeleteId = String((state && state.confirmDeleteSubId) || "");
+  const deletingId = String((state && state.deletingSubId) || "");
+  const trackPools = (state && state.trackPools) || null;
+  const kartNames = state && state.kartNames && typeof state.kartNames === "object" ? state.kartNames : null;
+  const hiddenBoards =
+    state && state.hiddenBoardIds instanceof Set ? state.hiddenBoardIds : HIDDEN_PORTAL_BOARD_IDS;
+  const boardLabels = (t.recordFeed && t.recordFeed.boards) || {};
+  const locale = t.locale || "zh";
+
+  let controlsHtml = "";
+  if (selectedTeam) {
+    const teamControlHtml =
+      modelTeams.length > 1
+        ? `
+          <div class="my-sub-team-tabs" role="tablist" aria-label="${esc(ms.teamSwitchAria)}">
+            ${modelTeams.map((mt) => {
+              const active = String(mt.teamSlug).toLowerCase() === selectedTeam.toLowerCase();
+              return `<button type="button" role="tab" class="my-sub-team-tab${active ? " is-active" : ""}" data-my-sub-team="${esc(mt.teamSlug)}" aria-selected="${active ? "true" : "false"}"><code>${esc(mt.teamSlug)}</code></button>`;
+            }).join("")}
+          </div>
+        `
+        : `<span class="my-sub-team-chip"><code>${esc(selectedTeam)}</code></span>`;
+    const quotaHtml =
+      quota && Number.isFinite(Number(quota.remaining)) && Number.isFinite(Number(quota.limit))
+        ? `<span class="my-sub-quota-pill" id="mySubmissionsQuota">${esc(ms.quotaFmt(Math.max(0, Math.round(Number(quota.remaining))), Math.round(Number(quota.limit))))}</span>`
+        : "";
+    controlsHtml = `
+      <div class="my-sub-controls">
+        ${teamControlHtml}
+        ${quotaHtml}
+        <button type="button" class="btn btn-ghost my-sub-refresh-btn" id="mySubmissionsRefreshBtn" data-refresh-my-subs${isLoading ? " disabled" : ""}>${esc(ms.refreshBtn)}</button>
+      </div>
+    `;
+  }
+
+  let bodyHtml = "";
+  if (isLoading && submissions.length === 0) {
+    bodyHtml = `<div class="my-sub-state" id="mySubmissionsLoading" role="status">${esc(ms.loading)}</div>`;
+  } else if (modelTeams.length === 0) {
+    const hasHumanOnly = myTeams.some((mt) => mt && mt.entryType === "human");
+    bodyHtml = `<div class="my-sub-state" id="${hasHumanOnly ? "mySubmissionsHumanOnly" : "mySubmissionsNoTeam"}">${esc(hasHumanOnly ? ms.humanOnly : ms.noTeam)}</div>`;
+  } else if (submissions.length === 0) {
+    bodyHtml = `
+      <div class="my-sub-state" id="mySubmissionsEmpty">
+        <span>${esc(ms.empty)}</span>
+        <a class="card-link" href="#/quickstart?tab=model" data-preset-guide-tab="model">${esc(ms.emptyGuideLink)}</a>
+      </div>
+    `;
+  } else {
+    const rowsHtml = submissions.map((sub) => {
+      const subId = String(sub.submissionId || "");
+      const boardKey = String(sub.board || "");
+      const boardLabel = boardLabels[boardKey] || boardKey || t.common.dash;
+      const trackId = boardKey === "single_tt" && sub.trackId ? String(sub.trackId) : "";
+      const trackLabel = trackId ? resolveHighlightTrackName(trackPools, trackId, locale) : "";
+      const portalBoard = API_TO_PORTAL_BOARD_ID[boardKey] || "";
+      const canJumpBoard = Boolean(portalBoard && !isPortalBoardHidden(portalBoard, hiddenBoards));
+      const boardText = trackLabel ? `${boardLabel} · ${trackLabel}` : boardLabel;
+      const boardHtml = canJumpBoard
+        ? `<a class="my-sub-board-link" href="${esc(buildRecordDeepLinkHref(portalBoard, trackId))}" data-record-board="${esc(portalBoard)}"${trackId ? ` data-record-track="${esc(trackId)}"` : ""}>${esc(boardText)}</a>`
+        : `<span class="my-sub-board-text">${esc(boardText)}</span>`;
+
+      const kartName = resolveKartDisplayName(kartNames, sub.kartId, locale);
+      const kartCellHtml = kartName.missing
+        ? `<span class="lb-kart-unknown">${esc(t.common.dash)}</span>`
+        : kartName.known
+          ? `<span class="lb-kart-name">${esc(kartName.text)}</span>`
+          : `<span class="lb-kart-raw">${esc(kartName.text)}</span>`;
+
+      const statusMeta = resolveMySubmissionStatusMeta(sub, ms);
+      const isConfidential = sub.privacyMode === "confidential";
+      const batchStamp =
+        sub.status === "queued_ciphertext" && sub.nextBatchAtUtc8
+          ? formatHighlightUtc8Short(sub.nextBatchAtUtc8)
+          : "";
+      const receivedStamp = formatHighlightUtc8Short(sub.receivedAt);
+
+      const ev = sub.evaluation && typeof sub.evaluation === "object" ? sub.evaluation : null;
+      const isBattle = boardKey.startsWith("battle_");
+      let resultHtml = `<span class="my-sub-dash">${esc(t.common.dash)}</span>`;
+      if (sub.status === "scored" && ev) {
+        const hasTime = Number.isFinite(Number(ev.finishTimeMs)) && Number(ev.finishTimeMs) > 0;
+        const { tag, tagDisplay } = formatEvalTagDisplay({
+          isTimeTrial: !isBattle,
+          tasTag: ev.tasTag || (sub.submissionKind === "tas" ? "TAS" : "AI"),
+          decisionStepDtMs: ev.decisionStepDtMs ?? (ev.metrics && ev.metrics.decisionStepDtMs),
+          tasTiming: ev.tasTiming || ev.metrics || null,
+        });
+        resultHtml = `
+          <div class="my-sub-result-main">
+            ${hasTime ? `<span class="lb-time-val">${esc(formatRaceTimeMs(ev.finishTimeMs))}</span>` : `<span class="my-sub-dash">${esc(t.common.dash)}</span>`}
+            <span class="lb-tag-pill${!isBattle && tag === "TAS" ? " is-tas" : ""}">${esc(tagDisplay)}</span>
+          </div>
+        `;
+      } else if (sub.status === "failed" && ev) {
+        const reason = String(ev.failureReason || ev.failureCode || "").trim();
+        resultHtml = reason
+          ? `<span class="my-sub-fail-reason" title="${esc(reason)}">${esc(reason)}</span>`
+          : `<span class="my-sub-dash">${esc(t.common.dash)}</span>`;
+      } else if (batchStamp) {
+        resultHtml = `<span class="my-sub-meta-note">${esc(ms.batchAtFmt(batchStamp))}</span>`;
+      }
+
+      const isDeleting = deletingId === subId;
+      const isConfirming = !isDeleting && confirmDeleteId === subId;
+      const actionsHtml = isDeleting
+        ? `<span class="my-sub-deleting">${esc(ms.deletingBtn)}</span>`
+        : isConfirming
+          ? `
+            <div class="my-sub-action-group">
+              <button type="button" class="my-sub-action-btn is-confirm" data-delete-sub-confirm="${esc(subId)}">${esc(ms.confirmDeleteBtn)}</button>
+              <button type="button" class="my-sub-action-btn" data-delete-sub-cancel>${esc(ms.cancelDeleteBtn)}</button>
+            </div>
+          `
+          : `<button type="button" class="my-sub-action-btn is-danger" data-delete-sub-ask="${esc(subId)}">${esc(ms.deleteBtn)}</button>`;
+
+      return `
+        <tr data-submission-id="${esc(subId)}" data-submission-status="${esc(sub.status || "")}">
+          <td class="my-sub-id-cell">
+            <div class="my-sub-id-row">
+              <code class="my-sub-id-code" title="${esc(subId)}">${esc(subId)}</code>
+              <button type="button" class="my-sub-copy-btn" data-copy-sub-id="${esc(subId)}" aria-label="${esc(ms.copyIdAria)}" title="${esc(ms.copyIdAria)}">${esc(t.common.copy)}</button>
+            </div>
+            <div class="my-sub-submeta">
+              ${receivedStamp ? `<span>${esc(receivedStamp)}</span>` : ""}
+              ${isConfidential ? `<span class="my-sub-channel-tag">${esc(ms.channelConfidential)}</span>` : ""}
+              ${sub.sourceSubmissionId ? `<span class="my-sub-reuse-tag">${esc(ms.reusedTag)}</span>` : ""}
+            </div>
+          </td>
+          <td class="my-sub-board-cell">${boardHtml}</td>
+          <td class="lb-kart-cell">${kartCellHtml}</td>
+          <td class="my-sub-status-cell">
+            <div class="my-sub-status-stack">
+              <span class="my-sub-status-pill is-${esc(statusMeta.tone)}">${esc(statusMeta.label)}</span>
+              ${sub.isActiveBattle ? `<span class="my-sub-battle-pill">${esc(ms.activeBattleBadge)}</span>` : ""}
+            </div>
+          </td>
+          <td class="my-sub-result-cell">${resultHtml}</td>
+          <td class="my-sub-actions-cell">${actionsHtml}</td>
+        </tr>
+      `;
+    }).join("");
+
+    bodyHtml = `
+      <div class="lb-table-wrap my-sub-table-wrap">
+        <table class="lb-table my-sub-table" id="mySubmissionsTable">
+          <thead>
+            <tr>
+              <th scope="col">${esc(ms.colId)}</th>
+              <th scope="col">${esc(ms.colBoard)}</th>
+              <th scope="col">${esc(ms.colKart)}</th>
+              <th scope="col">${esc(ms.colStatus)}</th>
+              <th scope="col">${esc(ms.colResult)}</th>
+              <th scope="col">${esc(ms.colActions)}</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  return `
+    <section class="section my-submissions-section" id="mySubmissionsSection" aria-label="${esc(ms.title)}">
+      <div class="section-header my-sub-header">
+        <div>
+          <h2 class="section-title">${esc(ms.title)}</h2>
+        </div>
+        ${controlsHtml}
+      </div>
+      ${errText ? `<div class="oauth-msg is-error my-sub-error" id="mySubmissionsError" role="alert">${esc(errText)}</div>` : ""}
+      ${bodyHtml}
+    </section>
+  `;
+}
+
 function renderLeaderboardView(state, siteConfig, t) {
   const activeEngine = state.activeEngine || "rekart";
   const activeTasFilter = state.tasFilter || "all";
@@ -1285,6 +1522,8 @@ function renderLeaderboardView(state, siteConfig, t) {
       })}
 
       ${renderRegisteredTeamsSection(state, siteConfig, t)}
+
+      ${renderMySubmissionsSection(state, siteConfig, t)}
 
       <div class="doc-banner">
         ${esc(lb.docBannerBefore)}${extLink(siteConfig.repoBlob("arena/api/worker.mjs"), esc(lb.docBannerGatewayLink))}${esc(lb.docBannerAnd)}${extLink(siteConfig.repoBlob("arena/cli/rekart-arena-register.mjs"), esc(lb.docBannerCliLink))}${esc(lb.docBannerEnd)}
@@ -2531,6 +2770,7 @@ function renderQuickstartView(state, siteConfig, t) {
             <span class="client-version-badge">${esc(q.clientVersionCallout.badge)}</span>
             <h2>${esc(q.clientVersionCallout.titleBeforeLink)}${extLink(`${siteConfig.officialGameUrl}/`, esc(q.clientVersionCallout.titleLinkLabel), "client-official-link", { nofollow: true })}</h2>
             <p>${esc(q.clientVersionCallout.body)}</p>
+            ${q.clientVersionCallout.archiveLinkLabel ? `<p class="client-archive-note">${esc(q.clientVersionCallout.archiveBeforeLink)}${extLink(siteConfig.clientArchiveUrl, esc(q.clientVersionCallout.archiveLinkLabel), "client-official-link client-archive-link", { nofollow: true })}${esc(q.clientVersionCallout.archiveAfterLink)}</p>` : ""}
           </div>
         </section>
       ` : ""}
@@ -3418,6 +3658,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     oauthSessionVerified: false,
     oauthSessionLoading: Boolean(readStoredSession()),
     myTeams: [],
+    mySubmissionsTeam: "",
+    mySubmissions: [],
+    mySubmissionsQuota: null,
+    mySubmissionsLoading: false,
+    mySubmissionsLoadedTeam: "",
+    mySubmissionsError: null,
+    confirmDeleteSubId: "",
+    deletingSubId: "",
     issuedToken: null,
     registerCardOpen: undefined,
     registerFormOpen: false,
@@ -4151,7 +4399,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
-    for (const card of rootEl.querySelectorAll("#leaderboardRecordFeed [data-record-board]")) {
+    const recordJumpLinks = state.routeId === "leaderboard" ? rootEl.querySelectorAll("[data-record-board]") : [];
+    for (const card of recordJumpLinks) {
       card.addEventListener("click", (ev) => {
         const nextBoard = card.getAttribute("data-record-board");
         const nextTrack = card.getAttribute("data-record-track") || "";
@@ -4384,6 +4633,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             writeStoredSession(data.sessionToken);
             writeStoredAuthMethod("email");
             rerenderRegisteredTeams();
+            rerenderMySubmissions();
+            loadMySubmissions(true);
             loadLeaderboardEntries(true);
             return;
           }
@@ -4487,7 +4738,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         writeStoredSession("");
         writeStoredAuthMethod("");
         clearOwnedWarmupTimesLocally();
+        clearMySubmissionsState();
         rerenderRegisteredTeams();
+        rerenderMySubmissions();
         rerenderLeaderboard();
         loadLeaderboardEntries(true);
       });
@@ -4582,6 +4835,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             writeStoredSession("");
             writeStoredAuthMethod("");
             clearOwnedWarmupTimesLocally();
+            clearMySubmissionsState();
+            rerenderMySubmissions();
             rerenderLeaderboard();
             loadLeaderboardEntries(true);
             state.authNotice = data.error
@@ -4616,6 +4871,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.registerBioDraft = "";
             state.registerRulesAccepted = false;
             await loadRegisteredTeams(true);
+            loadMySubmissions(true);
             loadLeaderboardEntries(true);
           }
         } catch (err) {
@@ -4721,6 +4977,56 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.tokenShell = next;
           rerenderRegisteredTeams();
         }
+      });
+    }
+
+    for (const tab of rootEl.querySelectorAll("[data-my-sub-team]")) {
+      tab.addEventListener("click", () => {
+        const nextTeam = tab.getAttribute("data-my-sub-team") || "";
+        if (!nextTeam || nextTeam.toLowerCase() === resolveSelectedMySubTeam(state).toLowerCase()) return;
+        state.mySubmissionsTeam = nextTeam;
+        state.confirmDeleteSubId = "";
+        state.mySubmissionsError = null;
+        loadMySubmissions(true);
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-refresh-my-subs]")) {
+      btn.addEventListener("click", () => {
+        state.confirmDeleteSubId = "";
+        loadMySubmissions(true);
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-copy-sub-id]")) {
+      btn.addEventListener("click", () => {
+        const subId = btn.getAttribute("data-copy-sub-id") || "";
+        if (subId) copyText(subId, btn);
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-delete-sub-ask]")) {
+      btn.addEventListener("click", () => {
+        const subId = btn.getAttribute("data-delete-sub-ask") || "";
+        if (!subId || state.deletingSubId) return;
+        state.confirmDeleteSubId = subId;
+        state.mySubmissionsError = null;
+        rerenderMySubmissions();
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-delete-sub-cancel]")) {
+      btn.addEventListener("click", () => {
+        if (state.deletingSubId) return;
+        state.confirmDeleteSubId = "";
+        rerenderMySubmissions();
+      });
+    }
+
+    for (const btn of rootEl.querySelectorAll("[data-delete-sub-confirm]")) {
+      btn.addEventListener("click", () => {
+        const subId = btn.getAttribute("data-delete-sub-confirm") || "";
+        if (subId) deleteMySubmission(subId);
       });
     }
 
@@ -5037,7 +5343,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (doc && doc.allNormalRaceTracks && Array.isArray(doc.allNormalRaceTracks.details)) {
         state.trackPools = doc;
         if (state.routeId === "rules") rerenderCatalogSection();
-        if (state.routeId === "leaderboard") rerenderLeaderboard();
+        if (state.routeId === "leaderboard") {
+          rerenderLeaderboard();
+          rerenderMySubmissions();
+        }
         if (state.routeId === "overview" || state.routeId === "leaderboard") rerenderRecordFeed();
         if (state.routeId === "replays") refreshReplaysLabelsInPlace();
       }
@@ -5072,6 +5381,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (doc && doc.names && typeof doc.names === "object" && !Array.isArray(doc.names)) {
         state.kartNames = doc.names;
         if (state.routeId === "leaderboard" || state.routeId === "overview") rerenderLeaderboard();
+        if (state.routeId === "leaderboard") rerenderMySubmissions();
         if (state.routeId === "replays") refreshReplaysLabelsInPlace();
       }
     } catch {
@@ -5116,6 +5426,170 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     bindDynamicEvents(updated);
     mountTurnstileWidget(updated);
     syncOtpCooldownTimer();
+  }
+
+  let mySubsReqSeq = 0;
+
+  function clearMySubmissionsState() {
+    mySubsReqSeq += 1;
+    state.mySubmissionsTeam = "";
+    state.mySubmissions = [];
+    state.mySubmissionsQuota = null;
+    state.mySubmissionsLoading = false;
+    state.mySubmissionsLoadedTeam = "";
+    state.mySubmissionsError = null;
+    state.confirmDeleteSubId = "";
+    state.deletingSubId = "";
+  }
+
+  function rerenderMySubmissions() {
+    if (state.routeId !== "leaderboard") return;
+    const existing = document.getElementById("mySubmissionsSection");
+    const html = renderMySubmissionsSection(state, SITE_CONFIG, getLocaleBundle(state.locale));
+    if (!html) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) {
+      existing.outerHTML = html;
+    } else {
+      const regSec = document.getElementById("registeredTeamsSection");
+      if (!regSec) return;
+      regSec.insertAdjacentHTML("afterend", html);
+    }
+    const updated = document.getElementById("mySubmissionsSection");
+    if (updated) bindDynamicEvents(updated);
+  }
+
+  async function loadMySubmissions(force = false) {
+    if (!state.oauthSession || !SITE_CONFIG.apiUrl) {
+      clearMySubmissionsState();
+      rerenderMySubmissions();
+      return;
+    }
+    const teamSlug = resolveSelectedMySubTeam(state);
+    if (!teamSlug) {
+      mySubsReqSeq += 1;
+      state.mySubmissionsTeam = "";
+      state.mySubmissions = [];
+      state.mySubmissionsQuota = null;
+      state.mySubmissionsLoading = false;
+      state.mySubmissionsLoadedTeam = "";
+      state.mySubmissionsError = null;
+      rerenderMySubmissions();
+      return;
+    }
+    state.mySubmissionsTeam = teamSlug;
+    const teamKey = teamSlug.toLowerCase();
+    if (!force && state.mySubmissionsLoadedTeam === teamKey && !state.mySubmissionsError) {
+      rerenderMySubmissions();
+      return;
+    }
+    const reqId = ++mySubsReqSeq;
+    state.mySubmissionsLoading = true;
+    state.mySubmissionsError = null;
+    rerenderMySubmissions();
+    try {
+      const res = await fetch(
+        `${SITE_CONFIG.apiUrl}/v1/teams/${encodeURIComponent(teamSlug)}/submissions?limit=25`,
+        {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${state.oauthSession}` },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (reqId !== mySubsReqSeq) return;
+      if (res.status === 401) {
+        state.oauthSession = "";
+        state.authMethod = "";
+        state.oauthSessionVerified = false;
+        state.oauthSessionLoading = false;
+        state.myTeams = [];
+        writeStoredSession("");
+        writeStoredAuthMethod("");
+        clearOwnedWarmupTimesLocally();
+        clearMySubmissionsState();
+        rerenderRegisteredTeams();
+        rerenderMySubmissions();
+        rerenderLeaderboard();
+        loadLeaderboardEntries(true);
+        return;
+      }
+      if (!res.ok || !data.ok) {
+        state.mySubmissionsLoading = false;
+        state.mySubmissionsError = data && data.error
+          ? { text: data.error }
+          : { key: "loadErrorGeneric" };
+        rerenderMySubmissions();
+        return;
+      }
+      state.mySubmissions = Array.isArray(data.submissions) ? data.submissions : [];
+      state.mySubmissionsQuota = data.quota && typeof data.quota === "object" ? data.quota : null;
+      state.mySubmissionsLoadedTeam = teamKey;
+      state.mySubmissionsLoading = false;
+      state.mySubmissionsError = null;
+      rerenderMySubmissions();
+    } catch (err) {
+      if (reqId !== mySubsReqSeq) return;
+      state.mySubmissionsLoading = false;
+      state.mySubmissionsError = err && err.message
+        ? { text: err.message }
+        : { key: "loadErrorGeneric" };
+      rerenderMySubmissions();
+    }
+  }
+
+  async function deleteMySubmission(submissionId) {
+    if (!submissionId || !state.oauthSession || !SITE_CONFIG.apiUrl || state.deletingSubId) return;
+    state.deletingSubId = submissionId;
+    state.confirmDeleteSubId = "";
+    state.mySubmissionsError = null;
+    rerenderMySubmissions();
+    try {
+      const res = await fetch(
+        `${SITE_CONFIG.apiUrl}/v1/submissions/${encodeURIComponent(submissionId)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${state.oauthSession}` },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        state.oauthSession = "";
+        state.authMethod = "";
+        state.oauthSessionVerified = false;
+        state.oauthSessionLoading = false;
+        state.myTeams = [];
+        writeStoredSession("");
+        writeStoredAuthMethod("");
+        clearOwnedWarmupTimesLocally();
+        clearMySubmissionsState();
+        rerenderRegisteredTeams();
+        rerenderMySubmissions();
+        rerenderLeaderboard();
+        loadLeaderboardEntries(true);
+        return;
+      }
+      if (!res.ok || !data.ok) {
+        state.deletingSubId = "";
+        state.mySubmissionsError = data && data.error
+          ? { text: data.error }
+          : { key: "deleteErrorGeneric" };
+        rerenderMySubmissions();
+        return;
+      }
+      state.deletingSubId = "";
+      state.mySubmissions = (state.mySubmissions || []).filter((s) => s && s.submissionId !== submissionId);
+      rerenderMySubmissions();
+      loadMySubmissions(true);
+      loadLeaderboardEntries(true);
+    } catch (err) {
+      state.deletingSubId = "";
+      state.mySubmissionsError = err && err.message
+        ? { text: err.message }
+        : { key: "deleteErrorGeneric" };
+      rerenderMySubmissions();
+    }
   }
 
   function rerenderRecordFeed() {
@@ -5322,6 +5796,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           writeStoredSession(data.sessionToken);
           writeStoredAuthMethod("github");
           rerenderRegisteredTeams();
+          rerenderMySubmissions();
+          loadMySubmissions(true);
           loadLeaderboardEntries(true);
           return;
         } else {
@@ -5360,6 +5836,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           writeStoredSession("");
           writeStoredAuthMethod("");
           clearOwnedWarmupTimesLocally();
+          clearMySubmissionsState();
         }
       } catch {
         // keep session offline
@@ -5367,13 +5844,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.oauthSessionLoading = false;
       }
       rerenderRegisteredTeams();
+      rerenderMySubmissions();
       rerenderLeaderboard();
       if (sessionExpired) {
         loadLeaderboardEntries(true);
+      } else if (state.oauthSession) {
+        loadMySubmissions(true);
       }
     } else if (state.oauthSessionLoading) {
       state.oauthSessionLoading = false;
       rerenderRegisteredTeams();
+      rerenderMySubmissions();
+    } else if (state.oauthSession && state.oauthSessionVerified) {
+      loadMySubmissions(false);
     }
   }
 

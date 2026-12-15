@@ -17,6 +17,7 @@ export const DEFAULT_QQ_GROUP = "";
 export const DEFAULT_QQ_GROUP_URL = "";
 export const DEFAULT_API_URL = "https://api.arena.rekart.racing";
 export const DEFAULT_OFFICIAL_GAME_URL = "https://popkart.tiancity.com";
+export const DEFAULT_CLIENT_ARCHIVE_URL = "https://github.com/brownsugar/popkart-client-archive";
 export const DEFAULT_TURNSTILE_SITE_KEY = "";
 export const DEFAULT_VIDEO_URL = "";
 
@@ -81,6 +82,10 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_OFFICIAL_GAME_URL ?? source.officialGameUrl,
     DEFAULT_OFFICIAL_GAME_URL
   );
+  const clientArchiveUrl = normalizeBaseUrl(
+    source.REKART_ARENA_CLIENT_ARCHIVE_URL ?? source.clientArchiveUrl,
+    DEFAULT_CLIENT_ARCHIVE_URL
+  );
   const turnstileSiteKey = String(
     source.REKART_ARENA_TURNSTILE_SITE_KEY ?? source.turnstileSiteKey ?? DEFAULT_TURNSTILE_SITE_KEY
   ).trim();
@@ -97,6 +102,7 @@ export function resolveSiteConfig(env) {
     qqGroupUrl,
     apiUrl,
     officialGameUrl,
+    clientArchiveUrl,
     turnstileSiteKey,
     videoWatchUrl,
     issuesUrl: `${githubUrl}/issues`,

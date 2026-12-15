@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { applyOfficialKartCollisionBounds } from "../official-hashes.mjs";
+import { collectUnpackedSearchRoots } from "./unpacked-layout.mjs";
 
 const f32 = Math.fround;
 
@@ -768,14 +769,18 @@ function discoverInternal(inDir) {
     }
   }
 
-  // Case 1: container subdirectories `<inDir>/kart_/`, `<inDir>/kart/`, `<inDir>/karts/`
+  // Case 1: container subdirectories `<root>/kart_/`, `<root>/kart/`, `<root>/karts/`
+  // across flat, nested wrapper (`Data/`, `extracted/`), and per-archive split layouts.
   let sawContainer = false;
-  for (const containerName of KART_CONTAINER_NAMES) {
-    const containerPath = path.join(resolvedIn, containerName);
-    const st = safeStat(containerPath);
-    if (st && st.isDirectory()) {
-      sawContainer = true;
-      scanContainer(containerPath);
+  const searchRoots = collectUnpackedSearchRoots(resolvedIn);
+  for (const rootDir of searchRoots) {
+    for (const containerName of KART_CONTAINER_NAMES) {
+      const containerPath = path.join(rootDir, containerName);
+      const st = safeStat(containerPath);
+      if (st && st.isDirectory()) {
+        sawContainer = true;
+        scanContainer(containerPath);
+      }
     }
   }
 

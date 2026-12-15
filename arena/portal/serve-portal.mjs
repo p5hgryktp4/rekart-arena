@@ -151,6 +151,7 @@ function resolvePortalConfig(options = {}) {
   }
   if (options.apiUrl) merged.REKART_ARENA_API_URL = options.apiUrl;
   if (options.officialGameUrl) merged.REKART_ARENA_OFFICIAL_GAME_URL = options.officialGameUrl;
+  if (options.clientArchiveUrl) merged.REKART_ARENA_CLIENT_ARCHIVE_URL = options.clientArchiveUrl;
   if (options.turnstileSiteKey !== undefined && options.turnstileSiteKey !== "") {
     merged.REKART_ARENA_TURNSTILE_SITE_KEY = options.turnstileSiteKey;
   }
@@ -187,6 +188,7 @@ export function renderSiteConfigModule(siteConfig) {
   const qqGroupUrlLiteral = JSON.stringify(siteConfig.qqGroupUrl || "");
   const apiLiteral = JSON.stringify(siteConfig.apiUrl);
   const officialGameLiteral = JSON.stringify(siteConfig.officialGameUrl);
+  const clientArchiveLiteral = JSON.stringify(siteConfig.clientArchiveUrl);
   const turnstileLiteral = JSON.stringify(siteConfig.turnstileSiteKey || "");
   const videoLiteral = JSON.stringify(siteConfig.videoWatchUrl || "");
   return `/**
@@ -205,6 +207,7 @@ export const DEFAULT_QQ_GROUP = ${qqGroupLiteral};
 export const DEFAULT_QQ_GROUP_URL = ${qqGroupUrlLiteral};
 export const DEFAULT_API_URL = ${apiLiteral};
 export const DEFAULT_OFFICIAL_GAME_URL = ${officialGameLiteral};
+export const DEFAULT_CLIENT_ARCHIVE_URL = ${clientArchiveLiteral};
 export const DEFAULT_TURNSTILE_SITE_KEY = ${turnstileLiteral};
 export const DEFAULT_VIDEO_URL = ${videoLiteral};
 
@@ -269,6 +272,10 @@ export function resolveSiteConfig(env) {
     source.REKART_ARENA_OFFICIAL_GAME_URL ?? source.officialGameUrl,
     DEFAULT_OFFICIAL_GAME_URL
   );
+  const clientArchiveUrl = normalizeBaseUrl(
+    source.REKART_ARENA_CLIENT_ARCHIVE_URL ?? source.clientArchiveUrl,
+    DEFAULT_CLIENT_ARCHIVE_URL
+  );
   const turnstileSiteKey = String(
     source.REKART_ARENA_TURNSTILE_SITE_KEY ?? source.turnstileSiteKey ?? DEFAULT_TURNSTILE_SITE_KEY
   ).trim();
@@ -285,6 +292,7 @@ export function resolveSiteConfig(env) {
     qqGroupUrl,
     apiUrl,
     officialGameUrl,
+    clientArchiveUrl,
     turnstileSiteKey,
     videoWatchUrl,
     issuesUrl: \`\${githubUrl}/issues\`,
@@ -633,6 +641,7 @@ function parseCliArgs(argv) {
     qqGroupUrl: "",
     apiUrl: "",
     officialGameUrl: "",
+    clientArchiveUrl: "",
     turnstileSiteKey: "",
     videoWatchUrl: "",
     mediaDir: "",
@@ -658,6 +667,8 @@ function parseCliArgs(argv) {
     else if (a.startsWith("--api-url=")) opts.apiUrl = a.slice("--api-url=".length);
     else if (a === "--official-game-url" && argv[i + 1]) opts.officialGameUrl = String(argv[++i]);
     else if (a.startsWith("--official-game-url=")) opts.officialGameUrl = a.slice("--official-game-url=".length);
+    else if (a === "--client-archive-url" && argv[i + 1]) opts.clientArchiveUrl = String(argv[++i]);
+    else if (a.startsWith("--client-archive-url=")) opts.clientArchiveUrl = a.slice("--client-archive-url=".length);
     else if (a === "--turnstile-site-key" && argv[i + 1]) opts.turnstileSiteKey = String(argv[++i]);
     else if (a.startsWith("--turnstile-site-key=")) opts.turnstileSiteKey = a.slice("--turnstile-site-key=".length);
     else if (a === "--video-url" && argv[i + 1]) opts.videoWatchUrl = String(argv[++i]);
@@ -679,6 +690,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     qqGroupUrl: opts.qqGroupUrl,
     apiUrl: opts.apiUrl,
     officialGameUrl: opts.officialGameUrl,
+    clientArchiveUrl: opts.clientArchiveUrl,
     turnstileSiteKey: opts.turnstileSiteKey,
     videoWatchUrl: opts.videoWatchUrl,
     mediaDir: opts.mediaDir,

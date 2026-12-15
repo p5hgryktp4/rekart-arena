@@ -66,6 +66,7 @@ import {
   PORTAL_STATIC_FILES,
 } from "./serve-portal.mjs";
 import {
+  DEFAULT_CLIENT_ARCHIVE_URL,
   DEFAULT_DISCORD_RECORDS_URL,
   DEFAULT_DISCORD_URL,
   DEFAULT_GITHUB_URL,
@@ -190,6 +191,7 @@ async function run() {
       ""
     );
     assert.equal(DEFAULT_OFFICIAL_GAME_URL, "https://popkart.tiancity.com");
+    assert.equal(DEFAULT_CLIENT_ARCHIVE_URL, "https://github.com/brownsugar/popkart-client-archive");
     assert.equal(DEFAULT_TURNSTILE_SITE_KEY, "");
     assert.equal(DEFAULT_VIDEO_URL, "");
     assert.equal(DEFAULT_QQ_GROUP, "");
@@ -200,6 +202,7 @@ async function run() {
     assert.equal(SITE_CONFIG.qqGroupUrl, "");
     assert.equal(SITE_CONFIG.discordUrl, "https://discord.gg/drfAbpUkv2");
     assert.equal(SITE_CONFIG.officialGameUrl, "https://popkart.tiancity.com");
+    assert.equal(SITE_CONFIG.clientArchiveUrl, "https://github.com/brownsugar/popkart-client-archive");
     assert.equal(SITE_CONFIG.issuesUrl, `${SITE_CONFIG.githubUrl}/issues`);
     assert.equal(SITE_CONFIG.newIssueUrl, `${SITE_CONFIG.githubUrl}/issues/new`);
     assert.equal(SITE_CONFIG.discussionsUrl, `${SITE_CONFIG.githubUrl}/discussions`);
@@ -1580,6 +1583,9 @@ async function run() {
       "一键复制提示词",
       "data-copy-code",
       "https://github.com/p5hgryktp4/rekart-arena",
+      "https://github.com/p5hgryktp4/rekart-arena/issues",
+      "https://github.com/brownsugar/popkart-client-archive",
+      "遇到任何阻碍或报错，请先前往 GitHub Issues",
       "init / prepare / verify / pack / upload",
       "arena/SUBMISSION-GUIDE.md",
       "准备本地赛道数据",
@@ -1684,10 +1690,25 @@ async function run() {
     assert.ok(
       quickstart.includes('class="client-official-link"') &&
         quickstart.includes('href="https://popkart.tiancity.com/"') &&
+        quickstart.includes('class="client-official-link client-archive-link"') &&
+        quickstart.includes('href="https://github.com/brownsugar/popkart-client-archive"') &&
         quickstart.includes('rel="noopener noreferrer nofollow"') &&
-        quickstart.includes(getLocaleBundle("zh").quickstart.clientVersionCallout.titleLinkLabel),
-      "#/quickstart clientSupportCallout must link compatible official classic PC client with rel=nofollow and non-affiliation disclaimer"
+        quickstart.includes(getLocaleBundle("zh").quickstart.clientVersionCallout.titleLinkLabel) &&
+        quickstart.includes(getLocaleBundle("zh").quickstart.clientVersionCallout.archiveLinkLabel),
+      "#/quickstart clientSupportCallout must link compatible official classic PC client and brownsugar/popkart-client-archive with rel=nofollow and non-affiliation disclaimer"
     );
+    for (const loc of SUPPORTED_LOCALES) {
+      const locPrompt = getLocaleBundle(loc).quickstart.buildAiPrompt(defaultCfg);
+      assert.ok(
+        locPrompt.includes(defaultCfg.issuesUrl) && locPrompt.includes(defaultCfg.clientArchiveUrl),
+        `quickstart AI prompt (${loc}) must include GitHub Issues URL and client archive URL`
+      );
+      const locQuickstart = renderViewHtml("quickstart", { locale: loc, siteConfig: defaultCfg });
+      assert.ok(
+        locQuickstart.includes('href="https://github.com/brownsugar/popkart-client-archive"'),
+        `quickstart (${loc}) clientSupportCallout must link to brownsugar/popkart-client-archive`
+      );
+    }
     assert.equal(/colab/i.test(quickstart), false, "quickstart must contain zero Colab references anywhere (including links)");
     assert.equal(fs.existsSync(path.resolve(__dirname, "..", "starter-kit", "02_bc_colab")), false, "platform-specific 02_bc_colab directory must stay removed");
     assert.equal(fs.existsSync(path.resolve(__dirname, "..", "starter-kit", "02_bc_imitation", "colab_quickstart.ipynb")), false, "Colab notebook must stay removed");
@@ -1713,6 +1734,7 @@ async function run() {
     });
     const customQuickstart = renderViewHtml("quickstart", { guideTab: "model", workbenchTemplate: "advanced", siteConfig: customCfg });
     assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart"));
+    assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart/issues"));
     assert.ok(customQuickstart.includes("https://github.com/demo-team/my-rekart/blob/main/arena/README.md"));
     assert.ok(customQuickstart.includes('href="https://discord.gg/customTechTalk"'));
 
@@ -2161,6 +2183,9 @@ async function run() {
       assert.ok(defaultSiteCfg.includes("https://github.com/p5hgryktp4/rekart-arena"));
       assert.ok(defaultSiteCfg.includes("https://arena.rekart.racing"));
       assert.ok(defaultSiteCfg.includes("https://discord.gg/drfAbpUkv2"));
+      assert.ok(defaultSiteCfg.includes("https://github.com/brownsugar/popkart-client-archive"));
+      assert.ok(defaultSiteCfg.includes("DEFAULT_CLIENT_ARCHIVE_URL"));
+      assert.ok(defaultSiteCfg.includes("clientArchiveUrl"));
 
       const servedPools = JSON.parse((await httpGet(defaultPort, "/track-pools.json")).body.toString("utf8"));
       assert.equal(servedPools.allNormalRaceTracks.count, 141);
@@ -3119,6 +3144,204 @@ async function run() {
     assert.equal(xssHtml.includes("javascript:"), false, "must reject javascript: URLs in replay showcase");
     assert.equal(xssHtml.includes("user:pass@"), false, "must reject credential-bearing URLs");
     assert.equal(xssHtml.includes("/etc/passwd"), false, "must reject path-traversal relative URLs");
+  });
+
+  await test('12. Logged-in "My Submissions" section renders only when authenticated, across zh/en/ko, states & XSS escaping', () => {
+    const defaultCfg = resolveSiteConfig({});
+    const testNowMs = Date.parse("2026-12-14T15:00:00+08:00");
+    const trackPools = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8")
+    );
+    const kartNamesDoc = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "kart-names.json"), "utf8")
+    );
+
+    // 1. Logged-out visitor MUST NOT see #mySubmissionsSection
+    const anonHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: testNowMs,
+      oauthSession: "",
+      siteConfig: defaultCfg,
+    });
+    assert.equal(
+      anonHtml.includes('id="mySubmissionsSection"'),
+      false,
+      "logged-out visitors must NOT render #mySubmissionsSection"
+    );
+
+    // 2. Logged-in session loading state
+    const loadingHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: testNowMs,
+      oauthSession: "rekart_sess_v1.demo",
+      oauthSessionLoading: true,
+      siteConfig: defaultCfg,
+    });
+    assert.ok(loadingHtml.includes('id="mySubmissionsSection"'));
+    assert.ok(loadingHtml.includes('id="mySubmissionsLoading"'));
+    assert.ok(
+      loadingHtml.indexOf('id="registeredTeamsSection"') < loadingHtml.indexOf('id="mySubmissionsSection"'),
+      "#mySubmissionsSection must appear right after #registeredTeamsSection"
+    );
+
+    // 3. Logged-in without any team vs human-only vs empty model team
+    const noTeamHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: testNowMs,
+      oauthSession: "rekart_sess_v1.demo",
+      myTeams: [],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(noTeamHtml.includes('id="mySubmissionsNoTeam"'));
+
+    const humanOnlyHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: testNowMs,
+      oauthSession: "rekart_sess_v1.demo",
+      myTeams: [{ teamSlug: "StarRacer", entryType: "human", skillLevel: "pro" }],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(humanOnlyHtml.includes('id="mySubmissionsHumanOnly"'));
+
+    const emptySubsHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: testNowMs,
+      oauthSession: "rekart_sess_v1.demo",
+      myTeams: [{ teamSlug: "ApexAI", entryType: "model" }],
+      mySubmissions: [],
+      mySubmissionsQuota: { utc8Day: "2026-12-14", limit: 100, used: 0, remaining: 100 },
+      siteConfig: defaultCfg,
+    });
+    assert.ok(emptySubsHtml.includes('id="mySubmissionsEmpty"'));
+    assert.ok(emptySubsHtml.includes('id="mySubmissionsQuota"') && emptySubsHtml.includes("100/100"));
+    assert.ok(emptySubsHtml.includes('href="#/quickstart?tab=model"'));
+
+    // 4. Populated submissions with multiple teams, statuses, inline delete confirmation & XSS escaping across zh/en/ko
+    const sampleSubmissions = [
+      {
+        submissionId: "sub_20261214_ai8ms001",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "whiteknightxun",
+        privacyMode: "standard",
+        status: "scored",
+        receivedAt: "2026-12-14T06:30:00.000Z",
+        evaluation: {
+          passed: true,
+          finishTimeMs: 49812,
+          tasTag: "AI",
+          decisionStepDtMs: 8,
+        },
+      },
+      {
+        submissionId: "sub_20261214_tas00002",
+        board: "hard_tt",
+        kartId: "whiteknightxun",
+        privacyMode: "standard",
+        status: "scored",
+        sourceSubmissionId: "sub_20261214_ai8ms001",
+        receivedAt: "2026-12-14T06:20:00.000Z",
+        evaluation: {
+          passed: true,
+          finishTimeMs: 912345,
+          tasTag: "TAS",
+          metrics: { timingMode: "fixed", stepDtMs: 16, sampleRateHz: 62.5 },
+        },
+      },
+      {
+        submissionId: "sub_20261214_battle03",
+        board: "battle_single",
+        kartId: "whiteknightxun",
+        privacyMode: "confidential",
+        status: "scored",
+        isActiveBattle: true,
+        receivedAt: "2026-12-14T06:10:00.000Z",
+        evaluation: {
+          passed: true,
+          finishTimeMs: 51000,
+          tasTag: "AI",
+          decisionStepDtMs: 16,
+        },
+      },
+      {
+        submissionId: "sub_20261214_fail0004",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "whiteknightxun",
+        privacyMode: "standard",
+        status: "failed",
+        receivedAt: "2026-12-14T06:00:00.000Z",
+        evaluation: {
+          passed: false,
+          failureCode: "DNF",
+          failureReason: "<script>alert(1)</script> timeout on lap 2",
+        },
+      },
+      {
+        submissionId: "sub_20261214_queue005",
+        board: "all_tt",
+        kartId: "whiteknightxun",
+        privacyMode: "confidential",
+        status: "queued_ciphertext",
+        nextBatchAtUtc8: "2026-12-14T20:00:00+08:00",
+        receivedAt: "2026-12-14T05:50:00.000Z",
+      },
+    ];
+
+    const expectations = [
+      ["zh", "我的提交", "城镇 高速公路", "光明骑士 迅", "已出分", "未通过", "等待加密批次", "对抗出战中", "确认删除"],
+      ["en", "My Submissions", "Village Expressway", "White Knight XUN", "Scored", "Failed", "24h Batch Queued", "Active Battle", "Confirm"],
+      ["ko", "내 제출 내역", "빌리지 고가의 질주", "White Knight XUN", "채점 완료", "실패", "암호화 배치 대기", "대결 출전 중", "삭제 확인"],
+    ];
+
+    for (const [locale, title, trackName, kartName, scoredLbl, failedLbl, batchLbl, battleLbl, confirmLbl] of expectations) {
+      const html = renderViewHtml("leaderboard", {
+        locale,
+        nowMs: testNowMs,
+        oauthSession: "rekart_sess_v1.demo",
+        myTeams: [
+          { teamSlug: "ApexAI", entryType: "model" },
+          { teamSlug: "BetaBot", entryType: "model" },
+        ],
+        mySubmissionsTeam: "ApexAI",
+        mySubmissions: sampleSubmissions,
+        mySubmissionsQuota: { utc8Day: "2026-12-14", limit: 100, used: 15, remaining: 85 },
+        confirmDeleteSubId: "sub_20261214_fail0004",
+        trackPools,
+        kartNames: kartNamesDoc.names,
+        siteConfig: defaultCfg,
+      });
+      const secMatch = html.match(/<section[^>]*id="mySubmissionsSection"[\s\S]*?<\/section>/);
+      assert.ok(secMatch, `[${locale}] missing #mySubmissionsSection`);
+      const sec = secMatch[0];
+      for (const tok of [
+        title,
+        trackName,
+        kartName,
+        scoredLbl,
+        failedLbl,
+        batchLbl,
+        battleLbl,
+        confirmLbl,
+        "85/100",
+        'data-my-sub-team="ApexAI"',
+        'data-my-sub-team="BetaBot"',
+        "sub_20261214_ai8ms001",
+        "0:49.812",
+        "AI · 8ms",
+        "TAS · 62.5Hz",
+        'data-record-board="tt_single"',
+        'data-record-track="village_R01"',
+        'data-copy-sub-id="sub_20261214_ai8ms001"',
+        'data-delete-sub-confirm="sub_20261214_fail0004"',
+        "data-delete-sub-cancel",
+        'data-delete-sub-ask="sub_20261214_ai8ms001"',
+      ]) {
+        assert.ok(sec.includes(tok), `[${locale}] #mySubmissionsSection missing: ${tok}`);
+      }
+      assert.equal(sec.includes("<script>alert(1)</script>"), false, `[${locale}] must escape raw HTML in failureReason`);
+      assert.ok(sec.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), `[${locale}] must render escaped failureReason`);
+    }
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);

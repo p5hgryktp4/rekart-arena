@@ -38,9 +38,12 @@ import {
 import {
   buildKtrkBinary,
   convertUnpackedDirectory,
+  detectEncryptedArchives,
+  inspectEncryptedArchives,
   wrapKobs,
   wrapKtkz,
 } from "./convert-unpacked.mjs";
+import { loadCommonTrackMetadata } from "./converters/track-sidecars.mjs";
 import {
   EXCLUDED_CROSSOVER_THEMES,
   OFFICIAL_HASHES_SCHEMA,
@@ -1362,6 +1365,29 @@ function testDecompressedHashingAndZeroKeyConverter() {
       /ZERO archive decryption keys/i
     );
 
+    // 2b2. `.lpk` encrypted archive directory (top-level & nested `Data/`) must be rejected with clear `.lpk` guidance
+    const lpkDir = path.join(tmpRoot, "enc-lpk");
+    fs.mkdirSync(path.join(lpkDir, "Data"), { recursive: true });
+    fs.writeFileSync(path.join(lpkDir, "Data", "pack0_00000.lpk"), Buffer.from("encrypted-lpk-placeholder"));
+    fs.writeFileSync(path.join(lpkDir, "Data", "pack1_00000.LPK"), Buffer.from("encrypted-lpk-placeholder"));
+    assert.strictEqual(detectEncryptedArchives(lpkDir), true);
+    const lpkSummary = inspectEncryptedArchives(lpkDir);
+    assert.strictEqual(lpkSummary.found, true);
+    assert.strictEqual(lpkSummary.count, 2);
+    assert.strictEqual(lpkSummary.countsByExt[".lpk"], 2);
+    assert.throws(
+      () => convertUnpackedDirectory({ inDir: lpkDir, outDir: path.join(tmpRoot, "out-lpk") }),
+      /\.lpk.*ZERO archive decryption keys[\s\S]*legacy `\.rho`-only/i
+    );
+    assert.throws(
+      () => initFromExtractedPack({ packDir: lpkDir, outDir: path.join(tmpRoot, "out-lpk-init") }),
+      /\.lpk.*ZERO archive decryption keys/i
+    );
+    assert.throws(
+      () => initFromClientDir({ clientDir: lpkDir, outDir: path.join(tmpRoot, "out-lpk-client") }),
+      /\.lpk[\s\S]*zero proprietary archive extractors/i
+    );
+
     // 2c. Symlink loop & broken symlink fail-safe handling on clean unpacked input
     const openIn = path.join(tmpRoot, "open-in");
     fs.mkdirSync(path.join(openIn, "tracks"), { recursive: true });
@@ -1371,24 +1397,21 @@ function testDecompressedHashingAndZeroKeyConverter() {
     } catch {
       // Skip symlink assertions on environments without symlink privilege (e.g., unprivileged Windows)
     }
-    fs.writeFileSync(
-      path.join(openIn, "tracks", "custom_T01.json"),
-      JSON.stringify({
-        meshes: [
-          {
-            name: "road_main",
-            collidable: true,
-            vertices: [
-              [0, 0, 0, 0, 0],
-              [10, 0, 0, 1, 0],
-              [0, 10, 0, 0, 1],
-            ],
-            indices: [0, 1, 2],
-          },
-        ],
-      }),
-      "utf8"
-    );
+    const openMeshJson = JSON.stringify({
+      meshes: [
+        {
+          name: "road_main",
+          collidable: true,
+          vertices: [
+            [0, 0, 0, 0, 0],
+            [10, 0, 0, 1, 0],
+            [0, 10, 0, 0, 1],
+          ],
+          indices: [0, 1, 2],
+        },
+      ],
+    });
+    fs.writeFileSync(path.join(openIn, "tracks", "custom_T01.json"), openMeshJson, "utf8");
     fs.writeFileSync(
       path.join(openIn, "tracks", "obs_custom_T01.json"),
       JSON.stringify({ version: 1, trackId: "custom_T01", obstacles: [] }),
@@ -1403,6 +1426,83 @@ function testDecompressedHashingAndZeroKeyConverter() {
     assert.strictEqual(decomp.subarray(0, 4).toString("ascii"), "KTRK");
     assert.strictEqual(sha256Hex(decomp), convRes.tracks[0].canonicalKtrkSha256);
     assert.strictEqual(fs.existsSync(path.join(outOpen, "tracks", "obs_custom_T01.obsz")), true);
+
+    // 2d. Nested wrapper (`Data/extracted/...`) and per-archive split (`pack_a/tracks`, `pack_b/kart_`, `pack_c/track/common`)
+    // layouts must be discovered cleanly by `convert`, `init --pack`, and `init --client-dir --extractor` (raw plaintext output).
+    const sampleKartXml =
+      '<?xml version="1.0" encoding="utf-8"?><BodyParam ForwardAccelForce="150" BackwardAccelForce="100" GripBrakeForce="0" SlipBrakeForce="0" Mass="0" AirFriction="0" DragFactor="0" MaxSteerAngle="0" SteerConstraint="0" FrontGripFactor="0" RearGripFactor="0" DriftTriggerFactor="0" DriftTriggerTime="0" DriftSlipFactor="0" DriftEscapeForce="1200" CornerDrawFactor="0" DriftLeanFactor="0.06" SteerLeanFactor="0.01" DriftMaxGauge="-550" NormalBoosterTime="2950" TeamBoosterTime="3100" BoostAccelFactor="1.5" TransAccelFactor="1.85" SpeedSlotCapacity="2" />';
+    const sampleCommonXml =
+      '<?xml version="1.0" encoding="utf-8"?><trackList><track id="split_R01" laps="2" gameType="speed" /></trackList>';
+
+    const nestedUnpacked = path.join(tmpRoot, "nested-unpacked");
+    fs.mkdirSync(path.join(nestedUnpacked, "Data", "extracted", "tracks"), { recursive: true });
+    fs.mkdirSync(path.join(nestedUnpacked, "Data", "extracted", "kart_", "nested_k1"), { recursive: true });
+    fs.mkdirSync(path.join(nestedUnpacked, "Data", "extracted", "track", "common"), { recursive: true });
+    fs.writeFileSync(path.join(nestedUnpacked, "Data", "extracted", "tracks", "split_R01.json"), openMeshJson, "utf8");
+    fs.writeFileSync(path.join(nestedUnpacked, "Data", "extracted", "kart_", "nested_k1", "param.xml"), sampleKartXml, "utf8");
+    fs.writeFileSync(path.join(nestedUnpacked, "Data", "extracted", "track", "common", "track@zz.xml"), sampleCommonXml, "utf8");
+
+    const outNestedConv = path.join(tmpRoot, "nested-out");
+    const nestedConv = convertUnpackedDirectory({ inDir: nestedUnpacked, outDir: outNestedConv });
+    assert.strictEqual(nestedConv.ok, true);
+    assert.strictEqual(nestedConv.tracksConverted, 1);
+    assert.strictEqual(nestedConv.kartsConverted, 1);
+    assert.strictEqual(fs.existsSync(path.join(outNestedConv, "karts", "nested_k1.json")), true);
+    const nestedCommon = loadCommonTrackMetadata(nestedUnpacked);
+    assert.strictEqual(nestedCommon.get("split_R01")?.lapCount, 2);
+
+    // Per-archive split layout (`pack_a/tracks`, `pack_b/kart_`, `pack_c/track/common`) + one-step auto-convert via `--pack` and `--extractor`
+    const splitUnpacked = path.join(tmpRoot, "split-unpacked");
+    fs.mkdirSync(path.join(splitUnpacked, "pack_a", "tracks"), { recursive: true });
+    fs.mkdirSync(path.join(splitUnpacked, "pack_b", "kart_", "split_k1"), { recursive: true });
+    fs.mkdirSync(path.join(splitUnpacked, "pack_c", "track", "common"), { recursive: true });
+    fs.writeFileSync(path.join(splitUnpacked, "pack_a", "tracks", "split_R01.json"), openMeshJson, "utf8");
+    fs.writeFileSync(path.join(splitUnpacked, "pack_b", "kart_", "split_k1", "param.xml"), sampleKartXml, "utf8");
+    fs.writeFileSync(path.join(splitUnpacked, "pack_c", "track", "common", "track@zz.xml"), sampleCommonXml, "utf8");
+
+    const outSplitConv = path.join(tmpRoot, "split-out");
+    const splitConv = convertUnpackedDirectory({ inDir: splitUnpacked, outDir: outSplitConv });
+    assert.strictEqual(splitConv.ok, true);
+    assert.strictEqual(splitConv.tracksConverted, 1);
+    assert.strictEqual(splitConv.kartsConverted, 1);
+    assert.strictEqual(fs.existsSync(path.join(outSplitConv, "karts", "split_k1.json")), true);
+    const splitCommon = loadCommonTrackMetadata(splitUnpacked);
+    assert.strictEqual(splitCommon.get("split_R01")?.lapCount, 2);
+
+    // Verify `initFromExtractedPack` and `initFromClientDir --extractor` auto-convert raw per-archive split plaintext dirs
+    const splitInitOut = path.join(tmpRoot, "split-init-out");
+    const splitInitReport = initFromExtractedPack({
+      packDir: splitUnpacked,
+      outDir: splitInitOut,
+    });
+    assert.strictEqual(splitInitReport.ok, true, `split unpacked auto-convert init failed: ${splitInitReport.errors?.join("; ")}`);
+    assert.strictEqual(splitInitReport.autoConverted, true);
+    assert.strictEqual(splitInitReport.tracksMounted, 1);
+    assert.strictEqual(splitInitReport.kartsMounted, 1);
+    assert.strictEqual(fs.existsSync(path.join(splitInitOut, "tracks", "split_R01.ktkz")), true);
+    assert.strictEqual(fs.existsSync(path.join(splitInitOut, "karts", "split_k1.json")), true);
+
+    const rawExtractor = path.join(tmpRoot, "raw-unpacked-extractor.mjs");
+    fs.writeFileSync(
+      rawExtractor,
+      `import fs from "node:fs";
+fs.cpSync(${JSON.stringify(splitUnpacked)}, process.env.REKART_EXTRACT_OUT, { recursive: true });
+`,
+      "utf8"
+    );
+    const rawExtractorOut = path.join(tmpRoot, "raw-extractor-init-out");
+    const rawExtractorReport = initFromClientDir({
+      clientDir: lpkDir,
+      outDir: rawExtractorOut,
+      extractorCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(rawExtractor)}`,
+    });
+    assert.strictEqual(rawExtractorReport.ok, true);
+    assert.strictEqual(rawExtractorReport.extractorUsed, true);
+    assert.strictEqual(rawExtractorReport.autoConverted, true);
+    assert.strictEqual(rawExtractorReport.tracksMounted, 1);
+    assert.strictEqual(rawExtractorReport.kartsMounted, 1);
+    assert.strictEqual(fs.existsSync(path.join(rawExtractorOut, "tracks", "split_R01.ktkz")), true);
+    assert.strictEqual(fs.existsSync(path.join(rawExtractorOut, "karts", "split_k1.json")), true);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

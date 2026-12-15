@@ -357,17 +357,18 @@ node arena/cli/rekart-arena.mjs init \
 
 ### Zero-Key Open-Source Unpacked Geometry & Kart Converter (`rekart-arena convert`)
 
-Once you have unpacked your own locally installed files using any local tool (ReKart Arena ships **zero archive decryption keys or commercial assets**), you can run the built-in zero-key converter on your **already-unpacked** directory (`.1s` track scenes in `track/` and `track_/`, common track metadata, vehicle `param*.{xml,kml,bml,eml}` + `model.1s` collision bounds in `kart_/` or `kart/`, `.ktrk` raw geometry, or open JSON triangle meshes):
+> **Encrypted Archive Formats (`.lpk` vs legacy `.rho`)**: ReKart Arena ships **zero archive decryption keys or proprietary archive unpackers** and refuses directories containing unextracted `.lpk` or `.rho` archive files. Newer 64-bit classic PC client builds package game data in `.lpk` archives (older classic builds used `.rho`); legacy `.rho`-only unpackers will not open `.lpk` files. First unpack your legally owned client archives locally into a plaintext directory using a compatible third-party unpacker — if you need community help choosing or using a local unpacker, ask in [Discord](https://discord.gg/drfAbpUkv2) or [GitHub Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions).
+
+Once unpacked locally, pass your **already-unpacked** directory directly to `rekart-arena init --pack` (auto-converts in one step) or `rekart-arena convert` (`.1s` track scenes in `track/` and `track_/`, common track metadata, vehicle `param*.{xml,kml,bml,eml}` + `model.1s` collision bounds in `kart_/` or `kart/`, `.ktrk` raw geometry, or open JSON triangle meshes). Flat roots (`track/`, `kart_/`), nested wrapper directories (`Data/track/`, `extracted/track/`), and per-archive split directories (`<archiveDir>/track/`, `<archiveDir>/kart_/`) are all discovered automatically:
 
 ```sh
-# 1. Convert locally unpacked tracks (geometry + all physics sidecars) and vehicles into a BYOA AssetPack
+# 1. One-step auto-convert + verify from any locally unpacked plaintext directory (recommended)
+#    Tip: add `--pool classic_speed` (12 tracks) or `--tracks village_R01` for fast subset setup
+node arena/cli/rekart-arena.mjs init --pack ./my-unpacked-dir --out ./.rekart-arena-cache
+
+# Or run conversion and verification as two explicit steps:
 node arena/cli/rekart-arena.mjs convert --in ./my-unpacked-dir --out ./my-byoa-pack
-
-# 2. Verify hashes & initialize the physics-only training cache (version-tolerant by default; add --strict for exact-only)
 node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena-cache
-
-# Tip: You can also pass your already-unpacked directory directly to `init --pack` to auto-convert in one step:
-# node arena/cli/rekart-arena.mjs init --pack ./my-unpacked-dir --out ./.rekart-arena-cache
 ```
 
 #### Unpacked Files Needed for Physics vs Optional Local 3D Replay Art
@@ -382,8 +383,8 @@ node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena
    - `{clientDir}` is replaced with the shell-quoted absolute path of `--client-dir`.
    - `{outDir}` is replaced with the shell-quoted absolute path of a freshly created temporary staging directory.
    - The child process also receives environment variables `REKART_CLIENT_DIR` and `REKART_EXTRACT_OUT` set to the raw unquoted absolute paths.
-3. **Exit code**:
-   - Exit code `0` indicates extraction succeeded and `{outDir}` contains the intermediate BYOA AssetPack layout (Section 1).
+3. **Exit code & accepted `{outDir}` layout**:
+   - Exit code `0` indicates extraction succeeded. `{outDir}` only needs to contain the **raw unpacked plaintext folders** (`track/` / `track_/` + `kart_/`, flat, nested, or per-archive split) — `init` automatically runs the built-in zero-key converter so you do **not** need to write a custom geometry/JSON converter. Pre-converted Section 1 AssetPacks (`tracks.json` + `karts/`) are also accepted directly.
    - Any non-zero exit code fails closed immediately and prints the extractor's diagnostic output.
 4. **Post-extraction verification & cleanup**:
    - `init` strips all non-physics files from `{outDir}`, verifies every track and kart SHA-256 against `official-hashes.json`, excludes blacklisted karts (`banned-karts.json`) and excluded crossover themes, emits the physics-only cache + `arena-pack.json` to `--out` (default `./.rekart-arena-cache`), re-verifies the written cache end-to-end, and unconditionally deletes the temporary `{outDir}` staging directory.

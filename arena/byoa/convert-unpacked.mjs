@@ -45,6 +45,21 @@ import {
   extractTrackSidecarsFrom1s,
   loadCommonTrackMetadata,
 } from "./converters/track-sidecars.mjs";
+import {
+  ENCRYPTED_ARCHIVE_RX,
+  collectUnpackedSearchRoots,
+  detectEncryptedArchives,
+  formatEncryptedArchiveError,
+  inspectEncryptedArchives,
+} from "./converters/unpacked-layout.mjs";
+
+export {
+  ENCRYPTED_ARCHIVE_RX,
+  collectUnpackedSearchRoots,
+  detectEncryptedArchives,
+  formatEncryptedArchiveError,
+  inspectEncryptedArchives,
+};
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -1144,70 +1159,10 @@ export function convertOpenJsonToKtrk(meshDoc) {
 // Directory Discovery & End-to-End Pack Assembly
 // ---------------------------------------------------------------------------
 
-const ENCRYPTED_ARCHIVE_RX = /\.rho\d*$/i;
-
-export function detectEncryptedArchives(dir, maxDepth = 16) {
-  const visited = new Set();
-  try {
-    visited.add(fs.realpathSync(dir));
-  } catch {
-    return false;
-  }
-
-  function scan(curDir, depth) {
-    let entries;
-    try {
-      entries = fs.readdirSync(curDir, { withFileTypes: true });
-    } catch {
-      return false;
-    }
-    for (const ent of entries) {
-      const full = path.join(curDir, ent.name);
-      if (ent.isFile()) {
-        if (ENCRYPTED_ARCHIVE_RX.test(ent.name)) return true;
-        continue;
-      }
-      if (ent.isDirectory()) {
-        if (depth >= maxDepth) continue;
-        let real;
-        try {
-          real = fs.realpathSync(full);
-        } catch {
-          continue;
-        }
-        if (visited.has(real)) continue;
-        visited.add(real);
-        if (scan(full, depth + 1)) return true;
-        continue;
-      }
-      if (ent.isSymbolicLink()) {
-        let real;
-        let st;
-        try {
-          real = fs.realpathSync(full);
-          st = fs.statSync(real);
-        } catch {
-          // Broken or unreadable symlink — fail-safe skip
-          continue;
-        }
-        if (st.isFile()) {
-          if (
-            ENCRYPTED_ARCHIVE_RX.test(ent.name) ||
-            ENCRYPTED_ARCHIVE_RX.test(path.basename(real))
-          ) {
-            return true;
-          }
-        } else if (st.isDirectory()) {
-          if (depth >= maxDepth || visited.has(real)) continue;
-          visited.add(real);
-          if (scan(full, depth + 1)) return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  return scan(dir, 0);
+function compareAscii(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }
 
 function discoverUnpackedTracks(inDir) {
@@ -1219,50 +1174,73 @@ function discoverUnpackedTracks(inDir) {
     found.set(cleanId, entry);
   }
 
-  // Case 0: user passed a single unpacked track directory containing `track.1s`
-  const directOneS = path.join(inDir, "track.1s");
-  if (fs.existsSync(directOneS) && fs.statSync(directOneS).isFile()) {
-    const base = path.basename(inDir).replace(/^track_/, "");
-    register(base, { kind: "1s", filePath: directOneS });
-  }
-
-  // Case 1: `<in>/track_<id>/track.1s` or `<in>/<id>/track.1s`
-  for (const ent of fs.readdirSync(inDir, { withFileTypes: true })) {
-    if (!ent.isDirectory()) continue;
-    const sub = path.join(inDir, ent.name);
-    const candidate = path.join(sub, "track.1s");
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      const id = ent.name.startsWith("track_") ? ent.name.slice("track_".length) : ent.name;
-      register(id, { kind: "1s", filePath: candidate });
+  function scanRoot(rootDir, isTopRoot) {
+    // Case 0: user passed a single unpacked track directory containing `track.1s`
+    if (isTopRoot) {
+      const directOneS = path.join(rootDir, "track.1s");
+      if (fs.existsSync(directOneS) && fs.statSync(directOneS).isFile()) {
+        const base = path.basename(rootDir).replace(/^track_/, "");
+        register(base, { kind: "1s", filePath: directOneS });
+      }
     }
-  }
 
-  // Case 2: `<in>/track/<id>/track.1s`, `<in>/track_/<id>/track.1s`, or `<in>/tracks/<id>/track.1s`
-  for (const containerName of ["track", "track_", "tracks"]) {
-    const container = path.join(inDir, containerName);
-    if (!fs.existsSync(container) || !fs.statSync(container).isDirectory()) continue;
-    for (const ent of fs.readdirSync(container, { withFileTypes: true })) {
-      if (ent.isDirectory()) {
-        if (ent.name.toLowerCase() === "common") continue;
-        const candidate = path.join(container, ent.name, "track.1s");
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          register(ent.name, { kind: "1s", filePath: candidate });
-        }
-      } else if (ent.isFile()) {
-        if (ent.name.endsWith(".ktrk")) {
-          register(ent.name.slice(0, -5), { kind: "ktrk", filePath: path.join(container, ent.name) });
-        } else if (ent.name.endsWith(".ktkz")) {
-          register(ent.name.slice(0, -5), { kind: "ktkz", filePath: path.join(container, ent.name) });
-        } else if (
-          ent.name.endsWith(".json") &&
-          !ent.name.startsWith("graph_") &&
-          !ent.name.startsWith("obs_") &&
-          !ent.name.startsWith("tracktex_")
-        ) {
-          register(ent.name.slice(0, -5), { kind: "open-json", filePath: path.join(container, ent.name) });
+    // Case 1: `<root>/track_<id>/track.1s` or `<root>/<id>/track.1s`
+    let rootEntries = [];
+    try {
+      rootEntries = fs.readdirSync(rootDir, { withFileTypes: true });
+    } catch {
+      rootEntries = [];
+    }
+    rootEntries.sort((a, b) => compareAscii(a.name, b.name));
+    for (const ent of rootEntries) {
+      if (!ent.isDirectory()) continue;
+      const sub = path.join(rootDir, ent.name);
+      const candidate = path.join(sub, "track.1s");
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        const id = ent.name.startsWith("track_") ? ent.name.slice("track_".length) : ent.name;
+        register(id, { kind: "1s", filePath: candidate });
+      }
+    }
+
+    // Case 2: `<root>/track/<id>/track.1s`, `<root>/track_/<id>/track.1s`, or `<root>/tracks/<id>/track.1s`
+    for (const containerName of ["track", "track_", "tracks"]) {
+      const container = path.join(rootDir, containerName);
+      if (!fs.existsSync(container) || !fs.statSync(container).isDirectory()) continue;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(container, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => compareAscii(a.name, b.name));
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (ent.name.toLowerCase() === "common") continue;
+          const candidate = path.join(container, ent.name, "track.1s");
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            register(ent.name, { kind: "1s", filePath: candidate });
+          }
+        } else if (ent.isFile()) {
+          if (ent.name.endsWith(".ktrk")) {
+            register(ent.name.slice(0, -5), { kind: "ktrk", filePath: path.join(container, ent.name) });
+          } else if (ent.name.endsWith(".ktkz")) {
+            register(ent.name.slice(0, -5), { kind: "ktkz", filePath: path.join(container, ent.name) });
+          } else if (
+            ent.name.endsWith(".json") &&
+            !ent.name.startsWith("graph_") &&
+            !ent.name.startsWith("obs_") &&
+            !ent.name.startsWith("tracktex_")
+          ) {
+            register(ent.name.slice(0, -5), { kind: "open-json", filePath: path.join(container, ent.name) });
+          }
         }
       }
     }
+  }
+
+  const searchRoots = collectUnpackedSearchRoots(inDir);
+  for (let i = 0; i < searchRoots.length; i += 1) {
+    scanRoot(searchRoots[i], i === 0);
   }
 
   return found;
@@ -1304,12 +1282,9 @@ export function convertUnpackedDirectory({
   if (!fs.existsSync(resolvedIn) || !fs.statSync(resolvedIn).isDirectory()) {
     throw new Error(`Input directory does not exist: ${resolvedIn}`);
   }
-  if (detectEncryptedArchives(resolvedIn)) {
-    throw new Error(
-      `Refused: "${resolvedIn}" contains encrypted archive files. ` +
-        "This open-source converter contains ZERO archive decryption keys; " +
-        "unpack your legally owned files locally first, then pass the unpacked directory to --in."
-    );
+  const encInfo = inspectEncryptedArchives(resolvedIn);
+  if (encInfo.found) {
+    throw new Error(formatEncryptedArchiveError(resolvedIn, encInfo));
   }
 
   const filterSet =

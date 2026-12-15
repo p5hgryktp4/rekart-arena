@@ -36,17 +36,19 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 
 先用零版权内置演示包快速跑通流程；正式训练时改为从本地官方客户端提取赛道与车辆数据（中间包规范见 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md)）：
 
+> **客户端归档提示（`.lpk` vs 旧版 `.rho`）**：新版 64 位经典 PC 客户端采用 `.lpk` 加密归档（旧版 `.rho` 解包工具无法读取）。ReKart Arena 不内置任何解密密钥或解包器，请先使用兼容对应格式的本地第三方工具解包为明文目录（支持平铺、套层或按包分目录布局），再直接传入 `init --pack <unpacked-dir>` 一步自动转换，或通过 `--extractor` 仅输出明文 `track/` + `kart_/`（无需自写转换器）。第三方解包工具选型可在 [Discord](https://discord.gg/drfAbpUkv2) / [GitHub Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions) 交流。
+
 ```sh
 # 演示包模式（零门槛快速跑通）
 node arena/cli/rekart-arena.mjs init --demo
 
-# 正式赛道模式（零密钥开源转换脚本自动处理 track/ 与 track_/ 赛道几何、全量物理 sidecar 及 kart_/ 车辆参数与碰撞尺寸，默认兼容多版本经典客户端，--strict 开启严格逐字节匹配）
-node arena/cli/rekart-arena.mjs convert --in <unpacked-dir> --out ./my-byoa-pack
-node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena-cache
-# 也可直接一步传入已解包目录，自动转换并初始化：
-# node arena/cli/rekart-arena.mjs init --pack <unpacked-dir> --out ./.rekart-arena-cache
-# 或通过自定义提取命令：
-node arena/cli/rekart-arena.mjs init --client-dir <dir> --extractor "<cmd>" --out ./.rekart-arena-cache
+# 正式赛道模式（一步传入本地已解包明文目录，内置零密钥转换器自动处理 track/、track_/ 与 kart_/；可加 --pool classic_speed 或 --tracks village_R01 快速局部初始化，--strict 开启严格逐字节匹配）
+node arena/cli/rekart-arena.mjs init --pack <unpacked-dir> --out ./.rekart-arena-cache
+# 或分步转换与校验：
+# node arena/cli/rekart-arena.mjs convert --in <unpacked-dir> --out ./my-byoa-pack
+# node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena-cache
+# 或通过自定义提取命令（extractor 只需将明文 track/ 与 kart_/ 解包到 {outDir}，无需自写几何转换）：
+node arena/cli/rekart-arena.mjs init --client-dir <dir> --extractor "<unpack-cmd> {clientDir} {outDir}" --out ./.rekart-arena-cache
 ```
 
 ### Step 1.5 · 一键从裸采样函数与 ONNX 模型组装提交目录 (`prepare`)

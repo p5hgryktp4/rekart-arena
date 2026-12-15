@@ -772,6 +772,41 @@ async function authenticateBearerRequest(req, env, nowMs) {
   };
 }
 
+async function authenticateBearerOrSessionRequest(req, env, store, nowMs) {
+  const authHeader = String(req.headers.get("Authorization") || "").trim();
+  const match = authHeader.match(/^Bearer\s+(\S+)$/i);
+  if (match && match[1].startsWith(`${SESSION_TOKEN_PREFIX}.`)) {
+    const sess = await authenticateSessionRequest(req, env, nowMs);
+    if (!sess.ok) return sess;
+    if (!store) {
+      return {
+        ok: false,
+        status: 503,
+        code: "STORAGE_UNAVAILABLE",
+        error: "Registry storage unavailable",
+      };
+    }
+    const registry = await loadTeamsRegistryKv(store, nowMs);
+    const ownedTeams = new Set();
+    for (const t of registry.teams) {
+      if (t && t.seeded !== true && t.ownerHash === sess.ownerHash && t.teamSlug) {
+        ownedTeams.add(String(t.teamSlug).toLowerCase());
+      }
+    }
+    return { ok: true, role: "session", team: null, ownerHash: sess.ownerHash, ownedTeams };
+  }
+  return authenticateBearerRequest(req, env, nowMs);
+}
+
+function isAuthorizedForTeam(auth, targetTeam) {
+  const cleanTeam = String(targetTeam || "").trim().toLowerCase();
+  if (!auth || !auth.ok || !cleanTeam) return false;
+  if (auth.role === "admin") return true;
+  if (auth.role === "team") return auth.team === cleanTeam;
+  if (auth.role === "session") return Boolean(auth.ownedTeams && auth.ownedTeams.has(cleanTeam));
+  return false;
+}
+
 function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
@@ -6840,10 +6875,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     return jsonResponse({ ok: true, uploadId, aborted: true });
   }
 
-  // 6. Submission metadata receipt & one-click delete (authenticated + owner check)
+  // 6. Submission metadata receipt & one-click delete (authenticated via team token, admin token, or portal session + owner check)
   const subMatch = pathname.match(/^\/v1\/submissions\/([^/]+)$/);
   if (subMatch) {
-    const auth = await authenticateBearerRequest(req, env, nowMs);
+    const auth = await authenticateBearerOrSessionRequest(req, env, store, nowMs);
     if (!auth.ok) {
       return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
     }
@@ -6853,7 +6888,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
     const meta = await kvReadJson(store, `meta:${submissionId}`);
     if (!meta) return jsonResponse({ ok: false, error: "Submission not found" }, 404);
-    if (auth.role === "team" && meta.team !== auth.team) {
+    if (!isAuthorizedForTeam(auth, meta.team)) {
       return jsonResponse(
         { ok: false, code: "TEAM_FORBIDDEN", error: "Cannot access another team's submission" },
         403
@@ -7132,10 +7167,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     );
   }
 
-  // 6c. List all live submissions & active battle slots for a team (authenticated + owner check)
+  // 6c. List all live submissions & active battle slots for a team (authenticated via team token, admin token, or portal session + owner check)
   const listSubsMatch = pathname.match(/^\/v1\/teams\/([^/]+)\/submissions$/);
   if (req.method === "GET" && listSubsMatch) {
-    const auth = await authenticateBearerRequest(req, env, nowMs);
+    const auth = await authenticateBearerOrSessionRequest(req, env, store, nowMs);
     if (!auth.ok) {
       return jsonResponse({ ok: false, code: auth.code, error: auth.error }, auth.status);
     }
@@ -7148,7 +7183,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       return jsonResponse({ ok: false, error: "Invalid team slug" }, 400);
     }
     const team = cleanRawTeam.toLowerCase();
-    if (auth.role === "team" && team !== auth.team) {
+    if (!isAuthorizedForTeam(auth, team)) {
       return jsonResponse({ ok: false, code: "TEAM_FORBIDDEN", error: "Cannot inspect another team's submissions" }, 403);
     }
     const boardFilterRaw = url.searchParams.get("board");
@@ -7159,7 +7194,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const statusFilter = String(url.searchParams.get("status") || "").trim();
     const limitParam = url.searchParams.get("limit");
     const limitRaw = limitParam !== null && limitParam.trim() !== "" ? Number(limitParam) : NaN;
-    // Stay strictly under Cloudflare Workers Free-tier 50 subrequest cap (3 pools + 1 idx + <=40 metas = 44)
+    // Stay strictly under Cloudflare Workers Free-tier 50 subrequest cap (1 reg + 3 pools + 1 quota + 1 idx + <=40 metas = 46)
     const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(40, Math.trunc(limitRaw))) : 25;
 
     const activeBattleSlots = {};
@@ -7167,6 +7202,16 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       const poolDoc = await loadBattlePoolDoc(store, seasonPhase, b);
       activeBattleSlots[b] = poolDoc.slots[team] || null;
     }
+
+    const utc8Day = getUtc8DateKey(nowMs);
+    const quotaRec = (await kvReadJson(store, `quota:${team}:${utc8Day}`)) || { used: 0 };
+    const quotaUsed = Number(quotaRec.used) || 0;
+    const quota = {
+      utc8Day,
+      limit: DAILY_COMPUTE_POINTS_LIMIT,
+      used: quotaUsed,
+      remaining: Math.max(0, DAILY_COMPUTE_POINTS_LIMIT - quotaUsed),
+    };
 
     const ids = (await kvReadJson(store, `team_subs:${team}`)) || [];
     const recentIds = Array.isArray(ids) ? ids.slice(-limit).reverse() : [];
@@ -7184,14 +7229,19 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       submissions.push({ ...m, isActiveBattle });
     }
 
-    return jsonResponse({
-      ok: true,
-      team,
-      phase: seasonPhase,
-      count: submissions.length,
-      activeBattleSlots,
-      submissions,
-    });
+    return jsonResponse(
+      {
+        ok: true,
+        team,
+        phase: seasonPhase,
+        count: submissions.length,
+        quota,
+        activeBattleSlots,
+        submissions,
+      },
+      200,
+      { Vary: "Authorization" }
+    );
   }
 
   // 6d. Team Battle Slots — inspect active 8-car battle assignments across all 3 battle boards
