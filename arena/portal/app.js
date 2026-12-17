@@ -398,10 +398,12 @@ const API_TO_PORTAL_BOARD_ID = Object.freeze({
   weekly_tt: "tt_weekly_3",
   classic_tt: "tt_classic_12",
   hard_tt: "tt_hard_19",
+  popular_tt: "tt_popular",
   all_tt: "tt_all_141",
   battle_single: "battle_single",
   battle_classic: "battle_classic_12",
   battle_hard: "battle_hard_19",
+  battle_popular: "battle_popular",
 });
 
 const VALID_PORTAL_BOARD_IDS = new Set(Object.values(API_TO_PORTAL_BOARD_ID));
@@ -2212,6 +2214,12 @@ function renderRulesView(state, siteConfig, t) {
   const classicHidden =
     isPortalBoardHidden("tt_classic_12", hiddenBoards) &&
     isPortalBoardHidden("battle_classic_12", hiddenBoards);
+  const hardHidden =
+    isPortalBoardHidden("tt_hard_19", hiddenBoards) &&
+    isPortalBoardHidden("battle_hard_19", hiddenBoards);
+  const popularHidden =
+    isPortalBoardHidden("tt_popular", hiddenBoards) &&
+    isPortalBoardHidden("battle_popular", hiddenBoards);
   const visibleEvents = filterVisiblePortalBoards(r.events, hiddenBoards);
 
   return `
@@ -2314,25 +2322,49 @@ function renderRulesView(state, siteConfig, t) {
             </details>
           ` : ""}
 
-          <details class="portal-disclosure" id="hardTracksDisclosure">
-            <summary class="portal-disclosure-summary">
-              <div class="portal-disclosure-head">
-                <span class="portal-disclosure-title">${esc(r.hardTracksTitle)}</span>
-                <span class="portal-disclosure-sub">${esc(r.hardTracksSub)}</span>
+          ${!popularHidden && Array.isArray(r.popularTracks) ? `
+            <details class="portal-disclosure" id="popularTracksDisclosure">
+              <summary class="portal-disclosure-summary">
+                <div class="portal-disclosure-head">
+                  <span class="portal-disclosure-title">${esc(r.popularTracksTitle)}</span>
+                  <span class="portal-disclosure-sub">${esc(r.popularTracksSub)}</span>
+                </div>
+                <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <div class="track-grid" id="popularTracksGrid">
+                  ${r.popularTracks.map((tr) => `
+                    <div class="track-item" data-track-id="${esc(tr.id)}">
+                      <span class="track-num">${tr.index}</span>
+                      <div class="track-name">${esc(tr.name)}</div>
+                    </div>
+                  `).join("")}
+                </div>
               </div>
-              <span class="portal-disclosure-chevron" aria-hidden="true"></span>
-            </summary>
-            <div class="portal-disclosure-body">
-              <div class="track-grid" id="hardTracksGrid">
-                ${r.hardTracks.map((tr) => `
-                  <div class="track-item" data-track-id="${esc(tr.id)}">
-                    <span class="track-num">${tr.index}</span>
-                    <div class="track-name">${esc(tr.name)}</div>
-                  </div>
-                `).join("")}
+            </details>
+          ` : ""}
+
+          ${!hardHidden ? `
+            <details class="portal-disclosure" id="hardTracksDisclosure">
+              <summary class="portal-disclosure-summary">
+                <div class="portal-disclosure-head">
+                  <span class="portal-disclosure-title">${esc(r.hardTracksTitle)}</span>
+                  <span class="portal-disclosure-sub">${esc(r.hardTracksSub)}</span>
+                </div>
+                <span class="portal-disclosure-chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="portal-disclosure-body">
+                <div class="track-grid" id="hardTracksGrid">
+                  ${r.hardTracks.map((tr) => `
+                    <div class="track-item" data-track-id="${esc(tr.id)}">
+                      <span class="track-num">${tr.index}</span>
+                      <div class="track-name">${esc(tr.name)}</div>
+                    </div>
+                  `).join("")}
+                </div>
               </div>
-            </div>
-          </details>
+            </details>
+          ` : ""}
 
           ${renderSpeedTrackCatalogSection(state, t)}
         </div>
@@ -3291,6 +3323,7 @@ function resolveReplayTrackLabel(trackId, trackPools, locale) {
   if (!clean) return "";
   const pools = [
     trackPools && trackPools.allNormalRaceTracks && trackPools.allNormalRaceTracks.details,
+    trackPools && trackPools.popularPool && trackPools.popularPool.details,
     trackPools && trackPools.classicRandomPool && trackPools.classicRandomPool.details,
     trackPools && trackPools.hardRandomPool && trackPools.hardRandomPool.details,
   ];

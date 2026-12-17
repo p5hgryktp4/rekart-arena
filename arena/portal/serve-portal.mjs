@@ -114,6 +114,7 @@ function readTrackPoolsJson() {
     themes: {},
     classicRandomPool: { tracks: [], details: [] },
     hardRandomPool: { tracks: [], details: [] },
+    popularPool: { tracks: [], details: [] },
     allNormalRaceTracks: { count: 0, tracks: [], details: [] },
   });
 }

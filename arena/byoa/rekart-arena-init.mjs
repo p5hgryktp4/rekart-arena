@@ -7,7 +7,7 @@
  *       Build a ready-to-train offline cache from the CC0 Demo Pack and verify
  *       its SHA-256 digests against `official-hashes.json`.
  *
- *   --pack <extracted-dir> --out <dir> [--pool single|classic_speed|classic|all] [--tracks id1,id2] [--fail-on-banned]
+ *   --pack <extracted-dir> --out <dir> [--pool single|classic_speed|classic|grip4_speed|hard|popular_speed|popular|all] [--tracks id1,id2] [--fail-on-banned]
  *       Strip all non-physics assets (models, textures, audio, UI/provenance
  *       metadata) from a user's locally extracted AssetPack directory, verify
  *       every track and kart SHA-256 against `official-hashes.json`
@@ -128,10 +128,15 @@ export function resolveTrackFilter({ pool = null, tracks = null, trackPoolsPath 
   if (pool === "grip4_speed" || pool === "hard") {
     return new Set(poolsDoc.hardRandomPool.tracks);
   }
+  if (pool === "popular_speed" || pool === "popular") {
+    return new Set(poolsDoc.popularPool.tracks);
+  }
   if (pool === "all" || pool === "all-normal") {
     return new Set(poolsDoc.allNormalRaceTracks.tracks);
   }
-  throw new Error(`Unsupported --pool "${pool}" (expected single, classic_speed, classic, grip4_speed, hard, or all)`);
+  throw new Error(
+    `Unsupported --pool "${pool}" (expected single, classic_speed, classic, grip4_speed, hard, popular_speed, popular, or all)`
+  );
 }
 
 /**
@@ -1187,7 +1192,7 @@ function runCli() {
         "  --demo-src <dir>               Override CC0 demo-pack source directory",
         "  --hashes <file>                Override official-hashes.json path",
         "  --blacklist <file>             Override banned-karts.json path",
-        "  --pool <single|classic_speed|classic|all>  Optional track pool subset filter",
+        "  --pool <single|classic_speed|classic|grip4_speed|hard|popular_speed|popular|all>  Optional track pool subset filter",
         "  --tracks <id1,id2,...>         Optional comma-separated track ID filter",
         "  --fail-on-banned               Exit non-zero if any blacklisted kart is present in source pack",
         "  --json                         Print structured JSON report",

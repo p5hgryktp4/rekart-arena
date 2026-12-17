@@ -33,6 +33,7 @@ export const MAIN_BENCHMARK_BOARDS = new Set([
   "weekly_tt",
   "classic_tt",
   "hard_tt",
+  "popular_tt",
   "all_tt",
 ]);
 
@@ -41,10 +42,12 @@ export const API_TO_PORTAL_BOARD = Object.freeze({
   weekly_tt: "tt_weekly_3",
   classic_tt: "tt_classic_12",
   hard_tt: "tt_hard_19",
+  popular_tt: "tt_popular",
   all_tt: "tt_all_141",
   battle_single: "battle_single",
   battle_classic: "battle_classic_12",
   battle_hard: "battle_hard_19",
+  battle_popular: "battle_popular",
 });
 
 export const LEADER_RECORD_MIN_IMPROVEMENT_MS = Object.freeze({
@@ -52,6 +55,7 @@ export const LEADER_RECORD_MIN_IMPROVEMENT_MS = Object.freeze({
   weekly_tt: 300,
   classic_tt: 500,
   hard_tt: 500,
+  popular_tt: 500,
   all_tt: 1000,
 });
 
@@ -68,10 +72,12 @@ const BOARD_LABELS = Object.freeze({
   weekly_tt: Object.freeze({ zh: "每周随机 3 图", en: "Weekly 3-Track TT", ko: "주간 랜덤 3트랙" }),
   classic_tt: Object.freeze({ zh: "经典 12 图计时赛", en: "Classic 12-Track TT", ko: "클래식 12트랙 타임어택" }),
   hard_tt: Object.freeze({ zh: "困难 19 图计时赛", en: "Hard 19-Track TT", ko: "하드 19트랙 타임어택" }),
+  popular_tt: Object.freeze({ zh: "热门赛道计时赛", en: "Popular Tracks TT", ko: "인기 트랙 타임어택" }),
   all_tt: Object.freeze({ zh: "全赛道 141 图", en: "All 141 Tracks TT", ko: "전체 141트랙 타임어택" }),
   battle_single: Object.freeze({ zh: "单图 8 车对抗赛", en: "Single-Track 8-Car Battle", ko: "단일 트랙 8인 대결" }),
   battle_classic: Object.freeze({ zh: "经典 12 图对抗赛", en: "Classic 12-Track Battle", ko: "클래식 12트랙 대결" }),
   battle_hard: Object.freeze({ zh: "困难 19 图对抗赛", en: "Hard 19-Track Battle", ko: "하드 19트랙 대결" }),
+  battle_popular: Object.freeze({ zh: "热门赛道对抗赛", en: "Popular Tracks Battle", ko: "인기 트랙 대결" }),
 });
 
 const RECORD_PRIORITY = Object.freeze({
@@ -114,7 +120,7 @@ const TRACK_NAMES_BY_ID = (() => {
     }));
   };
   if (trackPoolsData && trackPoolsData.singleTrack) addEntry(trackPoolsData.singleTrack);
-  for (const poolKey of ["classicRandomPool", "hardRandomPool", "allNormalRaceTracks"]) {
+  for (const poolKey of ["classicRandomPool", "hardRandomPool", "popularPool", "allNormalRaceTracks"]) {
     const details = trackPoolsData && trackPoolsData[poolKey] && trackPoolsData[poolKey].details;
     if (Array.isArray(details)) {
       for (const item of details) addEntry(item);

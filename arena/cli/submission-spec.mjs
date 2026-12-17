@@ -36,7 +36,7 @@ import { hashKartId } from "../byoa/canonical-hash.mjs";
 
 export const ARENA_SUBMISSION_SCHEMA = "rekart-arena-submission/v2";
 export const ARENA_SUBMISSION_KINDS = Object.freeze(["model", "tas"]);
-export const ARENA_BATTLE_BOARD_KEYS = Object.freeze(new Set(["battle_single", "battle_classic", "battle_hard"]));
+export const ARENA_BATTLE_BOARD_KEYS = Object.freeze(new Set(["battle_single", "battle_classic", "battle_hard", "battle_popular"]));
 export const ARENA_TEE_ATTESTATION_SCHEMA = "rekart-arena-tee-attestation/v1";
 export const ARENA_TEE_ENVELOPE_SCHEMA = "rekart-arena-tee-envelope/v1";
 export const TEAM_SLUG_RX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;

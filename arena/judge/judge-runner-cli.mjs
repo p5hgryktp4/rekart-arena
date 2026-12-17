@@ -162,6 +162,9 @@ export function resolveBoardTrackIds(board, trackId = null) {
   if (cleanBoard === "hard_tt" || cleanBoard === "battle_hard") {
     return (poolsDoc.hardRandomPool && poolsDoc.hardRandomPool.tracks) || [];
   }
+  if (cleanBoard === "popular_tt" || cleanBoard === "battle_popular") {
+    return (poolsDoc.popularPool && poolsDoc.popularPool.tracks) || [];
+  }
   if (cleanBoard === "all_tt") {
     return (poolsDoc.allNormalRaceTracks && poolsDoc.allNormalRaceTracks.tracks) || [];
   }

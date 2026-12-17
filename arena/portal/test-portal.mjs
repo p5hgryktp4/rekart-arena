@@ -51,6 +51,7 @@ import {
   HIGHEST_VERIFIED_CLIENT_DATE,
   MAX_ACTIVE_BATTLE_POOL,
   MODEL_DECISION_STEP_MS,
+  POPULAR_SPEED_TRACKS,
   PORTAL_ROUTES,
   RULES_EVENTS,
   SEASON_PHASES,
@@ -266,7 +267,7 @@ async function run() {
     );
   });
 
-  await test("4. All 7 views render 2-stage permanent schedule, 5 visible boards, 6 tiers, video showcase, hard 19, 141 catalog & 2026-11-26 client callout", () => {
+  await test("4. All 7 views render 2-stage permanent schedule, 5 visible boards, 6 tiers, video showcase, popular tracks, 141 catalog & 2026-11-26 client callout", () => {
     const defaultCfg = resolveSiteConfig({});
     const testNowMs = Date.parse("2026-12-11T15:00:00+08:00");
     const trackPools = JSON.parse(
@@ -285,23 +286,33 @@ async function run() {
     assert.deepEqual(MODEL_DECISION_STEP_MS, { min: 8, default: 16, max: 496 });
     assert.deepEqual(
       [...HIDDEN_PORTAL_BOARD_IDS].sort(),
-      ["battle_classic_12", "tt_classic_12", "tt_weekly_3"],
-      "HIDDEN_PORTAL_BOARD_IDS must hide weekly 3, classic 12 TT & classic 12 battle"
+      ["battle_classic_12", "battle_hard_19", "tt_classic_12", "tt_hard_19", "tt_weekly_3"],
+      "HIDDEN_PORTAL_BOARD_IDS must hide weekly 3, classic 12, and hard 19 boards"
     );
     assert.deepEqual(
       TIME_TRIAL_BOARDS.map((b) => b.id),
-      ["tt_single", "tt_hard_19", "tt_all_141"],
-      "Visible Time Trial boards must be 3 (single, hard 19, all 141)"
+      ["tt_single", "tt_popular", "tt_all_141"],
+      "Visible Time Trial boards must be 3 (single, popular, all 141)"
     );
     assert.deepEqual(
       BATTLE_BOARDS.map((b) => b.id),
-      ["battle_single", "battle_hard_19"],
-      "Visible 8-Car Battle boards must be 2 (single, hard 19)"
+      ["battle_single", "battle_popular"],
+      "Visible 8-Car Battle boards must be 2 (single, popular)"
     );
     assert.deepEqual(
       RULES_EVENTS.map((ev) => ev.id),
-      ["tt_single", "tt_hard_19", "tt_all_141", "battle_single", "battle_hard_19"],
+      ["tt_single", "tt_popular", "tt_all_141", "battle_single", "battle_popular"],
       "Visible rules events must be 5 matching the visible boards"
+    );
+    assert.deepEqual(
+      POPULAR_SPEED_TRACKS.map((tr) => tr.id),
+      trackPools.popularPool.tracks,
+      "Portal POPULAR_SPEED_TRACKS must match arena/byoa/track-pools.json popularPool.tracks"
+    );
+    assert.deepEqual(
+      HARD_SPEED_TRACKS.map((tr) => tr.id),
+      trackPools.hardRandomPool.tracks,
+      "Portal HARD_SPEED_TRACKS must remain intact and match track-pools.json hardRandomPool.tracks"
     );
     assert.deepEqual(
       TIER_LADDER.map((tier) => tier.id),
@@ -868,11 +879,11 @@ async function run() {
       "<code>.ksvx</code>",
       "<code>.ksv</code>",
       'data-board-tab="tt_single"',
-      'data-board-tab="tt_hard_19"',
+      'data-board-tab="tt_popular"',
       'data-board-tab="tt_all_141"',
       'data-board-tab="battle_single"',
       "城镇高速对抗",
-      'data-board-tab="battle_hard_19"',
+      'data-board-tab="battle_popular"',
       "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
       "全部",
       "仅 AI",
@@ -892,7 +903,9 @@ async function run() {
     for (const hiddenTab of [
       'data-board-tab="tt_weekly_3"',
       'data-board-tab="tt_classic_12"',
+      'data-board-tab="tt_hard_19"',
       'data-board-tab="battle_classic_12"',
+      'data-board-tab="battle_hard_19"',
     ]) {
       assert.equal(leaderboardEmpty.includes(hiddenTab), false, `leaderboard must hide ${hiddenTab}`);
     }
@@ -922,7 +935,7 @@ async function run() {
     assert.equal(leaderboardEmpty.includes("leaderboardWeeklySpotlight"), false, "weekly 3 strip must stay hidden while tt_weekly_3 is hidden");
 
     // Requesting a hidden board falls back gracefully to tt_single and keeps weekly spotlight hidden
-    for (const hiddenId of ["tt_weekly_3", "tt_classic_12", "battle_classic_12"]) {
+    for (const hiddenId of ["tt_weekly_3", "tt_classic_12", "tt_hard_19", "battle_classic_12", "battle_hard_19"]) {
       const lbHiddenFallback = renderViewHtml("leaderboard", {
         activeEngine: "rekart",
         activeBoardId: hiddenId,
@@ -944,7 +957,7 @@ async function run() {
       );
     }
 
-    // Reversibility check: clearing hiddenBoardIds re-enables all 8 boards & weekly spotlight in 1 line
+    // Reversibility check: clearing hiddenBoardIds re-enables all 10 boards & weekly spotlight in 1 line
     const leaderboardReenabledWeekly = renderViewHtml("leaderboard", {
       activeEngine: "rekart",
       activeBoardId: "tt_weekly_3",
@@ -959,7 +972,11 @@ async function run() {
     for (const token of [
       'data-board-tab="tt_weekly_3"',
       'data-board-tab="tt_classic_12"',
+      'data-board-tab="tt_hard_19"',
+      'data-board-tab="tt_popular"',
       'data-board-tab="battle_classic_12"',
+      'data-board-tab="battle_hard_19"',
+      'data-board-tab="battle_popular"',
       'data-active-board="tt_weekly_3"',
       "每周随机 3 图最速",
       "leaderboardWeeklySpotlight",
@@ -1400,12 +1417,12 @@ async function run() {
       "5 个常驻赛项",
       "rulesEventsTable",
       'data-event-id="tt_single"',
-      'data-event-id="tt_hard_19"',
+      'data-event-id="tt_popular"',
       'data-event-id="tt_all_141"',
       'data-event-id="battle_single"',
-      'data-event-id="battle_hard_19"',
-      "困难图随机最速",
-      "困难 19 图 8 车对抗",
+      'data-event-id="battle_popular"',
+      "热门赛道最速",
+      "热门赛道 8 车对抗",
       "rulesTierLadder",
       "rulesCoreSection",
       "核心规则",
@@ -1425,11 +1442,12 @@ async function run() {
       "每日 20:00 (UTC+8)",
       "rulesTracksSection",
       "赛道范围",
-      "hardTracksDisclosure",
-      "hardTracksGrid",
-      "困难图随机（19 张）",
-      "maple_R03",
-      "mabi_R02",
+      "popularTracksDisclosure",
+      "popularTracksGrid",
+      "热门赛道",
+      "beach_R04",
+      "forest_R04",
+      "abyss_R01",
       "allSpeedTracksCatalog",
       "catalogDisclosure",
       "catalogThemeSelect",
@@ -1456,13 +1474,18 @@ async function run() {
     for (const hiddenToken of [
       'data-event-id="tt_weekly_3"',
       'data-event-id="tt_classic_12"',
+      'data-event-id="tt_hard_19"',
       'data-event-id="battle_classic_12"',
+      'data-event-id="battle_hard_19"',
       "rulesWeeklySpotlight",
       "classicTracksGrid",
       "classicTracksCatalogNote",
+      "hardTracksDisclosure",
+      "hardTracksGrid",
       "weekly-tracks.json",
       "每周随机 3 图最速",
       "经典 12 图 8 车对抗",
+      "困难 19 图 8 车对抗",
       "8 个常驻赛项",
       "四大核心赛道池",
     ]) {
@@ -1476,25 +1499,28 @@ async function run() {
     assert.equal(rules.includes('class="track-id"'), false, "rules track lists must not clutter cards with visible internal track IDs");
     assert.equal(rules.includes('class="catalog-track-id"'), false, "rules 141 catalog must not clutter cards with visible internal track IDs");
 
-    // Reversibility check: clearing hiddenBoardIds restores all 8 events, weekly spotlight & classic 12 tracks
-    const rulesAll8 = renderViewHtml("rules", {
+    // Reversibility check: clearing hiddenBoardIds restores all 10 events, weekly spotlight, classic 12, hard 19 & popular tracks
+    const rulesAll10 = renderViewHtml("rules", {
       nowMs: testNowMs,
       trackPools,
       weeklyTracks,
       hiddenBoardIds: new Set(),
       siteConfig: defaultCfg,
     });
-    assert.equal((rulesAll8.match(/data-event-id="/g) || []).length, 8, "re-enabled rules must render all 8 events");
+    assert.equal((rulesAll10.match(/data-event-id="/g) || []).length, 10, "re-enabled rules must render all 10 events");
     for (const restoredToken of [
       "rulesWeeklySpotlight",
       "classicTracksGrid",
       "classicTracksCatalogNote",
+      "hardTracksGrid",
+      "popularTracksGrid",
       "desert_I02",
       "ice_I01",
       "village_I02",
+      "mabi_R02",
       `href="${defaultCfg.repoBlob("arena/registry/weekly-tracks.json")}"`,
     ]) {
-      assert.ok(rulesAll8.includes(restoredToken), `re-enabled rules missing ${restoredToken}`);
+      assert.ok(rulesAll10.includes(restoredToken), `re-enabled rules missing ${restoredToken}`);
     }
 
     // Default #/quickstart opens the leftmost Model tab (`model` first, matching cobalt CTA); `human` tab opens zero-code Human guide cleanly
@@ -1637,16 +1663,22 @@ async function run() {
     assert.equal(quickstart.includes("modelGuideActions"), false, "signup CTA belongs in quickstart page hero, not at the bottom of model sub-tab");
     assert.equal(quickstart.includes("本地一键检查"), false, "quickstart 3-step flowchart must omit 本地一键检查");
     // Quota note follows the same reversible board-hide source as the rules events table
+    assert.ok(
+      quickstart.includes("热门赛道最速 5 点/次") && quickstart.includes("热门赛道 8 车对抗 5 点/次"),
+      "quickstart quota note must show popular tracks event costs by default"
+    );
     assert.equal(
-      quickstart.includes("每周随机 3 图最速 2 点/次"),
+      quickstart.includes("每周随机 3 图最速 2 点/次") || quickstart.includes("困难图随机最速 5 点/次"),
       false,
       "quickstart quota note must hide hidden-board costs by default"
     );
-    const quickstartAll8 = renderViewHtml("quickstart", { hiddenBoardIds: new Set(), siteConfig: defaultCfg });
+    const quickstartAll10 = renderViewHtml("quickstart", { hiddenBoardIds: new Set(), siteConfig: defaultCfg });
     assert.ok(
-      quickstartAll8.includes("每周随机 3 图最速 2 点/次") &&
-        quickstartAll8.includes("经典竞速随机最速 5 点/次"),
-      "re-enabled quickstart quota note must show all 8 event costs"
+      quickstartAll10.includes("每周随机 3 图最速 2 点/次") &&
+        quickstartAll10.includes("经典竞速随机最速 5 点/次") &&
+        quickstartAll10.includes("困难图随机最速 5 点/次") &&
+        quickstartAll10.includes("热门赛道最速 5 点/次"),
+      "re-enabled quickstart quota note must show all 10 event costs"
     );
     // Dynamic Workbench + 3 Starter Templates integration across rule / bc / rl + sampler & camera switches
     const qsRule = renderViewHtml("quickstart", { guideTab: "model", workbenchTemplate: "rule", siteConfig: defaultCfg });
@@ -1938,7 +1970,9 @@ async function run() {
       "precompute(trackWorld, vehicleSpec, precomputeCtx)",
       "sample(frameState, queries, opponents = [], dynamicWorld = null)",
       "5 项核心榜单",
-      "`weekly_tt`、`classic_tt` 与 `battle_classic`",
+      "`weekly_tt`、`classic_tt`、`hard_tt`、`battle_classic` 与 `battle_hard`",
+      "`popular_tt`",
+      "`battle_popular`",
     ]) {
       assert.ok(subGuide.includes(guideToken), `arena/SUBMISSION-GUIDE.md missing: ${guideToken}`);
     }
@@ -2190,6 +2224,7 @@ async function run() {
       const servedPools = JSON.parse((await httpGet(defaultPort, "/track-pools.json")).body.toString("utf8"));
       assert.equal(servedPools.allNormalRaceTracks.count, 141);
       assert.equal(servedPools.hardRandomPool.count, 19);
+      assert.equal(servedPools.popularPool.count, 22);
       assert.equal(servedPools.clientSupport.highestVerifiedReleaseDate, "2026-11-26");
 
       const servedWeekly = JSON.parse((await httpGet(defaultPort, "/weekly-tracks.json")).body.toString("utf8"));
@@ -2444,9 +2479,9 @@ async function run() {
         "en",
         {
           overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-en.mp4"', 'poster="./media/arena-intro-en-poster.jpg"', "8-kart battles, Day 60 Human vs AI", "Official Intro Video", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "human-level to superhuman", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
-          leaderboard: ["Signup &amp; Leaderboards", "3 Time Trials · 2 8-Car Battles", "5 Boards", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Hard 19", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "We never store or display your email address or GitHub username on this site", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          leaderboard: ["Signup &amp; Leaderboards", "3 Time Trials · 2 8-Car Battles", "5 Boards", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Popular Tracks", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "We never store or display your email address or GitHub username on this site", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
-          rules: ["Rules &amp; Track Pools", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "The race advances in 8 ms steps", "from human-level to superhuman", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Hard Speed Random (19 Tracks)", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
+          rules: ["Rules &amp; Track Pools", "techHubTabs", "popularTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "The race advances in 8 ms steps", "from human-level to superhuman", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Popular Tracks", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
           quickstart: ["How to Join", "client-version-callout", "steps-3", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "limitsSpecDisclosure", "What Do You Actually Submit?", "Key Interval", "harder training", "cannot keep up in real time cannot enter", "quotaCostNote", "Submission quota (100 pts/team/day)", "Single Track Best 1 pt / run", "All Speed Tracks 20 pts / run", "Village Expressway 8-Car Battle 5 pts / submit", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register &amp; Get Upload Token →", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "Compact State", "Advanced · Skills &amp; KartSim Migration"],
           security: ["Model Security", "techHubTabs", "securityStage0Notice", "Nobody—Not Even Organizers—Can Repurpose Your Model", "20:00 (UTC+8)", "How to Verify Even Organizers Cannot Misuse Your Model in 3 Steps", "One Scoring Batch a Day: 32-Slot Battles Stay Open and Your Model Still Can't Be Misused", ".ksvx / .ksv"],
           engine: ["Physics Engine", "techHubTabs", "howItWorksDemo", "How Does AI Drive Like a Human?", "engineRekartSection", "ReKart High-Speed Training Engine", "High-Speed Compiled Headless Core", "engineBenchChart", "CPU Multi-Core", "~20,000×", "GPU Massive Parallel", "~200,000×", "engineKsvxVerifySection", "How to Compare Physics Engines", ".ksvx", "Full command usage and parameter reference", "engineMigrationPointer"],
@@ -2456,9 +2491,9 @@ async function run() {
         "ko",
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-ko.mp4"', 'poster="./media/arena-intro-ko-poster.jpg"', "8인 대결, 개막 60일차 인간 대 AI", "공식 소개 영상", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "인간급부터 초인급", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
-          leaderboard: ["참가 신청 및 순위표", "타임어택 3종 · 8인 대결 2종", "5개 순위표", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "참가 신청 / 로그인", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "어려움 19", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
+          leaderboard: ["참가 신청 및 순위표", "타임어택 3종 · 8인 대결 2종", "5개 순위표", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "참가 신청 / 로그인", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "인기 트랙", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
           replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
-          rules: ["규정 및 트랙 풀", "techHubTabs", "hardTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "8밀리초마다 한 걸음씩 진행", "인간급부터 초인급", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "어려움 랜덤 (19개 트랙)", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
+          rules: ["규정 및 트랙 풀", "techHubTabs", "popularTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "8밀리초마다 한 걸음씩 진행", "인간급부터 초인급", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "인기 트랙", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
           quickstart: ["참가 안내", "client-version-callout", "steps-3", "2026-11-26", "클래식 PC 공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "limitsSpecDisclosure", "무엇을 제출하나요?", "키 결정 주기", "훈련은 더 어려워짐", "실시간 속도를 따라오지 못하는 모델은 출전할 수 없습니다", "quotaCostNote", "제출 한도(팀당 매일 100포인트)", "단일 트랙 최속 1포인트 / 회", "전체 스피드 트랙 최속 20포인트 / 회", "빌리지 고가 8인 대결 5포인트 / 회", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "로컬 AI 도우미에게 맡기세요", "참가 신청 및 업로드 토큰 발급 →", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "기본 차체 상태", "심화 · 주행 기법 · KartSim 이식"],
           security: ["모델 보안", "techHubTabs", "securityStage0Notice", "주최측을 포함한 누구도 모델을 전용할 수 없습니다", "20:00 (UTC+8)", "주최측도 전용할 수 없음을 참가자가 직접 3단계로 검증하는 방법", "매일 1회 일괄 채점: 32강 대결이 상시 열려도 모델은 가져갈 수 없습니다", ".ksvx / .ksv"],
           engine: ["물리 엔진", "techHubTabs", "howItWorksDemo", "AI는 어떻게 사람처럼 운전할까요?", "engineRekartSection", "ReKart 초고속 훈련 엔진", "고속 컴파일형 헤드리스 훈련 코어", "engineBenchChart", "CPU 멀티코어 병렬", "~20,000×", "GPU 대규모 병렬", "~200,000×", "engineKsvxVerifySection", "물리 엔진 비교 방법", ".ksvx", "전체 명령 사용법과 옵션 설명", "engineMigrationPointer"],
@@ -2470,6 +2505,7 @@ async function run() {
       assert.equal(bundle.techTabs.length, 3);
       assert.equal(bundle.rules.classicTracks.length, 12);
       assert.equal(bundle.rules.hardTracks.length, 19);
+      assert.equal(bundle.rules.popularTracks.length, 22);
       assert.equal(bundle.tiers.length, 6);
       for (const [routeId, tokens] of Object.entries(expectedByRoute)) {
         const html = renderViewHtml(routeId, {
@@ -2573,7 +2609,7 @@ async function run() {
     ]) {
       // TT boards across all 3 stages: filter control present, stage badge absent
       for (const [stageName, nowMs] of [["beforeAll", beforeAll9h], ["phase0", phase0Ms], ["phase1", phase1Ms]]) {
-        for (const boardId of ["tt_single", "tt_hard_19", "tt_all_141"]) {
+        for (const boardId of ["tt_single", "tt_popular", "tt_all_141"]) {
           const lbTt = renderViewHtml("leaderboard", { locale, nowMs, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
           assert.ok(lbTt.includes('data-tas-filter="all"'), `[${locale}/${boardId}/${stageName}] TT board missing TAS filter control`);
           assert.equal(lbTt.includes("lb-stage-badge"), false, `[${locale}/${boardId}/${stageName}] TT board must never render a stage badge`);
@@ -2593,10 +2629,10 @@ async function run() {
       // battle boards additionally show the live badge with is-live class
       for (const boardId of [
         "tt_single",
-        "tt_hard_19",
+        "tt_popular",
         "tt_all_141",
         "battle_single",
-        "battle_hard_19",
+        "battle_popular",
       ]) {
         const lbP1 = renderViewHtml("leaderboard", { locale, nowMs: phase1Ms, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
         assert.equal(lbP1.includes(expectWaitBadge), false, `[${locale}/${boardId}] phase1 must never show waitingPrefix`);
@@ -2612,7 +2648,7 @@ async function run() {
         locale,
         nowMs: beforeAll9h,
         competitionStarted: true,
-        activeBoardId: "battle_hard_19",
+        activeBoardId: "battle_popular",
         siteConfig: cfg,
       });
       assert.ok(lbOverride.includes(expectLiveBadge), `[${locale}] explicit competitionStarted=true override failed`);
@@ -2628,8 +2664,10 @@ async function run() {
       assert.equal(rulesP0.includes('id="rulesWeeklySpotlight"'), false, `[${locale}] hidden weekly spotlight must stay hidden`);
       assert.equal((rulesP0.match(/data-event-id="/g) || []).length, 5, `[${locale}] rules must render 5 visible events`);
       assert.equal(rulesP0.includes("rulesPoolCards"), false, `[${locale}] rules must omit redundant rulesPoolCards`);
-      assert.ok(rulesP0.includes('id="hardTracksDisclosure"') && rulesP0.includes('id="catalogDisclosure"'), `[${locale}] rules track lists must be neatly collapsible`);
+      assert.ok(rulesP0.includes('id="popularTracksDisclosure"') && rulesP0.includes('id="catalogDisclosure"'), `[${locale}] rules track lists must be neatly collapsible`);
+      assert.equal(rulesP0.includes('id="hardTracksDisclosure"'), false, `[${locale}] hidden hard 19 disclosure must stay hidden by default`);
       const rulesReenabled = renderViewHtml("rules", { locale, nowMs: phase0Ms, trackPools, weeklyTracks, hiddenBoardIds: new Set(), siteConfig: cfg });
+      assert.ok(rulesReenabled.includes('id="hardTracksDisclosure"') && rulesReenabled.includes('id="popularTracksDisclosure"'), `[${locale}] re-enabled rules must show both hard 19 and popular track disclosures`);
       assert.ok(rulesReenabled.includes(`href="${cfg.repoBlob("arena/registry/weekly-tracks.json")}"`), `[${locale}] re-enabled rules missing weekly-tracks.json`);
       assert.ok(rulesReenabled.includes('id="classicTracksCatalogNote"'), `[${locale}] re-enabled rules missing classic 12 vs 141 note`);
       assert.ok(rulesReenabled.includes("desert_I02") && rulesReenabled.includes("ice_I01") && rulesReenabled.includes("village_I02"));

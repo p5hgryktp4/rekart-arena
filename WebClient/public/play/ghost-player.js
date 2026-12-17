@@ -27,8 +27,10 @@ import {
   flagsToSnapshot,
   GHOST_FRAME_STRIDE,
   GHOST_FLAGS,
+  GHOST_VISUAL_STATE_BITS,
   readFrame,
   unpackHudTelemetry,
+  unpackVisualState,
   validateGhostRecord,
 } from "./ghost-schema.js";
 
@@ -218,6 +220,57 @@ export class GhostPlayback {
       }
       if (any) this.exceedFlags = arr;
     }
+    this.exceedGauges = null;
+    if (
+      (record.exceedGauges instanceof Float32Array || Array.isArray(record.exceedGauges)) &&
+      record.exceedGauges.length >= count
+    ) {
+      this.exceedGauges = record.exceedGauges instanceof Float32Array
+        ? record.exceedGauges.subarray(0, count)
+        : Float32Array.from(record.exceedGauges.slice(0, count), (v) => {
+            const n = Number(v);
+            return Number.isFinite(n) && n > 0 ? n : 0;
+          });
+    } else if (Array.isArray(record.ksvxExtra) && record.ksvxExtra.length === count) {
+      const arr = new Float32Array(count);
+      let hasColumn = false;
+      for (let i = 0; i < count; i += 1) {
+        const ex = record.ksvxExtra[i];
+        if (Array.isArray(ex) && ex.length > 6 && Number.isFinite(Number(ex[6]))) {
+          hasColumn = true;
+          const v = Number(ex[6]);
+          arr[i] = v > 0 ? v : 0;
+        }
+      }
+      if (hasColumn) this.exceedGauges = arr;
+    } else if (
+      record.physicsBackend !== "ksv-original" &&
+      record.ksvxDoc?.source !== "ksv" &&
+      Array.isArray(record.ksvxFrames) &&
+      record.ksvxFrames.length === count
+    ) {
+      const arr = new Float32Array(count);
+      let hasColumn = false;
+      for (let i = 0; i < count; i += 1) {
+        const kf = record.ksvxFrames[i];
+        if (Array.isArray(kf) && kf.length > 18 && Number.isFinite(Number(kf[18]))) {
+          hasColumn = true;
+          const v = Number(kf[18]);
+          arr[i] = v > 0 ? v : 0;
+        }
+      }
+      if (hasColumn) this.exceedGauges = arr;
+    }
+    this.visualStates = null;
+    if (Array.isArray(record.webVisualStates) && record.webVisualStates.length === count) {
+      this.visualStates = Uint16Array.from(
+        record.webVisualStates,
+        (w) => (Number(w) >>> 0) & 0xffff,
+      );
+    } else if (record.webVisualStates instanceof Uint16Array && record.webVisualStates.length === count) {
+      this.visualStates = record.webVisualStates;
+    }
+    this.fallbackChargerFlags = null;
     this._cursor = 0;
     this._cursorTime = 0;
 
@@ -642,9 +695,34 @@ export class GhostPlayback {
       steerAngle = lerp(this.steerAngles[index], this.steerAngles[nextIdx], alpha);
     }
 
+    const baseIdx = alpha < 0.5 ? index : nextIdx;
     const exceedActive = this.exceedFlags
-      ? Boolean(this.exceedFlags[alpha < 0.5 ? index : nextIdx])
+      ? Boolean(this.exceedFlags[baseIdx])
       : false;
+    let hasExceedGauge = false;
+    let exceedGauge = 0;
+    if (this.exceedGauges) {
+      hasExceedGauge = true;
+      const g0 = this.exceedGauges[index];
+      const g1 = this.exceedGauges[nextIdx];
+      exceedGauge = Math.abs(g1 - g0) < 600
+        ? lerp(g0, g1, alpha)
+        : this.exceedGauges[baseIdx];
+    }
+    const visualState = this.visualStates
+      ? unpackVisualState(this.visualStates[baseIdx])
+      : null;
+    const visualOverrides = visualState && visualState.valid
+      ? {
+          actionState: visualState.actionState,
+          transformState: visualState.transformState,
+          chargerActive: visualState.chargerActive,
+          dualBoosterReady: visualState.dualBoosterReady,
+          draftActive: visualState.draftActive,
+        }
+      : (this.fallbackChargerFlags
+        ? { chargerActive: Boolean(this.fallbackChargerFlags[baseIdx]) }
+        : null);
 
     return {
       tMs: clamped,
@@ -655,7 +733,9 @@ export class GhostPlayback {
       speed,
       steerAngle,
       ...flagsToSnapshot(baseFlags),
+      ...(visualOverrides || {}),
       exceedActive,
+      ...(hasExceedGauge ? { hasExceedGauge: true, exceedGauge } : {}),
       hasHudTelemetry: hudBase.hasHudTelemetry,
       gaugeRatio: smoothGauge,
       nitroItems: hudBase.nitroItems,
@@ -666,6 +746,23 @@ export class GhostPlayback {
       finished: false,
       wrongWay: !!(baseFlags & GHOST_FLAGS.wrongWay),
     };
+  }
+
+  /**
+   * Attach official REKART_PHYS `ChargerSystem` fallback flags for legacy non-hydrated
+   * Xun replays that predate `webVisualStates` recording. Ignored whenever
+   * recorded `visualStates` are already present.
+   */
+  setFallbackChargerFlags(flags) {
+    if (this.visualStates) return false;
+    if (flags && flags.length === this.count) {
+      this.fallbackChargerFlags = flags instanceof Uint8Array
+        ? flags
+        : Uint8Array.from(flags, (v) => (v ? 1 : 0));
+      return true;
+    }
+    this.fallbackChargerFlags = null;
+    return false;
   }
 
   /**
@@ -727,6 +824,152 @@ export class GhostPlayback {
       ghostTimeMs: this.times[index],
     };
   }
+}
+
+/**
+ * Derive official REKART_PHYS `ChargerSystem` active flags (`speed_modes.c:550-594`)
+ * for legacy non-hydrated Xun replays that lack recorded `webVisualStates`.
+ *
+ * Strictly gated on proven kart spec parameters (`chargerEligible === true` or
+ * `engineGrade === 9`, `chargerSystemboosterUseCount > 0`, `chargerSystemUseTime > 0`):
+ * counts each nitro booster activation (nitro slot consumption or non-pad/non-dual
+ * `boostActive` rising edge) and activates `chargerActive` for `useTimeMs` when
+ * `fc4 === useCount`. Returns `null` for non-Xun karts or tapes with recorded
+ * `visualStates`.
+ */
+export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
+  if (!playback || !(playback.count > 0) || playback.visualStates) return null;
+  const rt = kartSpec && typeof kartSpec === "object"
+    ? (kartSpec.runtime && typeof kartSpec.runtime === "object" ? kartSpec.runtime : kartSpec)
+    : null;
+  if (!rt) return null;
+  const useCount = Math.trunc(Number(rt.chargerSystemboosterUseCount) || 0);
+  const useTimeMs = Math.round(Number(rt.chargerSystemUseTime) || 0);
+  if (!(useCount > 0) || !(useTimeMs > 0)) return null;
+  const explicitEligible = rt.chargerEligible !== undefined
+    ? Boolean(rt.chargerEligible)
+    : (kartSpec && Number.isInteger(kartSpec.engineGrade) ? kartSpec.engineGrade === 9 : true);
+  if (!explicitEligible) return null;
+
+  const n = playback.count;
+  const out = new Uint8Array(n);
+  let e60 = 0;
+  let fc0 = 0;
+  let fc4 = 0;
+  let active = false;
+  let expireMs = 0;
+  let prevBoost = false;
+  let prevItems = null;
+  let anyActive = false;
+
+  for (let i = 0; i < n; i += 1) {
+    const tMs = Number(playback.times[i]) || 0;
+    if (active && expireMs > 0 && tMs > expireMs) {
+      active = false;
+      expireMs = 0;
+      fc4 = 0;
+    }
+    const fl = playback.flags[i] || 0;
+    const isBoost = (fl & GHOST_FLAGS.boostActive) !== 0;
+    const isPad = (fl & GHOST_FLAGS.padBoost) !== 0;
+    const hud = unpackHudTelemetry(playback.reserved[i] || 0);
+    const curItems = hud.hasHudTelemetry ? hud.nitroItems : null;
+
+    const itemConsumed =
+      prevItems !== null &&
+      curItems !== null &&
+      curItems < prevItems &&
+      isBoost &&
+      !isPad;
+    const boostRising = isBoost && !prevBoost && !isPad;
+    if (itemConsumed || boostRising) {
+      e60 += 1;
+      if (!active) fc4 += 1;
+      if (!active && Math.floor(e60 / useCount) > fc0 && expireMs <= tMs && fc4 === useCount) {
+        active = true;
+        fc0 += 1;
+        expireMs = tMs + useTimeMs;
+        fc4 = 0;
+      }
+    }
+    if (active) {
+      out[i] = 1;
+      anyActive = true;
+    }
+    prevBoost = isBoost;
+    if (curItems !== null) prevItems = curItems;
+  }
+
+  return anyActive ? out : null;
+}
+
+/**
+ * Resolve follow-cam HUD Exceed bar telemetry for any replay frame (hydrated
+ * `RichReplayTimeline` or non-hydrated `GhostPlayback` carrying recorded
+ * `exceedGauge` from `.ksvx` / `rekart-race-replay`).
+ *
+ * Strictly H1-compliant: non-hydrated frames without recorded `exceedGauge`
+ * (e.g. `.ksv` imports or legacy records lacking `ksvxExtra`/`ksvxFrames`) keep
+ * `exceedVisible = false` rather than fabricating a fake gauge.
+ */
+export function resolveReplayExceedTelemetry(frame, kartSpec = null) {
+  if (!frame || typeof frame !== "object") {
+    return {
+      exceedVisible: false,
+      exceedFraction: 0,
+      exceedMinRatio: 0.35,
+      exceedUsable: false,
+      exceedActive: false,
+    };
+  }
+  if (frame.hasRichPhysics) {
+    const exceedVisible = Boolean(frame.exceedVisible);
+    return {
+      exceedVisible,
+      exceedFraction: exceedVisible ? clamp01(Number(frame.exceedFraction) || 0) : 0,
+      exceedMinRatio: exceedVisible ? clamp01(Number(frame.exceedMinRatio) || 0.35) : 0.35,
+      exceedUsable: exceedVisible && Boolean(frame.exceedUsable),
+      exceedActive: exceedVisible && Boolean(frame.exceedActive),
+    };
+  }
+  if (!frame.hasExceedGauge) {
+    return {
+      exceedVisible: false,
+      exceedFraction: 0,
+      exceedMinRatio: 0.35,
+      exceedUsable: false,
+      exceedActive: false,
+    };
+  }
+  const rt = kartSpec && typeof kartSpec === "object"
+    ? (kartSpec.runtime && typeof kartSpec.runtime === "object" ? kartSpec.runtime : kartSpec)
+    : null;
+  const rawCap = Number(rt?.instAccelGaugeLength);
+  if (!Number.isFinite(rawCap) || rawCap <= 0) {
+    return {
+      exceedVisible: false,
+      exceedFraction: 0,
+      exceedMinRatio: 0.35,
+      exceedUsable: false,
+      exceedActive: false,
+    };
+  }
+  const exceedGauge = Math.max(0, Math.min(rawCap, Number(frame.exceedGauge) || 0));
+  const rawMinUsable = Number(rt?.instAccelGaugeMinUsable);
+  const exceedMinUsable = Number.isFinite(rawMinUsable) && rawMinUsable > 0
+    ? Math.min(rawCap, rawMinUsable)
+    : rawCap * 0.3;
+  const exceedFraction = clamp01(exceedGauge / rawCap);
+  const exceedMinRatio = clamp01(exceedMinUsable / rawCap);
+  const exceedActive = Boolean(frame.exceedActive);
+  const exceedUsable = exceedActive || exceedGauge >= exceedMinUsable - 1e-3;
+  return {
+    exceedVisible: true,
+    exceedFraction,
+    exceedMinRatio,
+    exceedUsable,
+    exceedActive,
+  };
 }
 
 export function createGhostPlayback(record, options) {

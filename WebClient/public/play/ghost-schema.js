@@ -156,6 +156,66 @@ export function unpackHudTelemetry(reserved = 0) {
   };
 }
 
+export const GHOST_VISUAL_STATE_BITS = Object.freeze({
+  ACTION_MASK: 0x001f,      // bits 0..4: actionState (0..31)
+  TRANSFORM_SHIFT: 5,       // bits 5..7: transformState (0..7)
+  TRANSFORM_MASK: 0x0007,
+  CHARGER_ACTIVE: 1 << 8,   // bit 8: Xun ChargerSystem active
+  DUAL_READY_SHIFT: 9,      // bits 9..10: dualBoosterReady (0..3)
+  DUAL_READY_MASK: 0x0003,
+  DRAFT_ACTIVE: 1 << 11,    // bit 11: slipstream draft active
+  VALID: 1 << 15,           // bit 15: 1 = visual state packed; 0 = legacy frame
+});
+
+export function packVisualState(snapshot = null) {
+  if (!snapshot || typeof snapshot !== "object") return 0;
+  const hasAction = Number.isInteger(snapshot.actionState);
+  const hasTransform = Number.isInteger(snapshot.transformState);
+  const hasCharger = typeof snapshot.chargerActive === "boolean";
+  const hasDualReady = Number.isInteger(snapshot.dualBoosterReady) || Number.isInteger(snapshot.dualBoostReady);
+  const hasDraft = typeof snapshot.draftActive === "boolean";
+  if (!hasAction && !hasTransform && !hasCharger && !hasDualReady && !hasDraft) return 0;
+  const act = hasAction
+    ? Math.max(0, Math.min(31, snapshot.actionState)) & GHOST_VISUAL_STATE_BITS.ACTION_MASK
+    : 0;
+  const tr = hasTransform
+    ? Math.max(0, Math.min(7, snapshot.transformState)) & GHOST_VISUAL_STATE_BITS.TRANSFORM_MASK
+    : 0;
+  const rawDual = Number.isInteger(snapshot.dualBoosterReady)
+    ? snapshot.dualBoosterReady
+    : (Number.isInteger(snapshot.dualBoostReady) ? snapshot.dualBoostReady : 0);
+  const dual = Math.max(0, Math.min(3, rawDual)) & GHOST_VISUAL_STATE_BITS.DUAL_READY_MASK;
+  let word = GHOST_VISUAL_STATE_BITS.VALID |
+    act |
+    (tr << GHOST_VISUAL_STATE_BITS.TRANSFORM_SHIFT) |
+    (dual << GHOST_VISUAL_STATE_BITS.DUAL_READY_SHIFT);
+  if (snapshot.chargerActive === true) word |= GHOST_VISUAL_STATE_BITS.CHARGER_ACTIVE;
+  if (snapshot.draftActive === true) word |= GHOST_VISUAL_STATE_BITS.DRAFT_ACTIVE;
+  return word >>> 0;
+}
+
+export function unpackVisualState(word = 0) {
+  const w = Number(word) >>> 0;
+  if (!(w & GHOST_VISUAL_STATE_BITS.VALID)) {
+    return {
+      valid: false,
+      actionState: 0,
+      transformState: 0,
+      chargerActive: false,
+      dualBoosterReady: 0,
+      draftActive: false,
+    };
+  }
+  return {
+    valid: true,
+    actionState: w & GHOST_VISUAL_STATE_BITS.ACTION_MASK,
+    transformState: (w >> GHOST_VISUAL_STATE_BITS.TRANSFORM_SHIFT) & GHOST_VISUAL_STATE_BITS.TRANSFORM_MASK,
+    chargerActive: (w & GHOST_VISUAL_STATE_BITS.CHARGER_ACTIVE) !== 0,
+    dualBoosterReady: (w >> GHOST_VISUAL_STATE_BITS.DUAL_READY_SHIFT) & GHOST_VISUAL_STATE_BITS.DUAL_READY_MASK,
+    draftActive: (w & GHOST_VISUAL_STATE_BITS.DRAFT_ACTIVE) !== 0,
+  };
+}
+
 export const GHOST_FLAG_NAMES = Object.freeze(Object.keys(GHOST_FLAGS));
 
 const BYTE_OFFSETS = Object.freeze({
@@ -359,6 +419,11 @@ export function createGhostRecord(metadata, samples, extra = {}) {
   const ksvxExtra = Array.isArray(samples) && samples.length > 0 && Array.isArray(samples[0]?.ksvxExtra)
     ? samples.map((s) => (Array.isArray(s?.ksvxExtra) ? s.ksvxExtra.slice() : null))
     : null;
+  const hasVisualStates = Array.isArray(samples) &&
+    samples.some((s) => ((Number(s?.visualState) >>> 0) & GHOST_VISUAL_STATE_BITS.VALID) !== 0);
+  const webVisualStates = hasVisualStates
+    ? samples.map((s) => (Number(s?.visualState) >>> 0) & 0xffff)
+    : null;
   const record = {
     schema: GHOST_SCHEMA,
     version: GHOST_VERSION,
@@ -381,6 +446,7 @@ export function createGhostRecord(metadata, samples, extra = {}) {
       : {}),
     frameBuffer,
     ...(ksvxExtra ? { ksvxExtra } : {}),
+    ...(webVisualStates ? { webVisualStates } : {}),
     ...extra,
   };
   const check = validateGhostRecord(record);
@@ -698,6 +764,31 @@ export function parseTapeJson(raw, options = {}) {
   if (typeof raw.coordinateFrame === "string" && raw.coordinateFrame) {
     record.coordinateFrame = raw.coordinateFrame;
   }
+  const parsedCount = frameCount(frameBuffer);
+  if (
+    (Array.isArray(raw.webVisualStates) || raw.webVisualStates instanceof Uint16Array) &&
+    raw.webVisualStates.length === parsedCount
+  ) {
+    record.webVisualStates = Array.from(raw.webVisualStates, (v) => (Number(v) >>> 0) & 0xffff);
+  }
+  if (
+    (raw.exceedGauges instanceof Float32Array || Array.isArray(raw.exceedGauges)) &&
+    raw.exceedGauges.length === parsedCount
+  ) {
+    record.exceedGauges = Float32Array.from(raw.exceedGauges, (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    });
+  }
+  if (
+    (raw.exceedFlags instanceof Uint8Array || Array.isArray(raw.exceedFlags)) &&
+    raw.exceedFlags.length === parsedCount
+  ) {
+    record.exceedFlags = Uint8Array.from(raw.exceedFlags, (v) => (v ? 1 : 0));
+  }
+  if (Array.isArray(raw.ksvxExtra) && raw.ksvxExtra.length === parsedCount) {
+    record.ksvxExtra = raw.ksvxExtra;
+  }
   for (const key of ["raceReplayId", "raceReplayMode", "raceDriverStatus"]) {
     if (typeof raw[key] === "string" && raw[key]) record[key] = raw[key];
   }
@@ -755,6 +846,38 @@ export function stripForGhostStorage(record) {
   }
   if (parsed.metrics) clean.metrics = parsed.metrics;
   if (parsed.engine) clean.engine = parsed.engine;
+  if (Array.isArray(parsed.webVisualStates) && parsed.webVisualStates.length === parsed.sampleCount) {
+    clean.webVisualStates = parsed.webVisualStates.slice();
+  }
+  if (parsed.exceedGauges instanceof Float32Array && parsed.exceedGauges.length === parsed.sampleCount) {
+    clean.exceedGauges = parsed.exceedGauges.slice();
+  } else if (Array.isArray(parsed.ksvxExtra) && parsed.ksvxExtra.length === parsed.sampleCount) {
+    const gauges = new Float32Array(parsed.sampleCount);
+    let hasGaugeCol = false;
+    for (let i = 0; i < parsed.sampleCount; i += 1) {
+      const ex = parsed.ksvxExtra[i];
+      if (Array.isArray(ex) && ex.length > 6 && Number.isFinite(Number(ex[6]))) {
+        hasGaugeCol = true;
+        const v = Number(ex[6]);
+        gauges[i] = v > 0 ? v : 0;
+      }
+    }
+    if (hasGaugeCol) clean.exceedGauges = gauges;
+  }
+  if (parsed.exceedFlags instanceof Uint8Array && parsed.exceedFlags.length === parsed.sampleCount) {
+    clean.exceedFlags = parsed.exceedFlags.slice();
+  } else if (Array.isArray(parsed.ksvxExtra) && parsed.ksvxExtra.length === parsed.sampleCount) {
+    const flags = new Uint8Array(parsed.sampleCount);
+    let anyActive = false;
+    for (let i = 0; i < parsed.sampleCount; i += 1) {
+      const ex = parsed.ksvxExtra[i];
+      if (Array.isArray(ex) && ex[7]) {
+        flags[i] = 1;
+        anyActive = true;
+      }
+    }
+    if (anyActive) clean.exceedFlags = flags;
+  }
   if (typeof parsed.coordinateFrame === "string" && parsed.coordinateFrame) {
     clean.coordinateFrame = parsed.coordinateFrame;
   }
@@ -802,6 +925,33 @@ export function convertGhostRecordToRender(record, renderTransform) {
     ksvxTransform: { ...renderTransform },
     frameBuffer: encodeFrames(samples),
   };
+  if (
+    !next.exceedGauges &&
+    !Array.isArray(next.ksvxExtra) &&
+    record.physicsBackend !== "ksv-original" &&
+    record.ksvxDoc?.source !== "ksv" &&
+    Array.isArray(record.ksvxFrames) &&
+    record.ksvxFrames.length === count
+  ) {
+    const gauges = new Float32Array(count);
+    const exFlags = new Uint8Array(count);
+    let hasGaugeCol = false;
+    let anyActive = false;
+    for (let i = 0; i < count; i += 1) {
+      const kf = record.ksvxFrames[i];
+      if (Array.isArray(kf) && kf.length > 18 && Number.isFinite(Number(kf[18]))) {
+        hasGaugeCol = true;
+        const g = Number(kf[18]);
+        gauges[i] = g > 0 ? g : 0;
+      }
+      if (Array.isArray(kf) && kf[19]) {
+        exFlags[i] = 1;
+        anyActive = true;
+      }
+    }
+    if (hasGaugeCol) next.exceedGauges = gauges;
+    if (!next.exceedFlags && anyActive) next.exceedFlags = exFlags;
+  }
   if ("ksvxFrames" in next) delete next.ksvxFrames;
   if ("ksvxDoc" in next) delete next.ksvxDoc;
   return next;

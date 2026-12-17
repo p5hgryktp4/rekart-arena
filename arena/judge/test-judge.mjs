@@ -824,10 +824,12 @@ async function testQuotaGovernanceRotationAndEngineIsolation() {
     weekly_tt: 2,
     classic_tt: 5,
     hard_tt: 5,
+    popular_tt: 5,
     all_tt: 20,
     battle_single: 5,
     battle_classic: 5,
     battle_hard: 5,
+    battle_popular: 5,
     battle_update: 5,
   });
 
@@ -2623,10 +2625,12 @@ async function testSixTiersAndThirtyTwoSlotPromotionGauntlet() {
   assert.strictEqual(snap.boards.single_tt.champion.teamId, "alpha");
   assert.strictEqual(snap.boards.single_tt.champion.tier, "challenger");
 
-  // 3. Updated board costs (weekly_tt=2, hard_tt=5, battle_hard=5)
+  // 3. Updated board costs (weekly_tt=2, hard_tt=5, popular_tt=5, battle_hard=5, battle_popular=5)
   assert.strictEqual(SUBMISSION_POINT_COSTS.weekly_tt, 2);
   assert.strictEqual(SUBMISSION_POINT_COSTS.hard_tt, 5);
+  assert.strictEqual(SUBMISSION_POINT_COSTS.popular_tt, 5);
   assert.strictEqual(SUBMISSION_POINT_COSTS.battle_hard, 5);
+  assert.strictEqual(SUBMISSION_POINT_COSTS.battle_popular, 5);
 
   // 4. Free TT qualifier gate (finish required; DNF rejected)
   const qOk = evaluateBattleQualifier({
@@ -2747,6 +2751,8 @@ async function testStandardJudgeConsumerEndToEnd() {
   assert.deepStrictEqual(resolveBoardTrackIds("single_tt", "village_R01"), ["village_R01"]);
   assert.strictEqual(resolveBoardTrackIds("classic_tt").length, 12);
   assert.strictEqual(resolveBoardTrackIds("hard_tt").length, 19);
+  assert.strictEqual(resolveBoardTrackIds("popular_tt").length, 22);
+  assert.strictEqual(resolveBoardTrackIds("battle_popular").length, 22);
   assert.strictEqual(resolveBoardTrackIds("all_tt").length, 141);
   assert.strictEqual(resolveBoardTrackIds("weekly_tt").length, 3);
 

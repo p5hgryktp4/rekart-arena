@@ -192,7 +192,7 @@ node arena/cli/rekart-arena.mjs prepare \
 - **自由频率与子帧边沿**：支持任意正整数毫秒 `dtMs ∈ [1, 500]`（含 `8 ms / 125 Hz`、`1 ms / 1000 Hz` 及逐 tick 变步长 `variable`），并原生支持 `ksvx/v1.1` 帧内有序 `actionEvents`（如单 tick 断位双喷 `[2:F, 2:T]`、同帧氮气触发）。
 - **防滥用安全护栏**：单图总模拟时长 `<= 384,000 ms`、总步数 `<= 384,000`、单 tick `actionEvents <= 16`、单图墙钟超时 `<= 30 s`、整包 `<= 64 MB`。
 - **零信任重算**：评测机仅提取 `.ksvx` 中的输入序列（`dtMs` / `mask` / `actionEvents`）与合法游戏内选项（`dualBoostAuto`），完全忽略文件中的位姿/成绩，在官方 `rekart_phys.wasm` + 官方赛道与车辆参数上从头重算计时。
-- **榜单隔离**：仅允许提交至计时赛榜单（`single_tt` / `weekly_tt` / `classic_tt` / `hard_tt` / `all_tt`），严禁进入 8 车对抗赛（`battle_*`，报错 `TAS_BATTLE_FORBIDDEN`）；在计时赛榜单上独立记为 `TAS`（并展示实际频率），不覆盖同队的 `AI` 成绩。
+- **榜单隔离**：仅允许提交至计时赛榜单（`single_tt` / `weekly_tt` / `classic_tt` / `hard_tt` / `popular_tt` / `all_tt`），严禁进入 8 车对抗赛（`battle_*`，报错 `TAS_BATTLE_FORBIDDEN`）；在计时赛榜单上独立记为 `TAS`（并展示实际频率），不覆盖同队的 `AI` 成绩。
 
 ---
 
@@ -310,7 +310,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 
 每队每日拥有 **100 算力点**：
 
-> **官网展示精简说明**：为降低阶段 0 / 阶段 1 初期上手门槛，官网当前精简展示 **5 项核心榜单**（计时：`single_tt` / `hard_tt` / `all_tt`；8 车对抗：`battle_single` / `battle_hard`），`weekly_tt`、`classic_tt` 与 `battle_classic` 目前在网站端暂时隐藏/暂停展示；下表与 CLI/API 键值均完整保留以维持兼容，便于日后一键恢复。
+> **官网展示精简说明**：为降低阶段 0 / 阶段 1 初期上手门槛，官网当前精简展示 **5 项核心榜单**（计时：`single_tt` / `popular_tt` / `all_tt`；8 车对抗：`battle_single` / `battle_popular`），`weekly_tt`、`classic_tt`、`hard_tt`、`battle_classic` 与 `battle_hard` 目前在网站端暂时隐藏/暂停展示；下表与 CLI/API 键值均完整保留以维持兼容，便于日后一键恢复。
 
 | `--board` 值 | 对应榜单 | 每次提交扣点 | 说明 |
 |---|---|---|---|
@@ -318,10 +318,12 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 | `weekly_tt` | 每周随机 3 图最速 | `2` 点 | 每周一 `00:00 (UTC+8)` 自动无放回抽选 3 张竞速图，任一图 10 次均未完赛即算失败；完赛默认同步刷新对应单图榜（可加 `--no-sync-single` 关闭） |
 | `classic_tt` | 经典竞速随机最速（12 图总时） | `5` 点 | 每图跑 10 次取最快求和；任一赛道 10 次均未完赛即算失败（可加 `--sync-single` 顺带刷新对应单图榜） |
 | `hard_tt` | 困难图随机最速（19 图总时） | `5` 点 | 官方困难图随机（`grip4_speed`）19 张赛道，每图 10 次取最快求和（可加 `--sync-single` 顺带刷新对应单图榜） |
+| `popular_tt` | 热门赛道最速（多图总时） | `5` 点 | 精选热门竞速赛道池（`popular_speed`，22 张纯竞速赛道），每图跑 10 次取最快求和；任一赛道 10 次均未完赛即算失败 |
 | `all_tt` | 全竞速图最速（141 图总时） | `20` 点 | 全部 141 张合规竞速图，每图跑 10 次取最快成绩；任一赛道 10 次均未完赛即算失败 |
 | `battle_single` | 单图 8 车对抗（城镇高速公路） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；新提交先免费跑单图计时评估准入，满 32 席时由池尾 8 席打 8 车升降级附加赛，模型长期留存 |
 | `battle_classic` | 经典 12 图 8 车对抗（12 图轮换） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；免费 12 图计时准入 + 满 32 席升降级附加赛，模型长期留存 |
 | `battle_hard` | 困难 19 图 8 车对抗（19 图轮换） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；免费 19 图计时准入 + 满 32 席升降级附加赛，模型长期留存 |
+| `battle_popular` | 热门赛道 8 车对抗（热门赛道轮换） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；免费热门赛道计时准入 + 满 32 席升降级附加赛，模型长期留存 |
 
 - 对抗赛新提交免费跑对应计时赛评估（全图完赛即获入池候选资格，未完赛直接拒收不占对抗算力）；已在 32 强内的队伍提交新模型则原地替换并放宽不确定度快速重定级。
 - **决策周期同价**：`stepDtMs` 选 `8 ms`、`16 ms`、`32 ms` 或其他任意合法值，各赛项扣点与上表完全相同，不随决策频率加价。
@@ -333,8 +335,8 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 ### 自由选模、多赛复用与模型管理
 
 1. **按榜单 / 单图完全自由选模选车**：
-   - 8 项榜单与 `single_tt` 下 141 张单图各自独立计分——你可以给 `village_R01` 交专精模型 A、给 `mine_R02` 交专精模型 B、给 `classic_tt` 交通用模型 C、给 `battle_single` 交对抗特化模型 D，并可每次自由更换合法 `kartId`，互不覆盖。
-   - **单包泛化边界**：单个提交包固定绑定 **1 辆车（`kartId`）+ 1 个主 `model.onnx`（+ 可选 `precompute.onnx`）**。因此单图榜支持逐图专精换车换模；多图综合榜（`weekly_tt` / `classic_tt` / `hard_tt` / `all_tt` / `battle_classic` / `battle_hard`）考核单个提交包 + 单辆车的跨图泛化能力（`precompute(trackWorld, vehicleSpec)` 提供 `trackWorld.id` 与赛道静态几何供包内自适应）。
+   - 10 项榜单与 `single_tt` 下 141 张单图各自独立计分——你可以给 `village_R01` 交专精模型 A、给 `mine_R02` 交专精模型 B、给 `popular_tt` 交通用模型 C、给 `battle_single` 交对抗特化模型 D，并可每次自由更换合法 `kartId`，互不覆盖。
+   - **单包泛化边界**：单个提交包固定绑定 **1 辆车（`kartId`）+ 1 个主 `model.onnx`（+ 可选 `precompute.onnx`）**。因此单图榜支持逐图专精换车换模；多图综合榜（`weekly_tt` / `classic_tt` / `hard_tt` / `popular_tt` / `all_tt` / `battle_classic` / `battle_hard` / `battle_popular`）考核单个提交包 + 单辆车的跨图泛化能力（`precompute(trackWorld, vehicleSpec)` 提供 `trackWorld.id` 与赛道静态几何供包内自适应）。
 2. **按决策周期分档 + 纯 AI 与 TAS 分轨保留（互不覆盖）**：同一队伍在同一计时榜上，每个 `stepDtMs` 档位（如 `8 ms` / `16 ms` / `32 ms`）分别保留该档最佳纯 `AI` 成绩，并与最佳 `TAS` 成绩分开保留，互不覆盖；切到「仅 AI」或「仅 TAS」筛选时各自保留最优记录。计时榜筛选仍只有「全部 / 仅 AI / 仅 TAS」，不提供按 `stepDtMs` 的筛选按钮；「标记」列展示各条成绩的 `stepDtMs`（如 `AI · 8ms`），原生 TAS 维持现有频率展示。
 3. **零重复上传复用、列表查询、删除回滚与对抗出战切换**：
    ```sh

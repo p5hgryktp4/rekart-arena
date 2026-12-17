@@ -583,6 +583,396 @@
       }
     ]
   },
+  "popularPool": {
+    "id": "popular_speed",
+    "label": "热门赛道",
+    "names": {
+      "zh": "热门赛道",
+      "ko": "인기 트랙",
+      "en": "Popular Tracks"
+    },
+    "mode": "竞速",
+    "count": 22,
+    "selectionCriteria": "Audience-favorite normal speed tracks curated from Bilibili full 42-page default-sort search analysis (2026-12-17), excluding item-catalog tracks and preserving village_R01 & beach_R04 alongside forest_R04 and abyss_R01. Used for Popular Tracks Time Trial (5 pts) and 8-Car Online Battle (5 pts).",
+    "tracks": [
+      "village_R01",
+      "desert_R01",
+      "northeu_R01",
+      "mine_R01",
+      "forest_R02",
+      "village_R04",
+      "maple_R03",
+      "pirate_R01",
+      "ice_R01",
+      "moonhill_R02",
+      "beach_R04",
+      "factory_R01",
+      "castle_R01",
+      "world_R06",
+      "china_R11",
+      "wkc_R02",
+      "pirate_R02",
+      "fengshen_R01",
+      "fairy_R01",
+      "village_R03",
+      "forest_R04",
+      "abyss_R01"
+    ],
+    "details": [
+      {
+        "id": "village_R01",
+        "display": "城镇 高速公路",
+        "names": {
+          "zh": "城镇 高速公路",
+          "ko": "빌리지 고가의 질주",
+          "en": "Village Expressway"
+        },
+        "theme": "village",
+        "difficulty": 2,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
+      },
+      {
+        "id": "desert_R01",
+        "display": "沙漠 旋转工地",
+        "names": {
+          "zh": "沙漠 旋转工地",
+          "ko": "사막 빙글빙글 공사장",
+          "en": "Desert Construction Site"
+        },
+        "theme": "desert",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": false,
+        "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
+      },
+      {
+        "id": "northeu_R01",
+        "display": "太空 蜿蜒跑道",
+        "names": {
+          "zh": "太空 蜿蜒跑道",
+          "ko": "노르테유 익스프레스",
+          "en": "Northeu Express"
+        },
+        "theme": "northeu",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+      },
+      {
+        "id": "mine_R01",
+        "display": "矿山 曲折滑坡",
+        "names": {
+          "zh": "矿山 曲折滑坡",
+          "ko": "광산 꼬불꼬불 다운힐",
+          "en": "Mine Winding Downhill"
+        },
+        "theme": "mine",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+      },
+      {
+        "id": "forest_R02",
+        "display": "森林 发夹",
+        "names": {
+          "zh": "森林 发夹",
+          "ko": "포레스트 지그재그",
+          "en": "Forest Zigzag"
+        },
+        "theme": "forest",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+      },
+      {
+        "id": "village_R04",
+        "display": "城镇 万里长城赛道",
+        "names": {
+          "zh": "城镇 万里长城赛道",
+          "ko": "빌리지 만리장성",
+          "en": "Village Great Wall"
+        },
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "3ba0a83f0f59b24ca4796c1252be8d6b6d78d61950a0c77cb44a01763081fb31"
+      },
+      {
+        "id": "maple_R03",
+        "display": "冒险岛 拉克兰噩梦时间塔",
+        "names": {
+          "zh": "冒险岛 拉克兰噩梦时间塔",
+          "ko": "메이플 레헬른 악몽의 시계탑",
+          "en": "MapleStory Lachelein Nightmare Clocktower"
+        },
+        "theme": "maple",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367"
+      },
+      {
+        "id": "pirate_R01",
+        "display": "海盗 绝壁海湾",
+        "names": {
+          "zh": "海盗 绝壁海湾",
+          "ko": "해적 로비 절벽의 전투",
+          "en": "Pirate Lobby Cliff Battle"
+        },
+        "theme": "pirate",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "db5956853c950103588841bd9d4308aeca33a73b8dbbdf40db488a5b77c8fd28"
+      },
+      {
+        "id": "ice_R01",
+        "display": "冰河 滑雪场",
+        "names": {
+          "zh": "冰河 滑雪场",
+          "ko": "아이스 설산 다운힐",
+          "en": "Ice Snow Mountain Downhill"
+        },
+        "theme": "ice",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
+      },
+      {
+        "id": "moonhill_R02",
+        "display": "月光之城 秘密通道",
+        "names": {
+          "zh": "月光之城 秘密通道",
+          "ko": "문힐시티 숨겨진 지하터널",
+          "en": "Moonhill City Secret Tunnel"
+        },
+        "theme": "moonhill",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "8c6676f2186d74c3292de6cacf5f6d0b8d4bcb02c9b10bafb714eab2e32779bd"
+      },
+      {
+        "id": "beach_R04",
+        "display": "滨海大道 赛道9",
+        "names": {
+          "zh": "滨海大道 赛道9",
+          "ko": "트랙 9",
+          "en": "Beach Track 9"
+        },
+        "theme": "beach",
+        "difficulty": 2,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "165fb9c8808757e9bf92b95253dc72ae0a132ef749e279e8d4ac60fbc9f36647"
+      },
+      {
+        "id": "factory_R01",
+        "display": "工厂 未完成的第五区",
+        "names": {
+          "zh": "工厂 未完成的第五区",
+          "ko": "팩토리 미완성 5구역",
+          "en": "Factory Unfinished Sector 5"
+        },
+        "theme": "factory",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "94c4829af5e4812d4cf037f1a3acaa957db523df1643dd528bb15ca0f8de66cd"
+      },
+      {
+        "id": "castle_R01",
+        "display": "大城堡 秘密地下室",
+        "names": {
+          "zh": "大城堡 秘密地下室",
+          "ko": "대저택 은밀한 지하실",
+          "en": "Grand Manor Secret Cellar"
+        },
+        "theme": "castle",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "ca35b29440b67d73131f49aa068a93bc742061ad55b1865725a98b788babff88"
+      },
+      {
+        "id": "world_R06",
+        "display": "环游世界 意大利比萨斜塔",
+        "names": {
+          "zh": "环游世界 意大利比萨斜塔",
+          "ko": "월드 이탈리아 피사의 사탑",
+          "en": "World Leaning Tower of Pisa"
+        },
+        "theme": "world",
+        "difficulty": 3,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "cf403015b55ec4785cf7ae115d74e882c653b1b8351bd884ef721fbaa7db88bd"
+      },
+      {
+        "id": "china_R11",
+        "display": "龙行华夏 武当山道之韵",
+        "names": {
+          "zh": "龙行华夏 武当山道之韵",
+          "ko": "차이나 무당산 무위자연의 정취",
+          "en": "China Mount Wudang Trail"
+        },
+        "theme": "china",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "189f8992d8ef531e70e848c02a5f4d0a86a6e12028fc6080991a09a904d83625"
+      },
+      {
+        "id": "wkc_R02",
+        "display": "WKC 沙场拉力",
+        "names": {
+          "zh": "WKC 沙场拉力",
+          "ko": "WKC 투어링 랠리",
+          "en": "WKC Touring Rally"
+        },
+        "theme": "wkc",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1d32da05cda098bf0ab1c18b012fd20d443fc1d3cca99eaca75a233c289dcc60"
+      },
+      {
+        "id": "pirate_R02",
+        "display": "海盗 宝藏迷宫",
+        "names": {
+          "zh": "海盗 宝藏迷宫",
+          "ko": "해적 숨겨진 보물",
+          "en": "Pirate Hidden Treasure"
+        },
+        "theme": "pirate",
+        "difficulty": 5,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "bd34e167a457ab75289a9e278c8b99a5f05c577be47967987bc9a409301f836e"
+      },
+      {
+        "id": "fengshen_R01",
+        "display": "封神传说 天外仙境",
+        "names": {
+          "zh": "封神传说 天外仙境",
+          "ko": "봉신전설 천외선경",
+          "en": "Fengshen Celestial Realm"
+        },
+        "theme": "fengshen",
+        "difficulty": 3,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "16f05687e0344e8ab0928d121b7e4a83ac299334bd081e0945116cc8c6a5ee13"
+      },
+      {
+        "id": "fairy_R01",
+        "display": "童话世界 彩虹之门",
+        "names": {
+          "zh": "童话世界 彩虹之门",
+          "ko": "동화 이상한 나라의 문",
+          "en": "Fairytale Gate to Wonderland"
+        },
+        "theme": "fairy",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "1aeca87b1cc9227118c1a752c73c5c6ce729ad1755a88d19570e66fc5eb88a94"
+      },
+      {
+        "id": "village_R03",
+        "display": "城镇 公路",
+        "names": {
+          "zh": "城镇 公路",
+          "ko": "빌리지 붐힐터널",
+          "en": "Village Boomhill Tunnel"
+        },
+        "theme": "village",
+        "difficulty": 4,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+      },
+      {
+        "id": "forest_R04",
+        "display": "森林 崎岖下山道",
+        "names": {
+          "zh": "森林 崎岖下山道",
+          "ko": "포레스트 아찔한 다운힐",
+          "en": "Forest Dizzying Downhill"
+        },
+        "theme": "forest",
+        "difficulty": 5,
+        "laps": 1,
+        "mode": "speed",
+        "hasRail": false,
+        "hasCollidableObstacles": true,
+        "sha256": "51ef5e8d74ff4d55f05f8cea625b5ee6c9605401212d8493be0c1065e2f70ea8"
+      },
+      {
+        "id": "abyss_R01",
+        "display": "深渊之都 地平线",
+        "names": {
+          "zh": "深渊之都 地平线",
+          "ko": "어비스 스카이라인",
+          "en": "Abyss Skyline"
+        },
+        "theme": "abyss",
+        "difficulty": 4,
+        "laps": 2,
+        "mode": "speed",
+        "hasRail": true,
+        "hasCollidableObstacles": true,
+        "sha256": "324eb0767dba1112fb89fc8d54c35da06a85deb738129e287646f366fd739f08"
+      }
+    ]
+  },
   "themes": {
     "abyss": {
       "zh": "深渊之都",

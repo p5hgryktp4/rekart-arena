@@ -3701,6 +3701,7 @@ export class rekart_physBackend {
       chargerFc0: 0,
       chargerFc4: 0,
       chargerFbcMs: 0,
+      stepTimeMs: null,
     };
     if (typeof ex.rekart_phys_step_slot_consume_ptr === "function" &&
         typeof ex.rekart_phys_step_slot_consume_floats === "function") {
@@ -3713,6 +3714,7 @@ export class rekart_physBackend {
           chargerFc0: sView[1],
           chargerFc4: sView[2],
           chargerFbcMs: sView[7],
+          stepTimeMs: sFloats >= 13 ? sView[12] : null,
         };
       }
     }
@@ -5809,7 +5811,18 @@ export class rekart_physBackend {
       dualActive: fx ? Boolean(fx.dualBurst) : false,
       exceedUsable: fx ? Boolean(fx.exceedUsable) : false,
       exceedGauge: fx && Number.isFinite(Number(fx.exceedGauge)) ? Number(fx.exceedGauge) : 0,
+      exceedCap: fx && Number.isFinite(Number(fx.exceedCap))
+        ? Number(fx.exceedCap)
+        : (this._kart ? Number(this._kart.instAccelGaugeLength) || 0 : 0),
       exceedActive: fx ? Boolean(fx.exceedActive) : false,
+      chargerActive: fx ? Boolean(fx.chargerActive) : false,
+      chargerFc4: fx && Number.isFinite(Number(fx.chargerFc4)) ? Number(fx.chargerFc4) : 0,
+      chargerFbcMs: fx && Number.isFinite(Number(fx.chargerFbcMs)) ? Number(fx.chargerFbcMs) : 0,
+      stepTimeMs: fx && fx.stepTimeMs !== null && Number.isFinite(Number(fx.stepTimeMs))
+        ? Number(fx.stepTimeMs)
+        : null,
+      chargerUseCount: this._kart ? (Number(this._kart.chargerSystemboosterUseCount) || 0) : 0,
+      chargerUseTimeMs: this._kart ? (Number(this._kart.chargerSystemUseTime) || 0) : 0,
       wallEventFired: c.wallEventFired === true,
       wallContacts: Number(k.wallContacts) || 0,
       surfaceApplied: Number(s.applied) || 0,

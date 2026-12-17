@@ -24,7 +24,7 @@ import { ARENA_UPLOAD_BOARDS, validateEndpointUrl } from "./rekart-arena-submit.
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_ENDPOINT = "https://api.arena.rekart.racing";
-const BATTLE_BOARDS = Object.freeze(["battle_single", "battle_classic", "battle_hard"]);
+const BATTLE_BOARDS = Object.freeze(["battle_single", "battle_classic", "battle_hard", "battle_popular"]);
 
 function readLocalArenaEnvFile() {
   const out = {};
@@ -220,8 +220,8 @@ Reuse an already-uploaded model package on another competition board or track wi
   if (subcmd === "battle-slot") {
     console.log(`Usage:
   node arena/cli/rekart-arena.mjs battle-slot --list [--team <team>] [--json]
-  node arena/cli/rekart-arena.mjs battle-slot --board <battle_single|battle_classic|battle_hard> --set <submissionId> [--team <team>] [--json]
-  node arena/cli/rekart-arena.mjs battle-slot --board <battle_single|battle_classic|battle_hard> --withdraw [--team <team>] [--json]`);
+  node arena/cli/rekart-arena.mjs battle-slot --board <battle_single|battle_classic|battle_hard|battle_popular> --set <submissionId> [--team <team>] [--json]
+  node arena/cli/rekart-arena.mjs battle-slot --board <battle_single|battle_classic|battle_hard|battle_popular> --withdraw [--team <team>] [--json]`);
     return;
   }
   if (subcmd === "delete") {

@@ -16,8 +16,8 @@
  *        `standardPrivacyAcknowledged: true`): accepts valid `.zip` (`PK\x03\x04`) over HTTPS
  *        for immediate standard-CPU evaluation under isolated `standard/` / `pkg_bin:` storage.
  *   3. Enforces per-team daily 100 compute-point quota on UTC+8 day boundaries
- *      (`single_tt=1`, `weekly_tt=2`, `classic_tt=5`, `hard_tt=5`, `all_tt=20`,
- *      `battle_single=5`, `battle_classic=5`, `battle_hard=5`).
+ *      (`single_tt=1`, `weekly_tt=2`, `classic_tt=5`, `hard_tt=5`, `popular_tt=5`, `all_tt=20`,
+ *      `battle_single=5`, `battle_classic=5`, `battle_hard=5`, `battle_popular=5`).
  *   4. Retains battle model submissions long-term (until manual team purge or replacement)
  *      and supports one-click irreversible deletion (`DELETE /v1/submissions/:id`,
  *      `POST /v1/teams/:team/purge`) for both channels.
@@ -77,16 +77,19 @@ export const PORTAL_TO_API_BOARD = Object.freeze({
   tt_weekly_3: "weekly_tt",
   tt_classic_12: "classic_tt",
   tt_hard_19: "hard_tt",
+  tt_popular: "popular_tt",
   tt_all_141: "all_tt",
   battle_single: "battle_single",
   battle_classic_12: "battle_classic",
   battle_hard_19: "battle_hard",
+  battle_popular: "battle_popular",
 });
 export const TIME_TRIAL_BOARD_IDS = new Set([
   "single_tt",
   "weekly_tt",
   "classic_tt",
   "hard_tt",
+  "popular_tt",
   "all_tt",
 ]);
 export const PRIVACY_MODE_STANDARD = "standard";
@@ -149,16 +152,19 @@ export const BOARD_COSTS = Object.freeze({
   weekly_tt: 2,
   classic_tt: 5,
   hard_tt: 5,
+  popular_tt: 5,
   all_tt: 20,
   battle_single: 5,
   battle_classic: 5,
   battle_hard: 5,
+  battle_popular: 5,
 });
 
 export const BATTLE_BOARD_IDS = new Set([
   "battle_single",
   "battle_classic",
   "battle_hard",
+  "battle_popular",
 ]);
 
 export const TEAM_SLUG_RX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -5408,7 +5414,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         {
           ok: false,
           code: "BATTLE_BOARD_NOT_OPEN_YET",
-          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, popular_tt, all_tt).`,
         },
         503
       );
@@ -5858,7 +5864,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         {
           ok: false,
           code: "BATTLE_BOARD_NOT_OPEN_YET",
-          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, popular_tt, all_tt).`,
         },
         503
       );
@@ -6221,7 +6227,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         {
           ok: false,
           code: "BATTLE_BOARD_NOT_OPEN_YET",
-          error: `Battle board "${session.board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+          error: `Battle board "${session.board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, popular_tt, all_tt).`,
         },
         503
       );
@@ -6398,7 +6404,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         {
           ok: false,
           code: "BATTLE_BOARD_NOT_OPEN_YET",
-          error: `Battle board "${session.board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+          error: `Battle board "${session.board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, popular_tt, all_tt).`,
         },
         503
       );
@@ -6980,7 +6986,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         {
           ok: false,
           code: "BATTLE_BOARD_NOT_OPEN_YET",
-          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, all_tt).`,
+          error: `Battle board "${board}" opens in Stage 1; Stage 0 warmup currently accepts Time Trial boards only (single_tt, weekly_tt, classic_tt, hard_tt, popular_tt, all_tt).`,
         },
         503
       );
@@ -7271,8 +7277,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     }
 
     const ids = (await kvReadJson(store, `team_subs:${team}`)) || [];
-    const eligibleByBoard = { battle_single: [], battle_classic: [], battle_hard: [] };
-    // Stay strictly under 50 subrequest cap (3 pools + 1 idx + <=40 metas = 44) and current phase only
+    const eligibleByBoard = { battle_single: [], battle_classic: [], battle_hard: [], battle_popular: [] };
+    // Stay strictly under 50 subrequest cap (4 pools + 1 idx + <=40 metas = 45) and current phase only
     for (const id of (Array.isArray(ids) ? ids.slice(-40).reverse() : [])) {
       const m = await kvReadJson(store, `meta:${id}`);
       if (
@@ -7474,10 +7480,10 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const purgedConfidentialIds = new Set();
     const failedIds = [];
     const deferredIds = [];
-    // Strict <= 46 KV ops budget per Worker invocation: reserve 11 ops for up to 2 queue cleanups (4),
-    // 3 battle pools (6), and final team_subs put/delete (1).
+    // Strict <= 46 KV ops budget per Worker invocation: reserve ops for up to 2 queue cleanups (4),
+    // all battle pools (2 * BATTLE_BOARD_IDS.size), and final team_subs put/delete (1).
     const PURGE_MAX_KV_OPS = 46;
-    const PURGE_CLEANUP_RESERVE = 11;
+    const PURGE_CLEANUP_RESERVE = 4 + 2 * BATTLE_BOARD_IDS.size + 1;
     let purgeKvOps = 1; // team_subs read
     for (let i = 0; i < ids.length; i += 1) {
       const id = ids[i];

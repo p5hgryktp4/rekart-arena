@@ -852,6 +852,32 @@ async function testTrackPoolsIntegrity() {
     assert.strictEqual(detail.sha256, hashes.tracks[detail.id].sha256);
     assert.ok(detail.names && detail.names.zh && detail.names.ko && detail.names.en);
   }
+
+  // Verify popularPool (热门赛道, 22 pure-speed tracks) & --pool popular_speed / popular resolution
+  assert.ok(pools.popularPool && typeof pools.popularPool === "object", "popularPool must exist");
+  assert.strictEqual(pools.popularPool.id, "popular_speed");
+  assert.strictEqual(pools.popularPool.label, "热门赛道");
+  assert.strictEqual(pools.popularPool.count, 22);
+  assert.strictEqual(pools.popularPool.tracks.length, 22);
+  assert.strictEqual(pools.popularPool.details.length, 22);
+  assert.strictEqual(new Set(pools.popularPool.tracks).size, 22, "popularPool must contain 22 unique track IDs");
+  for (const reqId of ["village_R01", "beach_R04", "forest_R04", "abyss_R01"]) {
+    assert.ok(pools.popularPool.tracks.includes(reqId), `popularPool must include ${reqId}`);
+  }
+  const popularFilter = resolveTrackFilter({ pool: "popular_speed", trackPoolsPath: TRACK_POOLS_PATH });
+  const popularAliasFilter = resolveTrackFilter({ pool: "popular", trackPoolsPath: TRACK_POOLS_PATH });
+  assert.deepStrictEqual([...popularFilter], [...pools.popularPool.tracks]);
+  assert.deepStrictEqual([...popularAliasFilter], [...pools.popularPool.tracks]);
+  const allNormalIdSet = new Set(pools.allNormalRaceTracks.tracks);
+  for (let i = 0; i < pools.popularPool.details.length; i += 1) {
+    const detail = pools.popularPool.details[i];
+    assert.strictEqual(detail.id, pools.popularPool.tracks[i], `popularPool detail[${i}] id order mismatch`);
+    assert.ok(allNormalIdSet.has(detail.id), `popularPool track "${detail.id}" must belong to allNormalRaceTracks (no item tracks)`);
+    assert.strictEqual(detail.mode, "speed", `popularPool track "${detail.id}" must be speed mode`);
+    assert.ok(hashes.tracks[detail.id], `popularPool track "${detail.id}" must exist in official-hashes.json`);
+    assert.strictEqual(detail.sha256, hashes.tracks[detail.id].sha256);
+    assert.ok(detail.names && detail.names.zh && detail.names.ko && detail.names.en);
+  }
   assert.throws(
     () => resolveTrackFilter({ pool: "pool20", trackPoolsPath: TRACK_POOLS_PATH }),
     /Unsupported --pool/

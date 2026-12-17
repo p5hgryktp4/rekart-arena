@@ -32,11 +32,13 @@ export const SUBMISSION_POINT_COSTS = Object.freeze({
   weekly_tt: 2,
   classic_tt: 5,
   hard_tt: 5,
+  popular_tt: 5,
   all_tt: 20,
   // Battle boards (max 32 active slots; free TT qualifier + promotion/relegation gauntlet):
   battle_single: 5,
   battle_classic: 5,
   battle_hard: 5,
+  battle_popular: 5,
   // Legacy alias kept for backward compatibility:
   battle_update: 5,
 });

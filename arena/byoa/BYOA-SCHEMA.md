@@ -340,7 +340,7 @@ Multi-version classic clients are supported seamlessly:
 
 ### 4.4 Excluded Licensed / Crossover Themes
 
-Third-party licensed crossover theme prefixes (`transformer`) are excluded completely from `official-hashes.json` and `track-pools.json`. During `rekart-arena init --pack`, excluded crossover tracks present in a full local extraction are automatically skipped unless explicitly requested via `--tracks` (which fails closed). Any excluded crossover track found during `verifyByoaPack` is rejected. Official track-name catalog entries (without distributing any commercial track geometry, textures, or audio) cover all **141 normal speed tracks** across 32 themes, plus the official 12-track `classic_speed` and 19-track `grip4_speed` random groups.
+Third-party licensed crossover theme prefixes (`transformer`) are excluded completely from `official-hashes.json` and `track-pools.json`. During `rekart-arena init --pack`, excluded crossover tracks present in a full local extraction are automatically skipped unless explicitly requested via `--tracks` (which fails closed). Any excluded crossover track found during `verifyByoaPack` is rejected. Official track-name catalog entries (without distributing any commercial track geometry, textures, or audio) cover all **141 normal speed tracks** across 32 themes, plus the official 12-track `classic_speed` and 19-track `grip4_speed` random groups and the 22-track `popular_speed` (Popular Tracks / 热门赛道) curated speed pool.
 
 ---
 

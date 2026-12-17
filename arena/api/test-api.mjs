@@ -854,10 +854,12 @@ async function main() {
     assert.equal(bobTok.status, 200);
     assert.ok((await bobTok.json()).apiToken.startsWith("rekart_v1.bob-1."));
 
-    // 10. New boards (weekly_tt=2, hard_tt=5, battle_hard=5 permanent retention) + single_tt custom trackId
+    // 10. Boards (weekly_tt=2, hard_tt=5, popular_tt=5, battle_hard=5, battle_popular=5 permanent retention) + single_tt custom trackId
     assert.equal(BOARD_COSTS.weekly_tt, 2);
     assert.equal(BOARD_COSTS.hard_tt, 5);
+    assert.equal(BOARD_COSTS.popular_tt, 5);
     assert.equal(BOARD_COSTS.battle_hard, 5);
+    assert.equal(BOARD_COSTS.battle_popular, 5);
     const freshTeamToken = await mintTeamApiToken({
       team: "board-team",
       secret: env.API_TOKEN_SIGNING_SECRET,
@@ -915,6 +917,41 @@ async function main() {
     assert.equal(upBattleHard.upload.receipt.retentionPolicy, "permanent_until_purge");
     assert.equal(upBattleHard.upload.receipt.qualifierRequired, true);
     assert.equal(upBattleHard.upload.receipt.status, "queued_qualifier_tt");
+
+    const upPopularTt = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "popular_tt",
+      team: "board-team",
+      token: freshTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_popular_tt_001",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(upPopularTt.ok, true, JSON.stringify(upPopularTt.errors));
+    assert.equal(upPopularTt.upload.receipt.costPoints, 5);
+
+    const upBattlePopular = await submitSubmission({
+      inputPath: RULE_BOT_DIR,
+      privacy: "confidential",
+      endpoint: "https://api.arena.rekart.racing",
+      board: "battle_popular",
+      team: "board-team",
+      token: freshTeamToken,
+      expectedMeasurement: "a".repeat(64),
+      expectedNonce: "cli_nonce_battle_popular_001",
+      rootKeyPath: rootPemPath,
+      skipVerify: true,
+      fetchImpl,
+    });
+    assert.equal(upBattlePopular.ok, true, JSON.stringify(upBattlePopular.errors));
+    assert.equal(upBattlePopular.upload.receipt.costPoints, 5);
+    assert.equal(upBattlePopular.upload.receipt.retentionPolicy, "permanent_until_purge");
+    assert.equal(upBattlePopular.upload.receipt.qualifierRequired, true);
+    assert.equal(upBattlePopular.upload.receipt.status, "queued_qualifier_tt");
 
     const excludedTrackId = ["trans", "Former", "_R01"].join("");
     const badTrackRes = await submitSubmission({
@@ -2644,7 +2681,7 @@ async function main() {
 
     // 21a2. Battle boards fail closed with 503 BATTLE_BOARD_NOT_OPEN_YET in Stage 0 (zero quota charge),
     //       and open automatically when SEASON_PHASE === "phase1_live"
-    for (const blockedBattleBoard of ["battle_single", "battle_classic", "battle_hard"]) {
+    for (const blockedBattleBoard of ["battle_single", "battle_classic", "battle_hard", "battle_popular"]) {
       const batBlockedSmall = await warmFetch("https://api.arena.rekart.racing/v1/submissions", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${alphaTok}` },
@@ -6214,7 +6251,7 @@ async function main() {
       assert.equal(listAfterDel.submissions[0].submissionId, subId1);
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 8 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions)");
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

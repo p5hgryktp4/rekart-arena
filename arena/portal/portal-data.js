@@ -45,13 +45,15 @@ export const HUMAN_SKILL_LEVELS = Object.freeze(["pro", "veteran", "enthusiast"]
 
 /**
  * Single-source reversible hide list for portal UI simplification.
- * Backend API/CLI keys (`weekly_tt`, `classic_tt`, `battle_classic`) stay compatible;
+ * Backend API/CLI keys (`weekly_tt`, `classic_tt`, `battle_classic`, `hard_tt`, `battle_hard`) stay compatible;
  * removing IDs from this set re-enables the corresponding tabs, event rows, and track panels.
  */
 export const HIDDEN_PORTAL_BOARD_IDS = new Set([
   "tt_weekly_3",
   "tt_classic_12",
   "battle_classic_12",
+  "tt_hard_19",
+  "battle_hard_19",
 ]);
 
 export function isPortalBoardHidden(boardId, hiddenSet = HIDDEN_PORTAL_BOARD_IDS) {
@@ -228,6 +230,7 @@ export const ALL_RULES_EVENTS = Object.freeze(ZH.rules.events);
 export const RULES_EVENTS = Object.freeze(filterVisiblePortalBoards(ZH.rules.events));
 export const CLASSIC_SPEED_TRACKS = Object.freeze(ZH.rules.classicTracks);
 export const HARD_SPEED_TRACKS = Object.freeze(ZH.rules.hardTracks);
+export const POPULAR_SPEED_TRACKS = Object.freeze(ZH.rules.popularTracks);
 
 export function buildQuickstartAiPrompt(siteConfig = SITE_CONFIG, locale = "zh") {
   const cfg = siteConfig || SITE_CONFIG;

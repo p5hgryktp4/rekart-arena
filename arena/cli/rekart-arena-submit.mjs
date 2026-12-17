@@ -478,10 +478,12 @@ export const ARENA_UPLOAD_BOARDS = Object.freeze([
   "weekly_tt",
   "classic_tt",
   "hard_tt",
+  "popular_tt",
   "all_tt",
   "battle_single",
   "battle_classic",
   "battle_hard",
+  "battle_popular",
 ]);
 
 export const ARENA_UPLOAD_REQUEST_SCHEMA = "rekart-arena-upload-request/v1";
@@ -1582,14 +1584,14 @@ Usage:
   node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
     --privacy standard \\
     --endpoint <https://...> \\
-    --board <single_tt|weekly_tt|classic_tt|hard_tt|all_tt|battle_single|battle_classic|battle_hard> \\
+    --board <single_tt|weekly_tt|classic_tt|hard_tt|popular_tt|all_tt|battle_single|battle_classic|battle_hard|battle_popular> \\
     [--track <trackId>] [--token <token>] [--dry-run] [options]
 
   # 2. Live upload — Confidential Hardware Channel (verify attestation -> encrypt locally -> daily 24h batch)
   node arena/cli/rekart-arena.mjs upload <submission-dir|submission.zip> \\
     --privacy confidential \\
     --endpoint <https://...> \\
-    --board <single_tt|weekly_tt|classic_tt|hard_tt|all_tt|battle_single|battle_classic|battle_hard> \\
+    --board <single_tt|weekly_tt|classic_tt|hard_tt|popular_tt|all_tt|battle_single|battle_classic|battle_hard|battle_popular> \\
     [--track <trackId>] \\
     --expected-measurement <hex> \\
     [--token <token>] [--out <encrypted-bundle.json>] [--dry-run] [options]
