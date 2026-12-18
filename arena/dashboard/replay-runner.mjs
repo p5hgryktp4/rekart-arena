@@ -730,6 +730,7 @@ async function createReplayCarInstance({
     Number.isFinite(kartSpec.geometry.halfLength)
       ? { halfWidth: kartSpec.geometry.halfWidth, halfLength: kartSpec.geometry.halfLength }
       : { halfWidth: 0.754264, halfLength: 1.095991 };
+  const isNativeFrame = Boolean(track && track.coordinateFrame === "native");
   const effectiveRuntime =
     typeof dualBoostAuto === "boolean"
       ? { ...(kartSpec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto }
@@ -789,10 +790,13 @@ async function createReplayCarInstance({
         obsData: track.obsData || null,
         transform: track.transform || null,
         movableTrackMeshes: track.movableTrackMeshes || null,
+        courseGraph: track.courseGraph || null,
+        worldCourseGraph: track.worldCourseGraph || null,
+        warpConfig: track.warpConfig || null,
         startPose: activeStartPose,
         lapCount: Number(track.laps) || 2,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: isNativeFrame ? 1.0 : 0.6 },
       ground: { enabled: true },
       race: { lapCount: Number(track.laps) || 2 },
     },
@@ -811,7 +815,7 @@ async function createReplayCarInstance({
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
 
-  if (enableGridSlot && mp) {
+  if (mp && !(slotIndex === 0 && isNativeFrame)) {
     const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
       raycastDown:
         typeof backend.queryTrackRay === "function"
@@ -1054,6 +1058,13 @@ export async function recordReplay({
               debugPrimitives = stepRes.debugPrimitives;
             }
             const mask = lastMask;
+            if (
+              !(typeof inst.engine.isWarpBlockingAction === "function" && inst.engine.isWarpBlockingAction()) &&
+              inst.backend &&
+              typeof inst.backend.grantGaugeItem === "function"
+            ) {
+              inst.backend.grantGaugeItem();
+            }
             const nextFrame = inst.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
             const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
             const stamped = { ...nextFrame, timeMs: simTimeMs };
@@ -1239,6 +1250,13 @@ export async function recordReplay({
           }
           const mask = c.lastMask;
 
+          if (
+            !(typeof c.engine.isWarpBlockingAction === "function" && c.engine.isWarpBlockingAction()) &&
+            c.backend &&
+            typeof c.backend.grantGaugeItem === "function"
+          ) {
+            c.backend.grantGaugeItem();
+          }
           const nextFrame = c.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
           const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
           const stamped = { ...nextFrame, timeMs: simTimeMs };

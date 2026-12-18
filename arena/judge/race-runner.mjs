@@ -585,7 +585,7 @@ export function buildKsvxDocFromCarStates({
         Math.max(0, Math.min(3, Math.trunc(Number(f.nitroSlots) || 0))),
         f.boostActive ? 1 : 0,
         f.miniBoostReady ? 1 : 0,
-        f.dualBoostReady ? 1 : 0,
+        (f.dualBoostActive || f.dualBoostReady) ? 1 : 0,
         roundNum(f.exceedGauge, 3),
         f.exceedActive ? 1 : 0,
         f.drifting ? 1 : 0,
@@ -828,6 +828,9 @@ async function createConfiguredCarEngine({
         obsData: track.obsData || null,
         transform: track.transform || null,
         movableTrackMeshes: track.movableTrackMeshes || null,
+        courseGraph: track.courseGraph || null,
+        worldCourseGraph: track.worldCourseGraph || null,
+        warpConfig: track.warpConfig || null,
         startPose: activeStartPose,
         lapCount: Number(track.laps) || 1,
       },
@@ -1308,6 +1311,13 @@ export async function runBattleMatch({
           }
         }
 
+        if (
+          !(typeof c.engine.isWarpBlockingAction === "function" && c.engine.isWarpBlockingAction()) &&
+          c.engine.backend &&
+          typeof c.engine.backend.grantGaugeItem === "function"
+        ) {
+          c.engine.backend.grantGaugeItem();
+        }
         const nextFrame = c.engine.step(stepDtMs, mask);
         const simTimeMs = (stepIdx + 1) * stepDtMs;
         const stampedFrame = {

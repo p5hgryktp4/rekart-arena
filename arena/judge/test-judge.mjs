@@ -4122,6 +4122,80 @@ async function testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride() {
   );
 }
 
+async function testClosedLoopNitroGrantAndConsumeInBattleMatch() {
+  const track = buildSyntheticArenaTrack({
+    trackId: "tt_nitro_grant_parity",
+    targetDistanceMeters: 5000,
+  });
+  const driftAndBoostCode = `
+    function step(frame, _opps, _ctx, stepIndex) {
+      if ((frame.nitroSlots || 0) > 0 && !frame.boostActive) {
+        return BITS.UP | BITS.CTRL;
+      }
+      if (frame.boostActive) return BITS.UP | BITS.LEFT;
+      if (stepIndex < 80) return BITS.UP;
+      const cyc = (stepIndex - 80) % 60;
+      if (cyc < 22) return BITS.UP | BITS.LEFT | BITS.SHIFT;
+      return BITS.UP | BITS.LEFT;
+    }
+  `;
+  const battle = await runBattleMatch({
+    runId: "closed_loop_nitro_grant_01",
+    boardKey: "single_tt",
+    track,
+    maxSteps: 2800,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    initTimeoutMs: 8000,
+    exportKsv: false,
+    exportKsvx: true,
+    racers: [
+      {
+        racerId: "nitro_probe_bot",
+        teamId: "team_nitro_probe",
+        decisionStepDtMs: 16,
+        botSpec: { kind: "inline", code: driftAndBoostCode },
+      },
+    ],
+  });
+
+  const diag = battle.diagnostics.sandboxes[0];
+  assert.strictEqual(diag.disqualified, false, JSON.stringify(diag.violation));
+  const car = battle.egress.ksvxDoc && battle.egress.ksvxDoc.cars && battle.egress.ksvxDoc.cars[0];
+  assert.ok(car && Array.isArray(car.frames) && car.frames.length > 500, "expected full KSVX frame trace");
+
+  let maxNitroSlots = 0;
+  let nitroConsumed = false;
+  let boostAfterCtrlSteps = 0;
+  let prevNitro = 0;
+  for (const row of car.frames) {
+    const mask = Number(row[12]) || 0;
+    const nitroSlots = Number(row[14]) || 0;
+    const boostActive = Number(row[15]) || 0;
+    if (nitroSlots > maxNitroSlots) maxNitroSlots = nitroSlots;
+    if (prevNitro > 0 && nitroSlots < prevNitro) {
+      nitroConsumed = true;
+    }
+    if (nitroConsumed && boostActive === 1) {
+      boostAfterCtrlSteps += 1;
+    }
+    prevNitro = nitroSlots;
+    void mask;
+  }
+
+  assert.ok(
+    maxNitroSlots >= 1,
+    `Closed-loop runBattleMatch MUST invoke grantGaugeItem() so full drift gauge grants nitro slots (got maxNitroSlots=${maxNitroSlots})`
+  );
+  assert.ok(
+    nitroConsumed && boostAfterCtrlSteps >= 100,
+    `Closed-loop AI must be able to consume granted nitro and sustain boost (consumed=${nitroConsumed}, boostSteps=${boostAfterCtrlSteps})`
+  );
+  console.log(
+    `  [18/18] PASS Closed-loop AI grantGaugeItem() nitro grant & boost consumption (maxNitro=${maxNitroSlots}, postConsumeBoostSteps=${boostAfterCtrlSteps})`
+  );
+}
+
 async function main() {
   console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
   await testTeeAttestationEncryptionAndEgress();
@@ -4140,7 +4214,8 @@ async function main() {
   await testNativeUnrestrictedFrequencyTasJudgeEndToEnd();
   await testX108ReplayKsvxEgressAndFraming();
   await testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride();
-  console.log("PASS test-judge (17/17 suites green)");
+  await testClosedLoopNitroGrantAndConsumeInBattleMatch();
+  console.log("PASS test-judge (18/18 suites green)");
 }
 
 main().catch((err) => {

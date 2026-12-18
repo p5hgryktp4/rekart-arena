@@ -437,6 +437,9 @@ export async function createLiveArenaTestEngine({
         obsData: trackBundle.obsData || null,
         transform: trackBundle.transform || null,
         movableTrackMeshes: trackBundle.movableTrackMeshes || null,
+        courseGraph: trackBundle.courseGraph || null,
+        worldCourseGraph: trackBundle.worldCourseGraph || null,
+        warpConfig: trackBundle.warpConfig || null,
         startPose: trackBundle.startPose,
         lapCount: Number(trackBundle.laps) || 2,
       },
@@ -2108,6 +2111,13 @@ export async function verifySubmission(targetPath, opts = {}) {
           }
 
           for (let sub = 0; sub < decisionStride; sub += 1) {
+            if (
+              !(typeof engine.isWarpBlockingAction === "function" && engine.isWarpBlockingAction()) &&
+              engine.backend &&
+              typeof engine.backend.grantGaugeItem === "function"
+            ) {
+              engine.backend.grantGaugeItem();
+            }
             frame = engine.step(physicsStepDtMs, actionMask);
             physicsStepsExecuted += 1;
           }

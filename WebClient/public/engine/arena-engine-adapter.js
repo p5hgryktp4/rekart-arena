@@ -721,10 +721,17 @@ export async function createArenaEngine(options = {}) {
     { rekart_physBackend, legacySnapshotToCallerData },
     { REKART_PHYS_STEP_EXTRAS_FLAG_CROSSING },
     { createTrackObstacles, evaluateTrackObstacles },
+    {
+      createWarpnextSequencer,
+      computeWarpnextPose,
+      courseGraphToWorld,
+      REKART_PHYS_BOOST_FLAG_CONTROL_LOCK,
+    },
   ] = await Promise.all([
     import("./rekart-phys-backend.js"),
     import("./rekart-phys-step.js"),
     import("./rekart-phys-obstacles.js"),
+    import("./rekart-phys-course-actions.js"),
   ]);
   let backend = options.backend || null;
   let initialized = Boolean(backend && typeof backend.health === "function" && backend.health().ok);
@@ -743,6 +750,34 @@ export async function createArenaEngine(options = {}) {
   let lastObstacleVisualEvalMs = -1;
   let resolvedVehicleSpec = null;
   let lastStepDtMs = ARENA_STEP_DT_MS;
+  let worldCourseGraph = null;
+  let warpSeq = null;
+  let lastWarpElementId = null;
+  let warpLockWritten = false;
+
+  const configureWarpForTrack = (trackObj) => {
+    worldCourseGraph = null;
+    warpSeq = null;
+    lastWarpElementId = null;
+    warpLockWritten = false;
+    if (!trackObj || typeof trackObj !== "object") return;
+    let wg = null;
+    if (trackObj.worldCourseGraph && Array.isArray(trackObj.worldCourseGraph.elements)) {
+      wg = trackObj.worldCourseGraph;
+    } else if (trackObj.courseGraph && Array.isArray(trackObj.courseGraph.elements)) {
+      wg = courseGraphToWorld(
+        trackObj.courseGraph,
+        trackObj.transform || { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
+      );
+    }
+    if (!wg || !Array.isArray(wg.elements)) return;
+    const hasWarp = wg.elements.some(
+      (el) => el && typeof el.name === "string" && (el.name === "warpnext" || el.name.startsWith("warpnext:")),
+    );
+    if (!hasWarp) return;
+    worldCourseGraph = wg;
+    warpSeq = createWarpnextSequencer(trackObj.warpConfig || null);
+  };
 
   function ensureLocalQueryEngine() {
     if (!staticGeometry) return null;
@@ -843,13 +878,50 @@ export async function createArenaEngine(options = {}) {
     get vehicleSpec() {
       return resolvedVehicleSpec;
     },
+    isWarpBlockingAction() {
+      return Boolean(warpSeq && warpSeq.snapshot().blocksStageAction);
+    },
     async init(initOpts) {
       if (!backend) {
         const rawCtx = options.backendContext || initOpts || options;
         const ctx = { ...rawCtx };
         hasCustomCallerProvider = Boolean(ctx.callerDataProvider || ctx.callerData);
         hasCustomExtrasProvider = Boolean(ctx.extrasProvider);
-        if (!ctx.callerDataProvider && !ctx.callerData) {
+        const applyWarpLockOverlay = (data) => {
+          const warpLock1C0 = Boolean(warpSeq && warpSeq.snapshot().flag1C0);
+          if (warpLock1C0) {
+            const out = { ...data };
+            out.AUX_BLOCKED = 1;
+            out.RESERVED_FLAG_0 = (Number(out.RESERVED_FLAG_0) || 0) | REKART_PHYS_BOOST_FLAG_CONTROL_LOCK;
+            out.RESERVED_FLAG_1 = (Number(out.RESERVED_FLAG_1) || 0) | REKART_PHYS_BOOST_FLAG_CONTROL_LOCK;
+            warpLockWritten = true;
+            return out;
+          }
+          if (warpLockWritten) {
+            const out = { ...data };
+            out.AUX_BLOCKED = Number(out.AUX_BLOCKED) || 0;
+            out.RESERVED_FLAG_0 = (Number(out.RESERVED_FLAG_0) || 0) & ~REKART_PHYS_BOOST_FLAG_CONTROL_LOCK;
+            out.RESERVED_FLAG_1 = (Number(out.RESERVED_FLAG_1) || 0) & ~REKART_PHYS_BOOST_FLAG_CONTROL_LOCK;
+            warpLockWritten = false;
+            return out;
+          }
+          return data;
+        };
+
+        if (typeof ctx.callerDataProvider === "function") {
+          const innerProvider = ctx.callerDataProvider;
+          ctx.callerDataProvider = (frame) => {
+            const res = innerProvider(frame);
+            if (!res || res.ok === false || !res.data || typeof res.data !== "object") {
+              return res;
+            }
+            return { ...res, data: applyWarpLockOverlay(res.data) };
+          };
+        } else if (ctx.callerData && typeof ctx.callerData === "object") {
+          const staticData = { ...ctx.callerData };
+          delete ctx.callerData;
+          ctx.callerDataProvider = () => ({ ok: true, data: applyWarpLockOverlay(staticData) });
+        } else {
           const sp = ctx.track && ctx.track.startPose ? ctx.track.startPose : {};
           const fallbackSnap = {
             right: Array.isArray(sp.right) ? sp.right : [-1, 0, 0],
@@ -865,9 +937,10 @@ export async function createArenaEngine(options = {}) {
             if (!mapped || mapped.ok === false) {
               return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
             }
-            return { ok: true, data: mapped };
+            return { ok: true, data: applyWarpLockOverlay(mapped) };
           };
         }
+        configureWarpForTrack(ctx.track);
         hasOfficialCourseGraph = Boolean(ctx.track && ctx.track.railBlobBytes);
         if (hasOfficialCourseGraph && !ctx.extrasProvider) {
           // Official standing-start GO-release seed: matches WebClient product
@@ -984,6 +1057,7 @@ export async function createArenaEngine(options = {}) {
       const b = requireBackend();
       if (byoaTrack && typeof byoaTrack === "object") {
         staticGeometry = byoaTrack;
+        configureWarpForTrack(byoaTrack);
       }
       if (typeof b.loadTrack === "function") {
         return b.loadTrack(byoaTrack);
@@ -1012,6 +1086,11 @@ export async function createArenaEngine(options = {}) {
       startLineSeeded = Boolean(
         resetOpts && resetOpts.standingGoTemplate === true && resetOpts.seedStartLine === true
       );
+      if (warpSeq) {
+        warpSeq.reset();
+      }
+      lastWarpElementId = null;
+      warpLockWritten = false;
       if (obstacleRuntime) {
         obstacleTimeMs = 0;
         syncObstaclesToBackend(b, 0, { forceAll: true });
@@ -1035,28 +1114,36 @@ export async function createArenaEngine(options = {}) {
           if (snap && snap.coordinateFrame === "web-mirrored") mirrorX = true;
         }
       }
+      const warpSnapPre = warpSeq ? warpSeq.snapshot() : null;
+      const warpBlocks = Boolean(warpSnapPre && warpSnapPre.blocksStageAction);
+      const warpLock1C0 = Boolean(warpSnapPre && warpSnapPre.flag1C0);
+      const effectiveMask = warpBlocks ? 0 : inputMask7Bit;
+
       const useFast =
         !hasCustomCallerProvider &&
         !hasCustomExtrasProvider &&
         (!hasOfficialCourseGraph || startLineSeeded) &&
+        !warpLock1C0 &&
+        !warpLockWritten &&
         !(stepOpts && stepOpts.forceFullStep === true) &&
         typeof b.canStepFast === "function" &&
         b.canStepFast();
 
       const decodedInput = decodeArenaInputMaskToRekartPhys(
-        inputMask7Bit,
+        effectiveMask,
         stepOpts && stepOpts.finished !== undefined
           ? { finished: stepOpts.finished, mirrorX }
           : (mirrorX ? { mirrorX: true } : undefined),
       );
-      if (stepOpts && Number.isFinite(Number(stepOpts.steer))) {
+      if (!warpBlocks && stepOpts && Number.isFinite(Number(stepOpts.steer))) {
         decodedInput.steer = Math.max(-1, Math.min(1, Number(stepOpts.steer)));
       }
-      if (stepOpts && Array.isArray(stepOpts.actionEvents)) {
+      if (!warpBlocks && stepOpts && Array.isArray(stepOpts.actionEvents)) {
         decodedInput.actionEvents = stepOpts.actionEvents;
       }
       const obsEvalTimeMs = obstacleTimeMs + stepDt;
 
+      let outFrame;
       if (useFast) {
         if (obstacleRuntime && hasMovableSurfaces) {
           syncObstaclesToBackend(b, obsEvalTimeMs, { only: "movable" });
@@ -1068,25 +1155,60 @@ export async function createArenaEngine(options = {}) {
           }
           obstacleTimeMs = obsEvalTimeMs;
         }
-        return formatFastPublicFrame(raw, engineSha256);
+        outFrame = formatFastPublicFrame(raw, engineSha256);
+      } else {
+        if (typeof b.setInput === "function") {
+          b.setInput(decodedInput);
+        }
+        if (obstacleRuntime && hasMovableSurfaces) {
+          syncObstaclesToBackend(b, obsEvalTimeMs, { only: "movable" });
+        }
+        if (typeof b.step === "function") {
+          b.step(stepDt);
+        }
+        if (obstacleRuntime) {
+          if (hasPhysicsObstacles) {
+            syncObstaclesToBackend(b, obsEvalTimeMs, { only: "obstacles" });
+          }
+          obstacleTimeMs = obsEvalTimeMs;
+        }
+        outFrame = mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });
       }
 
-      if (typeof b.setInput === "function") {
-        b.setInput(decodedInput);
-      }
-      if (obstacleRuntime && hasMovableSurfaces) {
-        syncObstaclesToBackend(b, obsEvalTimeMs, { only: "movable" });
-      }
-      if (typeof b.step === "function") {
-        b.step(stepDt);
-      }
-      if (obstacleRuntime) {
-        if (hasPhysicsObstacles) {
-          syncObstaclesToBackend(b, obsEvalTimeMs, { only: "obstacles" });
+      // Official `warpnext` sequencer:
+      // runs identically across race-runner, replay-runner, verify, and eval_submission_pool.
+      if (warpSeq && worldCourseGraph && !(stepOpts && stepOpts.finished === true)) {
+        if (warpSeq.snapshot().active) {
+          const ws = warpSeq.advance(stepDt);
+          if (ws.teleportPose && typeof b.warpPose === "function") {
+            const applied = b.warpPose(ws.teleportPose, { zeroVel: true });
+            if (applied && applied.ok) {
+              b.consumeResetSurface?.();
+              b.consumePressReset?.();
+              outFrame = mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });
+            }
+          }
+        } else {
+          const curEl = typeof b.currentCourseElement === "function" ? b.currentCourseElement() : null;
+          if (Number.isInteger(curEl) && curEl >= 0 && curEl !== lastWarpElementId) {
+            lastWarpElementId = null;
+            const wp = computeWarpnextPose(worldCourseGraph, curEl);
+            if (wp && warpSeq.trigger(curEl, wp)) {
+              lastWarpElementId = curEl;
+              const imm = warpSeq.consumeImmediateWarp();
+              if (imm && typeof b.warpPose === "function") {
+                const applied = b.warpPose(imm, { zeroVel: false });
+                if (applied && applied.ok) {
+                  b.consumeResetSurface?.();
+                  b.consumePressReset?.();
+                  outFrame = mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });
+                }
+              }
+            }
+          }
         }
-        obstacleTimeMs = obsEvalTimeMs;
       }
-      return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: stepDt });
+      return outFrame;
     },
     snapshot() {
       const b = requireBackend();

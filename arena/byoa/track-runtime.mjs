@@ -30,6 +30,7 @@ import {
 } from "../../WebClient/public/engine/rekart-phys-track.js";
 import { nativeStartPoseFromTrackStart } from "../../WebClient/public/engine/physics-backend.js";
 import { surfaceCodeFromName } from "../../WebClient/public/engine/rekart-phys-rules.js";
+import { courseGraphToWorld } from "../../WebClient/public/engine/rekart-phys-course-actions.js";
 import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
 import {
   extractCanonicalTrackBinary,
@@ -518,6 +519,7 @@ export function loadByoaTrackRuntime({
   const trackSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "track-surfaces.json"));
   const railSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "rail-surfaces.json"));
   const railPolylineDoc = readJsonIfExists(path.join(resolvedPack, "rail-polyline.json"));
+  const warpCamerasDoc = readJsonIfExists(path.join(resolvedPack, "warpnext-cameras.json"));
   const graphJson = readJsonIfExists(
     resolveContainedFile(resolvedPack, `tracks/graph_${selectedId}.json`)
   );
@@ -630,6 +632,11 @@ export function loadByoaTrackRuntime({
   }
 
   const routeGraph = isUsableCourseGraph(graphJson) ? graphJson : railGraph;
+  const worldCourseGraph = routeGraph ? courseGraphToWorld(routeGraph, transform) : null;
+  const warpConfig =
+    warpCamerasDoc && warpCamerasDoc.warpConfig && typeof warpCamerasDoc.warpConfig === "object"
+      ? warpCamerasDoc.warpConfig[selectedId] || null
+      : null;
   const routeSections = extractRouteSectionsFromGraph(routeGraph, transform);
   const laps =
     propsRec && Number.isInteger(propsRec.lapCount) && propsRec.lapCount > 0
@@ -657,6 +664,9 @@ export function loadByoaTrackRuntime({
     startPose,
     staticGeometry,
     routeSections,
+    courseGraph: routeGraph,
+    worldCourseGraph,
+    warpConfig,
     laps,
     transform,
     coordinateFrame: useNativeCoords ? "native" : "web-mirrored",

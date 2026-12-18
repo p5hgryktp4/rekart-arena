@@ -680,7 +680,9 @@ export async function exportRkpackTrack({
     const propsDoc = readJsonIfExists(path.join(resolvedPackDir, "track-properties.json"));
     propEntry = propsDoc && propsDoc.tracks ? propsDoc.tracks[tid] || null : null;
     const warpDoc = readJsonIfExists(path.join(resolvedPackDir, "warp-config.json"));
-    warpCfgRaw = warpDoc && warpDoc.tracks ? warpDoc.tracks[tid] || null : null;
+    warpCfgRaw =
+      trackBundle.warpConfig ||
+      (warpDoc && warpDoc.tracks ? warpDoc.tracks[tid] || null : null);
   }
 
   let resolvedKartId = String(kartId || "demo_kart");
