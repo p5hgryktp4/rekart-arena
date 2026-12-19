@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import {
   ARENA_ENGINE_IDS,
   assertSameEngineLeaderboard,
+  resolveArenaCarResetOptions,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
@@ -119,6 +120,7 @@ import {
   exportRaceToKsv,
   hasNonIdentityTrackTransform,
   runBattleMatch,
+  runTasReplayTrack,
   runTimeTrialEvent,
   sortTracksHardestFirst,
   updatePlackettLuceRatings,
@@ -4196,6 +4198,374 @@ async function testClosedLoopNitroGrantAndConsumeInBattleMatch() {
   );
 }
 
+async function testLocalEvaluatorVsJudgeClosedLoopTraceParity() {
+  const {
+    ARENA_PHYSICS_STEP_DT_MS,
+    createArenaEngine,
+    computeArenaDecisionStride,
+  } = await import("../../WebClient/public/engine/arena-engine-adapter.js");
+  const { legacySnapshotToCallerData } = await import(
+    "../../WebClient/public/engine/rekart-phys-backend.js"
+  );
+  const { resolveOfficialKartRuntimeSpec } = await import("../byoa/official-hashes.mjs");
+  const { loadDefaultRekartPhysAssets } = await import("./race-runner.mjs");
+
+  const track = buildSyntheticArenaTrack({
+    trackId: "tt_local_judge_parity",
+    targetDistanceMeters: 5000,
+  });
+  const decisionStepDtMs = 16;
+  const physicsStepDtMs = ARENA_PHYSICS_STEP_DT_MS;
+  const decisionStride = computeArenaDecisionStride(decisionStepDtMs, physicsStepDtMs);
+  const maxSteps = 2800;
+  const parityMask = (frame, decisionIndex) => {
+    if ((frame.nitroSlots || 0) > 0 && !frame.boostActive) return 1 | 32; // UP | CTRL
+    if (frame.boostActive) return 1 | 4; // UP | LEFT
+    if (decisionIndex < 80) return 1; // UP
+    const cyc = (decisionIndex - 80) % 60;
+    if (cyc < 22) return 1 | 4 | 16; // UP | LEFT | SHIFT
+    return 1 | 4; // UP | LEFT
+  };
+  const botCode = `
+    function step(frame, _opps, _ctx, stepIndex) {
+      if ((frame.nitroSlots || 0) > 0 && !frame.boostActive) {
+        return BITS.UP | BITS.CTRL;
+      }
+      if (frame.boostActive) return BITS.UP | BITS.LEFT;
+      if (stepIndex < 80) return BITS.UP;
+      const cyc = (stepIndex - 80) % 60;
+      if (cyc < 22) return BITS.UP | BITS.LEFT | BITS.SHIFT;
+      return BITS.UP | BITS.LEFT;
+    }
+  `;
+  const battle = await runBattleMatch({
+    runId: "local_judge_parity_01",
+    boardKey: "single_tt",
+    track,
+    stepDtMs: physicsStepDtMs,
+    maxSteps,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    initTimeoutMs: 8000,
+    exportKsv: false,
+    exportKsvx: true,
+    racers: [
+      {
+        racerId: "parity_bot",
+        teamId: "parity_team",
+        decisionStepDtMs,
+        startPose: track.startPose,
+        botSpec: { kind: "inline", code: botCode },
+      },
+    ],
+  });
+  const diag = battle.diagnostics.sandboxes[0];
+  assert.strictEqual(diag.disqualified, false, JSON.stringify(diag.violation));
+  const ksCar = battle.egress.ksvxDoc && battle.egress.ksvxDoc.cars && battle.egress.ksvxDoc.cars[0];
+  assert.ok(ksCar && Array.isArray(ksCar.frames) && ksCar.frames.length >= maxSteps, "missing KSVX trace");
+
+  // Local-evaluator-style direct adapter loop with the same track/kart/step inputs
+  // (synthetic harness using the draft caller-data slow path; does not spawn
+  // eval_arena_local.mjs and does not cover sampler/precompute/ONNX lifecycle).
+  const assets = loadDefaultRekartPhysAssets();
+  const kartSpec = resolveOfficialKartRuntimeSpec("demo_kart", assets.demoKart).kart;
+  const draftState = { active: false, draftActive: false, chargingVisual: false };
+  const activeStartPose = track.startPose;
+  const draftBit = 1 << 7;
+  const engine = await createArenaEngine({
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: assets.wasmSha256,
+    staticGeometry: track.staticGeometry || {
+      id: track.id || track.trackId,
+      routeSections: track.routeSections || [],
+    },
+    backendContext: {
+      purpose: "product",
+      wasmBytes: assets.wasmBytes,
+      wasmModule: assets.wasmModule,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: assets.wasmSha256 },
+      callerDataProvider: (frame) => {
+        const sp = activeStartPose || {};
+        const fallbackSnap = {
+          right: Array.isArray(sp.right) ? sp.right : [1, 0, 0],
+          up: Array.isArray(sp.up) ? sp.up : [0, 0, 1],
+          forward: Array.isArray(sp.forward) ? sp.forward : [0, -1, 0],
+          velocity: Array.isArray(sp.velocity) ? sp.velocity : [0, 0, 0],
+          speed: 0,
+          grounded: true,
+        };
+        const snap = frame && frame.previousSnapshot ? frame.previousSnapshot : fallbackSnap;
+        const mapped = legacySnapshotToCallerData(snap);
+        if (!mapped || mapped.ok === false) {
+          return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
+        }
+        return {
+          ok: true,
+          data: {
+            ...mapped,
+            DRAFT: draftState.active ? 1 : 0,
+            RESERVED_FLAG_1: draftBit,
+          },
+        };
+      },
+      kart: {
+        id: "demo_kart",
+        ...(kartSpec.paramStatus !== undefined ? { paramStatus: kartSpec.paramStatus } : {}),
+        ...(Number.isInteger(kartSpec.engineGrade) ? { engineGrade: kartSpec.engineGrade } : {}),
+        ...(Number.isInteger(kartSpec.itemId) ? { itemId: kartSpec.itemId } : {}),
+        ...(Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+          ? { speedSlotCapacity: kartSpec.speedSlotCapacity }
+          : {}),
+        core: kartSpec.core,
+        runtime: kartSpec.runtime,
+        geometry: kartSpec.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: String(track.id || track.trackId || "arena_floor"),
+        ktkzBytes: track.ktkzBytes,
+        sidecarBytes: track.sidecarBytes,
+        railBlobBytes: track.railBlobBytes || null,
+        obsData: track.obsData || null,
+        transform: track.transform || null,
+        movableTrackMeshes: track.movableTrackMeshes || null,
+        courseGraph: track.courseGraph || null,
+        worldCourseGraph: track.worldCourseGraph || null,
+        warpConfig: track.warpConfig || null,
+        startPose: activeStartPose,
+        lapCount: Number(track.laps) || 1,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      ground: { enabled: true },
+      race: { lapCount: Number(track.laps) || 1 },
+    },
+  });
+  await engine.init({ stepDtMs: physicsStepDtMs });
+  let directFrame = engine.reset(
+    resolveArenaCarResetOptions({
+      startPose: activeStartPose,
+      fromByoaPack: Boolean(track.fromByoaPack),
+      standingStart: true,
+    })
+  );
+  const mp = engine.backend && typeof engine.backend.mpExports === "function"
+    ? engine.backend.mpExports()
+    : null;
+  if (mp && typeof mp.draftReset === "function") mp.draftReset();
+  const directFrames = [directFrame];
+  const directMasks = [0];
+  let decisionIndex = 0;
+  let mask = 0;
+  for (let s = 0; s < maxSteps; s += 1) {
+    if (s % decisionStride === 0) mask = parityMask(directFrame, decisionIndex++);
+    directFrame = engine.step(physicsStepDtMs, mask);
+    directFrames.push(directFrame);
+    directMasks.push(mask);
+  }
+  engine.dispose();
+
+  const near = (a, b, eps, label) => {
+    assert.ok(
+      Math.abs(Number(a) - Number(b)) <= eps,
+      `${label}: direct=${a} judge=${b} eps=${eps}`
+    );
+  };
+  let maxNitroSlots = 0;
+  for (let i = 0; i < directFrames.length; i += 1) {
+    const f = directFrames[i];
+    const row = ksCar.frames[i];
+    assert.ok(row, `missing judge KSVX row ${i}`);
+    if (i > 0) near(i * physicsStepDtMs, row[0], 0.5, `row ${i} timeMs`);
+    near(f.position[0], row[1], 2e-5, `row ${i} x`);
+    near(f.position[1], row[2], 2e-5, `row ${i} y`);
+    near(f.position[2], row[3], 2e-5, `row ${i} z`);
+    near(f.orientation[0], row[4], 2e-6, `row ${i} qw`);
+    near(f.orientation[1], row[5], 2e-6, `row ${i} qx`);
+    near(f.orientation[2], row[6], 2e-6, `row ${i} qy`);
+    near(f.orientation[3], row[7], 2e-6, `row ${i} qz`);
+    near(f.velocity[0], row[8], 2e-4, `row ${i} vx`);
+    near(f.velocity[1], row[9], 2e-4, `row ${i} vy`);
+    near(f.velocity[2], row[10], 2e-4, `row ${i} vz`);
+    near(f.speedKmh, row[11], 2e-3, `row ${i} speedKmh`);
+    assert.strictEqual(Number(row[12]) & 0x7f, directMasks[i], `row ${i} mask`);
+    near(f.driftGauge, row[13], 2e-3, `row ${i} driftGauge`);
+    assert.strictEqual(Math.max(0, Math.min(3, Math.trunc(Number(f.nitroSlots) || 0))), row[14], `row ${i} nitroSlots`);
+    if (f.nitroSlots > maxNitroSlots) maxNitroSlots = f.nitroSlots;
+    assert.strictEqual(f.boostActive ? 1 : 0, row[15], `row ${i} boostActive`);
+    assert.strictEqual(f.miniBoostReady ? 1 : 0, row[16], `row ${i} miniBoostReady`);
+    assert.strictEqual(
+      (f.dualBoostActive || f.dualBoostReady) ? 1 : 0,
+      row[17],
+      `row ${i} dualBoost`
+    );
+    near(f.exceedGauge, row[18], 2e-3, `row ${i} exceedGauge`);
+    assert.strictEqual(f.exceedActive ? 1 : 0, row[19], `row ${i} exceedActive`);
+    assert.strictEqual(f.drifting ? 1 : 0, row[20], `row ${i} drifting`);
+    assert.strictEqual(f.grounded ? 1 : 0, row[21], `row ${i} grounded`);
+    assert.strictEqual(Math.max(0, Math.trunc(Number(f.lap) || 0)), row[22], `row ${i} lap`);
+    near(f.lapProgress, row[23], 2e-6, `row ${i} lapProgress`);
+  }
+  assert.ok(maxNitroSlots >= 1, `parity trace must exercise auto-granted nitro (got ${maxNitroSlots})`);
+  console.log(
+    `  [19/20] PASS Local-evaluator adapter loop vs Judge runBattleMatch closed-loop trace parity at KSVX precision (${maxSteps} physics steps, maxNitro=${maxNitroSlots})`
+  );
+}
+
+async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
+  const track = {
+    ...buildSyntheticArenaTrack({ trackId: "byoa_startboost_parity", targetDistanceMeters: 250 }),
+    fromByoaPack: true,
+  };
+  const maxSteps = 180; // 1440 ms @ 8 ms unified physics step
+
+  // 1. AI TT via `runBattleMatch` on a BYOA track must arm official startBoost & stamp meta.standingStart=true.
+  const aiMatch = await runBattleMatch({
+    runId: "startboost_ai_tt",
+    track,
+    racers: [
+      {
+        racerId: "ai_straight",
+        teamId: "team_ai",
+        kartId: "demo_kart",
+        botSpec: { kind: "builtin", policy: "straight" },
+        decisionStepDtMs: 16,
+      },
+    ],
+    maxSteps,
+    stepDtMs: 8,
+    exportKsv: false,
+    exportKsvx: true,
+  });
+  const aiKsvx = aiMatch.egress.ksvxDoc;
+  assert.ok(aiKsvx && aiKsvx.cars && aiKsvx.cars.length === 1, "AI TT must export KSVX");
+  assert.strictEqual(aiKsvx.meta.standingStart, true, "BYOA AI TT KSVX must preserve meta.standingStart=true");
+  // Strict TEE egress check: clean Judge egress (including meta.standingStart & car.meta.gaugeCap) must pass strictReject.
+  const aiInspect = inspectEgressCandidate(aiMatch.egress);
+  assert.strictEqual(
+    aiInspect.clean,
+    true,
+    `clean BYOA AI TT egress must pass inspectEgressCandidate (stripped=${JSON.stringify(aiInspect.strippedKeys)})`
+  );
+  assertNoForbiddenEgress(aiMatch.egress);
+  whitelistEgress(aiMatch.egress, { strictReject: true });
+  assert.throws(
+    () =>
+      assertNoForbiddenEgress({
+        ...aiMatch.egress,
+        ksvxDoc: {
+          ...aiKsvx,
+          cars: [{ ...aiKsvx.cars[0], meta: { gaugeCap: 1000, secret: "leak" } }],
+        },
+      }),
+    /whitelist-egress/i,
+    "smuggled car.meta keys must be rejected by strict egress validator"
+  );
+  const aiFrames = aiKsvx.cars[0].frames;
+  assert.ok(aiFrames.length >= 176, `expected >= 176 frames, got ${aiFrames.length}`);
+  assert.strictEqual(aiFrames[1][15], 1, "AI TT frame 1 (t=8ms) must activate official startBoost");
+  assert.ok(
+    aiFrames[175][11] > 140,
+    `AI TT speed at t=1400ms must reflect demo_kart startBoost (>140 km/h, got ${aiFrames[175][11]})`
+  );
+
+  // 2. Native TAS replay via `runTasReplayTrack` with identical UP inputs must match AI TT at KSVX precision.
+  const tasTimeline = {
+    stepDtMs: 8,
+    minStepDtMs: 8,
+    steps: Array.from({ length: maxSteps }, () => ({ dtMs: 8, mask7Bit: 1 })),
+  };
+  const tasRes = await runTasReplayTrack({
+    runId: "startboost_tas_tt",
+    track,
+    racer: { racerId: "tas_straight", teamId: "team_tas", kartId: "demo_kart" },
+    timeline: tasTimeline,
+    exportKsv: false,
+    exportKsvx: true,
+  });
+  assert.ok(tasRes.ksvxDoc && tasRes.ksvxDoc.cars.length === 1, "TAS replay must export KSVX");
+  assert.strictEqual(tasRes.ksvxDoc.meta.standingStart, true, "BYOA TAS KSVX must preserve meta.standingStart=true");
+  const tasFrames = tasRes.ksvxDoc.cars[0].frames;
+  assert.strictEqual(aiFrames.length, tasFrames.length, "AI TT and TAS replay frame counts must match");
+  for (let i = 0; i < aiFrames.length; i += 1) {
+    assert.strictEqual(aiFrames[i][0], tasFrames[i][0], `row ${i} tMs must match`);
+    assert.ok(Math.abs(aiFrames[i][1] - tasFrames[i][1]) <= 1e-5, `row ${i} x mismatch`);
+    assert.ok(Math.abs(aiFrames[i][2] - tasFrames[i][2]) <= 1e-5, `row ${i} y mismatch`);
+    assert.ok(Math.abs(aiFrames[i][3] - tasFrames[i][3]) <= 1e-5, `row ${i} z mismatch`);
+    assert.ok(Math.abs(aiFrames[i][11] - tasFrames[i][11]) <= 1e-3, `row ${i} speedKmh mismatch`);
+    assert.strictEqual(aiFrames[i][15], tasFrames[i][15], `row ${i} boostActive mismatch`);
+  }
+
+  // 3. 8-car multiplayer Battle (`slotIndex = 0..7`): ALL 8 slots must fire startBoost on BYOA tracks.
+  const battleRacers = Array.from({ length: 8 }, (_, slot) => ({
+    racerId: `racer_slot_${slot}`,
+    teamId: `team_slot_${slot}`,
+    kartId: "demo_kart",
+    slotIndex: slot,
+    botSpec: { kind: "builtin", policy: "straight" },
+    decisionStepDtMs: 16,
+  }));
+  const battleMatch = await runBattleMatch({
+    runId: "startboost_battle_8car",
+    track,
+    racers: battleRacers,
+    maxSteps: 176,
+    stepDtMs: 8,
+    exportKsv: false,
+    exportKsvx: true,
+  });
+  const battleKsvx = battleMatch.egress.ksvxDoc;
+  assert.strictEqual(battleKsvx.meta.standingStart, true, "BYOA 8-car battle KSVX must preserve meta.standingStart=true");
+  assert.strictEqual(inspectEgressCandidate(battleMatch.egress).clean, true, "clean 8-car battle egress must pass inspectEgressCandidate");
+  assertNoForbiddenEgress(battleMatch.egress);
+  whitelistEgress(battleMatch.egress, { strictReject: true });
+  assert.strictEqual(battleKsvx.cars.length, 8);
+  const startXSet = new Set();
+  for (let slot = 0; slot < 8; slot += 1) {
+    const carFrames = battleKsvx.cars[slot].frames;
+    startXSet.add(Number(carFrames[0][1].toFixed(2)));
+    assert.strictEqual(carFrames[1][15], 1, `battle slot ${slot} frame 1 must activate official startBoost`);
+    assert.ok(
+      carFrames[175][11] > 140,
+      `battle slot ${slot} speed at 1.4s must reflect demo_kart startBoost (>140 km/h, got ${carFrames[175][11]})`
+    );
+  }
+  assert.strictEqual(startXSet.size, 8, "all 8 battle slots must start at distinct staggered lateral grid positions");
+
+  // 4. Synthetic non-BYOA tracks keep immediateRelease and stamp meta.standingStart=false.
+  const synthTrack = buildSyntheticArenaTrack({ trackId: "synth_no_startboost", targetDistanceMeters: 250 });
+  const synthMatch = await runBattleMatch({
+    runId: "startboost_synth_check",
+    track: synthTrack,
+    racers: [
+      {
+        racerId: "synth_straight",
+        teamId: "team_synth",
+        kartId: "demo_kart",
+        botSpec: { kind: "builtin", policy: "straight" },
+        decisionStepDtMs: 16,
+      },
+    ],
+    maxSteps: 176,
+    stepDtMs: 8,
+    exportKsv: false,
+    exportKsvx: true,
+  });
+  assert.strictEqual(synthMatch.egress.ksvxDoc.meta.standingStart, false, "synthetic track must stamp standingStart=false");
+  assert.strictEqual(inspectEgressCandidate(synthMatch.egress).clean, true, "clean synthetic egress must pass inspectEgressCandidate");
+  assertNoForbiddenEgress(synthMatch.egress);
+  whitelistEgress(synthMatch.egress, { strictReject: true });
+  assert.strictEqual(synthMatch.egress.ksvxDoc.cars[0].frames[1][15], 0, "synthetic immediateRelease must not trigger startBoost");
+  const synthSpd1400 = synthMatch.egress.ksvxDoc.cars[0].frames[175][11];
+  assert.ok(
+    aiFrames[175][11] > synthSpd1400 + 30,
+    `BYOA standing-GO startBoost (${aiFrames[175][11].toFixed(2)} km/h) must exceed synthetic immediateRelease (${synthSpd1400.toFixed(2)} km/h) by >30 km/h`
+  );
+
+  console.log(
+    `  [20/20] PASS BYOA standing-start startBoost parity: AI TT == TAS (spd@1.4s=${aiFrames[175][11].toFixed(2)} km/h), 8/8 battle slots startBoost active, meta.standingStart preserved`
+  );
+}
+
 async function main() {
   console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
   await testTeeAttestationEncryptionAndEgress();
@@ -4215,7 +4585,9 @@ async function main() {
   await testX108ReplayKsvxEgressAndFraming();
   await testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride();
   await testClosedLoopNitroGrantAndConsumeInBattleMatch();
-  console.log("PASS test-judge (18/18 suites green)");
+  await testLocalEvaluatorVsJudgeClosedLoopTraceParity();
+  await testStandingStartBoostParityAcrossAiTasAndEightCarBattle();
+  console.log("PASS test-judge (20/20 suites green)");
 }
 
 main().catch((err) => {

@@ -30,6 +30,7 @@ import {
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
   computeArenaDecisionStride,
+  resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   createSandboxWorldQueryEngine,
@@ -274,7 +275,7 @@ function recordDeterministicReplay({
   samplerPreset,
   replaysDir,
 }) {
-  const { engine, staticGeometry } = replayHandle;
+  const { engine, staticGeometry, startPose, trackFromPack } = replayHandle;
   const queries = makeReplayQueries(engine, staticGeometry);
   const decisionStepDtMs = ARENA_DEFAULT_DECISION_STEP_DT_MS;
   const decisionStride = computeArenaDecisionStride(decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS);
@@ -287,7 +288,14 @@ function recordDeterministicReplay({
   );
   const physicsLimit = decisionLimit * decisionStride;
 
-  const initFrame = engine.reset({ immediateRelease: true });
+  const initFrame = engine.reset(
+    resolveArenaCarResetOptions({
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      startPose,
+      fromByoaPack: Boolean(trackFromPack),
+      standingStart: true,
+    })
+  );
   let curFrame = { ...initFrame, timeMs: 0, stepDtMs: decisionStepDtMs };
 
   const rawFrames = [curFrame];
@@ -355,6 +363,7 @@ function recordDeterministicReplay({
     stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
     riderName: team,
     trackTransform,
+    standingStart: Boolean(trackFromPack),
   });
   const ksvEncoded = exportRaceToKsv([ghostRecord], {
     trackId,
@@ -400,6 +409,9 @@ function recordDeterministicReplay({
         frames: compactFrames,
       },
     ],
+    meta: {
+      standingStart: Boolean(trackFromPack),
+    },
   };
 
   fs.mkdirSync(replaysDir, { recursive: true });
@@ -569,6 +581,7 @@ export async function runStarterTraining(options = {}) {
         kartId,
         packDir,
         trackId,
+        stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
       });
       replaySampler = await loadSamplerModule(samplerSpec.samplerPath);
       replaySubscribe = normalizePrecomputeResult(

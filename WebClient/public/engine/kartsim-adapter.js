@@ -90,7 +90,8 @@ export function translateByoaKartToKartSim(byoaKart) {
     driftBoostMulAccelFactor: num(rt.driftBoostMul, 1.4),
     driftBoostTickMs: num(rt.driftBoostTickMs, 500),
     dualMulAccelFactor: num(rt.dualMul, 1.07),
-    draftAccelerationScale: num(rt.draftMul, 1.1),
+    /* Legacy-client `draftMulAccelFactor` default 1.0f (race-mechanics spec §1.1). */
+    draftAccelerationScale: num(rt.draftMul, 1.0),
     startAccelFactor: num(rt.startMul, 1.0),
     instAccelFactor: num(rt.instMul, 1.13),
     autoChargeLowSpeed: num(rt.autoChargeLowSpeed, 44.444444),

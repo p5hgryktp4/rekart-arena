@@ -1751,6 +1751,11 @@ button.card-link {
   color: var(--ink-body);
 }
 
+.tas-rule-disclosure.is-below-table {
+  border-top: 1px solid var(--rule);
+  border-bottom: none;
+}
+
 .tas-rule-disclosure summary {
   cursor: pointer;
   font-weight: 700;
@@ -1964,6 +1969,44 @@ button.card-link {
   background: rgba(255, 38, 18, 0.08);
   color: var(--vermilion);
   border-color: rgba(255, 38, 18, 0.24);
+}
+
+.bp-section {
+  border-top: 1px solid var(--rule);
+}
+
+.bp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.bp-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink-body);
+}
+
+.bp-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  font-size: 0.75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+.bp-time-cell {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink-muted);
 }
 
 .lb-stage-foot {
@@ -5214,7 +5257,8 @@ button.card-link {
 
   .lb-stage-head,
   .lb-stage-context,
-  .tas-rule-disclosure {
+  .tas-rule-disclosure,
+  .bp-head {
     padding-left: 14px;
     padding-right: 14px;
   }

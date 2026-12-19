@@ -1008,11 +1008,14 @@ async function run() {
       "单图 8 车对抗（城镇高速公路）",
       "32 强常驻席位",
       "战力分",
+      "battleRatingNote",
+      "初始 1500 分",
       "阶段 1 正式开赛后开启",
     ]) {
       assert.ok(leaderboardBattle.includes(token), `battle board missing: ${token}`);
     }
     assert.equal(leaderboardBattle.includes("tasRuleNote"), false, "battle board must NOT show Time Trial TAS rule disclosure");
+    assert.equal(leaderboardEmpty.includes("battleRatingNote"), false, "Time Trial board must NOT show battleRatingNote");
     assert.equal(leaderboardBattle.includes("data-tas-filter"), false, "battle board must NOT show Time Trial TAS filter");
     assert.equal(leaderboardEmpty.includes("前往 GitHub 提交报名表单"), false, "emptySub must not reference old GitHub form flow");
     assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
@@ -3380,6 +3383,143 @@ async function run() {
       assert.equal(sec.includes("<script>alert(1)</script>"), false, `[${locale}] must escape raw HTML in failureReason`);
       assert.ok(sec.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), `[${locale}] must render escaped failureReason`);
     }
+  });
+
+  await test("13. Public Battle Model Pool renders across zh/en/ko, strictly hides qualifierTimeMs in Stage 0, and isolates board switches", () => {
+    const defaultCfg = resolveSiteConfig({});
+    const kartNamesDoc = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "kart-names.json"), "utf8")
+    );
+    const samplePoolEntries = [
+      {
+        team: "ApexAI",
+        kartId: "whiteknightxun",
+        privacyMode: "confidential",
+        tasTag: "AI",
+        decisionStepDtMs: 8,
+        qualifierTimeMs: 88120,
+        activatedAt: "2026-12-18T08:30:00.000Z",
+      },
+      {
+        team: "Beta<img src=x onerror=alert(1)>",
+        kartId: "custom_kart_raw",
+        privacyMode: "standard",
+        tasTag: "TAS",
+        decisionStepDtMs: 16,
+        qualifierTimeMs: 92400,
+        activatedAt: "2026-12-18T09:45:00.000Z",
+      },
+    ];
+
+    // Time Trial boards must NOT render #battlePoolSection
+    const ttHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: Date.parse("2026-12-18T12:00:00+08:00"),
+      leaderboardExpanded: true,
+      activeBoardId: "tt_single",
+      battlePoolBoardId: "battle_single",
+      battlePoolEntries: samplePoolEntries,
+      kartNames: kartNamesDoc.names,
+      siteConfig: defaultCfg,
+    });
+    assert.equal(ttHtml.includes('id="battlePoolSection"'), false, "TT board must not render #battlePoolSection");
+
+    const localeExpectations = [
+      ["zh", "即将加入的对抗赛模型", "2 待入场", "队伍标识", "车辆", "入池时间 (UTC+8)", "标记", "光明骑士 迅"],
+      ["en", "Upcoming Battle Models", "2 pending", "Team", "Kart", "Entered (UTC+8)", "Tag", "White Knight XUN"],
+      ["ko", "합류 예정 배틀 모델", "2개 대기", "팀 식별자", "카트", "등록 시각 (UTC+8)", "태그", "White Knight XUN"],
+    ];
+
+    for (const [locale, title, slotBadge, teamCol, kartCol, timeCol, tagCol, kartLabel] of localeExpectations) {
+      const html = renderViewHtml("leaderboard", {
+        locale,
+        nowMs: Date.parse("2026-12-18T12:00:00+08:00"),
+        competitionStarted: false,
+        leaderboardExpanded: true,
+        activeBoardId: "battle_single",
+        battlePoolBoardId: "battle_single",
+        battlePoolEntries: samplePoolEntries,
+        myTeams: [{ teamSlug: "apexai", entryType: "model" }],
+        kartNames: kartNamesDoc.names,
+        siteConfig: defaultCfg,
+      });
+      const bpMatch = html.match(/<div class="bp-section" id="battlePoolSection"[\s\S]*?<\/table>\s*<\/div>\s*<\/div>/);
+      assert.ok(bpMatch, `[${locale}] Stage 0 missing #battlePoolSection`);
+      const bp = bpMatch[0];
+      const thList = [...bp.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
+      assert.deepEqual(thList, [teamCol, kartCol, timeCol, tagCol], `[${locale}] 4-column header mismatch`);
+      for (const tok of [title, slotBadge, kartLabel, '<span class="lb-tag-pill">8ms</span>', '<span class="lb-tag-pill">16ms</span>', 'data-bp-mine="true"']) {
+        assert.ok(bp.includes(tok), `[${locale}] #battlePoolSection missing: ${tok}`);
+      }
+      assert.equal(bp.includes("TAS"), false, `[${locale}] battle pool must never render TAS badges`);
+      assert.equal(bp.includes("1:28.120"), false, `[${locale}] 4-column table must never render qualifier times`);
+      assert.equal(bp.includes("<img src=x"), false, `[${locale}] must escape XSS in battle pool team`);
+      assert.ok(bp.includes("Beta&lt;img src=x onerror=alert(1)&gt;"), `[${locale}] must render escaped team`);
+    }
+
+    // Already-raced models on the battle leaderboard are excluded from Upcoming Battle Models,
+    // while new un-raced challengers and newer replacement submissions remain visible
+    const dedupHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      competitionStarted: true,
+      activeBoardId: "battle_single",
+      battlePoolBoardId: "battle_single",
+      leaderboardEntries: [
+        {
+          rank: 1,
+          tier: "challenger",
+          team: "ApexAI",
+          kartId: "whiteknightxun",
+          rating: 1532,
+          decisionStepDtMs: 8,
+          submissionId: "sub_raced_1",
+          evaluatedAt: "2026-12-18T12:00:00.000Z",
+        },
+      ],
+      battlePoolEntries: [
+        {
+          team: "ApexAI",
+          submissionId: "sub_raced_1",
+          kartId: "whiteknightxun",
+          privacyMode: "confidential",
+          decisionStepDtMs: 8,
+          qualifierTimeMs: 88120,
+          activatedAt: "2026-12-18T08:30:00.000Z",
+        },
+        {
+          team: "FreshChallenger",
+          submissionId: "sub_fresh_2",
+          kartId: "wildbatxun",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          qualifierTimeMs: 91000,
+          activatedAt: "2026-12-18T13:00:00.000Z",
+        },
+      ],
+      battlePoolQualifierTimesHidden: false,
+      kartNames: kartNamesDoc.names,
+      siteConfig: defaultCfg,
+    });
+    const dedupBp = dedupHtml.match(/<div class="bp-section" id="battlePoolSection"[\s\S]*?<\/table>\s*<\/div>\s*<\/div>/)[0];
+    assert.ok(dedupBp.includes("1 待入场"), "Only 1 un-raced model should remain in Upcoming Battle Models");
+    assert.equal(dedupBp.includes("ApexAI"), false, "Already-raced ApexAI model must not duplicate in Upcoming Battle Models");
+    assert.ok(dedupBp.includes("FreshChallenger"), "Un-raced FreshChallenger must appear in Upcoming Battle Models");
+
+    // Cross-board isolation: switching activeBoardId to battle_popular while battlePoolBoardId is still battle_single renders empty
+    const crossBoardHtml = renderViewHtml("leaderboard", {
+      locale: "zh",
+      nowMs: Date.parse("2026-12-18T12:00:00+08:00"),
+      leaderboardExpanded: true,
+      activeBoardId: "battle_popular",
+      battlePoolBoardId: "battle_single",
+      battlePoolEntries: samplePoolEntries,
+      kartNames: kartNamesDoc.names,
+      siteConfig: defaultCfg,
+    });
+    const crossMatch = crossBoardHtml.match(/<div class="bp-section" id="battlePoolSection"[\s\S]*?<\/table>\s*<\/div>\s*<\/div>/);
+    assert.ok(crossMatch, "battle_popular missing #battlePoolSection");
+    assert.ok(crossMatch[0].includes('id="battlePoolEmptyState"'), "Cross-board mismatch must show empty state instead of stale entries");
+    assert.equal(crossMatch[0].includes("ApexAI"), false, "Cross-board mismatch must not leak battle_single entries into battle_popular");
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);

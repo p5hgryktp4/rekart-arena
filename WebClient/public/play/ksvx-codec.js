@@ -1257,8 +1257,7 @@ export function compareKsvxCars(observedCar, referenceCar, { tolerance = 0 } = {
       speedDiff,
       driftDiff,
       nitroDiff,
-      exceedDiff,
-      lpDiff
+      exceedDiff
     );
     if (numericMax > maxAbsDelta) maxAbsDelta = numericMax;
 

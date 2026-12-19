@@ -408,6 +408,29 @@ export const GEN12_EXCEED_PROFILES = Object.freeze({
     driftGaugeFactor: 2,
     chargeAntiCollideBalance: 0.8,
   }),
+  11: Object.freeze({
+    chargeInstAccelGaugeByBoost: 0.02,
+    chargeInstAccelGaugeByGrip: 0.07,
+    chargeInstAccelGaugeByWall: 0.15,
+    instAccelFactor: 1.16,
+    instAccelGaugeCooldownTime: 3000,
+    instAccelGaugeLength: 3000,
+    instAccelGaugeMinUsable: 600,
+    instAccelGaugeMinVelBound: 0,
+    instAccelGaugeMinVelLoss: 50,
+    useExtendedAfterBoosterMore: 0,
+    wallCollGaugeCooldownTime: 3000,
+    wallCollGaugeMaxVelLoss: 200,
+    wallCollGaugeMinVelBound: 200,
+    wallCollGaugeMinVelLoss: 50,
+    chargeInstAccelGaugeByWallAdded: 0.09,
+    chargeInstAccelGaugeByBoostAdded: 0.03,
+    chargerSystemboosterUseCount: 6,
+    chargerSystemUseTime: 4500,
+    chargeBoostBySpeedAdded: 350,
+    driftGaugeFactor: 2,
+    chargeAntiCollideBalance: 0.8,
+  }),
   99: Object.freeze({
     chargeInstAccelGaugeByBoost: 0.024,
     chargeInstAccelGaugeByGrip: 0.06,
@@ -1164,6 +1187,15 @@ export function buildPhysicsKartFromAttrs(attrs, geometry = null) {
   const ks = {};
   for (const descriptor of BODY_PARAM_SCHEMA) {
     ks[descriptor.name] = coerceBodyParamAttr(attrs, descriptor);
+  }
+  // When TransAccelFactor is omitted from BodyParam and UseTransformBooster is
+  // enabled, the transform default is 1.75 for motorcycles and 1.8 for cars
+  // (rather than the non-transform baseline 1.5).
+  if (
+    parseOptionalFiniteNumber(attrs.TransAccelFactor) === null &&
+    ks.UseTransformBooster === 1
+  ) {
+    ks.TransAccelFactor = ks.motorcycleType === 1 ? 1.75 : 1.8;
   }
 
   const isGen12 = ks.defaultExceedType > 0;

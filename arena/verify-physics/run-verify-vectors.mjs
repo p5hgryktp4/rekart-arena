@@ -545,6 +545,7 @@ export function loadVerifiedByoaTrackAndKart({
       sidecarBytes,
       startPose,
       routeSections: [],
+      fromByoaPack: true,
       ...byoeGeom,
     },
     kart: {
@@ -1080,7 +1081,13 @@ export async function runVerifyVectors({
       transform: null,
       frameFields: [...KSVX_FRAME_FIELDS],
       cars: ksvxCars,
-      meta: { caseId: primary.caseId, inputScript: primary.inputScript || [] },
+      meta: {
+        standingStart:
+          primary.kind === "cross-client" &&
+          (primary.engineId === ARENA_ENGINE_IDS.PRIMARY || Boolean(primary.comparison)),
+        caseId: primary.caseId,
+        inputScript: primary.inputScript || [],
+      },
     };
     emittedKsvxPath = path.resolve(emitKsvxPath);
     fs.mkdirSync(path.dirname(emittedKsvxPath), { recursive: true });

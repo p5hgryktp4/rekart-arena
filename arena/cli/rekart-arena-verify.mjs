@@ -45,6 +45,7 @@ import {
   computeArenaDecisionStride,
   createArenaEngine,
   normalizeArenaModelStepDtMs,
+  resolveArenaCarResetOptions,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 
@@ -449,12 +450,6 @@ export async function createLiveArenaTestEngine({
     },
   });
   await engine.init(Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0 ? { stepDtMs: Math.trunc(Number(stepDtMs)) } : undefined);
-  if (engine.backend && typeof engine.backend.setItemInventoryMax === "function") {
-    const slotCap = Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
-      ? kartSpec.speedSlotCapacity
-      : 2;
-    engine.backend.setItemInventoryMax(slotCap);
-  }
   return {
     engine,
     staticGeometry: trackBundle.staticGeometry,
@@ -1551,12 +1546,12 @@ export async function verifySubmission(targetPath, opts = {}) {
       engineHandle = engine;
 
       const executeTasPass = (passLimitSteps) => {
-        const resetOpts =
-          norm.engineId === ARENA_ENGINE_IDS.PRIMARY
-            ? (trackFromPack
-                ? { startPose, standingGoTemplate: true, seedStartLine: true }
-                : { startPose, immediateRelease: true })
-            : startPose;
+        const resetOpts = resolveArenaCarResetOptions({
+          engineId: norm.engineId,
+          startPose,
+          fromByoaPack: trackFromPack,
+          standingStart: true,
+        });
         let frame = engine.reset(resetOpts);
         const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
         let sv = 0;
@@ -1569,9 +1564,6 @@ export async function verifySubmission(targetPath, opts = {}) {
 
         for (let i = 0; i < passLimitSteps; i += 1) {
           const st = allSteps[i];
-          if (engine.backend && typeof engine.backend.grantGaugeItem === "function") {
-            engine.backend.grantGaugeItem();
-          }
           if (Array.isArray(st.actionEvents)) {
             for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
               const ev = st.actionEvents[eIdx];
@@ -1944,8 +1936,14 @@ export async function verifySubmission(targetPath, opts = {}) {
       stepDtMs: physicsStepDtMs,
       kartsimPath: opts.kartsimPath || null,
     });
-    const { engine, staticGeometry, vehicleSpec } = engineBundle;
+    const { engine, staticGeometry, vehicleSpec, startPose, trackFromPack } = engineBundle;
     engineHandle = engine;
+    const aiResetOpts = resolveArenaCarResetOptions({
+      engineId: norm.engineId,
+      startPose,
+      fromByoaPack: Boolean(trackFromPack),
+      standingStart: true,
+    });
 
     const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 100;
     const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 45;
@@ -2002,7 +2000,7 @@ export async function verifySubmission(targetPath, opts = {}) {
 
         // Brief warmup before timing so V8 JIT + lazy WASM BVH stabilize.
         if (doWarmup) {
-          const wFrame = { ...engine.reset({ immediateRelease: true }), stepDtMs: decisionStepDtMs };
+          const wFrame = { ...engine.reset(aiResetOpts), timeMs: 0, stepDtMs: decisionStepDtMs };
           const wDyn = readDyn();
           for (let w = 0; w < 16; w += 1) {
             const wRes = await worker.sample(wFrame, [], wDyn);
@@ -2016,7 +2014,7 @@ export async function verifySubmission(targetPath, opts = {}) {
           }
         }
 
-        let frame = engine.reset({ immediateRelease: true });
+        let frame = { ...engine.reset(aiResetOpts), timeMs: 0 };
         let hiddenState = null;
         const samplerTimesMs = [];
         const modelTimesMs = [];
@@ -2111,13 +2109,6 @@ export async function verifySubmission(targetPath, opts = {}) {
           }
 
           for (let sub = 0; sub < decisionStride; sub += 1) {
-            if (
-              !(typeof engine.isWarpBlockingAction === "function" && engine.isWarpBlockingAction()) &&
-              engine.backend &&
-              typeof engine.backend.grantGaugeItem === "function"
-            ) {
-              engine.backend.grantGaugeItem();
-            }
             frame = engine.step(physicsStepDtMs, actionMask);
             physicsStepsExecuted += 1;
           }

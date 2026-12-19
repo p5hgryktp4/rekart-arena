@@ -60,8 +60,8 @@ const TRACK_POOLS_PATH = path.resolve(__dirname, "..", "byoa", "track-pools.json
 const WEEKLY_TRACKS_PATH = path.resolve(__dirname, "..", "registry", "weekly-tracks.json");
 
 const DEFAULT_SINGLE_TRACK = "village_R01";
-const DEFAULT_OFFICIAL_MAX_DURATION_MS = 288_000; // 288 s (4.8 min) official TT ceiling
-const DEFAULT_OFFICIAL_MAX_STEPS = arenaDurationMsToSteps(
+export const DEFAULT_OFFICIAL_MAX_DURATION_MS = 288_000; // 288 s (4.8 min) official TT ceiling
+export const DEFAULT_OFFICIAL_MAX_STEPS = arenaDurationMsToSteps(
   DEFAULT_OFFICIAL_MAX_DURATION_MS,
   ARENA_LIMITS.PHYSICS_STEP_DT_MS
 ); // 36,000 physics steps @ 8 ms (125 Hz)

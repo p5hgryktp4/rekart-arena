@@ -62,7 +62,7 @@ import {
   verifyTrackEntry,
 } from "./official-hashes.mjs";
 import { KART_CATALOG_TUPLES } from "../../WebClient/public/engine/catalog-metadata.js";
-import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
+import { buildPhysicsKartFromAttrs, convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
 import { resolveByoaKartSpec, resolveNativeStartRecord } from "./track-runtime.mjs";
 import {
   ARENA_PACK_SCHEMA,
@@ -520,8 +520,8 @@ function testOfficialHashesZeroPlaintextLeak() {
   const boundsTable = hashes.kartCollisionBoundsByIdHash;
   assert.ok(boundsTable && typeof boundsTable === "object", "kartCollisionBoundsByIdHash must exist");
   const boundsEntries = Object.entries(boundsTable);
-  assert.strictEqual(boundsEntries.length, 62, `expected 62 hashed collision bounds, got ${boundsEntries.length}`);
-  assert.strictEqual(hashes.counts.kartCollisionBoundsOverrides, 62);
+  assert.strictEqual(boundsEntries.length, 63, `expected 63 hashed collision bounds, got ${boundsEntries.length}`);
+  assert.strictEqual(hashes.counts.kartCollisionBoundsOverrides, 63);
   const maxHalfW = Math.fround(0.98);
   for (const [idHash, dims] of boundsEntries) {
     assert.match(idHash, /^[0-9a-f]{64}$/, `collision bounds key "${idHash}" must be 64-hex SHA-256`);
@@ -569,7 +569,7 @@ function testOfficialHashesZeroPlaintextLeak() {
       });
       assert.strictEqual(check.ok, true, `Mounted kart "${kartId}" must verify 0-ULP against kartsByIdHash`);
     }
-    assert.strictEqual(mountedServerBoundsCount, 62, "expected all 62 mounted server-bounds karts verified");
+    assert.strictEqual(mountedServerBoundsCount, 63, "expected all 63 mounted server-bounds karts verified");
   }
 }
 
@@ -1534,6 +1534,41 @@ fs.cpSync(${JSON.stringify(splitUnpacked)}, process.env.REKART_EXTRACT_OUT, { re
   }
 }
 
+function testKartConverterTransformAndExceedRules() {
+  // 1. Omitted TransAccelFactor: 1.8 car / 1.75 motorcycle when UseTransformBooster=true, else 1.5
+  const nonTx = buildPhysicsKartFromAttrs({ UseTransformBooster: "false" });
+  assert.strictEqual(nonTx.runtime.transAccelFactor, 1.4955);
+
+  const carTx = buildPhysicsKartFromAttrs({ UseTransformBooster: "true" });
+  assert.strictEqual(carTx.runtime.transAccelFactor, 1.7955);
+
+  const motoTx = buildPhysicsKartFromAttrs({ UseTransformBooster: "true", motorcycleType: "true" });
+  assert.strictEqual(motoTx.runtime.transAccelFactor, 1.7455);
+
+  const explicitTx = buildPhysicsKartFromAttrs({ UseTransformBooster: "true", TransAccelFactor: "1.85" });
+  assert.strictEqual(explicitTx.runtime.transAccelFactor, 1.8455);
+
+  // 2. Gen-12 ExceedType 11 profile (long-duration / 6-charge ChargerSystem)
+  const ex11 = buildPhysicsKartFromAttrs({
+    UseTransformBooster: "true",
+    TransAccelFactor: "1.4096",
+    defaultExceedType: "11",
+    defaultEngineType: "21",
+    defaultHandleType: "21",
+    defaultWheelType: "21",
+    defaultBoosterType: "21",
+  });
+  assert.strictEqual(ex11.runtime.v2PartsApplied, true);
+  assert.strictEqual(ex11.runtime.instMul, 1.16);
+  assert.strictEqual(ex11.runtime.instAccelGaugeLength, 3000);
+  assert.strictEqual(ex11.runtime.instAccelGaugeMinUsable, 600);
+  assert.strictEqual(ex11.runtime.chargerSystemboosterUseCount, 6);
+  assert.strictEqual(ex11.runtime.chargerSystemUseTime, 4500);
+  assert.strictEqual(ex11.runtime.chargeBoostBySpeedAdded, 350);
+  assert.strictEqual(ex11.runtime.driftGaugeFactor, 2);
+  assert.strictEqual(ex11.runtime.chargeAntiCollideBalance, 0.8);
+}
+
 function testDesensitizationSelfCheck() {
   if (fs.existsSync(CHECK_DESENSITIZE)) {
     const res = runNodeCli(CHECK_DESENSITIZE, [
@@ -1562,6 +1597,7 @@ async function main() {
   testDemoInitEndToEnd();
   testPackInitTamperAndClientDir();
   testDecompressedHashingAndZeroKeyConverter();
+  testKartConverterTransformAndExceedRules();
   const realStats = testRealMountedSubsetInit();
   testDesensitizationSelfCheck();
 

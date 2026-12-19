@@ -90,6 +90,7 @@ import {
   railBounds,
   startForwardAccelForce,
 } from "./rekart-phys-rules.js";
+import { resolveExplicitCatchupVariant } from "./rekart-phys-multiplayer.js";
 import { KART_CATALOG_TUPLES } from "./catalog-metadata.js";
 
 /* --------------------------- typed config mirror ------------------------- */
@@ -133,6 +134,21 @@ const CONFIG_MAGIC = 0x46434b52; /* "RKCF" */
 const CONFIG_STRUCT_WORDS = 127; /* mode_vec[3] + drift_attach_distance + drift_boost_time_ms */
 const VALID_ACTION_EVENT_IDS = new Set([0, 1, 2, 3, 4, 5, 8]);
 const ACTION_EVENT_QUEUE_CAP = 64;
+
+/* X-119-A2/A3 AI knock scratch transport (mirrors rekart_phys_multiplayer.h:
+ * step out (224..226 f32 bits), query state (232..238), 8 stable slots). */
+const MP_AI_KNOCK_OUT_BASE = 224;
+const MP_AI_KNOCK_STATE_OUT_BASE = 232;
+const MP_AI_KNOCK_STATE_WORDS = 7;
+const MP_AI_KNOCK_SCRATCH_MIN_WORDS =
+  MP_AI_KNOCK_STATE_OUT_BASE + MP_AI_KNOCK_STATE_WORDS;
+const MP_AI_KNOCK_MAX_SLOTS = 8;
+const MP_AI_KNOCK_APPLY_OWNER_SKIPPED = 0;
+const MP_AI_KNOCK_APPLY_APPLIED = 1;
+const MP_AI_KNOCK_APPLY_INVALID_ARGUMENT = 2;
+const MP_AI_KNOCK_STEP_NO_DISPLACEMENT = 0;
+const MP_AI_KNOCK_STEP_APPLIED = 1;
+const MP_AI_KNOCK_STEP_INVALID_ARGUMENT = 2;
 
 /* Track-class rail-attach distance: fairy_* tracks use 10 m; every other track
  * keeps the default 4.0 m rail-attach distance. Track ids are authored strings. */
@@ -802,6 +818,70 @@ const REKART_PHYS_GAUGE_ITEM_READ_EXPORTS = Object.freeze([
  * value and the backend never invents one. */
 const REKART_PHYS_STEP_ITEM_INVENTORY_LIMIT = 255;
 
+/* ------------------------ course record (X-119-D3b) --------------------- */
+/* Thin seam over the pure C course-record module (`rekart_phys_course_record.h`).
+ * State stays in C slots 0..7; no raw struct or memory pointer is exposed.
+ * Query exports are optional at init (an older core still boots); wrappers
+ * fail closed when the needed export is absent.  These wrappers are not yet
+ * consumed by race-online/race-ai/app (D3 product wiring is a separate task). */
+const COURSE_RECORD_QUERY_EXPORTS = Object.freeze([
+  "rekart_phys_course_record_slot_valid",
+  "rekart_phys_course_record_current_element_index",
+  "rekart_phys_course_record_section_id",
+  "rekart_phys_course_record_progress",
+  "rekart_phys_course_record_offset",
+  "rekart_phys_course_record_total_arc",
+  "rekart_phys_course_record_counter",
+  "rekart_phys_course_record_lap",
+  "rekart_phys_course_record_lap_start_ms",
+  "rekart_phys_course_record_best_lap_ms",
+  "rekart_phys_course_record_lap_complete",
+  "rekart_phys_course_record_contact_latch",
+  "rekart_phys_course_record_finish_event_triggered",
+  "rekart_phys_course_record_wrong_way_active_ms",
+  "rekart_phys_course_record_wrong_way_first_ms",
+  "rekart_phys_course_record_wrong_way_snapshot_ms",
+  "rekart_phys_course_record_wrong_way_prev_end_ms",
+]);
+
+/* X-119-D3-I WASM step course-record bridge (step_wasm_api.c).  Optional at
+ * init: an older core without the bridge exports still boots; every bridge
+ * wrapper/status read fails closed (no throw), and reset/loadTrack/dispose
+ * never bind a record without the full export set. */
+const COURSE_RECORD_BRIDGE_EXPORTS = Object.freeze({
+  bind: "rekart_phys_step_course_record_bind",
+  unbind: "rekart_phys_step_course_record_unbind",
+  reset: "rekart_phys_step_course_record_reset",
+  lastStatus: "rekart_phys_step_course_record_last_status",
+  boundSlot: "rekart_phys_step_course_record_bound_slot",
+});
+const COURSE_RECORD_BRIDGE_STATUS_EXPORTS = Object.freeze([
+  COURSE_RECORD_BRIDGE_EXPORTS.boundSlot,
+  COURSE_RECORD_BRIDGE_EXPORTS.lastStatus,
+  "rekart_phys_rail_runtime_record_ready",
+]);
+const COURSE_RECORD_BRIDGE_STATUS_REQUIRED_EXPORTS = Object.freeze([
+  COURSE_RECORD_BRIDGE_EXPORTS.bind,
+  COURSE_RECORD_BRIDGE_EXPORTS.reset,
+]);
+const COURSE_RECORD_SLOT_COUNT = 8;
+const COURSE_RECORD_NO_SLOT = 0xFFFFFFFF;
+const COURSE_RECORD_BRIDGE_STATUS_SENTINEL = 0xFFFFFFFF;
+/* Rail graph state OFFICIAL (rekart_phys_rail.h REKART_PHYS_RAIL_GRAPH_STATE_OFFICIAL). */
+const RAIL_GRAPH_STATE_OFFICIAL = 1;
+
+function isCourseRecordU32(value) {
+  return Number.isInteger(value) && value >= 0 && value <= 0xFFFFFFFF;
+}
+
+function isCourseRecordSlot(value) {
+  return Number.isInteger(value) && value >= 0 && value < COURSE_RECORD_SLOT_COUNT;
+}
+
+function isCourseRecordI32(value) {
+  return Number.isInteger(value) && value >= -0x80000000 && value <= 0x7FFFFFFF;
+}
+
 const INPUT_FIELD_IDS = Object.freeze(
   Object.fromEntries(REKART_PHYS_INPUT_PRESENCE_FIELDS.map((entry, index) => [
     entry.cFlag,
@@ -847,6 +927,7 @@ const RKST_L_COURSE_LAP = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_LAP;
 const RKST_L_COURSE_ADVANCE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_ADVANCE;
 const RKST_L_COURSE_RACE_TIME_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_RACE_TIME_MS;
 const RKST_L_COURSE_FINISHED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_FINISHED;
+const RKST_L_COURSE_RELEASED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_RELEASED;
 const RKST_L_SURFACE_LAST_KIND = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_KIND;
 const RKST_L_SURFACE_LAST_CODE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_CODE;
 const RKST_L_BOOST_REMAINING_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTION_REMAINING_MS;
@@ -2841,6 +2922,9 @@ export class rekart_physBackend {
     if (this._disposed) fail("disposed", "backend disposed");
     if (!this._ex) fail("not-initialized", "backend has no wasm instance");
     if (this._fail === "track") fail("injected-track", "physicsFail=track");
+    /* X-119-D3-I: a new scene load invalidates any previous course-record
+     * slots/bridge binding (optional exports fail closed, never throw). */
+    this._courseRecordBridgeCleanup("loadTrack");
     const track = normalizeTrackContext(trackContext);
     const ex = this._ex;
     /* a new scene load clears the previous dev auto registration and
@@ -2956,6 +3040,7 @@ export class rekart_physBackend {
       fail("reset-options", "reset(options): plain object required");
     }
     const started = nowMs();
+    let bridgeBound = false;
     try {
       /* X-030: replay/review supply the exact recorded start pose instead of
        * the shared track-start table. Omitting the option keeps the original
@@ -2976,6 +3061,10 @@ export class rekart_physBackend {
         : (skipStartSnap
           ? this._resolveStartPose()
           : this._snapStartPoseToTrack(this._resolveStartPose(), trackStartPose));
+      /* X-119-D3-I: clear old record slots and unbind the C bridge before any
+       * state write.  Optional exports / failures record a diagnostic and
+       * never throw, so the existing reset path is unchanged on older cores. */
+      const bridgeCleanup = this._courseRecordBridgeCleanup("reset");
       /* Reset rail graph runtime state (current element / lap counter / contact)
        * alongside step reset so countdown settling or a prior run cannot leave
        * the course cursor on finishElementId across reset. Preserve any
@@ -3032,6 +3121,23 @@ export class rekart_physBackend {
         ? toU32(ex.rekart_phys_step_course_arm_at(1, 4))
         : toU32(ex.rekart_phys_step_course_arm_at(immediateRelease ? 1 : 0, 0));
       if (armStatus !== 0) fail("course-arm", `course arm status ${armStatus}`);
+      /* X-119-D3-I: after load_io (start-pose position in g_step_state) and
+       * course_config_apply (course.configured set; reset throws on non-zero
+       * status), bind + reset the C course-record bridge before any zero-dt /
+       * standing-GO frame runs.  `recordSlot` defaults to 0; invalid slots
+       * fail closed (no bind, lifecycle diagnostic) without failing reset.
+       * Unsupported/not-ready graphs stay unbound with cleared slots; there is
+       * no JS record fallback.  Observed zero-frame behavior: a
+       * standingGoTemplate({seedStartLine:true}) reset consumes its explicit
+       * GO crossing in the zero-dt frame inside reset (record finish->start,
+       * counter 1/lap 1/offset 0); immediateRelease/plain reset leaves the
+       * record at finish/pre-GO, so the first later step whose extras/course
+       * timer delivers an accepted crossing consumes it then. */
+      const bridgeLifecycle = this._courseRecordBridgeAfterReset(
+        options && options.recordSlot !== undefined ? options.recordSlot : 0,
+        bridgeCleanup,
+      );
+      bridgeBound = bridgeLifecycle.ok === true;
       this._writeQuery();
       this._resetPresentSet();
       this._lastStep = null;
@@ -3094,6 +3200,15 @@ export class rekart_physBackend {
           this._extrasProvider = savedExtrasProvider;
         }
       }
+    } catch (error) {
+      /* A reset that fails after binding (e.g. a standing-GO template step
+       * error) must not leak a live record binding/slots.  Clearing failures
+       * are recorded, never thrown, and the original reset error rethrows. */
+      if (bridgeBound) {
+        this._courseRecordBridgeCleanup("reset-failed",
+          error && (error.code || error.message) || String(error));
+      }
+      throw error;
     } finally {
       this._health.timing.lastStepMs = nowMs() - started;
     }
@@ -4464,6 +4579,8 @@ export class rekart_physBackend {
       const lap = pLap ? f32[wireW + RKST_L_COURSE_LAP.payloadWordOffset] : 0;
       const pFin = (u32[wireW + RKST_L_COURSE_FINISHED.presenceHeaderWord] & RKST_L_COURSE_FINISHED.presenceMask) !== 0;
       const finished = pFin && f32[wireW + RKST_L_COURSE_FINISHED.payloadWordOffset] !== 0;
+      const pRel = (u32[wireW + RKST_L_COURSE_RELEASED.presenceHeaderWord] & RKST_L_COURSE_RELEASED.presenceMask) !== 0;
+      const released = pRel && f32[wireW + RKST_L_COURSE_RELEASED.payloadWordOffset] !== 0;
 
       let courseElementId = -1;
       if (ptrs.hasRailCurElem) {
@@ -4518,6 +4635,7 @@ export class rekart_physBackend {
         lap: lap || 0,
         lapProgress: lapProgress || 0,
         finished,
+        released,
       };
     } catch (error) {
       const wrapped = error instanceof PhysicsBackendError
@@ -5025,6 +5143,11 @@ export class rekart_physBackend {
 
   _disposePartial() {
     try {
+      if (this._ex) this._courseRecordBridgeCleanup("disposePartial");
+    } catch {
+      /* init failure cleanup must never throw */
+    }
+    try {
       if (this._ex && this._track) {
         toU32(this._ex.rekart_phys_rail_reset());
         this._ex.rekart_phys_track_unload();
@@ -5057,7 +5180,9 @@ export class rekart_physBackend {
    * (the legacy respawn semantic) and drift ends at state 1. This never
    * switches the backend: a validation failure returns `ok:false` and leaves
    * the state untouched, so the app can restart on rekart_phys instead of falling
-   * back to legacy.
+   * back to legacy. X-119-D3-I: respawn is a checkpoint restore, not a race
+   * restart: it preserves the course-record slots/bridge binding (no clear/
+   * unbind/reset); only reset()/loadTrack()/dispose() clear the record.
    */
   respawn(pose) {
     if (this._disposed) return { ok: false, status: "disposed" };
@@ -5280,6 +5405,8 @@ export class rekart_physBackend {
    * position + orientation/basis in-place and optionally zeroes velocity when
    * `zeroVel === true` (deferred 3000 ms path), while preserving velocity/boost/
    * drift/gauge on `inType === "fairy"` immediate warps (`zeroVel === false`).
+   * X-119-D3-I: warpPose does not clear/rebind the course-record slots or
+   * bridge (native record current stays whatever the C bridge owned).
    */
   warpPose(pose, { zeroVel = false } = {}) {
     if (this._disposed) return { ok: false, status: "disposed" };
@@ -5358,6 +5485,616 @@ export class rekart_physBackend {
   }
 
   /**
+   * X-119-A2 narrow AI-kart knockback position seam (native knockback offset
+   * result added to the AI kart position).  Adds `(dx, dy, dz)` directly to the
+   * C step position and republishes the RKST frame so `snapshot()/lastStep()`
+   * observe the new position.  Unlike `warpPose`/`applyKartImpulse`, this
+   * does not touch velocity/angular_velocity/orientation/orientation axes/
+   * rail/drift/off-track/contact state.  Disposed, uninitialized, missing
+   * export, non-finite arguments and C-rejected (non-finite result/overflow)
+   * calls fail closed without publishing; the C state is all-or-nothing.
+   * `vs_ai` wires this through `stepAiKnockForRacer` (X-119-A3).
+   */
+  addPositionDelta(dx, dy, dz) {
+    if (this._disposed) return { ok: false, status: "disposed" };
+    const ex = this._ex;
+    if (!ex) return { ok: false, status: "not-initialized" };
+    if (typeof ex.rekart_phys_step_add_position_delta !== "function") {
+      return { ok: false, status: "missing-export" };
+    }
+    if (!isFiniteNumber(dx) || !isFiniteNumber(dy) || !isFiniteNumber(dz)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(ex.rekart_phys_step_add_position_delta(dx, dy, dz));
+    if (code !== 0) {
+      return { ok: false, status: "core-rejected", code };
+    }
+    this._publishStepFrame();
+    return { ok: true, status: "applied" };
+  }
+
+  /* ------------------------ course record (X-119-D3b) ------------------ */
+
+  _courseRecordMutation(name) {
+    if (this._disposed) return { error: { ok: false, status: "disposed" } };
+    const ex = this._ex;
+    if (!ex) return { error: { ok: false, status: "not-initialized" } };
+    if (typeof ex[name] !== "function") {
+      return { error: { ok: false, status: "missing-export" } };
+    }
+    return { ex };
+  }
+
+  _courseRecordUnavailable() {
+    return {
+      valid: 0,
+      currentElementIndex: 0xFFFFFFFF,
+      sectionId: 0xFFFFFFFF,
+      progress: NaN,
+      offset: NaN,
+      totalArc: NaN,
+      counter: 0,
+      lap: 0,
+      lapStartMs: 0,
+      bestLapMs: 0,
+      lapComplete: 0,
+      contactLatch: 0,
+      finishEventTriggered: 0,
+      wrongWayActiveMs: 0,
+      wrongWayFirstMs: 0,
+      wrongWaySnapshotMs: 0,
+      wrongWayPrevEndMs: 0,
+    };
+  }
+
+  /** Pure native local record reset; validation/state failures do not throw. */
+  courseRecordReset(slot, elementIndex, sectionId, x, y, z) {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_reset");
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot) || !isCourseRecordU32(elementIndex) ||
+        !isCourseRecordU32(sectionId) || !isFiniteNumber(x) ||
+        !isFiniteNumber(y) || !isFiniteNumber(z)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex.rekart_phys_course_record_reset(
+      slot, elementIndex, sectionId, x, y, z));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /** One main-path record step; failure leaves slot state unchanged. */
+  courseRecordStep(slot, elementIndex, sectionId, x, y, z,
+    counterDelta, distDelta, contactDelta, nowMs, laps) {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_step");
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot) || !isCourseRecordU32(elementIndex) ||
+        !isCourseRecordU32(sectionId) || !isFiniteNumber(x) ||
+        !isFiniteNumber(y) || !isFiniteNumber(z) ||
+        !isCourseRecordI32(counterDelta) || !isFiniteNumber(distDelta) ||
+        !isCourseRecordU32(contactDelta) || !isCourseRecordI32(nowMs) ||
+        !isCourseRecordI32(laps)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex.rekart_phys_course_record_step(
+      slot, elementIndex, sectionId, x, y, z,
+      counterDelta, distDelta, contactDelta, nowMs, laps));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /**
+   * G2 peer slot init (native fresh record + one peer-packet receive):
+   * `(slot, pass, sectionId, segProgress, totalArc)`.
+   */
+  courseRecordResetPeer(slot, pass, sectionId, segProgress, totalArc) {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_reset_peer");
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot) || !isCourseRecordI32(pass) ||
+        !isCourseRecordU32(sectionId) || !isFiniteNumber(segProgress) ||
+        !isFiniteNumber(totalArc)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex.rekart_phys_course_record_reset_peer(
+      slot, pass, sectionId, segProgress, totalArc));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /**
+   * G2 peer packet receive: overwrite pass/section/segProgress/
+   * totalArc and `lap = max(lap, pass)` on a valid peer slot.
+   */
+  courseRecordApplyPeer(slot, pass, sectionId, segProgress, totalArc) {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_apply_peer");
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot) || !isCourseRecordI32(pass) ||
+        !isCourseRecordU32(sectionId) || !isFiniteNumber(segProgress) ||
+        !isFiniteNumber(totalArc)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex.rekart_phys_course_record_apply_peer(
+      slot, pass, sectionId, segProgress, totalArc));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /**
+   * B1 wrong-way tail state-machine step.
+   * `rawWrongWay` accepts a boolean (true -> 1, false -> 0) or a u32
+   * integer (any nonzero value is treated as raw flag true by C); `slot`
+   * and `nowMs` must be u32. Disposed/not-initialized/missing-export,
+   * invalid arguments and C-rejected (bad/uninitialized slot) fail closed.
+   */
+  courseRecordWrongWayStep(slot, nowMs, rawWrongWay) {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_wrong_way_step");
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot) || !isCourseRecordU32(nowMs)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    let raw;
+    if (typeof rawWrongWay === "boolean") {
+      raw = rawWrongWay ? 1 : 0;
+    } else if (isCourseRecordU32(rawWrongWay)) {
+      raw = rawWrongWay;
+    } else {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex.rekart_phys_course_record_wrong_way_step(
+      slot, nowMs, raw));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /**
+   * X-119-D3 lifecycle clear: zero one record slot and mark it invalid.
+   * Disposed/not-initialized/missing-export/invalid-slot fail closed.
+   */
+  courseRecordClear(slot) {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_clear");
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex.rekart_phys_course_record_clear(slot));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /** X-119-D3 lifecycle clear: zero all 8 record slots (void C export). */
+  courseRecordClearAll() {
+    const lookup = this._courseRecordMutation(
+      "rekart_phys_course_record_clear_all");
+    if (lookup.error) return lookup.error;
+    lookup.ex.rekart_phys_course_record_clear_all();
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /*
+   * ------------------- X-119-D3-I course-record bridge -------------------
+   * Thin wrappers over the C WASM transport bridge
+   * (`rekart_phys_step_course_record_bind/unbind/reset/last_status/bound_slot`).
+   * The bridge owns only transport scalars; record state stays in the 8 C
+   * slots.  Wrappers fail closed on disposed/not-initialized/missing-export/
+   * invalid u32 slot without throwing; C statuses are forwarded as
+   * `core-rejected` with the numeric `code`.  The C bridge itself re-checks
+   * graph official + runtime ready + course.configured + valid finish and is
+   * all-or-nothing; the product reset path below never uses a JS fallback.
+   */
+
+  /** Bind one record slot to the auto-stepping C bridge (no slot mutation). */
+  courseRecordBind(slot) {
+    const lookup = this._courseRecordMutation(COURSE_RECORD_BRIDGE_EXPORTS.bind);
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex[COURSE_RECORD_BRIDGE_EXPORTS.bind](slot));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /** Unbind the bridge (idempotent; record slots are untouched). */
+  courseRecordUnbind() {
+    const lookup = this._courseRecordMutation(COURSE_RECORD_BRIDGE_EXPORTS.unbind);
+    if (lookup.error) return lookup.error;
+    const code = toU32(lookup.ex[COURSE_RECORD_BRIDGE_EXPORTS.unbind]());
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /**
+   * Reset the bound slot's course record at the current C step position and
+   * sidecar finish element (requires bind first; C returns INVALID_STATE for
+   * unbound/mismatched slot or unready graph/course).
+   */
+  courseRecordBridgeReset(slot) {
+    const lookup = this._courseRecordMutation(COURSE_RECORD_BRIDGE_EXPORTS.reset);
+    if (lookup.error) return lookup.error;
+    if (!isCourseRecordU32(slot)) {
+      return { ok: false, status: "invalid-argument" };
+    }
+    const code = toU32(lookup.ex[COURSE_RECORD_BRIDGE_EXPORTS.reset](slot));
+    if (code !== 0) return { ok: false, status: "core-rejected", code };
+    return { ok: true, status: "ok", code: 0 };
+  }
+
+  /** Snapshot of the last reset/load/dispose lifecycle attempt (plain data). */
+  _courseRecordBridgeLifecycleView() {
+    if (!this._courseRecordBridgeLifecycle) return null;
+    try {
+      return JSON.parse(JSON.stringify(this._courseRecordBridgeLifecycle));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Read-only bridge diagnostic.  `ok` means the C status exports were read
+   * successfully (not that a slot is bound); `status` is `bound` only when a
+   * valid slot is bound with lastStatus 0 and runtimeReady 1.  Missing
+   * bridge/runtime exports (older core), disposed/not-initialized and trapped
+   * reads return the fail-closed sentinel:
+   *   { ok:false, boundSlot:0xFFFFFFFF, lastStatus:0xFFFFFFFF, runtimeReady:0 }
+   * `lifecycle` carries the last reset/loadTrack/dispose bridge attempt
+   * (including fail-closed reasons such as unsupported-graph/runtime-not-ready/
+   * invalid-record-slot/core-rejected).  Never throws.
+   */
+  courseRecordBridgeStatus() {
+    const lifecycle = this._courseRecordBridgeLifecycleView();
+    const sentinel = (status, missingExports = []) => ({
+      ok: false,
+      status,
+      bound: false,
+      boundSlot: COURSE_RECORD_NO_SLOT,
+      lastStatus: COURSE_RECORD_BRIDGE_STATUS_SENTINEL,
+      runtimeReady: 0,
+      runtimeStartElementId: COURSE_RECORD_NO_SLOT,
+      runtimeFinishElementId: COURSE_RECORD_NO_SLOT,
+      graphState: 0,
+      graphAvailable: 0,
+      missingExports,
+      lifecycle,
+    });
+    if (this._disposed) return sentinel("disposed");
+    const ex = this._ex;
+    if (!ex) return sentinel("not-initialized");
+    const missing = COURSE_RECORD_BRIDGE_STATUS_EXPORTS.filter(
+      (name) => typeof ex[name] !== "function",
+    );
+    if (missing.length > 0) return sentinel("missing-export", missing);
+    let boundSlot;
+    let lastStatus;
+    let runtimeReady;
+    try {
+      boundSlot = toU32(ex[COURSE_RECORD_BRIDGE_EXPORTS.boundSlot]());
+      lastStatus = toU32(ex[COURSE_RECORD_BRIDGE_EXPORTS.lastStatus]());
+      runtimeReady = toU32(ex.rekart_phys_rail_runtime_record_ready());
+    } catch {
+      return sentinel("core-error");
+    }
+    let graphState = 0;
+    let graphAvailable = 0;
+    let runtimeStartElementId = COURSE_RECORD_NO_SLOT;
+    let runtimeFinishElementId = COURSE_RECORD_NO_SLOT;
+    try {
+      if (typeof ex.rekart_phys_rail_graph_state === "function") {
+        graphState = toU32(ex.rekart_phys_rail_graph_state());
+      }
+      if (typeof ex.rekart_phys_rail_graph_available === "function") {
+        graphAvailable = toU32(ex.rekart_phys_rail_graph_available());
+      }
+      if (typeof ex.rekart_phys_rail_runtime_start_element_id === "function") {
+        runtimeStartElementId = toU32(ex.rekart_phys_rail_runtime_start_element_id());
+      }
+      if (typeof ex.rekart_phys_rail_runtime_finish_element_id === "function") {
+        runtimeFinishElementId = toU32(ex.rekart_phys_rail_runtime_finish_element_id());
+      }
+    } catch {
+      /* optional diagnostic reads stay sentinel */
+    }
+    const bound = boundSlot < COURSE_RECORD_SLOT_COUNT;
+    let status;
+    if (!bound) status = boundSlot === COURSE_RECORD_NO_SLOT ? "unbound" : "bound-error";
+    else if (lastStatus === 0 && runtimeReady === 1) status = "bound";
+    else status = "bound-error";
+    return {
+      ok: true,
+      status,
+      bound,
+      boundSlot,
+      lastStatus,
+      runtimeReady,
+      runtimeStartElementId,
+      runtimeFinishElementId,
+      graphState,
+      graphAvailable,
+      missingExports: [],
+      lifecycle,
+    };
+  }
+
+  /**
+   * Lifecycle cleanup: zero all record slots and unbind the bridge.
+   * Optional exports and C traps fail closed into the returned lifecycle
+   * diagnostic without throwing, so reset/loadTrack/dispose success paths are
+   * never broken by an older core or a missing export.
+   */
+  _courseRecordBridgeCleanup(operation, cause = null) {
+    const ex = this._ex;
+    const result = {
+      operation,
+      ok: true,
+      status: "ok",
+      reason: null,
+      cause,
+      clearAll: null,
+      unbind: null,
+      missingExports: [],
+    };
+    const fail = (status, reason) => {
+      result.ok = false;
+      if (result.status === "ok") result.status = status;
+      if (result.reason === null) result.reason = reason;
+    };
+    if (!ex) {
+      result.ok = false;
+      result.status = this._disposed ? "disposed" : "not-initialized";
+      result.reason = result.status;
+      this._courseRecordBridgeLifecycle = result;
+      return result;
+    }
+    if (typeof ex.rekart_phys_course_record_clear_all === "function") {
+      try {
+        ex.rekart_phys_course_record_clear_all();
+        result.clearAll = { ok: true, status: "ok", code: 0 };
+      } catch {
+        result.clearAll = { ok: false, status: "core-error" };
+        fail("core-error", "rekart_phys_course_record_clear_all trapped");
+      }
+    } else {
+      result.clearAll = { ok: false, status: "missing-export" };
+      result.missingExports.push("rekart_phys_course_record_clear_all");
+      fail("missing-export", "missing export rekart_phys_course_record_clear_all");
+    }
+    if (typeof ex[COURSE_RECORD_BRIDGE_EXPORTS.unbind] === "function") {
+      try {
+        const code = toU32(ex[COURSE_RECORD_BRIDGE_EXPORTS.unbind]());
+        if (code === 0) {
+          result.unbind = { ok: true, status: "ok", code: 0 };
+        } else {
+          result.unbind = { ok: false, status: "core-rejected", code };
+          result.code = code;
+          fail("core-rejected", `course-record bridge unbind status ${code}`);
+        }
+      } catch {
+        result.unbind = { ok: false, status: "core-error" };
+        fail("core-error", "course-record bridge unbind trapped");
+      }
+    } else {
+      result.unbind = { ok: false, status: "missing-export" };
+      result.missingExports.push(COURSE_RECORD_BRIDGE_EXPORTS.unbind);
+      fail("missing-export", `missing export ${COURSE_RECORD_BRIDGE_EXPORTS.unbind}`);
+    }
+    this._courseRecordBridgeLifecycle = result;
+    return result;
+  }
+
+  _courseRecordBridgeReadLiveStatus(target, ex) {
+    if (!ex) return target;
+    try {
+      if (typeof ex[COURSE_RECORD_BRIDGE_EXPORTS.boundSlot] === "function") {
+        target.boundSlot = toU32(ex[COURSE_RECORD_BRIDGE_EXPORTS.boundSlot]());
+      }
+      if (typeof ex[COURSE_RECORD_BRIDGE_EXPORTS.lastStatus] === "function") {
+        target.lastStatus = toU32(ex[COURSE_RECORD_BRIDGE_EXPORTS.lastStatus]());
+      }
+    } catch {
+      /* diagnostic only; leave the sentinel */
+    }
+    return target;
+  }
+
+  /**
+   * Post-load/reset bind decision for the product reset path (X-119-D3-I).
+   * Runs after load_io + course config/arm (g_step_state.position is the
+   * start pose and course.configured is set; C course_config_apply sets
+   * configured=1 on status OK and reset throws otherwise) and before the
+   * zero-dt / standing-GO frames.  Binds + resets the record slot only when
+   * cleanup succeeded, graph state is OFFICIAL, rail runtime table is ready,
+   * and both bridge exports exist.  Never throws and never falls back to JS;
+   * every skip/failure is recorded in _courseRecordBridgeLifecycle and
+   * exposed via courseRecordBridgeStatus()/diagnostics().  If bind succeeds
+   * but bridge reset fails, unbinds again so no invalid slot stays bound.
+   */
+  _courseRecordBridgeAfterReset(recordSlot, cleanup) {
+    const ex = this._ex;
+    const lifecycle = {
+      operation: "reset",
+      ok: false,
+      status: "not-initialized",
+      reason: null,
+      recordSlot: Number.isInteger(recordSlot) ? recordSlot : null,
+      code: null,
+      graphState: null,
+      graphAvailable: null,
+      runtimeReady: null,
+      boundSlot: COURSE_RECORD_NO_SLOT,
+      lastStatus: COURSE_RECORD_BRIDGE_STATUS_SENTINEL,
+      cleanup: cleanup ? {
+        ok: cleanup.ok,
+        status: cleanup.status,
+        reason: cleanup.reason,
+        clearAll: cleanup.clearAll,
+        unbind: cleanup.unbind,
+        missingExports: cleanup.missingExports.slice(),
+      } : null,
+    };
+    const finish = () => {
+      this._courseRecordBridgeLifecycle = lifecycle;
+      return lifecycle;
+    };
+    if (!ex) {
+      lifecycle.status = this._disposed ? "disposed" : "not-initialized";
+      lifecycle.reason = lifecycle.status;
+      return finish();
+    }
+    /* recordSlot defaults to 0 in reset(); anything else must be 0..7.
+     * Invalid slots fail closed: slots were cleared/unbound above, no bind. */
+    if (!isCourseRecordSlot(recordSlot)) {
+      lifecycle.status = "invalid-record-slot";
+      lifecycle.reason = "reset options.recordSlot must be an integer 0..7";
+      return finish();
+    }
+    if (cleanup && cleanup.ok !== true) {
+      lifecycle.status = cleanup.status;
+      lifecycle.code = cleanup.code !== undefined ? cleanup.code : null;
+      lifecycle.reason = cleanup.reason || "course-record cleanup failed";
+      if (Array.isArray(cleanup.missingExports) && cleanup.missingExports.length > 0) {
+        lifecycle.missingExports = cleanup.missingExports.slice();
+      }
+      return finish();
+    }
+    const missing = [];
+    let graphState = null;
+    let graphAvailable = 0;
+    let runtimeReady = 0;
+    try {
+      if (typeof ex.rekart_phys_rail_graph_state !== "function") {
+        missing.push("rekart_phys_rail_graph_state");
+      } else {
+        graphState = toU32(ex.rekart_phys_rail_graph_state());
+      }
+      if (typeof ex.rekart_phys_rail_graph_available === "function") {
+        graphAvailable = toU32(ex.rekart_phys_rail_graph_available());
+      }
+      if (typeof ex.rekart_phys_rail_runtime_record_ready !== "function") {
+        missing.push("rekart_phys_rail_runtime_record_ready");
+      } else {
+        runtimeReady = toU32(ex.rekart_phys_rail_runtime_record_ready());
+      }
+    } catch {
+      lifecycle.status = "core-error";
+      lifecycle.reason = "course-record readiness probe trapped";
+      return finish();
+    }
+    lifecycle.graphState = graphState;
+    lifecycle.graphAvailable = graphAvailable;
+    lifecycle.runtimeReady = runtimeReady;
+    if (missing.length > 0) {
+      lifecycle.status = "missing-export";
+      lifecycle.reason = `missing export ${missing.join(", ")}`;
+      lifecycle.missingExports = missing;
+      return finish();
+    }
+    if (graphState !== RAIL_GRAPH_STATE_OFFICIAL) {
+      lifecycle.status = "unsupported-graph";
+      lifecycle.reason = `rail graph state ${graphState} is not official`;
+      return finish();
+    }
+    if (runtimeReady !== 1) {
+      lifecycle.status = "runtime-not-ready";
+      lifecycle.reason = "rail runtime record table is not ready";
+      return finish();
+    }
+    for (const name of COURSE_RECORD_BRIDGE_STATUS_REQUIRED_EXPORTS) {
+      if (typeof ex[name] !== "function") missing.push(name);
+    }
+    if (missing.length > 0) {
+      lifecycle.status = "missing-export";
+      lifecycle.reason = `missing export ${missing.join(", ")}`;
+      lifecycle.missingExports = missing;
+      return finish();
+    }
+    const bindResult = this.courseRecordBind(recordSlot);
+    if (!bindResult.ok) {
+      lifecycle.status = bindResult.status === "core-rejected"
+        ? "core-rejected" : bindResult.status;
+      lifecycle.code = bindResult.code !== undefined ? bindResult.code : null;
+      lifecycle.lastStatus = lifecycle.code;
+      lifecycle.reason = bindResult.status === "core-rejected"
+        ? `course-record bridge bind rejected with status ${bindResult.code}`
+        : `course-record bridge bind ${bindResult.status}`;
+      this._courseRecordBridgeReadLiveStatus(lifecycle, ex);
+      return finish();
+    }
+    lifecycle.boundSlot = recordSlot;
+    const resetResult = this.courseRecordBridgeReset(recordSlot);
+    if (!resetResult.ok) {
+      lifecycle.status = resetResult.status === "core-rejected"
+        ? "core-rejected" : resetResult.status;
+      lifecycle.code = resetResult.code !== undefined ? resetResult.code : null;
+      lifecycle.lastStatus = lifecycle.code;
+      lifecycle.reason = resetResult.status === "core-rejected"
+        ? `course-record bridge reset rejected with status ${resetResult.code}`
+        : `course-record bridge reset ${resetResult.status}`;
+      this._courseRecordBridgeReadLiveStatus(lifecycle, ex);
+      /* bind succeeded but reset failed: record slot stays clear/invalid
+       * (all-or-nothing).  Unbind so no bound slot remains; the lifecycle
+       * keeps the failure code. */
+      try {
+        if (typeof ex[COURSE_RECORD_BRIDGE_EXPORTS.unbind] === "function") {
+          const unbindCode = toU32(ex[COURSE_RECORD_BRIDGE_EXPORTS.unbind]());
+          lifecycle.unbindAfterFailure = unbindCode === 0
+            ? { ok: true, status: "ok", code: 0 }
+            : { ok: false, status: "core-rejected", code: unbindCode };
+        }
+      } catch {
+        lifecycle.unbindAfterFailure = { ok: false, status: "core-error" };
+      }
+      lifecycle.boundSlot = COURSE_RECORD_NO_SLOT;
+      return finish();
+    }
+    lifecycle.ok = true;
+    lifecycle.status = "ok";
+    lifecycle.code = 0;
+    lifecycle.reason = null;
+    this._courseRecordBridgeReadLiveStatus(lifecycle, ex);
+    return finish();
+  }
+
+  /** Read one record slot; unavailable/invalid slot returns the C sentinel shape. */
+  courseRecord(slot) {
+    if (this._disposed || !this._ex) return this._courseRecordUnavailable();
+    const ex = this._ex;
+    for (const name of COURSE_RECORD_QUERY_EXPORTS) {
+      if (typeof ex[name] !== "function") return this._courseRecordUnavailable();
+    }
+    if (!isCourseRecordU32(slot)) return this._courseRecordUnavailable();
+    return {
+      valid: toU32(ex.rekart_phys_course_record_slot_valid(slot)),
+      currentElementIndex: toU32(
+        ex.rekart_phys_course_record_current_element_index(slot)),
+      sectionId: toU32(ex.rekart_phys_course_record_section_id(slot)),
+      progress: Number(ex.rekart_phys_course_record_progress(slot)),
+      offset: Number(ex.rekart_phys_course_record_offset(slot)),
+      totalArc: Number(ex.rekart_phys_course_record_total_arc(slot)),
+      counter: Number(ex.rekart_phys_course_record_counter(slot)) | 0,
+      lap: Number(ex.rekart_phys_course_record_lap(slot)) | 0,
+      lapStartMs: Number(ex.rekart_phys_course_record_lap_start_ms(slot)) | 0,
+      bestLapMs: Number(ex.rekart_phys_course_record_best_lap_ms(slot)) | 0,
+      lapComplete: toU32(ex.rekart_phys_course_record_lap_complete(slot)),
+      contactLatch: toU32(
+        ex.rekart_phys_course_record_contact_latch(slot)),
+      finishEventTriggered: toU32(
+        ex.rekart_phys_course_record_finish_event_triggered(slot)),
+      wrongWayActiveMs: toU32(
+        ex.rekart_phys_course_record_wrong_way_active_ms(slot)),
+      wrongWayFirstMs: toU32(
+        ex.rekart_phys_course_record_wrong_way_first_ms(slot)),
+      wrongWaySnapshotMs: toU32(
+        ex.rekart_phys_course_record_wrong_way_snapshot_ms(slot)),
+      wrongWayPrevEndMs: toU32(
+        ex.rekart_phys_course_record_wrong_way_prev_end_ms(slot)),
+    };
+  }
+
+  /**
    * Stage 5A: return frozen WASM exports for the pure REKART_PHYS multiplayer helpers
    * or null.
    */
@@ -5379,10 +6116,145 @@ export class rekart_physBackend {
     for (const name of required) {
       if (typeof ex[name] !== "function") return null;
     }
+    const memory = ex.memory;
+    const scratchPtr = toU32(ex.rekart_phys_mp_scratch_ptr());
+    const scratchCapacity = toU32(ex.rekart_phys_mp_scratch_capacity());
+    const isValidKnockSlot = (slot) =>
+      Number.isInteger(slot) && slot >= 0 && slot < MP_AI_KNOCK_MAX_SLOTS;
+    const readKnockScratch = () => {
+      if (!memory || !memory.buffer ||
+          scratchCapacity < MP_AI_KNOCK_SCRATCH_MIN_WORDS) {
+        return null;
+      }
+      if (scratchPtr + scratchCapacity * 4 > memory.buffer.byteLength) {
+        return null;
+      }
+      return {
+        f32: new Float32Array(memory.buffer, scratchPtr, scratchCapacity),
+        u32: new Uint32Array(memory.buffer, scratchPtr, scratchCapacity),
+        i32: new Int32Array(memory.buffer, scratchPtr, scratchCapacity),
+      };
+    };
+    const knockResetOrClear = (exportName) => {
+      if (typeof ex[exportName] !== "function") return null;
+      const fn = ex[exportName];
+      return (slot) => {
+        if (!isValidKnockSlot(slot)) {
+          return { ok: false, rc: 0, status: "invalid-argument" };
+        }
+        const rc = toU32(fn(slot >>> 0));
+        return rc === 1
+          ? { ok: true, rc, status: "ok" }
+          : { ok: false, rc, status: "invalid-slot" };
+      };
+    };
+    const aiKnockApply = typeof ex.rekart_phys_mp_ai_knock_apply === "function"
+      ? (slot, dx, dy, dz, speed, ownerSlot) => {
+        if (!isValidKnockSlot(slot) ||
+            !isFiniteNumber(dx) || !isFiniteNumber(dy) || !isFiniteNumber(dz) ||
+            !isFiniteNumber(speed) ||
+            !Number.isInteger(ownerSlot) ||
+            ownerSlot < -2147483648 || ownerSlot > 2147483647) {
+          return {
+            rc: MP_AI_KNOCK_APPLY_INVALID_ARGUMENT,
+            status: "invalid-argument",
+          };
+        }
+        const rc = toU32(ex.rekart_phys_mp_ai_knock_apply(
+          slot >>> 0, dx, dy, dz, speed, ownerSlot | 0,
+        ));
+        const status = rc === MP_AI_KNOCK_APPLY_APPLIED
+          ? "applied"
+          : (rc === MP_AI_KNOCK_APPLY_OWNER_SKIPPED
+            ? "skipped"
+            : (rc === MP_AI_KNOCK_APPLY_INVALID_ARGUMENT
+              ? "invalid-argument"
+              : "rejected"));
+        return { rc, status };
+      }
+      : null;
+    const aiKnockStep = typeof ex.rekart_phys_mp_ai_knock_step === "function"
+      ? (slot, nowMs, vx, vy, vz, fx, fy, fz, dtSec, scale) => {
+        const fail = (status) => ({
+          rc: MP_AI_KNOCK_STEP_INVALID_ARGUMENT,
+          dx: 0,
+          dy: 0,
+          dz: 0,
+          status,
+        });
+        if (!isValidKnockSlot(slot) ||
+            !Number.isInteger(nowMs) || nowMs < 0 || nowMs > 0xFFFFFFFF ||
+            !isFiniteNumber(vx) || !isFiniteNumber(vy) || !isFiniteNumber(vz) ||
+            !isFiniteNumber(fx) || !isFiniteNumber(fy) || !isFiniteNumber(fz) ||
+            !isFiniteNumber(dtSec) || !isFiniteNumber(scale)) {
+          return fail("invalid-argument");
+        }
+        const views = readKnockScratch();
+        if (!views) return fail("scratch-unavailable");
+        const rc = toU32(ex.rekart_phys_mp_ai_knock_step(
+          slot >>> 0,
+          nowMs >>> 0,
+          vx, vy, vz,
+          fx, fy, fz,
+          dtSec,
+          scale,
+        ));
+        if (rc === MP_AI_KNOCK_STEP_INVALID_ARGUMENT) {
+          return fail("invalid-argument");
+        }
+        return {
+          rc,
+          dx: views.f32[MP_AI_KNOCK_OUT_BASE + 0],
+          dy: views.f32[MP_AI_KNOCK_OUT_BASE + 1],
+          dz: views.f32[MP_AI_KNOCK_OUT_BASE + 2],
+          status: rc === MP_AI_KNOCK_STEP_APPLIED
+            ? "applied"
+            : (rc === MP_AI_KNOCK_STEP_NO_DISPLACEMENT
+              ? "no-displacement"
+              : "rejected"),
+        };
+      }
+      : null;
+    const aiKnockQuery = typeof ex.rekart_phys_mp_ai_knock_query === "function"
+      ? (slot) => {
+        const fail = (status, rc = 0) => ({
+          ok: false,
+          rc,
+          active: 0,
+          timerMs: 0,
+          dir: [0, 0, 0],
+          speed: 0,
+          ownerSlot: 0,
+          status,
+        });
+        if (!isValidKnockSlot(slot)) return fail("invalid-argument");
+        const views = readKnockScratch();
+        if (!views) return fail("scratch-unavailable");
+        const rc = toU32(ex.rekart_phys_mp_ai_knock_query(slot >>> 0));
+        if (rc !== 1) return fail("invalid-slot", rc);
+        const base = MP_AI_KNOCK_STATE_OUT_BASE;
+        return {
+          ok: true,
+          rc,
+          active: views.u32[base + 0] >>> 0,
+          timerMs: views.u32[base + 1] >>> 0,
+          dir: [
+            views.f32[base + 2],
+            views.f32[base + 3],
+            views.f32[base + 4],
+          ],
+          speed: views.f32[base + 5],
+          ownerSlot: views.i32[base + 6] | 0,
+          status: "ok",
+        };
+      }
+      : null;
+    const aiKnockReset = knockResetOrClear("rekart_phys_mp_ai_knock_reset");
+    const aiKnockClear = knockResetOrClear("rekart_phys_mp_ai_knock_clear");
     return Object.freeze({
-      memory: ex.memory,
-      scratchPtr: toU32(ex.rekart_phys_mp_scratch_ptr()),
-      scratchCapacity: toU32(ex.rekart_phys_mp_scratch_capacity()),
+      memory,
+      scratchPtr,
+      scratchCapacity,
       obbIntersect: ex.rekart_phys_mp_obb_intersect_scratch,
       kartCollide: ex.rekart_phys_mp_kart_collide_scratch,
       draftReset: ex.rekart_phys_mp_draft_reset,
@@ -5399,6 +6271,13 @@ export class rekart_physBackend {
         ? ex.rekart_phys_mp_catchup_eval_scratch : null,
       netPredictSlot: typeof ex.rekart_phys_mp_net_predict_slot_scratch === "function"
         ? ex.rekart_phys_mp_net_predict_slot_scratch : null,
+      /* X-119-A2/A3 optional AiKart knockback transport (null when the pinned
+       * WASM predates the exports; callers fail closed without throwing). */
+      aiKnockReset,
+      aiKnockClear,
+      aiKnockApply,
+      aiKnockStep,
+      aiKnockQuery,
       speedModesScratchPtr: typeof ex.rekart_phys_speed_modes_scratch_ptr === "function"
         ? toU32(ex.rekart_phys_speed_modes_scratch_ptr()) : 0,
       wrongWayReset: typeof ex.rekart_phys_wrong_way_reset_wasm === "function"
@@ -5441,9 +6320,10 @@ export class rekart_physBackend {
       ? runtime.antiCollideBalance : 1.0;
     const chargeAntiCollideBalance = isFiniteNumber(runtime.chargeAntiCollideBalance) && runtime.chargeAntiCollideBalance > 0
       ? runtime.chargeAntiCollideBalance : 1.0;
-    /* Absent draftTick defaults to 0 (no draft), not 2000. */
+    /* Confirmed defaults: draftTick=0 (disabled),
+     * draftMulAccelFactor=1.0f (race mechanics §1.1). */
     const draftTickMs = isFiniteNumber(runtime.draftTick) ? Math.trunc(runtime.draftTick) : 0;
-    const draftMul = isFiniteNumber(runtime.draftMul) && runtime.draftMul > 0 ? runtime.draftMul : 1.1;
+    const draftMul = isFiniteNumber(runtime.draftMul) && runtime.draftMul > 0 ? runtime.draftMul : 1.0;
     return Object.freeze({
       mass,
       invMass: 1.0 / mass,
@@ -5523,6 +6403,12 @@ export class rekart_physBackend {
    * Accepts either:
    *   - `applyCatchupDelta(delta, [options])` (behind-leader meters shorthand)
    *   - `applyCatchupDelta(leaderProgress, localProgress, [isLeaderOrOptions], [variant])`
+   *
+   * `options` / `isLeaderOrOptions` must supply an explicit white-box
+   * `stageClass` or `variant` (0|1).  There is NO default variant: missing,
+   * unknown, no-writer, conflicting, or invalid input returns false without
+   * calling C or mutating catchup scales (fail-closed; callers use
+   * `setCatchupScales(1,1)` + `setChargerDurationScale(1)` for identity).
    */
   applyCatchupDelta(leaderOrDelta, localProgress = undefined, isLeaderOrOptions = undefined, variant = undefined) {
     const ex = !this._disposed ? this._ex : null;
@@ -5541,7 +6427,7 @@ export class rekart_physBackend {
       leader = delta > 0 ? delta : 0.0;
       local = 0.0;
       isLeader = opts.isLeader !== undefined ? Boolean(opts.isLeader) : delta <= 0;
-      resolvedVariant = opts.variant !== undefined ? Number(opts.variant) : 1;
+      resolvedVariant = resolveExplicitCatchupVariant(opts);
     } else {
       if (!isFiniteNumber(leaderOrDelta) || !isFiniteNumber(localProgress)) return false;
       leader = Number(leaderOrDelta);
@@ -5550,16 +6436,20 @@ export class rekart_physBackend {
         isLeader = isLeaderOrOptions.isLeader !== undefined
           ? Boolean(isLeaderOrOptions.isLeader)
           : leader <= local;
-        resolvedVariant = isLeaderOrOptions.variant !== undefined
-          ? Number(isLeaderOrOptions.variant)
-          : 1;
+        const opts = variant !== undefined
+          ? { ...isLeaderOrOptions, variant }
+          : isLeaderOrOptions;
+        resolvedVariant = resolveExplicitCatchupVariant(opts);
       } else {
         isLeader = isLeaderOrOptions !== undefined ? Boolean(isLeaderOrOptions) : leader <= local;
-        resolvedVariant = variant !== undefined ? Number(variant) : 1;
+        if (!Number.isInteger(variant) || (variant !== 0 && variant !== 1)) {
+          return false;
+        }
+        resolvedVariant = variant;
       }
     }
 
-    if (!Number.isInteger(resolvedVariant) || resolvedVariant < 0 || resolvedVariant > 1) {
+    if (resolvedVariant === null || resolvedVariant === undefined) {
       return false;
     }
     const ok = toU32(ex.rekart_phys_step_apply_catchup_delta(
@@ -5646,20 +6536,85 @@ export class rekart_physBackend {
   }
 
   /**
-   * Arm 10-step raceover countdown ending at `raceEndMs`.
+   * Arm the legacy single-deadline C raceover state (`raceEndMs` feeds both
+   * countdown deadline and type-4 end).  Kept for backward compatibility;
+   * explicit type-3/type-4 race-control events use `raceoverType3` /
+   * `raceoverType4` below.
+   *
+   * `raceEndMs` and `countdownMs` are both required and explicit:
+   *   - `raceEndMs` is the local monotonic timestamp (same clock domain as every
+   *     later `raceoverStep(nowMs, ...)` call);
+   *   - `countdownMs` is the explicit countdown duration.  Never defaulted:
+   *     missing/non-finite/non-positive/invalid inputs fail closed (return
+   *     false without touching the core, so C's internal fallback constant is
+   *     unreachable from this wrapper).
    */
-  raceoverArm(raceEndMs, countdownMs = 10000) {
+  raceoverArm(raceEndMs, countdownMs) {
     const ex = !this._disposed ? this._ex : null;
     if (!ex || typeof ex.rekart_phys_course_raceover_arm_wasm !== "function") {
       return false;
     }
-    const end = Math.max(0, Math.floor(Number(raceEndMs) || 0)) >>> 0;
-    const dur = Math.max(1, Math.floor(Number(countdownMs) || 10000)) >>> 0;
+    if (typeof raceEndMs !== "number" || !Number.isFinite(raceEndMs) ||
+        raceEndMs < 0 || typeof countdownMs !== "number" ||
+        !Number.isFinite(countdownMs) || countdownMs <= 0) {
+      return false;
+    }
+    const end = Math.floor(raceEndMs);
+    const dur = Math.floor(countdownMs);
+    if (end < 0 || end > 0xFFFFFFFF || dur < 1 || dur > 0xFFFFFFFF) {
+      return false;
+    }
     return toU32(ex.rekart_phys_course_raceover_arm_wasm(end, dur)) === 0;
   }
 
   /**
-   * Step discrete 10-step raceover countdown + 3000 ms coasting phase.
+   * X-119-D3-IIc explicit type-3 race-control event (first-finish stage deadline field first-finish
+   * countdown deadline, type-3 countdown callback -> countdown initializer).  Arms/resets the C countdown
+   * only; it never locks controls or starts the type-4 coast.  Both parameters
+   * are required and validated; invalid input returns false without touching
+   * the core (fail-closed; C's countdown=0 fallback is unreachable here).
+   */
+  raceoverType3(countdownDeadlineMs, countdownMs) {
+    const ex = !this._disposed ? this._ex : null;
+    if (!ex || typeof ex.rekart_phys_course_raceover_type3_wasm !== "function") {
+      return false;
+    }
+    if (typeof countdownDeadlineMs !== "number" || !Number.isFinite(countdownDeadlineMs) ||
+        countdownDeadlineMs < 0 || typeof countdownMs !== "number" ||
+        !Number.isFinite(countdownMs) || countdownMs <= 0) {
+      return false;
+    }
+    const deadline = Math.floor(countdownDeadlineMs);
+    const dur = Math.floor(countdownMs);
+    if (deadline < 0 || deadline > 0xFFFFFFFF || dur < 1 || dur > 0xFFFFFFFF) {
+      return false;
+    }
+    return toU32(ex.rekart_phys_course_raceover_type3_wasm(deadline, dur)) === 0;
+  }
+
+  /**
+   * X-119-D3-IIc explicit type-4 race-control event (race-end stage field race-end
+   * timestamp, type-4 end callback + state-3 update boundary state-3 update).  Updates the C end time
+   * independently of the type-3 countdown; the following `raceoverStep`
+   * enforces lock/control lock, 3000 ms coast and `stageEnded`.
+   */
+  raceoverType4(raceEndMs) {
+    const ex = !this._disposed ? this._ex : null;
+    if (!ex || typeof ex.rekart_phys_course_raceover_type4_wasm !== "function") {
+      return false;
+    }
+    if (typeof raceEndMs !== "number" || !Number.isFinite(raceEndMs) || raceEndMs < 0) {
+      return false;
+    }
+    const end = Math.floor(raceEndMs);
+    if (end < 0 || end > 0xFFFFFFFF) return false;
+    return toU32(ex.rekart_phys_course_raceover_type4_wasm(end)) === 0;
+  }
+
+  /**
+   * Step the C raceover countdown + coast with an explicit local timestamp.
+   * Invalid/non-finite/negative `nowMs` fails closed (returns null, no core
+   * call); the timestamp must share the `raceoverArm` local monotonic domain.
    */
   raceoverStep(nowMs, localFinished = false) {
     const ex = !this._disposed ? this._ex : null;
@@ -5668,7 +6623,11 @@ export class rekart_physBackend {
         typeof ex.rekart_phys_course_timer_output_ptr !== "function") {
       return null;
     }
-    const now = Math.max(0, Math.floor(Number(nowMs) || 0)) >>> 0;
+    if (typeof nowMs !== "number" || !Number.isFinite(nowMs) || nowMs < 0) {
+      return null;
+    }
+    const now = Math.floor(nowMs);
+    if (now < 0 || now > 0xFFFFFFFF) return null;
     ex.rekart_phys_course_raceover_step_scratch(now, localFinished ? 1 : 0);
     const outPtr = toU32(ex.rekart_phys_course_timer_output_ptr());
     const out = new Uint32Array(ex.memory.buffer, outPtr, 8);
@@ -5740,6 +6699,15 @@ export class rekart_physBackend {
   /**
    * Read-only multiplayer kart state fields (`surfaceMode`, `driftOrientation`, `force`, `torque`)
    * for outgoing multiplayer state packets.
+   *
+   * X-119 N1: `driftOrientation` comes from the step's exact relative-drift
+   * quaternion export (`rekart_phys_step_net_drift_orientation_*`, native
+   * transform over state.right/up/forward and rail_rel_c1c), never
+   * from the pose orientation.  Missing export/buffer, length < 4 or a
+   * non-finite value fails closed to null; the session omits the wire field
+   * when `(surfaceMode & 7) == 0`, matching the native encoder/decoder.
+   * `surfaceMode` stays the raw step drift state; the session owns the low-3-bit
+   * wire condition.
    */
   netStateFields() {
     const ex = !this._disposed ? this._ex : null;
@@ -5760,12 +6728,25 @@ export class rekart_physBackend {
         torque = [view[3], view[4], view[5]];
       }
     }
-    const orientation = step && step.kart && Array.isArray(step.kart.orientation)
-      ? step.kart.orientation.slice()
-      : [1, 0, 0, 0];
+    let driftOrientation = null;
+    if (ex &&
+        typeof ex.rekart_phys_step_net_drift_orientation_ptr === "function" &&
+        typeof ex.rekart_phys_step_net_drift_orientation_floats === "function") {
+      const n = toU32(ex.rekart_phys_step_net_drift_orientation_floats());
+      if (n >= 4) {
+        const ptr = toU32(ex.rekart_phys_step_net_drift_orientation_ptr());
+        if (ptr !== 0) {
+          const view = new Float32Array(ex.memory.buffer, ptr, n);
+          const q = [view[0], view[1], view[2], view[3]];
+          if (q.every((value) => Number.isFinite(value))) {
+            driftOrientation = q;
+          }
+        }
+      }
+    }
     return {
       surfaceMode,
-      driftOrientation: (surfaceMode === 2 || surfaceMode === 3) ? orientation : [1, 0, 0, 0],
+      driftOrientation,
       force,
       torque,
     };
@@ -5881,6 +6862,13 @@ export class rekart_physBackend {
     if (this._disposed) return;
     this._disposed = true;
     try {
+      /* X-119-D3-I: clear all record slots + unbind the C bridge before the
+       * instance is dropped (optional exports fail closed, never throw). */
+      if (this._ex) this._courseRecordBridgeCleanup("dispose");
+    } catch {
+      /* disposal must never throw */
+    }
+    try {
       if (this._ex && this._track) {
         toU32(this._ex.rekart_phys_rail_reset());
         this._ex.rekart_phys_track_unload();
@@ -5950,6 +6938,9 @@ export class rekart_physBackend {
       wireBytes: this._lastWire ? this._lastWire.length : null,
       trackId: this._track ? this._track.id : null,
       driftAttachDistance: this._driftAttachDistance(),
+      /* X-119-D3-I bridge/lifecycle diagnostic (fail-closed sentinel when the
+       * optional C bridge exports are absent). */
+      courseRecord: this.courseRecordBridgeStatus(),
     };
   }
 }

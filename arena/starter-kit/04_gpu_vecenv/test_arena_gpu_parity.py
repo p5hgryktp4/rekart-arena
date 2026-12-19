@@ -127,6 +127,7 @@ def run_node_wasm_oracle(
 import fs from "node:fs";
 import path from "node:path";
 import { createLiveArenaTestEngine } from "./arena/cli/rekart-arena-verify.mjs";
+import { ARENA_ENGINE_IDS, resolveArenaCarResetOptions } from "./WebClient/public/engine/arena-engine-adapter.js";
 import { ARENA_RAY_FLAGS } from "./WebClient/public/engine/arena-world-geometry.js";
 
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -140,18 +141,21 @@ const live = await createLiveArenaTestEngine({
 });
 const engine = live.engine;
 const backend = engine.backend;
-const resetOpts = req.resetMode === "standing-go"
-  ? { startPose: live.startPose, standingGoTemplate: true, seedStartLine: true }
-  : { startPose: live.startPose, immediateRelease: true };
+const resetOpts = resolveArenaCarResetOptions({
+  engineId: ARENA_ENGINE_IDS.PRIMARY,
+  startPose: live.startPose,
+  fromByoaPack: true,
+  standingStart: req.resetMode === "standing-go",
+});
 
 const frames = [];
 const initFrame = engine.reset(resetOpts);
 frames.push(initFrame);
 
+if (!req.autoGrantNitro) {
+  throw new Error("arena-engine-adapter always auto-grants nitro; autoGrantNitro=false is unsupported");
+}
 for (const mask of req.masks) {
-  if (req.autoGrantNitro && typeof backend.grantGaugeItem === "function") {
-    backend.grantGaugeItem();
-  }
   frames.push(engine.step(req.dtMs, mask));
 }
 
@@ -462,7 +466,7 @@ def main() -> None:
                     pt = p0 + fwd0 * (k * 10.0) + rgt0 * lat + up0 * 0.5
                     probe_pts.append([float(pt[0]), float(pt[1]), float(pt[2])])
 
-            # Run live Node WASM oracle (both auto_grant_nitro=True & False).
+            # Run live Node WASM oracle (adapter always auto-grants nitro).
             oracle = run_node_wasm_oracle(
                 demo=is_demo,
                 pack_dir=args.pack,
@@ -492,8 +496,34 @@ def main() -> None:
                 gpu_frames_e0.append(frame_row_to_public_dict(fr_batch[0], oracle["engineSha256"]))
 
             phys_stats = compare_public_frames_exact(
-                oracle["frames"], gpu_frames_e0, f"{env.backend}/{track_id}/numpy"
+                oracle["frames"], gpu_frames_e0, f"{env.backend}/{track_id}/numpy-mega"
             )
+
+            # 1a. Verify divergent-timestamp per-env fallback (`sh->valid == 0`) on megakernel:
+            # reset lane 0 mid-episode while lanes 1..B-1 continue in lockstep.
+            if args.envs >= 2 and len(masks) >= 16:
+                k_split = min(20, len(masks) // 2)
+                k_tail = min(24, len(masks) - k_split)
+                env.reset_all(rolling_spawn=False)
+                for m in masks[:k_split]:
+                    env.step_masks(np.full((args.envs,), m, dtype=np.uint32))
+                env.reset_indices([0])
+                lane0_frames = [frame_row_to_public_dict(env.get_public_frames()[0], oracle["engineSha256"])]
+                lane_last_frames = [frame_row_to_public_dict(env.get_public_frames()[-1], oracle["engineSha256"])]
+                for step_off in range(k_tail):
+                    mask_arr = np.full((args.envs,), masks[k_split + step_off], dtype=np.uint32)
+                    mask_arr[0] = masks[step_off]
+                    fr_batch = env.step_masks(mask_arr)
+                    lane0_frames.append(frame_row_to_public_dict(fr_batch[0], oracle["engineSha256"]))
+                    lane_last_frames.append(frame_row_to_public_dict(fr_batch[-1], oracle["engineSha256"]))
+                compare_public_frames_exact(
+                    oracle["frames"][: k_tail + 1], lane0_frames, f"{env.backend}/{track_id}/mega-divergent-lane0"
+                )
+                compare_public_frames_exact(
+                    oracle["frames"][k_split : k_split + k_tail + 1],
+                    lane_last_frames,
+                    f"{env.backend}/{track_id}/mega-divergent-laneLast",
+                )
 
             # 2. Verify all 4 GPU batch geometry queries vs `arena-world-geometry.js`.
             o_np = np.asarray(ray_origins, dtype=np.float32)
@@ -593,6 +623,55 @@ def main() -> None:
                     f"{env.backend}/{track_id}/torch-cuda",
                 )
                 torch_verified = True
+
+        # 4. Verify split-kernel pipeline (`use_split=True`) sequentially after closing `env`
+        #    (no nested global `g_track` aliasing), covering both shared (`sh->valid==1`) and
+        #    divergent (`sh->valid==0`) timestamp paths at 0 ULP!
+        with ArenaGpuEnv(
+            rkpack_path,
+            args.envs,
+            backend=args.backend,
+            runtime_dir=args.runtime_dir,
+            dt_ms=dt_ms,
+            auto_grant_nitro=True,
+            arena_obs_clock=True,
+            use_split=True,
+        ) as split_env:
+            split_env.reset_all(rolling_spawn=False)
+            split_frames_e0 = [
+                frame_row_to_public_dict(split_env.get_public_frames()[0], oracle["engineSha256"])
+            ]
+            for m in masks:
+                mask_arr = np.full((args.envs,), m, dtype=np.uint32)
+                fr_batch = split_env.step_masks(mask_arr)
+                assert fr_batch[0].tobytes() == fr_batch[-1].tobytes(), "Split batch env symmetry broken"
+                split_frames_e0.append(frame_row_to_public_dict(fr_batch[0], oracle["engineSha256"]))
+            compare_public_frames_exact(
+                oracle["frames"], split_frames_e0, f"{split_env.backend}/{track_id}/numpy-split"
+            )
+            if args.envs >= 2 and len(masks) >= 16:
+                k_split = min(20, len(masks) // 2)
+                k_tail = min(24, len(masks) - k_split)
+                split_env.reset_all(rolling_spawn=False)
+                for m in masks[:k_split]:
+                    split_env.step_masks(np.full((args.envs,), m, dtype=np.uint32))
+                split_env.reset_indices([0])
+                lane0_frames = [frame_row_to_public_dict(split_env.get_public_frames()[0], oracle["engineSha256"])]
+                lane_last_frames = [frame_row_to_public_dict(split_env.get_public_frames()[-1], oracle["engineSha256"])]
+                for step_off in range(k_tail):
+                    mask_arr = np.full((args.envs,), masks[k_split + step_off], dtype=np.uint32)
+                    mask_arr[0] = masks[step_off]
+                    fr_batch = split_env.step_masks(mask_arr)
+                    lane0_frames.append(frame_row_to_public_dict(fr_batch[0], oracle["engineSha256"]))
+                    lane_last_frames.append(frame_row_to_public_dict(fr_batch[-1], oracle["engineSha256"]))
+                compare_public_frames_exact(
+                    oracle["frames"][: k_tail + 1], lane0_frames, f"{split_env.backend}/{track_id}/split-divergent-lane0"
+                )
+                compare_public_frames_exact(
+                    oracle["frames"][k_split : k_split + k_tail + 1],
+                    lane_last_frames,
+                    f"{split_env.backend}/{track_id}/split-divergent-laneLast",
+                )
 
         # Guard >512 envs with explicit kart_specs (1-slot host pool reset_all) + closed-env guard
         if is_demo:

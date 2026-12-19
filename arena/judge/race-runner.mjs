@@ -35,6 +35,7 @@ import {
   createArenaEngine,
   isValidArenaModelStepDtMs,
   normalizeArenaModelStepDtMs,
+  resolveArenaCarResetOptions,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
@@ -367,6 +368,7 @@ export function buildGhostRecordFromFrames({
   stepDtMs = ARENA_STEP_DT_MS,
   riderName = "ReKart_AI",
   trackTransform = null,
+  standingStart = true,
 } = {}) {
   if (!Array.isArray(frames) || frames.length < 2) {
     throw new Error("race-runner: at least 2 recorded frames are required to build a ghost record");
@@ -446,7 +448,7 @@ export function buildGhostRecordFromFrames({
       physicsBackend: String(physicsBackend),
       lapTimeMs,
       sampleIntervalMs: stepDtMs,
-      standingStart: true,
+      standingStart: Boolean(standingStart),
     },
     samples,
     {
@@ -524,6 +526,7 @@ export function buildKsvxDocFromCarStates({
   stepDtMs = ARENA_STEP_DT_MS,
   boardKey = "",
   tasTag = null,
+  standingStart = undefined,
   collisionEvents = 0,
   draftSteps = 0,
 } = {}) {
@@ -630,6 +633,10 @@ export function buildKsvxDocFromCarStates({
   });
 
   const cleanStepDtMs = Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0 ? Number(stepDtMs) : ARENA_STEP_DT_MS;
+  const resolvedStandingStart =
+    standingStart !== undefined
+      ? Boolean(standingStart)
+      : engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(track && track.fromByoaPack);
   const rawDoc = {
     schema: KSVX_SCHEMA,
     replayId: sanitizeKsvxSlug(`${runId}-${trackId}`, "arena-replay"),
@@ -650,6 +657,7 @@ export function buildKsvxDocFromCarStates({
     frameFields: [...KSVX_FRAME_FIELDS],
     cars,
     meta: {
+      standingStart: resolvedStandingStart,
       collisionEvents: Math.max(0, Math.trunc(Number(collisionEvents) || 0)),
       draftSteps: Math.max(0, Math.trunc(Number(draftSteps) || 0)),
       ...(boardKey ? { boardKey: String(boardKey).slice(0, 64) } : {}),
@@ -716,7 +724,7 @@ async function createConfiguredCarEngine({
   kart,
   kartId = null,
   dualBoostAuto = null,
-  standingStart = false,
+  standingStart = true,
   stepDtMs = ARENA_STEP_DT_MS,
   kartsimPath = null,
   kartsimModule = null,
@@ -738,7 +746,14 @@ async function createConfiguredCarEngine({
       rawResolvedKart
     ).kart;
     await engine.loadKart(resolvedKart);
-    const initialFrame = engine.reset(resolvedStartPose);
+    const initialFrame = engine.reset(
+      resolveArenaCarResetOptions({
+        engineId: ARENA_ENGINE_IDS.SECONDARY,
+        startPose: resolvedStartPose,
+        fromByoaPack: Boolean(track.fromByoaPack),
+        standingStart,
+      })
+    );
     return {
       engine,
       initialFrame,
@@ -846,13 +861,6 @@ async function createConfiguredCarEngine({
       : undefined
   );
   const backend = engine.backend;
-  if (backend && typeof backend.setItemInventoryMax === "function") {
-    const slotCap =
-      Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
-        ? kartSpec.speedSlotCapacity
-        : 2;
-    backend.setItemInventoryMax(slotCap);
-  }
   const mp = backend && typeof backend.mpExports === "function" ? backend.mpExports() : null;
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
@@ -869,10 +877,12 @@ async function createConfiguredCarEngine({
     }
   }
 
-  const resetOpts =
-    standingStart && track.fromByoaPack
-      ? { startPose: activeStartPose, standingGoTemplate: true, seedStartLine: true }
-      : { startPose: activeStartPose, immediateRelease: true };
+  const resetOpts = resolveArenaCarResetOptions({
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    startPose: activeStartPose,
+    fromByoaPack: Boolean(track.fromByoaPack),
+    standingStart,
+  });
   const initialFrame = engine.reset(resetOpts);
   if (mp) {
     resetDraftState(mp);
@@ -1239,6 +1249,13 @@ export async function runBattleMatch({
       // `DRAFT` flows directly into `rekart_phys.wasm` via `callerDataProvider`.
       if (enableMultiplayerPhysics) {
         const nowBeforeStepMs = stepIdx * stepDtMs;
+        const isCarGhosted = (car) =>
+          Boolean(
+            car &&
+            car.engine &&
+            typeof car.engine.isRespawnLocked === "function" &&
+            car.engine.isRespawnLocked()
+          );
         for (let i = 0; i < carStates.length; i += 1) {
           const self = carStates[i];
           if (self.finished || self.disqualified || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
@@ -1247,6 +1264,7 @@ export async function runBattleMatch({
             self.draftState.chargingVisual = false;
             continue;
           }
+          const selfGhosted = isCarGhosted(self);
           const peers = [];
           for (let j = 0; j < carStates.length; j += 1) {
             if (i === j) continue;
@@ -1258,15 +1276,16 @@ export async function runBattleMatch({
               interactable:
                 other.rawSnapshot.released !== false &&
                 !other.finished &&
-                !other.disqualified,
+                !other.disqualified &&
+                !isCarGhosted(other),
             });
           }
           const draftRes = stepDraftState(
             self.mp,
             {
               pos: self.rawSnapshot.position,
-              speedKmh: (Number(self.rawSnapshot.speed) || 0) * 3.6,
-              isReset: false,
+              speedKmh: selfGhosted ? 0 : (Number(self.rawSnapshot.speed) || 0) * 3.6,
+              isReset: selfGhosted,
               draftTickMs: self.kartMeta ? self.kartMeta.draftTickMs : 0,
             },
             peers,
@@ -1311,13 +1330,6 @@ export async function runBattleMatch({
           }
         }
 
-        if (
-          !(typeof c.engine.isWarpBlockingAction === "function" && c.engine.isWarpBlockingAction()) &&
-          c.engine.backend &&
-          typeof c.engine.backend.grantGaugeItem === "function"
-        ) {
-          c.engine.backend.grantGaugeItem();
-        }
         const nextFrame = c.engine.step(stepDtMs, mask);
         const simTimeMs = (stepIdx + 1) * stepDtMs;
         const stampedFrame = {
@@ -1357,7 +1369,8 @@ export async function runBattleMatch({
             !c.finished &&
             !c.disqualified &&
             c.rawSnapshot &&
-            c.rawSnapshot.released !== false;
+            c.rawSnapshot.released !== false &&
+            !(typeof c.engine.isRespawnLocked === "function" && c.engine.isRespawnLocked());
           return activeForCollide ? buildCollideEntity(c) : null;
         });
 
@@ -1548,6 +1561,8 @@ export async function runBattleMatch({
     // Export official-client-compatible `.ksv` replay via single-source `exportRaceToKsv`.
     let ksvBytes = null;
     let ksvInfo = null;
+    const effectiveStandingStart =
+      engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(activeTrack && activeTrack.fromByoaPack);
     if (exportKsv) {
       const playableCars = carStates.filter((c) => c.frames.length >= 2);
       if (playableCars.length > 0) {
@@ -1563,6 +1578,7 @@ export async function runBattleMatch({
             stepDtMs,
             riderName: c.racerId,
             trackTransform: activeTransform,
+            standingStart: effectiveStandingStart,
           })
         );
         const encoded = exportRaceToKsv(ghostRecords, {
@@ -1597,6 +1613,7 @@ export async function runBattleMatch({
         carStates,
         stepDtMs,
         boardKey,
+        standingStart: effectiveStandingStart,
         collisionEvents,
         draftSteps,
       });
@@ -1772,9 +1789,6 @@ export async function runTasReplayTrack({
         reason = "TAS_DURATION_EXCEEDED";
         break;
       }
-      if (engine.backend && typeof engine.backend.grantGaugeItem === "function") {
-        engine.backend.grantGaugeItem();
-      }
       const mask = (Number(st.mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
       let nextFrame;
       if (Array.isArray(st.actionEvents)) {
@@ -1832,6 +1846,8 @@ export async function runTasReplayTrack({
     }
 
     let ksvBytes = null;
+    const effectiveTasStandingStart =
+      engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(track && track.fromByoaPack);
     if (exportKsv && frames && frames.length >= 2) {
       const ghost = buildGhostRecordFromFrames({
         trackId: track.trackId || track.id || "arena_floor",
@@ -1843,6 +1859,7 @@ export async function runTasReplayTrack({
         stepDtMs: initStepDtMs,
         riderName: String(racer.racerId || racer.teamId || "ReKart_TAS"),
         trackTransform: track.transform || null,
+        standingStart: effectiveTasStandingStart,
       });
       const encoded = exportRaceToKsv([ghost], {
         trackId: track.trackId || track.id || "arena_floor",
@@ -1878,6 +1895,7 @@ export async function runTasReplayTrack({
         stepDtMs: initStepDtMs,
         boardKey,
         tasTag: "TAS",
+        standingStart: effectiveTasStandingStart,
       });
     }
 

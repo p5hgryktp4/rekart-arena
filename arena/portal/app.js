@@ -817,6 +817,92 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
             </tbody>
           </table>
         </div>
+        ${!isTimeTrial && lb.ratingRuleTitle ? `
+          <details class="tas-rule-disclosure is-below-table" id="battleRatingNote">
+            <summary>${esc(lb.ratingRuleTitle)}</summary>
+            <p>${esc(lb.ratingRuleBody)}</p>
+          </details>
+        ` : ""}
+        ${!isTimeTrial && lb.battlePool ? (() => {
+          const bp = lb.battlePool;
+          const boardMatchesPool = !options.battlePoolBoardId || options.battlePoolBoardId === activeBoard.id;
+          const rawPoolEntries = boardMatchesPool && Array.isArray(options.battlePoolEntries) ? options.battlePoolEntries : [];
+          const lbRacedSubIds = new Set(
+            rawEntries.map((r) => String((r && r.submissionId) || "").trim()).filter(Boolean)
+          );
+          const lbRacedByTeam = new Map();
+          for (const r of rawEntries) {
+            const tk = String((r && (r.teamKey || r.team)) || "").trim().toLowerCase();
+            if (tk && !lbRacedByTeam.has(tk)) lbRacedByTeam.set(tk, r);
+          }
+          const poolEntries = rawPoolEntries.filter((item) => {
+            if (!item) return false;
+            const subId = String(item.submissionId || "").trim();
+            if (subId && lbRacedSubIds.has(subId)) return false;
+            const tk = String(item.team || "").trim().toLowerCase();
+            if (tk && lbRacedByTeam.has(tk)) {
+              const lbRow = lbRacedByTeam.get(tk);
+              const lbSubId = String((lbRow && lbRow.submissionId) || "").trim();
+              if (lbSubId && subId) return lbSubId !== subId;
+              if (lbRow && lbRow.evaluatedAt && item.activatedAt && String(item.activatedAt) > String(lbRow.evaluatedAt)) {
+                return true;
+              }
+              return false;
+            }
+            return true;
+          });
+          const poolLoading = Boolean(options.battlePoolLoading);
+          const bpColCount = 4;
+          const bpRowsHtml = poolLoading && poolEntries.length === 0
+            ? `<tr><td class="lb-empty-cell" colspan="${bpColCount}">${esc(bp.loading)}</td></tr>`
+            : poolEntries.length > 0
+              ? poolEntries.map((item, idx) => {
+                  const rowTeamKey = String(item.team || "").trim().toLowerCase();
+                  const isMine = Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey);
+                  const kartName = resolveKartDisplayName(kartNames, item.kartId, kartLocale);
+                  const kartCellHtml = kartName.missing
+                    ? `<span class="lb-kart-unknown">${esc(t.common.dash)}</span>`
+                    : kartName.known
+                      ? `<span class="lb-kart-name">${esc(kartName.text)}</span>`
+                      : `<span class="lb-kart-raw">${esc(kartName.text)}</span>`;
+                  const { tagDisplay: stepDisplay } = formatEvalTagDisplay({
+                    isTimeTrial: false,
+                    decisionStepDtMs: item.decisionStepDtMs,
+                  });
+                  const tagCellHtml = stepDisplay.endsWith("ms")
+                    ? `<span class="lb-tag-pill">${esc(stepDisplay)}</span>`
+                    : `<span class="lb-time-hidden">${esc(t.common.dash)}</span>`;
+                  const activatedText = item.activatedAt ? (formatHighlightUtc8Short(item.activatedAt) || t.common.dash) : t.common.dash;
+                  return `
+                    <tr${isMine ? ' class="is-mine" data-bp-mine="true"' : ""} data-battle-pool-row="${idx + 1}">
+                      <td class="lb-team-cell"><code>${esc(item.team || "")}</code></td>
+                      <td class="lb-kart-cell">${kartCellHtml}</td>
+                      <td class="bp-time-cell">${esc(activatedText)}</td>
+                      <td>${tagCellHtml}</td>
+                    </tr>`;
+                }).join("")
+              : `<tr><td class="lb-empty-cell" id="battlePoolEmptyState" colspan="${bpColCount}">${esc(bp.empty)}</td></tr>`;
+          return `
+        <div class="bp-section" id="battlePoolSection" data-battle-pool-board="${esc(activeBoard.id)}">
+          <div class="bp-head">
+            <h4 class="bp-title">${esc(bp.title)}</h4>
+            <span class="bp-count" id="battlePoolCount">${esc(bp.countFmt(poolEntries.length))}</span>
+          </div>
+          <div class="lb-table-wrap">
+            <table class="lb-table bp-table" id="battlePoolTable">
+              <thead>
+                <tr>
+                  <th scope="col">${esc(lb.colTeam)}</th>
+                  <th scope="col">${esc(lb.colKart)}</th>
+                  <th scope="col">${esc(bp.colActivatedAt)}</th>
+                  <th scope="col">${esc(lb.colTag)}</th>
+                </tr>
+              </thead>
+              <tbody>${bpRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>`;
+        })() : ""}
       </div>
 
       <div class="lb-stage-foot">
@@ -1518,6 +1604,11 @@ function renderLeaderboardView(state, siteConfig, t) {
         scoredSingleTrackIds: state.scoredSingleTrackIds || [],
         leaderboardEntries: state.leaderboardEntries || [],
         warmupRankOnly: state.leaderboardWarmupRankOnly,
+        battlePoolBoardId: state.battlePoolBoardId || "",
+        battlePoolEntries: state.battlePoolEntries || [],
+        battlePoolMaxSlots: state.battlePoolMaxSlots,
+        battlePoolQualifierTimesHidden: state.battlePoolQualifierTimesHidden,
+        battlePoolLoading: state.battlePoolLoading,
         myTeams: state.myTeams || [],
         hiddenBoardIds: state.hiddenBoardIds,
         kartNames: state.kartNames,
@@ -1957,6 +2048,11 @@ function renderOverviewView(state, siteConfig, t) {
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
+      battlePoolBoardId: state.battlePoolBoardId || "",
+      battlePoolEntries: state.battlePoolEntries || [],
+      battlePoolMaxSlots: state.battlePoolMaxSlots,
+      battlePoolQualifierTimesHidden: state.battlePoolQualifierTimesHidden,
+      battlePoolLoading: state.battlePoolLoading,
       myTeams: state.myTeams || [],
       hiddenBoardIds: state.hiddenBoardIds,
       kartNames: state.kartNames,
@@ -3674,6 +3770,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     leaderboardEntries: [],
     leaderboardWarmupRankOnly: null,
     leaderboardQueryKey: "",
+    battlePoolBoardId: "",
+    battlePoolEntries: [],
+    battlePoolMaxSlots: 32,
+    battlePoolUpdatedAt: null,
+    battlePoolQualifierTimesHidden: null,
+    battlePoolLoading: false,
+    battlePoolQueryKey: "",
     highlights: [],
     highlightsLoaded: false,
     trackPools: null,
@@ -4439,7 +4542,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const nextTrack = card.getAttribute("data-record-track") || "";
         if (!nextBoard || !VALID_PORTAL_BOARD_IDS.has(nextBoard)) return;
         ev.preventDefault();
-        state.activeBoardId = isPortalBoardHidden(nextBoard) ? "tt_single" : nextBoard;
+        const resolvedBoard = isPortalBoardHidden(nextBoard) ? "tt_single" : nextBoard;
+        if (resolvedBoard !== state.activeBoardId) {
+          state.leaderboardEntries = [];
+          state.leaderboardQueryKey = "";
+          state.battlePoolBoardId = "";
+          state.battlePoolEntries = [];
+          state.battlePoolQueryKey = "";
+          state.battlePoolLoading = false;
+        }
+        state.activeBoardId = resolvedBoard;
         if (state.activeBoardId === "tt_single" && SAFE_TRACK_PARAM_RX.test(nextTrack)) {
           state.selectedSingleTrackId = nextTrack;
           if (!state.scoredSingleTrackIds.includes(nextTrack)) {
@@ -4536,7 +4648,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           state.activeBoardId = next;
           state.leaderboardEntries = [];
           state.leaderboardQueryKey = "";
-          rerenderLeaderboard();
+          state.battlePoolBoardId = "";
+          state.battlePoolEntries = [];
+          state.battlePoolQueryKey = "";
+          state.battlePoolLoading = false;
           loadLeaderboardEntries(true);
         }
       });
@@ -5613,6 +5728,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       state.deletingSubId = "";
       state.mySubmissions = (state.mySubmissions || []).filter((s) => s && s.submissionId !== submissionId);
+      state.battlePoolQueryKey = "";
       rerenderMySubmissions();
       loadMySubmissions(true);
       loadLeaderboardEntries(true);
@@ -5676,6 +5792,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
+      battlePoolBoardId: state.battlePoolBoardId || "",
+      battlePoolEntries: state.battlePoolEntries || [],
+      battlePoolMaxSlots: state.battlePoolMaxSlots,
+      battlePoolQualifierTimesHidden: state.battlePoolQualifierTimesHidden,
+      battlePoolLoading: state.battlePoolLoading,
       myTeams: state.myTeams || [],
       hiddenBoardIds: state.hiddenBoardIds,
       kartNames: state.kartNames,
@@ -5702,8 +5823,66 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
   }
 
+  let bpReqSeq = 0;
+
+  async function loadBattlePoolEntries(board, force = false, { ensureRerender = false } = {}) {
+    if (!board || !board.startsWith("battle_")) return;
+    if (state.battlePoolBoardId !== board) {
+      state.battlePoolBoardId = board;
+      state.battlePoolEntries = [];
+      state.battlePoolQueryKey = "";
+    }
+    if (!SITE_CONFIG.apiUrl) {
+      if (ensureRerender) rerenderLeaderboard();
+      return;
+    }
+    const queryKey = `${board}|${resolveCompetitionStage(state)}`;
+    if (!force && state.battlePoolQueryKey === queryKey) {
+      if (ensureRerender) rerenderLeaderboard();
+      return;
+    }
+    const reqId = ++bpReqSeq;
+    state.battlePoolLoading = true;
+    rerenderLeaderboard();
+    try {
+      const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/battle-pool/${encodeURIComponent(board)}`, { cache: "no-store" });
+      if (!res.ok) {
+        if (reqId === bpReqSeq) {
+          state.battlePoolEntries = [];
+          state.battlePoolQueryKey = "";
+          state.battlePoolLoading = false;
+          rerenderLeaderboard();
+        }
+        return;
+      }
+      const doc = await res.json();
+      if (reqId !== bpReqSeq) return;
+      if (!doc || !doc.ok) {
+        state.battlePoolEntries = [];
+        state.battlePoolQueryKey = "";
+        state.battlePoolLoading = false;
+        rerenderLeaderboard();
+        return;
+      }
+      state.battlePoolBoardId = board;
+      state.battlePoolQueryKey = queryKey;
+      state.battlePoolEntries = Array.isArray(doc.entries) ? doc.entries : [];
+      state.battlePoolMaxSlots = Number.isFinite(Number(doc.maxSlots)) ? Math.trunc(Number(doc.maxSlots)) : 32;
+      state.battlePoolUpdatedAt = doc.updatedAt || null;
+      state.battlePoolQualifierTimesHidden = doc.qualifierTimesHidden !== false;
+      state.battlePoolLoading = false;
+      rerenderLeaderboard();
+    } catch {
+      if (reqId === bpReqSeq) {
+        state.battlePoolEntries = [];
+        state.battlePoolQueryKey = "";
+        state.battlePoolLoading = false;
+        rerenderLeaderboard();
+      }
+    }
+  }
+
   async function loadLeaderboardEntries(force = false) {
-    if (!SITE_CONFIG.apiUrl) return;
     if (isPortalBoardHidden(state.activeBoardId)) {
       state.activeBoardId = "tt_single";
     }
@@ -5713,8 +5892,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       lbReqSeq += 1;
       state.leaderboardEntries = [];
       state.leaderboardQueryKey = `${board}|closed`;
+      loadBattlePoolEntries(board, force, { ensureRerender: true });
+      return;
+    }
+    if (!SITE_CONFIG.apiUrl) {
       rerenderLeaderboard();
       return;
+    }
+    if (board.startsWith("battle_")) {
+      loadBattlePoolEntries(board, force);
     }
     const tas = state.tasFilter || "all";
     const track = state.selectedSingleTrackId || "village_R01";

@@ -19,6 +19,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import math
 import os
 import platform
 from pathlib import Path
@@ -256,26 +257,35 @@ assert ARENA_NEAREST_HIT_DTYPE.itemsize == 64
 assert ARENA_COURSE_HIT_DTYPE.itemsize == 48
 
 
-def _start_forward_accel_force(factor: Optional[float], base_forward: float) -> float:
-    """Exact port of WebClient/public/engine/rekart-phys-rules.js:startForwardAccelForce()."""
+def _f32(x: float) -> float:
+    return ctypes.c_float(x).value
+
+
+def _s7_packet_f32(combined: float, s7_offset: float) -> float:
+    """Exact port of rekart-phys-backend.js:s7PacketFloat32()."""
+    xml_val = math.floor((combined - s7_offset) * 1e6 + 0.5) / 1e6
+    return _f32(_f32(s7_offset) + _f32(xml_val))
+
+
+def _start_forward_accel_force(
+    factor: Optional[float],
+    base_forward: float,
+    level_forward: float = 2150.0,
+) -> float:
+    """Exact float32 port of WebClient/public/engine/rekart-phys-rules.js:startForwardAccelForce().
+
+    Computes f32(f32(level_forward * f) + f32(kart_forward / f)).
+    """
     if factor is None:
         return -1.0
     if not (base_forward > 0.0):
-        return float(base_forward)
-    f = float(factor) if float(factor) > 0.0 else 1.0
+        return _f32(float(base_forward))
+    f = _f32(float(factor)) if float(factor) > 0.0 else 1.0
     if f == 1.0:
-        return float(base_forward)
-    table = {
-        1.65: -158.679,
-        1.7: -171.212,
-        1.8: -191.644,
-        1.85: -204.276,
-        1.9: -211.547,
-        2.1: -240.324,
-    }
-    if f in table:
-        return f * base_forward + table[f]
-    return f * base_forward - 58.8 * f * f
+        return _f32(float(base_forward))
+    lf = _f32(float(level_forward))
+    kf = _f32(_f32(float(base_forward)) - lf)
+    return _f32(_f32(lf * f) + _f32(kf / f))
 
 
 def _fnum(d: Dict[str, Any], key: str, default: float) -> float:
@@ -288,12 +298,22 @@ def load_byoa_kart_spec(kart_json_path: str | Path) -> RlKartSpec:
     entry = json.loads(Path(kart_json_path).read_text(encoding="utf-8"))
     c = entry.get("core") or {}
     r = entry.get("runtime") or {}
+    is_oracle = entry.get("paramStatus", "oracle") == "oracle"
+    is_v2_parts = r.get("v2PartsApplied") is True
+
+    def s7_num(val: float, s7_offset: float) -> float:
+        return _s7_packet_f32(val, s7_offset) if is_oracle else val
+
+    def s7_v2_num(val: float, s7_offset: float) -> float:
+        if not is_oracle:
+            return val
+        return _f32(val) if is_v2_parts else _s7_packet_f32(val, s7_offset)
+
     fwd = _fnum(c, "forward", 2300.0)
-    auto_low_ms = r.get("autoChargeLowSpeed")
-    if auto_low_ms is not None:
-        auto_low_kmh = float(auto_low_ms) * 3.6
-    elif r.get("autoChargeLowSpeedKmh") is not None:
+    if r.get("autoChargeLowSpeedKmh") is not None:
         auto_low_kmh = float(r["autoChargeLowSpeedKmh"])
+    elif r.get("autoChargeLowSpeed") is not None:
+        auto_low_kmh = float(r["autoChargeLowSpeed"]) * 3.6
     else:
         auto_low_kmh = 999999.0
 
@@ -333,15 +353,15 @@ def load_byoa_kart_spec(kart_json_path: str | Path) -> RlKartSpec:
         drift_boost_mul=_fnum(r, "driftBoostMul", 1.0),
         draft_mul=_fnum(r, "draftMul", 1.0),
         air_friction=_fnum(c, "air", 3.0),
-        drag_factor=_fnum(c, "drag", 0.67),
+        drag_factor=s7_num(_fnum(c, "drag", 0.67), 0.75),
         max_steer_deg=_fnum(c, "maxSteer", 10.0),
-        steer_constraint=_fnum(c, "steerConstraint", 25.0),
+        steer_constraint=s7_v2_num(_fnum(c, "steerConstraint", 25.0), 22.25),
         front_grip_factor=_fnum(c, "frontGrip", 5.0),
         rear_grip_factor=_fnum(c, "rearGrip", 5.0),
         drift_slip_factor=_fnum(c, "driftSlip", 0.2),
         drift_lean_factor=_fnum(c, "driftLean", 0.06),
         steer_lean_factor=_fnum(c, "steerLean", 0.01),
-        corner_draw_factor=_fnum(c, "cornerDraw", 0.25),
+        corner_draw_factor=s7_num(_fnum(c, "cornerDraw", 0.25), 0.18),
         drift_trigger_factor=_fnum(c, "driftTrigger", 0.2),
         drift_trigger_time_s=_fnum(c, "driftTriggerTime", 0.2),
         gauge_cap=_fnum(r, "driftMaxGauge", 3700.0),
@@ -354,8 +374,8 @@ def load_byoa_kart_spec(kart_json_path: str | Path) -> RlKartSpec:
         wall_min_vel_loss=_fnum(r, "wallCollGaugeMinVelLoss", 50.0),
         wall_min_vel_bound=_fnum(r, "wallCollGaugeMinVelBound", 200.0),
         wall_cooldown_ms=_fnum(r, "wallCollGaugeCooldownTime", 0.0),
-        boost_accel_factor=_fnum(r, "boostAccelFactor", 1.494),
-        trans_accel_factor=_fnum(r, "transAccelFactor", 1.85),
+        boost_accel_factor=s7_num(_fnum(r, "boostAccelFactor", 1.494), -0.006),
+        trans_accel_factor=s7_v2_num(_fnum(r, "transAccelFactor", 1.85), -0.0045),
         dual_mul_accel_factor=_fnum(r, "dualMul", 1.07),
         inst_accel_factor=_fnum(r, "instMul", 1.25),
         start_force_speed=start_force,

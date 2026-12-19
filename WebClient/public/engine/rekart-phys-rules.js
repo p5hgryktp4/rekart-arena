@@ -365,20 +365,25 @@ export function railGateInputs({ position, polyline, proxyPoint, dist = 1.0 } = 
   return result;
 }
 
-// StartForwardAccelForce(factor, base).
-// Absent/0 factor defaults to 1.0, and factor === 1
-// returns exact baseForward (zero -58.8 subtraction).
-export function startForwardAccelForce(factor, baseForward) {
-  if (!(baseForward > 0)) return baseForward;
-  const f = factor > 0 ? factor : 1.0;
-  if (f === 1) return baseForward;
-  const table = {
-    1.65: -158.679, 1.7: -171.212, 1.8: -191.644,
-    1.85: -204.276, 1.9: -211.547, 2.1: -240.324,
-  };
-  return Object.prototype.hasOwnProperty.call(table, String(f))
-    ? f * baseForward + table[String(f)]
-    : f * baseForward - 58.8 * f * f;
+// S7 SpeedType.ForwardAccelForce baseline (2150.0f).
+export const REKART_PHYS_S7_FORWARD_ACCEL_FORCE = 2150;
+
+// StartForwardAccelForce(factor, baseForward, levelForward = 2150).
+// Single-precision IEEE-754 float32 analytical start boost force:
+//   startForce = f32(f32(levelForward * factor) + f32(kartForward / factor))
+// where kartForward = f32(baseForward) - f32(levelForward).
+// Absent/<=0 factor defaults to 1.0f, returning exact f32(baseForward).
+export function startForwardAccelForce(
+  factor,
+  baseForward,
+  levelForward = REKART_PHYS_S7_FORWARD_ACCEL_FORCE,
+) {
+  if (!(baseForward > 0)) return Math.fround(baseForward);
+  const f = factor > 0 ? Math.fround(factor) : 1.0;
+  if (f === 1) return Math.fround(baseForward);
+  const lf = Math.fround(levelForward);
+  const kf = Math.fround(Math.fround(baseForward) - lf);
+  return Math.fround(Math.fround(lf * f) + Math.fround(kf / f));
 }
 
 // Drift-gauge producer step.

@@ -469,6 +469,18 @@ export async function createSession() {
   assert.strictEqual(primaryOverride.vehicleSpec.capabilities.dualBoostAuto, false);
   assert.strictEqual(primaryOverride.vehicleSpec.capabilities.chargerEligible, true);
   near(primaryOverride.vehicleSpec.geometry.halfHeight, 0.7, 1e-5, "halfHeight matches 0.7 * f220");
+  // Adapter-owned caller contract: kart speedSlotCapacity applied on init AND re-applied after reset.
+  assert.strictEqual(
+    primaryOverride.backend._itemInventoryMax(),
+    3,
+    "adapter init must apply kart speedSlotCapacity to core"
+  );
+  primaryOverride.reset({ immediateRelease: true });
+  assert.strictEqual(
+    primaryOverride.backend._itemInventoryMax(),
+    3,
+    "adapter reset must re-apply kart speedSlotCapacity after core reset"
+  );
   primaryOverride.dispose();
 
   const p0 = primary.reset({ immediateRelease: true });
@@ -546,6 +558,20 @@ export async function createSession() {
   assert.strictEqual(sawDriftSlip, true, "expected driftSlipActive=true during high-speed drift");
   assert.strictEqual(sawGaugePending, true, "expected driftGaugePending > 0 during high-speed drift");
   assert.strictEqual(sawGaugeCommitted, true, "expected driftGaugeCommitted > 0 after exiting drift");
+
+  // 7b. Adapter owns the frame-level gauge grant/spend before step:
+  //     callers never invoke backend.grantGaugeItem() directly.
+  primary.reset({ immediateRelease: true });
+  const seedRes = primary.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+  assert.strictEqual(seedRes.ok, true, "seedGauge(full) must succeed");
+  const autoGranted = primary.step(32, bits.UP);
+  assert.strictEqual(autoGranted.nitroSlots, 1, "step() must auto-grant full gauge into one nitro slot");
+  const autoConsumed = primary.step(32, bits.UP | bits.CTRL);
+  assert.strictEqual(autoConsumed.nitroSlots, 0, "Ctrl must consume the adapter-granted nitro slot");
+  assert.ok(
+    autoConsumed.boostActive || autoConsumed.boostRemainingMs > 0,
+    "adapter-granted nitro must activate boost when Ctrl is pressed"
+  );
 
   primary.dispose();
 
@@ -717,8 +743,6 @@ export async function createSession() {
     else if (i >= 75 && i < 78) mask = 0;
     else if (i >= 85 && i < 95) mask = bits.UP | bits.CTRL;
     else if (i >= 100 && i < 112) mask = bits.UP | bits.EXCEED_X;
-    engFast.backend.grantGaugeItem();
-    engSlow.backend.grantGaugeItem();
     const ff = engFast.step(32, mask);
     const fs_ = engSlow.step(32, mask, { forceFullStep: true });
     assert.deepStrictEqual(ff, fs_, `fast vs forceFullStep bit-exact mismatch at step ${i}`);
@@ -758,8 +782,782 @@ export async function createSession() {
 
   withRailAndObs.dispose();
 
+  // 9. Adapter-owned unified 1 s respawn sequencer (fall -> reset lock -> course element restore).
+  //    No caller reset/respawn orchestration is involved.
+  const respawnWorldGraph = {
+    startElementId: 0,
+    elements: [
+      {
+        id: 0,
+        next: [1],
+        prev: [1],
+        name: "straight",
+        path: [
+          [0, 100, 0, 0, -1, 0, 0, 0, 1],
+          [0, 0, 0, 0, -1, 0, 0, 0, 1],
+        ],
+      },
+      {
+        id: 1,
+        next: [0],
+        prev: [0],
+        name: "straight",
+        path: [
+          [0, 0, 0, 0, 1, 0, 0, 0, 1],
+          [0, 100, 0, 0, 1, 0, 0, 0, 1],
+        ],
+      },
+    ],
+  };
+  const respawnEngine = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "arena_floor_rail",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        worldCourseGraph: respawnWorldGraph,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  await respawnEngine.init();
+  respawnEngine.reset({ immediateRelease: true });
+  // Accumulate drift gauge pending > 0 so the respawn restore frame can verify
+  // both committed and pending fallback fields (backend.respawn clears _lastStep).
+  for (let i = 0; i < 40; i += 1) respawnEngine.step(32, bits.UP);
+  for (let i = 0; i < 20; i += 1) {
+    respawnEngine.step(32, bits.UP | bits.LEFT | bits.SHIFT);
+  }
+  const preRespawnFrame = respawnEngine.snapshot();
+  assert.ok(
+    preRespawnFrame.driftGaugePending > 0,
+    `expected pending drift gauge > 0 before respawn, got ${preRespawnFrame.driftGaugePending}`
+  );
+  const warpBelow = respawnEngine.backend.warpPose(
+    {
+      position: [0, 100, -100],
+      orientation: [1, 0, 0, 0],
+      right: [1, 0, 0],
+      up: [0, 0, 1],
+      forward: [0, -1, 0],
+    },
+    { zeroVel: true }
+  );
+  assert.strictEqual(warpBelow.ok, true, "warpPose below fall threshold must apply");
+  const autoResetValues = [];
+  const lockCalls = [];
+  const originalSetAutoResetEnabled = respawnEngine.backend.setAutoResetEnabled;
+  respawnEngine.backend.setAutoResetEnabled = (enabled) => {
+    autoResetValues.push(Boolean(enabled));
+    return typeof originalSetAutoResetEnabled === "function"
+      ? originalSetAutoResetEnabled.call(respawnEngine.backend, enabled)
+      : false;
+  };
+  const originalSetResetLock = respawnEngine.backend.setResetLock;
+  respawnEngine.backend.setResetLock = (enabled) => {
+    lockCalls.push(Boolean(enabled));
+    return typeof originalSetResetLock === "function"
+      ? originalSetResetLock.call(respawnEngine.backend, enabled)
+      : false;
+  };
+  const falling = respawnEngine.step(32, bits.UP);
+  assert.ok(falling.position[2] < -5, "kart must be below fall respawn Z");
+  assert.strictEqual(
+    respawnEngine.isRespawnLocked(),
+    true,
+    "fall below course must trigger adapter-owned 1 s respawn lock"
+  );
+  assert.strictEqual(lockCalls.includes(true), true, "respawn trigger must lock core motion");
+  respawnEngine.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+  const lockedFrame = respawnEngine.step(32, bits.UP | bits.CTRL);
+  nearVec(
+    lockedFrame.position,
+    falling.position,
+    1e-6,
+    "respawn lock must block stage input motion"
+  );
+  assert.strictEqual(
+    lockedFrame.nitroSlots,
+    0,
+    "adapter must suppress frame grant while respawn lock suppresses stage actions"
+  );
+  assert.strictEqual(
+    autoResetValues.includes(true),
+    true,
+    "adapter must enable core auto-reset during an active race frame"
+  );
+  let restoredFrame = null;
+  let lockedSteps = 1; // the lockedFrame step above
+  for (let i = 0; i < 40; i += 1) {
+    const wasLocked = respawnEngine.isRespawnLocked();
+    const f = respawnEngine.step(32, 0);
+    if (wasLocked) lockedSteps += 1;
+    if (!respawnEngine.isRespawnLocked()) {
+      restoredFrame = f;
+      break;
+    }
+  }
+  assert.ok(restoredFrame, "respawn lock must complete and restore a course element pose");
+  assert.strictEqual(lockedSteps, 32, "respawn lock must last ~1000 ms (32 x 32 ms steps)");
+  assert.strictEqual(lockCalls[lockCalls.length - 1], false, "respawn restore must release core lock");
+  nearVec(restoredFrame.position, [0, 99.9, 0], 1e-3, "adapter respawn restores computeCourseRespawnPose");
+  near(
+    restoredFrame.driftGauge,
+    demoKart.runtime.driftMaxGauge,
+    1e-3,
+    "respawn restore frame must preserve driftGauge"
+  );
+  near(
+    restoredFrame.driftGaugeCommitted,
+    demoKart.runtime.driftMaxGauge,
+    1e-3,
+    "respawn restore frame must preserve driftGaugeCommitted even while backend._lastStep is cleared"
+  );
+  near(
+    restoredFrame.driftGaugePending,
+    preRespawnFrame.driftGaugePending,
+    1e-3,
+    "respawn restore frame must preserve driftGaugePending even while backend._lastStep is cleared"
+  );
+
+  // stepOpts.finished while respawnLocked must immediately cancel lock and never call respawn().
+  respawnEngine.reset({ immediateRelease: true });
+  assert.strictEqual(
+    respawnEngine.backend.warpPose(
+      {
+        position: [0, 100, -100],
+        orientation: [1, 0, 0, 0],
+        right: [1, 0, 0],
+        up: [0, 0, 1],
+        forward: [0, -1, 0],
+      },
+      { zeroVel: true }
+    ).ok,
+    true,
+    "warpPose for finished-cancel test must apply"
+  );
+  respawnEngine.step(32, bits.UP);
+  assert.strictEqual(respawnEngine.isRespawnLocked(), true, "fall must arm respawn lock before finish");
+  let respawnCallsAfterFinish = 0;
+  const originalRespawnFn = respawnEngine.backend.respawn.bind(respawnEngine.backend);
+  respawnEngine.backend.respawn = (pose) => {
+    respawnCallsAfterFinish += 1;
+    return originalRespawnFn(pose);
+  };
+  lockCalls.length = 0;
+  respawnEngine.step(32, bits.UP, { finished: true });
+  assert.strictEqual(
+    respawnEngine.isRespawnLocked(),
+    false,
+    "stepOpts.finished must immediately cancel active respawn lock"
+  );
+  assert.strictEqual(
+    respawnEngine.backend.resetLock(),
+    false,
+    "stepOpts.finished must immediately clear core reset lock"
+  );
+  assert.strictEqual(lockCalls[lockCalls.length - 1], false, "cancel must call setResetLock(false)");
+  for (let i = 0; i < 40; i += 1) {
+    respawnEngine.step(32, bits.UP, { finished: true });
+  }
+  assert.strictEqual(
+    respawnCallsAfterFinish,
+    0,
+    "stepOpts.finished must never execute backend.respawn() after race finish"
+  );
+
+  // Restore failure must fail closed (release lock after 1 s and never re-enter an endless lock loop).
+  respawnEngine.reset({ immediateRelease: true });
+  assert.strictEqual(
+    respawnEngine.backend.warpPose(
+      {
+        position: [0, 100, -100],
+        orientation: [1, 0, 0, 0],
+        right: [1, 0, 0],
+        up: [0, 0, 1],
+        forward: [0, -1, 0],
+      },
+      { zeroVel: true }
+    ).ok,
+    true,
+    "warpPose for restore-failure test must apply"
+  );
+  respawnEngine.backend.respawn = () => ({ ok: false, status: "injected-fail" });
+  respawnEngine.step(32, bits.UP);
+  assert.strictEqual(respawnEngine.isRespawnLocked(), true, "fall must trigger lock before failed restore");
+  let sawUnlockAfterFail = false;
+  let relockedAfterFail = false;
+  for (let i = 0; i < 50; i += 1) {
+    respawnEngine.step(32, bits.UP);
+    if (!respawnEngine.isRespawnLocked()) sawUnlockAfterFail = true;
+    else if (sawUnlockAfterFail) relockedAfterFail = true;
+  }
+  assert.strictEqual(sawUnlockAfterFail, true, "failed restore must release respawn lock");
+  assert.strictEqual(relockedAfterFail, false, "failed restore must not re-enter endless lock loop");
+  assert.strictEqual(respawnEngine.backend.resetLock(), false, "failed restore must clear core reset lock");
+  respawnEngine.backend.respawn = originalRespawnFn;
+
+  // Post-finish / stepOpts.finished must block grant and disable auto-reset.
+  respawnEngine.reset({ immediateRelease: true });
+  autoResetValues.length = 0;
+  let grantCalls = 0;
+  const originalGrant = respawnEngine.backend.grantGaugeItem.bind(respawnEngine.backend);
+  respawnEngine.backend.grantGaugeItem = () => {
+    grantCalls += 1;
+    return originalGrant();
+  };
+  respawnEngine.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+  respawnEngine.step(32, bits.UP, { finished: true });
+  assert.strictEqual(grantCalls, 0, "stepOpts.finished must suppress frame grant");
+  assert.strictEqual(
+    autoResetValues[autoResetValues.length - 1],
+    false,
+    "stepOpts.finished must disable auto-reset"
+  );
+  respawnEngine.dispose();
+
+  // Deep-floor track with non-zero groundZ: fall threshold must follow the
+  // actual lowest world road point (bug: computeCourseFloorZ({worldGraph}) -> 0).
+  const deepFloorGraph = {
+    startElementId: 0,
+    elements: [
+      {
+        id: 0,
+        next: [1],
+        prev: [1],
+        name: "straight",
+        path: [
+          [0, 100, -17.12, 0, -1, 0, 0, 0, 1],
+          [0, 0, -17.12, 0, -1, 0, 0, 0, 1],
+        ],
+      },
+      {
+        id: 1,
+        next: [0],
+        prev: [0],
+        name: "straight",
+        path: [
+          [0, 0, -17.12, 0, 1, 0, 0, 0, 1],
+          [0, 100, -17.12, 0, 1, 0, 0, 0, 1],
+        ],
+      },
+    ],
+  };
+  const deepFloorEngine = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "arena_floor_rail",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 12, mirrorX: false },
+        worldCourseGraph: deepFloorGraph,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  await deepFloorEngine.init();
+  deepFloorEngine.reset({ immediateRelease: true });
+  const warpAboveThreshold = deepFloorEngine.backend.warpPose(
+    {
+      position: [0, 100, -20],
+      orientation: [1, 0, 0, 0],
+      right: [1, 0, 0],
+      up: [0, 0, 1],
+      forward: [0, -1, 0],
+    },
+    { zeroVel: true }
+  );
+  assert.strictEqual(warpAboveThreshold.ok, true, "deepFloor warp above threshold");
+  deepFloorEngine.step(32, 0);
+  assert.strictEqual(
+    deepFloorEngine.isRespawnLocked(),
+    false,
+    "valid deep road (-20) above -22.12 world floor threshold must not trigger fall"
+  );
+  const warpBelowThreshold = deepFloorEngine.backend.warpPose(
+    {
+      position: [0, 100, -23],
+      orientation: [1, 0, 0, 0],
+      right: [1, 0, 0],
+      up: [0, 0, 1],
+      forward: [0, -1, 0],
+    },
+    { zeroVel: true }
+  );
+  assert.strictEqual(warpBelowThreshold.ok, true, "deepFloor warp below threshold");
+  deepFloorEngine.step(32, 0);
+  assert.strictEqual(
+    deepFloorEngine.isRespawnLocked(),
+    true,
+    "fall must trigger below actual world floor - 5 m (-22.12)"
+  );
+  deepFloorEngine.dispose();
+
+  // 10. Adapter-owned deferred `warpnext` (3000 ms block -> teleport + warpPose failure recovery).
+  const warpWorldGraph = {
+    startElementId: 0,
+    elements: [
+      {
+        id: 0,
+        next: [1],
+        prev: [1],
+        name: "warpnext",
+        path: [
+          [0, 100, 0, 0, -1, 0, 0, 0, 1],
+          [0, 80, 0, 0, -1, 0, 0, 0, 1],
+        ],
+      },
+      {
+        id: 1,
+        next: [0],
+        prev: [0],
+        name: "straight",
+        path: [
+          [0, 50, 0, 0, -1, 0, 0, 0, 1],
+          [0, 0, 0, 0, -1, 0, 0, 0, 1],
+        ],
+      },
+      {
+        id: 2,
+        next: [1],
+        prev: [1],
+        name: "warpnext",
+        path: [
+          [0, 100, 0, 0, -1, 0, 0, 0, 1],
+          [0, 80, 0, 0, -1, 0, 0, 0, 1],
+        ],
+      },
+    ],
+  };
+  const warpEngine = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "arena_floor_rail",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        worldCourseGraph: warpWorldGraph,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  await warpEngine.init();
+  warpEngine.reset({ immediateRelease: true });
+  const origWarpCurEl = warpEngine.backend.currentCourseElement.bind(warpEngine.backend);
+  let injectWarpEl = true;
+  let injectWarpElementId = 0;
+  warpEngine.backend.currentCourseElement = () =>
+    (injectWarpEl ? injectWarpElementId : origWarpCurEl());
+  warpEngine.step(32, bits.UP);
+  injectWarpEl = false;
+  assert.strictEqual(warpEngine.isWarpBlockingAction(), true, "warpnext must enter blocking phase");
+  warpEngine.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+  const warpLockedFrame = warpEngine.step(32, bits.UP | bits.CTRL);
+  assert.strictEqual(warpLockedFrame.nitroSlots, 0, "warpnext blocking phase must suppress grant");
+  let teleportedFrame = null;
+  for (let i = 0; i < 100; i += 1) {
+    const wasBlocking = warpEngine.isWarpBlockingAction();
+    const f = warpEngine.step(32, bits.UP);
+    if (wasBlocking && !warpEngine.isWarpBlockingAction()) {
+      teleportedFrame = f;
+      break;
+    }
+  }
+  assert.ok(teleportedFrame, "deferred warpnext must teleport and release blocking phase at 3000 ms");
+  nearVec(teleportedFrame.position, [0, 50.2, 0], 1e-3, "deferred warpnext must apply target warp pose");
+  let postWarpMaxSpd = 0;
+  for (let i = 0; i < 15; i += 1) {
+    const f = warpEngine.step(32, bits.UP);
+    if (f.speedKmh > postWarpMaxSpd) postWarpMaxSpd = f.speedKmh;
+  }
+  assert.ok(postWarpMaxSpd > 20, `post-warp throttle must accelerate (got ${postWarpMaxSpd} km/h)`);
+
+  // Warp failure fallback: failed warpPose resets sequencer and clears locks.
+  // Also verify active warp cancellation on stepOpts.finished.
+  warpEngine.reset({ immediateRelease: true });
+  injectWarpEl = true;
+  warpEngine.step(32, bits.UP);
+  injectWarpEl = false;
+  assert.strictEqual(warpEngine.isWarpBlockingAction(), true, "finished-cancel setup warp must block");
+  warpEngine.step(32, bits.UP, { finished: true });
+  assert.strictEqual(
+    warpEngine.isWarpBlockingAction(),
+    false,
+    "stepOpts.finished must cancel an active warpnext sequencer"
+  );
+  warpEngine.reset({ immediateRelease: true });
+  injectWarpEl = true;
+  warpEngine.step(32, bits.UP);
+  injectWarpEl = false;
+  assert.strictEqual(warpEngine.isWarpBlockingAction(), true, "re-triggered warpnext must block");
+  const origWarpPose = warpEngine.backend.warpPose.bind(warpEngine.backend);
+  warpEngine.backend.warpPose = () => ({ ok: false, status: "injected-fail" });
+  for (let i = 0; i < 100; i += 1) {
+    warpEngine.step(32, bits.UP);
+  }
+  assert.strictEqual(warpEngine.isWarpBlockingAction(), false, "failed warpPose must reset warp sequencer");
+  warpEngine.backend.warpPose = origWarpPose;
+  let recoveryMaxSpd = 0;
+  for (let i = 0; i < 15; i += 1) {
+    const f = warpEngine.step(32, bits.UP);
+    if (f.speedKmh > recoveryMaxSpd) recoveryMaxSpd = f.speedKmh;
+  }
+  assert.ok(recoveryMaxSpd > 20, `post-warp-failure throttle must accelerate after lock clear (got ${recoveryMaxSpd} km/h)`);
+  // If the failed warp had NOT reset the sequencer, it would be in phase 4 at
+  // ~3.2 s and this fresh trigger on another warp element would be ignored
+  // until 4.0 s; reset allows it immediately.
+  injectWarpEl = true;
+  injectWarpElementId = 2;
+  warpEngine.step(32, bits.UP);
+  injectWarpEl = false;
+  assert.strictEqual(
+    warpEngine.isWarpBlockingAction(),
+    true,
+    "failed warpPose must reset warp sequencer so a fresh trigger blocks immediately"
+  );
+  warpEngine.dispose();
+
+  // 11. Official t_{i-1} obstacle clock (movable pre-step, obstacles post-step) + zero observer effect.
+  const animatedObsData = {
+    version: 2,
+    staticMeshIndices: [],
+    geometries: [
+      {
+        positions: [0, 0, 0, 4, 0, 0, 0, 4, 0],
+        indices: [0, 1, 2],
+      },
+      {
+        positions: [0, 0, 0, 4, 0, 0, 0, 4, 0],
+        indices: [0, 1, 2],
+      },
+    ],
+    obstacles: [
+      {
+        name: "anim_obs",
+        animated: true,
+        durationMs: 1000,
+        root: {
+          kind: "node",
+          name: "anim_obs_root",
+          transform: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+          anim: {
+            speed: 1,
+            durationMs: 1000,
+            trans: { kind: 1, keys: [0, 0, 0, 10, 1000, 0, 0, 110] },
+            rot: null,
+            scale: null,
+          },
+          children: [
+            {
+              kind: "mesh",
+              name: "anim_obs_mesh",
+              geoId: 0,
+              collidable: true,
+              visible: true,
+              transform: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+            },
+          ],
+        },
+      },
+      {
+        name: "anim_movable_deck",
+        source: "scene",
+        animated: true,
+        durationMs: 1000,
+        root: {
+          kind: "node",
+          name: "anim_deck_root",
+          transform: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+          anim: {
+            speed: 1,
+            durationMs: 1000,
+            trans: { kind: 1, keys: [0, 0, 0, 20, 1000, 0, 0, 120] },
+            rot: null,
+            scale: null,
+          },
+          children: [
+            {
+              kind: "mesh",
+              name: "anim_deck_mesh",
+              geoId: 1,
+              collidable: false,
+              visible: true,
+              transform: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const makeObsClockEngine = () =>
+    arenaMod.createArenaEngine({
+      engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: wasmSha,
+      backendContext: {
+        purpose: "product",
+        wasmBytes,
+        sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+        expected: { sha256: wasmSha },
+        kart: {
+          id: "demo_kart",
+          core: demoKart.core,
+          runtime: demoKart.runtime,
+          geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+        },
+        track: {
+          id: "arena_floor_rail",
+          ktkzBytes: floor.ktkzBytes,
+          sidecarBytes: floor.sidecarBytes,
+          railBlobBytes,
+          obsData: animatedObsData,
+          movableTrackMeshes: { anim_deck_mesh: 0 },
+          transform: { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
+          startPose,
+        },
+        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        ground: { enabled: true },
+        race: { lapCount: 2 },
+      },
+    });
+  const obsClean = await makeObsClockEngine();
+  const obsQueried = await makeObsClockEngine();
+  await obsClean.init();
+  await obsQueried.init();
+  obsClean.reset({ immediateRelease: true });
+  obsQueried.reset({ immediateRelease: true });
+  const clockLog = [];
+  const origSetMov = obsClean.backend.setMovableTrackTriangles.bind(obsClean.backend);
+  const origSetObs = obsClean.backend.setGroundObstacles.bind(obsClean.backend);
+  const origStepFast = obsClean.backend.stepFast.bind(obsClean.backend);
+  const origStepFull = obsClean.backend.step.bind(obsClean.backend);
+  obsClean.backend.setMovableTrackTriangles = (tris, vel, idx, cnt) => {
+    clockLog.push({
+      op: "movable",
+      z: tris ? tris[2] : null,
+      vz: vel ? vel[2] : null,
+    });
+    return origSetMov(tris, vel, idx, cnt);
+  };
+  obsClean.backend.setGroundObstacles = (tris, cnt, meta, vf) => {
+    clockLog.push({
+      op: "obstacles",
+      z: tris ? tris[2] : null,
+      vz: meta ? meta[2] : null,
+    });
+    return origSetObs(tris, cnt, meta, vf);
+  };
+  obsClean.backend.stepFast = (...a) => {
+    clockLog.push({ op: "step" });
+    return origStepFast(...a);
+  };
+  obsClean.backend.step = (...a) => {
+    clockLog.push({ op: "step" });
+    return origStepFull(...a);
+  };
+  const expectedT = [0, 32, 64, 96];
+  for (let k = 0; k < expectedT.length; k += 1) {
+    clockLog.length = 0;
+    const fClean = obsClean.step(32, bits.UP);
+    const fQueried = obsQueried.step(32, bits.UP);
+    const dyn = obsQueried.getDynamicWorld({ includeObstacleTriangles: true });
+    obsQueried.getQueryEngine();
+    assert.deepStrictEqual(
+      clockLog.map((e) => e.op),
+      ["movable", "step", "obstacles"],
+      `step ${k}: movable must run BEFORE step and obstacles AFTER step`
+    );
+    const tPrev = expectedT[k];
+    const expMovZ = 20 + tPrev * 0.1;
+    const expObsZ = 10 + tPrev * 0.1;
+    near(clockLog[0].z, expMovZ, 1e-4, `step ${k}: movable must evaluate at t_{i-1}=${tPrev} ms`);
+    near(clockLog[2].z, expObsZ, 1e-4, `step ${k}: obstacles must evaluate at t_{i-1}=${tPrev} ms`);
+    if (k === 0) {
+      near(clockLog[0].vz, 0, 1e-4, "step 0: movable velocity at t=0 must be 0");
+      near(clockLog[2].vz, 0, 1e-4, "step 0: obstacle velocity at t=0 must be 0");
+    } else {
+      near(clockLog[0].vz, 100, 1e-2, `step ${k}: movable centroid velocity must match 100 m/s`);
+      near(clockLog[2].vz, 100, 1e-2, `step ${k}: obstacle centroid velocity must match 100 m/s`);
+    }
+    assert.strictEqual(dyn.timeMs, tPrev, `step ${k}: getDynamicWorld().timeMs must match physics eval t_{i-1}=${tPrev}`);
+    assert.deepStrictEqual(
+      Array.from(obsQueried.obstacleRuntime.collidableTriangles),
+      Array.from(obsClean.obstacleRuntime.collidableTriangles),
+      `step ${k}: getDynamicWorld must not mutate obstacle triangles`
+    );
+    assert.deepStrictEqual(
+      Array.from(obsQueried.obstacleRuntime.collidableTriangleMeta),
+      Array.from(obsClean.obstacleRuntime.collidableTriangleMeta),
+      `step ${k}: getDynamicWorld must not mutate obstacle velocities`
+    );
+    assert.deepStrictEqual(
+      Array.from(obsQueried.obstacleRuntime.movableTrackVel),
+      Array.from(obsClean.obstacleRuntime.movableTrackVel),
+      `step ${k}: getDynamicWorld must not mutate movable velocities`
+    );
+    assert.deepStrictEqual(fQueried.position, fClean.position, `step ${k}: zero observer effect on kart position`);
+    assert.deepStrictEqual(fQueried.velocity, fClean.velocity, `step ${k}: zero observer effect on kart velocity`);
+  }
+  obsClean.dispose();
+  obsQueried.dispose();
+
+  // 12. Single source of truth `resolveArenaCarResetOptions` contract + live startBoost & fast-path rail invariant.
+  const dummyPose = { position: [1, 2, 3], orientation: [1, 0, 0, 0] };
+  assert.deepStrictEqual(
+    arenaMod.resolveArenaCarResetOptions({ startPose: dummyPose, fromByoaPack: true }),
+    { startPose: dummyPose, standingGoTemplate: true, seedStartLine: true },
+    "BYOA pack primary reset must default to standingGoTemplate + seedStartLine"
+  );
+  assert.deepStrictEqual(
+    arenaMod.resolveArenaCarResetOptions({ startPose: dummyPose, fromByoaPack: true, standingStart: false }),
+    { startPose: dummyPose, immediateRelease: true },
+    "explicit standingStart=false must select immediateRelease"
+  );
+  assert.deepStrictEqual(
+    arenaMod.resolveArenaCarResetOptions({ startPose: dummyPose, fromByoaPack: false }),
+    { startPose: dummyPose, immediateRelease: true },
+    "synthetic non-BYOA floor reset must use immediateRelease"
+  );
+  assert.deepStrictEqual(
+    arenaMod.resolveArenaCarResetOptions({ fromByoaPack: true }),
+    { standingGoTemplate: true, seedStartLine: true },
+    "omitted startPose must not inject undefined startPose"
+  );
+  assert.strictEqual(
+    arenaMod.resolveArenaCarResetOptions({
+      engineId: arenaMod.ARENA_ENGINE_IDS.SECONDARY,
+      startPose: dummyPose,
+      fromByoaPack: true,
+    }),
+    dummyPose,
+    "secondary engine reset must return startPose directly"
+  );
+
+  // Official standing-start startBoost invariant with official course rail (`hasOfficialCourseGraph`):
+  // standingGoTemplate + seedStartLine arms go_ms=4, seeds lap=1 at GO without double-advancing on step 1,
+  // enables `stepFast`, and matches `forceFullStep: true` at 0-ULP across 175 steps.
+  const makeSbEngine = () =>
+    arenaMod.createArenaEngine({
+      engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: wasmSha,
+      backendContext: {
+        purpose: "product",
+        wasmBytes,
+        sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+        expected: { sha256: wasmSha },
+        kart: {
+          id: "demo_kart",
+          core: demoKart.core,
+          runtime: demoKart.runtime,
+          geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+        },
+        track: {
+          id: "arena_floor_startboost",
+          ktkzBytes: floor.ktkzBytes,
+          sidecarBytes: floor.sidecarBytes,
+          railBlobBytes,
+          startPose,
+        },
+        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        ground: { enabled: true },
+        race: { lapCount: 2 },
+      },
+    });
+  const sbEng = await makeSbEngine();
+  const sbEngFull = await makeSbEngine();
+  await sbEng.init({ stepDtMs: 8 });
+  await sbEngFull.init({ stepDtMs: 8 });
+  const sbResetOpts = arenaMod.resolveArenaCarResetOptions({
+    startPose,
+    fromByoaPack: true,
+    standingStart: true,
+  });
+  const sbInit = sbEng.reset(sbResetOpts);
+  const sbInitFull = sbEngFull.reset(sbResetOpts);
+  assert.strictEqual(sbInit.timeMs, 0, "standing-GO reset must publish raceTimeMs=0");
+  assert.strictEqual(sbInit.lap, 1, "standing-GO seedStartLine on rail track must seed lap=1 at GO");
+  assert.deepStrictEqual(sbInit.position, sbInitFull.position);
+  const sbStep1 = sbEng.step(8, bits.UP);
+  const sbStep1Full = sbEngFull.step(8, bits.UP, { forceFullStep: true });
+  assert.strictEqual(sbStep1.timeMs, 8, "first 8 ms step after standing-GO must advance raceTimeMs to 8");
+  assert.strictEqual(sbStep1.lap, 1, "step 1 after seedStartLine must stay on lap=1 (no double start-line advance)");
+  assert.strictEqual(sbStep1.boostActive, true, "pressing UP at GO under standingGoTemplate must fire official startBoost");
+  assert.deepStrictEqual(sbStep1.position, sbStep1Full.position, "standing-GO step 1 stepFast must match forceFullStep 0-ULP");
+  assert.deepStrictEqual(sbStep1.velocity, sbStep1Full.velocity, "standing-GO step 1 velocity must match forceFullStep 0-ULP");
+  let sbLast = sbStep1;
+  let sbLastFull = sbStep1Full;
+  for (let s = 1; s < 175; s += 1) {
+    sbLast = sbEng.step(8, bits.UP);
+    sbLastFull = sbEngFull.step(8, bits.UP, { forceFullStep: true });
+  }
+  assert.deepStrictEqual(sbLast.position, sbLastFull.position, "standing-GO step 175 stepFast must match forceFullStep 0-ULP");
+  assert.deepStrictEqual(sbLast.velocity, sbLastFull.velocity, "standing-GO step 175 velocity must match forceFullStep 0-ULP");
+  assert.strictEqual(sbLast.lap, sbLastFull.lap);
+  const immInit = sbEng.reset(
+    arenaMod.resolveArenaCarResetOptions({ startPose, fromByoaPack: false, standingStart: true })
+  );
+  assert.strictEqual(immInit.timeMs, 0);
+  const immStep1 = sbEng.step(8, bits.UP);
+  assert.strictEqual(immStep1.boostActive, false, "immediateRelease must not trigger startBoost");
+  let immLast = immStep1;
+  for (let s = 1; s < 175; s += 1) immLast = sbEng.step(8, bits.UP);
+  assert.ok(
+    sbLast.speedKmh > immLast.speedKmh + 30,
+    `standing-GO startBoost speed at 1.4s (${sbLast.speedKmh.toFixed(2)}) must exceed immediateRelease (${immLast.speedKmh.toFixed(2)}) by >30 km/h`
+  );
+  sbEng.dispose();
+  sbEngFull.dispose();
+
   console.log(
-    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + queries + rail/obstacles, separate leaderboards)"
+    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext + t_{i-1} obstacle clock + standing-GO startBoost + queries + rail/obstacles, separate leaderboards)"
   );
 }
 

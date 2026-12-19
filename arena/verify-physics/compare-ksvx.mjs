@@ -34,7 +34,9 @@ import {
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
   createArenaEngine,
+  resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
 import {
   loadByoaTrackRuntime,
   resolveByoaKartSpec,
@@ -312,6 +314,14 @@ export async function rolloutEngineFromKsvx({
     ? referenceDoc.laps
     : Number(track.laps) || 2;
   const standingStart = Boolean(referenceDoc.meta && referenceDoc.meta.standingStart === true);
+  const startForceOverrideRaw =
+    referenceDoc.meta && referenceDoc.meta.startForwardAccelForce !== undefined
+      ? Number(referenceDoc.meta.startForwardAccelForce)
+      : NaN;
+  const startForceOverride =
+    Number.isFinite(startForceOverrideRaw) && startForceOverrideRaw > 0
+      ? Math.fround(startForceOverrideRaw)
+      : null;
   const query = resolveQueryContext(referenceDoc.meta, track.fromByoaPack);
   const slotCapacity =
     Number.isInteger(kart.speedSlotCapacity) && kart.speedSlotCapacity >= 1
@@ -362,6 +372,29 @@ export async function rolloutEngineFromKsvx({
           lapCount,
         },
         query,
+        ...(startForceOverride !== null
+          ? {
+              callerData: { RESERVED_CONFIG_2: startForceOverride },
+              callerDataProvider: (frame) => {
+                const snap =
+                  frame && frame.previousSnapshot
+                    ? frame.previousSnapshot
+                    : {
+                        right: Array.isArray(startPose.right) ? startPose.right : [-1, 0, 0],
+                        up: Array.isArray(startPose.up) ? startPose.up : [0, 0, 1],
+                        forward: Array.isArray(startPose.forward) ? startPose.forward : [0, 1, 0],
+                        velocity: Array.isArray(startPose.velocity) ? startPose.velocity : [0, 0, 0],
+                        speed: 0,
+                        grounded: true,
+                      };
+                const mapped = legacySnapshotToCallerData(snap);
+                if (!mapped || mapped.ok === false) {
+                  return { ok: false, reason: (mapped && mapped.reason) || "caller-data-invalid" };
+                }
+                return { ok: true, data: mapped };
+              },
+            }
+          : {}),
         ground: { enabled: true },
         race: { lapCount },
       },
@@ -391,20 +424,17 @@ export async function rolloutEngineFromKsvx({
 
   try {
     await engine.init({ stepDtMs: initStepDtMs });
-    if (engineId === ARENA_ENGINE_IDS.PRIMARY && engine.backend && typeof engine.backend.setItemInventoryMax === "function") {
-      engine.backend.setItemInventoryMax(slotCapacity);
-    }
     if (engineId !== ARENA_ENGINE_IDS.PRIMARY) {
       await engine.loadTrack(track);
       await engine.loadKart({ id: String(resolvedKartId || kart.id || "demo_kart"), ...kart });
     }
     const startTMs = referenceCar.frames[0] ? referenceCar.frames[0][0] : 0;
-    const resetOpts =
-      engineId === ARENA_ENGINE_IDS.PRIMARY
-        ? standingStart
-          ? { startPose, standingGoTemplate: true, seedStartLine: true }
-          : { startPose, immediateRelease: true }
-        : startPose;
+    const resetOpts = resolveArenaCarResetOptions({
+      engineId,
+      startPose,
+      fromByoaPack: true,
+      standingStart,
+    });
     const frame0 = engine.reset(resetOpts);
     const frame0Mask = referenceCar.frames[0] ? referenceCar.frames[0][12] : 0;
     const frames = [frameObjectToKsvxTuple(frame0, frame0Mask, startTMs)];
@@ -441,9 +471,6 @@ export async function rolloutEngineFromKsvx({
               if ((stepMask & KSVX_CONTROL_BITS.CTRL) && prevItems <= 0) {
                 stepMask &= ~KSVX_CONTROL_BITS.CTRL;
               }
-            }
-            if (typeof engine.backend.grantGaugeItem === "function") {
-              engine.backend.grantGaugeItem();
             }
           }
           nextFrame = hasStepEvents

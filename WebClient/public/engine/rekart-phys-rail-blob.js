@@ -1,12 +1,15 @@
 /*
  * REKART_PHYS modern core -- RailGateBlob JS writer/parser (ABI 7).  The default
  * product blob is the official v3 target-gate graph (v4 when a per-edge
- * override is present); the v2 graph is the explicit
+ * override is present, v5 when the graph carries additive runtime element+4
+ * id fields); the v2 graph is the explicit
  * `railProxy=1` manual nearest/stay fallback, and v1 is the no-graph state-0
  * form.  v4 adds an optional per-edge gate override table: the v8
  * sidecar `edgeBinding: "target-gate"` tests the target element's gate for
  * every edge, while `graphVersion: 9` elements may carry
- * `edgeGates.next/prev` aligned with the edge list.  v1/v2/v3 remain readable.
+ * `edgeGates.next/prev` aligned with the edge list.  v5 keeps the v4 header
+ * and appends a 12-byte-per-element runtime table in reserved header bytes
+ * 108..124.  v1/v2/v3/v4 remain readable.
  *
  * This module is representation logic only: it serialises the authored
  * `rail-polyline.json` v8 entry data into the versioned flat blob consumed by
@@ -35,6 +38,7 @@ export const REKART_PHYS_RAIL_BLOB_VERSION = 1;
 export const REKART_PHYS_RAIL_BLOB_VERSION_V2 = 2;
 export const REKART_PHYS_RAIL_BLOB_VERSION_V3 = 3;
 export const REKART_PHYS_RAIL_BLOB_VERSION_V4 = 4;
+export const REKART_PHYS_RAIL_BLOB_VERSION_V5 = 5;
 export const REKART_PHYS_RAIL_BLOB_MAGIC = 0x31544752; /* "RGT1" */
 export const REKART_PHYS_RAIL_BLOB_HEADER_BYTES = 64;
 export const REKART_PHYS_RAIL_BLOB_HEADER_BYTES_V2 = 96;
@@ -53,6 +57,16 @@ export const REKART_PHYS_RAIL_GATE_FLOATS = 21;
 export const REKART_PHYS_RAIL_EDGE_GATE_BYTES = 104;
 export const REKART_PHYS_RAIL_EDGE_GATE_HEADER_BYTES = 12;
 export const REKART_PHYS_RAIL_MAX_GRAPH_EDGE_GATES = 64;
+export const REKART_PHYS_RAIL_RUNTIME_RECORD_BYTES = 12;
+export const REKART_PHYS_RAIL_RUNTIME_NULL_U32 = 0xFFFFFFFF;
+export const REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_INVALID = 0;
+export const REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_ROAD = 1;
+export const REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_BRANCH_MERGE = 2;
+export const REKART_PHYS_RAIL_RUNTIME_FLAG_TABLE_PRESENT = 0x00000001;
+export const REKART_PHYS_RAIL_RUNTIME_FLAG_RECORD_READY = 0x00000002;
+export const REKART_PHYS_RAIL_RUNTIME_FLAG_HAS_EXTRA_NATIVE_ELEMENTS = 0x00000004;
+export const REKART_PHYS_RAIL_RUNTIME_FLAG_MAPPING_UNAVAILABLE = 0x00000008;
+export const REKART_PHYS_RAIL_RUNTIME_FLAG_KNOWN = 0x0000000F;
 export const REKART_PHYS_RAIL_ENTRY_FLAG_GATE = 0x00000001;
 export const REKART_PHYS_RAIL_ENTRY_FLAG_NO_GATE = 0x00000002;
 export const REKART_PHYS_RAIL_GRAPH_FLAG_PRESENT = 0x00000001;
@@ -85,8 +99,8 @@ export const REKART_PHYS_RAIL_MAX_GRAPH_EDGES = 1024;
 export const REKART_PHYS_RAIL_MAX_GRAPH_POINTS = 4096;
 export const REKART_PHYS_RAIL_MAX_GRAPH_NAME_BYTES = 2048;
 /* 128 + 32*64 + 64*16 + 2048*36 + 512*64 + 1024*4 + 2048 + 4096*36
- * + 512*92 + 64*104 = 317056. */
-export const REKART_PHYS_RAIL_MAX_BLOB_BYTES = 317056;
+ * + 512*92 + 64*104 + 512*12 = 323200. */
+export const REKART_PHYS_RAIL_MAX_BLOB_BYTES = 323200;
 
 export const REKART_PHYS_RAIL_IDENTITY_TRANSFORM = Object.freeze({
   centerX: 0,
@@ -271,6 +285,226 @@ function officialGate(element, ordinal, transformValue) {
   };
 }
 
+/* X-119-D3 G3 additive runtime fields.  `hasRailRuntimeFields` detects the
+ * generator's additive fields; a v5 blob is emitted only for official graphs
+ * carrying them (v1-v4 outputs stay byte-identical otherwise). */
+const RAIL_RUNTIME_TOP_KEYS = Object.freeze([
+  "runtimeElementCount",
+  "runtimeStartElementId",
+  "runtimeFinishElementId",
+  "runtimeExtraElements",
+  "runtimeMappingError",
+]);
+const RAIL_RUNTIME_ELEMENT_KEYS = Object.freeze([
+  "runtimeElementId",
+  "runtimeElementIndex",
+  "runtimeSourceKind",
+]);
+
+function hasRailRuntimeFields(graph) {
+  if (!isPlainObject(graph)) return false;
+  for (const key of RAIL_RUNTIME_TOP_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(graph, key) &&
+        graph[key] !== undefined) return true;
+  }
+  if (Array.isArray(graph.elements)) {
+    for (const element of graph.elements) {
+      if (!isPlainObject(element)) continue;
+      for (const key of RAIL_RUNTIME_ELEMENT_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(element, key) &&
+            element[key] !== undefined) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function runtimeU32OrNull(value, label) {
+  if (value === null) return null;
+  if (!Number.isInteger(value) || value < 0 || value > 0xFFFFFFFF) {
+    throw new RangeError(
+      `buildRailGateBlob: ${label} must be a uint32 or null`);
+  }
+  return value >>> 0;
+}
+
+function normalizeRailRuntimeElement(element, ordinal) {
+  if (!isPlainObject(element)) {
+    throw new TypeError(
+      `buildRailGateBlob: graph element ${ordinal} must be an object`);
+  }
+  for (const key of RAIL_RUNTIME_ELEMENT_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(element, key) ||
+        element[key] === undefined) {
+      throw new TypeError(
+        `buildRailGateBlob: graph-invalid element ${ordinal} missing ${key}`);
+    }
+  }
+  const idValue = runtimeU32OrNull(element.runtimeElementId,
+    `graph element ${ordinal} runtimeElementId`);
+  const indexValue = runtimeU32OrNull(element.runtimeElementIndex,
+    `graph element ${ordinal} runtimeElementIndex`);
+  const kindValue = element.runtimeSourceKind;
+  if (kindValue === null) {
+    if (idValue !== null || indexValue !== null) {
+      throw new TypeError(
+        `buildRailGateBlob: graph-invalid element ${ordinal} partial null runtime fields`);
+    }
+    return {
+      id: REKART_PHYS_RAIL_RUNTIME_NULL_U32,
+      index: REKART_PHYS_RAIL_RUNTIME_NULL_U32,
+      sourceKind: REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_INVALID,
+      idValue: null,
+      indexValue: null,
+      kindValue: null,
+    };
+  }
+  if (idValue === null || indexValue === null) {
+    throw new TypeError(
+      `buildRailGateBlob: graph-invalid element ${ordinal} partial null runtime fields`);
+  }
+  if (kindValue !== "road" && kindValue !== "branchMerge") {
+    throw new TypeError(
+      `buildRailGateBlob: graph-invalid element ${ordinal} runtimeSourceKind`);
+  }
+  return {
+    id: idValue,
+    index: indexValue,
+    sourceKind: kindValue === "road"
+      ? REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_ROAD
+      : REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_BRANCH_MERGE,
+    idValue,
+    indexValue,
+    kindValue,
+  };
+}
+
+function normalizeRailRuntime(graph, elements) {
+  for (const key of ["runtimeElementCount", "runtimeStartElementId",
+    "runtimeFinishElementId"]) {
+    if (!Object.prototype.hasOwnProperty.call(graph, key) ||
+        graph[key] === undefined) {
+      throw new TypeError(
+        `buildRailGateBlob: graph-invalid missing ${key}`);
+    }
+  }
+  const runtimeElementCount = runtimeU32OrNull(graph.runtimeElementCount,
+    "graph runtimeElementCount");
+  const runtimeStart = runtimeU32OrNull(graph.runtimeStartElementId,
+    "graph runtimeStartElementId");
+  const runtimeFinish = runtimeU32OrNull(graph.runtimeFinishElementId,
+    "graph runtimeFinishElementId");
+  let extraElements = graph.runtimeExtraElements;
+  if (extraElements === undefined || extraElements === null) {
+    extraElements = [];
+  }
+  if (!Array.isArray(extraElements)) {
+    throw new TypeError(
+      "buildRailGateBlob: graph runtimeExtraElements must be an array or null");
+  }
+  const extraRecords = [];
+  for (let index = 0; index < extraElements.length; index++) {
+    const extra = extraElements[index];
+    if (!isPlainObject(extra)) {
+      throw new TypeError(
+        `buildRailGateBlob: graph runtimeExtraElements ${index} must be an object`);
+    }
+    const extraIndex = Number.isInteger(extra.index) &&
+      extra.index >= 0 && extra.index <= 0xFFFFFFFF
+      ? extra.index >>> 0 : null;
+    const extraId = Number.isInteger(extra.id) &&
+      extra.id >= 0 && extra.id <= 0xFFFFFFFF
+      ? extra.id >>> 0 : null;
+    if (extra.kind !== "road" && extra.kind !== "branchMerge") {
+      throw new TypeError(
+        `buildRailGateBlob: graph runtimeExtraElements ${index} invalid kind`);
+    }
+    extraRecords.push({ index: extraIndex, id: extraId });
+  }
+  const hasMappingError = graph.runtimeMappingError !== undefined &&
+    graph.runtimeMappingError !== null;
+  const records = elements.map((element, ordinal) =>
+    normalizeRailRuntimeElement(element, ordinal));
+  const startRecord = records[graph.startElementId];
+  const finishRecord = records[graph.finishElementId];
+  const hasExtras = extraRecords.length > 0;
+  /* Native flag-wrap extra elements can contain the native start/finish
+   * element even though it is absent from the sidecar element table (e.g.
+   * desert_I10: sidecar finish index 33, native finish extra index 40/id 40).
+   * Accept the header id when it matches the sidecar element table record OR
+   * the first/last native extra element; ready remains false when extras
+   * exist, so the C record bridge still fails closed until the topology is
+   * rebuilt. */
+  const extraStart = runtimeElementCount !== null && runtimeElementCount > 0
+    ? (extraRecords.find((extra) => extra.index === 0) || null) : null;
+  const extraFinish = runtimeElementCount !== null && runtimeElementCount > 0
+    ? (extraRecords.find((extra) => extra.index === runtimeElementCount - 1) || null) : null;
+  const startTableMatch = runtimeStart !== null &&
+    startRecord && startRecord.idValue !== null &&
+    startRecord.idValue === runtimeStart;
+  const startExtraMatch = runtimeStart !== null && extraStart !== null &&
+    extraStart.id !== null && extraStart.id === runtimeStart;
+  const finishTableMatch = runtimeFinish !== null &&
+    finishRecord && finishRecord.idValue !== null &&
+    finishRecord.idValue === runtimeFinish;
+  const finishExtraMatch = runtimeFinish !== null && extraFinish !== null &&
+    extraFinish.id !== null && extraFinish.id === runtimeFinish;
+  if (runtimeStart !== null && !startTableMatch && !startExtraMatch) {
+    throw new TypeError(
+      "buildRailGateBlob: graph runtimeStartElementId does not match the start element table");
+  }
+  if (runtimeFinish !== null && !finishTableMatch && !finishExtraMatch) {
+    throw new TypeError(
+      "buildRailGateBlob: graph runtimeFinishElementId does not match the finish element table");
+  }
+  const allMapped = records.every((record) => record.idValue !== null);
+  let permutation = allMapped && runtimeElementCount !== null &&
+    runtimeElementCount === elements.length;
+  if (permutation) {
+    const seen = new Set();
+    for (const record of records) {
+      const index = record.indexValue;
+      if (index === null || index < 0 || index >= runtimeElementCount ||
+          seen.has(index)) {
+        permutation = false;
+        break;
+      }
+      seen.add(index);
+    }
+    if (permutation && seen.size !== runtimeElementCount) permutation = false;
+  }
+  const startMatches = runtimeStart !== null &&
+    startRecord.idValue !== null && startRecord.idValue === runtimeStart;
+  const finishMatches = runtimeFinish !== null &&
+    finishRecord.idValue !== null && finishRecord.idValue === runtimeFinish;
+  const ready = !hasMappingError && !hasExtras && allMapped && permutation &&
+    runtimeElementCount === elements.length && startMatches && finishMatches;
+  const mappingUnavailable = hasMappingError || runtimeElementCount === null ||
+    runtimeStart === null || runtimeFinish === null;
+  let flags = REKART_PHYS_RAIL_RUNTIME_FLAG_TABLE_PRESENT;
+  if (ready) flags |= REKART_PHYS_RAIL_RUNTIME_FLAG_RECORD_READY;
+  if (hasExtras) {
+    flags |= REKART_PHYS_RAIL_RUNTIME_FLAG_HAS_EXTRA_NATIVE_ELEMENTS;
+  }
+  if (mappingUnavailable) {
+    flags |= REKART_PHYS_RAIL_RUNTIME_FLAG_MAPPING_UNAVAILABLE;
+  }
+  flags >>>= 0;
+  const tableBytes = elements.length * REKART_PHYS_RAIL_RUNTIME_RECORD_BYTES;
+  return {
+    records,
+    flags,
+    ready,
+    tableBytes,
+    startId: runtimeStart === null
+      ? REKART_PHYS_RAIL_RUNTIME_NULL_U32 : runtimeStart,
+    finishId: runtimeFinish === null
+      ? REKART_PHYS_RAIL_RUNTIME_NULL_U32 : runtimeFinish,
+    mappingUnavailable,
+    hasExtras,
+  };
+}
+
 /* Product course graphs are closed laps.  The authored `.1s` course tree is
  * linear (start -> ... -> end) and the sidecar preserves that authored order,
  * but the native runtime's finish element advances to the start element
@@ -297,15 +531,35 @@ export function closeCourseLoopGraph(graph) {
   if (next.includes(start)) return graph;
   const elements = graph.elements.map((element, index) => {
     if (index !== start && index !== finish) return element;
-    return {
+    const copy = {
       ...element,
       next: Array.isArray(element.next) ? element.next.slice() : [],
       prev: Array.isArray(element.prev) ? element.prev.slice() : [],
     };
+    /* v9 edgeGates arrays align with next/prev; keep them aligned when
+     * the product closes the finish->start loop (X119-G3 native graphs). */
+    if (isPlainObject(element.edgeGates)) {
+      copy.edgeGates = {
+        ...element.edgeGates,
+        next: Array.isArray(element.edgeGates.next)
+          ? element.edgeGates.next.slice() : element.edgeGates.next,
+        prev: Array.isArray(element.edgeGates.prev)
+          ? element.edgeGates.prev.slice() : element.edgeGates.prev,
+      };
+    }
+    return copy;
   });
   elements[finish].next.push(start);
+  if (elements[finish].edgeGates &&
+      Array.isArray(elements[finish].edgeGates.next)) {
+    elements[finish].edgeGates.next.push(null);
+  }
   if (!elements[start].prev.includes(finish)) {
     elements[start].prev.push(finish);
+    if (elements[start].edgeGates &&
+        Array.isArray(elements[start].edgeGates.prev)) {
+      elements[start].edgeGates.prev.push(null);
+    }
   }
   return { ...graph, elements, courseLoopClosure: { from: finish, to: start } };
 }
@@ -469,11 +723,22 @@ export function buildRailGateBlob({
       }
     }
   }
+  if (mode !== "official" && useGraph && hasRailRuntimeFields(graph)) {
+    throw new TypeError(
+      "buildRailGateBlob: graph runtime fields require official graph mode");
+  }
+  const runtimeInfo = (mode === "official" && useGraph &&
+    hasRailRuntimeFields(graph))
+    ? normalizeRailRuntime(graph, graph.elements)
+    : null;
   const version9 = useGraph && mode === "official" &&
     graph.graphVersion === 9;
+  const version5 = runtimeInfo !== null;
   const version = useGraph
     ? (mode === "official"
-      ? (version9 ? REKART_PHYS_RAIL_BLOB_VERSION_V4 : REKART_PHYS_RAIL_BLOB_VERSION_V3)
+      ? (version5 ? REKART_PHYS_RAIL_BLOB_VERSION_V5
+        : (version9 ? REKART_PHYS_RAIL_BLOB_VERSION_V4
+          : REKART_PHYS_RAIL_BLOB_VERSION_V3))
       : REKART_PHYS_RAIL_BLOB_VERSION_V2)
     : REKART_PHYS_RAIL_BLOB_VERSION;
   const headerBytes = useGraph
@@ -507,6 +772,8 @@ export function buildRailGateBlob({
   let edgeGateRecords = [];
   let edgeGateTableOffset = 0;
   let edgeGateTableBytes = 0;
+  let runtimeTableOffset = 0;
+  let runtimeTableBytes = 0;
 
   if (useGraph) {
     const encoder = new TextEncoder();
@@ -712,6 +979,10 @@ export function buildRailGateBlob({
           "buildRailGateBlob: graph-invalid edge gates without graphVersion 9");
       }
     }
+    if (version5) {
+      runtimeTableOffset = gateTableOffset + gateTableBytes + edgeGateTableBytes;
+      runtimeTableBytes = runtimeInfo.tableBytes;
+    }
     graphFlags = REKART_PHYS_RAIL_GRAPH_FLAG_PRESENT |
       REKART_PHYS_RAIL_GRAPH_FLAG_OFFICIAL |
       REKART_PHYS_RAIL_GRAPH_FLAG_PATH_NAMES |
@@ -720,7 +991,7 @@ export function buildRailGateBlob({
 
   const totalBytes = useGraph
     ? graphPointDataOffset + graphPointBytes + gateTableBytes +
-      (version9 ? edgeGateTableBytes : 0)
+      (version9 ? edgeGateTableBytes : 0) + runtimeTableBytes
     : entryPointDataOffset + entryPointBytes;
   if (totalBytes > REKART_PHYS_RAIL_MAX_BLOB_BYTES) {
     throw new RangeError("buildRailGateBlob: blob exceeds capacity");
@@ -754,7 +1025,15 @@ export function buildRailGateBlob({
     view.setUint32(88, gateTableBytes, true);
     view.setUint32(92, mode === "official" ? graph.startElementId : 0, true);
     view.setUint32(96, mode === "official" ? graph.finishElementId : 0, true);
-    if (version9) {
+    if (version5) {
+      view.setUint32(100, version9 ? edgeGateRecords.length : 0, true);
+      view.setUint32(104, version9 ? edgeGateTableBytes : 0, true);
+      view.setUint32(108, runtimeTableOffset, true);
+      view.setUint32(112, runtimeTableBytes, true);
+      view.setUint32(116, runtimeInfo.startId, true);
+      view.setUint32(120, runtimeInfo.finishId, true);
+      view.setUint32(124, runtimeInfo.flags, true);
+    } else if (version9) {
       view.setUint32(100, edgeGateRecords.length, true);
       view.setUint32(104, edgeGateTableBytes, true);
       for (let i = 0; i < 5; i++) {
@@ -972,10 +1251,27 @@ export function buildRailGateBlob({
           view.setFloat32(gateCursor2 + 4, 0, true);
           edgeCursor += REKART_PHYS_RAIL_EDGE_GATE_BYTES;
         }
-        if (edgeCursor !== totalBytes) {
+        if (edgeCursor !==
+            gateTableOffset + gateTableBytes + edgeGateTableBytes) {
           throw new Error("buildRailGateBlob: internal edge gate layout mismatch");
         }
-      } else if (gateCursor !== totalBytes) {
+      } else if (gateCursor !== gateTableOffset + gateTableBytes) {
+        throw new Error("buildRailGateBlob: internal gate layout mismatch");
+      }
+      if (version5) {
+        let runtimeCursor = runtimeTableOffset;
+        for (const record of runtimeInfo.records) {
+          view.setUint32(runtimeCursor + 0, record.id, true);
+          view.setUint32(runtimeCursor + 4, record.index, true);
+          view.setUint32(runtimeCursor + 8, record.sourceKind, true);
+          runtimeCursor += REKART_PHYS_RAIL_RUNTIME_RECORD_BYTES;
+        }
+        if (runtimeCursor !== totalBytes) {
+          throw new Error("buildRailGateBlob: internal runtime table layout mismatch");
+        }
+      } else if ((version9
+        ? gateTableOffset + gateTableBytes + edgeGateTableBytes
+        : gateTableOffset + gateTableBytes) !== totalBytes) {
         throw new Error("buildRailGateBlob: internal gate layout mismatch");
       }
     } else if (gateTableBytes !== 0) {
@@ -1014,6 +1310,14 @@ export function buildRailGateBlob({
         edgeGateCount: version9 ? edgeGateRecords.length : 0,
         startElementId: mode === "official" ? graph.startElementId : null,
         finishElementId: mode === "official" ? graph.finishElementId : null,
+        ...(version5 ? {
+          runtimeTableOffset,
+          runtimeTableBytes,
+          runtimeStartElementId: runtimeInfo.startId,
+          runtimeFinishElementId: runtimeInfo.finishId,
+          runtimeFlags: runtimeInfo.flags,
+          runtimeRecordReady: runtimeInfo.ready,
+        } : {}),
       }
       : {
         magic: REKART_PHYS_RAIL_BLOB_MAGIC,
@@ -1035,6 +1339,24 @@ export function buildRailGateBlob({
           : null,
         startElementId: mode === "official" ? graph.startElementId : null,
         finishElementId: mode === "official" ? graph.finishElementId : null,
+        ...(version5 ? {
+          runtime: {
+            present: true,
+            flags: runtimeInfo.flags,
+            ready: runtimeInfo.ready,
+            tableOffset: runtimeTableOffset,
+            tableBytes: runtimeTableBytes,
+            startElementId: runtimeInfo.startId === REKART_PHYS_RAIL_RUNTIME_NULL_U32
+              ? null : runtimeInfo.startId,
+            finishElementId: runtimeInfo.finishId === REKART_PHYS_RAIL_RUNTIME_NULL_U32
+              ? null : runtimeInfo.finishId,
+            elements: runtimeInfo.records.map((record) => ({
+              runtimeElementId: record.idValue,
+              runtimeElementIndex: record.indexValue,
+              runtimeSourceKind: record.kindValue,
+            })),
+          },
+        } : {}),
         elementCount: graphElements.length,
         elements: graphElements,
       }
@@ -1051,6 +1373,7 @@ export function buildRailGateBlob({
       graphEdgeGates: edgeGateRecords.length,
       gateBytes: gateTableBytes,
       edgeGateBytes: edgeGateTableBytes,
+      runtimeBytes: runtimeTableBytes,
     },
   };
 }
@@ -1109,13 +1432,15 @@ export function parseRailGateBlob(bytes) {
   if (version !== REKART_PHYS_RAIL_BLOB_VERSION &&
       version !== REKART_PHYS_RAIL_BLOB_VERSION_V2 &&
       version !== REKART_PHYS_RAIL_BLOB_VERSION_V3 &&
-      version !== REKART_PHYS_RAIL_BLOB_VERSION_V4) {
+      version !== REKART_PHYS_RAIL_BLOB_VERSION_V4 &&
+      version !== REKART_PHYS_RAIL_BLOB_VERSION_V5) {
     throw parseError("bad schema version");
   }
   const headerBytes = readU32(view, 8);
   const expectedHeader =
     version === REKART_PHYS_RAIL_BLOB_VERSION_V3 ||
-    version === REKART_PHYS_RAIL_BLOB_VERSION_V4
+    version === REKART_PHYS_RAIL_BLOB_VERSION_V4 ||
+    version === REKART_PHYS_RAIL_BLOB_VERSION_V5
       ? REKART_PHYS_RAIL_BLOB_HEADER_BYTES_V3
       : (version === REKART_PHYS_RAIL_BLOB_VERSION_V2
         ? REKART_PHYS_RAIL_BLOB_HEADER_BYTES_V2
@@ -1299,10 +1624,12 @@ export function parseRailGateBlob(bytes) {
   let graph = { flags: 0, elementCount: 0, elements: [] };
   if (version === REKART_PHYS_RAIL_BLOB_VERSION_V2 ||
       version === REKART_PHYS_RAIL_BLOB_VERSION_V3 ||
-      version === REKART_PHYS_RAIL_BLOB_VERSION_V4) {
+      version === REKART_PHYS_RAIL_BLOB_VERSION_V4 ||
+      version === REKART_PHYS_RAIL_BLOB_VERSION_V5) {
+    const v5 = version === REKART_PHYS_RAIL_BLOB_VERSION_V5;
     const v3 = version === REKART_PHYS_RAIL_BLOB_VERSION_V3 ||
-      version === REKART_PHYS_RAIL_BLOB_VERSION_V4;
-    const v4 = version === REKART_PHYS_RAIL_BLOB_VERSION_V4;
+      version === REKART_PHYS_RAIL_BLOB_VERSION_V4 || v5;
+    const v4 = version === REKART_PHYS_RAIL_BLOB_VERSION_V4 || v5;
     const graphFlags = readU32(view, 44);
     const elementCount = readU32(view, 48);
     const elementTableOffset = readU32(view, 52);
@@ -1319,7 +1646,16 @@ export function parseRailGateBlob(bytes) {
     const finishElementId = v3 ? readU32(view, 96) : 0;
     const edgeGateCount = v4 ? readU32(view, 100) : 0;
     const edgeGateBytes = v4 ? readU32(view, 104) : 0;
-    if (v4) {
+    const runtimeTableOffset = v5 ? readU32(view, 108) : 0;
+    const runtimeTableBytes = v5 ? readU32(view, 112) : 0;
+    const runtimeStartId = v5 ? readU32(view, 116) : null;
+    const runtimeFinishId = v5 ? readU32(view, 120) : null;
+    const runtimeFlags = v5 ? readU32(view, 124) : 0;
+    if (v5) {
+      if ((runtimeFlags & ~REKART_PHYS_RAIL_RUNTIME_FLAG_KNOWN) !== 0) {
+        throw parseError("bad v5 runtime flags");
+      }
+    } else if (v4) {
       assertZero(view, 108, 5, "v4 reserved");
     } else if (v3) {
       assertZero(view, 100, 7, "v3 reserved");
@@ -1338,7 +1674,10 @@ export function parseRailGateBlob(bytes) {
           pointTableBytes !== 0 || gateTableOffset !== 0 ||
           gateTableBytes !== 0 || edgeGateCount !== 0 ||
           edgeGateBytes !== 0 || startElementId !== 0 ||
-          finishElementId !== 0) {
+          finishElementId !== 0 ||
+          (v5 && (runtimeTableOffset !== 0 || runtimeTableBytes !== 0 ||
+            runtimeStartId !== 0xFFFFFFFF ||
+            runtimeFinishId !== 0xFFFFFFFF || runtimeFlags !== 0))) {
         throw parseError("absent graph has non-zero section");
       }
       if (expectedData !== totalBytes) {
@@ -1384,7 +1723,8 @@ export function parseRailGateBlob(bytes) {
           if (edgeGateCount > REKART_PHYS_RAIL_MAX_GRAPH_EDGE_GATES ||
               edgeGateBytes !==
                 edgeGateCount * REKART_PHYS_RAIL_EDGE_GATE_BYTES ||
-              gateTableOffset + gateTableBytes + edgeGateBytes !== totalBytes) {
+              (!v5 &&
+                gateTableOffset + gateTableBytes + edgeGateBytes !== totalBytes)) {
             throw parseError("bad v4 edge gate table layout");
           }
         } else if (gateTableOffset + gateTableBytes !== totalBytes) {
@@ -1403,6 +1743,99 @@ export function parseRailGateBlob(bytes) {
         }
       } else if (pointTableOffset + pointTableBytes !== totalBytes) {
         throw parseError("graph point table does not end the blob");
+      }
+      let runtime = null;
+      if (v5) {
+        const graphSectionsEnd =
+          gateTableOffset + gateTableBytes + edgeGateBytes;
+        const tablePresent =
+          (runtimeFlags & REKART_PHYS_RAIL_RUNTIME_FLAG_TABLE_PRESENT) !== 0;
+        if (!tablePresent) {
+          if (runtimeTableOffset !== 0 || runtimeTableBytes !== 0 ||
+              runtimeFlags !== 0 || runtimeStartId !== 0xFFFFFFFF ||
+              runtimeFinishId !== 0xFFFFFFFF ||
+              graphSectionsEnd !== totalBytes) {
+            throw parseError("bad v5 absent runtime table layout");
+          }
+          runtime = {
+            present: false,
+            flags: 0,
+            ready: false,
+            tableOffset: 0,
+            tableBytes: 0,
+            startId: null,
+            finishId: null,
+            records: Array(elementCount).fill(null).map(() => ({
+              id: null,
+              index: null,
+              sourceKind: null,
+            })),
+          };
+        } else {
+          if (runtimeTableBytes !==
+                elementCount * REKART_PHYS_RAIL_RUNTIME_RECORD_BYTES ||
+              runtimeTableOffset % 4 !== 0 ||
+              runtimeTableOffset !== graphSectionsEnd ||
+              runtimeTableOffset + runtimeTableBytes !== totalBytes) {
+            throw parseError("bad v5 runtime table layout");
+          }
+          const records = [];
+          for (let i = 0; i < elementCount; i++) {
+            const record = runtimeTableOffset +
+              i * REKART_PHYS_RAIL_RUNTIME_RECORD_BYTES;
+            const id = readU32(view, record + 0);
+            const index = readU32(view, record + 4);
+            const kind = readU32(view, record + 8);
+            if (id === 0xFFFFFFFF || index === 0xFFFFFFFF) {
+              if (id !== 0xFFFFFFFF || index !== 0xFFFFFFFF || kind !== 0) {
+                throw parseError(`runtime element ${i}: bad null record`);
+              }
+              records.push({ id: null, index: null, sourceKind: null });
+            } else if (kind === REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_ROAD) {
+              records.push({ id, index, sourceKind: "road" });
+            } else if (kind ===
+                REKART_PHYS_RAIL_RUNTIME_SOURCE_KIND_BRANCH_MERGE) {
+              records.push({ id, index, sourceKind: "branchMerge" });
+            } else {
+              throw parseError(`runtime element ${i}: bad source kind`);
+            }
+          }
+          if ((runtimeFlags &
+              REKART_PHYS_RAIL_RUNTIME_FLAG_RECORD_READY) !== 0) {
+            if ((runtimeFlags &
+                (REKART_PHYS_RAIL_RUNTIME_FLAG_HAS_EXTRA_NATIVE_ELEMENTS |
+                 REKART_PHYS_RAIL_RUNTIME_FLAG_MAPPING_UNAVAILABLE)) !== 0) {
+              throw parseError("v5 ready table has extra/mapping-unavailable flag");
+            }
+            const seen = new Set();
+            for (let i = 0; i < elementCount; i++) {
+              const record = records[i];
+              if (record.id === null || record.index === null ||
+                  record.index >= elementCount || record.index < 0 ||
+                  seen.has(record.index)) {
+                throw parseError(`runtime element ${i}: ready table not a permutation`);
+              }
+              seen.add(record.index);
+            }
+            if (runtimeStartId === 0xFFFFFFFF ||
+                runtimeFinishId === 0xFFFFFFFF ||
+                records[startElementId].id !== runtimeStartId ||
+                records[finishElementId].id !== runtimeFinishId) {
+              throw parseError("v5 ready table start/finish mismatch");
+            }
+          }
+          runtime = {
+            present: true,
+            flags: runtimeFlags,
+            ready: (runtimeFlags &
+              REKART_PHYS_RAIL_RUNTIME_FLAG_RECORD_READY) !== 0,
+            tableOffset: runtimeTableOffset,
+            tableBytes: runtimeTableBytes,
+            startId: runtimeStartId === 0xFFFFFFFF ? null : runtimeStartId,
+            finishId: runtimeFinishId === 0xFFFFFFFF ? null : runtimeFinishId,
+            records,
+          };
+        }
       }
       const elements = [];
       const graphPointCount = pointTableBytes / (3 * REKART_PHYS_RAIL_STRIDE_BYTES);
@@ -1663,12 +2096,24 @@ export function parseRailGateBlob(bytes) {
       if (expectedGraphPoint !== graphPointCount) {
         throw parseError("graph point table not fully covered");
       }
+      if (v5) {
+        for (let ordinal = 0; ordinal < elementCount; ordinal++) {
+          elements[ordinal].runtimeElementId = runtime.records[ordinal].id;
+          elements[ordinal].runtimeElementIndex = runtime.records[ordinal].index;
+          elements[ordinal].runtimeSourceKind =
+            runtime.records[ordinal].sourceKind;
+        }
+      }
+      const graphVersionV5 = v5 ? (edgeGateCount > 0 ? 9 : 8) : null;
       graph = {
         flags: graphFlags,
-        graphVersion: v4 ? 9 : (v3 ? 8 : 7),
-        edgeBinding: v4
-          ? "target-gate+edge-override"
-          : (v3 ? "target-gate" : null),
+        graphVersion: v5 ? graphVersionV5 : (v4 ? 9 : (v3 ? 8 : 7)),
+        edgeBinding: v5
+          ? (graphVersionV5 === 9
+            ? "target-gate+edge-override" : "target-gate")
+          : (v4
+            ? "target-gate+edge-override"
+            : (v3 ? "target-gate" : null)),
         startElementId: v3 ? startElementId : null,
         finishElementId: v3 ? finishElementId : null,
         gateTableOffset,
@@ -1677,6 +2122,18 @@ export function parseRailGateBlob(bytes) {
         edgeGateTableBytes: v4 ? edgeGateBytes : 0,
         edgeGateCount: v4 ? edgeGateCount : 0,
         edgeGates: edgeGateRecords,
+        ...(v5 ? {
+          runtime: {
+            present: runtime.present,
+            flags: runtime.flags,
+            ready: runtime.ready,
+            tableOffset: runtime.tableOffset,
+            tableBytes: runtime.tableBytes,
+            startElementId: runtime.startId,
+            finishElementId: runtime.finishId,
+            elements: runtime.records,
+          },
+        } : {}),
         elementCount,
         elements,
       };

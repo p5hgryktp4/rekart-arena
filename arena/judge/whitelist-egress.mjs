@@ -106,11 +106,17 @@ const ALLOWED_KSVX_CAR_KEYS = new Set([
   "totalDistance",
   "maxSpeedKmh",
   "avgSpeedKmh",
+  "meta",
   "frames",
   "debugPrimitives",
 ]);
 
+const ALLOWED_KSVX_CAR_META_KEYS = new Set([
+  "gaugeCap",
+]);
+
 const ALLOWED_KSVX_META_KEYS = new Set([
+  "standingStart",
   "collisionEvents",
   "draftSteps",
   "boardKey",
@@ -242,6 +248,13 @@ export function inspectEgressCandidate(rawResult) {
         for (let i = 0; i < rawResult.ksvxDoc.cars.length; i += 1) {
           const car = rawResult.ksvxDoc.cars[i];
           collectExtraKeys(car, ALLOWED_KSVX_CAR_KEYS, `ksvxDoc.cars[${i}]`, strippedKeys);
+          if (car && car.meta !== undefined && car.meta !== null) {
+            if (typeof car.meta !== "object" || Array.isArray(car.meta)) {
+              strippedKeys.push(`ksvxDoc.cars[${i}].meta`);
+            } else {
+              collectExtraKeys(car.meta, ALLOWED_KSVX_CAR_META_KEYS, `ksvxDoc.cars[${i}].meta`, strippedKeys);
+            }
+          }
           if (car && Array.isArray(car.debugPrimitives) && car.debugPrimitives.length > 0) {
             strippedKeys.push(`ksvxDoc.cars[${i}].debugPrimitives`);
           }
@@ -457,6 +470,9 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
 
   const cleanMeta = {};
   if (rawKsvx.meta && typeof rawKsvx.meta === "object" && !Array.isArray(rawKsvx.meta)) {
+    if (typeof rawKsvx.meta.standingStart === "boolean") {
+      cleanMeta.standingStart = rawKsvx.meta.standingStart;
+    }
     if (Number.isFinite(Number(rawKsvx.meta.collisionEvents)) && Number(rawKsvx.meta.collisionEvents) >= 0) {
       cleanMeta.collisionEvents = Math.trunc(Number(rawKsvx.meta.collisionEvents));
     }

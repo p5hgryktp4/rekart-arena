@@ -29,6 +29,7 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
+  resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import * as courseActions from "../../WebClient/public/engine/rekart-phys-course-actions.js";
 import * as obsMod from "../../WebClient/public/engine/rekart-phys-obstacles.js";
@@ -725,6 +726,15 @@ export async function exportRkpackTrack({
   try {
     // Capture exact post-reset `g_step_io` and `g_step_query` BEFORE countdown/zero-frame.
     backend.reset({ startPose: trackBundle.startPose });
+    // This raw pack-capture path bypasses adapter.reset(); mirror its kart item-cap apply so
+    // the packed itemCap and the golden tape (engine.reset) run with the same inventory limit.
+    if (typeof backend.setItemInventoryMax === "function") {
+      const slotCap =
+        Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
+          ? kartSpec.speedSlotCapacity
+          : 2;
+      backend.setItemInventoryMax(slotCap);
+    }
     const prime = backend.primeCallerData();
     if (!prime || !prime.ok) {
       throw new Error(`${trackBundle.trackId}: primeCallerData failed: ${JSON.stringify(prime)}`);
@@ -752,17 +762,17 @@ export async function exportRkpackTrack({
     const nGolden = Math.max(0, Math.trunc(Number(goldenFrames) || 0));
     goldenRecords = new Float32Array(nGolden * GOLDEN_RECORD_FLOATS);
     if (nGolden > 0) {
-      const resetOpts = effectiveResetMode === "standing-go"
-        ? { startPose: trackBundle.startPose, standingGoTemplate: true, seedStartLine: true }
-        : { startPose: trackBundle.startPose, immediateRelease: true };
+      const resetOpts = resolveArenaCarResetOptions({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        startPose: trackBundle.startPose,
+        fromByoaPack: true,
+        standingStart: effectiveResetMode === "standing-go",
+      });
       engine.reset(resetOpts);
       const goldenU32 = new Uint32Array(goldenRecords.buffer);
       const isMirrorX = Boolean(trackBundle.transform && trackBundle.transform.mirrorX);
       for (let f = 0; f < nGolden; f += 1) {
         const mask = goldenArenaMaskAt(f);
-        if (typeof backend.grantGaugeItem === "function") {
-          backend.grantGaugeItem();
-        }
         const frame = engine.step(goldenDtMs, mask);
         const spd = Math.hypot(frame.velocity[0], frame.velocity[1], frame.velocity[2]);
         if (spd > maxGoldenSpeed) maxGoldenSpeed = spd;

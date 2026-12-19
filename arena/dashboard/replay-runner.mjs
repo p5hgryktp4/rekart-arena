@@ -32,6 +32,7 @@ import {
   createArenaEngine,
   isValidArenaModelStepDtMs,
   normalizeArenaModelStepDtMs,
+  resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 
 export const DEFAULT_REPLAY_DURATION_MS = 19_200; // 19.2 s (2400 physics steps @ 8 ms)
@@ -804,18 +805,11 @@ async function createReplayCarInstance({
 
   const initInfo = await engine.init({ stepDtMs: ARENA_PHYSICS_STEP_DT_MS });
   const backend = engine.backend;
-  if (backend && typeof backend.setItemInventoryMax === "function") {
-    const slotCap =
-      Number.isInteger(kartSpec.speedSlotCapacity) && kartSpec.speedSlotCapacity > 0
-        ? kartSpec.speedSlotCapacity
-        : 2;
-    backend.setItemInventoryMax(slotCap);
-  }
   const mp = backend && typeof backend.mpExports === "function" ? backend.mpExports() : null;
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
 
-  if (mp && !(slotIndex === 0 && isNativeFrame)) {
+  if (enableGridSlot && mp && !(slotIndex === 0 && isNativeFrame)) {
     const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
       raycastDown:
         typeof backend.queryTrackRay === "function"
@@ -827,10 +821,14 @@ async function createReplayCarInstance({
     }
   }
 
-  const initialFrame = engine.reset({
-    startPose: activeStartPose,
-    immediateRelease: true,
-  });
+  const initialFrame = engine.reset(
+    resolveArenaCarResetOptions({
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      startPose: activeStartPose,
+      fromByoaPack: Boolean(track && track.fromByoaPack),
+      standingStart: true,
+    })
+  );
   if (mp) resetDraftState(mp);
 
   const rawSnapshot = backend && typeof backend.snapshot === "function" ? backend.snapshot() : null;
@@ -922,6 +920,7 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
       stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
       riderName: c.label,
       trackTransform,
+      standingStart: Boolean(track && track.fromByoaPack),
     })
   );
 
@@ -1058,13 +1057,6 @@ export async function recordReplay({
               debugPrimitives = stepRes.debugPrimitives;
             }
             const mask = lastMask;
-            if (
-              !(typeof inst.engine.isWarpBlockingAction === "function" && inst.engine.isWarpBlockingAction()) &&
-              inst.backend &&
-              typeof inst.backend.grantGaugeItem === "function"
-            ) {
-              inst.backend.grantGaugeItem();
-            }
             const nextFrame = inst.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
             const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
             const stamped = { ...nextFrame, timeMs: simTimeMs };
@@ -1179,6 +1171,13 @@ export async function recordReplay({
         // Update slipstream / draft state before physics step
         if (enableMpPhysics) {
           const nowBeforeStepMs = stepIdx * ARENA_PHYSICS_STEP_DT_MS;
+          const isCarGhosted = (car) =>
+            Boolean(
+              car &&
+              car.engine &&
+              typeof car.engine.isRespawnLocked === "function" &&
+              car.engine.isRespawnLocked()
+            );
           for (let i = 0; i < carStates.length; i += 1) {
             const self = carStates[i];
             if (self.finished || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
@@ -1187,6 +1186,7 @@ export async function recordReplay({
               self.draftState.chargingVisual = false;
               continue;
             }
+            const selfGhosted = isCarGhosted(self);
             const peers = [];
             for (let j = 0; j < carStates.length; j += 1) {
               if (i === j) continue;
@@ -1195,15 +1195,18 @@ export async function recordReplay({
               peers.push({
                 pos: other.rawSnapshot.position,
                 forward: other.rawSnapshot.forward || [0, -1, 0],
-                interactable: other.rawSnapshot.released !== false && !other.finished,
+                interactable:
+                  other.rawSnapshot.released !== false &&
+                  !other.finished &&
+                  !isCarGhosted(other),
               });
             }
             const draftRes = stepDraftState(
               self.mp,
               {
                 pos: self.rawSnapshot.position,
-                speedKmh: (Number(self.rawSnapshot.speed) || 0) * 3.6,
-                isReset: false,
+                speedKmh: selfGhosted ? 0 : (Number(self.rawSnapshot.speed) || 0) * 3.6,
+                isReset: selfGhosted,
                 draftTickMs: self.kartMeta ? self.kartMeta.draftTickMs : 0,
               },
               peers,
@@ -1249,14 +1252,6 @@ export async function recordReplay({
             debugPrimitives = stepRes.debugPrimitives;
           }
           const mask = c.lastMask;
-
-          if (
-            !(typeof c.engine.isWarpBlockingAction === "function" && c.engine.isWarpBlockingAction()) &&
-            c.backend &&
-            typeof c.backend.grantGaugeItem === "function"
-          ) {
-            c.backend.grantGaugeItem();
-          }
           const nextFrame = c.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
           const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
           const stamped = { ...nextFrame, timeMs: simTimeMs };
@@ -1290,7 +1285,11 @@ export async function recordReplay({
 
           const entities = carStates.map((c) => {
             c.frameHitIntensity = 0;
-            const activeForCollide = !c.finished && c.rawSnapshot && c.rawSnapshot.released !== false;
+            const activeForCollide =
+              !c.finished &&
+              c.rawSnapshot &&
+              c.rawSnapshot.released !== false &&
+              !(typeof c.engine.isRespawnLocked === "function" && c.engine.isRespawnLocked());
             return activeForCollide ? buildCollideEntity(c) : null;
           });
 
@@ -1419,6 +1418,7 @@ export async function recordReplay({
       frameFields: [...REPLAY_FRAME_FIELDS],
       cars: finalizedCars,
       meta: {
+        standingStart: Boolean(track && track.fromByoaPack),
         ksvxFile: `${resolvedReplayId}.ksvx`,
         ksvFile: ksvBytes ? `${resolvedReplayId}.ksv` : null,
         ksvBytes: ksvBytes ? ksvBytes.byteLength : 0,

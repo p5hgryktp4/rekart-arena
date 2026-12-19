@@ -408,6 +408,8 @@ async function main() {
       "rekart_phys_wrong_way_step_scratch",
       "rekart_phys_course_raceover_reset_wasm",
       "rekart_phys_course_raceover_arm_wasm",
+      "rekart_phys_course_raceover_type3_wasm",
+      "rekart_phys_course_raceover_type4_wasm",
       "rekart_phys_course_raceover_step_scratch",
       "rekart_phys_course_in_start_window",
       "rekart_phys_step_wrong_way_reset",
@@ -1627,6 +1629,155 @@ async function main() {
     assert.equal(out[4], 0, "C-4: local_finished=1 suppresses retire_triggered");
     assert.equal(out[5], 1, "C-4: local_finished=1 still coasts at race_end_ms");
     assert.equal(finMask & 2, 0, "C-4: retire bit clear when local_finished=1");
+  });
+
+  /* ---- X-119-D3-IIc: explicit type-3 (countdown) / type-4 (end) split raceover ---- */
+  check("R3-12b (D3-IIc): separate type3 countdown deadline vs type4 race-end lock/coast/stageEnded, event order/duplicates/reset", () => {
+    const out = ctOutView(ex);
+    const step = (now, lf = 0) => ({
+      mask: u32(ex.rekart_phys_course_raceover_step_scratch(now, lf)),
+      words: Array.from(out.slice(0, 8)),
+    });
+
+    // A: type3 deadline 20000 / countdown 10000, type4 end 25000 (later).
+    // The type3 deadline must NOT lock/coast; type4 end drives lock/coast.
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(20000, 10000)), OK);
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(20000, 0)),
+      INVALID_ARGUMENT, "type3 countdown=0 fails closed");
+    let r = step(9999);
+    assert.equal(r.mask, 0);
+    assert.deepEqual(r.words, [1, 0, 0, 10, 0, 0, 0, 0]);
+    r = step(10000);
+    assert.equal(r.mask, 1);
+    assert.equal(r.words[1], 1, "origin = 20000 - 10000");
+    for (let t = 11000; t <= 19000; t += 1000) r = step(t);
+    assert.equal(r.mask, 1 | 2, "step 10 retire at 19000");
+    assert.deepEqual(r.words, [1, 10, 1, 0, 1, 0, 0, 0]);
+    for (const t of [19999, 20000, 24999]) {
+      r = step(t);
+      assert.equal(r.words[1], 10);
+      assert.equal(r.words[4], 1, "retire stays reported");
+      assert.equal(r.words[5], 0, `type3 deadline ${t}: no coast`);
+      assert.equal(r.words[6], 0, `type3 deadline ${t}: no lock`);
+      assert.equal(r.words[7], 0, `type3 deadline ${t}: no stage end`);
+    }
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(25000)), OK);
+    r = step(24999);
+    assert.deepEqual(r.words, [1, 10, 0, 0, 0, 0, 1, 0],
+      "type4 arrival locks controls before the end boundary; coast not started");
+    r = step(25000);
+    assert.equal(r.mask, 4);
+    assert.deepEqual([r.words[5], r.words[6], r.words[7]], [1, 1, 0]);
+    r = step(27999);
+    assert.equal(r.mask, 4);
+    assert.equal(r.words[7], 0);
+    r = step(28000);
+    assert.equal(r.mask, 4 | 8);
+    assert.deepEqual([r.words[5], r.words[6], r.words[7]], [1, 1, 1]);
+
+    // B: countdownMs=20000 parameterized (origin 10000, same fixed 10-step
+    // retire at 19000 per countdown tick helper) + type4 end 40000.
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(30000, 20000)), OK);
+    r = step(9999);
+    assert.equal(r.mask, 0);
+    assert.deepEqual(r.words, [1, 0, 0, 10, 0, 0, 0, 0]);
+    for (let t = 10000; t <= 19000; t += 1000) r = step(t);
+    assert.equal(r.mask, 1 | 2, "20000 countdown: origin 10000, step10 retire 19000");
+    for (const t of [29999, 30000, 39999]) {
+      r = step(t);
+      assert.deepEqual([r.words[5], r.words[6], r.words[7]], [0, 0, 0],
+        `countdown 20000 type3 deadline ${t}: no lock/coast`);
+    }
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(40000)), OK);
+    r = step(40000);
+    assert.deepEqual([r.words[5], r.words[6], r.words[7]], [1, 1, 0]);
+    r = step(43000);
+    assert.deepEqual([r.words[5], r.words[6], r.words[7]], [1, 1, 1]);
+
+    // C: type4-only (no type3 countdown).
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(5000)), OK);
+    r = step(4999);
+    assert.equal(r.mask, 0);
+    assert.deepEqual(r.words, [1, 0, 0, 0, 0, 0, 1, 0],
+      "type4 arrival locks immediately before end boundary");
+    r = step(5000);
+    assert.equal(r.mask, 4);
+    assert.deepEqual(r.words, [1, 0, 0, 0, 0, 1, 1, 0]);
+    r = step(8000);
+    assert.equal(r.mask, 4 | 8);
+    assert.deepEqual(r.words, [1, 0, 0, 0, 0, 1, 1, 1]);
+
+    // D: type3-only (no type4 end -> never lock/coast/stageEnded).
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(20000, 10000)), OK);
+    for (let t = 10000; t <= 19000; t += 1000) r = step(t);
+    assert.equal(r.mask, 1 | 2);
+    for (const t of [20000, 50000]) {
+      r = step(t);
+      assert.deepEqual([r.words[5], r.words[6], r.words[7]], [0, 0, 0]);
+      assert.equal(r.mask, 2);
+    }
+
+    // E: type4 event applied before type3: arrival locks and stops countdown
+    // (native stage state 2 -> 3 skips the later type3 countdown callback).
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(15000)), OK);
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(20000, 10000)), OK);
+    r = step(10000);
+    assert.equal(r.words[1], 0, "countdown callback skipped after type4 arrival");
+    assert.deepEqual([r.words[4], r.words[5], r.words[6], r.words[7]], [0, 0, 1, 0],
+      "type4 arrival locks controls immediately, no retire");
+    for (let t = 11000; t <= 14000; t += 1000) {
+      r = step(t);
+      assert.equal(r.words[1], 0);
+      assert.deepEqual([r.words[4], r.words[5], r.words[6], r.words[7]], [0, 0, 1, 0]);
+    }
+    r = step(15000);
+    assert.equal(r.mask, 4);
+    assert.deepEqual([r.words[5], r.words[6], r.words[7]], [1, 1, 0]);
+    r = step(17999);
+    assert.equal(r.words[7], 0);
+    r = step(18000);
+    assert.equal(r.mask, 4 | 8);
+    assert.deepEqual([r.words[5], r.words[6], r.words[7]], [1, 1, 1]);
+
+    // F: duplicate type3 resets countdown schedule; invalid countdown leaves state intact.
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(20000, 10000)), OK);
+    r = step(10000);
+    assert.equal(r.words[1], 1);
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(30000, 10000)), OK);
+    r = step(19999);
+    assert.equal(r.words[1], 0, "duplicate type3 resets step to 0");
+    r = step(20000);
+    assert.equal(r.words[1], 1, "new origin = 30000 - 10000");
+    assert.equal(u32(ex.rekart_phys_course_raceover_type3_wasm(40000, 0)),
+      INVALID_ARGUMENT);
+    r = step(20999);
+    assert.equal(r.words[1], 1, "invalid type3 countdown did not mutate state");
+
+    // G: duplicate type4 before boundary moves it; after coast start overwrites it.
+    ex.rekart_phys_course_raceover_reset_wasm();
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(10000)), OK);
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(12000)), OK);
+    r = step(10000);
+    assert.equal(r.mask, 0, "duplicate type4 before boundary moved end to 12000");
+    r = step(12000);
+    assert.equal(r.mask, 4);
+    assert.equal(u32(ex.rekart_phys_course_raceover_type4_wasm(13000)), OK);
+    r = step(12999);
+    assert.equal(r.words[7], 0);
+    r = step(13000);
+    assert.equal(r.words[7], 1, "duplicate type4 after coast overwrites coast boundary");
+
+    // H: reset clears both deadlines.
+    ex.rekart_phys_course_raceover_reset_wasm();
+    r = step(999999);
+    assert.equal(r.mask, 0);
+    assert.deepEqual(r.words, [0, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   // =========================================================================

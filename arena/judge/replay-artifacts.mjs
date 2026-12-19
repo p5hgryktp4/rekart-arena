@@ -119,6 +119,7 @@ function reconstructKsvFromSanitizedKsvx(cleanDoc) {
       stepDtMs: Number(cleanDoc.stepDtMs) || 16,
       riderName: car0.team || car0.label || "ReKart_AI",
       trackTransform: cleanDoc.transform || null,
+      standingStart: typeof cleanDoc.meta?.standingStart === "boolean" ? cleanDoc.meta.standingStart : true,
     });
     const encoded = exportRaceToKsv([ghostRec], {
       trackId: cleanDoc.trackId,

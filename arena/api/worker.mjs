@@ -4406,6 +4406,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         enterSubmission: "/v1/submissions/:id/enter",
         teamSubmissions: "/v1/teams/:team/submissions",
         battleSlots: "/v1/teams/:team/battle-slots",
+        battlePool: "/v1/battle-pool/:board",
         judgeBattlePool: "/v1/judge/battle-pool/:board",
         leaderboard: "/v1/leaderboard",
         highlights: "/v1/highlights",
@@ -7614,6 +7615,160 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ownedTeamKeys,
     });
     return jsonResponse(payload, 200, { "Cache-Control": "no-store", Vary: "Authorization" });
+  }
+
+  // 8b. Public Upcoming Battle Models (only models that entered / queued for this board and have NOT raced onto the leaderboard yet; strictly hides qualifierTimeMs before Stage 1)
+  const publicBattlePoolMatch = pathname.match(/^\/v1\/battle-pool\/([^/]+)$/);
+  if (req.method === "GET" && publicBattlePoolMatch) {
+    const rawBoard = safeDecodePathParam(publicBattlePoolMatch[1]);
+    const board = normalizeBoardId(rawBoard);
+    if (!board || !BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BOARD", error: `Invalid battle board "${rawBoard}"` },
+        400
+      );
+    }
+    const poolDoc = store ? await loadBattlePoolDoc(store, seasonPhase, board) : null;
+    const boardLbDoc = store
+      ? await kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null))
+      : null;
+    const lbEntries = Array.isArray(boardLbDoc && boardLbDoc.entries) ? boardLbDoc.entries : [];
+    const racedSubIds = new Set();
+    const racedByTeamKey = new Map();
+    for (const row of lbEntries) {
+      if (!row || typeof row !== "object") continue;
+      const rSubId = String(row.submissionId || "").trim();
+      if (rSubId) racedSubIds.add(rSubId);
+      const rTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
+      if (rTeamKey && !racedByTeamKey.has(rTeamKey)) {
+        racedByTeamKey.set(rTeamKey, row);
+      }
+    }
+
+    const hasSlotAlreadyRaced = (slot) => {
+      const subId = String(slot.submissionId || "").trim();
+      if (subId && racedSubIds.has(subId)) return true;
+      const tk = String(slot.teamKey || slot.team || "").trim().toLowerCase();
+      if (tk && racedByTeamKey.has(tk)) {
+        const lbRow = racedByTeamKey.get(tk);
+        const lbSubId = String((lbRow && lbRow.submissionId) || "").trim();
+        if (lbSubId) return lbSubId === subId;
+        if (lbRow && lbRow.evaluatedAt && slot.activatedAt && String(slot.activatedAt) > String(lbRow.evaluatedAt)) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const hideQualifierTimes = seasonPhase !== "phase1_live";
+    const allSlots = Object.values((poolDoc && poolDoc.slots) || {}).filter((s) => s && s.submissionId);
+    const upcomingByTeam = new Map();
+
+    for (const s of allSlots) {
+      if (hasSlotAlreadyRaced(s)) continue;
+      const tk = String(s.teamKey || s.team || "").trim().toLowerCase();
+      if (!tk) continue;
+      const entry = {
+        team: String(s.team || s.teamKey || ""),
+        kartId: s.kartId || null,
+        privacyMode:
+          s.privacyMode === PRIVACY_MODE_CONFIDENTIAL
+            ? PRIVACY_MODE_CONFIDENTIAL
+            : PRIVACY_MODE_STANDARD,
+        decisionStepDtMs: normalizeDecisionStepDtMs(s.decisionStepDtMs, 16),
+        activatedAt: s.activatedAt || null,
+      };
+      if (!hideQualifierTimes) {
+        entry.submissionId = s.submissionId;
+        if (Number.isFinite(Number(s.qualifierTimeMs)) && Number(s.qualifierTimeMs) > 0) {
+          entry.qualifierTimeMs = Math.round(Number(s.qualifierTimeMs));
+        }
+      }
+      upcomingByTeam.set(tk, entry);
+    }
+
+    // Include newly submitted battle models still queued for qualifier / 20:00 UTC+8 confidential batch
+    if (store) {
+      const [stdQueue, confQueue] = await Promise.all([
+        kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY),
+        kvReadJson(store, JUDGE_QUEUE_CONFIDENTIAL_KEY),
+      ]);
+      const latestQueuedByTeam = new Map();
+      for (const qList of [stdQueue, confQueue]) {
+        if (!Array.isArray(qList)) continue;
+        for (const item of qList) {
+          if (
+            !item ||
+            item.board !== board ||
+            (item.phase || "phase0_prep") !== seasonPhase ||
+            !item.submissionId
+          ) {
+            continue;
+          }
+          if (racedSubIds.has(String(item.submissionId))) continue;
+          const tk = String(item.team || "").trim().toLowerCase();
+          if (!tk || upcomingByTeam.has(tk)) continue;
+          latestQueuedByTeam.set(tk, item);
+        }
+      }
+      // Cap metadata reads strictly at MAX_ACTIVE_BATTLE_POOL (4 base reads + <=32 metas = <=36 < 50 limit)
+      const queuedCandidates = [...latestQueuedByTeam.entries()].slice(-MAX_ACTIVE_BATTLE_POOL);
+      for (const [tk, qItem] of queuedCandidates) {
+        const meta = await kvReadJson(store, `meta:${qItem.submissionId}`);
+        if (
+          !meta ||
+          meta.board !== board ||
+          (meta.phase || "phase0_prep") !== seasonPhase ||
+          meta.status === "scored" ||
+          meta.status === "failed"
+        ) {
+          continue;
+        }
+        const entry = {
+          team: String(meta.teamDisplay || meta.team || ""),
+          kartId: meta.kartId || null,
+          privacyMode:
+            meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL
+              ? PRIVACY_MODE_CONFIDENTIAL
+              : PRIVACY_MODE_STANDARD,
+          decisionStepDtMs: null,
+          activatedAt: meta.receivedAt || qItem.enqueuedAt || null,
+        };
+        if (!hideQualifierTimes) {
+          entry.submissionId = meta.submissionId;
+        }
+        upcomingByTeam.set(tk, entry);
+      }
+    }
+
+    const entries = [...upcomingByTeam.values()].sort((a, b) => {
+      if (!hideQualifierTimes) {
+        const ta = Number.isFinite(Number(a.qualifierTimeMs)) ? Number(a.qualifierTimeMs) : Infinity;
+        const tb = Number.isFinite(Number(b.qualifierTimeMs)) ? Number(b.qualifierTimeMs) : Infinity;
+        if (ta !== tb) return ta - tb;
+      }
+      const timeCmp = String(a.activatedAt || "").localeCompare(String(b.activatedAt || ""));
+      if (timeCmp !== 0) return timeCmp;
+      return String(a.team || "").localeCompare(String(b.team || ""));
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        schema: BATTLE_POOL_SCHEMA,
+        phase: seasonPhase,
+        board,
+        battleBoardsOpen: isBattleBoardsOpen(env),
+        qualifierTimesHidden: hideQualifierTimes,
+        maxSlots: MAX_ACTIVE_BATTLE_POOL,
+        totalActiveSlots: allSlots.length,
+        updatedAt: poolDoc ? poolDoc.updatedAt || null : null,
+        count: entries.length,
+        entries,
+      },
+      200,
+      { "Cache-Control": "no-store" }
+    );
   }
 
   // 8a. Public Objective Leaderboard Highlights Feed (JSON + RSS 2.0, strictly honoring Warmup Strategy A)

@@ -1,11 +1,20 @@
 {
   "schema": "rekart-engine-releases/v1",
   "current": {
-    "releasedAt": "2026-12-11",
-    "wasmSha256": "ff11a6bada740f463fb0fff3faca4cf7dbbb3bf78723529da064ca5af740ad69",
-    "bytes": 281292
+    "releasedAt": "2026-12-19",
+    "wasmSha256": "3a3dbbf4a351450e11bba21839bf1f6fc973de6a98c8d4c7e5882cdbfb187aff",
+    "bytes": 296118
   },
   "history": [
+    {
+      "version": "2026.12.2",
+      "date": "2026-12-19",
+      "summary": {
+        "zh": "统一官方赛道静止起跑加速（startBoost）窗口与步进序列，使评测机、本地 verify、回放与向量化训练环境保持 0-ULP 一致；将起跑推力公式统一为官方客户端 IEEE-754 float32 解析式并修复变形加速缺省值、超载类型 11、63 辆车官方碰撞尺寸与 GPU 动障时钟对齐；新增闭环满气自动发氮与赛道传送门一致接线、核心赛道进度记录/逆行判定、以及官网公开待战模型列表。",
+        "en": "Unified standing-start launch boost (startBoost) and host-step sequencing across the Judge, local verify, replay, and vectorized training environments for 0-ULP parity; aligned launch-boost force to the official client IEEE-754 float32 formula and fixed transform-boost defaults, Exceed type 11, 63 calibrated kart collision bounds, and GPU dynamic-obstacle clock alignment; wired closed-loop gauge-to-nitro grants, portal warp parity, core course-record / wrong-way tracking, and the public Upcoming Battle Models view.",
+        "ko": "공식 트랙 정지 스타트 부스트(startBoost)와 호스트 스텝 시퀀스를 심사기·로컬 verify·리플레이·벡터화 학습 환경 전반에서 0-ULP로 통일했습니다. 스타트 추진력 공식을 공식 클라이언트 IEEE-754 float32 해석식으로 정렬하고 변신 가속 기본값, 익시드 타입 11, 63종 카트 충돌 크기 및 GPU 동적 장애물 클럭을 보정했으며, 폐루프 게이지-부스터 지급, 포털 워프 일치, 코스 기록/역주행 판정 및 공식 포털 출전 예정 배틀 모델 목록을 추가했습니다."
+      }
+    },
     {
       "version": "2026.12.1",
       "date": "2026-12-11",

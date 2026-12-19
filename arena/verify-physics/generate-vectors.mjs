@@ -27,6 +27,7 @@ import {
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
   createArenaEngine,
+  resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
 import { buildTrackSidecar } from "../../WebClient/public/engine/rekart-phys-track.js";
@@ -510,6 +511,9 @@ export async function executeVectorOnRekartPhys({
       expected: { sha256: runtimeAssets.wasmSha256 },
       kart: {
         id: String(activeKart.id || vector.kartId || "demo_kart"),
+        ...(Number.isInteger(activeKart.speedSlotCapacity) && activeKart.speedSlotCapacity > 0
+          ? { speedSlotCapacity: activeKart.speedSlotCapacity }
+          : {}),
         core: activeKart.core,
         runtime: activeKart.runtime,
         geometry: activeKart.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
@@ -528,16 +532,15 @@ export async function executeVectorOnRekartPhys({
 
   try {
     await engine.init();
-    if (
-      engine.backend &&
-      typeof engine.backend.setItemInventoryMax === "function" &&
-      Number.isInteger(activeKart.speedSlotCapacity) &&
-      activeKart.speedSlotCapacity >= 1
-    ) {
-      engine.backend.setItemInventoryMax(activeKart.speedSlotCapacity);
-    }
 
-    const initialFrame = engine.reset({ startPose, immediateRelease: true });
+    const initialFrame = engine.reset(
+      resolveArenaCarResetOptions({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        startPose,
+        fromByoaPack: Boolean(activeTrack && activeTrack.fromByoaPack),
+        standingStart: true,
+      })
+    );
     const observedCheckpoints = [];
     if (checkpointSet.has(0)) {
       observedCheckpoints.push(extractCheckpointFields(initialFrame));
@@ -545,9 +548,6 @@ export async function executeVectorOnRekartPhys({
 
     const t0 = process.hrtime.bigint();
     for (let i = 0; i < masks.length; i += 1) {
-      if (engine.backend && typeof engine.backend.grantGaugeItem === "function") {
-        engine.backend.grantGaugeItem();
-      }
       const frame = engine.step(stepDtMs, masks[i]);
       const tMs = Math.round(Number(frame.timeMs) || (i + 1) * stepDtMs);
       if (checkpointSet.has(tMs)) {

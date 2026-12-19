@@ -5,7 +5,7 @@
   "purpose": "10 single-lap full-telemetry .ksvx replays verified bit-exact on local original classic PC client against rekart_phys.wasm, suitable for cross-engine physics parity validation (`compare-ksvx --suite`) and starter Behavioral Cloning training (`bc_train_and_export.py --ksvx`).",
   "verifiedRekartPhysSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
   "count": 10,
-  "totalBytes": 2951003,
+  "totalBytes": 2951403,
   "replays": [
     {
       "trackId": "village_R01",
@@ -16,8 +16,8 @@
         "en": "Village Expressway"
       },
       "file": "village_R01.ksvx",
-      "bytes": 452975,
-      "sha256": "af6453b79b473ef94ce55168496e2aee8a29f49d702022cf8884cf1b3c10158b",
+      "bytes": 453015,
+      "sha256": "c492d39a410da723bd5e26079cf5e49fe5f7bcad6c4852320d97ccb56640952f",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -47,8 +47,8 @@
         "en": "Brodi Perilous Press Plant"
       },
       "file": "brodi_R02.ksvx",
-      "bytes": 228498,
-      "sha256": "f363df2054ef8f3ec1eed3a5cb00c8fced340c01b67d0d3d9e9889201cd90fb3",
+      "bytes": 228538,
+      "sha256": "fd9d055449481b5bb487575b44e69f9bf81aa083666f0255e7c732bf1256c497",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -76,8 +76,8 @@
         "en": "Village Shattered Finger"
       },
       "file": "village_R10.ksvx",
-      "bytes": 261644,
-      "sha256": "fcdf79ff1b84ea38f13d9ea6ae1e4fabd4b565b113837bf285a9d062ea86c635",
+      "bytes": 261684,
+      "sha256": "5bf0f2f572b3a2807018e9328627effa2683ae399ca459b8c5c5bbf828205966",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -105,8 +105,8 @@
         "en": "Cemetery Skeleton Finger"
       },
       "file": "tomb_R01.ksvx",
-      "bytes": 261429,
-      "sha256": "8dadf4f91f14b80a38342af0b8be8578ef0ae1605ecad5aee229c175435366a0",
+      "bytes": 261469,
+      "sha256": "46ef034711497e647d1b9a750c8cea50571904eec8bdc66be8bda8daafa32e69",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -135,8 +135,8 @@
         "en": "Nymph Thrilling Log Jump"
       },
       "file": "nymph_R02.ksvx",
-      "bytes": 279378,
-      "sha256": "1fd8dd51a65e58707bdff86f5c16c7cf7f47f869367ac0fc537e9207661f7115",
+      "bytes": 279418,
+      "sha256": "40d85a7fb726f7da608fe9700bbed527f2cec2f9aeed9adfe904aa97deb883f4",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -164,8 +164,8 @@
         "en": "Theme Park 360 Tower"
       },
       "file": "park_R01.ksvx",
-      "bytes": 272671,
-      "sha256": "c09ad895172b71a84da38608ca1447fce11cfbb1d0f9853ed74ce437169e243e",
+      "bytes": 272711,
+      "sha256": "5791df73ee49b25891aa6f1047e4ea602fbe0b5b384c7e1e2346aff8e8841564",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -193,8 +193,8 @@
         "en": "Mine Precarious Tramway"
       },
       "file": "mine_R02.ksvx",
-      "bytes": 284641,
-      "sha256": "7cb7b8a5585e2de5faf2b3385e3a866c701a1f4740acd130799a7d16c6f13ee7",
+      "bytes": 284681,
+      "sha256": "6ec3a660ba3e43e1738743eee3ffd056b2ad2f7aa916ab3a7cc974e1a5ff28b4",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -222,8 +222,8 @@
         "en": "Moonhill City Hall Plaza"
       },
       "file": "moonhill_R04.ksvx",
-      "bytes": 289648,
-      "sha256": "531f1780fa848a47dfa3d4169fcd5ee9a2568531cdc333737ddf4879a7e5d499",
+      "bytes": 289688,
+      "sha256": "2683e296ddf10dfd611a5dd0cbb4b6f311613f7fea21af94aa9f496714f2b7f2",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -251,8 +251,8 @@
         "en": "The World"
       },
       "file": "world_R04.ksvx",
-      "bytes": 307845,
-      "sha256": "fd0a04f8b1ca1092faa806d2a85e4bf7c560998cc5551d3af0aafeea5843dd58",
+      "bytes": 307885,
+      "sha256": "80137562668608015081bb629cacf743ae0ce221092e758573b096261415d08f",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
@@ -280,8 +280,8 @@
         "en": "Mine Three Shortcuts"
       },
       "file": "mine_R04.ksvx",
-      "bytes": 312274,
-      "sha256": "c88cc111a9028fadd6513f2f62dbfe8c1330982387174467c546c9c8970f7132",
+      "bytes": 312314,
+      "sha256": "1227a4c9ac23a761215978812c281dc759831abf368f4441ff434752ff510677",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,

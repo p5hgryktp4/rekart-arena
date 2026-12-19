@@ -1042,6 +1042,94 @@ function seedSimpleStep(exports, {
     assert.equal(d.active, 0, "M8 expiry frame: return == 0");
   });
 
+  check("7b. Draft stable peer-slot trails: array reorder / peer leave / slot reuse isolation", () => {
+    const v = mpViews(exports);
+    const ORIGIN = 0x40000000;
+    const cfg = { area: 6.0, maxPoints: 5, slipstreamMs: 2500, lowSpeedKmh: 100.0, gapMs: 3000 };
+    const PEER_BASE = 6;
+    const PEER_STRIDE = 7;
+    const run = (localPos, nowMs, peers) => {
+      v.u32.fill(0, 0, 224);
+      v.f32.set(localPos, 0);
+      v.f32[3] = 120;
+      v.u32[4] = 0;
+      v.i32[5] = 2000;
+      peers.forEach((p, i) => {
+        const b = PEER_BASE + i * PEER_STRIDE;
+        v.f32.set(p.pos, b);
+        v.f32.set(p.fwd || [0, 1, 0], b + 3);
+        v.u32[b + 6] = p.interactable === false ? 0 : 1;
+        v.u32[79 + i] = p.slot;
+      });
+      v.f32[72] = cfg.area;
+      v.u32[73] = cfg.maxPoints;
+      v.u32[74] = cfg.slipstreamMs;
+      v.f32[75] = cfg.lowSpeedKmh;
+      v.u32[76] = cfg.gapMs;
+      v.u32[77] = 1;
+      v.u32[78] = 1; // stable-slot mode
+      const ret = exports.rekart_phys_mp_draft_step_ex_scratch(peers.length, nowMs);
+      const trail = (slot) => {
+        const b = 96 + slot * 16;
+        const count = v.u32[b] >>> 0;
+        const points = [];
+        for (let k = 0; k < count; k += 1) {
+          points.push([v.f32[b + 1 + k * 3], v.f32[b + 2 + k * 3], v.f32[b + 3 + k * 3]]);
+        }
+        return { count, points };
+      };
+      return {
+        ret,
+        hit: v.u32[66],
+        chargingVisual: v.u32[65],
+        peer0TrailLen: v.u32[71],
+        trail,
+      };
+    };
+
+    exports.rekart_phys_mp_draft_reset();
+    let r = run([0, -2, 0], ORIGIN, [
+      { slot: 1, pos: [0, 0, 0] },
+      { slot: 3, pos: [100, 0, 0] },
+    ]);
+    assert.equal(r.hit, 0, "trail with a single node cannot hit");
+    assert.equal(r.chargingVisual, 0);
+    assert.equal(r.trail(1).count, 1);
+    assert.equal(r.trail(3).count, 1);
+    approx(r.trail(1).points[0][1], 0, 1e-6, "slot 1 initial point");
+    approx(r.trail(3).points[0][0], 100, 1e-6, "slot 3 initial point");
+
+    // Reorder peer array: slot 3 first, slot 1 second. Trails must stay on slots.
+    r = run([0, 3, 0], ORIGIN + 50, [
+      { slot: 3, pos: [100, 7, 0] },
+      { slot: 1, pos: [0, 7, 0] },
+    ]);
+    assert.equal(r.hit, 1);
+    assert.equal(r.chargingVisual, 1, "strict native clock accepts nonzero origin clock");
+    assert.equal(r.trail(1).count, 2, "slot 1 keeps its own trail after array reorder");
+    assert.equal(r.trail(3).count, 2, "slot 3 keeps its own trail after array reorder");
+    approx(r.trail(1).points[1][1], 7, 1e-6, "slot 1 newest point");
+    approx(r.trail(3).points[1][0], 100, 1e-6, "slot 3 newest point");
+
+    // Peer leave: slot 1 absent -> its trail is cleared; slot 3 persists.
+    r = run([0, 3, 0], ORIGIN + 100, [
+      { slot: 3, pos: [100, 14, 0] },
+    ]);
+    assert.equal(r.trail(1).count, 0, "absent slot trail cleared");
+    assert.equal(r.trail(3).count, 3, "present slot trail retained");
+    assert.equal(r.peer0TrailLen, 3, "peer0_trail_len reports first present peer slot");
+
+    // New peer joins reusing slot 1: must start clean (no inherited points).
+    r = run([0, 3, 0], ORIGIN + 150, [
+      { slot: 1, pos: [50, 50, 0] },
+      { slot: 3, pos: [100, 14, 0] },
+    ]);
+    assert.equal(r.trail(1).count, 1, "new peer in reused slot starts with one fresh point");
+    approx(r.trail(1).points[0][0], 50, 1e-6, "fresh slot 1 point x");
+    approx(r.trail(1).points[0][1], 50, 1e-6, "fresh slot 1 point y");
+    assert.equal(r.trail(3).count, 3, "unrelated slot 3 unaffected by slot 1 join");
+  });
+
   check("8. L13: 0-ULP single-player invariance before/after toggling all submodes off", () => {
     const commitNeutralInput = () => {
       assert.equal(exports.rekart_phys_input_begin_frame(0, 0) >>> 0, 0);

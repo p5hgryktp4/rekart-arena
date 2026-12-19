@@ -43,6 +43,7 @@ import {
   computeArenaDecisionStride,
   isValidArenaModelStepDtMs,
   normalizeArenaModelStepDtMs,
+  resolveArenaCarResetOptions,
 } from "../../../WebClient/public/engine/arena-engine-adapter.js";
 import {
   createSandboxWorldQueryEngine,
@@ -194,6 +195,8 @@ export async function createArenaVecEnv({
     envs.push({
       id: i,
       engine: handle.engine,
+      startPose: handle.startPose,
+      trackFromPack: Boolean(handle.trackFromPack),
       queries: makeQueries(handle.engine, handle.staticGeometry),
       stepCount: 0,
       episodeReturn: 0,
@@ -225,8 +228,15 @@ export async function createArenaVecEnv({
   function resetOne(env) {
     env.stepCount = 0;
     env.episodeReturn = 0;
-    const rawFrame = env.engine.reset({ immediateRelease: true });
-    const frame = { ...rawFrame, stepDtMs: decisionStepDtMs };
+    const rawFrame = env.engine.reset(
+      resolveArenaCarResetOptions({
+        engineId,
+        startPose: env.startPose,
+        fromByoaPack: env.trackFromPack,
+        standingStart: true,
+      })
+    );
+    const frame = { ...rawFrame, timeMs: 0, stepDtMs: decisionStepDtMs };
     env.lastFrame = frame;
     return { obs: sampleObs(env, frame), frame };
   }

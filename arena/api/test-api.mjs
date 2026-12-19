@@ -6251,7 +6251,190 @@ async function main() {
       assert.equal(listAfterDel.submissions[0].submissionId, subId1);
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions)");
+    // ── Public Battle Model Pool (GET /v1/battle-pool/:board) ──
+    {
+      const bpStore = new Map();
+      const bpKv = {
+        async get(k) { return bpStore.has(k) ? bpStore.get(k) : null; },
+        async put(k, v) { bpStore.set(k, v); },
+        async delete(k) { bpStore.delete(k); },
+      };
+      const seedPool = (phase) => ({
+        schema: "rekart-arena-battle-pool/v1",
+        phase,
+        board: "battle_single",
+        updatedAt: "2026-12-18T10:05:00.000Z",
+        slots: {
+          alpha: {
+            teamKey: "alpha",
+            team: "AlphaBot",
+            submissionId: "sub_bp_alpha_1",
+            blobId: "secret_blob_alpha",
+            kartId: "k01",
+            privacyMode: "standard",
+            qualifierTimeMs: 92400,
+            tasTag: "AI",
+            decisionStepDtMs: 16,
+            activatedAt: "2026-12-18T09:00:00.000Z",
+          },
+          beta: {
+            teamKey: "beta",
+            team: "BetaPriv",
+            submissionId: "sub_bp_beta_1",
+            blobId: "secret_blob_beta",
+            kartId: "k02",
+            privacyMode: "confidential",
+            qualifierTimeMs: 88120,
+            tasTag: "AI",
+            decisionStepDtMs: 8,
+            activatedAt: "2026-12-18T10:00:00.000Z",
+          },
+        },
+      });
+      bpStore.set("battle_pool:phase0_prep:battle_single", JSON.stringify(seedPool("phase0_prep")));
+      bpStore.set("battle_pool:phase1_live:battle_single", JSON.stringify(seedPool("phase1_live")));
+
+      const stage0Env = { SEASON_PHASE: "phase0_prep", ARENA_STORE: bpKv };
+      const bpOrigin = "http://localhost";
+      const healthBp = await (await handleArenaApiRequest(new Request(`${bpOrigin}/v1/health`), stage0Env)).json();
+      assert.equal(healthBp.endpoints.battlePool, "/v1/battle-pool/:board");
+
+      const badBoardRes = await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/single_tt`), stage0Env);
+      assert.equal(badBoardRes.status, 400);
+      assert.equal((await badBoardRes.json()).code, "INVALID_BOARD");
+
+      // Stage 0: strips qualifierTimeMs, submissionId, blobId, packageUrl; sorts by activatedAt ascending
+      const s0Res = await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_single`), stage0Env);
+      assert.equal(s0Res.status, 200);
+      const s0 = await s0Res.json();
+      assert.equal(s0.ok, true);
+      assert.equal(s0.qualifierTimesHidden, true);
+      assert.equal(s0.maxSlots, 32);
+      assert.equal(s0.count, 2);
+      assert.equal(s0.entries[0].team, "AlphaBot");
+      assert.equal(s0.entries[1].team, "BetaPriv");
+      for (const e of s0.entries) {
+        assert.equal("qualifierTimeMs" in e, false);
+        assert.equal("submissionId" in e, false);
+        assert.equal("tasTag" in e, false);
+        assert.equal("blobId" in e, false);
+        assert.equal("packageUrl" in e, false);
+      }
+
+      // Portal alias board IDs normalize cleanly (battle_classic_12 -> battle_classic)
+      const aliasRes = await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_classic_12`), stage0Env);
+      assert.equal(aliasRes.status, 200);
+      const aliasDoc = await aliasRes.json();
+      assert.equal(aliasDoc.ok, true);
+      assert.equal(aliasDoc.board, "battle_classic");
+      assert.equal(aliasDoc.count, 0);
+
+      // Stage 1: exposes submissionId & qualifierTimeMs, sorts by qualifierTimeMs ascending, still strips tasTag/blobId/packageUrl
+      const stage1Env = { SEASON_PHASE: "phase1_live", ARENA_STORE: bpKv };
+      const s1Res = await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_single`), stage1Env);
+      assert.equal(s1Res.status, 200);
+      const s1 = await s1Res.json();
+      assert.equal(s1.ok, true);
+      assert.equal(s1.qualifierTimesHidden, false);
+      assert.equal(s1.totalActiveSlots, 2);
+      assert.equal(s1.count, 2);
+      assert.equal(s1.entries[0].team, "BetaPriv");
+      assert.equal(s1.entries[0].submissionId, "sub_bp_beta_1");
+      assert.equal(s1.entries[0].qualifierTimeMs, 88120);
+      assert.equal(s1.entries[1].team, "AlphaBot");
+      assert.equal(s1.entries[1].submissionId, "sub_bp_alpha_1");
+      assert.equal(s1.entries[1].qualifierTimeMs, 92400);
+      for (const e of s1.entries) {
+        assert.equal("tasTag" in e, false);
+        assert.equal("blobId" in e, false);
+        assert.equal("packageUrl" in e, false);
+      }
+
+      // Exclude models that ALREADY raced onto lb:phase1_live:battle_single, while including:
+      //   1. Un-raced pool slots (BetaPriv),
+      //   2. Pending queued battle submissions (GammaQueued in judge_queue:confidential),
+      //   3. Replacement models when a leaderboard team updates their slot to a newer submissionId!
+      bpStore.set(
+        "lb:phase1_live:battle_single",
+        JSON.stringify({
+          schema: "rekart-arena-leaderboard/v1",
+          phase: "phase1_live",
+          board: "battle_single",
+          updatedAt: "2026-12-18T12:00:00.000Z",
+          entries: [
+            {
+              teamKey: "alpha",
+              team: "AlphaBot",
+              submissionId: "sub_bp_alpha_1",
+              rating: 1524,
+              evaluatedAt: "2026-12-18T12:00:00.000Z",
+            },
+          ],
+        })
+      );
+      bpStore.set(
+        "judge_queue:confidential",
+        JSON.stringify([
+          {
+            submissionId: "sub_bp_gamma_q1",
+            board: "battle_single",
+            team: "gamma-q",
+            phase: "phase1_live",
+            enqueuedAt: "2026-12-18T12:30:00.000Z",
+            status: "queued",
+          },
+        ])
+      );
+      bpStore.set(
+        "meta:sub_bp_gamma_q1",
+        JSON.stringify({
+          submissionId: "sub_bp_gamma_q1",
+          board: "battle_single",
+          phase: "phase1_live",
+          team: "gamma-q",
+          teamDisplay: "GammaQueued",
+          kartId: "whiteknightxun",
+          privacyMode: "confidential",
+          status: "queued_qualifier_tt",
+          receivedAt: "2026-12-18T12:30:00.000Z",
+        })
+      );
+
+      const afterRace = await (
+        await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_single`), stage1Env)
+      ).json();
+      assert.equal(afterRace.totalActiveSlots, 2);
+      assert.equal(afterRace.count, 2);
+      assert.deepEqual(
+        afterRace.entries.map((e) => [e.team, e.submissionId, e.decisionStepDtMs]),
+        [
+          ["BetaPriv", "sub_bp_beta_1", 8],
+          ["GammaQueued", "sub_bp_gamma_q1", null],
+        ]
+      );
+
+      // AlphaBot updates active battle slot to sub_bp_alpha_2 -> re-appears in upcoming battle models!
+      const updatedPool = seedPool("phase1_live");
+      updatedPool.slots.alpha.submissionId = "sub_bp_alpha_2";
+      updatedPool.slots.alpha.qualifierTimeMs = 89500;
+      updatedPool.slots.alpha.activatedAt = "2026-12-18T13:00:00.000Z";
+      bpStore.set("battle_pool:phase1_live:battle_single", JSON.stringify(updatedPool));
+
+      const afterReplacement = await (
+        await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_single`), stage1Env)
+      ).json();
+      assert.equal(afterReplacement.count, 3);
+      assert.deepEqual(
+        afterReplacement.entries.map((e) => [e.team, e.submissionId]),
+        [
+          ["BetaPriv", "sub_bp_beta_1"],
+          ["AlphaBot", "sub_bp_alpha_2"],
+          ["GammaQueued", "sub_bp_gamma_q1"],
+        ]
+      );
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
