@@ -70,6 +70,7 @@ import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import {
   ARENA_LIMITS,
   formatTasTimingLabel,
+  normalizeArenaCoordinateFrame,
   normalizeRelPath,
   resolveTasReplayRelPathForTrack,
   scanSubmissionEntries,
@@ -1927,12 +1928,21 @@ export async function verifySubmission(targetPath, opts = {}) {
     report.steps = effectiveDecisionSteps;
 
     // Create live engine (`rekart_phys.wasm` primary or BYOE `kartsim` secondary) at unified 8 ms physics step.
+    const explicitNativeOpt =
+      typeof opts.nativeCoordinates === "boolean" ? opts.nativeCoordinates : null;
+    const effectiveCoordinateFrame =
+      normalizeArenaCoordinateFrame(norm.coordinateFrame, null) ||
+      normalizeArenaCoordinateFrame(opts.coordinateFrame, null) ||
+      (explicitNativeOpt === false ? "web-mirrored" : "native");
+    const useNativeCoords = effectiveCoordinateFrame !== "web-mirrored";
+
     const engineBundle = await createLiveArenaTestEngine({
       engineId: norm.engineId,
       kartId: norm.kartId,
       packDir: opts.packDir || null,
       trackId: opts.trackId || null,
       dualBoostAuto: typeof norm.dualBoostAuto === "boolean" ? norm.dualBoostAuto : null,
+      nativeCoordinates: useNativeCoords,
       stepDtMs: physicsStepDtMs,
       kartsimPath: opts.kartsimPath || null,
     });
@@ -2178,6 +2188,7 @@ export async function verifySubmission(targetPath, opts = {}) {
       kartId: engineBundle.kartId,
       kartFromPack: engineBundle.kartFromPack,
       trackFromPack: engineBundle.trackFromPack,
+      coordinateFrame: effectiveCoordinateFrame,
       samplerFormat: norm.samplerFormat,
       runnerMode,
       physicsStepDtMs,
@@ -2301,6 +2312,7 @@ function parseCliArgs(argv) {
     allowStaticModelFallback: false,
     preferPureJsOnnx: false,
     engineId: null,
+    coordinateFrame: null,
     kartsimPath: null,
     json: false,
     help: false,
@@ -2319,6 +2331,7 @@ function parseCliArgs(argv) {
     else if (a === "--blacklist" && argv[i + 1]) args.blacklistPath = argv[++i];
     else if (a === "--official-hashes" && argv[i + 1]) args.officialHashesPath = argv[++i];
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
+    else if (a === "--coordinate-frame" && argv[i + 1]) args.coordinateFrame = String(argv[++i]).trim();
     else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
     else if (a === "--pack-zip" && argv[i + 1]) args.packZipDir = argv[++i];
     else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
@@ -2345,6 +2358,7 @@ Options:
   --static-only                   Allow static-only audit of sampler.wasm (reports PASS (STATIC-ONLY))
   --allow-static-model-fallback   Allow live sampler check when ONNX ops lack pure-JS/ORT execution
   --engine <id>                   Require engineId ("rekart_phys" | "kartsim")
+  --coordinate-frame <frame>      Override observation coordinate frame ("native" | "web-mirrored") when omitted in manifest
   --kartsim-path <path>           External BYOE module path when using --engine kartsim
   --json                          Output structured JSON report
 `);
@@ -2390,6 +2404,7 @@ async function runCli() {
     allowStaticModelFallback: args.allowStaticModelFallback,
     preferPureJsOnnx: args.preferPureJsOnnx,
     engineId: args.engineId,
+    coordinateFrame: args.coordinateFrame || undefined,
     kartsimPath: args.kartsimPath,
   });
 

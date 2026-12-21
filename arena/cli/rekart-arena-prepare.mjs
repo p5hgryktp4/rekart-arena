@@ -24,11 +24,13 @@ import { ARENA_ENGINE_IDS } from "../../WebClient/public/engine/arena-engine-ada
 import { auditOnnxModel } from "./onnx-static-audit.mjs";
 import {
   ALLOWED_SAMPLER_EXTENSIONS,
+  ARENA_COORDINATE_FRAMES,
   ARENA_LIMITS,
   ARENA_SUBMISSION_SCHEMA,
   FORBIDDEN_FILE_EXTENSIONS,
   formatTasTimingLabel,
   isValidArenaModelStepDtMs,
+  normalizeArenaCoordinateFrame,
   validateManifest,
   validateTasReplayBytes,
 } from "./submission-spec.mjs";
@@ -86,6 +88,18 @@ export async function prepareSubmissionDir(opts = {}) {
   const explicitKartId = typeof opts.kartId === "string" && opts.kartId.trim() ? opts.kartId.trim() : "";
   const kartId = explicitKartId || "demo_kart";
   const declaredTas = Boolean(opts.declaredTas);
+  let coordinateFrameOpt = null;
+  if (!isTasSubmission && opts.coordinateFrame !== undefined && opts.coordinateFrame !== null && opts.coordinateFrame !== "") {
+    const normFrame = normalizeArenaCoordinateFrame(opts.coordinateFrame, null);
+    if (!normFrame) {
+      errors.push({
+        code: "MANIFEST_INVALID_COORDINATE_FRAME",
+        message: `coordinateFrame "${opts.coordinateFrame}" invalid (allowed: ${ARENA_COORDINATE_FRAMES.join(", ")})`,
+      });
+    } else {
+      coordinateFrameOpt = normFrame;
+    }
+  }
   const rawStepDtOpt =
     opts.stepDtMs !== undefined && opts.stepDtMs !== null && opts.stepDtMs !== ""
       ? opts.stepDtMs
@@ -465,6 +479,9 @@ export async function prepareSubmissionDir(opts = {}) {
   if (dualBoostAutoOpt !== null) {
     manifest.dualBoostAuto = dualBoostAutoOpt;
   }
+  if (coordinateFrameOpt !== null) {
+    manifest.coordinateFrame = coordinateFrameOpt;
+  }
 
   const blacklist =
     opts.blacklist !== undefined
@@ -579,6 +596,7 @@ function parseCliArgs(argv) {
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     kartId: "",
     stepDtMs: null,
+    coordinateFrame: null,
     declaredTas: false,
     dualBoostAuto: null,
     extraFiles: [],
@@ -619,6 +637,7 @@ function parseCliArgs(argv) {
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
     else if (a === "--kart-id" && argv[i + 1]) args.kartId = argv[++i];
     else if ((a === "--step-dt" || a === "--step-dt-ms") && argv[i + 1]) args.stepDtMs = Number(argv[++i]);
+    else if (a === "--coordinate-frame" && argv[i + 1]) args.coordinateFrame = String(argv[++i]).trim();
     else if (a === "--pack" && argv[i + 1]) args.packDir = argv[++i];
     else if (a === "--kartsim-path" && argv[i + 1]) args.kartsimPath = argv[++i];
     else if (a === "--extra" && argv[i + 1]) args.extraFiles.push(argv[++i]);
@@ -650,6 +669,7 @@ Options:
   --dual-boost-auto <true|false>  Official in-game dual-boost auto trigger setting (default: kart/ksvx default)
   --kart-id <id>                  Official kart ID (default: inferred from .ksvx for TAS, or demo_kart)
   --step-dt <ms>                  Model decision interval: positive multiple of 8 in 8..496 (default: 16)
+  --coordinate-frame <frame>      Observation coordinate frame: native (default) or web-mirrored (compat)
   --engine <id>                   Target engine: rekart_phys (default) or kartsim
   --precompute-model <f>          Optional one-shot per-track precompute.onnx model (<= 5s / 128 MB)
   --declared-tas                  Self-declare TAS on model submissions (tagged TAS on time-trial boards)
@@ -683,6 +703,7 @@ async function runCli() {
     engineId: args.engineId,
     kartId: args.kartId || undefined,
     stepDtMs: args.stepDtMs !== null ? args.stepDtMs : undefined,
+    coordinateFrame: args.coordinateFrame || undefined,
     declaredTas: args.declaredTas,
     dualBoostAuto: args.dualBoostAuto,
     extraFiles: args.extraFiles,

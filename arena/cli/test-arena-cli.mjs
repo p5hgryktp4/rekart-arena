@@ -2117,6 +2117,79 @@ export function sample(frameState, queries, _opponents, dynamicWorld) {
       assert.ok(spamCheck.errors.some((e) => e.code === "TAS_ACTION_EVENTS_EXCEEDED"));
     });
 
+    // 41. Optional manifest.coordinateFrame ("native" | "web-mirrored") validation, prepare & verify forwarding
+    await runTest("manifest.coordinateFrame validates native/web-mirrored, rejects invalid values, and flows through prepare + verify", async () => {
+      const mOmit = validateManifest(VALID_MANIFEST_BASE);
+      assert.strictEqual(mOmit.ok, true);
+      assert.strictEqual(mOmit.normalized.coordinateFrame, null);
+
+      const mNative = validateManifest({ ...VALID_MANIFEST_BASE, coordinateFrame: "native" });
+      assert.strictEqual(mNative.ok, true);
+      assert.strictEqual(mNative.normalized.coordinateFrame, "native");
+
+      const mMirrored = validateManifest({ ...VALID_MANIFEST_BASE, coordinateFrame: "web-mirrored" });
+      assert.strictEqual(mMirrored.ok, true);
+      assert.strictEqual(mMirrored.normalized.coordinateFrame, "web-mirrored");
+
+      const mBad = validateManifest({ ...VALID_MANIFEST_BASE, coordinateFrame: "left-handed-bogus" });
+      assert.strictEqual(mBad.ok, false);
+      assert.ok(mBad.errors.some((e) => e.code === "MANIFEST_INVALID_COORDINATE_FRAME"));
+
+      const mBadType = validateManifest({ ...VALID_MANIFEST_BASE, coordinateFrame: 123 });
+      assert.strictEqual(mBadType.ok, false);
+      assert.ok(mBadType.errors.some((e) => e.code === "MANIFEST_INVALID_COORDINATE_FRAME"));
+
+      // prepareSubmissionDir emits coordinateFrame when specified and rejects invalid values
+      const samplerPath = path.join(tmpRoot, "coord_sampler.mjs");
+      const modelPath = path.join(tmpRoot, "coord_model.onnx");
+      fs.writeFileSync(
+        samplerPath,
+        "export function precompute() { return { cacheBytes: 0 }; }\nexport function sample() { return new Float32Array(16); }\n",
+        "utf8"
+      );
+      fs.writeFileSync(modelPath, validLinearOnnx);
+
+      const badPrep = await prepareSubmissionDir({
+        samplerPath,
+        modelPath,
+        team: "coord-team",
+        outDir: path.join(tmpRoot, "coord_bad_out"),
+        coordinateFrame: "invalid-frame",
+      });
+      assert.strictEqual(badPrep.ok, false);
+      assert.ok(badPrep.errors.some((e) => e.code === "MANIFEST_INVALID_COORDINATE_FRAME"));
+
+      const mirroredOut = path.join(tmpRoot, "coord_mirrored_out");
+      const okPrep = await prepareSubmissionDir({
+        samplerPath,
+        modelPath,
+        team: "coord-team",
+        outDir: mirroredOut,
+        coordinateFrame: "web-mirrored",
+      });
+      assert.strictEqual(okPrep.ok, true, JSON.stringify(okPrep.errors));
+      assert.strictEqual(okPrep.manifest.coordinateFrame, "web-mirrored");
+
+      const verMirrored = await verifySubmission(mirroredOut, { steps: 6 });
+      assert.strictEqual(verMirrored.ok, true, JSON.stringify(verMirrored.errors));
+      assert.strictEqual(verMirrored.metrics.coordinateFrame, "web-mirrored");
+
+      // Legacy submission without manifest.coordinateFrame honors opts.coordinateFrame = "web-mirrored"
+      const legacyDir = makeTempSubmission(tmpRoot, "coord_legacy_omitted", {
+        manifest: VALID_MANIFEST_BASE,
+        samplerCode:
+          "export function precompute() { return { cacheBytes: 0 }; }\nexport function sample() { return new Float32Array(16); }\n",
+        modelBytes: validLinearOnnx,
+      });
+      const verLegacyDefault = await verifySubmission(legacyDir, { steps: 6 });
+      assert.strictEqual(verLegacyDefault.ok, true, JSON.stringify(verLegacyDefault.errors));
+      assert.strictEqual(verLegacyDefault.metrics.coordinateFrame, "native");
+
+      const verLegacyOverride = await verifySubmission(legacyDir, { steps: 6, coordinateFrame: "web-mirrored" });
+      assert.strictEqual(verLegacyOverride.ok, true, JSON.stringify(verLegacyOverride.errors));
+      assert.strictEqual(verLegacyOverride.metrics.coordinateFrame, "web-mirrored");
+    });
+
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

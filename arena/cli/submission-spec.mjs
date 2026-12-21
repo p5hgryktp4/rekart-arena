@@ -36,7 +36,15 @@ import { hashKartId } from "../byoa/canonical-hash.mjs";
 
 export const ARENA_SUBMISSION_SCHEMA = "rekart-arena-submission/v2";
 export const ARENA_SUBMISSION_KINDS = Object.freeze(["model", "tas"]);
+export const ARENA_COORDINATE_FRAMES = Object.freeze(["native", "web-mirrored"]);
 export const ARENA_BATTLE_BOARD_KEYS = Object.freeze(new Set(["battle_single", "battle_classic", "battle_hard", "battle_popular"]));
+
+export function normalizeArenaCoordinateFrame(raw, fallback = null) {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const v = String(raw).trim().toLowerCase();
+  if (v === "native" || v === "web-mirrored") return v;
+  return null;
+}
 export const ARENA_TEE_ATTESTATION_SCHEMA = "rekart-arena-tee-attestation/v1";
 export const ARENA_TEE_ENVELOPE_SCHEMA = "rekart-arena-tee-envelope/v1";
 export const TEAM_SLUG_RX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
@@ -849,6 +857,7 @@ export function validateManifest(manifest, opts = {}) {
         obsBytes: 0,
         hiddenStateBytes: 0,
         declaredTas: true,
+        coordinateFrame: null,
         stepDtMs: tasStepDtMs,
         timingMode,
         tasReplayPath,
@@ -1090,6 +1099,27 @@ export function validateManifest(manifest, opts = {}) {
     }
   }
 
+  // Optional coordinateFrame declaration ("native" | "web-mirrored"); omitted => null (Judge defaults to "native", or "web-mirrored" for legacy pre-2026-12-21 jobs)
+  let declaredCoordinateFrame = null;
+  if (manifest.coordinateFrame !== undefined && manifest.coordinateFrame !== null) {
+    if (typeof manifest.coordinateFrame !== "string") {
+      errors.push({
+        code: "MANIFEST_INVALID_COORDINATE_FRAME",
+        message: `manifest.coordinateFrame must be a string (${ARENA_COORDINATE_FRAMES.join(" | ")}) when provided, got ${typeof manifest.coordinateFrame}`,
+      });
+    } else {
+      const normFrame = normalizeArenaCoordinateFrame(manifest.coordinateFrame, null);
+      if (!normFrame) {
+        errors.push({
+          code: "MANIFEST_INVALID_COORDINATE_FRAME",
+          message: `manifest.coordinateFrame "${manifest.coordinateFrame}" invalid (allowed: ${ARENA_COORDINATE_FRAMES.join(", ")})`,
+        });
+      } else {
+        declaredCoordinateFrame = normFrame;
+      }
+    }
+  }
+
   const leaderboardId = isSupportedArenaEngineId(engineId)
     ? resolveArenaLeaderboardId(engineId, opts.boardKey || "default")
     : null;
@@ -1123,6 +1153,7 @@ export function validateManifest(manifest, opts = {}) {
       obsBytes,
       hiddenStateBytes,
       declaredTas,
+      coordinateFrame: declaredCoordinateFrame,
       stepDtMs: modelStepDtMs,
       decisionStepDtMs: modelStepDtMs,
       physicsStepDtMs: ARENA_LIMITS.PHYSICS_STEP_DT_MS,

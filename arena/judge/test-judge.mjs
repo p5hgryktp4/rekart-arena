@@ -4566,6 +4566,112 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
   );
 }
 
+async function testCoordinateFrameCompatInStandardAndConfidentialJudge() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-judge-coordframe-"));
+  try {
+    const starterDir = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
+    const samplerSrc = fs.readFileSync(path.join(starterDir, "sampler.mjs"), "utf8");
+    const modelBytes = fs.readFileSync(path.join(starterDir, "model.onnx"));
+    const samplerPath = path.join(tmpDir, "sampler.mjs");
+    const modelPath = path.join(tmpDir, "model.onnx");
+    fs.writeFileSync(samplerPath, samplerSrc, "utf8");
+    fs.writeFileSync(modelPath, modelBytes);
+
+    // 1. Legacy submission (manifest omits coordinateFrame) evaluated with job.coordinateFrame="web-mirrored"
+    const legacyDir = path.join(tmpDir, "legacy_sub");
+    const prepLegacy = await prepareSubmissionDir({
+      samplerPath,
+      modelPath,
+      team: "coord-legacy",
+      kartId: "demo_kart",
+      outDir: legacyDir,
+    });
+    assert.strictEqual(prepLegacy.ok, true, JSON.stringify(prepLegacy.errors));
+    assert.strictEqual(prepLegacy.manifest.coordinateFrame, undefined);
+    const legacyZip = path.join(tmpDir, "legacy.zip");
+    const packedLegacy = packSubmissionZip(legacyDir, legacyZip);
+    const legacyZipBuf = fs.readFileSync(legacyZip);
+
+    const stdLegacy = await evaluateLocalStandardJob({
+      job: {
+        submissionId: "sub_20261219_coordstd1",
+        team: "coord-legacy",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "demo_kart",
+        coordinateFrame: "web-mirrored",
+        packageSha256: packedLegacy.sha256,
+      },
+      zipPath: legacyZip,
+      allowSynthetic: true,
+      attemptsPerTrack: 1,
+      maxSteps: 600,
+      runnerId: "coord-test-std",
+    });
+    assert.strictEqual(stdLegacy.passed, true, `standard web-mirrored compat job failed: ${JSON.stringify(stdLegacy)}`);
+    assert.strictEqual(stdLegacy.metrics.coordinateFrame, "web-mirrored");
+
+    const { evaluateConfidentialPlaintextInMemory } = await import("./judge-confidential-cli.mjs");
+    const confLegacy = await evaluateConfidentialPlaintextInMemory({
+      job: {
+        submissionId: "sub_20261219_coordcnf1",
+        team: "coord-legacy",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "demo_kart",
+        coordinateFrame: "web-mirrored",
+      },
+      plaintextBuffer: legacyZipBuf,
+      allowSynthetic: true,
+      attemptsPerTrack: 1,
+      maxSteps: 600,
+      runnerId: "coord-test-conf",
+    });
+    assert.strictEqual(confLegacy.passed, true, `confidential web-mirrored compat job failed: ${JSON.stringify(confLegacy)}`);
+    assert.strictEqual(confLegacy.metrics.coordinateFrame, "web-mirrored");
+
+    // 2. Explicit manifest.coordinateFrame="web-mirrored" works even when job omits coordinateFrame
+    const explicitDir = path.join(tmpDir, "explicit_sub");
+    const prepExplicit = await prepareSubmissionDir({
+      samplerPath,
+      modelPath,
+      team: "coord-explicit",
+      kartId: "demo_kart",
+      coordinateFrame: "web-mirrored",
+      outDir: explicitDir,
+    });
+    assert.strictEqual(prepExplicit.ok, true, JSON.stringify(prepExplicit.errors));
+    assert.strictEqual(prepExplicit.manifest.coordinateFrame, "web-mirrored");
+    const explicitZip = path.join(tmpDir, "explicit.zip");
+    const packedExplicit = packSubmissionZip(explicitDir, explicitZip);
+
+    const stdExplicit = await evaluateLocalStandardJob({
+      job: {
+        submissionId: "sub_20261221_coordstd2",
+        team: "coord-explicit",
+        board: "single_tt",
+        trackId: "village_R01",
+        kartId: "demo_kart",
+        coordinateFrame: "native",
+        packageSha256: packedExplicit.sha256,
+      },
+      zipPath: explicitZip,
+      allowSynthetic: true,
+      attemptsPerTrack: 1,
+      maxSteps: 600,
+      runnerId: "coord-test-std",
+    });
+    assert.strictEqual(stdExplicit.passed, true, `explicit manifest coordinateFrame job failed: ${JSON.stringify(stdExplicit)}`);
+    assert.strictEqual(stdExplicit.metrics.coordinateFrame, "web-mirrored");
+
+    console.log(
+      "  [21/21] PASS coordinateFrame web-mirrored backward-compat in Standard & Confidential Judge (job fallback + manifest precedence)"
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   console.log("Running ReKart Arena Open Judge & Sandbox TEE E2E suite...");
   await testTeeAttestationEncryptionAndEgress();
@@ -4587,7 +4693,8 @@ async function main() {
   await testClosedLoopNitroGrantAndConsumeInBattleMatch();
   await testLocalEvaluatorVsJudgeClosedLoopTraceParity();
   await testStandingStartBoostParityAcrossAiTasAndEightCarBattle();
-  console.log("PASS test-judge (20/20 suites green)");
+  await testCoordinateFrameCompatInStandardAndConfidentialJudge();
+  console.log("PASS test-judge (21/21 suites green)");
 }
 
 main().catch((err) => {

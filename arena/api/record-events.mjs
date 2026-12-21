@@ -294,6 +294,10 @@ export function sanitizePublicHighlightEvent(ev, effectivePhase = null) {
     return base;
   });
 
+  const rawDt = ev.decisionStepDtMs !== undefined && ev.decisionStepDtMs !== null
+    ? normalizeDecisionStepDtMs(ev.decisionStepDtMs, null)
+    : null;
+
   const out = {
     id: String(ev.id || ""),
     phase,
@@ -305,6 +309,8 @@ export function sanitizePublicHighlightEvent(ev, effectivePhase = null) {
     team: String(ev.team || ""),
     ...(ev.previousLeaderTeam ? { previousLeaderTeam: String(ev.previousLeaderTeam) } : {}),
     tasTag: normalizeTag(ev.tasTag),
+    ...(rawDt !== null ? { decisionStepDtMs: rawDt } : {}),
+    ...(ev.battleUpdate === true ? { battleUpdate: true } : {}),
     kartId: ev.kartId ? String(ev.kartId) : null,
     rank: Number.isFinite(Number(ev.rank)) ? Math.max(1, Math.trunc(Number(ev.rank))) : 1,
     ...(Number.isFinite(Number(ev.previousRank)) && Number(ev.previousRank) >= 1
@@ -325,6 +331,12 @@ export function sanitizePublicHighlightEvent(ev, effectivePhase = null) {
     }
     if (Number.isFinite(Number(ev.improvementMs)) && Number(ev.improvementMs) > 0) {
       out.improvementMs = Math.round(Number(ev.improvementMs));
+    }
+    if (ev.rating !== undefined && ev.rating !== null && Number.isFinite(Number(ev.rating))) {
+      out.rating = Math.round(Number(ev.rating));
+    }
+    if (ev.ratingDelta !== undefined && ev.ratingDelta !== null && Number.isFinite(Number(ev.ratingDelta))) {
+      out.ratingDelta = Math.round(Number(ev.ratingDelta) * 100) / 100;
     }
   }
   return out;
@@ -490,6 +502,135 @@ export function detectBoardHighlight({
 }
 
 /**
+ * Build a public highlight event when a team enters or updates its active 8-car battle model.
+ * Never leaks qualifier finishTimeMs; first-time entries bypass anti-spam cooldown while
+ * repeat updates by the same team on the same battle board are cooldown-gated.
+ */
+export function buildBattleEntryHighlight({
+  phase,
+  board,
+  team,
+  kartId = null,
+  decisionStepDtMs = 16,
+  activeCount = 1,
+  isUpdate = false,
+  evaluatedAt = null,
+  nowMs = Date.now(),
+}) {
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const displayTeam = String(team || "").trim();
+  if (!board || !displayTeam) return null;
+  const cleanDt = normalizeDecisionStepDtMs(decisionStepDtMs, 16);
+  return sanitizePublicHighlightEvent(
+    {
+      id: makeHighlightId(nowMs),
+      phase: cleanPhase,
+      kind: "battle_entry",
+      board,
+      portalBoard: API_TO_PORTAL_BOARD[board] || board,
+      trackId: null,
+      team: displayTeam,
+      tasTag: "AI",
+      decisionStepDtMs: cleanDt,
+      battleUpdate: Boolean(isUpdate),
+      kartId: kartId || null,
+      rank: Math.max(1, Math.trunc(Number(activeCount) || 1)),
+      tier: "challenger",
+      totalEntries: Math.max(1, Math.trunc(Number(activeCount) || 1)),
+      evaluatedAt: evaluatedAt || new Date(nowMs).toISOString(),
+    },
+    cleanPhase
+  );
+}
+
+function buildBattleRankedView(rawEntries) {
+  const list = Array.isArray(rawEntries) ? rawEntries : [];
+  const valid = list
+    .filter((e) => e && Number.isFinite(Number(e.rating)))
+    .slice()
+    .sort((a, b) => {
+      const dr = Number(b.rating) - Number(a.rating);
+      if (dr !== 0) return dr;
+      const dw = (Number(b.wins) || 0) - (Number(a.wins) || 0);
+      if (dw !== 0) return dw;
+      const dt = String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
+      if (dt !== 0) return dt;
+      return String(a.teamKey || a.team || "").localeCompare(String(b.teamKey || b.team || ""));
+    });
+  const deduped = [];
+  const seen = new Set();
+  for (const row of valid) {
+    const tk = String(row.teamKey || row.team || "").trim().toLowerCase();
+    if (!tk || seen.has(tk)) continue;
+    seen.add(tk);
+    deduped.push({
+      teamKey: tk,
+      team: String(row.team || tk),
+      rating: Number(row.rating),
+      ratingDelta: Number.isFinite(Number(row.ratingDelta)) ? Number(row.ratingDelta) : null,
+      decisionStepDtMs: normalizeDecisionStepDtMs(row.decisionStepDtMs, 16),
+      kartId: row.kartId || null,
+      evaluatedAt: row.evaluatedAt || null,
+    });
+  }
+  return assignLeaderboardTiers(deduped).entries;
+}
+
+/**
+ * Pure objective 8-car battle leaderboard milestone detector.
+ * Emits `first_benchmark` when the board gets its first #1, or `crown_change` when #1 changes hands.
+ */
+export function detectBattleBoardHighlight({
+  phase,
+  board,
+  beforeEntries = [],
+  afterEntries = [],
+  evaluatedAt = null,
+  nowMs = Date.now(),
+}) {
+  if (!board) return null;
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const beforeRanked = buildBattleRankedView(beforeEntries);
+  const afterRanked = buildBattleRankedView(afterEntries);
+  const beforeLeader = beforeRanked[0] || null;
+  const afterLeader = afterRanked[0] || null;
+  if (!afterLeader || afterRanked.length < 2) return null;
+
+  let kind = null;
+  let previousLeaderTeam = null;
+  if (beforeRanked.length === 0) {
+    kind = "first_benchmark";
+  } else if (beforeLeader && beforeLeader.teamKey !== afterLeader.teamKey) {
+    kind = "crown_change";
+    previousLeaderTeam = beforeLeader.team;
+  }
+  if (!kind) return null;
+
+  return sanitizePublicHighlightEvent(
+    {
+      id: makeHighlightId(nowMs),
+      phase: cleanPhase,
+      kind,
+      board,
+      portalBoard: API_TO_PORTAL_BOARD[board] || board,
+      trackId: null,
+      team: afterLeader.team,
+      previousLeaderTeam,
+      tasTag: "AI",
+      decisionStepDtMs: afterLeader.decisionStepDtMs,
+      kartId: afterLeader.kartId || null,
+      rank: 1,
+      tier: afterLeader.tier || "challenger",
+      totalEntries: afterRanked.length,
+      rating: Math.round(afterLeader.rating),
+      ...(afterLeader.ratingDelta !== null ? { ratingDelta: afterLeader.ratingDelta } : {}),
+      evaluatedAt: evaluatedAt || afterLeader.evaluatedAt || new Date(nowMs).toISOString(),
+    },
+    cleanPhase
+  );
+}
+
+/**
  * Fold a primary board highlight + any synced single-track #1 breakthroughs into AT MOST 1 event
  * so a multi-track submission (e.g. 19-track hard_tt) never spams multiple notifications.
  */
@@ -553,7 +694,12 @@ export function mergeSubmissionHighlights(primaryEvent, syncedTrackEvents, phase
  */
 export function isSuppressedByCooldown(candidateEvent, existingItems, nowMs) {
   if (!candidateEvent) return true;
-  if (candidateEvent.kind !== "record_broken" && candidateEvent.kind !== "ai_record_broken") {
+  const isBattleUpdate = candidateEvent.kind === "battle_entry" && candidateEvent.battleUpdate === true;
+  if (
+    candidateEvent.kind !== "record_broken" &&
+    candidateEvent.kind !== "ai_record_broken" &&
+    !isBattleUpdate
+  ) {
     return false;
   }
   if (Array.isArray(candidateEvent.syncedTrackRecords) && candidateEvent.syncedTrackRecords.length > 0) {
@@ -562,7 +708,18 @@ export function isSuppressedByCooldown(candidateEvent, existingItems, nowMs) {
   const teamLower = String(candidateEvent.team || "").toLowerCase();
   const list = Array.isArray(existingItems) ? existingItems : [];
   for (const prev of list) {
-    if (!prev || !COOLDOWN_MATCH_KINDS.has(prev.kind)) continue;
+    if (!prev) continue;
+    if (isBattleUpdate) {
+      if (prev.kind !== "battle_entry") continue;
+      if (prev.board === candidateEvent.board && String(prev.team || "").toLowerCase() === teamLower) {
+        const prevTs = Date.parse(prev.evaluatedAt || "");
+        if (Number.isFinite(prevTs) && nowMs - prevTs >= 0 && nowMs - prevTs < SAME_BOARD_COOLDOWN_MS) {
+          return true;
+        }
+      }
+      continue;
+    }
+    if (!COOLDOWN_MATCH_KINDS.has(prev.kind)) continue;
     if (
       prev.board === candidateEvent.board &&
       (prev.trackId || null) === (candidateEvent.trackId || null) &&
@@ -705,6 +862,8 @@ function buildTrilingualEventHeading(kind) {
       return { color: 0x0044ff, title: "⚡ 纯 AI 纪录刷新 · Pure-AI Record Broken · 순수 AI 기록 경신" };
     case "podium_entry":
       return { color: 0x00c47a, title: "🥉 闯入榜单三甲 · Top 3 Podium Entry · TOP 3 진입" };
+    case "battle_entry":
+      return { color: 0x0044ff, title: "⚔️ 对抗模型入池 · Battle Contender Ready · 대결 모델 출전 등록" };
     case "tier_challenger":
       return { color: 0x00c47a, title: "🏆 晋升王者段位 · Challenger Promoted · 챌린저 승급" };
     default:
@@ -721,23 +880,69 @@ function buildTrilingualLines(ev) {
   const bKo = escapeDiscordMd(formatBoardTitleForLocale(ev, "ko"));
   const tierLabels = getLocalizedTierNames(ev.tier);
   const hasTime = !ev.warmupRankOnly && Number.isFinite(Number(ev.finishTimeMs)) && Number(ev.finishTimeMs) > 0;
+  const hasRating = !ev.warmupRankOnly && ev.rating !== undefined && ev.rating !== null && Number.isFinite(Number(ev.rating));
   const timeStr = hasTime ? formatRaceTimeMs(ev.finishTimeMs) : "";
   const deltaStr = !ev.warmupRankOnly && Number.isFinite(Number(ev.improvementMs)) && Number(ev.improvementMs) > 0
     ? formatDeltaMs(ev.improvementMs)
     : "";
+  const ratingStr = hasRating ? String(Math.round(Number(ev.rating))) : "";
+  const ratingDeltaNum = hasRating && ev.ratingDelta !== undefined && ev.ratingDelta !== null && Number.isFinite(Number(ev.ratingDelta))
+    ? Math.round(Number(ev.ratingDelta))
+    : 0;
+  const ratingDeltaStr = ratingDeltaNum !== 0 ? `${ratingDeltaNum > 0 ? "+" : ""}${ratingDeltaNum}` : "";
+  const dtTag = ev.decisionStepDtMs ? `${ev.decisionStepDtMs}ms` : tag;
 
-  const timeSuffixZh = hasTime ? `：**${timeStr}**${deltaStr ? `（\`${deltaStr}\`）` : ""}` : "";
-  const timeSuffixEn = hasTime ? ` — **${timeStr}**${deltaStr ? ` (\`${deltaStr}\`)` : ""}` : "";
-  const timeSuffixKo = hasTime ? ` — **${timeStr}**${deltaStr ? ` (\`${deltaStr}\`)` : ""}` : "";
+  const timeSuffixZh = hasTime
+    ? `：**${timeStr}**${deltaStr ? `（\`${deltaStr}\`）` : ""}`
+    : hasRating
+      ? `：**${ratingStr} 分**${ratingDeltaStr ? `（\`${ratingDeltaStr}\`）` : ""}`
+      : "";
+  const timeSuffixEn = hasTime
+    ? ` — **${timeStr}**${deltaStr ? ` (\`${deltaStr}\`)` : ""}`
+    : hasRating
+      ? ` — **${ratingStr} pts**${ratingDeltaStr ? ` (\`${ratingDeltaStr}\`)` : ""}`
+      : "";
+  const timeSuffixKo = hasTime
+    ? ` — **${timeStr}**${deltaStr ? ` (\`${deltaStr}\`)` : ""}`
+    : hasRating
+      ? ` — **${ratingStr}점**${ratingDeltaStr ? ` (\`${ratingDeltaStr}\`)` : ""}`
+      : "";
 
   switch (ev.kind) {
+    case "battle_entry":
+      if (ev.battleUpdate === true) {
+        return [
+          `**中文** · **${team}** 更新了 **${bZh}** 出战模型（\`${dtTag}\` · 当前 ${ev.totalEntries} 队备战，待 20:00 开赛）`,
+          `**EN** · **${team}** updated its active **${bEn}** battle model (\`${dtTag}\` · ${ev.totalEntries} contender${ev.totalEntries === 1 ? "" : "s"} ready for 20:00 UTC+8)`,
+          `**한국어** · **${team}** 팀이 **${bKo}** 출전 모델을 갱신했습니다 (\`${dtTag}\` · 현재 ${ev.totalEntries}팀 대기, 20:00 UTC+8 반영)`,
+        ];
+      }
+      return [
+        `**中文** · **${team}** 的新模型已加入 **${bZh}** 待战池（\`${dtTag}\` · 当前 ${ev.totalEntries} 队备战，待 20:00 开赛）`,
+        `**EN** · **${team}** entered the **${bEn}** battle pool (\`${dtTag}\` · ${ev.totalEntries} contender${ev.totalEntries === 1 ? "" : "s"} ready for 20:00 UTC+8)`,
+        `**한국어** · **${team}** 팀의 새 모델이 **${bKo}** 대결 풀에 합류했습니다 (\`${dtTag}\` · 현재 ${ev.totalEntries}팀 대기, 20:00 UTC+8 경기 예정)`,
+      ];
     case "first_benchmark":
+      if (hasRating) {
+        return [
+          `**中文** · **${team}** 夺得 **${bZh}** 首个对抗赛榜首（#1 · ${dtTag}）${timeSuffixZh}`,
+          `**EN** · **${team}** claims the first **#1** in **${bEn}** (${dtTag})${timeSuffixEn}`,
+          `**한국어** · **${team}** 팀이 **${bKo}** 첫 1위(${dtTag})에 올랐습니다${timeSuffixKo}`,
+        ];
+      }
       return [
         `**中文** · **${team}** 创下 **${bZh}** 首个完赛纪录（#1 · ${tag}）${timeSuffixZh}`,
         `**EN** · **${team}** sets the first benchmark on **${bEn}** (#1 · ${tag})${timeSuffixEn}`,
         `**한국어** · **${team}** 팀이 **${bKo}** 첫 공식 기록(#1 · ${tag})을 세웠습니다${timeSuffixKo}`,
       ];
     case "crown_change":
+      if (hasRating) {
+        return [
+          `**中文** · **${team}** 登上 **${bZh}** 榜首（#1 · ${dtTag}）${prevLeader ? `，超越原榜首 **${prevLeader}**` : ""}${timeSuffixZh}`,
+          `**EN** · **${team}** claims **#1** on **${bEn}** (${dtTag})${prevLeader ? `, surpassing **${prevLeader}**` : ""}${timeSuffixEn}`,
+          `**한국어** · **${team}** 팀이 **${bKo}** 1위(${dtTag})에 올랐습니다${prevLeader ? ` (이전 1위: **${prevLeader}**)` : ""}${timeSuffixKo}`,
+        ];
+      }
       return [
         `**中文** · **${team}** 登上 **${bZh}** 榜首（#1 · ${tag}）${prevLeader ? `，超越原榜首 **${prevLeader}**` : ""}${timeSuffixZh}`,
         `**EN** · **${team}** claims **#1** on **${bEn}** (${tag})${prevLeader ? `, surpassing **${prevLeader}**` : ""}${timeSuffixEn}`,
@@ -790,19 +995,38 @@ export function buildDiscordHighlightPayload(rawEvent, { portalBaseUrl = "https:
   const lines = buildTrilingualLines(ev);
   const boardUrl = buildHighlightPortalUrl(ev, portalBaseUrl);
 
-  const fields = [
-    {
-      name: "排名 · Rank · 순위",
-      value: `#${ev.rank} / ${ev.totalEntries} · \`${ev.tasTag}\` · ${tierLabels.zh} / ${tierLabels.en} / ${tierLabels.ko}`,
-      inline: true,
-    },
-  ];
+  const fields =
+    ev.kind === "battle_entry"
+      ? [
+          {
+            name: "待战池 · Pool · 대기 풀",
+            value: `${ev.totalEntries} 队 / ${ev.totalEntries} teams / ${ev.totalEntries}팀${ev.decisionStepDtMs ? ` · \`${ev.decisionStepDtMs}ms\`` : ""}`,
+            inline: true,
+          },
+        ]
+      : [
+          {
+            name: "排名 · Rank · 순위",
+            value: `#${ev.rank} / ${ev.totalEntries} · \`${ev.decisionStepDtMs && ev.rating !== undefined ? `${ev.decisionStepDtMs}ms` : ev.tasTag}\` · ${tierLabels.zh} / ${tierLabels.en} / ${tierLabels.ko}`,
+            inline: true,
+          },
+        ];
 
   if (!ev.warmupRankOnly && ev.finishTimeMs) {
     const delta = ev.improvementMs ? ` (${formatDeltaMs(ev.improvementMs)})` : "";
     fields.push({
       name: "用时 · Time · 기록",
       value: `**${formatRaceTimeMs(ev.finishTimeMs)}**${delta}`,
+      inline: true,
+    });
+  } else if (!ev.warmupRankOnly && ev.rating !== undefined && ev.rating !== null && Number.isFinite(Number(ev.rating))) {
+    const rd = ev.ratingDelta !== undefined && ev.ratingDelta !== null && Number.isFinite(Number(ev.ratingDelta))
+      ? Math.round(Number(ev.ratingDelta))
+      : 0;
+    const rdStr = rd !== 0 ? ` (${rd > 0 ? "+" : ""}${rd})` : "";
+    fields.push({
+      name: "评分 · Rating · 레이팅",
+      value: `**${Math.round(Number(ev.rating))}**${rdStr}`,
       inline: true,
     });
   }

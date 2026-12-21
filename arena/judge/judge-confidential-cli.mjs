@@ -60,6 +60,7 @@ import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
   arenaDurationMsToSteps,
+  normalizeArenaCoordinateFrame,
   normalizeArenaModelStepDtMs,
   normalizeRelPath,
   scanSamplerSource,
@@ -1946,6 +1947,14 @@ export async function evaluateConfidentialPlaintextInMemory({
   const isNativeTas = normalizedManifest.submissionKind === "tas";
   const kartId = String(normalizedManifest.kartId || job.kartId || "demo_kart");
   const declaredTas = isNativeTas || Boolean(normalizedManifest.declaredTas === true);
+  const effectiveCoordinateFrame = isNativeTas
+    ? "native"
+    : (
+        normalizeArenaCoordinateFrame(normalizedManifest.coordinateFrame, null) ||
+        normalizeArenaCoordinateFrame(job.coordinateFrame, null) ||
+        "native"
+      );
+  const useNativeCoordinates = effectiveCoordinateFrame !== "web-mirrored";
 
   if (isNativeTas && ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))) {
     return {
@@ -1968,7 +1977,7 @@ export async function evaluateConfidentialPlaintextInMemory({
       trackId: job.trackId || null,
       packDir,
       allowSynthetic,
-      nativeCoordinates: true,
+      nativeCoordinates: useNativeCoordinates,
     });
     kartLoaded = loadKartSpecFromPack({ packDir, kartId });
   } catch (err) {
@@ -2062,7 +2071,10 @@ export async function evaluateConfidentialPlaintextInMemory({
       : `Did not finish on ${schedule.failedTrackId || "track"}: ${schedule.failureReason || "DNF"}`,
     runnerId,
     trackResults,
-    metrics: audit.metrics,
+    metrics: {
+      ...(audit.metrics && typeof audit.metrics === "object" ? audit.metrics : {}),
+      ...(!isNativeTas ? { coordinateFrame: effectiveCoordinateFrame } : {}),
+    },
     ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
   };
   const packedReplays = passed && exportReplays

@@ -37,6 +37,7 @@ import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
   arenaDurationMsToSteps,
+  normalizeArenaCoordinateFrame,
   normalizeArenaModelStepDtMs,
 } from "../cli/submission-spec.mjs";
 import {
@@ -293,6 +294,7 @@ export async function evaluateLocalStandardJob({
   }
 
   // 1. Pre-flight compliance, static AST/ONNX audit, budget & determinism verify
+  const jobCoordinateFrame = normalizeArenaCoordinateFrame(job.coordinateFrame, null);
   let verifyRes;
   try {
     verifyRes = await verifySubmission(resolvedZip, {
@@ -300,6 +302,7 @@ export async function evaluateLocalStandardJob({
       packDir: packDir || undefined,
       boardKey: job.board || undefined,
       trackId: job.trackId || undefined,
+      ...(jobCoordinateFrame ? { coordinateFrame: jobCoordinateFrame } : {}),
     });
   } catch (err) {
     return {
@@ -333,6 +336,14 @@ export async function evaluateLocalStandardJob({
   const isNativeTas = normalizedManifest.submissionKind === "tas";
   const kartId = String(normalizedManifest.kartId || job.kartId || "demo_kart");
   const declaredTas = isNativeTas || Boolean(normalizedManifest.declaredTas === true);
+  const effectiveCoordinateFrame = isNativeTas
+    ? "native"
+    : (
+        normalizeArenaCoordinateFrame(normalizedManifest.coordinateFrame, null) ||
+        jobCoordinateFrame ||
+        "native"
+      );
+  const useNativeCoordinates = effectiveCoordinateFrame !== "web-mirrored";
 
   if (isNativeTas && ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))) {
     return {
@@ -354,7 +365,7 @@ export async function evaluateLocalStandardJob({
       trackId: job.trackId || null,
       packDir,
       allowSynthetic,
-      nativeCoordinates: true,
+      nativeCoordinates: useNativeCoordinates,
     });
     kartLoaded = loadKartSpecFromPack({ packDir, kartId });
   } catch (err) {
@@ -435,7 +446,9 @@ export async function evaluateLocalStandardJob({
     ? normalizeArenaModelStepDtMs(normalizedManifest.stepDtMs, ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS)
     : null;
   const metrics = {
-    ...(isNativeTas ? { submissionKind: "tas" } : { decisionStepDtMs: modelDecisionStepDtMs }),
+    ...(isNativeTas
+      ? { submissionKind: "tas" }
+      : { decisionStepDtMs: modelDecisionStepDtMs, coordinateFrame: effectiveCoordinateFrame }),
     ...(tasTiming
       ? {
           timingMode: tasTiming.timingMode,

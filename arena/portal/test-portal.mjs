@@ -362,8 +362,9 @@ async function run() {
       "模型隐私保护：连主办方也拿不走你的 AI",
       "物理引擎与 AI 驾驶原理",
       "赛程一览",
-      "flex: 10 0 0",
-      "flex: 32 0 0",
+      "schedule-bar has-invitational",
+      'data-phase-id="phase0"',
+      'data-phase-id="phase1"',
       "阶段 0",
       "讨论与热身期",
       "阶段 1",
@@ -573,15 +574,32 @@ async function run() {
     assert.equal(overviewUnsafeVideo.includes("javascript:alert(1)"), false, "unsafe videoWatchUrl scheme must be rejected");
     assert.equal(overviewUnsafeVideo.includes("video-watch-link"), false, "unsafe videoWatchUrl must not render watch link");
 
-    // Home section ordering: Split Hero (with 8-AI Video above the fold!) -> Compact Record Feed -> Two Divisions -> Obsidian Highlights -> Full-Width Schedule
+    // Home section ordering: Split Hero (with 8-AI Video) -> Compact Record Feed -> [Stage 1 Embedded Leaderboard] -> Full-Width 3-Column Schedule -> Two Divisions -> Obsidian Highlights
     assert.ok(
       overviewDefault.indexOf("heroStage") < overviewDefault.indexOf("homeVideoSection") &&
         overviewDefault.indexOf("homeVideoSection") < overviewDefault.indexOf("homeRecordFeed") &&
-        overviewDefault.indexOf("homeRecordFeed") < overviewDefault.indexOf("homeTracksSplit") &&
-        overviewDefault.indexOf("homeTracksSplit") < overviewDefault.indexOf("homeHighlights") &&
-        overviewDefault.indexOf("homeHighlights") < overviewDefault.indexOf("scheduleSection"),
-      "Home must follow Split Hero (with 8-AI Video) -> Compact Record Feed -> Two Divisions -> Obsidian Highlights -> Full-Width Schedule order"
+        overviewDefault.indexOf("homeRecordFeed") < overviewDefault.indexOf("scheduleSection") &&
+        overviewDefault.indexOf("scheduleSection") < overviewDefault.indexOf("homeTracksSplit") &&
+        overviewDefault.indexOf("homeTracksSplit") < overviewDefault.indexOf("homeHighlights"),
+      "Home must follow Split Hero (with 8-AI Video) -> Compact Record Feed -> Full-Width Schedule -> Two Divisions -> Obsidian Highlights order"
     );
+    assert.ok(
+      overviewStage1.indexOf("homeRecordFeed") < overviewStage1.indexOf("homeLeaderboardSection") &&
+        overviewStage1.indexOf("homeLeaderboardSection") < overviewStage1.indexOf("scheduleSection") &&
+        overviewStage1.indexOf("scheduleSection") < overviewStage1.indexOf("homeTracksSplit") &&
+        overviewStage1.indexOf("homeTracksSplit") < overviewStage1.indexOf("homeHighlights"),
+      "Stage 1 Home must place Leaderboard first, Schedule second, then Two Divisions and Obsidian Highlights"
+    );
+    // Schedule places all 3 items (phase0, phase1, scheduleInvitationalStrip) inside the single-row desktop .schedule-bar grid
+    {
+      const schedBar = overviewOngoing.match(/<div class="schedule-bar has-invitational"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/)?.[0] || "";
+      assert.ok(
+        schedBar.includes('data-phase-id="phase0"') &&
+          schedBar.includes('data-phase-id="phase1"') &&
+          schedBar.includes('id="scheduleInvitationalStrip"'),
+        "schedule-bar.has-invitational must house phase0, phase1, and scheduleInvitationalStrip in one row container"
+      );
+    }
 
     // Compact Objective Record Feed strip on BOTH #/ and #/leaderboard:
     //   - Empty standby state links to Discord records channel; #/ links to #/leaderboard while #/leaderboard omits redundant self-link
@@ -734,6 +752,57 @@ async function run() {
       const homeLiveFeed = homeLive.match(/<section[^>]*id="homeRecordFeed"[\s\S]*?<\/section>/)?.[0] || "";
       assert.ok(homeLiveFeed.includes("0:49.812") && homeLiveFeed.includes("-0.620s"), "Stage 1 live record feed must show exact time and delta");
       assert.ok(homeLiveFeed.includes("+2 单图纪录"), "Stage 1 live record feed must show folded bonus single-track count");
+
+      // Battle highlights (`battle_entry` + battle `crown_change` with Elo rating) render cleanly
+      const battleFeedSamples = [
+        {
+          id: "hl_b1",
+          phase: "phase1_live",
+          warmupRankOnly: false,
+          kind: "crown_change",
+          board: "battle_single",
+          portalBoard: "battle_single",
+          team: "GammaBot",
+          previousLeaderTeam: "BetaTEE",
+          tasTag: "AI",
+          decisionStepDtMs: 8,
+          rank: 1,
+          tier: "challenger",
+          totalEntries: 3,
+          rating: 1560,
+          ratingDelta: 60.2,
+          evaluatedAt: "2026-12-22T12:00:00.000Z",
+        },
+        {
+          id: "hl_b2",
+          phase: "phase1_live",
+          warmupRankOnly: false,
+          kind: "battle_entry",
+          board: "battle_single",
+          portalBoard: "battle_single",
+          team: "GammaBot",
+          tasTag: "AI",
+          decisionStepDtMs: 8,
+          rank: 3,
+          tier: "challenger",
+          totalEntries: 3,
+          evaluatedAt: "2026-12-22T01:00:00.000Z",
+        },
+      ];
+      const homeBattleZh = renderViewHtml("overview", {
+        locale: "zh",
+        nowMs: Date.parse("2026-12-22T13:00:00+08:00"),
+        trackPools,
+        highlights: battleFeedSamples,
+        siteConfig: defaultCfg,
+      });
+      const homeBattleFeed = homeBattleZh.match(/<section[^>]*id="homeRecordFeed"[\s\S]*?<\/section>/)?.[0] || "";
+      assert.ok(homeBattleFeed.includes("对抗入池"), "home battle feed must show 对抗入池 badge");
+      assert.ok(homeBattleFeed.includes("3 队待战"), "home battle feed must show active battle pool count");
+      assert.ok(homeBattleFeed.includes("1560 分") && homeBattleFeed.includes("+60"), "home battle feed must show Elo rating and delta");
+      assert.ok(homeBattleFeed.includes("超越 BetaTEE"), "home battle feed must show overtaken leader");
+      assert.ok(homeBattleFeed.includes(">8ms<"), "home battle feed must show decision step interval pill");
+      assert.ok(homeBattleFeed.includes("#/leaderboard?board=battle_single"), "home battle feed must deep-link to battle_single");
     }
     assert.equal(overviewDefault.includes("50 倍"), false, "overview must not contain '50 倍'");
     assert.ok(

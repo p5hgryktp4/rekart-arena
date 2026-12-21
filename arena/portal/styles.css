@@ -794,9 +794,15 @@ a:hover code {
 }
 
 .schedule-bar {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
   margin: 18px 0 0;
+}
+
+.schedule-bar.has-invitational {
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.15fr) minmax(0, 1.15fr);
 }
 
 .schedule-seg {
@@ -889,13 +895,18 @@ a:hover code {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+}
+
+.schedule-bar .invitational-banner {
+  margin-top: 0;
 }
 
 .invitational-banner-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 18px;
+  gap: 6px 12px;
   flex-wrap: wrap;
 }
 
@@ -937,6 +948,15 @@ a:hover code {
   flex-wrap: wrap;
 }
 
+.schedule-bar .invitational-banner-main {
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
 .invitational-title {
   margin: 0;
   font-size: 1.04rem;
@@ -954,10 +974,20 @@ a:hover code {
   color: var(--ink-body);
 }
 
+.schedule-bar .invitational-body {
+  flex: 0 0 auto;
+  font-size: 0.86rem;
+  line-height: 1.58;
+}
+
 .card-link.invitational-link {
   align-self: center;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.schedule-bar .card-link.invitational-link {
+  align-self: flex-start;
 }
 
 /* =========================================================================
@@ -5233,9 +5263,9 @@ button.card-link {
     transform: rotate(90deg);
   }
 
-  .schedule-bar {
-    display: flex;
-    flex-direction: column;
+  .schedule-bar,
+  .schedule-bar.has-invitational {
+    grid-template-columns: 1fr;
   }
 
   .schedule-seg {

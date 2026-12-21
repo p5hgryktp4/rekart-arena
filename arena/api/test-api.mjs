@@ -26,6 +26,7 @@ import {
   JUDGE_QUEUE_CONFIDENTIAL_KEY,
   JUDGE_QUEUE_STANDARD_KEY,
   KV_BINARY_CHUNK_BYTES,
+  LEGACY_WEB_MIRRORED_CUTOFF_MS,
   MAX_JSON_CIPHERTEXT_BYTES,
   MAX_PACKAGE_BYTES,
   PRIVACY_MODES,
@@ -43,6 +44,7 @@ import {
   isValidTeamSlug,
   mintSessionToken,
   mintTeamApiToken,
+  resolveSubmissionCoordinateFrame,
   verifyEnvelopeMeasurements,
 } from "./worker.mjs";
 import {
@@ -6666,14 +6668,105 @@ async function main() {
       ).json();
       assert.equal(pubBattleTasOnly.count, 0);
 
-      // Upcoming battle pool automatically hides both raced slots once they land on the battle leaderboard!
+      // Upcoming battle pool automatically hides both raced slots once they land on the battle leaderboard
+      // AND signals `shouldRunBattle: false` because no new/updated model entered since Batch #1!
       const pubPoolAfter = await (
         await handleArenaApiRequest(new Request(`${brOrigin}/v1/battle-pool/battle_single`), baseBrEnv)
       ).json();
       assert.equal(pubPoolAfter.totalActiveSlots, 2);
       assert.equal(pubPoolAfter.count, 0);
+      assert.equal(pubPoolAfter.pendingNewModelsCount, 0);
+      assert.equal(pubPoolAfter.shouldRunBattle, false);
+      assert.equal(pubPoolAfter.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
 
-      // Subsequent batch #2 via standard judge route merges a 3rd team & accumulates deltas cleanly
+      const confPoolAfter = await (
+        await handleArenaApiRequest(
+          new Request(`${brOrigin}/v1/judge/confidential/battle-pool/battle_single`, {
+            headers: { Authorization: `Bearer ${confSecret}` },
+          }),
+          baseBrEnv
+        )
+      ).json();
+      assert.equal(confPoolAfter.shouldRunBattle, false);
+      assert.equal(confPoolAfter.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
+      assert.equal(confPoolAfter.pendingNewModelsCount, 0);
+      assert.ok(confPoolAfter.rosterDigest && confPoolAfter.rosterDigest === confPoolAfter.lastRacedRosterDigest);
+
+      // Attempting a redundant rerun batch with NO new/updated models fails closed with 409 NO_NEW_BATTLE_MODELS!
+      const redundantBatch = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            batchId: "2026-12-22T12:00:00Z-redundant",
+            rounds: 4,
+            entries: [
+              { team: "alpha", rating: 1480, matchesDelta: 4, winsDelta: 2 },
+              { team: "beta", rating: 1520, matchesDelta: 4, winsDelta: 2 },
+            ],
+          }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(redundantBatch.status, 409);
+      assert.equal((await redundantBatch.json()).code, "NO_NEW_BATTLE_MODELS");
+
+      // New team `gamma` passes battle_single qualifier -> emits `battle_entry` highlight (no finishTimeMs leak!)
+      // and flips `shouldRunBattle` back to `true`!
+      await brKv.put(
+        "meta:sub_br_gamma_1",
+        JSON.stringify({
+          submissionId: "sub_br_gamma_1",
+          blobId: "sub_br_gamma_1",
+          board: "battle_single",
+          phase: "phase1_live",
+          team: "gamma",
+          teamDisplay: "GammaNew",
+          kartId: "whiteknightxun",
+          privacyMode: "standard",
+          payloadKind: "standard_zip",
+          status: "running",
+          runnerId: "std-r1",
+          receivedAt: "2026-12-22T01:00:00.000Z",
+        })
+      );
+      const gammaQual = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/submissions/sub_br_gamma_1/result`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            passed: true,
+            finishTimeMs: 89123,
+            tasTag: "AI",
+            decisionStepDtMs: 8,
+            runnerId: "std-r1",
+          }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(gammaQual.status, 200);
+      const gammaQualDoc = await gammaQual.json();
+      assert.equal(gammaQualDoc.battleSlot.activeCount, 3);
+      assert.equal(gammaQualDoc.battleSlot.isNewEntrant, true);
+      assert.equal(gammaQualDoc.highlight.kind, "battle_entry");
+      assert.equal(gammaQualDoc.highlight.board, "battle_single");
+      assert.equal(gammaQualDoc.highlight.totalEntries, 3);
+      assert.equal(gammaQualDoc.highlight.finishTimeMs, undefined, "battle_entry must never leak qualifier finishTimeMs");
+
+      // Pool now reports `shouldRunBattle: true` with 1 pending new model (`gamma`)
+      const confPoolReady = await (
+        await handleArenaApiRequest(
+          new Request(`${brOrigin}/v1/judge/confidential/battle-pool/battle_single`, {
+            headers: { Authorization: `Bearer ${confSecret}` },
+          }),
+          baseBrEnv
+        )
+      ).json();
+      assert.equal(confPoolReady.shouldRunBattle, true);
+      assert.equal(confPoolReady.pendingNewModelsCount, 1);
+      assert.equal(confPoolReady.skipReason, null);
+
+      // Subsequent batch #2 via standard judge route succeeds, promotes gamma to #1, and emits battle `crown_change` highlight!
       const postBatch2 = await handleArenaApiRequest(
         new Request(`${brOrigin}/v1/judge/battle-results/battle_single`, {
           method: "POST",
@@ -6692,6 +6785,11 @@ async function main() {
       assert.equal(postBatch2.status, 200);
       const batch2Doc = await postBatch2.json();
       assert.equal(batch2Doc.count, 3);
+      assert.equal(batch2Doc.highlight.kind, "crown_change");
+      assert.equal(batch2Doc.highlight.team, "gamma");
+      assert.equal(batch2Doc.highlight.previousLeaderTeam, "BetaTEE");
+      assert.equal(batch2Doc.highlight.rating, 1560);
+      assert.equal(batch2Doc.highlight.ratingDelta, 60.2);
       assert.deepEqual(
         batch2Doc.entries.map((e) => [e.rank, e.team, e.rating, e.matches, e.wins]),
         [
@@ -6700,9 +6798,145 @@ async function main() {
           [3, "AlphaBot", 1502, 8, 3],
         ]
       );
+
+      // Verify all 3 highlights landed in GET /v1/highlights (crown_change -> battle_entry -> first_benchmark)
+      // and format cleanly for Discord trilingual embeds (rating field on battle crown, pool field on battle_entry)
+      const brHighlights = await (
+        await handleArenaApiRequest(new Request(`${brOrigin}/v1/highlights`), baseBrEnv)
+      ).json();
+      assert.deepEqual(
+        brHighlights.items.map((it) => [it.kind, it.board, it.team, it.rating ?? null]),
+        [
+          ["crown_change", "battle_single", "gamma", 1560],
+          ["battle_entry", "battle_single", "gamma", null],
+          ["first_benchmark", "battle_single", "BetaTEE", 1524],
+        ]
+      );
+      const { buildDiscordHighlightPayload } = await import("./record-events.mjs");
+      const entryEmbed = buildDiscordHighlightPayload(brHighlights.items[1]).embeds[0];
+      assert.ok(entryEmbed.title.includes("对抗模型入池"));
+      assert.ok(entryEmbed.description.includes("待战池"));
+      assert.ok(entryEmbed.fields.some((f) => f.name.includes("待战池") && f.value.includes("3 队")));
+      const crownEmbed = buildDiscordHighlightPayload(brHighlights.items[0]).embeds[0];
+      assert.ok(crownEmbed.description.includes("1560 分") && crownEmbed.description.includes("+60"));
+      assert.ok(crownEmbed.fields.some((f) => f.name.includes("评分") && f.value.includes("1560")));
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish & leaderboard API)");
+    // 32. Legacy pre-2026-12-21 coordinateFrame resolution + judge/claim job.coordinateFrame propagation
+    {
+      assert.equal(LEGACY_WEB_MIRRORED_CUTOFF_MS, Date.parse("2026-12-21T00:00:00+08:00"));
+      assert.equal(
+        resolveSubmissionCoordinateFrame({ submissionKind: "model", receivedAt: "2026-12-20T15:59:59.999Z" }),
+        "web-mirrored"
+      );
+      assert.equal(
+        resolveSubmissionCoordinateFrame({ submissionKind: "model", receivedAt: "2026-12-20T16:00:00.000Z" }),
+        "native"
+      );
+      assert.equal(
+        resolveSubmissionCoordinateFrame({ submissionKind: "tas", receivedAt: "2026-12-19T09:58:58.549Z" }),
+        "native"
+      );
+      assert.equal(
+        resolveSubmissionCoordinateFrame({
+          submissionKind: "model",
+          receivedAt: "2026-12-19T09:58:58.549Z",
+          coordinateFrame: "native",
+        }),
+        "native"
+      );
+      assert.equal(
+        resolveSubmissionCoordinateFrame({
+          submissionKind: "model",
+          receivedAt: "2026-12-22T01:00:00.000Z",
+          coordinateFrame: "web-mirrored",
+        }),
+        "web-mirrored"
+      );
+
+      // Verify POST /v1/judge/claim emits coordinateFrame="web-mirrored" for legacy model & "native" for Stage 1 model
+      const cfKv = createMemoryKv();
+      const cfSecret = "cf-std-judge-secret-0123456789abcdef";
+      const cfEnv = {
+        ...makeMockEnv(cfKv),
+        SEASON_PHASE: "phase1_live",
+        JUDGE_RUNNER_SECRET: cfSecret,
+      };
+      await cfKv.put(
+        "meta:sub_20261219_legacy01",
+        JSON.stringify({
+          submissionId: "sub_20261219_legacy01",
+          submissionKind: "model",
+          board: "single_tt",
+          trackId: "village_R01",
+          team: "legacy-team",
+          phase: "phase1_live",
+          status: "queued",
+          privacyMode: "standard",
+          payloadKind: "standard_zip",
+          storageBackend: "kv-binary",
+          partCount: 1,
+          packageBytes: 1234,
+          packageSha256: "a".repeat(64),
+          receivedAt: "2026-12-19T09:58:58.549Z",
+        })
+      );
+      await cfKv.put(
+        "meta:sub_20261221_native01",
+        JSON.stringify({
+          submissionId: "sub_20261221_native01",
+          submissionKind: "model",
+          board: "single_tt",
+          trackId: "village_R01",
+          team: "native-team",
+          phase: "phase1_live",
+          status: "queued",
+          privacyMode: "standard",
+          payloadKind: "standard_zip",
+          storageBackend: "kv-binary",
+          partCount: 1,
+          packageBytes: 1234,
+          packageSha256: "b".repeat(64),
+          receivedAt: "2026-12-21T02:00:00.000Z",
+        })
+      );
+      await cfKv.put(
+        JUDGE_QUEUE_STANDARD_KEY,
+        JSON.stringify([
+          { submissionId: "sub_20261219_legacy01", board: "single_tt", trackId: "village_R01", team: "legacy-team", phase: "phase1_live", status: "queued", attempts: 0, leaseExpiresAt: 0 },
+          { submissionId: "sub_20261221_native01", board: "single_tt", trackId: "village_R01", team: "native-team", phase: "phase1_live", status: "queued", attempts: 0, leaseExpiresAt: 0 },
+        ])
+      );
+      const claim1 = await (
+        await handleArenaApiRequest(
+          new Request("https://api.arena.rekart.racing/v1/judge/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${cfSecret}` },
+            body: JSON.stringify({ runnerId: "cf-runner" }),
+          }),
+          cfEnv,
+          Date.parse("2026-12-21T05:00:00Z")
+        )
+      ).json();
+      assert.equal(claim1.job.submissionId, "sub_20261219_legacy01");
+      assert.equal(claim1.job.coordinateFrame, "web-mirrored");
+
+      const claim2 = await (
+        await handleArenaApiRequest(
+          new Request("https://api.arena.rekart.racing/v1/judge/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${cfSecret}` },
+            body: JSON.stringify({ runnerId: "cf-runner" }),
+          }),
+          cfEnv,
+          Date.parse("2026-12-21T05:00:05Z")
+        )
+      ).json();
+      assert.equal(claim2.job.submissionId, "sub_20261221_native01");
+      assert.equal(claim2.job.coordinateFrame, "native");
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

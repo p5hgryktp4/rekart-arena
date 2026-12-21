@@ -475,7 +475,8 @@ function renderRecordFeedStrip(state, siteConfig, t, { variant = "home" } = {}) 
             .map((item) => {
               const kind = String(item.kind || "record_broken");
               const tone = resolveRecordFeedTone(kind);
-              const kindLabel = (rf.kinds && rf.kinds[kind]) || kind;
+              const kindKey = kind === "battle_entry" && item.battleUpdate === true ? "battle_entry_update" : kind;
+              const kindLabel = (rf.kinds && (rf.kinds[kindKey] || rf.kinds[kind])) || kind;
               const portalBoard =
                 (item.portalBoard && VALID_PORTAL_BOARD_IDS.has(item.portalBoard) && item.portalBoard) ||
                 API_TO_PORTAL_BOARD_ID[item.board] ||
@@ -486,25 +487,48 @@ function renderRecordFeedStrip(state, siteConfig, t, { variant = "home" } = {}) 
               const trackLabel = trackId ? resolveHighlightTrackName(trackPools, trackId, t.locale) : "";
               const boardContext = trackLabel ? `${boardShort} · ${trackLabel}` : boardShort;
               const tag = String(item.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+              const isBattleHighlight = String(item.board || "").startsWith("battle_");
+              const dtMs =
+                Number.isInteger(Number(item.decisionStepDtMs)) && Number(item.decisionStepDtMs) >= 8
+                  ? Math.trunc(Number(item.decisionStepDtMs))
+                  : null;
+              const pillLabel = isBattleHighlight && dtMs ? `${dtMs}ms` : tag;
               const tierObj = tierById.get(item.tier) || null;
               const rankNum = Number.isFinite(Number(item.rank)) ? Math.max(1, Math.trunc(Number(item.rank))) : 1;
               const showTime =
                 item.warmupRankOnly !== true &&
                 Number.isFinite(Number(item.finishTimeMs)) &&
                 Number(item.finishTimeMs) > 0;
+              const showRating =
+                item.warmupRankOnly !== true &&
+                item.rating !== undefined &&
+                item.rating !== null &&
+                Number.isFinite(Number(item.rating));
               const deltaMs =
                 showTime && Number.isFinite(Number(item.improvementMs)) && Number(item.improvementMs) > 0
                   ? Math.round(Number(item.improvementMs))
                   : 0;
               const timeStr = showTime ? formatRaceTimeMs(item.finishTimeMs) : "";
               const deltaStr = deltaMs > 0 ? `-${(deltaMs / 1000).toFixed(3)}s` : "";
+              const ratingInt = showRating ? Math.round(Number(item.rating)) : 0;
+              const ratingDeltaInt =
+                showRating && item.ratingDelta !== undefined && item.ratingDelta !== null && Number.isFinite(Number(item.ratingDelta))
+                  ? Math.round(Number(item.ratingDelta))
+                  : 0;
+              const ratingDeltaStr = ratingDeltaInt !== 0 ? `${ratingDeltaInt > 0 ? "+" : ""}${ratingDeltaInt}` : "";
               const stamp = formatHighlightUtc8Short(item.evaluatedAt);
               const prevLeader = item.previousLeaderTeam ? String(item.previousLeaderTeam) : "";
               const bonusCount = Array.isArray(item.syncedTrackRecords) ? item.syncedTrackRecords.length : 0;
+              const totalEnt = Number.isFinite(Number(item.totalEntries)) ? Math.max(1, Math.trunc(Number(item.totalEntries))) : 1;
 
-              const metricHtml = showTime
-                ? `<span class="record-feed-time">${esc(timeStr)}</span>${deltaStr ? `<span class="record-feed-delta">${esc(deltaStr)}</span>` : ""}`
-                : `<span class="record-feed-rank">#${rankNum}</span>${tierObj ? `<span class="record-feed-tier" style="--tier-color: ${esc(tierObj.color)};">${esc(tierObj.label)}</span>` : ""}`;
+              const metricHtml =
+                kind === "battle_entry"
+                  ? `<span class="record-feed-rank">${esc(rf.battlePoolCountFmt ? rf.battlePoolCountFmt(totalEnt) : String(totalEnt))}</span>`
+                  : showRating
+                    ? `<span class="record-feed-time">${esc(rf.ratingFmt ? rf.ratingFmt(ratingInt) : String(ratingInt))}</span>${ratingDeltaStr ? `<span class="record-feed-delta">${esc(ratingDeltaStr)}</span>` : ""}`
+                    : showTime
+                      ? `<span class="record-feed-time">${esc(timeStr)}</span>${deltaStr ? `<span class="record-feed-delta">${esc(deltaStr)}</span>` : ""}`
+                      : `<span class="record-feed-rank">#${rankNum}</span>${tierObj ? `<span class="record-feed-tier" style="--tier-color: ${esc(tierObj.color)};">${esc(tierObj.label)}</span>` : ""}`;
 
               const subParts = [];
               if (prevLeader) subParts.push(esc(rf.overtookFmt(prevLeader)));
@@ -519,7 +543,7 @@ function renderRecordFeedStrip(state, siteConfig, t, { variant = "home" } = {}) 
                 >
                   <div class="record-feed-item-top">
                     <span class="record-feed-badge tone-${esc(tone)}">${esc(kindLabel)}</span>
-                    <span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(tag)}</span>
+                    <span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(pillLabel)}</span>
                     ${stamp ? `<span class="record-feed-stamp">${esc(stamp)}</span>` : ""}
                   </div>
                   <div class="record-feed-item-main">
@@ -1655,7 +1679,7 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
             <a class="card-link" href="#/rules">${esc(h.scheduleMoreLink)}</a>
           </div>
 
-          <div class="schedule-bar" role="list" aria-label="${esc(h.scheduleBarAria)}">
+          <div class="schedule-bar${inv ? " has-invitational" : ""}" role="list" aria-label="${esc(h.scheduleBarAria)}">
             ${snap.phases.map((p) => {
               const stateTag =
                 p.state === "active"
@@ -1669,12 +1693,10 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
                   : p.state === "upcoming"
                     ? st.startsIn(p.remaining.days, p.remaining.hours)
                     : st.ended(p.days);
-              const weight = p.flexWeight || p.days || 10;
               return `
                 <div
                   class="schedule-seg ${p.state === "active" ? "is-active" : p.state === "ended" ? "is-ended" : ""}"
                   role="listitem"
-                  style="flex: ${weight} 0 0;"
                   data-phase-id="${esc(p.id)}"
                   data-phase-days="${p.days !== null && p.days !== undefined ? p.days : "ongoing"}"
                   data-phase-state="${esc(p.state)}"
@@ -1686,21 +1708,20 @@ function renderScheduleSection(state, siteConfig, t, options = null) {
                 </div>
               `;
             }).join("")}
+            ${inv ? `
+              <div class="invitational-banner" id="scheduleInvitationalStrip" role="listitem">
+                <div class="invitational-banner-top">
+                  <span class="invitational-badge">${esc(inv.badge)}</span>
+                  <span class="invitational-meta">${esc(inv.datePrefix)}${esc(invSnap.dateMmDd)}${esc(inv.dateSuffix)} · <strong>${esc(invCountdown)}</strong></span>
+                </div>
+                <h3 class="invitational-title">${esc(inv.title)}</h3>
+                <div class="invitational-banner-main">
+                  <p class="invitational-body">${esc(inv.body)}</p>
+                  <a class="card-link invitational-link" href="#/leaderboard" data-preset-division="human" data-scroll-target="teamRegisterCard">${esc(inv.ctaRegister)}</a>
+                </div>
+              </div>
+            ` : ""}
           </div>
-
-          ${inv ? `
-            <div class="invitational-banner" id="scheduleInvitationalStrip">
-              <div class="invitational-banner-top">
-                <span class="invitational-badge">${esc(inv.badge)}</span>
-                <span class="invitational-meta">${esc(inv.datePrefix)}${esc(invSnap.dateMmDd)}${esc(inv.dateSuffix)} · <strong>${esc(invCountdown)}</strong></span>
-              </div>
-              <h3 class="invitational-title">${esc(inv.title)}</h3>
-              <div class="invitational-banner-main">
-                <p class="invitational-body">${esc(inv.body)}</p>
-                <a class="card-link invitational-link" href="#/leaderboard" data-preset-division="human" data-scroll-target="teamRegisterCard">${esc(inv.ctaRegister)}</a>
-              </div>
-            </div>
-          ` : ""}
         </div>
   `;
 
@@ -2018,27 +2039,7 @@ function renderOverviewView(state, siteConfig, t) {
 
     ${renderRecordFeedStrip(state, siteConfig, t, { variant: "home" })}
 
-    ${renderHomeTracksSplitSection(t)}
-
-    <section class="band-obsidian spotlight-section" id="homeHighlights" data-dark-section>
-      <div class="container">
-        <div class="spotlight-grid">
-          ${h.highlights.map((item) => `
-            <article class="spotlight-card tone-${esc(item.tone)}">
-              <div>
-                <h2>${esc(item.title)}</h2>
-                <p>${esc(item.description)}</p>
-              </div>
-              <a class="card-link" href="${esc(item.href)}">${esc(item.linkText)} →</a>
-            </article>
-          `).join("")}
-        </div>
-      </div>
-    </section>
-
-    ${renderScheduleSection(state, siteConfig, t)}
-
-    ${showLeaderboard ? `<div class="container page-body">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
+    ${showLeaderboard ? `<section class="band-studio home-leaderboard-band" id="homeLeaderboardSection"><div class="container">${renderLeaderboardSection(activeEngine, activeTasFilter, t, {
       competitionStarted: true,
       competitionStage: "phase1",
       activeBoardId: state.activeBoardId || "tt_single",
@@ -2056,7 +2057,27 @@ function renderOverviewView(state, siteConfig, t) {
       myTeams: state.myTeams || [],
       hiddenBoardIds: state.hiddenBoardIds,
       kartNames: state.kartNames,
-    })}</div>` : ""}
+    })}</div></section>` : ""}
+
+    ${renderScheduleSection(state, siteConfig, t)}
+
+    ${renderHomeTracksSplitSection(t)}
+
+    <section class="band-obsidian spotlight-section" id="homeHighlights" data-dark-section>
+      <div class="container">
+        <div class="spotlight-grid">
+          ${h.highlights.map((item) => `
+            <article class="spotlight-card tone-${esc(item.tone)}">
+              <div>
+                <h2>${esc(item.title)}</h2>
+                <p>${esc(item.description)}</p>
+              </div>
+              <a class="card-link" href="${esc(item.href)}">${esc(item.linkText)} →</a>
+            </article>
+          `).join("")}
+        </div>
+      </div>
+    </section>
   `;
 }
 

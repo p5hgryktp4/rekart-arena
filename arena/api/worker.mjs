@@ -28,8 +28,10 @@
 import { assignLeaderboardTiers } from "../judge/tiers.mjs";
 import {
   HIGHLIGHTS_SCHEMA,
+  buildBattleEntryHighlight,
   buildDiscordTestPayload,
   buildHighlightsRssXml,
+  detectBattleBoardHighlight,
   detectBoardHighlight,
   flushHighlightNotifications,
   highlightsStorageKey,
@@ -2259,7 +2261,72 @@ async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, b
     team: displayTeam,
     submissionId,
     replacedSubmissionId,
+    isNewEntrant: !prev,
+    changed: !prev || replacedSubmissionId !== null,
+    decisionStepDtMs: cleanDecisionDt,
     activeCount: Object.keys(doc.slots).length,
+  };
+}
+
+async function computeBattleRosterStatus(poolDoc, boardLbDoc) {
+  const allSlots = Object.values((poolDoc && poolDoc.slots) || {}).filter((s) => s && s.submissionId);
+  const lbEntries = Array.isArray(boardLbDoc && boardLbDoc.entries) ? boardLbDoc.entries : [];
+  const racedSubIds = new Set();
+  const racedByTeamKey = new Map();
+  for (const row of lbEntries) {
+    if (!row || typeof row !== "object") continue;
+    const rSubId = String(row.submissionId || "").trim();
+    if (rSubId) racedSubIds.add(rSubId);
+    const rTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
+    if (rTeamKey && !racedByTeamKey.has(rTeamKey)) {
+      racedByTeamKey.set(rTeamKey, row);
+    }
+  }
+  const hasSlotAlreadyRaced = (slot) => {
+    const subId = String(slot.submissionId || "").trim();
+    if (subId && racedSubIds.has(subId)) return true;
+    const tk = String(slot.teamKey || slot.team || "").trim().toLowerCase();
+    if (tk && racedByTeamKey.has(tk)) {
+      const lbRow = racedByTeamKey.get(tk);
+      const lbSubId = String((lbRow && lbRow.submissionId) || "").trim();
+      if (lbSubId) return lbSubId === subId;
+      if (lbRow && lbRow.evaluatedAt && slot.activatedAt && String(slot.activatedAt) > String(lbRow.evaluatedAt)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  };
+  let pendingNewModelsCount = 0;
+  for (const slot of allSlots) {
+    if (!hasSlotAlreadyRaced(slot)) pendingNewModelsCount += 1;
+  }
+  const canonicalRoster = allSlots
+    .map((s) => `${String(s.teamKey || s.team || "").trim().toLowerCase()}:${String(s.submissionId || "").trim()}`)
+    .sort()
+    .join("|");
+  const rosterDigest = allSlots.length >= 2 ? await sha256Hex(canonicalRoster) : null;
+  const lastRacedRosterDigest =
+    boardLbDoc && typeof boardLbDoc.lastRosterDigest === "string" && boardLbDoc.lastRosterDigest
+      ? boardLbDoc.lastRosterDigest
+      : null;
+  const shouldRunBattle = allSlots.length >= 2 && pendingNewModelsCount > 0;
+  const skipReason =
+    allSlots.length < 2
+      ? "INSUFFICIENT_PARTICIPANTS"
+      : pendingNewModelsCount === 0
+        ? "NO_NEW_MODELS_SINCE_LAST_BATCH"
+        : null;
+  return {
+    allSlots,
+    racedSubIds,
+    racedByTeamKey,
+    hasSlotAlreadyRaced,
+    pendingNewModelsCount,
+    rosterDigest,
+    lastRacedRosterDigest,
+    shouldRunBattle,
+    skipReason,
   };
 }
 
@@ -3994,8 +4061,10 @@ async function publishBattleLeaderboardResults({
   }
 
   const poolSlots = (poolDoc && poolDoc.slots && typeof poolDoc.slots === "object") ? poolDoc.slots : {};
+  const rosterStatus = await computeBattleRosterStatus(poolDoc, existingDoc);
   const seenIncomingTeams = new Set();
   const nextByTeam = replaceAll ? new Map() : new Map(existingByTeam);
+  let hasNewOrUpdatedSubmission = rosterStatus.pendingNewModelsCount > 0;
 
   for (let i = 0; i < rawEntries.length; i += 1) {
     const item = rawEntries[i];
@@ -4151,6 +4220,13 @@ async function publishBattleLeaderboardResults({
       (prevRow && prevRow.team) ||
       rawTeam;
 
+    if (
+      !prevRow ||
+      (submissionId && String(prevRow.submissionId || "") !== submissionId)
+    ) {
+      hasNewOrUpdatedSubmission = true;
+    }
+
     nextByTeam.set(teamKey, {
       teamKey,
       team: displayTeam,
@@ -4166,6 +4242,22 @@ async function publishBattleLeaderboardResults({
     });
   }
 
+  // Enforce no-rerun policy: do not re-run battles when no new or updated model entered the pool since last batch.
+  if (existingByTeam.size > 0 && !hasNewOrUpdatedSubmission && body.force !== true) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "NO_NEW_BATTLE_MODELS",
+        error: "Skipping battle batch: no new or updated models entered the battle pool since the last batch.",
+        board,
+        phase: seasonPhase,
+        shouldRunBattle: false,
+        skipReason: "NO_NEW_MODELS_SINCE_LAST_BATCH",
+      },
+      409
+    );
+  }
+
   const nextEntries = [...nextByTeam.values()].sort((a, b) => {
     const dr = Number(b.rating) - Number(a.rating);
     if (dr !== 0) return dr;
@@ -4176,6 +4268,12 @@ async function publishBattleLeaderboardResults({
     return String(a.teamKey || "").localeCompare(String(b.teamKey || ""));
   });
 
+  const canonicalPublishedRoster = nextEntries
+    .map((e) => `${String(e.teamKey || e.team || "").trim().toLowerCase()}:${String(e.submissionId || "").trim()}`)
+    .sort()
+    .join("|");
+  const effectiveRosterDigest = rosterStatus.rosterDigest || (await sha256Hex(canonicalPublishedRoster));
+
   const nextRecentBatches = batchId
     ? [...recentBatchIds, batchId].slice(-32)
     : recentBatchIds.slice(-32);
@@ -4185,6 +4283,8 @@ async function publishBattleLeaderboardResults({
     phase: seasonPhase,
     board,
     updatedAt: evaluatedAt,
+    lastBattleAt: evaluatedAt,
+    lastRosterDigest: effectiveRosterDigest,
     ...(batchId ? { lastBatchId: batchId } : (existingDoc && existingDoc.lastBatchId ? { lastBatchId: existingDoc.lastBatchId } : {})),
     ...(rounds !== null ? { lastRounds: rounds } : {}),
     lastRunnerId: runnerId,
@@ -4192,6 +4292,23 @@ async function publishBattleLeaderboardResults({
     entries: nextEntries,
   };
   await store.put(lbKey, JSON.stringify(nextDoc));
+
+  let highlightPublished = null;
+  const beforeEntriesList = existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries : [];
+  const battleHl = detectBattleBoardHighlight({
+    phase: seasonPhase,
+    board,
+    beforeEntries: beforeEntriesList,
+    afterEntries: nextEntries,
+    evaluatedAt,
+    nowMs,
+  });
+  if (battleHl) {
+    const hlRes = await recordHighlightEvent(store, seasonPhase, battleHl, nowMs);
+    if (hlRes && hlRes.recorded) {
+      highlightPublished = hlRes.event;
+    }
+  }
 
   const publicPayload = buildPublicLeaderboardPayload({
     boardDoc: nextDoc,
@@ -4212,8 +4329,10 @@ async function publishBattleLeaderboardResults({
     rounds,
     runnerId,
     updatedAt: evaluatedAt,
+    lastRosterDigest: effectiveRosterDigest,
     count: publicPayload.count,
     entries: publicPayload.entries,
+    ...(highlightPublished ? { highlight: highlightPublished } : {}),
   });
 }
 
@@ -4237,6 +4356,30 @@ function sanitizeTeeAttestationSummary(raw) {
     out.batchId = raw.batchId.trim().slice(0, 64);
   }
   return Object.keys(out).length > 0 ? out : null;
+}
+
+export const LEGACY_WEB_MIRRORED_CUTOFF_MS = Date.parse("2026-12-21T00:00:00+08:00");
+
+/**
+ * Resolve observation coordinate frame for a claimed judge job:
+ *   1. Explicit `meta.coordinateFrame` ("native" | "web-mirrored")
+ *   2. Native TAS submissions always evaluate in `"native"` (each `.ksvx` carries its own coordinateFrame)
+ *   3. Legacy AI model submissions received before Stage 1 / 2026.12.3 cutoff (`2026-12-21T00:00:00+08:00`)
+ *      default to `"web-mirrored"` so pre-2026.12.3 models remain runnable on the unified 2026.12.3 physics core
+ *   4. All new submissions default to `"native"`
+ * Note: An explicit `manifest.coordinateFrame` inside the submission ZIP always takes precedence over this job default.
+ */
+export function resolveSubmissionCoordinateFrame(meta) {
+  if (meta && typeof meta.coordinateFrame === "string") {
+    const clean = meta.coordinateFrame.trim().toLowerCase();
+    if (clean === "native" || clean === "web-mirrored") return clean;
+  }
+  if (meta && meta.submissionKind === "tas") return "native";
+  const receivedMs = meta && meta.receivedAt ? Date.parse(meta.receivedAt) : NaN;
+  if (Number.isFinite(receivedMs) && receivedMs < LEGACY_WEB_MIRRORED_CUTOFF_MS) {
+    return "web-mirrored";
+  }
+  return "native";
 }
 
 async function claimNextJudgeQueueJob({
@@ -4650,6 +4793,25 @@ async function finalizeJudgeSubmissionResult({
       },
       nowMs
     );
+    if (battleSlotUpdate && battleSlotUpdate.changed) {
+      const entryHl = buildBattleEntryHighlight({
+        phase: effectivePhase,
+        board: meta.board,
+        team: battleSlotUpdate.team,
+        kartId: meta.kartId || null,
+        decisionStepDtMs: battleSlotUpdate.decisionStepDtMs,
+        activeCount: battleSlotUpdate.activeCount,
+        isUpdate: !battleSlotUpdate.isNewEntrant,
+        evaluatedAt,
+        nowMs,
+      });
+      if (entryHl) {
+        const hlRes = await recordHighlightEvent(store, effectivePhase, entryHl, nowMs);
+        if (hlRes && hlRes.recorded) {
+          highlightPublished = hlRes.event;
+        }
+      }
+    }
   }
 
   await store.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
@@ -7862,7 +8024,27 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       },
       nowMs
     );
-    return jsonResponse({ ok: true, slot: slotRes });
+    let highlightPublished = null;
+    if (slotRes && slotRes.changed) {
+      const entryHl = buildBattleEntryHighlight({
+        phase: seasonPhase,
+        board,
+        team: slotRes.team,
+        kartId: targetMeta.kartId || null,
+        decisionStepDtMs: slotRes.decisionStepDtMs,
+        activeCount: slotRes.activeCount,
+        isUpdate: !slotRes.isNewEntrant,
+        evaluatedAt: new Date(nowMs).toISOString(),
+        nowMs,
+      });
+      if (entryHl) {
+        const hlRes = await recordHighlightEvent(store, seasonPhase, entryHl, nowMs);
+        if (hlRes && hlRes.recorded) {
+          highlightPublished = hlRes.event;
+        }
+      }
+    }
+    return jsonResponse({ ok: true, slot: slotRes, ...(highlightPublished ? { highlight: highlightPublished } : {}) });
   }
 
   // 7. One-click irreversible purge for all ciphertexts of a team (authenticated + owner check)
@@ -8163,6 +8345,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       if (timeCmp !== 0) return timeCmp;
       return String(a.team || "").localeCompare(String(b.team || ""));
     });
+    const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
     return jsonResponse(
       {
         ok: true,
@@ -8173,6 +8356,9 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         qualifierTimesHidden: hideQualifierTimes,
         maxSlots: MAX_ACTIVE_BATTLE_POOL,
         totalActiveSlots: allSlots.length,
+        pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
+        shouldRunBattle: rosterStatus.shouldRunBattle,
+        skipReason: rosterStatus.skipReason,
         updatedAt: poolDoc ? poolDoc.updatedAt || null : null,
         count: entries.length,
         entries,
@@ -8251,6 +8437,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         phase: meta.phase || phase,
         kartId: meta.kartId || null,
         engineId: meta.engineId || "rekart_phys",
+        coordinateFrame: resolveSubmissionCoordinateFrame(meta),
         packageBytes: meta.packageBytes,
         packageSha256: meta.packageSha256,
         storageBackend: meta.storageBackend,
@@ -8351,7 +8538,11 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         400
       );
     }
-    const poolDoc = await loadBattlePoolDoc(store, seasonPhase, board);
+    const [poolDoc, boardLbDoc] = await Promise.all([
+      loadBattlePoolDoc(store, seasonPhase, board),
+      kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null)),
+    ]);
+    const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
     const entries = Object.values(poolDoc.slots)
       .filter((s) => s && s.submissionId)
       .map((s) => ({
@@ -8372,6 +8563,11 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       phase: seasonPhase,
       board,
       updatedAt: poolDoc.updatedAt,
+      pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
+      shouldRunBattle: rosterStatus.shouldRunBattle,
+      skipReason: rosterStatus.skipReason,
+      rosterDigest: rosterStatus.rosterDigest,
+      lastRacedRosterDigest: rosterStatus.lastRacedRosterDigest,
       count: entries.length,
       entries,
     });
@@ -8547,6 +8743,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         phase: meta.phase || phase,
         kartId: meta.kartId || null,
         engineId: meta.engineId || "rekart_phys",
+        coordinateFrame: resolveSubmissionCoordinateFrame(meta),
         storageBackend: meta.storageBackend || "kv-json",
         partCount: Number(meta.partCount) || 1,
         ciphertextBytes: meta.ciphertextBytes,
@@ -8739,7 +8936,11 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         400
       );
     }
-    const poolDoc = await loadBattlePoolDoc(store, seasonPhase, board);
+    const [poolDoc, boardLbDoc] = await Promise.all([
+      loadBattlePoolDoc(store, seasonPhase, board),
+      kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null)),
+    ]);
+    const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
     const entries = Object.values(poolDoc.slots)
       .filter((s) => s && s.submissionId)
       .map((s) => ({
@@ -8760,6 +8961,11 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       phase: seasonPhase,
       board,
       updatedAt: poolDoc.updatedAt,
+      pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
+      shouldRunBattle: rosterStatus.shouldRunBattle,
+      skipReason: rosterStatus.skipReason,
+      rosterDigest: rosterStatus.rosterDigest,
+      lastRacedRosterDigest: rosterStatus.lastRacedRosterDigest,
       count: entries.length,
       entries,
     });

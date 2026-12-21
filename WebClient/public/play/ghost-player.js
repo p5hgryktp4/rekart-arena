@@ -181,7 +181,13 @@ export class GhostPlayback {
     this.steerAngles = new Float32Array(count);
     this.flags = new Uint16Array(count);
     this.reserved = new Uint16Array(count);
+    this.hudValidFlags = new Uint8Array(count);
+    this.gaugeCommittedRatios = new Float32Array(count);
+    this.gaugePendingRatios = new Float32Array(count);
     const buffer = record.frameBuffer;
+    let runningCommitted = 0;
+    let prevHudItems = null;
+    let prevTotalRatio = 0;
     for (let i = 0; i < count; i += 1) {
       const frame = readFrame(buffer, i);
       this.times[i] = frame.tMs;
@@ -191,7 +197,34 @@ export class GhostPlayback {
       this.speeds[i] = frame.speed;
       this.steerAngles[i] = frame.steerAngle;
       this.flags[i] = frame.flags;
-      this.reserved[i] = frame.reserved || 0;
+      const resWord = frame.reserved || 0;
+      this.reserved[i] = resWord;
+      const hud = unpackHudTelemetry(resWord);
+      if (hud.hasHudTelemetry) {
+        this.hudValidFlags[i] = 1;
+        const totalRatio = clamp01(hud.gaugeRatio);
+        const items = hud.nitroItems;
+        const spentFullUnit =
+          (prevHudItems !== null && items > prevHudItems) ||
+          totalRatio < runningCommitted - 0.002 ||
+          ((runningCommitted >= 0.95 || prevTotalRatio >= 0.95) &&
+            (prevTotalRatio - totalRatio) >= 0.5);
+        if (!hud.pendingGauge) {
+          runningCommitted = totalRatio;
+          this.gaugeCommittedRatios[i] = runningCommitted;
+          this.gaugePendingRatios[i] = 0;
+        } else {
+          if (spentFullUnit) {
+            runningCommitted = 0;
+          } else if (totalRatio < runningCommitted) {
+            runningCommitted = totalRatio;
+          }
+          this.gaugeCommittedRatios[i] = runningCommitted;
+          this.gaugePendingRatios[i] = Math.max(0, totalRatio - runningCommitted);
+        }
+        prevHudItems = items;
+        prevTotalRatio = totalRatio;
+      }
     }
     this.exceedFlags = null;
     if (record.exceedFlags && record.exceedFlags.length >= count) {
@@ -555,9 +588,51 @@ export class GhostPlayback {
     const hud0 = unpackHudTelemetry(this.reserved[index]);
     const hud1 = unpackHudTelemetry(this.reserved[nextIdx]);
     const hudBase = alpha < 0.5 ? hud0 : hud1;
-    const smoothGauge = (hud0.hasHudTelemetry && hud1.hasHudTelemetry && Math.abs(hud1.gaugeRatio - hud0.gaugeRatio) < 0.5)
-      ? lerp(hud0.gaugeRatio, hud1.gaugeRatio, alpha)
-      : hudBase.gaugeRatio;
+    const baseIdx = alpha < 0.5 ? index : nextIdx;
+    let gaugeCommittedRatio = this.gaugeCommittedRatios[baseIdx];
+    let gaugePendingRatio = this.gaugePendingRatios[baseIdx];
+    if (hud0.hasHudTelemetry && hud1.hasHudTelemetry) {
+      const c0 = this.gaugeCommittedRatios[index];
+      const p0 = this.gaugePendingRatios[index];
+      const c1 = this.gaugeCommittedRatios[nextIdx];
+      const p1 = this.gaugePendingRatios[nextIdx];
+      const tot0 = c0 + p0;
+      const tot1 = c1 + p1;
+      const spent =
+        hud1.nitroItems > hud0.nitroItems ||
+        (tot0 >= 0.95 && (tot0 - tot1) >= 0.5) ||
+        (c0 - c1) >= 0.5;
+      if (spent) {
+        gaugeCommittedRatio = this.gaugeCommittedRatios[baseIdx];
+        gaugePendingRatio = this.gaugePendingRatios[baseIdx];
+      } else if (p0 > 0 && p1 === 0 && c1 >= c0) {
+        if (tot1 >= tot0) {
+          const tot = clamp01(lerp(tot0, tot1, alpha));
+          if (alpha < 0.5) {
+            gaugeCommittedRatio = c0;
+            gaugePendingRatio = Math.max(0, tot - c0);
+          } else {
+            gaugeCommittedRatio = tot;
+            gaugePendingRatio = 0;
+          }
+        } else if (alpha < 0.5) {
+          gaugeCommittedRatio = c0;
+          gaugePendingRatio = p0;
+        } else {
+          gaugeCommittedRatio = c1;
+          gaugePendingRatio = 0;
+        }
+      } else if (p1 < p0) {
+        gaugeCommittedRatio = clamp01(lerp(c0, c1, alpha));
+        gaugePendingRatio = this.gaugePendingRatios[baseIdx];
+      } else {
+        gaugeCommittedRatio = clamp01(lerp(c0, c1, alpha));
+        gaugePendingRatio = Math.max(0, Math.min(1 - gaugeCommittedRatio, lerp(p0, p1, alpha)));
+      }
+    }
+    const smoothGauge = hudBase.hasHudTelemetry
+      ? clamp01(gaugeCommittedRatio + gaugePendingRatio)
+      : 0;
 
     let position;
     let orientation;
@@ -674,7 +749,6 @@ export class GhostPlayback {
       steerAngle = lerp(this.steerAngles[index], this.steerAngles[nextIdx], alpha);
     }
 
-    const baseIdx = alpha < 0.5 ? index : nextIdx;
     const exceedActive = this.exceedFlags
       ? Boolean(this.exceedFlags[baseIdx])
       : false;
@@ -717,9 +791,11 @@ export class GhostPlayback {
       ...(hasExceedGauge ? { hasExceedGauge: true, exceedGauge } : {}),
       hasHudTelemetry: hudBase.hasHudTelemetry,
       gaugeRatio: smoothGauge,
+      gaugeCommittedRatio: hudBase.hasHudTelemetry ? gaugeCommittedRatio : 0,
+      gaugePendingRatio: hudBase.hasHudTelemetry ? gaugePendingRatio : 0,
       nitroItems: hudBase.nitroItems,
       instantBoostOpportunity: hudBase.instantBoostOpportunity,
-      pendingGauge: hudBase.pendingGauge,
+      pendingGauge: hudBase.hasHudTelemetry ? gaugePendingRatio > 0.0005 : false,
       released: true,
       lapCompleted: false,
       finished: false,

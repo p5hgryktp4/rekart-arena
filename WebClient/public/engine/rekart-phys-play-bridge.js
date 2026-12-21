@@ -187,10 +187,13 @@ function boostActionRemainingMs(step) {
  * `boosterCount` or from this gauge mirror.  The unit split is kept only so the
  * legacy snapshot shape stays ABI 6; do not add new consumers. */
 function resolveGaugeMirror(gauge, context) {
+  const rawCap = context ? context.gaugeCap : null;
+  const validCap = isFiniteNumber(rawCap) && rawCap > 0 ? rawCap : null;
   const committed = nullableFinite(gauge.committed, "gauge.committed");
   const pending = nullableFinite(gauge.pending, "gauge.pending");
   if (committed === null || pending === null) {
     return Object.freeze({
+      gaugeCap: validCap,
       boostGauge: null,
       boostGaugeCommitted: committed,
       gaugePending: pending,
@@ -198,11 +201,12 @@ function resolveGaugeMirror(gauge, context) {
       boosterCount: null,
     });
   }
-  const cap = context.gaugeCap;
-  if (!isFiniteNumber(cap) || cap <= 0) {
+  if (validCap === null) {
     fail("missing-context", "context.gaugeCap: required positive gauge cap");
   }
+  const cap = validCap;
   return Object.freeze({
+    gaugeCap: cap,
     /* Legacy snapshotView() semantics: committed + uncommitted drift charge,
      * clamped at the kart gauge cap.  Display mirror only; not a producer. */
     boostGauge: Math.min(cap, committed + pending),
@@ -450,6 +454,7 @@ export function mapStepSnapshotToLegacy(step, context = {}) {
     chargerCooldownMs,
     /* DEPRECATED (T7): legacy ABI 6 shape only; never an item source. */
     boosterCount: gaugeMirror.boosterCount,
+    gaugeCap: gaugeMirror.gaugeCap,
     boostGauge: gaugeMirror.boostGauge,
     boostGaugeCommitted: gaugeMirror.boostGaugeCommitted,
     gaugePending: gaugeMirror.gaugePending,
