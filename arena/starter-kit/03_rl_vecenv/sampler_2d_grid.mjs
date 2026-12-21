@@ -137,6 +137,7 @@ export function sample(frameState, queries) {
   const py = Number(pos[1]) || 0;
   const pz = Number(pos[2]) || 0;
   const fwd = norm3(frameState.forward);
+  // Native basis: frameState.right = up x forward points to the kart's LEFT (+lat is leftward).
   const rgt = norm3(frameState.right);
   const up = norm3(frameState.up);
 

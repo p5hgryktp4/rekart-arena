@@ -23,6 +23,7 @@ import {
   COORDINATE_FRAME_WEB_MIRRORED,
 } from "../engine/coord-frame.js";
 import {
+  extractVerifiedKsvxExceedColumns,
   frameCount,
   flagsToSnapshot,
   GHOST_FRAME_STRIDE,
@@ -209,16 +210,8 @@ export class GhostPlayback {
       }
       if (any) this.exceedFlags = arr;
     } else if (Array.isArray(record.ksvxFrames) && record.ksvxFrames.length === count) {
-      const arr = new Uint8Array(count);
-      let any = false;
-      for (let i = 0; i < count; i += 1) {
-        const kf = record.ksvxFrames[i];
-        if (Array.isArray(kf) && kf[19]) {
-          arr[i] = 1;
-          any = true;
-        }
-      }
-      if (any) this.exceedFlags = arr;
+      const columns = extractVerifiedKsvxExceedColumns(record);
+      if (columns.exceedFlags) this.exceedFlags = columns.exceedFlags;
     }
     this.exceedGauges = null;
     if (
@@ -243,23 +236,9 @@ export class GhostPlayback {
         }
       }
       if (hasColumn) this.exceedGauges = arr;
-    } else if (
-      record.physicsBackend !== "ksv-original" &&
-      record.ksvxDoc?.source !== "ksv" &&
-      Array.isArray(record.ksvxFrames) &&
-      record.ksvxFrames.length === count
-    ) {
-      const arr = new Float32Array(count);
-      let hasColumn = false;
-      for (let i = 0; i < count; i += 1) {
-        const kf = record.ksvxFrames[i];
-        if (Array.isArray(kf) && kf.length > 18 && Number.isFinite(Number(kf[18]))) {
-          hasColumn = true;
-          const v = Number(kf[18]);
-          arr[i] = v > 0 ? v : 0;
-        }
-      }
-      if (hasColumn) this.exceedGauges = arr;
+    } else if (Array.isArray(record.ksvxFrames) && record.ksvxFrames.length === count) {
+      const columns = extractVerifiedKsvxExceedColumns(record);
+      if (columns.exceedGauges) this.exceedGauges = columns.exceedGauges;
     }
     this.visualStates = null;
     if (Array.isArray(record.webVisualStates) && record.webVisualStates.length === count) {
@@ -837,8 +816,8 @@ export class GhostPlayback {
  * `fc4 === useCount`. Returns `null` for non-Xun karts or tapes with recorded
  * `visualStates`.
  */
-export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
-  if (!playback || !(playback.count > 0) || playback.visualStates) return null;
+function resolveOfficialChargerReplayConfig(playback, kartSpec = null) {
+  if (!playback || !(playback.count > 0)) return null;
   const rt = kartSpec && typeof kartSpec === "object"
     ? (kartSpec.runtime && typeof kartSpec.runtime === "object" ? kartSpec.runtime : kartSpec)
     : null;
@@ -850,9 +829,24 @@ export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
     ? Boolean(rt.chargerEligible)
     : (kartSpec && Number.isInteger(kartSpec.engineGrade) ? kartSpec.engineGrade === 9 : true);
   if (!explicitEligible) return null;
+  return {
+    useCount,
+    useTimeMs,
+    normalBoosterTimeMs: Math.max(0, Math.round(Number(rt.normalBoosterTimeMs) || 0)),
+    teamBoosterTimeMs: Math.max(0, Math.round(Number(rt.teamBoosterTimeMs) || 0)),
+  };
+}
 
+function simulateOfficialChargerReplay(playback, kartSpec = null) {
+  const config = resolveOfficialChargerReplayConfig(playback, kartSpec);
+  if (!config) return null;
+  const { useCount, useTimeMs, normalBoosterTimeMs, teamBoosterTimeMs } = config;
   const n = playback.count;
-  const out = new Uint8Array(n);
+  const times = playback.times;
+  const activeFlags = new Uint8Array(n);
+  const fc4Frames = new Float32Array(n);
+  const fractions = new Float32Array(n);
+  const expireAt = new Float64Array(n);
   let e60 = 0;
   let fc0 = 0;
   let fc4 = 0;
@@ -860,11 +854,139 @@ export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
   let expireMs = 0;
   let prevBoost = false;
   let prevItems = null;
+  let prevActionState = 0;
   let anyActive = false;
+  const visualStates = playback.visualStates;
+  const hasVisualStates =
+    (visualStates instanceof Uint16Array || Array.isArray(visualStates)) &&
+    visualStates.length >= n;
+
+  // Recorded `webVisualStates.CHARGER_ACTIVE` bits are the authoritative active
+  // window when present (H1): multi-car/catch-up replays (fc8 1.2/1.4/1.8) and
+  // 10 -> 3/4 dual downgrades may not match the single-car simplified timer.
+  // Derive contiguous half-open segments [segStartMs, segEndMs) and never let a
+  // static useTimeMs guess overwrite the recorded active flag.
+  const recordedFlags = hasVisualStates ? new Int8Array(n) : null;
+  if (recordedFlags) recordedFlags.fill(-1);
+  let hasRecordedValidVisualState = false;
+  if (hasVisualStates) {
+    for (let i = 0; i < n; i += 1) {
+      const vs = unpackVisualState(visualStates[i] || 0);
+      if (!vs.valid) continue;
+      recordedFlags[i] = vs.chargerActive ? 1 : 0;
+      hasRecordedValidVisualState = true;
+    }
+  }
+  const recordedSegments = [];
+  const timeSpacings = [];
+  for (let k = 1; k < n; k += 1) {
+    const dt = (Number(times[k]) || 0) - (Number(times[k - 1]) || 0);
+    if (dt > 0) timeSpacings.push(dt);
+  }
+  timeSpacings.sort((a, b) => a - b);
+  const medianSpacingMs = timeSpacings.length > 0
+    ? Math.max(1, Math.round(timeSpacings[Math.floor(timeSpacings.length / 2)]))
+    : Math.max(1, Math.round(Number(playback.sampleIntervalMs) || 33));
+  const firstTimeMs = n > 0 ? Number(times[0]) || 0 : 0;
+  const lastTimeMs = n > 0 ? Number(times[n - 1]) || 0 : 0;
+  const record = playback.record && typeof playback.record === "object" ? playback.record : null;
+  const recordedIntervalMs = record ? Number(record.sampleIntervalMs) : NaN;
+  const sampleSpacingMs = Number.isFinite(recordedIntervalMs) && recordedIntervalMs > 0
+    ? Math.max(1, Math.round(recordedIntervalMs))
+    : medianSpacingMs;
+  const tailStepMs = n > 1
+    ? Math.max(1, Math.round((Number(times[n - 1]) || 0) - (Number(times[n - 2]) || 0)))
+    : sampleSpacingMs;
+  const rawFinishTimeMs = record ? Number(record.raceFinishTimeMs) : NaN;
+  const finishBoundaryMs = record &&
+    record.raceDriverStatus === "finished" &&
+    Number.isFinite(rawFinishTimeMs) &&
+    rawFinishTimeMs > 0
+    ? Math.max(0, Math.round(rawFinishTimeMs))
+    : null;
+  if (hasRecordedValidVisualState) {
+    let i = 0;
+    while (i < n) {
+      if (recordedFlags[i] !== 1) {
+        i += 1;
+        continue;
+      }
+      const startIdx = i;
+      while (i < n && recordedFlags[i] === 1) i += 1;
+      const endIdx = i;
+      const startMs = Number(times[startIdx]) || 0;
+      let closed = endIdx < n;
+      let endMs = endIdx < n
+        ? (Number(times[endIdx]) || 0)
+        : lastTimeMs + Math.max(1, tailStepMs || sampleSpacingMs);
+      // A synthetic duration freeze frame after a long stationary tail
+      // (retired/dnf or early-finish padding without finish metadata) is not a
+      // natural CHARGER_ACTIVE falling edge: cap one nominal sample after the
+      // last pre-freeze frame and treat the tail as unclosed.
+      if (endIdx === n - 1 && n >= 2) {
+        const preFreezeMs = Number(times[n - 2]) || 0;
+        if (lastTimeMs - preFreezeMs > sampleSpacingMs * 2) {
+          endMs = preFreezeMs + sampleSpacingMs;
+          closed = false;
+        }
+      }
+      // A finished driver stops recording at its finish edge; touching the
+      // finish boundary (including 1-2ms rounding padding) is finish
+      // truncation rather than natural useTime exhaustion, so the synthetic
+      // duration freeze frame must not stretch a finish-line activation to
+      // the end of the whole race or compress it to the truncated span.
+      if (finishBoundaryMs !== null && endMs >= finishBoundaryMs) {
+        endMs = finishBoundaryMs;
+        closed = false;
+      }
+      if (finishBoundaryMs !== null && startMs >= finishBoundaryMs) {
+        continue;
+      }
+      if (!(endMs > startMs)) {
+        if (finishBoundaryMs !== null && endMs <= startMs) continue;
+        endMs = startMs + sampleSpacingMs;
+        closed = false;
+      }
+      const visibleSpanMs = endMs - startMs;
+      const grantedUseTimeMs = closed
+        ? visibleSpanMs
+        : Math.max(visibleSpanMs, useTimeMs);
+      recordedSegments.push({
+        startIdx,
+        endIdxExclusive: endIdx,
+        startMs,
+        endMs,
+        visibleEndMs: endMs,
+        useTimeMs: grantedUseTimeMs,
+        closed,
+      });
+    }
+    // Rebuild activeFlags from the authoritative (possibly finish-capped)
+    // segments so a synthetic freeze-frame bit never reports active after
+    // the driver's visible window.
+    activeFlags.fill(0);
+    anyActive = recordedSegments.length > 0;
+    if (anyActive) {
+      for (let i = 0; i < n; i += 1) {
+        const t = Number(times[i]) || 0;
+        if (recordedSegments.some((seg) => t >= seg.startMs && t < seg.endMs)) {
+          activeFlags[i] = 1;
+        }
+      }
+    }
+  }
+  const sampleToleranceMs = sampleSpacingMs;
+
+  let state34StartMs = 0;
+  let state34Active = false;
+  let preDualState = 0;
+  let preDualStartMs = 0;
+  let preDualItems = null;
+  let prevRecordedActive = false;
 
   for (let i = 0; i < n; i += 1) {
-    const tMs = Number(playback.times[i]) || 0;
-    if (active && expireMs > 0 && tMs > expireMs) {
+    const tMs = Number(times[i]) || 0;
+    if (!hasRecordedValidVisualState && active && expireMs > 0 && tMs > expireMs) {
       active = false;
       expireMs = 0;
       fc4 = 0;
@@ -874,33 +996,288 @@ export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
     const isPad = (fl & GHOST_FLAGS.padBoost) !== 0;
     const hud = unpackHudTelemetry(playback.reserved[i] || 0);
     const curItems = hud.hasHudTelemetry ? hud.nitroItems : null;
+    const vs = hasVisualStates ? unpackVisualState(visualStates[i] || 0) : null;
+    const validVisual = Boolean(vs && vs.valid);
+    const recordedActive = hasRecordedValidVisualState
+      ? (validVisual ? vs.chargerActive === true : null)
+      : null;
+    const actionState = validVisual ? vs.actionState : null;
 
-    const itemConsumed =
-      prevItems !== null &&
-      curItems !== null &&
-      curItems < prevItems &&
-      isBoost &&
-      !isPad;
-    const boostRising = isBoost && !prevBoost && !isPad;
-    if (itemConsumed || boostRising) {
-      e60 += 1;
-      if (!active) fc4 += 1;
-      if (!active && Math.floor(e60 / useCount) > fc0 && expireMs <= tMs && fc4 === useCount) {
-        active = true;
-        fc0 += 1;
-        expireMs = tMs + useTimeMs;
-        fc4 = 0;
+    let boosterGrant = false;
+    if (actionState !== null) {
+      // REKART_PHYS `charger_on_booster` / action grant (`step_core.c`
+      // state-3/4 side effects, `speed_modes.c`): e60 and (while FBA && !FBB)
+      // fc4 increment only for an applied action state 3 or 4 grant. Drift
+      // boosts (actionState 2), dual boosters (10), pads (13..16), and
+      // ordinary boostActive flags do not advance ChargerSystem charge.
+      // A recorded grant is a non-refresh entry into the 3/4 state set;
+      // a held state 3/4 window spans many samples and is one grant.
+      const isState34 = actionState === 3 || actionState === 4;
+      const prevState34 = prevActionState === 3 || prevActionState === 4;
+      if (actionState === 10 && prevState34) {
+        preDualState = prevActionState;
+        preDualStartMs = state34Active ? state34StartMs : tMs;
+        preDualItems = curItems;
       }
+      if (isState34) {
+        if (!prevState34) {
+          // C `step_apply_dual_booster` low-speed downgrade restores the saved
+          // prior action state 3/4 directly without apply_grant (no e60/fc4
+          // increment, no nitro item spend). Do not count 3/4 -> 10 -> 3/4
+          // inside the original booster window as a second booster grant.
+          let downgradeEdge = false;
+          if (prevActionState === 10 && preDualState === actionState) {
+            const windowMs = preDualState === 4
+              ? (teamBoosterTimeMs > 0 ? teamBoosterTimeMs : normalBoosterTimeMs)
+              : normalBoosterTimeMs;
+            const itemsIntact =
+              (preDualItems === null || curItems === null || curItems >= preDualItems) &&
+              !(prevItems !== null && curItems !== null && curItems < prevItems);
+            const insideWindow = windowMs > 0 &&
+              tMs >= preDualStartMs &&
+              tMs - preDualStartMs <= windowMs + sampleToleranceMs;
+            if (itemsIntact && insideWindow) downgradeEdge = true;
+          }
+          boosterGrant = !downgradeEdge;
+          if (boosterGrant) {
+            state34StartMs = tMs;
+            state34Active = true;
+          }
+        }
+      } else if (actionState !== 10) {
+        state34Active = false;
+        preDualState = 0;
+        preDualItems = null;
+      }
+      if (actionState !== 10 && prevActionState === 10) {
+        preDualState = 0;
+        preDualItems = null;
+      }
+      prevActionState = actionState;
+    } else {
+      // Legacy tape without recorded visual states: no actionState exists,
+      // so fall back to the recorded booster flag edges (historical path).
+      state34Active = false;
+      preDualState = 0;
+      preDualItems = null;
+      prevActionState = 0;
+      const itemConsumed =
+        prevItems !== null &&
+        curItems !== null &&
+        curItems < prevItems &&
+        isBoost &&
+        !isPad;
+      const boostRising = isBoost && !prevBoost && !isPad;
+      boosterGrant = itemConsumed || boostRising;
     }
-    if (active) {
-      out[i] = 1;
-      anyActive = true;
+
+    if (hasRecordedValidVisualState) {
+      const recActive = recordedActive === true;
+      // Synchronize fc4 on both CHARGER_ACTIVE edges so one counting drift
+      // cannot pollute the rest of the recording; falling edge corresponds to
+      // C release() clearing fc4 before this frame's grant.
+      if (prevRecordedActive && !recActive) fc4 = 0;
+      if (recActive) {
+        if (!prevRecordedActive) fc4 = 0;
+        fc4 = 0;
+        activeFlags[i] = 1;
+        fc4Frames[i] = 0;
+        fractions[i] = 0;
+        expireAt[i] = 0;
+        anyActive = true;
+      } else {
+        if (boosterGrant) {
+          e60 += 1;
+          fc4 += 1;
+        }
+        activeFlags[i] = 0;
+        fc4Frames[i] = fc4;
+        fractions[i] = Math.min(1, fc4 / useCount);
+        expireAt[i] = 0;
+      }
+      prevRecordedActive = recActive;
+    } else {
+      if (boosterGrant) {
+        e60 += 1;
+        if (!active) fc4 += 1;
+        if (
+          !active &&
+          useCount > 0 &&
+          e60 > 0 &&
+          Math.floor(e60 / useCount) > fc0 &&
+          expireMs <= tMs &&
+          fc4 === useCount
+        ) {
+          active = true;
+          fc0 += 1;
+          expireMs = tMs + useTimeMs;
+          fc4 = 0;
+        }
+      }
+      activeFlags[i] = active ? 1 : 0;
+      expireAt[i] = expireMs;
+      fc4Frames[i] = fc4;
+      fractions[i] = Math.min(1, fc4 / useCount);
+      if (active) anyActive = true;
     }
     prevBoost = isBoost;
     if (curItems !== null) prevItems = curItems;
   }
 
-  return anyActive ? out : null;
+  function locate(tMs) {
+    if (!(n > 0)) return -1;
+    if (tMs <= Number(times[0])) return 0;
+    if (tMs >= Number(times[n - 1])) return n - 1;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (Number(times[mid]) <= tMs) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  function findRecordedSegment(tMs) {
+    for (let i = 0; i < recordedSegments.length; i += 1) {
+      const seg = recordedSegments[i];
+      if (tMs >= seg.startMs && tMs < seg.endMs) return seg;
+    }
+    return null;
+  }
+
+  const timeline = {
+    visible: true,
+    useCount,
+    useTimeMs,
+    count: n,
+    activeFlags,
+    anyActive,
+    recordedSegments,
+    usesRecordedVisualStates: hasRecordedValidVisualState,
+    sampleAt(tMs) {
+      const t = Number.isFinite(Number(tMs)) ? Number(tMs) : 0;
+      if (hasRecordedValidVisualState) {
+        const seg = findRecordedSegment(t);
+        if (seg) {
+          const elapsedMs = Math.max(0, t - seg.startMs);
+          const remainingMs = Math.max(0, seg.useTimeMs - elapsedMs);
+          return {
+            active: remainingMs > 0,
+            fraction: 0,
+            fc4: 0,
+            useCount,
+            remainingMs,
+            elapsedMs,
+            useTimeMs: seg.useTimeMs,
+          };
+        }
+        const idx = locate(t);
+        if (idx < 0) {
+          return { active: false, fraction: 0, fc4: 0, useCount, remainingMs: 0, elapsedMs: 0, useTimeMs };
+        }
+        const fc4Now = Math.max(0, Math.trunc(fc4Frames[idx] || 0));
+        return {
+          active: false,
+          fraction: Math.max(0, Math.min(1, fractions[idx] || 0)),
+          fc4: fc4Now,
+          useCount,
+          remainingMs: 0,
+          elapsedMs: 0,
+          useTimeMs,
+        };
+      }
+      const idx = locate(t);
+      if (idx < 0) {
+        return { active: false, fraction: 0, fc4: 0, useCount, remainingMs: 0, elapsedMs: 0, useTimeMs };
+      }
+      let activeNow = activeFlags[idx] !== 0;
+      const exp = expireAt[idx] || 0;
+      // Consistent half-open active window [start, expire): never report
+      // active=true with remainingMs=0 (which would light a zero-width bar).
+      if (activeNow && exp > 0 && t >= exp) {
+        activeNow = false;
+      }
+      const fc4Now = activeNow ? 0 : Math.trunc(fc4Frames[idx] || 0);
+      const fraction = activeNow ? 0 : Math.max(0, Math.min(1, fractions[idx] || 0));
+      const remainingMs = activeNow && exp > 0 ? Math.max(0, exp - t) : 0;
+      return {
+        active: activeNow,
+        fraction,
+        fc4: fc4Now,
+        useCount,
+        remainingMs,
+        elapsedMs: activeNow ? Math.max(0, useTimeMs - remainingMs) : 0,
+        useTimeMs,
+      };
+    },
+  };
+  return { timeline, activeFlags, anyActive };
+}
+
+/**
+ * Official REKART_PHYS `ChargerSystem` gauge timeline for replay telemetry:
+ * exposes per-frame charge progress (`fc4 / useCount`) and active window
+ * derived from the recorded booster events + proven kart spec parameters.
+ * Returns null for non-Xun / dormant karts (fail-closed, no fabricated gauge).
+ */
+export function createOfficialChargerTimeline(playback, kartSpec = null) {
+  const sim = simulateOfficialChargerReplay(playback, kartSpec);
+  return sim ? sim.timeline : null;
+}
+
+/**
+ * Apply one `createOfficialChargerTimeline` sample to a replay frame. Shared by
+ * hub-live-replay and Exhibit Replay so timeline -> frame telemetry mapping has
+ * a single implementation (H7).
+ */
+export function applyOfficialChargerTimelineToFrame(frame, timeline, tMs) {
+  if (!frame || typeof frame !== "object" || !timeline || typeof timeline.sampleAt !== "function") {
+    return frame;
+  }
+  const sample = timeline.sampleAt(tMs);
+  const useTimeMs = Math.max(0, Number(sample.useTimeMs ?? timeline.useTimeMs) || 0);
+  const useCount = Math.max(0, Math.trunc(Number(sample.useCount ?? timeline.useCount) || 0));
+  const remainingMs = Math.max(0, Number(sample.remainingMs) || 0);
+  const active = Boolean(sample.active) && remainingMs > 0 && useTimeMs > 0;
+  const elapsedMs = active
+    ? Math.max(0, Number.isFinite(Number(sample.elapsedMs))
+      ? Number(sample.elapsedMs)
+      : useTimeMs - remainingMs)
+    : 0;
+  const fc4 = active ? 0 : Math.max(0, Math.trunc(Number(sample.fc4) || 0));
+  const fraction = active || !(useCount > 0)
+    ? 0
+    : Math.max(0, Math.min(1, Number(sample.fraction) || 0));
+  const nextRemainingMs = active ? remainingMs : 0;
+  if (
+    Boolean(frame.chargerActive) === active &&
+    Number(frame.chargerRemainingMs) === nextRemainingMs &&
+    Number(frame.chargerUseTimeMs) === useTimeMs &&
+    Number(frame.chargerUseCount) === useCount &&
+    Number(frame.chargerElapsedMs) === elapsedMs &&
+    Number(frame.chargerFc4) === fc4 &&
+    Number(frame.chargerFraction) === fraction
+  ) {
+    return frame;
+  }
+  return {
+    ...frame,
+    chargerActive: active,
+    chargerRemainingMs: nextRemainingMs,
+    chargerUseTimeMs: useTimeMs,
+    chargerUseCount: useCount,
+    chargerElapsedMs: elapsedMs,
+    chargerFc4: fc4,
+    chargerFraction: fraction,
+  };
+}
+
+export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
+  if (!playback || !(playback.count > 0) || playback.visualStates) return null;
+  const sim = simulateOfficialChargerReplay(playback, kartSpec);
+  if (!sim || !sim.anyActive) return null;
+  return sim.activeFlags;
 }
 
 /**

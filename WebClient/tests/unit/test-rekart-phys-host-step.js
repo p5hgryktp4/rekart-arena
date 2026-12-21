@@ -1002,7 +1002,7 @@ async function main() {
           runtime: demoKart.runtime,
           geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
         },
-        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
         ground: { enabled: true },
         race: { lapCount: 1, finished: false },
         callerDataProvider: (frame) => {

@@ -12,7 +12,7 @@ binding = "ARENA_STORE"
 id = "ec718919c84b4dc19fbda47348d1de8b"
 
 [vars]
-SEASON_PHASE = "phase0_prep"
+SEASON_PHASE = "phase1_live"
 ENCLAVE_MODE = "sev_snp_live"
 ATTESTATION_KEY_ID = "rekart-arena-gateway-v1"
 TEE_TCB_VERSION = "1.55.0"

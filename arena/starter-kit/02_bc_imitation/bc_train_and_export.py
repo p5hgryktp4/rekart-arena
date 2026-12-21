@@ -156,12 +156,13 @@ def make_synthetic_demo_dataset(num_samples: int = 4096, seed: int = 42) -> tupl
     obs[:, 31] = rng.uniform(0.0, 1.0, size=num_samples).astype(np.float32)  # exceedGauge
 
     # Simple textbook waypoint-following targets (12 m & 20 m lateral offsets)
+    # Native basis: right = up x forward points LEFT (+ego_lat is leftward).
     steer_cmd = obs[:, 4] * 1.4 + obs[:, 7] * 0.8
     targets = np.zeros((num_samples, ACTION_BITS), dtype=np.float32)
     targets[:, 0] = 1.0  # UP
     targets[:, 1] = (obs[:, 0] < -0.05).astype(np.float32)  # DOWN if waypoint behind
-    targets[:, 2] = (steer_cmd < -0.08).astype(np.float32)  # LEFT
-    targets[:, 3] = (steer_cmd > 0.08).astype(np.float32)  # RIGHT
+    targets[:, 2] = (steer_cmd > 0.08).astype(np.float32)  # LEFT (+ego_lat is leftward under native right = up x forward)
+    targets[:, 3] = (steer_cmd < -0.08).astype(np.float32)  # RIGHT
     targets[:, 4] = ((np.abs(steer_cmd) > 0.45) & (obs[:, 18] > 0.25)).astype(np.float32)  # SHIFT
     targets[:, 5] = (
         (obs[:, 30] > 0.5) | ((obs[:, 28] >= 0.5) & (np.abs(steer_cmd) < 0.25))

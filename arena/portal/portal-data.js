@@ -67,9 +67,9 @@ export function filterVisiblePortalBoards(items, hiddenSet = HIDDEN_PORTAL_BOARD
 }
 
 export const SEASON_STATUS = Object.freeze({
-  currentPhaseId: "phase0",
-  // Keep leaderboard on standalone `#/leaderboard` page until Stage 1 (常驻开放赛季) starts.
-  showLeaderboardOnHome: false,
+  currentPhaseId: "phase1",
+  // Embedded leaderboard on homepage is enabled once Stage 1 (常驻开放赛季) is active.
+  showLeaderboardOnHome: true,
 });
 
 /**

@@ -411,7 +411,7 @@ async function run() {
           phase0Qq.indexOf('data-copy-qq="88886666"') < phase0Qq.indexOf(qqCfg.discordUrl),
         "phase0 inline channel links must list QQ before Discord"
       );
-      const replaysQq = renderViewHtml("replays", { siteConfig: qqCfg });
+      const replaysQq = renderViewHtml("replays", { nowMs: testNowMs, siteConfig: qqCfg });
       const replaysActions = replaysQq.match(/<div class="replays-wip-actions">[\s\S]*?<\/div>/)?.[0] || "";
       assert.ok(
         replaysActions.includes('class="btn" data-copy-qq="88886666"') &&
@@ -535,6 +535,7 @@ async function run() {
     assert.ok(overviewOngoing.includes("常驻开放中 · 每月末结算并存档"), "ongoing Stage 1 label missing");
     assert.ok(overviewOngoing.includes("已结束（共 10 天）"), "ongoing Stage 0 ended label missing");
     assert.equal(overviewOngoing.includes("scheduleLiveSummary"), false, "ongoing overview must not render removed scheduleLiveSummary");
+    assert.ok(overviewOngoing.includes('id="leaderboardSection"'), "ongoing Stage 1 overview must render embedded leaderboardSection by default");
 
     // Leaderboard MUST NOT appear on homepage during Stage 0 (only on standalone #/leaderboard)
     assert.equal(
@@ -745,7 +746,7 @@ async function run() {
     assert.equal(SEASON_PHASES[1].note.includes("每周随机 3 图"), false, "SEASON_PHASES[1] note must not mention hidden weekly 3");
 
     // Standalone `#/replays` view renders Under Construction notice + `.ksvx` sample export card (NO import/export buttons pre-launch; links on own row) + Option B auxiliary `.ksv` notice
-    const replaysZh = renderViewHtml("replays", { siteConfig: defaultCfg });
+    const replaysZh = renderViewHtml("replays", { nowMs: testNowMs, siteConfig: defaultCfg });
     for (const tok of [
       "赛事回放",
       "正在施工中",
@@ -1621,7 +1622,7 @@ async function run() {
       "本地写规则或训 AI",
       "③ 提交评测",
       "标准提交（不加密，立即出分）",
-      "硬件加密提交（包括主办方在内的任何人都无法查看或挪用模型，每 24 小时于每日 20:00 UTC+8 统一批处理出分；注：阶段 0 热身期仅开放标准提交，硬件加密通道待阶段 1 开放）",
+      "硬件加密提交（包括主办方在内的任何人都无法查看或挪用模型，每 24 小时于每日 20:00 UTC+8 统一批处理出分）",
       "不要替我默认选择",
       "初始化我自己的初始采样函数",
       "城镇高速公路 `village_R01`",
@@ -2780,9 +2781,12 @@ async function run() {
     const enPrompt = getLocaleBundle("en").quickstart.buildAiPrompt(cfg);
     const koPrompt = getLocaleBundle("ko").quickstart.buildAiPrompt(cfg);
     assert.equal(enPrompt.includes("`(white-box)`"), false, "en buildAiPrompt must not wrap (white-box) in backticks");
-    assert.ok(zhPrompt.includes("阶段 0 热身期仅开放标准提交") && zhPrompt.includes("待阶段 1 开放"), "zh prompt must clarify Stage 0 standard-only channel");
-    assert.ok(enPrompt.includes("Stage 0 warmup accepts Standard uploads only") && enPrompt.includes("opens in Stage 1"), "en prompt must clarify Stage 0 standard-only channel");
-    assert.ok(koPrompt.includes("단계 0 워밍업 기간에는 표준 제출만 열려 있으며") && koPrompt.includes("단계 1에 개방됩니다"), "ko prompt must clarify Stage 0 standard-only channel");
+    assert.equal(zhPrompt.includes("阶段 0 热身期仅开放标准提交"), false, "zh prompt must not retain obsolete Stage 0 restriction");
+    assert.equal(enPrompt.includes("Stage 0 warmup accepts Standard uploads only"), false, "en prompt must not retain obsolete Stage 0 restriction");
+    assert.equal(koPrompt.includes("단계 0 워밍업 기간에는 표준 제출만 열려 있으며"), false, "ko prompt must not retain obsolete Stage 0 restriction");
+    assert.ok(zhPrompt.includes("标准提交") && zhPrompt.includes("硬件加密提交"), "zh prompt must offer both upload channels");
+    assert.ok(enPrompt.includes("Standard upload") && enPrompt.includes("Hardware-encrypted upload"), "en prompt must offer both upload channels");
+    assert.ok(koPrompt.includes("표준 제출") && koPrompt.includes("하드웨어 암호화 제출"), "ko prompt must offer both upload channels");
     assert.ok(enPrompt.includes("initialize my own starter sampler") && enPrompt.includes("Village Expressway `village_R01`") && enPrompt.includes("do not proactively push me onto multiple tracks") && enPrompt.includes("--track village_R01") && enPrompt.includes("actionable improvement suggestions"));
     assert.ok(koPrompt.includes("나만의 초기 샘플러") && koPrompt.includes("빌리지 고가의 질주 `village_R01`") && koPrompt.includes("여러 트랙 주행을 먼저 권하지") && koPrompt.includes("--track village_R01") && koPrompt.includes("개선 제안"));
     assert.ok(getLocaleBundle("en").meta.description.includes("8-Car Battles"));

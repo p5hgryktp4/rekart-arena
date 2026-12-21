@@ -392,7 +392,8 @@ def main() -> None:
     parser.add_argument("--pack", default=None, help="Optional BYOA pack dir (defaults to --demo)")
     parser.add_argument("--track", default=None, help="Track ID inside --pack")
     parser.add_argument("--kart-id", default="demo_kart")
-    parser.add_argument("--native", action="store_true")
+    parser.add_argument("--native", dest="native", action="store_true", default=True)
+    parser.add_argument("--web-mirrored", dest="native", action="store_false")
     parser.add_argument("--steps", type=int, default=128)
     parser.add_argument("--envs", type=int, default=8)
     parser.add_argument("--test-torch", action="store_true", help="Also verify zero-copy PyTorch CUDA stream APIs")
@@ -422,6 +423,8 @@ def main() -> None:
                 exp_cmd.extend(["--track", args.track])
             if args.native:
                 exp_cmd.append("--native")
+            else:
+                exp_cmd.append("--web-mirrored")
         exp_proc = subprocess.run(exp_cmd, cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
         if exp_proc.returncode != 0:
             raise RuntimeError(f"export-rkpack failed:\n{exp_proc.stderr.decode('utf-8', errors='replace')}")

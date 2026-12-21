@@ -308,7 +308,7 @@ function resolveSafePackFile(packDir, relPath) {
   return full;
 }
 
-function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart", nativeCoordinates = false }) {
+function loadByoaPackSelection({ packDir, trackId = null, kartId = "demo_kart", nativeCoordinates = true }) {
   const resolvedPack = path.resolve(packDir);
   if (!fs.existsSync(resolvedPack) || !fs.statSync(resolvedPack).isDirectory()) {
     throw new Error(`BYOA pack directory does not exist: ${resolvedPack}`);
@@ -349,7 +349,7 @@ export async function createLiveArenaTestEngine({
   trackId = null,
   kartsimPath = null,
   dualBoostAuto = null,
-  nativeCoordinates = false,
+  nativeCoordinates = true,
   stepDtMs = null,
 } = {}) {
   const assets = loadDefaultEngineAssets();
@@ -444,7 +444,7 @@ export async function createLiveArenaTestEngine({
         startPose: trackBundle.startPose,
         lapCount: Number(trackBundle.laps) || 2,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: nativeCoordinates ? 1.0 : 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: Number(trackBundle.laps) || 2 },
     },

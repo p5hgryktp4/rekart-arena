@@ -117,6 +117,22 @@ class RlKartSpec(ctypes.Structure):
     ]
 
 
+class RlExceedConfig(ctypes.Structure):
+    _fields_ = [
+        ("cap", ctypes.c_float),
+        ("min_usable", ctypes.c_float),
+        ("min_vel_bound", ctypes.c_float),
+        ("min_vel_loss", ctypes.c_float),
+        ("by_grip", ctypes.c_float),
+        ("by_boost", ctypes.c_float),
+        ("by_wall", ctypes.c_float),
+        ("by_wall_added", ctypes.c_float),
+        ("by_boost_added", ctypes.c_float),
+        ("cooldown_ms", ctypes.c_uint32),
+        ("auto_charge_low_speed_kmh", ctypes.c_float),
+    ]
+
+
 class RlRewardConfig(ctypes.Structure):
     _fields_ = [
         ("progress_scale", ctypes.c_float),
@@ -392,6 +408,30 @@ def load_byoa_kart_spec(kart_json_path: str | Path) -> RlKartSpec:
     )
 
 
+def load_byoa_exceed_config(kart_json_path: str | Path) -> RlExceedConfig:
+    """Load an `RlExceedConfig` from a BYOA `karts/<id>.json` file (matches `_applyBoostFeatures()`)."""
+    raw = json.loads(Path(kart_json_path).read_text(encoding="utf-8"))
+    r = raw.get("runtime") or {}
+    cap = _fnum(r, "instAccelGaugeLength", 0.0)
+    if not (cap > 0.0):
+        return RlExceedConfig()
+    auto_low = _fnum(r, "autoChargeLowSpeed", 0.0)
+    auto_low_kmh = auto_low * 3.6 if auto_low > 0.0 else 0.0
+    return RlExceedConfig(
+        cap=cap,
+        min_usable=_fnum(r, "instAccelGaugeMinUsable", 0.0),
+        min_vel_bound=_fnum(r, "instAccelGaugeMinVelBound", 0.0),
+        min_vel_loss=_fnum(r, "instAccelGaugeMinVelLoss", 0.0),
+        by_grip=_fnum(r, "chargeInstAccelGaugeByGrip", 0.0),
+        by_boost=_fnum(r, "chargeInstAccelGaugeByBoost", 0.0),
+        by_wall=_fnum(r, "chargeInstAccelGaugeByWall", 0.0),
+        by_wall_added=_fnum(r, "chargeInstAccelGaugeByWallAdded", 0.0),
+        by_boost_added=_fnum(r, "chargeInstAccelGaugeByBoostAdded", 0.0),
+        cooldown_ms=max(0, int(_fnum(r, "instAccelGaugeCooldownTime", 0.0))),
+        auto_charge_low_speed_kmh=auto_low_kmh,
+    )
+
+
 def _plain_scalar_dict(obj: Any) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         return {}
@@ -425,7 +465,7 @@ def load_byoa_vehicle_spec(
     *,
     kart_id: Optional[str] = None,
     dual_boost_auto: Optional[bool] = None,
-    f220: float = 0.6,
+    f220: float = 1.0,
 ) -> Dict[str, Any]:
     """
     Build the canonical read-only `vehicleSpec` dictionary (`rekart-arena-vehicle-spec/v1`)
@@ -478,7 +518,7 @@ def load_byoa_vehicle_spec(
     raw_hy = _pos_float(geom.get("halfLength"))
     hy = raw_hy if raw_hy is not None else 1.095991
     raw_hz = _pos_float(geom.get("halfHeight"))
-    hz = raw_hz if raw_hz is not None else 0.7 * (float(f220) if float(f220) > 0.0 else 0.6)
+    hz = raw_hz if raw_hz is not None else 0.7 * (float(f220) if float(f220) > 0.0 else 1.0)
 
     mass = _pos_float(core.get("mass")) or 100.0
     slot_cap = _opt_int(entry.get("speedSlotCapacity"))
@@ -594,15 +634,13 @@ def resolve_gpu_runtime_paths(
     gpu_lib_name = "librekart_gpu_metal.dylib" if backend == "metal" else "librekart_gpu_cuda_f64native.so"
     native_name = "librekart_phys_rl.so"
 
+    # Prefer explicit runtime_dir / env override, then local source build, then cached release.
     candidates: List[Path] = []
     if runtime_dir is not None:
         candidates.append(Path(runtime_dir).expanduser().resolve())
     env_dir = os.environ.get("REKART_ARENA_GPU_DIR", "").strip()
     if env_dir:
         candidates.append(Path(env_dir).expanduser().resolve())
-    cached = _default_cache_dir(plat_id)
-    if cached is not None:
-        candidates.append(cached)
 
     for base in candidates:
         nat = base / native_name
@@ -616,7 +654,7 @@ def resolve_gpu_runtime_paths(
                 out["metallib"] = mlib
             return out
 
-    # Fallback: local source build layout (`ai/native` + `ai/gpu/{metal,cuda}`).
+    # Local source build layout (`ai/native` + `ai/gpu/{metal,cuda}`).
     dev_nat = REPO_ROOT / "ai" / "native" / native_name
     dev_gpu = REPO_ROOT / "ai" / "gpu" / backend / gpu_lib_name
     if dev_nat.is_file() and dev_gpu.is_file():
@@ -627,6 +665,19 @@ def resolve_gpu_runtime_paths(
                 raise FileNotFoundError(f"Missing Metal shader library: {mlib}")
             out["metallib"] = mlib
         return out
+
+    cached = _default_cache_dir(plat_id)
+    if cached is not None:
+        nat = cached / native_name
+        gpu = cached / gpu_lib_name
+        if nat.is_file() and gpu.is_file():
+            out = {"native": nat, "gpu": gpu}
+            if backend == "metal":
+                mlib = cached / "rk_metal_megakernel.metallib"
+                if not mlib.is_file():
+                    raise FileNotFoundError(f"Missing Metal shader library: {mlib}")
+                out["metallib"] = mlib
+            return out
 
     raise FileNotFoundError(
         f"ReKart Arena GPU runtime ({plat_id}) not found. "
@@ -660,6 +711,9 @@ def _bind_native_rl(path: Path) -> ctypes.CDLL:
     lib.rl_free_gpu_blob.argtypes = [ctypes.c_void_p]
     lib.rl_export_gpu_env.argtypes = [ctypes.c_int32, ctypes.c_void_p]
     lib.rl_export_gpu_env.restype = ctypes.c_int32
+    if hasattr(lib, "rl_env_set_exceed_config"):
+        lib.rl_env_set_exceed_config.argtypes = [ctypes.c_int32, ctypes.POINTER(RlExceedConfig)]
+        lib.rl_env_set_exceed_config.restype = ctypes.c_int32
     return lib
 
 
@@ -737,6 +791,7 @@ class ArenaGpuEnv:
         device_id: int = 0,
         rolling_spawn: bool = False,
         kart_specs: Optional[Sequence[Optional[RlKartSpec]]] = None,
+        exceed_configs: Optional[Sequence[Optional[RlExceedConfig]]] = None,
     ) -> None:
         if int(n_envs) <= 0:
             raise ValueError(f"n_envs must be positive, got {n_envs!r}")
@@ -831,7 +886,11 @@ class ArenaGpuEnv:
                 (ctypes.c_uint8 * (self.n_envs * ARENA_PUBLIC_FRAME_DTYPE.itemsize)).from_address(fr_addr)
             ).view(ARENA_PUBLIC_FRAME_DTYPE)
 
-        self.reset_all(rolling_spawn=rolling_spawn, kart_specs=kart_specs)
+        self.reset_all(
+            rolling_spawn=rolling_spawn,
+            kart_specs=kart_specs,
+            exceed_configs=exceed_configs,
+        )
 
     def _bind_metal(self) -> None:
         g = self.gpu
@@ -1057,12 +1116,16 @@ class ArenaGpuEnv:
         *,
         rolling_spawn: bool = False,
         kart_specs: Optional[Sequence[Optional[RlKartSpec]]] = None,
+        exceed_configs: Optional[Sequence[Optional[RlExceedConfig]]] = None,
     ) -> np.ndarray:
         """Reset all N environments on host and sync to GPU. Returns initial PublicFrameState array."""
         self._require_open()
-        seed_n = self.n_envs if kart_specs is not None else (min(self.n_envs, 64) if rolling_spawn else 1)
+        has_overrides = kart_specs is not None or exceed_configs is not None
+        seed_n = self.n_envs if has_overrides else (min(self.n_envs, 64) if rolling_spawn else 1)
         if kart_specs is not None and len(kart_specs) < self.n_envs:
             raise ValueError(f"kart_specs length {len(kart_specs)} < n_envs {self.n_envs}")
+        if exceed_configs is not None and len(exceed_configs) < self.n_envs:
+            raise ValueError(f"exceed_configs length {len(exceed_configs)} < n_envs {self.n_envs}")
         # Always use a 1-slot host pool so arbitrary n_envs (>512) with per-env kart_specs works in O(1) RAM.
         rc = self.native.rl_pool_create(1)
         if rc != 0:
@@ -1081,11 +1144,19 @@ class ArenaGpuEnv:
             obs = np.zeros((316,), dtype=np.float32)
             seed_buf = np.zeros((seed_n, self.env_bytes), dtype=np.uint8)
             cp = max(1, int(self.track_info.course_points))
+            has_set_exceed = hasattr(self.native, "rl_env_set_exceed_config")
             for e in range(seed_n):
                 ks = kart_specs[e] if kart_specs is not None else None
                 rc = self.native.rl_env_set_kart_spec(0, ctypes.byref(ks) if ks is not None else None)
                 if rc != 0:
                     raise RuntimeError(f"rl_env_set_kart_spec(env={e}) failed: rc={rc}")
+                if exceed_configs is not None and has_set_exceed:
+                    ec = exceed_configs[e]
+                    rc = self.native.rl_env_set_exceed_config(0, ctypes.byref(ec) if ec is not None else None)
+                    if rc != 0:
+                        raise RuntimeError(f"rl_env_set_exceed_config(env={e}) failed: rc={rc}")
+                elif has_set_exceed:
+                    self.native.rl_env_set_exceed_config(0, None)
                 if not rolling_spawn or e < 4 or cp < 8:
                     rc = self.native.rl_env_reset(0, 0, 0, 0.0, 0.0, 0.0, obs.ctypes.data)
                 else:

@@ -31,7 +31,12 @@ import {
   resolveByoaKartSpec,
 } from "../byoa/track-runtime.mjs";
 import { hashKartId, hashKartPhysics } from "../byoa/canonical-hash.mjs";
-import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
+import { createLiveArenaTestEngine, verifySubmission } from "../cli/rekart-arena-verify.mjs";
+import {
+  ARENA_ENGINE_IDS,
+  resolveArenaCarResetOptions,
+} from "../../WebClient/public/engine/arena-engine-adapter.js";
+import { frameObjectToKsvxTuple } from "./compare-ksvx.mjs";
 import {
   collectKsvxPaths,
   exportJsBcSubmission,
@@ -923,6 +928,112 @@ async function testKsvxBehavioralCloningStarterLoop() {
   }
 }
 
+async function testCompareKsvxNoCtrlStripAndGroundSnap() {
+  const localAssetsDir = path.join(REPO_ROOT, "WebClient", "public", "assets");
+  if (!fs.existsSync(path.join(localAssetsDir, "tracks", "beach_R04.ktkz"))) return;
+
+  // Record a 16 ms (62.5 Hz) native ksvx/v1.0 mask-mode trace on sloped beach_R04 exercising
+  // both _snapStartPoseToTrack (groundSnapCoursePlane -> 0x43467f15) and CTRL firing a nitro
+  // boost within the same 16 ms step that slot 82 grants it while prev nitroSlots === 0
+  // (must NOT be stripped by compare-ksvx.mjs).
+  const bundle = await createLiveArenaTestEngine({
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    kartId: "whiteknightxun",
+    packDir: localAssetsDir,
+    trackId: "beach_R04",
+    stepDtMs: 16,
+  });
+  let doc;
+  try {
+    let prevFrame = bundle.engine.reset(
+      resolveArenaCarResetOptions({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        startPose: bundle.startPose,
+        fromByoaPack: bundle.trackFromPack,
+        standingStart: true,
+      })
+    );
+    const zBuf = new ArrayBuffer(4);
+    new DataView(zBuf).setFloat32(0, Math.fround(prevFrame.position[2]), true);
+    assert.strictEqual(
+      new DataView(zBuf).getUint32(0, true),
+      0x43467f15,
+      "beach_R04 PRE-0 Z must snap to exact 0-ULP 0x43467f15"
+    );
+    const tuples = [frameObjectToKsvxTuple(prevFrame, 0, 0)];
+    let ctrlGrantAndFireAtZero = 0;
+    let totalSteps = 0;
+    for (let i = 0; i < 200; i += 1) {
+      let mask = 1; // UP
+      if (i >= 90 && prevFrame.nitroSlots === 0 && prevFrame.driftGauge < 3700) {
+        mask = 1 | 4 | 16; // UP | LEFT | SHIFT
+      } else if (i >= 90 && prevFrame.nitroSlots === 0 && prevFrame.driftGauge >= 3700) {
+        mask = 1 | 32; // UP | CTRL
+      }
+      const prev = tuples[tuples.length - 1];
+      const next = bundle.engine.step(16, mask);
+      if ((mask & 32) && prev[14] <= 0 && next.boostActive === true) {
+        ctrlGrantAndFireAtZero += 1;
+      }
+      totalSteps += 1;
+      tuples.push(frameObjectToKsvxTuple(next, mask, totalSteps * 16));
+      prevFrame = next;
+      if (ctrlGrantAndFireAtZero > 0 && i >= 185) break;
+    }
+    assert.ok(
+      ctrlGrantAndFireAtZero > 0,
+      "Regression test must exercise CTRL when prev nitroSlots === 0 firing boostActive === true"
+    );
+    doc = {
+      schema: KSVX_SCHEMA,
+      replayId: "beach-r04-no-ctrl-strip-test",
+      mode: "tt",
+      source: "recorded",
+      createdAt: "2026-12-20T00:00:00.000Z",
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: "",
+      trackId: "beach_R04",
+      laps: 1,
+      timingMode: "fixed",
+      stepDtMs: 16,
+      sampleRateHz: 62.5,
+      durationMs: totalSteps * 16,
+      coordinateSpace: "native",
+      coordinateFrame: "native",
+      transform: { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
+      frameFields: [...KSVX_FRAME_FIELDS],
+      cars: [{
+        carIndex: 0,
+        label: "test",
+        team: "test",
+        kartId: "whiteknightxun",
+        color: "#2563eb",
+        finished: false,
+        finishMs: null,
+        finalLap: 1,
+        finalLapProgress: 0,
+        totalDistance: 0,
+        maxSpeedKmh: 0,
+        avgSpeedKmh: 0,
+        frames: tuples,
+      }],
+      meta: { standingStart: true, query: { f218: 1, f21C: 1, f220: 1 } },
+    };
+  } finally {
+    bundle.engine.dispose();
+  }
+
+  const cmp = await compareKsvx({
+    referenceDoc: doc,
+    byoaPackDir: localAssetsDir,
+    runRekart: true,
+    tolerance: 0,
+  });
+  const d = cmp.comparisons[0].deltas;
+  assert.strictEqual(d.totalFlagMismatches, 0, `flag mismatches must be 0, got ${d.totalFlagMismatches}`);
+  assert.strictEqual(d.positionMaxDeltaM, 0, `positionMaxDeltaM must be 0, got ${d.positionMaxDeltaM}`);
+}
+
 async function main() {
   await testOfflineDemoVectorsExactZeroDelta();
   await testFlipExpectedValueTriggersMismatch();
@@ -930,11 +1041,12 @@ async function main() {
   await testCrossClientProtocolCasesIntegrity();
   await testKsvxCodecAndComparisonPipeline();
   await testGoldenVerifiedKsvxSuiteAndWiring();
+  await testCompareKsvxNoCtrlStripAndGroundSnap();
   await testKsvxBehavioralCloningStarterLoop();
   testDesensitizationSelfCheck();
 
   console.log(
-    "PASS test-verify-physics (3/3 offlineDemoVectors maxAbsDelta=0, numeric+bool flip detection, --compare-kartsim + diff-report/v1, .ksvx codec + compare-ksvx 3-way ghost, 10/10 golden verified .ksvx suite + kartIdSha256 wiring, .ksvx->BC->ONNX->verify loop, 3/3 crossClientProtocolCases official-hashes & zero crossover IP, desensitize=0)"
+    "PASS test-verify-physics (3/3 offlineDemoVectors maxAbsDelta=0, numeric+bool flip detection, --compare-kartsim + diff-report/v1, .ksvx codec + compare-ksvx 3-way ghost, 10/10 golden verified .ksvx suite + kartIdSha256 wiring, no-CTRL-strip + sloped groundSnapCoursePlane 0-diff, .ksvx->BC->ONNX->verify loop, 3/3 crossClientProtocolCases official-hashes & zero crossover IP, desensitize=0)"
   );
 }
 

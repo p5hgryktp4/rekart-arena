@@ -28,7 +28,10 @@ import {
   buildTrackSidecar,
   trackSceneTransform,
 } from "../../WebClient/public/engine/rekart-phys-track.js";
-import { nativeStartPoseFromTrackStart } from "../../WebClient/public/engine/physics-backend.js";
+import {
+  nativeStartPoseFromTrackStart,
+  startPoseFromTrackStart,
+} from "../../WebClient/public/engine/physics-backend.js";
 import { surfaceCodeFromName } from "../../WebClient/public/engine/rekart-phys-rules.js";
 import { courseGraphToWorld } from "../../WebClient/public/engine/rekart-phys-course-actions.js";
 import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
@@ -479,7 +482,7 @@ export function loadByoaTrackRuntime({
   packDir,
   trackId = null,
   strictTrackLookup = true,
-  nativeCoordinates = false,
+  nativeCoordinates = true,
 } = {}) {
   if (!packDir) return null;
   const resolvedPack = path.resolve(packDir);
@@ -616,6 +619,8 @@ export function loadByoaTrackRuntime({
   let startPose;
   if (useNativeCoords) {
     startPose = nativeStartPoseFromTrackStart(startRec);
+  } else if (startRec && startRec.status === "official") {
+    startPose = startPoseFromTrackStart(startRec);
   } else {
     const rgt = Array.isArray(startRec && startRec.right) ? startRec.right : [1, 0, 0];
     const fwd = Array.isArray(startRec && startRec.forward) ? startRec.forward : [0, 1, 0];

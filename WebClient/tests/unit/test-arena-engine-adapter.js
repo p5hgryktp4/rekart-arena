@@ -365,7 +365,7 @@ export async function createSession() {
         sidecarBytes: floor.sidecarBytes,
         startPose,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { laps: 3 },
     },
@@ -399,8 +399,8 @@ export async function createSession() {
   assert.strictEqual(primary.vehicleSpec.capabilities.motorcycle, false);
   near(primary.vehicleSpec.geometry.halfWidth, 0.754264, 1e-5, "vehicleSpec halfWidth");
   near(primary.vehicleSpec.geometry.halfLength, 1.095991, 1e-5, "vehicleSpec halfLength");
-  near(primary.vehicleSpec.geometry.halfHeight, 0.42, 1e-5, "vehicleSpec halfHeight (0.7 * f220)");
-  nearVec(primary.vehicleSpec.halfExtents, [0.754264, 1.095991, 0.42], 1e-5, "vehicleSpec halfExtents");
+  near(primary.vehicleSpec.geometry.halfHeight, 0.7, 1e-5, "vehicleSpec halfHeight (0.7 * f220)");
+  nearVec(primary.vehicleSpec.halfExtents, [0.754264, 1.095991, 0.7], 1e-5, "vehicleSpec halfExtents");
   assert.strictEqual(Object.isFrozen(primary.vehicleSpec.halfExtents), true, "vehicleSpec.halfExtents must be frozen");
   assert.throws(() => {
     primary.vehicleSpec.geometry.halfWidth = 99;
@@ -427,6 +427,7 @@ export async function createSession() {
   assert.strictEqual(xunSpec.engineGrade, 9);
   assert.strictEqual(xunSpec.itemId, 1097);
   near(xunSpec.geometry.halfWidth, 0.98, 1e-6, "halfWidth clamped to 0.98m");
+  near(xunSpec.geometry.halfHeight, 0.7, 1e-6, "default halfHeight 0.7m");
   assert.strictEqual(xunSpec.capabilities.dualEligible, true);
   assert.strictEqual(xunSpec.capabilities.dualBoostAuto, false, "itemId=1097 forces manual dual boost");
   assert.strictEqual(xunSpec.capabilities.chargerEligible, true, "engineGrade=9 enables charger");
@@ -456,7 +457,7 @@ export async function createSession() {
         sidecarBytes: floor.sidecarBytes,
         startPose,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+      query: { f218: 1.0, f21C: 1.0, f220: 0.8 },
       ground: { enabled: true },
       race: { laps: 3 },
     },
@@ -468,7 +469,7 @@ export async function createSession() {
   assert.strictEqual(primaryOverride.vehicleSpec.capabilities.dualEligible, true);
   assert.strictEqual(primaryOverride.vehicleSpec.capabilities.dualBoostAuto, false);
   assert.strictEqual(primaryOverride.vehicleSpec.capabilities.chargerEligible, true);
-  near(primaryOverride.vehicleSpec.geometry.halfHeight, 0.7, 1e-5, "halfHeight matches 0.7 * f220");
+  near(primaryOverride.vehicleSpec.geometry.halfHeight, 0.56, 1e-5, "halfHeight matches 0.7 * f220");
   // Adapter-owned caller contract: kart speedSlotCapacity applied on init AND re-applied after reset.
   assert.strictEqual(
     primaryOverride.backend._itemInventoryMax(),
@@ -673,7 +674,7 @@ export async function createSession() {
         transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
         startPose,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: 2 },
     },
@@ -723,7 +724,7 @@ export async function createSession() {
           transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
           startPose,
         },
-        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
         ground: { enabled: true },
         race: { lapCount: 2 },
       },
@@ -832,7 +833,7 @@ export async function createSession() {
         worldCourseGraph: respawnWorldGraph,
         startPose,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: 2 },
     },
@@ -1083,7 +1084,7 @@ export async function createSession() {
         worldCourseGraph: deepFloorGraph,
         startPose,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: 2 },
     },
@@ -1185,7 +1186,7 @@ export async function createSession() {
         worldCourseGraph: warpWorldGraph,
         startPose,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: 2 },
     },
@@ -1363,7 +1364,7 @@ export async function createSession() {
           transform: { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false },
           startPose,
         },
-        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
         ground: { enabled: true },
         race: { lapCount: 2 },
       },
@@ -1506,7 +1507,7 @@ export async function createSession() {
           railBlobBytes,
           startPose,
         },
-        query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+        query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
         ground: { enabled: true },
         race: { lapCount: 2 },
       },

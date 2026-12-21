@@ -149,7 +149,11 @@ export function orientationWxyzToBasis(quatWxyz) {
   return { orientation: [w, x, y, z], right, forward, up, bodyToWorld };
 }
 
-function startPoseFromKsvxFrame0(frame0, trackStartPose = null) {
+function startPoseFromKsvxFrame0(
+  frame0,
+  trackStartPose = null,
+  { preserveGroundSnap = false, standingStart = false } = {}
+) {
   if (!Array.isArray(frame0) || frame0.length < 11) return trackStartPose || null;
   const pos = [frame0[1], frame0[2], frame0[3]];
   const ori = [frame0[4], frame0[5], frame0[6], frame0[7]];
@@ -158,23 +162,41 @@ function startPoseFromKsvxFrame0(frame0, trackStartPose = null) {
   // Preserve exact float32 authored track.startPose when frame0 matches it (standing start),
   // avoiding any float64 roundtrip drift on bit-exact 0-ULP replays.
   if (trackStartPose && Array.isArray(trackStartPose.position) && Array.isArray(trackStartPose.orientation)) {
-    const dp = Math.hypot(
+    const dpXy = Math.hypot(
       pos[0] - Number(trackStartPose.position[0] || 0),
-      pos[1] - Number(trackStartPose.position[1] || 0),
-      pos[2] - Number(trackStartPose.position[2] || 0)
+      pos[1] - Number(trackStartPose.position[1] || 0)
     );
+    const dz = Math.abs(pos[2] - Number(trackStartPose.position[2] || 0));
+    const dp = Math.hypot(dpXy, dz);
+    const oNorm = Math.hypot(ori[0], ori[1], ori[2], ori[3]) || 1;
+    const tOri = [
+      Number(trackStartPose.orientation[0] || 0),
+      Number(trackStartPose.orientation[1] || 0),
+      Number(trackStartPose.orientation[2] || 0),
+      Number(trackStartPose.orientation[3] || 0),
+    ];
+    const tNorm = Math.hypot(tOri[0], tOri[1], tOri[2], tOri[3]) || 1;
     const qDot = Math.abs(
-      ori[0] * Number(trackStartPose.orientation[0] || 0) +
-      ori[1] * Number(trackStartPose.orientation[1] || 0) +
-      ori[2] * Number(trackStartPose.orientation[2] || 0) +
-      ori[3] * Number(trackStartPose.orientation[3] || 0)
+      (ori[0] * tOri[0] + ori[1] * tOri[1] + ori[2] * tOri[2] + ori[3] * tOri[3]) /
+      (oNorm * tNorm)
     );
     const vNorm = Math.hypot(vel[0], vel[1], vel[2]);
-    if (dp <= 1e-4 && qDot >= 1 - 1e-6 && vNorm <= 1e-6) {
-      return {
+    const wantsSnap = Boolean(preserveGroundSnap && trackStartPose.groundSnapCoursePlane === true);
+    const posMatches = wantsSnap ? (dpXy <= 1e-4 && dz <= 0.25) : (dp <= 1e-4);
+    const vMax = wantsSnap && standingStart ? 1e-2 : 1e-6;
+    if (posMatches && qDot >= 1 - 1e-6 && vNorm <= vMax) {
+      const out = {
         ...trackStartPose,
         velocity: [0, 0, 0],
       };
+      if (wantsSnap) {
+        Object.defineProperty(out, "groundSnapCoursePlane", {
+          value: true,
+          enumerable: false,
+          configurable: true,
+        });
+      }
+      return out;
     }
   }
 
@@ -251,12 +273,13 @@ function loadKartSpecForCompare(kartId, byoaPackDir, defaultAssets, refMeta = nu
   };
 }
 
-function loadTrackForCompare(trackId, byoaPackDir) {
+function loadTrackForCompare(trackId, byoaPackDir, nativeCoordinates = true) {
   if (byoaPackDir && isOfficialTrackId(trackId)) {
     const loaded = loadByoaTrackRuntime({
       packDir: path.resolve(byoaPackDir),
       trackId,
       strictTrackLookup: true,
+      nativeCoordinates: Boolean(nativeCoordinates),
     });
     if (loaded) return loaded;
     throw new Error(
@@ -284,11 +307,11 @@ function loadTrackForCompare(trackId, byoaPackDir) {
   };
 }
 
-function resolveQueryContext(refMeta, fromByoaPack) {
+function resolveQueryContext(refMeta) {
   const q = refMeta && refMeta.query && typeof refMeta.query === "object" ? refMeta.query : null;
   const f218 = q && Number.isFinite(Number(q.f218)) && Number(q.f218) > 0 ? Number(q.f218) : 1.0;
   const f21C = q && Number.isFinite(Number(q.f21C)) && Number(q.f21C) > 0 ? Number(q.f21C) : 1.0;
-  const defaultF220 = fromByoaPack ? 1.0 : 0.6;
+  const defaultF220 = 1.0;
   const f220 = q && Number.isFinite(Number(q.f220)) && Number(q.f220) > 0 ? Number(q.f220) : defaultF220;
   return { f218, f21C, f220 };
 }
@@ -303,17 +326,22 @@ export async function rolloutEngineFromKsvx({
   onStep = null,
 }) {
   const defaultAssets = loadDefaultRekartPhysRuntimeAssets();
-  const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir);
+  const isNativeRef =
+    referenceDoc.coordinateFrame === "native" || referenceDoc.coordinateSpace === "native";
+  const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir, isNativeRef);
   const kartRes = loadKartSpecForCompare(referenceCar.kartId, byoaPackDir, defaultAssets, referenceDoc.meta);
   const kart = kartRes.spec;
   const resolvedKartId = kartRes.kartId;
   const timeline = extractInputTimelineFromKsvxCar(referenceCar, referenceDoc.stepDtMs);
   const initStepDtMs = timeline.nominalStepDtMs || ARENA_STEP_DT_MS;
-  const startPose = startPoseFromKsvxFrame0(referenceCar.frames[0], track.startPose || null);
+  const standingStart = Boolean(referenceDoc.meta && referenceDoc.meta.standingStart === true);
+  const startPose = startPoseFromKsvxFrame0(referenceCar.frames[0], track.startPose || null, {
+    preserveGroundSnap: Boolean(isNativeRef),
+    standingStart,
+  });
   const lapCount = Number.isInteger(referenceDoc.laps) && referenceDoc.laps > 0
     ? referenceDoc.laps
     : Number(track.laps) || 2;
-  const standingStart = Boolean(referenceDoc.meta && referenceDoc.meta.standingStart === true);
   const startForceOverrideRaw =
     referenceDoc.meta && referenceDoc.meta.startForwardAccelForce !== undefined
       ? Number(referenceDoc.meta.startForwardAccelForce)
@@ -322,7 +350,7 @@ export async function rolloutEngineFromKsvx({
     Number.isFinite(startForceOverrideRaw) && startForceOverrideRaw > 0
       ? Math.fround(startForceOverrideRaw)
       : null;
-  const query = resolveQueryContext(referenceDoc.meta, track.fromByoaPack);
+  const query = resolveQueryContext(referenceDoc.meta);
   const slotCapacity =
     Number.isInteger(kart.speedSlotCapacity) && kart.speedSlotCapacity >= 1
       ? kart.speedSlotCapacity
@@ -459,20 +487,8 @@ export async function rolloutEngineFromKsvx({
         const intDt = Math.round(targetMs);
         subMsRemainder = targetMs - intDt;
         if (intDt >= 1) {
-          let stepMask = st.mask7Bit;
+          const stepMask = st.mask7Bit;
           const hasStepEvents = Array.isArray(st.actionEvents);
-          if (engine.backend) {
-            if (!hasStepEvents) {
-              // Legacy ksvx/v1.0 level-only mode: keep prior Ctrl-at-0-items gate for v1.0 parity.
-              const prevItems =
-                typeof engine.backend.gaugeItem === "function"
-                  ? Number(engine.backend.gaugeItem()?.items) || 0
-                  : 0;
-              if ((stepMask & KSVX_CONTROL_BITS.CTRL) && prevItems <= 0) {
-                stepMask &= ~KSVX_CONTROL_BITS.CTRL;
-              }
-            }
-          }
           nextFrame = hasStepEvents
             ? engine.step(intDt, stepMask, { actionEvents: st.actionEvents })
             : engine.step(intDt, stepMask);

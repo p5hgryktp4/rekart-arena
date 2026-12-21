@@ -1268,7 +1268,13 @@ export function decodeStepSnapshot(bytes, options = {}) {
       offset += components * 4;
       continue;
     }
-    setPath(snapshot, entry.path, resultValue(entry, readValue(view, offset, entry.kind)));
+    let decoded;
+    try {
+      decoded = readValue(view, offset, entry.kind);
+    } catch (err) {
+      throw new TypeError(`${entry.path}: ${err && err.message || err}`);
+    }
+    setPath(snapshot, entry.path, resultValue(entry, decoded));
     offset += components * 4;
   }
   return snapshot;

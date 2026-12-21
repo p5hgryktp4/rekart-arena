@@ -1989,7 +1989,7 @@ function renderOverviewView(state, siteConfig, t) {
   const showLeaderboard = Boolean(
     state.showLeaderboardOnHome !== undefined
       ? state.showLeaderboardOnHome
-      : SEASON_STATUS.showLeaderboardOnHome
+      : SEASON_STATUS.showLeaderboardOnHome && isCompetitionStarted(state)
   );
   const h = t.home;
 

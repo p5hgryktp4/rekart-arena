@@ -1,10 +1,10 @@
 {
   "schema": "rekart-gpu-releases/v1",
-  "version": "2026.12.2-gpu.1",
-  "releasedAt": "2026-12-19",
+  "version": "2026.12.3-gpu.1",
+  "releasedAt": "2026-12-21",
   "arenaAbiVersion": 1,
   "wasmSha256": "3a3dbbf4a351450e11bba21839bf1f6fc973de6a98c8d4c7e5882cdbfb187aff",
-  "releaseTag": "gpu-v2026.12.2-1",
+  "releaseTag": "gpu-v2026.12.3-1",
   "repository": "p5hgryktp4/rekart-arena",
   "platforms": {
     "darwin-arm64-metal": {
@@ -12,10 +12,10 @@
       "arch": "arm64",
       "backend": "metal",
       "description": "Apple Silicon Metal (M1/M2/M3/M4, macOS 14+, stripped dylib + metallib)",
-      "archive": "rekart-arena-gpu-v2026.12.2-1-darwin-arm64-metal.tar.gz",
-      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.2-1/rekart-arena-gpu-v2026.12.2-1-darwin-arm64-metal.tar.gz",
-      "sha256": "6d2aa63e507a249c13aabb18a97b5fa5af134644b235b12a12ba9793e0bbefeb",
-      "bytes": 1285402,
+      "archive": "rekart-arena-gpu-v2026.12.3-1-darwin-arm64-metal.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.3-1/rekart-arena-gpu-v2026.12.3-1-darwin-arm64-metal.tar.gz",
+      "sha256": "e7d02c2155b6eb029362d5dafd210b81561c3b83af7151c979bcfd66ed561479",
+      "bytes": 1438887,
       "status": "published",
       "files": [
         "librekart_phys_rl.so",
@@ -35,10 +35,10 @@
         "sm_89",
         "sm_90"
       ],
-      "archive": "rekart-arena-gpu-v2026.12.2-1-linux-x86_64-cuda.tar.gz",
-      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.2-1/rekart-arena-gpu-v2026.12.2-1-linux-x86_64-cuda.tar.gz",
-      "sha256": "6e74370ed560fe8f1fd6280a4cb49b2ddd3894fb843dd216b28d0991ff8698cd",
-      "bytes": 5988064,
+      "archive": "rekart-arena-gpu-v2026.12.3-1-linux-x86_64-cuda.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.3-1/rekart-arena-gpu-v2026.12.3-1-linux-x86_64-cuda.tar.gz",
+      "sha256": "065b8ea88b1cd31f74b5188d2713331abcaa75929d5754bbe28bff8b415bd1a5",
+      "bytes": 7254916,
       "status": "published",
       "files": [
         "librekart_phys_rl.so",

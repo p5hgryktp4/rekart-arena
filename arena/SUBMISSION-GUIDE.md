@@ -268,8 +268,8 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 
 ### 可用输入边界
 
-1. **`frameState`（`rekart-arena-public-frame/v2`，Z-up 右手坐标系）**：
-   - 位姿与运动学：`timeMs`、`position [x,y,z]`、`velocity [vx,vy,vz]`、`angularVelocity [wx,wy,wz]`、`orientation [w,x,y,z]`、`forward`、`right`、`up`、`speedKmh`、`forwardSpeed`、`lateralSpeed`、`steerAngleRad`
+1. **`frameState`（`rekart-arena-public-frame/v2`，原生 Z-up 右手坐标系）**：
+   - 位姿与运动学：`timeMs`、`position [x,y,z]`、`velocity [vx,vy,vz]`、`angularVelocity [wx,wy,wz]`、`orientation [w,x,y,z]`、`forward`、`right`（直接暴露原生 `up × forward`，即指向车体**左侧**，`bodyToWorld = [right, -forward, up]` 行列式 `+1`）、`up`、`speedKmh`、`forwardSpeed`、`lateralSpeed`（`dot(velocity, right)`，向左为正）、`steerAngleRad`
    - 漂移、氮气与超载：`grounded`、`drifting`、`driftSlipActive`、`driftGauge`、`driftGaugeCommitted`、`driftGaugePending`、`nitroSlots`、`boostActive`、`boostRemainingMs`、`miniBoostReady`、`miniBoostWindowMs`、`miniBoostActiveMs`、`dualBoostActive`、`exceedGauge`、`exceedActive`、`exceedUsable`
    - 接触与进度：`wallContact`、`wallContactCount`、`groundSurfaceCode`、`groundEventKind`、`courseElementId`、`lap`、`lapProgress`、`finished`
 2. **`trackWorld`（静态，开赛前传入 `precompute`）、`vehicleSpec`（只读冻结车参）与 `dynamicWorld`（动态，每步第 4 参数）**：

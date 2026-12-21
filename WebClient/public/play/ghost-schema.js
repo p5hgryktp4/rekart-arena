@@ -34,6 +34,59 @@ export const TAPE_SOURCES = Object.freeze(["player", "ai", "file"]);
 // best; `endless` = endless hotlap sessions (never claims the standard best).
 export const GHOST_CATEGORIES = Object.freeze(["official", "custom", "sprint", "endless"]);
 
+/**
+ * Resolve the explicit official physics-kart override stored in AI/TAS replay
+ * metadata (`aiMeta.physicsKart`, e.g. `zenith2` visual model + `zenithXUN`
+ * physics). Returns "" when no override is present or the value is not a
+ * non-empty string. Pure metadata read: never guesses a kart id.
+ */
+/**
+ * Case-insensitive lookup of a kart id against a kart manifest map. Returns
+ * the canonical manifest key (e.g. `"zenithxun"` for `"zenithXUN"`) or `""`
+ * when the id is absent; callers must fall back to the recorded visual kart
+ * rather than requesting/poisoning a missing spec.
+ */
+export function resolveKartIdInManifest(kartId, kartsMap) {
+  const wanted = typeof kartId === "string" ? kartId.trim() : "";
+  if (!wanted || !kartsMap || typeof kartsMap !== "object") return "";
+  if (Object.prototype.hasOwnProperty.call(kartsMap, wanted)) return wanted;
+  const lower = wanted.toLowerCase();
+  for (const key of Object.keys(kartsMap)) {
+    if (key.toLowerCase() === lower) return key;
+  }
+  return "";
+}
+
+export function resolveReplayPhysicsKartId(source, carIndex = 0) {
+  if (!source || typeof source !== "object") return "";
+  const pick = (value) => (typeof value === "string" && value.trim() ? value.trim() : "");
+  const direct =
+    pick(source.aiMeta && source.aiMeta.physicsKart) ||
+    pick(source.metrics && source.metrics.physicsKart) ||
+    pick(source.physicsKart);
+  if (direct) return direct;
+  const doc = Array.isArray(source.cars) ? source : source.ksvxDoc;
+  if (doc && typeof doc === "object") {
+    const idx = Number.isInteger(carIndex) && carIndex >= 0 ? carIndex : 0;
+    const car = Array.isArray(doc.cars) ? (doc.cars[idx] || doc.cars[0] || null) : null;
+    const fromCar =
+      pick(car && car.meta && car.meta.aiMeta && car.meta.aiMeta.physicsKart) ||
+      pick(car && car.meta && car.meta.metrics && car.meta.metrics.physicsKart) ||
+      pick(car && car.meta && car.meta.physicsKart);
+    if (fromCar) return fromCar;
+    const fromDoc =
+      pick(doc.meta && doc.meta.aiMeta && doc.meta.aiMeta.physicsKart) ||
+      pick(doc.meta && doc.meta.metrics && doc.meta.metrics.physicsKart) ||
+      pick(doc.meta && doc.meta.physicsKart);
+    if (fromDoc) return fromDoc;
+  }
+  return (
+    pick(source.meta && source.meta.aiMeta && source.meta.aiMeta.physicsKart) ||
+    pick(source.meta && source.meta.metrics && source.meta.metrics.physicsKart) ||
+    pick(source.meta && source.meta.physicsKart)
+  );
+}
+
 export function normalizeGhostCategory(value) {
   if (value === "custom" || value === "sprint" || value === "endless") return value;
   return "official";
@@ -845,6 +898,23 @@ export function stripForGhostStorage(record) {
     clean.customKartRecipe = parsed.customKartRecipe;
   }
   if (parsed.metrics) clean.metrics = parsed.metrics;
+  if (parsed.aiMeta && typeof parsed.aiMeta === "object") {
+    clean.aiMeta = { ...parsed.aiMeta };
+  } else if (record && typeof record === "object") {
+    // Doc-only ksvx input (no top-level aiMeta) must survive storage stripping:
+    // prefer car-level aiMeta (car 0) then doc-level meta.aiMeta.
+    const rawDoc = Array.isArray(record.cars)
+      ? record
+      : (record.ksvxDoc && typeof record.ksvxDoc === "object" ? record.ksvxDoc : null);
+    if (rawDoc) {
+      const carAi = Array.isArray(rawDoc.cars) && rawDoc.cars[0]?.meta?.aiMeta;
+      const docAi = rawDoc.meta && rawDoc.meta.aiMeta;
+      const chosen = carAi && typeof carAi === "object" && !Array.isArray(carAi)
+        ? carAi
+        : (docAi && typeof docAi === "object" && !Array.isArray(docAi) ? docAi : null);
+      if (chosen) clean.aiMeta = { ...chosen };
+    }
+  }
   if (parsed.engine) clean.engine = parsed.engine;
   if (Array.isArray(parsed.webVisualStates) && parsed.webVisualStates.length === parsed.sampleCount) {
     clean.webVisualStates = parsed.webVisualStates.slice();
@@ -888,6 +958,138 @@ export function stripForGhostStorage(record) {
   return clean;
 }
 
+const STATIC_FREEZE_CLEARED_FLAGS =
+  GHOST_FLAGS.driftInput |
+  GHOST_FLAGS.driftSlip |
+  GHOST_FLAGS.driftTrigger |
+  GHOST_FLAGS.boostActive |
+  GHOST_FLAGS.instantBoostActive |
+  GHOST_FLAGS.transformActive |
+  GHOST_FLAGS.transformVisual |
+  GHOST_FLAGS.dualBurst |
+  GHOST_FLAGS.padBoost;
+const STATIC_FREEZE_CLEARED_HUD =
+  GHOST_HUD_BITS.INST_OPP |
+  GHOST_HUD_BITS.PENDING_GAUGE;
+
+/**
+ * Clear transient activation/boost/drift state from a synthetic tail freeze
+ * frame appended when a driver has no more recorded samples (early finish /
+ * retired or duration padding).  The frozen kart keeps its final pose and HUD
+ * resource values, but boost flames, ChargerEffect, actionState acceleration
+ * and Exceed activation must not persist for the rest of the race.
+ */
+export function sanitizeStaticFreezeGhostFrame(frame) {
+  if (!frame || typeof frame !== "object") return frame;
+  const out = { ...frame };
+  if (Number.isInteger(out.flags)) {
+    out.flags = ((out.flags & ~STATIC_FREEZE_CLEARED_FLAGS) & 0xffff) >>> 0;
+  }
+  if (Number.isInteger(out.reserved)) {
+    out.reserved = ((out.reserved & ~STATIC_FREEZE_CLEARED_HUD) & 0xffff) >>> 0;
+  }
+  if (Number.isInteger(out.visualState)) {
+    const word = out.visualState >>> 0;
+    if (word & GHOST_VISUAL_STATE_BITS.VALID) {
+      out.visualState = GHOST_VISUAL_STATE_BITS.VALID;
+    } else if (word !== 0) {
+      out.visualState = 0;
+    }
+  }
+  if (Array.isArray(out.ksvxExtra)) {
+    const ex = out.ksvxExtra.slice();
+    if (ex.length > 8) {
+      ex[3] = 0; // boostActive
+      ex[4] = 0; // miniBoostReady
+      ex[5] = 0; // dualBoostReady
+      ex[7] = 0; // exceedActive
+      ex[8] = 0; // drifting
+    }
+    out.ksvxExtra = ex;
+  }
+  if (typeof out.exceedActive === "boolean") out.exceedActive = false;
+  return out;
+}
+
+/**
+ * Extract verified per-frame Exceed gauge/active columns from raw `ksvxFrames`.
+ * Single H1 fail-closed predicate shared by `GhostPlayback`,
+ * `convertGhostRecordToRender`, and `ksvx-bridge` doc/car ingestion: legacy
+ * all-zero placeholder columns without an explicit recording marker must not
+ * fabricate recorded Exceed telemetry. Explicit top-level
+ * `record.exceedTelemetry/exceedRecorded` markers and doc/car metadata markers
+ * are honored equally, so direct native `GhostPlayback` construction matches
+ * the render-conversion path.
+ */
+export function extractVerifiedKsvxExceedColumns(record) {
+  const empty = {
+    exceedGauges: null,
+    exceedFlags: null,
+    hasGaugeColumn: false,
+    anyNonZero: false,
+    anyActive: false,
+    marked: false,
+  };
+  if (!record || typeof record !== "object") return empty;
+  const sourceDoc = record.ksvxDoc && typeof record.ksvxDoc === "object" ? record.ksvxDoc : null;
+  const car = record.car && typeof record.car === "object" ? record.car : null;
+  if (
+    record.physicsBackend === "ksv-original" ||
+    sourceDoc?.source === "ksv" ||
+    record.docSource === "ksv"
+  ) {
+    return empty;
+  }
+  const frames = Array.isArray(record.ksvxFrames) ? record.ksvxFrames : null;
+  const carMeta = car && car.meta && typeof car.meta === "object" ? car.meta : {};
+  const docMeta = sourceDoc && sourceDoc.meta && typeof sourceDoc.meta === "object"
+    ? sourceDoc.meta : {};
+  const aiMeta = record.aiMeta && typeof record.aiMeta === "object" ? record.aiMeta : {};
+  const marked = Boolean(
+    record.exceedTelemetry === true ||
+    record.exceedRecorded === true ||
+    aiMeta.exceedTelemetry === true ||
+    aiMeta.exceedRecorded === true ||
+    carMeta.exceedTelemetry === true ||
+    carMeta.exceedRecorded === true ||
+    docMeta.exceedTelemetry === true ||
+    docMeta.exceedRecorded === true ||
+    (!car && Array.isArray(sourceDoc?.cars) && sourceDoc.cars.some((c) =>
+      c?.meta?.exceedTelemetry === true || c?.meta?.exceedRecorded === true)),
+  );
+  if (!frames) return { ...empty, marked };
+  const count = frames.length;
+  const gauges = new Float32Array(count);
+  const flags = new Uint8Array(count);
+  let hasGaugeColumn = false;
+  let anyNonZero = false;
+  let anyActive = false;
+  for (let i = 0; i < count; i += 1) {
+    const kf = frames[i];
+    if (Array.isArray(kf) && kf.length > 18 && Number.isFinite(Number(kf[18]))) {
+      hasGaugeColumn = true;
+      const value = Number(kf[18]);
+      gauges[i] = value > 0 ? value : 0;
+      if (value > 0) anyNonZero = true;
+    }
+    if (Array.isArray(kf) && kf[19]) {
+      flags[i] = 1;
+      anyActive = true;
+    }
+  }
+  // H1 fail-closed: legacy all-zero placeholder columns without an explicit
+  // recording marker are not recorded Exceed telemetry.
+  const includeGauge = hasGaugeColumn && (anyNonZero || anyActive || marked);
+  return {
+    exceedGauges: includeGauge ? gauges : null,
+    exceedFlags: anyActive ? flags : null,
+    hasGaugeColumn,
+    anyNonZero,
+    anyActive,
+    marked,
+  };
+}
+
 /**
  * Convert a `"native"` ghost record's packed 56-byte `frameBuffer` into
  * the centered/mirrored Three.js render coordinate space (`renderTransform`) for
@@ -926,31 +1128,13 @@ export function convertGhostRecordToRender(record, renderTransform) {
     frameBuffer: encodeFrames(samples),
   };
   if (
-    !next.exceedGauges &&
     !Array.isArray(next.ksvxExtra) &&
-    record.physicsBackend !== "ksv-original" &&
-    record.ksvxDoc?.source !== "ksv" &&
     Array.isArray(record.ksvxFrames) &&
     record.ksvxFrames.length === count
   ) {
-    const gauges = new Float32Array(count);
-    const exFlags = new Uint8Array(count);
-    let hasGaugeCol = false;
-    let anyActive = false;
-    for (let i = 0; i < count; i += 1) {
-      const kf = record.ksvxFrames[i];
-      if (Array.isArray(kf) && kf.length > 18 && Number.isFinite(Number(kf[18]))) {
-        hasGaugeCol = true;
-        const g = Number(kf[18]);
-        gauges[i] = g > 0 ? g : 0;
-      }
-      if (Array.isArray(kf) && kf[19]) {
-        exFlags[i] = 1;
-        anyActive = true;
-      }
-    }
-    if (hasGaugeCol) next.exceedGauges = gauges;
-    if (!next.exceedFlags && anyActive) next.exceedFlags = exFlags;
+    const columns = extractVerifiedKsvxExceedColumns(record);
+    if (!next.exceedGauges && columns.exceedGauges) next.exceedGauges = columns.exceedGauges;
+    if (!next.exceedFlags && columns.exceedFlags) next.exceedFlags = columns.exceedFlags;
   }
   if ("ksvxFrames" in next) delete next.ksvxFrames;
   if ("ksvxDoc" in next) delete next.ksvxDoc;

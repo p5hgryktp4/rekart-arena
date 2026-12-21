@@ -780,7 +780,6 @@ async function createConfiguredCarEngine({
     typeof dualBoostAuto === "boolean"
       ? { ...(kartSpec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto }
       : kartSpec.runtime;
-  const isNativeFrame = Boolean(track && track.coordinateFrame === "native");
 
   const engine = await createArenaEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
@@ -849,7 +848,7 @@ async function createConfiguredCarEngine({
         startPose: activeStartPose,
         lapCount: Number(track.laps) || 1,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: isNativeFrame ? 1.0 : 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: Number(track.laps) || 1 },
     },
@@ -865,7 +864,7 @@ async function createConfiguredCarEngine({
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
 
-  if (!customStartPose && mp && !(standingStart && slotIndex === 0 && isNativeFrame)) {
+  if (!customStartPose && mp) {
     const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
       raycastDown:
         typeof backend.queryTrackRay === "function"
@@ -1146,7 +1145,7 @@ export async function runBattleMatch({
           ? vehicleSpec.halfExtents.slice(0, 3)
           : kartMeta && Array.isArray(kartMeta.halfExtents)
             ? kartMeta.halfExtents.slice(0, 3)
-            : [0.754264, 1.095991, 0.42];
+            : [0.754264, 1.095991, 0.7];
 
       const decisionStepDtMs = resolveRacerDecisionStepDtMs(r, stepDtMs);
       const decisionStride = computeArenaDecisionStride(decisionStepDtMs, stepDtMs);

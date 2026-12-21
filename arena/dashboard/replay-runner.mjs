@@ -278,9 +278,14 @@ function resolvePackTrackTransform(packDir, trackId) {
   });
 }
 
-function loadTrackBundleForReplay({ packDir = null, trackId = null } = {}) {
+function loadTrackBundleForReplay({ packDir = null, trackId = null, nativeCoordinates = true } = {}) {
   if (packDir) {
-    const loaded = loadByoaTrackRuntime({ packDir, trackId, strictTrackLookup: true });
+    const loaded = loadByoaTrackRuntime({
+      packDir,
+      trackId,
+      strictTrackLookup: true,
+      nativeCoordinates: Boolean(nativeCoordinates),
+    });
     if (loaded) return loaded;
   }
 
@@ -731,7 +736,6 @@ async function createReplayCarInstance({
     Number.isFinite(kartSpec.geometry.halfLength)
       ? { halfWidth: kartSpec.geometry.halfWidth, halfLength: kartSpec.geometry.halfLength }
       : { halfWidth: 0.754264, halfLength: 1.095991 };
-  const isNativeFrame = Boolean(track && track.coordinateFrame === "native");
   const effectiveRuntime =
     typeof dualBoostAuto === "boolean"
       ? { ...(kartSpec.runtime || {}), dualBoosterSetAutoOption: dualBoostAuto }
@@ -797,7 +801,7 @@ async function createReplayCarInstance({
         startPose: activeStartPose,
         lapCount: Number(track.laps) || 2,
       },
-      query: { f218: 1.0, f21C: 1.0, f220: isNativeFrame ? 1.0 : 0.6 },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
       ground: { enabled: true },
       race: { lapCount: Number(track.laps) || 2 },
     },
@@ -809,7 +813,7 @@ async function createReplayCarInstance({
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
 
-  if (enableGridSlot && mp && !(slotIndex === 0 && isNativeFrame)) {
+  if (enableGridSlot && mp) {
     const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
       raycastDown:
         typeof backend.queryTrackRay === "function"
@@ -954,6 +958,7 @@ export async function recordReplay({
   outDir = null,
   replayId = null,
   ksvxEncoding = "kxb1",
+  nativeCoordinates = true,
 } = {}) {
   const cleanMode = String(mode || "tt").trim().toLowerCase();
   if (!VALID_MODES.has(cleanMode)) {
@@ -982,7 +987,7 @@ export async function recordReplay({
         ? arenaDurationMsToSteps(parsedMaxDurationMs, ARENA_PHYSICS_STEP_DT_MS)
         : DEFAULT_REPLAY_MAX_STEPS;
   const stepsLimit = Math.max(1, Math.min(HARD_REPLAY_MAX_STEPS, rawSteps));
-  const track = loadTrackBundleForReplay({ packDir, trackId });
+  const track = loadTrackBundleForReplay({ packDir, trackId, nativeCoordinates });
   const resolvedReplayId = replayId ? sanitizeSlug(replayId, "replay") : generateReplayId(track.trackId, cleanMode);
   if (!isValidReplayId(resolvedReplayId)) {
     throw new Error(`Invalid replayId: "${resolvedReplayId}"`);
@@ -1165,7 +1170,7 @@ export async function recordReplay({
           halfExtents:
             c.kartMeta && Array.isArray(c.kartMeta.halfExtents)
               ? c.kartMeta.halfExtents.slice(0, 3)
-              : [0.754264, 1.095991, 0.42],
+              : [0.754264, 1.095991, 0.7],
         }));
 
         // Update slipstream / draft state before physics step
@@ -1523,11 +1528,12 @@ export function importKsvToReplay({
   outDir = null,
   replayId = null,
   ksvxEncoding = "kxb1",
+  nativeCoordinates = true,
 } = {}) {
   const u8 = toUint8Array(ksvBytes);
   const parsed = parseKsvFile(u8);
   const trackId = String(parsed.trackId || "unknown_track").trim() || "unknown_track";
-  const trackTransform = resolvePackTrackTransform(packDir, trackId);
+  const trackTransform = nativeCoordinates ? null : resolvePackTrackTransform(packDir, trackId);
 
   const { tapes } = ksvToGhostTapes(parsed, {
     fileName,
@@ -1705,6 +1711,7 @@ export function importKsvxToReplay({
   outDir = null,
   replayId = null,
   ksvxEncoding = "kxb1",
+  nativeCoordinates = true,
 } = {}) {
   const payload = ksvxBytes !== null && ksvxBytes !== undefined ? ksvxBytes : ksvxText;
   let parsed;

@@ -3725,6 +3725,79 @@ function buildPublicLeaderboardPayload({
   const isWarmup = cleanPhase !== "phase1_live";
   const ownedSet = ownedTeamKeys instanceof Set && ownedTeamKeys.size > 0 ? ownedTeamKeys : null;
   const rawEntries = boardDoc && Array.isArray(boardDoc.entries) ? boardDoc.entries : [];
+  const isBattleBoard = BATTLE_BOARD_IDS.has(board);
+  if (isBattleBoard) {
+    const sortedMatches =
+      tasFilter === "tas"
+        ? []
+        : rawEntries
+            .filter((e) => e && Number.isFinite(Number(e.rating)))
+            .slice()
+            .sort((a, b) => {
+              const dr = Number(b.rating) - Number(a.rating);
+              if (dr !== 0) return dr;
+              const dw = (Number(b.wins) || 0) - (Number(a.wins) || 0);
+              if (dw !== 0) return dw;
+              const dt = String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
+              if (dt !== 0) return dt;
+              return String(a.teamKey || a.team || "").localeCompare(String(b.teamKey || b.team || ""));
+            });
+
+    const filtered = [];
+    const seenTeams = new Set();
+    for (const row of sortedMatches) {
+      const tk = String(row.teamKey || row.team || "").trim().toLowerCase();
+      if (!tk || seenTeams.has(tk)) continue;
+      seenTeams.add(tk);
+      filtered.push(row);
+    }
+
+    const tiered = assignLeaderboardTiers(filtered).entries;
+    const publicEntries = tiered.map((row) => {
+      const rowTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
+      const isMine = Boolean(ownedSet && rowTeamKey && ownedSet.has(rowTeamKey));
+      const ratingNum = Number(row.rating);
+      const decisionDt = normalizeDecisionStepDtMs(row.decisionStepDtMs, 16);
+      return {
+        rank: row.rank,
+        tier: row.tier,
+        team: String(row.team || row.teamKey || ""),
+        rating: Math.round(ratingNum),
+        ratingExact: Math.round(ratingNum * 100) / 100,
+        ...(Number.isFinite(Number(row.ratingDelta))
+          ? { ratingDelta: Math.round(Number(row.ratingDelta) * 100) / 100 }
+          : {}),
+        ...(Number.isFinite(Number(row.matches)) && Number(row.matches) >= 0
+          ? { matches: Math.trunc(Number(row.matches)) }
+          : {}),
+        ...(Number.isFinite(Number(row.wins)) && Number(row.wins) >= 0
+          ? { wins: Math.trunc(Number(row.wins)) }
+          : {}),
+        ...(isMine ? { isMine: true } : {}),
+        tasTag: "AI",
+        decisionStepDtMs: decisionDt,
+        kartId: row.kartId || null,
+        submissionId: row.submissionId || null,
+        evaluatedAt: row.evaluatedAt || null,
+      };
+    });
+
+    const trackSet = new Set([DEFAULT_SINGLE_TT_TRACK, ...(Array.isArray(scoredSingleTrackIds) ? scoredSingleTrackIds : [])]);
+    return {
+      ok: true,
+      schema: LEADERBOARD_SCHEMA,
+      phase: seasonPhase,
+      warmupRankOnly: isWarmup,
+      board,
+      tasFilter,
+      updatedAt: (boardDoc && boardDoc.updatedAt) || null,
+      lastBatchId: (boardDoc && boardDoc.lastBatchId) || null,
+      count: publicEntries.length,
+      entries: publicEntries,
+      scoredSingleTrackIds: [...trackSet],
+    };
+  }
+
   const sortedMatches = rawEntries
     .filter((e) => {
       if (!e || !Number.isFinite(Number(e.finishTimeMs)) || Number(e.finishTimeMs) <= 0) return false;
@@ -3807,6 +3880,341 @@ function buildPublicLeaderboardPayload({
     entries: publicEntries,
     scoredSingleTrackIds: [...trackSet],
   };
+}
+
+async function publishBattleLeaderboardResults({
+  store,
+  seasonPhase,
+  board,
+  body,
+  nowMs,
+  defaultRunnerId,
+}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse(
+      { ok: false, code: "INVALID_BATTLE_RESULTS", error: "Battle results payload must be a JSON object" },
+      400
+    );
+  }
+  const rawEntries = body.entries;
+  if (!Array.isArray(rawEntries) || rawEntries.length < 2 || rawEntries.length > 64) {
+    return jsonResponse(
+      {
+        ok: false,
+        code: "INVALID_BATTLE_RESULTS",
+        error: "Battle results require `entries` array with 2..64 participants",
+      },
+      400
+    );
+  }
+  const batchId =
+    body.batchId !== undefined && body.batchId !== null && String(body.batchId).trim()
+      ? String(body.batchId).trim().slice(0, 96)
+      : null;
+  if (batchId && !/^[A-Za-z0-9._:@/-]{1,96}$/.test(batchId)) {
+    return jsonResponse(
+      { ok: false, code: "INVALID_BATCH_ID", error: "batchId contains disallowed characters" },
+      400
+    );
+  }
+  const rounds =
+    body.rounds !== undefined && body.rounds !== null
+      ? Number(body.rounds)
+      : null;
+  if (rounds !== null && (!Number.isInteger(rounds) || rounds < 0 || rounds > 1000)) {
+    return jsonResponse(
+      { ok: false, code: "INVALID_ROUNDS", error: "rounds must be an integer in [0, 1000]" },
+      400
+    );
+  }
+  const replaceAll = body.replaceAll === true;
+  const runnerId =
+    String(body.runnerId || defaultRunnerId || "judge-runner").trim().slice(0, 64) ||
+    "judge-runner";
+  let evaluatedAt = new Date(nowMs).toISOString();
+  if (body.evaluatedAt !== undefined && body.evaluatedAt !== null && String(body.evaluatedAt).trim()) {
+    const parsedMs = Date.parse(String(body.evaluatedAt).trim());
+    if (!Number.isFinite(parsedMs)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_EVALUATED_AT", error: "evaluatedAt must be a valid ISO-8601 timestamp" },
+        400
+      );
+    }
+    evaluatedAt = new Date(parsedMs).toISOString();
+  }
+
+  const lbKey = leaderboardStorageKey(seasonPhase, board, null);
+  const [poolDoc, existingDoc, registry] = await Promise.all([
+    loadBattlePoolDoc(store, seasonPhase, board),
+    kvReadJson(store, lbKey),
+    loadTeamsRegistryKv(store, nowMs),
+  ]);
+
+  const recentBatchIds = Array.isArray(existingDoc && existingDoc.recentBatchIds)
+    ? existingDoc.recentBatchIds.map((x) => String(x || "").trim()).filter(Boolean)
+    : existingDoc && existingDoc.lastBatchId
+      ? [String(existingDoc.lastBatchId)]
+      : [];
+  if (batchId && recentBatchIds.includes(batchId)) {
+    const replayPayload = buildPublicLeaderboardPayload({
+      boardDoc: existingDoc,
+      seasonPhase,
+      board,
+      trackId: null,
+      tasFilter: "all",
+      scoredSingleTrackIds: [],
+    });
+    return jsonResponse({
+      ok: true,
+      idempotent: true,
+      schema: LEADERBOARD_SCHEMA,
+      phase: seasonPhase,
+      board,
+      batchId,
+      rounds: existingDoc && Number.isInteger(existingDoc.lastRounds) ? existingDoc.lastRounds : rounds,
+      runnerId: (existingDoc && existingDoc.lastRunnerId) || runnerId,
+      updatedAt: (existingDoc && existingDoc.updatedAt) || evaluatedAt,
+      count: replayPayload.count,
+      entries: replayPayload.entries,
+    });
+  }
+
+  const displayByTeamKey = new Map();
+  for (const t of (registry && Array.isArray(registry.teams) ? registry.teams : [])) {
+    if (t && t.teamSlug) {
+      displayByTeamKey.set(String(t.teamSlug).toLowerCase(), String(t.teamSlug));
+    }
+  }
+
+  const existingByTeam = new Map();
+  for (const row of (existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries : [])) {
+    if (!row || typeof row !== "object") continue;
+    const tk = String(row.teamKey || row.team || "").trim().toLowerCase();
+    if (tk) existingByTeam.set(tk, row);
+  }
+
+  const poolSlots = (poolDoc && poolDoc.slots && typeof poolDoc.slots === "object") ? poolDoc.slots : {};
+  const seenIncomingTeams = new Set();
+  const nextByTeam = replaceAll ? new Map() : new Map(existingByTeam);
+
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const item = rawEntries[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BATTLE_RESULTS", error: `entries[${i}] must be an object` },
+        400
+      );
+    }
+    const rawTeam = String(item.team || item.teamId || "").trim();
+    if (!rawTeam || !isValidTeamSlug(rawTeam)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_TEAM", error: `entries[${i}] has invalid team slug "${rawTeam}"` },
+        400
+      );
+    }
+    const teamKey = rawTeam.toLowerCase();
+    if (seenIncomingTeams.has(teamKey)) {
+      return jsonResponse(
+        { ok: false, code: "DUPLICATE_TEAM", error: `Duplicate team "${rawTeam}" in battle results` },
+        400
+      );
+    }
+    seenIncomingTeams.add(teamKey);
+
+    const ratingVal = Number(item.rating);
+    if (!Number.isFinite(ratingVal) || ratingVal < 0 || ratingVal > 10000) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_RATING", error: `entries[${i}] rating must be a finite number in [0, 10000]` },
+        400
+      );
+    }
+    const ratingExact = Math.round(ratingVal * 100) / 100;
+
+    let ratingDelta = null;
+    if (item.ratingDelta !== undefined && item.ratingDelta !== null) {
+      const d = Number(item.ratingDelta);
+      if (!Number.isFinite(d) || d < -5000 || d > 5000) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_RATING_DELTA", error: `entries[${i}] ratingDelta must be finite in [-5000, 5000]` },
+          400
+        );
+      }
+      ratingDelta = Math.round(d * 100) / 100;
+    } else if (item.ratingBefore !== undefined && item.ratingBefore !== null) {
+      const before = Number(item.ratingBefore);
+      if (!Number.isFinite(before) || before < 0 || before > 10000) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_RATING_BEFORE", error: `entries[${i}] ratingBefore must be finite in [0, 10000]` },
+          400
+        );
+      }
+      ratingDelta = Math.round((ratingExact - before) * 100) / 100;
+    }
+
+    const prevRow = existingByTeam.get(teamKey) || null;
+    const poolSlot = poolSlots[teamKey] || null;
+
+    let matches = prevRow && Number.isFinite(Number(prevRow.matches)) ? Math.trunc(Number(prevRow.matches)) : null;
+    if (item.matches !== undefined && item.matches !== null) {
+      const m = Number(item.matches);
+      if (!Number.isInteger(m) || m < 0 || m > 1_000_000) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_MATCHES", error: `entries[${i}] matches must be an integer in [0, 1000000]` },
+          400
+        );
+      }
+      matches = m;
+    } else if (item.matchesDelta !== undefined && item.matchesDelta !== null) {
+      const md = Number(item.matchesDelta);
+      if (!Number.isInteger(md) || md < 0 || md > 10_000) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_MATCHES", error: `entries[${i}] matchesDelta must be an integer in [0, 10000]` },
+          400
+        );
+      }
+      matches = (matches || 0) + md;
+    }
+
+    let wins = prevRow && Number.isFinite(Number(prevRow.wins)) ? Math.trunc(Number(prevRow.wins)) : null;
+    if (item.wins !== undefined && item.wins !== null) {
+      const w = Number(item.wins);
+      if (!Number.isInteger(w) || w < 0 || w > 1_000_000) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_WINS", error: `entries[${i}] wins must be an integer in [0, 1000000]` },
+          400
+        );
+      }
+      wins = w;
+    } else if (item.winsDelta !== undefined && item.winsDelta !== null) {
+      const wd = Number(item.winsDelta);
+      if (!Number.isInteger(wd) || wd < 0 || wd > 10_000) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_WINS", error: `entries[${i}] winsDelta must be an integer in [0, 10000]` },
+          400
+        );
+      }
+      wins = (wins || 0) + wd;
+    }
+    if (matches !== null && wins !== null && wins > matches) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_WINS", error: `entries[${i}] wins (${wins}) cannot exceed matches (${matches})` },
+        400
+      );
+    }
+
+    let submissionId = null;
+    if (item.submissionId !== undefined && item.submissionId !== null && String(item.submissionId).trim()) {
+      const sid = String(item.submissionId).trim();
+      if (!VALID_SUB_ID_RX.test(sid)) {
+        return jsonResponse(
+          { ok: false, code: "INVALID_SUBMISSION_ID", error: `entries[${i}] has invalid submissionId "${sid}"` },
+          400
+        );
+      }
+      submissionId = sid;
+    } else if (poolSlot && poolSlot.submissionId) {
+      submissionId = String(poolSlot.submissionId);
+    } else if (prevRow && prevRow.submissionId) {
+      submissionId = String(prevRow.submissionId);
+    }
+
+    let decisionStepDtMs = null;
+    if (item.decisionStepDtMs !== undefined && item.decisionStepDtMs !== null) {
+      const validatedDt = normalizeDecisionStepDtMs(item.decisionStepDtMs, null);
+      if (validatedDt === null) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "INVALID_DECISION_STEP_DT",
+            error: `entries[${i}] decisionStepDtMs must be a positive integer multiple of 8 in [8, 496]`,
+          },
+          400
+        );
+      }
+      decisionStepDtMs = validatedDt;
+    } else if (poolSlot && poolSlot.decisionStepDtMs !== undefined && poolSlot.decisionStepDtMs !== null) {
+      decisionStepDtMs = normalizeDecisionStepDtMs(poolSlot.decisionStepDtMs, 16);
+    } else if (prevRow && prevRow.decisionStepDtMs !== undefined && prevRow.decisionStepDtMs !== null) {
+      decisionStepDtMs = normalizeDecisionStepDtMs(prevRow.decisionStepDtMs, 16);
+    } else {
+      decisionStepDtMs = 16;
+    }
+
+    const rawKart =
+      item.kartId !== undefined && item.kartId !== null && String(item.kartId).trim()
+        ? String(item.kartId).trim().slice(0, 64)
+        : (poolSlot && poolSlot.kartId) || (prevRow && prevRow.kartId) || null;
+
+    const displayTeam =
+      displayByTeamKey.get(teamKey) ||
+      (poolSlot && poolSlot.team) ||
+      (prevRow && prevRow.team) ||
+      rawTeam;
+
+    nextByTeam.set(teamKey, {
+      teamKey,
+      team: displayTeam,
+      rating: ratingExact,
+      ...(ratingDelta !== null ? { ratingDelta } : {}),
+      ...(matches !== null ? { matches } : {}),
+      ...(wins !== null ? { wins } : {}),
+      tasTag: "AI",
+      decisionStepDtMs,
+      kartId: rawKart,
+      submissionId,
+      evaluatedAt,
+    });
+  }
+
+  const nextEntries = [...nextByTeam.values()].sort((a, b) => {
+    const dr = Number(b.rating) - Number(a.rating);
+    if (dr !== 0) return dr;
+    const dw = (Number(b.wins) || 0) - (Number(a.wins) || 0);
+    if (dw !== 0) return dw;
+    const dt = String(a.evaluatedAt || "").localeCompare(String(b.evaluatedAt || ""));
+    if (dt !== 0) return dt;
+    return String(a.teamKey || "").localeCompare(String(b.teamKey || ""));
+  });
+
+  const nextRecentBatches = batchId
+    ? [...recentBatchIds, batchId].slice(-32)
+    : recentBatchIds.slice(-32);
+
+  const nextDoc = {
+    schema: LEADERBOARD_SCHEMA,
+    phase: seasonPhase,
+    board,
+    updatedAt: evaluatedAt,
+    ...(batchId ? { lastBatchId: batchId } : (existingDoc && existingDoc.lastBatchId ? { lastBatchId: existingDoc.lastBatchId } : {})),
+    ...(rounds !== null ? { lastRounds: rounds } : {}),
+    lastRunnerId: runnerId,
+    ...(nextRecentBatches.length > 0 ? { recentBatchIds: nextRecentBatches } : {}),
+    entries: nextEntries,
+  };
+  await store.put(lbKey, JSON.stringify(nextDoc));
+
+  const publicPayload = buildPublicLeaderboardPayload({
+    boardDoc: nextDoc,
+    seasonPhase,
+    board,
+    trackId: null,
+    tasFilter: "all",
+    scoredSingleTrackIds: [],
+  });
+
+  return jsonResponse({
+    ok: true,
+    idempotent: false,
+    schema: LEADERBOARD_SCHEMA,
+    phase: seasonPhase,
+    board,
+    batchId,
+    rounds,
+    runnerId,
+    updatedAt: evaluatedAt,
+    count: publicPayload.count,
+    entries: publicPayload.entries,
+  });
 }
 
 function sanitizeTeeAttestationSummary(raw) {
@@ -4350,6 +4758,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       envelope: "/v1/judge/confidential/submissions/:id/envelope",
       replays: "/v1/judge/confidential/submissions/:id/replays",
       result: "/v1/judge/confidential/submissions/:id/result",
+      battlePool: "/v1/judge/confidential/battle-pool/:board",
+      battleResults: "/v1/judge/confidential/battle-results/:board",
       publishAttestation: "/v1/judge/confidential/attestation/publish",
     };
 
@@ -4408,6 +4818,7 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         battleSlots: "/v1/teams/:team/battle-slots",
         battlePool: "/v1/battle-pool/:board",
         judgeBattlePool: "/v1/judge/battle-pool/:board",
+        judgeBattleResults: "/v1/judge/battle-results/:board",
         leaderboard: "/v1/leaderboard",
         highlights: "/v1/highlights",
         highlightsRss: "/v1/highlights.xml",
@@ -7966,6 +8377,54 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     });
   }
 
+  // 10c. Judge Runner — Publish 8-car battle Plackett-Luce / Elo ratings & recompute 6 adaptive tiers
+  const judgeBattleResultsMatch = pathname.match(/^\/v1\/judge\/battle-results\/([^/]+)$/);
+  if (req.method === "POST" && judgeBattleResultsMatch) {
+    const jAuth = authenticateJudgeRunnerRequest(req, env);
+    if (!jAuth.ok) {
+      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    if (!isBattleBoardsOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: "Battle boards open in Stage 1; battle ratings cannot be published during Stage 0 warmup.",
+        },
+        503
+      );
+    }
+    const rawBoard = safeDecodePathParam(judgeBattleResultsMatch[1]);
+    const board = normalizeBoardId(rawBoard);
+    if (!board || !BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BOARD", error: `Invalid battle board "${rawBoard}"` },
+        400
+      );
+    }
+    const bounded = await readBoundedTextBody(req, 256 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Battle results payload exceeds 256 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    return publishBattleLeaderboardResults({
+      store,
+      seasonPhase,
+      board,
+      body,
+      nowMs,
+      defaultRunnerId: "standard-runner",
+    });
+  }
+
   // 11. Judge Runner — Publish standard evaluation result & recompute leaderboard rankings + 6 adaptive tiers
   const judgeResultMatch = pathname.match(/^\/v1\/judge\/submissions\/([^/]+)\/result$/);
   if (req.method === "POST" && judgeResultMatch) {
@@ -8259,6 +8718,98 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       queueKey: JUDGE_QUEUE_CONFIDENTIAL_KEY,
       defaultRunnerId: "confidential-sev-snp-runner",
       requireRunnerIdOnRunningLease: true,
+    });
+  }
+
+  // 11c-2. Confidential Judge Runner — Read active 8-car battle roster for daily 20:00 UTC+8 TEE batch
+  const confBattlePoolMatch = pathname.match(/^\/v1\/judge\/confidential\/battle-pool\/([^/]+)$/);
+  if (req.method === "GET" && confBattlePoolMatch) {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const rawBoard = safeDecodePathParam(confBattlePoolMatch[1]);
+    const board = normalizeBoardId(rawBoard);
+    if (!board || !BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BOARD", error: `Invalid battle board "${rawBoard}"` },
+        400
+      );
+    }
+    const poolDoc = await loadBattlePoolDoc(store, seasonPhase, board);
+    const entries = Object.values(poolDoc.slots)
+      .filter((s) => s && s.submissionId)
+      .map((s) => ({
+        ...s,
+        ...(s.privacyMode === PRIVACY_MODE_CONFIDENTIAL
+          ? { envelopeUrl: `/v1/judge/confidential/submissions/${s.submissionId}/envelope` }
+          : { packageUrl: `/v1/judge/submissions/${s.submissionId}/package` }),
+      }))
+      .sort((a, b) => {
+        const ta = Number.isFinite(Number(a.qualifierTimeMs)) ? Number(a.qualifierTimeMs) : Infinity;
+        const tb = Number.isFinite(Number(b.qualifierTimeMs)) ? Number(b.qualifierTimeMs) : Infinity;
+        if (ta !== tb) return ta - tb;
+        return String(a.activatedAt || "").localeCompare(String(b.activatedAt || ""));
+      });
+    return jsonResponse({
+      ok: true,
+      schema: BATTLE_POOL_SCHEMA,
+      phase: seasonPhase,
+      board,
+      updatedAt: poolDoc.updatedAt,
+      count: entries.length,
+      entries,
+    });
+  }
+
+  // 11c-3. Confidential Judge Runner — Publish 8-car battle Plackett-Luce / Elo ratings & recompute 6 adaptive tiers
+  const confBattleResultsMatch = pathname.match(/^\/v1\/judge\/confidential\/battle-results\/([^/]+)$/);
+  if (req.method === "POST" && confBattleResultsMatch) {
+    const cAuth = authenticateConfidentialJudgeRequest(req, env);
+    if (!cAuth.ok) {
+      return jsonResponse({ ok: false, code: cAuth.code, error: cAuth.error }, cAuth.status);
+    }
+    if (!store) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    if (!isBattleBoardsOpen(env)) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "BATTLE_BOARD_NOT_OPEN_YET",
+          error: "Battle boards open in Stage 1; battle ratings cannot be published during Stage 0 warmup.",
+        },
+        503
+      );
+    }
+    const rawBoard = safeDecodePathParam(confBattleResultsMatch[1]);
+    const board = normalizeBoardId(rawBoard);
+    if (!board || !BATTLE_BOARD_IDS.has(board)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BOARD", error: `Invalid battle board "${rawBoard}"` },
+        400
+      );
+    }
+    const bounded = await readBoundedTextBody(req, 256 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Battle results payload exceeds 256 KiB" }, 413);
+    }
+    let body;
+    try {
+      body = JSON.parse(bounded.text);
+    } catch (err) {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: `Invalid JSON: ${err.message}` }, 400);
+    }
+    return publishBattleLeaderboardResults({
+      store,
+      seasonPhase,
+      board,
+      body,
+      nowMs,
+      defaultRunnerId: "confidential-sev-snp-runner",
     });
   }
 

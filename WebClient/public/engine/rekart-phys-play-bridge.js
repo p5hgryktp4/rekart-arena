@@ -297,6 +297,30 @@ export function mapStepSnapshotToLegacy(step, context = {}) {
   const exceedFraction = exceedGauge !== null && exceedCap !== null
     ? (exceedCap > 0 ? exceedGauge / exceedCap : 0)
     : null;
+  /* Official ChargerSystem telemetry (from rekart-phys-backend _readPlayFx;
+   * effective useTime comes from slot_consume cooldown_ms so catchup fc8
+   * windows are reflected without a second formula). */
+  const chargerActive = coreFx !== null && coreFx.chargerActive !== undefined
+    ? nullableBool(coreFx.chargerActive, "coreFx.chargerActive")
+    : null;
+  const chargerFc4 = coreFx !== null && coreFx.chargerFc4 !== undefined
+    ? nullableFinite(coreFx.chargerFc4, "coreFx.chargerFc4")
+    : null;
+  const chargerUseCount = coreFx !== null && coreFx.chargerUseCount !== undefined
+    ? nullableFinite(coreFx.chargerUseCount, "coreFx.chargerUseCount")
+    : null;
+  const chargerUseTimeMs = coreFx !== null && coreFx.chargerUseTimeMs !== undefined
+    ? nullableFinite(coreFx.chargerUseTimeMs, "coreFx.chargerUseTimeMs")
+    : null;
+  const chargerRemainingMs = coreFx !== null && coreFx.chargerRemainingMs !== undefined
+    ? nullableFinite(coreFx.chargerRemainingMs, "coreFx.chargerRemainingMs")
+    : null;
+  const chargerFbcMs = coreFx !== null && coreFx.chargerFbcMs !== undefined
+    ? nullableFinite(coreFx.chargerFbcMs, "coreFx.chargerFbcMs")
+    : null;
+  const chargerCooldownMs = coreFx !== null && coreFx.chargerCooldownMs !== undefined
+    ? nullableFinite(coreFx.chargerCooldownMs, "coreFx.chargerCooldownMs")
+    : null;
 
   const legacy = {
     position,
@@ -417,6 +441,13 @@ export function mapStepSnapshotToLegacy(step, context = {}) {
     exceedMinUsable,
     exceedUsable,
     exceedFraction,
+    chargerActive,
+    chargerFc4,
+    chargerUseCount,
+    chargerUseTimeMs,
+    chargerRemainingMs,
+    chargerFbcMs,
+    chargerCooldownMs,
     /* DEPRECATED (T7): legacy ABI 6 shape only; never an item source. */
     boosterCount: gaugeMirror.boosterCount,
     boostGauge: gaugeMirror.boostGauge,

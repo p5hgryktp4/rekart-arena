@@ -562,6 +562,7 @@ async function main() {
       ksvBytes: nativeForestKsv.bytes,
       fileName: "forest_R02_compat.ksv",
       packDir: synthPackDir,
+      nativeCoordinates: false,
     });
     const reimportedF0 = reimportedForest.replay.cars[0].frames[0];
     assert.equal(reimportedF0[0], 0, "importKsvToReplay must trim 7000ms countdown back to tMs=0");
@@ -576,6 +577,18 @@ async function main() {
       reimportedF0[7] * 0.9999
     );
     assert.ok(qDot > 0.999, `reimported orientation must match original web quat (|dot|=${qDot})`);
+
+    const reimportedNative = importKsvToReplay({
+      ksvBytes: nativeForestKsv.bytes,
+      fileName: "forest_R02_native.ksv",
+      packDir: synthPackDir,
+    });
+    assert.equal(reimportedNative.replay.coordinateFrame, "native");
+    const nativeF0 = reimportedNative.replay.cars[0].frames[0];
+    assert.equal(nativeF0[0], 0);
+    assert.ok(Math.abs(nativeF0[1] - 738.85) < 0.2, `reimported native X=${nativeF0[1]}`);
+    assert.ok(Math.abs(nativeF0[2] - 338.69) < 0.2, `reimported native Y=${nativeF0[2]}`);
+    assert.ok(Math.abs(nativeF0[3] - 60.40) < 0.2, `reimported native Z=${nativeF0[3]}`);
 
     // Import raw binary .ksv back via POST /api/replays/import-ksv
     const importedBin = await fetchJson(baseUrl, "/api/replays/import-ksv?fileName=roundtrip_battle.ksv", {

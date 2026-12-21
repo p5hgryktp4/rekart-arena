@@ -152,7 +152,7 @@ export function buildReadOnlyVehicleSpec(kartId = "demo_kart", kartSpec = null, 
     ? Number(meta.halfHeight)
     : Number.isFinite(Number(geom.halfHeight)) && Number(geom.halfHeight) > 0
       ? Number(geom.halfHeight)
-      : 0.42;
+      : 0.7;
 
   const mass = Number.isFinite(Number(meta.mass)) && Number(meta.mass) > 0
     ? Number(meta.mass)

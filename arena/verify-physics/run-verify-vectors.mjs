@@ -427,6 +427,7 @@ export function loadVerifiedByoaTrackAndKart({
   kartId = "",
   hashManifest = null,
   blacklist = null,
+  nativeCoordinates = true,
 } = {}) {
   if (!byoaPackDir) {
     throw new Error("loadVerifiedByoaTrackAndKart requires --byoa-pack <cache-dir>");
@@ -509,7 +510,21 @@ export function loadVerifiedByoaTrackAndKart({
       meshIndexByName.set(rec.name, rec.index);
     }
   }
-  const transform = trackSceneTransform(entry);
+  const useNativeCoords = Boolean(
+    nativeCoordinates && components.startPose && components.startPose.native
+  );
+  const effectiveEntry = useNativeCoords
+    ? {
+        ...entry,
+        cMin: [0, 0, 0],
+        cMax: [0, 0, 0],
+        cGroundZ: 0,
+        mirrorX: false,
+      }
+    : entry;
+  const transform = useNativeCoords
+    ? { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false }
+    : trackSceneTransform(entry);
   const railBlob = buildTrackRailBlob({
     trackId,
     railDoc: tables.railPolyline,
@@ -525,7 +540,7 @@ export function loadVerifiedByoaTrackAndKart({
     : null;
   const sidecarBytes = buildTrackSidecar({
     trackId,
-    entry,
+    entry: effectiveEntry,
     properties: sidecarProperties,
     railBlob,
     meshProperties,
@@ -534,7 +549,9 @@ export function loadVerifiedByoaTrackAndKart({
   }).bytes;
 
   const byoeGeom = parseKtkzGeometryForByoe(ktkzBytes);
-  const startPose = startPoseFromTrackStart(components.startPose);
+  const startPose = useNativeCoords
+    ? startPoseFromTrackStart(components.startPose, { native: true })
+    : startPoseFromTrackStart(components.startPose);
 
   return {
     track: {

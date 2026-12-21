@@ -74,6 +74,10 @@ export const RKPK_FLAG_HAS_RESET_META = 1 << 8;
 export const RKPK_FLAG_ARENA_IMMEDIATE_RELEASE = 1 << 10;
 export const RKPK_FLAG_ARENA_STANDING_GO = 1 << 11;
 export const RKPK_FLAG_LAP_COUNT_SHIFT = 12;
+export const RKPK_FLAG_HAS_KART_EXT = 1 << 16;
+export const RKEX_MAGIC = 0x58454b52; // "RKEX" little-endian
+export const RKEX_VERSION = 1;
+export const RKEX_BYTES = 64;
 
 function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
@@ -137,14 +141,26 @@ function toWorldDir(dir, transform) {
 }
 
 /**
- * Pack `createTrackObstacles` runtime into the compact RKOB v2 binary chunk
+ * Pack `createTrackObstacles` runtime into the compact RKOB v2/v3 binary chunk
  * consumed by `rekart_phys_host_obstacles_load` (0-ULP parity with `rekart_phys.wasm`).
+ * Emits RKOB v3 when animated `movableTrackMeshes` are present, otherwise v2.
  */
-export function packRkobV2Buffer(obsData, transform) {
+export function packRkobV2Buffer(obsData, transform, movableTrackMeshes = null) {
   if (!obsData) return Buffer.alloc(0);
   const tr = transform || { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false };
-  const rt = obsMod.createTrackObstacles(obsData, tr);
-  if (!rt || (rt.collidableTriangleCount <= 0 && rt.eventObjectCount <= 0)) {
+  const movOpts =
+    movableTrackMeshes &&
+    ((movableTrackMeshes instanceof Map && movableTrackMeshes.size > 0) ||
+      (Array.isArray(movableTrackMeshes) && movableTrackMeshes.length > 0))
+      ? { movableTrackMeshes }
+      : undefined;
+  const rt = obsMod.createTrackObstacles(obsData, tr, movOpts);
+  if (
+    !rt ||
+    (rt.collidableTriangleCount <= 0 &&
+      rt.eventObjectCount <= 0 &&
+      !(rt.movableTrackTriCount > 0))
+  ) {
     return Buffer.alloc(0);
   }
 
@@ -154,6 +170,9 @@ export function packRkobV2Buffer(obsData, transform) {
   const keptEvents = [];
   const packedEvtNodes = [];
   const packedEvtMeshes = [];
+  const keptMovables = [];
+  const packedMovNodes = [];
+  const packedMovMeshes = [];
   const animF64 = [];
   const posF32 = [];
   const idxU32 = [];
@@ -285,7 +304,7 @@ export function packRkobV2Buffer(obsData, transform) {
     buf.writeUInt32LE(m.worldTriOffset, cur + 16);
     buf.writeUInt32LE(m.pressFlags >>> 0, cur + 20);
     buf.writeFloatLE(m.velFactor, cur + 24);
-    buf.writeUInt32LE(0, cur + 28);
+    buf.writeUInt32LE((m.meshIndex || 0) >>> 0, cur + 28);
     return cur + 32;
   };
 
@@ -356,7 +375,42 @@ export function packRkobV2Buffer(obsData, transform) {
     }
   }
 
-  const hdrBytes = 80;
+  if (rt.movableTrackTriCount > 0 && Array.isArray(rt.movableTrackMeshes)) {
+    for (const obs of rt.obstacles) {
+      if (obs.movEnd <= obs.movStart) continue;
+      const nodeStart = packedMovNodes.length;
+      const meshStart = packedMovMeshes.length;
+      for (const nd of obs.nodes) packNode(nd, packedMovNodes);
+      for (let mi = obs.movStart; mi < obs.movEnd; mi += 1) {
+        const mm = rt.movableTrackMeshes[mi];
+        const pOff = posF32.length;
+        for (let k = 0; k < mm.positions.length; k += 1) posF32.push(Number(mm.positions[k]));
+        const iOff = idxU32.length;
+        for (let k = 0; k < mm.indices.length; k += 1) idxU32.push(mm.indices[k] >>> 0);
+        packedMovMeshes.push({
+          nodeIdx: mm.nodeIndex,
+          posOff: pOff,
+          idxOff: iOff,
+          triCount: mm.triCount,
+          worldTriOffset: mm.worldTriOffset,
+          pressFlags: 0,
+          velFactor: 1.0,
+          meshIndex: mm.meshIndex >>> 0,
+        });
+      }
+      keptMovables.push({
+        animated: obs.animated ? 1 : 0,
+        nodeStart,
+        nodeCount: obs.nodes.length,
+        meshStart,
+        meshCount: obs.movEnd - obs.movStart,
+      });
+    }
+  }
+
+  const hasMovables = keptMovables.length > 0 && (rt.movableTrackTriCount || 0) > 0;
+  const rkobVersion = hasMovables ? 3 : 2;
+  const hdrBytes = hasMovables ? 96 : 80;
   const totalBytes =
     hdrBytes +
     keptObs.length * 24 +
@@ -365,12 +419,15 @@ export function packRkobV2Buffer(obsData, transform) {
     keptEvents.length * 40 +
     packedEvtNodes.length * 408 +
     packedEvtMeshes.length * 32 +
+    (hasMovables
+      ? (keptMovables.length * 24 + packedMovNodes.length * 408 + packedMovMeshes.length * 32)
+      : 0) +
     animF64.length * 8 +
     posF32.length * 4 +
     idxU32.length * 4;
   const obsBuf = Buffer.alloc(totalBytes);
   obsBuf.writeUInt32LE(0x424f4b52, 0); // "RKOB"
-  obsBuf.writeUInt32LE(2, 4); // RKOB v2
+  obsBuf.writeUInt32LE(rkobVersion, 4); // RKOB v2 (or v3 with movable track surfaces)
   obsBuf.writeDoubleLE(rt.transform.centerX, 8);
   obsBuf.writeDoubleLE(rt.transform.centerY, 16);
   obsBuf.writeDoubleLE(rt.transform.groundZ, 24);
@@ -386,6 +443,12 @@ export function packRkobV2Buffer(obsData, transform) {
   obsBuf.writeUInt32LE(packedEvtNodes.length, 68);
   obsBuf.writeUInt32LE(packedEvtMeshes.length, 72);
   obsBuf.writeUInt32LE(rt.eventTriangleCount || 0, 76);
+  if (hasMovables) {
+    obsBuf.writeUInt32LE(keptMovables.length, 80);
+    obsBuf.writeUInt32LE(packedMovNodes.length, 84);
+    obsBuf.writeUInt32LE(packedMovMeshes.length, 88);
+    obsBuf.writeUInt32LE(rt.movableTrackTriCount || 0, 92);
+  }
 
   let cur = hdrBytes;
   for (const o of keptObs) {
@@ -413,6 +476,18 @@ export function packRkobV2Buffer(obsData, transform) {
   }
   for (const nd of packedEvtNodes) cur = writeNodeV2(obsBuf, cur, nd);
   for (const m of packedEvtMeshes) cur = writeMeshV2(obsBuf, cur, m);
+  if (hasMovables) {
+    for (const o of keptMovables) {
+      obsBuf.writeUInt32LE(o.animated, cur + 0);
+      obsBuf.writeUInt32LE(o.nodeStart, cur + 4);
+      obsBuf.writeUInt32LE(o.nodeCount, cur + 8);
+      obsBuf.writeUInt32LE(o.meshStart, cur + 12);
+      obsBuf.writeUInt32LE(o.meshCount, cur + 16);
+      cur += 24;
+    }
+    for (const nd of packedMovNodes) cur = writeNodeV2(obsBuf, cur, nd);
+    for (const m of packedMovMeshes) cur = writeMeshV2(obsBuf, cur, m);
+  }
   for (let k = 0; k < animF64.length; k += 1) {
     obsBuf.writeDoubleLE(animF64[k], cur);
     cur += 8;
@@ -640,7 +715,7 @@ export async function exportRkpackTrack({
   packDir = null,
   trackId = null,
   kartId = "demo_kart",
-  nativeCoordinates = false,
+  nativeCoordinates = true,
   resetMode = null, // "immediate" | "standing-go" | null (auto)
   goldenFrames = 64,
   goldenDtMs = ARENA_STEP_DT_MS,
@@ -659,7 +734,7 @@ export async function exportRkpackTrack({
   if (isDemo) {
     trackBundle = buildSyntheticArenaTrack();
     trackBundle.fromByoaPack = false;
-    trackBundle.coordinateFrame = "web-mirrored";
+    trackBundle.coordinateFrame = "native";
   } else {
     trackBundle = loadByoaTrackRuntime({
       packDir: resolvedPackDir,
@@ -719,13 +794,19 @@ export async function exportRkpackTrack({
 
   let initIoCopy;
   let initQueryCopy;
+  let snappedStartPos = trackBundle.startPose.position.slice();
   let itemCap = 2;
+  let bk = {};
   let goldenRecords;
   let maxGoldenSpeed = 0;
 
   try {
     // Capture exact post-reset `g_step_io` and `g_step_query` BEFORE countdown/zero-frame.
     backend.reset({ startPose: trackBundle.startPose });
+    if (backend._startPose && Array.isArray(backend._startPose.position)) {
+      snappedStartPos = backend._startPose.position.slice();
+    }
+    bk = backend._kart || {};
     // This raw pack-capture path bypasses adapter.reset(); mirror its kart item-cap apply so
     // the packed itemCap and the golden tape (engine.reset) run with the same inventory limit.
     if (typeof backend.setItemInventoryMax === "function") {
@@ -799,24 +880,62 @@ export async function exportRkpackTrack({
     if (typeof engine.dispose === "function") engine.dispose();
   }
 
-  // Extract boost feature config matching `rekart-phys-backend.js`.
-  const krt = (kartSpec && kartSpec.runtime) || {};
-  const useTransform = krt.useTransformBooster === true ? 1 : 0;
+  // Extract boost & Exceed feature config matching `rekart-phys-backend.js:_applyBoostFeatures()`.
+  const useTransform = bk.useTransformBooster === true ? 1 : 0;
+  const dualLowSpeedKmh = (
+    bk.dualTransLowSpeedKmh !== null && bk.dualTransLowSpeedKmh !== undefined
+  )
+    ? bk.dualTransLowSpeedKmh
+    : (bk.dualTransLowSpeed !== null && bk.dualTransLowSpeed !== undefined
+      ? bk.dualTransLowSpeed * 3.6
+      : null);
   const dualEnabled = (
     useTransform === 1 &&
-    Number.isInteger(krt.dualTickMin) &&
-    Number.isInteger(krt.dualTickMax) &&
-    krt.dualTickMin >= 0 &&
-    krt.dualTickMax >= krt.dualTickMin &&
-    krt.dualTickMax <= 100 &&
-    typeof krt.dualTransLowSpeed === "number" &&
-    krt.dualTransLowSpeed >= 0
+    bk.dualEligible === true &&
+    bk.dualMul > 1 &&
+    bk.dualTickMin !== null &&
+    bk.dualTickMin !== undefined &&
+    bk.dualTickMin >= 0 &&
+    bk.dualTickMax !== null &&
+    bk.dualTickMax !== undefined &&
+    bk.dualTickMax > 0 &&
+    bk.dualTickMax >= bk.dualTickMin &&
+    bk.dualTickMax <= 100 &&
+    typeof dualLowSpeedKmh === "number" &&
+    Number.isFinite(dualLowSpeedKmh) &&
+    dualLowSpeedKmh >= 0
   ) ? 1 : 0;
-  const dualTickMin = dualEnabled ? krt.dualTickMin : 0;
-  const dualTickMax = dualEnabled ? krt.dualTickMax : 0;
-  const dualTransLowSpeed = dualEnabled ? krt.dualTransLowSpeed : 0;
-  const transformTimeMs = useTransform && krt.transformTimeMs > 0 ? krt.transformTimeMs : 0;
-  const untransformTimeMs = useTransform && krt.untransformTimeMs > 0 ? krt.untransformTimeMs : 0;
+  const dualTickMin = dualEnabled ? bk.dualTickMin : 0;
+  const dualTickMax = dualEnabled ? bk.dualTickMax : 0;
+  const dualTransLowSpeed = dualEnabled ? (dualLowSpeedKmh / 3.6) : 0;
+  const transformTimeMs = useTransform && bk.transformTimeMs > 0 ? bk.transformTimeMs : 0;
+  const untransformTimeMs = useTransform && bk.untransformTimeMs > 0 ? bk.untransformTimeMs : 0;
+  const isTransformAutoCharge = bk.isTransformAutoCharge === false ? 0 : 1;
+  const dualAuto = bk.dualAuto === false ? 0 : 1;
+  const driftBoostTimeMs = (
+    bk.driftBoostTickMs !== null && bk.driftBoostTickMs !== undefined && bk.driftBoostTickMs > 0
+  ) ? Math.trunc(bk.driftBoostTickMs) : 500;
+  const exceedCap = bk.instAccelGaugeLength > 0 ? bk.instAccelGaugeLength : 0;
+  const autoChargeLowSpeedKmh = initIoCopy[stepConfigIoIndex("AUTO_CHARGE_LOW_SPEED_KMH")];
+  const kartExtBuf = Buffer.alloc(RKEX_BYTES);
+  kartExtBuf.writeUInt32LE(RKEX_MAGIC, 0);
+  kartExtBuf.writeUInt32LE(RKEX_VERSION, 4);
+  kartExtBuf.writeFloatLE(exceedCap, 8);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.instAccelGaugeMinUsable || 0) : 0, 12);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.instAccelGaugeMinVelBound || 0) : 0, 16);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.instAccelGaugeMinVelLoss || 0) : 0, 20);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.chargeInstAccelGaugeByGrip || 0) : 0, 24);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.chargeInstAccelGaugeByBoost || 0) : 0, 28);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.chargeInstAccelGaugeByWall || 0) : 0, 32);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.chargeInstAccelGaugeByWallAdded || 0) : 0, 36);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (bk.chargeInstAccelGaugeByBoostAdded || 0) : 0, 40);
+  kartExtBuf.writeUInt32LE(exceedCap > 0 ? Math.max(0, Math.trunc(bk.instAccelGaugeCooldownTime || 0)) : 0, 44);
+  kartExtBuf.writeFloatLE(exceedCap > 0 ? (Number.isFinite(autoChargeLowSpeedKmh) ? autoChargeLowSpeedKmh : 0) : 0, 48);
+  kartExtBuf.writeUInt8(isTransformAutoCharge, 52);
+  kartExtBuf.writeUInt8(dualAuto, 53);
+  kartExtBuf.writeUInt16LE(0, 54);
+  kartExtBuf.writeUInt32LE(driftBoostTimeMs >>> 0, 56);
+  kartExtBuf.writeFloatLE(dualEnabled ? dualLowSpeedKmh : 0, 60);
 
   // Course centerline directly from Arena `staticGeometry.routeSections`.
   const routeSections =
@@ -854,7 +973,11 @@ export async function exportRkpackTrack({
   const initQueryBuf = Buffer.from(initQueryCopy.buffer);
   const courseBuf = packCoursePointsBuffer(course.points);
   const goldenBuf = Buffer.from(goldenRecords.buffer);
-  const obsBuf = packRkobV2Buffer(trackBundle.obsData, trackBundle.transform);
+  const obsBuf = packRkobV2Buffer(
+    trackBundle.obsData,
+    trackBundle.transform,
+    trackBundle.movableTrackMeshes
+  );
   const portalPack = packPortalsBuffer(graphJson, trackBundle.transform, course.points, warpCfgRaw);
   const portalBuf = portalPack.buf;
 
@@ -894,6 +1017,7 @@ export async function exportRkpackTrack({
   const portalOffset = portalBuf.length > 0 ? off : 0; off = align8(off + portalBuf.length);
   const resetMeshOffset = resetMeshBuf.length > 0 ? off : 0; off = align8(off + resetMeshBuf.length);
   const resetTriOffset = resetTriBuf.length > 0 ? off : 0; off = align8(off + resetTriBuf.length);
+  const kartExtOffset = off; off = align8(off + kartExtBuf.length);
   const totalBytes = off;
 
   const lapCount = Math.max(1, Math.min(15, Math.trunc(Number(trackBundle.laps) || 2)));
@@ -910,6 +1034,7 @@ export async function exportRkpackTrack({
     ? RKPK_FLAG_ARENA_STANDING_GO
     : RKPK_FLAG_ARENA_IMMEDIATE_RELEASE;
   flags |= (lapCount & 0xf) << RKPK_FLAG_LAP_COUNT_SHIFT;
+  flags |= RKPK_FLAG_HAS_KART_EXT;
 
   const outBuf = Buffer.alloc(totalBytes);
   outBuf.writeUInt32LE(RKPK_MAGIC, 0);
@@ -946,9 +1071,9 @@ export async function exportRkpackTrack({
   outBuf.writeFloatLE(dualTransLowSpeed, 172);
   outBuf.writeFloatLE(transformTimeMs, 176);
   outBuf.writeFloatLE(untransformTimeMs, 180);
-  outBuf.writeFloatLE(trackBundle.startPose.position[0], 184);
-  outBuf.writeFloatLE(trackBundle.startPose.position[1], 188);
-  outBuf.writeFloatLE(trackBundle.startPose.position[2], 192);
+  outBuf.writeFloatLE(snappedStartPos[0], 184);
+  outBuf.writeFloatLE(snappedStartPos[1], 188);
+  outBuf.writeFloatLE(snappedStartPos[2], 192);
   outBuf.writeFloatLE(trackBundle.startPose.forward[0], 196);
   outBuf.writeFloatLE(trackBundle.startPose.forward[1], 200);
   outBuf.writeFloatLE(trackBundle.startPose.forward[2], 204);
@@ -976,6 +1101,7 @@ export async function exportRkpackTrack({
   if (portalBuf.length > 0) portalBuf.copy(outBuf, portalOffset);
   if (resetMeshBuf.length > 0) resetMeshBuf.copy(outBuf, resetMeshOffset);
   if (resetTriBuf.length > 0) resetTriBuf.copy(outBuf, resetTriOffset);
+  kartExtBuf.copy(outBuf, kartExtOffset);
 
   const rawTrackId = String(trackBundle.trackId || "");
   const safeTrackBase = path.basename(rawTrackId);
@@ -996,7 +1122,7 @@ export async function exportRkpackTrack({
     bytes: outBuf.length,
     sha256: sha256Hex(outBuf),
     wasmSha256: wasmSha,
-    coordinateFrame: trackBundle.coordinateFrame || "web-mirrored",
+    coordinateFrame: trackBundle.coordinateFrame || "native",
     resetMode: effectiveResetMode,
     lapCount,
     lapLengthM: Number(course.totalLen.toFixed(2)),
@@ -1022,7 +1148,7 @@ export async function exportRkpackBatch({
   trackIds = [],
   all = false,
   kartId = "demo_kart",
-  nativeCoordinates = false,
+  nativeCoordinates = true,
   resetMode = null,
   goldenFrames = 64,
   goldenDtMs = ARENA_STEP_DT_MS,
@@ -1115,8 +1241,8 @@ Options:
   --all                  Export all non-procedural tracks in <pack>/tracks.json
   --kart <id>            Kart ID from <pack>/karts/<id>.json or sha256:<hex> (default: demo_kart)
   --kart-id <id>         Alias for --kart
-  --native               Export in native right-handed coordinates (no mirrorX)
-  --web-mirrored         Export in standard Arena web-mirrored coordinates (default)
+  --native               Export in native right-handed coordinates (no mirrorX, default)
+  --web-mirrored         Export in legacy Arena web-mirrored coordinates
   --immediate-release    Use immediateRelease reset template (default for --demo)
   --standing-go          Use standingGoTemplate + seedStartLine reset template (default for --pack)
   --golden-frames <N>    Number of 16 ms golden verification frames to embed (default: 64, 0=skip)
@@ -1133,7 +1259,7 @@ function parseCliArgs(argv) {
     trackIds: [],
     all: false,
     kartId: "demo_kart",
-    nativeCoordinates: false,
+    nativeCoordinates: true,
     resetMode: null,
     goldenFrames: 64,
     outDir: "./rkpacks",

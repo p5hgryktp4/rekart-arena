@@ -42,6 +42,7 @@ export function sample(frameState, queries) {
   const vel = frameState.velocity || [0, 0, 0];
   const ang = frameState.angularVelocity || [0, 0, 0];
   const fwd = norm3(frameState.forward);
+  // Native basis: frameState.right = up x forward points to the kart's LEFT (lateralSpeed = dot(v, right) is +left).
   const rgt = norm3(frameState.right);
 
   // [0..7] Basic kinematics

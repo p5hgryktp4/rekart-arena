@@ -161,6 +161,7 @@ export function computeStartGridPose(mp, baseStartPose, slot, options = null) {
     Math.fround(baseStartPose.position[1] + Math.fround(right[1] * lat)),
     Math.fround(baseStartPose.position[2] + Math.fround(right[2] * lat)),
   ];
+  let didRaycastSnap = false;
   if (slotIdx > 0 && options && typeof options.raycastDown === "function") {
     const hit = options.raycastDown(
       [position[0], position[1], Math.fround(position[2] + 10.0)],
@@ -174,9 +175,10 @@ export function computeStartGridPose(mp, baseStartPose, slot, options = null) {
         Math.fround(hit.point[1]),
         Math.fround(hit.point[2]),
       ];
+      didRaycastSnap = true;
     }
   }
-  return {
+  const out = {
     ...baseStartPose,
     position,
     orientation: Array.isArray(baseStartPose.orientation) ? baseStartPose.orientation.slice() : [1, 0, 0, 0],
@@ -186,6 +188,13 @@ export function computeStartGridPose(mp, baseStartPose, slot, options = null) {
     ...(Array.isArray(baseStartPose.bodyToWorld) ? { bodyToWorld: baseStartPose.bodyToWorld.slice() } : {}),
     ...(Array.isArray(baseStartPose.velocity) ? { velocity: baseStartPose.velocity.slice() } : {}),
   };
+  if (!didRaycastSnap && baseStartPose.groundSnapCoursePlane === true) {
+    Object.defineProperty(out, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+    });
+  }
+  return out;
 }
 
 /**

@@ -130,9 +130,9 @@ export function sanitizePublicOpponents(opponents = []) {
         ? [
             Number(opp.halfExtents[0]) || 0.754264,
             Number(opp.halfExtents[1]) || 1.095991,
-            Number(opp.halfExtents[2]) || 0.42,
+            Number(opp.halfExtents[2]) || 0.7,
           ]
-        : [0.754264, 1.095991, 0.42],
+        : [0.754264, 1.095991, 0.7],
   }));
 }
 

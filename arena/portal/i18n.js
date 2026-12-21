@@ -238,7 +238,7 @@ const ZH_BUNDLE = Object.freeze({
       badge: "特别赛事 · 开赛第 60 天",
       title: "明星邀请赛 · 人类 vs AI 线上实时赛",
       datePrefix: "预计 ",
-      dateSuffix: "（UTC+8；如果阶段 0 延长，比赛日期相应顺延）",
+      dateSuffix: "（UTC+8）",
       countdownPending: (d, h) => (d > 0 ? `距举办还有 ${d} 天 ${h} 小时` : h > 0 ? `距举办还有 ${h} 小时` : "即将举办"),
       countdownReached: "已达第 60 天举办窗口",
       body: "在官网报名「明星邀请赛」就能参加，也欢迎分享给你喜欢的职业选手。名额和赛制还在社区讨论中。参赛的 AI 操作从人类级到超人级，每个级别都由最强的出战。",
@@ -370,7 +370,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     statusPassed: "已通过",
     registerTitle: "报名参赛 / 选手登录",
-    registerSub: "输入常用邮箱，收到 6 位验证码即可登录（也可以用 GitHub）。已报名的选手登录后可以查看自己的热身用时、管理队伍和上传凭证；新选手验证后选择参赛组别，就完成报名。",
+    registerSub: "输入常用邮箱，收到 6 位验证码即可登录（也可以用 GitHub）。已报名的选手登录后可以管理队伍、查看提交记录和上传凭证；新选手验证后选择参赛组别，就完成报名。",
     registerPrivacyTitle: "匿名保护与核验说明",
     registerPrivacyBody: "你的邮箱地址与 GitHub 用户名绝不会保存在网站里，也不会显示出来。服务器只保存一串无法还原出邮箱的编码，用来确认是你本人。报名「明星邀请赛」的选手，请记好自己的匿名代号，并加入 QQ 群或 Discord。开赛前如何确认身份、什么时候上场，都会在群里和官网同步通知。",
     registrationRules: [
@@ -541,7 +541,7 @@ const ZH_BUNDLE = Object.freeze({
   },
   replays: {
     pageTitle: "赛事回放",
-    pageSub: "无需参赛、不用写代码——阶段 1 正式开赛后直接在线观赛，并同时提供 .ksvx 与 .ksv 录像文件下载。",
+    pageSub: "无需参赛、不用写代码——直接在线观赛，并同时提供 .ksvx 与 .ksv 录像文件下载。",
     wipBadge: "阶段 1 开放 · 敬请期待",
     wipTitle: "在线观赛专区正在施工中",
     wipBody: "当前处于阶段 0（热身计时榜只显示匿名排名，不公开回放）。阶段 1 开赛后，这里每天更新精彩对局视频，并提供 .ksvx 和 .ksv 录像下载，打开浏览器就能看。",
@@ -574,7 +574,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     ksvx: {
       title: "开放录像格式 .ksvx（开发者与复盘下载）",
-      sub: "阶段 1 开赛后，每场比赛提供两种录像。.ksv 是原版游戏的格式，可以在经典 PC 客户端里观看，但它只记录了少量的位置信息，不能用来评估物理效果。.ksvx 是我们开放的格式，完整记录车辆状态、速度和 7 键操作，采样频率不限，用于网页 3D 回放和不同物理引擎之间的对比。",
+      sub: "每场比赛提供两种录像。.ksv 是原版游戏的格式，可以在经典 PC 客户端里观看，但它只记录了少量的位置信息，不能用来评估物理效果。.ksvx 是我们开放的格式，完整记录车辆状态、速度和 7 键操作，采样频率不限，用于网页 3D 回放和不同物理引擎之间的对比。",
       specLinkLabel: "阅读 .ksvx 完整规格 (KSVX-SPEC.md) →",
       engineLinkLabel: "查看物理引擎与对比机制 →",
       sampleBtn: "导出示例 .ksvx",
@@ -607,7 +607,7 @@ const ZH_BUNDLE = Object.freeze({
     },
     /* COMPATIBILITY-NOTICE:START */
     originalGameTitle: "原版经典客户端与辅助 .ksv 复播说明",
-    originalGameBeforeCode: "欢迎所有访问者支持并游玩原版《跑跑卡丁车》（Crazyracing KartRider）经典 PC 端游戏；除正式 .ksvx 全量录像外，本页在阶段 1 也会附带 ",
+    originalGameBeforeCode: "欢迎所有访问者支持并游玩原版《跑跑卡丁车》（Crazyracing KartRider）经典 PC 端游戏；除正式 .ksvx 全量录像外，本页也会附带 ",
     originalGameBetweenCodeAndLink: " 文件供已安装原版经典客户端的观众观赛参考。目前全球仍在运营的官方经典 PC 服务器为中国大陆服，可前往 ",
     originalGameLinkLabel: "世纪天成《跑跑卡丁车》经典 PC 版官网 ↗",
     originalGameAfterLink: " 了解与游玩（请注意区分经典 PC 端与其他衍生或手游版本）。",
@@ -628,7 +628,7 @@ const ZH_BUNDLE = Object.freeze({
     starInvitational: {
       step: "特别赛事 · 开赛第 60 天",
       datePrefix: "预计 ",
-      dateSuffix: "（UTC+8；如果阶段 0 延长，比赛日期相应顺延）",
+      dateSuffix: "（UTC+8）",
       title: "明星邀请赛 · 人类 vs AI 线上实时赛",
       countdownPending: (d, h) => (d > 0 ? `距举办还有 ${d} 天 ${h} 小时` : h > 0 ? `距举办还有 ${h} 小时` : "即将举办"),
       countdownReached: "已达第 60 天举办窗口",
@@ -749,7 +749,7 @@ const ZH_BUNDLE = Object.freeze({
       },
       {
         title: "提交方式与回放",
-        body: "阶段 0 只能用标准提交：不加密、立即出分；阶段 1 起可自选硬件加密（每日 20:00 (UTC+8) 批处理，随时可一键彻底销毁），赛后提供高光回放及 .ksvx / .ksv 下载。",
+        body: "支持标准提交（不加密、立即出分）与硬件加密提交（每日 20:00 (UTC+8) 批处理，随时可一键彻底销毁），赛后提供高光回放及 .ksvx / .ksv 下载。",
       },
     ],
     poolSummaryTitle: "赛道范围",
@@ -861,7 +861,7 @@ const ZH_BUNDLE = Object.freeze({
         {
           step: "03",
           title: "比赛名额、选拔方式和观赛安排，正在社区讨论",
-          body: "具体联机方式、公开选拔名额与特邀职业车手正在阶段 0 社区讨论敲定，欢迎拉上你喜欢的职业选手一起提建议；阶段 1 开赛后可在「赛事回放」免费围观每日 AI 对局。",
+          body: "具体联机方式、公开选拔名额与特邀职业车手正在社区讨论敲定，欢迎拉上你喜欢的职业选手一起提建议；也可随时在「赛事回放」免费围观 AI 对局。",
         },
       ],
     },
@@ -870,7 +870,7 @@ const ZH_BUNDLE = Object.freeze({
     flowSteps: [
       { title: "① 准备本地赛道数据", sub: "先用演示图试手 · 跑真图需装经典客户端" },
       { title: "② 本地写规则或训 AI", sub: "ReKart 高速仿真引擎" },
-      { title: "③ 提交评测", sub: "不加密立即出分 · 硬件加密阶段 1 开放" },
+      { title: "③ 提交评测", sub: "不加密立即出分 · 可选硬件加密" },
     ],
     /* COMPATIBILITY-NOTICE:START */
     clientVersionCallout: {
@@ -894,7 +894,7 @@ const ZH_BUNDLE = Object.freeze({
         `2. 检查本机 Node.js 环境，先执行 \`node arena/cli/rekart-arena.mjs init --demo\` 跑通内置演示包；然后主动询问我本机是否已安装兼容的原版经典 PC 客户端——若尚未安装，请严格按根目录 README.md 顶部的兼容与免责声明，明确告知我对应的免费经典 PC 端游戏名称并引导我自行前往官方正版网站或社区客户端归档（${cfg.clientArchiveUrl}）下载安装（注意区分经典 PC 端与其他衍生/手游版本），同时说明安装后如何按 \`arena/byoa/BYOA-SCHEMA.md\` 与 GitHub Issues（${cfg.issuesUrl}）置顶指南准备本地纯物理赛道数据（以及可在社区讨论区求助）；`,
         "3. 先执行 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 确认官方模板预检通过，再立即为我新建一个专属工作目录（如 `./my_submission`），基于本机可用环境直接初始化我自己的初始采样函数（`sampler.mjs`）与初始可导出模型/训练脚本（导出 `model.onnx`，不锁死后续算法路线），并直接跑通 `prepare` 组装、`verify` 预检以及全赛程回放校验（默认专注钻研「城镇高速公路 `village_R01`」单图——不需要主动向我推荐跑多个赛道，先精通这一张再按需延伸；若暂未导入官方客户端赛道包，则先用演示赛道跑通闭环，导入官方赛道后聚焦 `village_R01`。注意：`verify` 仅跑 128 步约 2 秒预检，不代表能跑完全程；请用 `node arena/cli/rekart-arena.mjs replay --submission <目录> --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json` 验证是否真正完赛，并如实报告步数、圈数、距离与 `finished` 状态）；",
         "4. 启动本地控制面板 `node arena/cli/rekart-arena.mjs dashboard`（浏览器打开 http://127.0.0.1:4180/ ；内置 `train` 为极简流程脚手架而非强基线，控制面板也兼容自定义 PyTorch 脚本写入 `metrics.jsonl`，并在配置本地已解包目录后支持官方美术 3D 回放，缺失 `model.1s` 的车型会在下拉框自动标注白模），方便我直观查看训练曲线与 3D 跑圈效果；",
-        `5. 初始闭环跑通后，聚焦先把「城镇高速公路 \`village_R01\`」练透提速（不要主动向我推荐跑多个赛道，等我要求再延伸），结合刚跑出的本地回放表现，向我简明说明采样函数的输入与模型的输出边界，并从特征采样、模型结构、训练策略（不预设单一算法路线）及耗时优化等方向给出具体可执行的改进建议；同时引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取）。在帮我上传提交前，请先询问并让我选择「标准提交（不加密，立即出分）」还是「硬件加密提交（包括主办方在内的任何人都无法查看或挪用模型，每 24 小时于每日 20:00 UTC+8 统一批处理出分；注：阶段 0 热身期仅开放标准提交，硬件加密通道待阶段 1 开放）」，不要替我默认选择。`,
+        `5. 初始闭环跑通后，聚焦先把「城镇高速公路 \`village_R01\`」练透提速（不要主动向我推荐跑多个赛道，等我要求再延伸），结合刚跑出的本地回放表现，向我简明说明采样函数的输入与模型的输出边界，并从特征采样、模型结构、训练策略（不预设单一算法路线）及耗时优化等方向给出具体可执行的改进建议；同时引导我在官网 ${cfg.siteUrl}/#/leaderboard 通过邮箱验证码（无需 GitHub 账号）或 GitHub 登录完成匿名报名、下载 \`.rekart-arena.env\` 放到仓库根目录（Windows/macOS/Linux 上传时自动读取）。在帮我上传提交前，请先询问并让我选择「标准提交（不加密，立即出分）」还是「硬件加密提交（包括主办方在内的任何人都无法查看或挪用模型，每 24 小时于每日 20:00 UTC+8 统一批处理出分）」，不要替我默认选择。`,
       ].join("\n"),
     workbench: {
       title: "本地控制面板 + 3D 回放工坊 · 3 套起步模板",
@@ -986,7 +986,7 @@ const ZH_BUNDLE = Object.freeze({
     ],
     submitGuide: {
       title: "如何提交成绩？直接交给本地 AI 助手代劳",
-      body: "模型赛选手在「报名与榜单」完成报名、拿到上传凭证后，不用自己敲命令行：把 GitHub 仓库地址交给本地 AI 助手即可。打包、预检、上传的完整流程写在仓库的 arena/SUBMISSION-GUIDE.md 里（阶段 0 只能用标准提交：不加密、立即出分；阶段 1 起可选硬件加密）。",
+      body: "模型赛选手在「报名与榜单」完成报名、拿到上传凭证后，不用自己敲命令行：把 GitHub 仓库地址交给本地 AI 助手即可。打包、预检、上传的完整流程写在仓库的 arena/SUBMISSION-GUIDE.md 里（可选标准提交：不加密、立即出分；或硬件加密提交：每日 20:00 UTC+8 批处理）。",
       registerLink: "前往报名并获取上传凭证 →",
       securityLink: "了解模型安全与加密验证 →",
       guideLink: "查看 GitHub 提交指南 ↗",
@@ -1397,7 +1397,7 @@ const EN_BUNDLE = Object.freeze({
       badge: "Special Event · Day 60",
       title: "Celebrity Invitational · Live Human vs AI Match",
       datePrefix: "Target ",
-      dateSuffix: " (UTC+8; moves if Stage 0 is extended)",
+      dateSuffix: " (UTC+8)",
       countdownPending: (d, h) => (d > 0 ? `Starts in ${d}d ${h}h` : h > 0 ? `Starts in ${h}h` : "Starting soon"),
       countdownReached: "Day-60 Window Open",
       body: "Sign up for the Celebrity Invitational and invite your favorite pro players. Slots and format are still being discussed in the community. The AI lineup spans from human-level to superhuman control, with the strongest entry representing each tier.",
@@ -1529,7 +1529,7 @@ const EN_BUNDLE = Object.freeze({
     },
     statusPassed: "Verified",
     registerTitle: "Register / Sign In",
-    registerSub: "Sign in with a 6-digit email code (or with GitHub). Registered entrants can then view their warmup times and manage their teams and upload tokens; new entrants pick a division to finish signing up.",
+    registerSub: "Sign in with a 6-digit email code (or with GitHub). Registered entrants can manage their teams, submissions, and upload tokens; new entrants pick a division to finish signing up.",
     registerPrivacyTitle: "Anonymous Protection & Human Match Notice",
     registerPrivacyBody: "We never store or display your email address or GitHub username on this site. The server keeps only an irreversible code that cannot be turned back into your email—just enough to confirm it's you. If you register for the Celebrity Invitational, save your anonymous handle and join Discord or QQ so you don't miss the check-in and match notices.",
     registrationRules: [
@@ -1700,7 +1700,7 @@ const EN_BUNDLE = Object.freeze({
   },
   replays: {
     pageTitle: "Match Replays",
-    pageSub: "No coding or signup required—watch AI races once Stage 1 opens, with both .ksvx and .ksv replay downloads.",
+    pageSub: "No coding or signup required—watch AI races online, with both .ksvx and .ksv replay downloads.",
     wipBadge: "Opens in Stage 1 · Coming Soon",
     wipTitle: "Online Spectating Hub Under Construction",
     wipBody: "We are currently in Stage 0 (warmup rankings show only anonymous ranks, with no replays). When Stage 1 opens, daily highlight videos and downloadable .ksvx and .ksv replays will be available here—just open your browser and watch.",
@@ -1733,7 +1733,7 @@ const EN_BUNDLE = Object.freeze({
     },
     ksvx: {
       title: "Open Replay Format .ksvx (Developers & Analysis)",
-      sub: "From Stage 1, every match offers two replay formats. .ksv is the original game's format, viewable in the classic PC client, but it records only coarse position data and cannot be used to evaluate physics. .ksvx is our open format: it records complete car state, velocity, and 7-key inputs at any sampling frequency, for web 3D replay and comparison between physics engines.",
+      sub: "Every match offers two replay formats. .ksv is the original game's format, viewable in the classic PC client, but it records only coarse position data and cannot be used to evaluate physics. .ksvx is our open format: it records complete car state, velocity, and 7-key inputs at any sampling frequency, for web 3D replay and comparison between physics engines.",
       specLinkLabel: "Read Full .ksvx Spec (KSVX-SPEC.md) →",
       engineLinkLabel: "Physics Engine & Comparison →",
       sampleBtn: "Export Sample .ksvx",
@@ -1766,7 +1766,7 @@ const EN_BUNDLE = Object.freeze({
     },
     /* COMPATIBILITY-NOTICE:START */
     originalGameTitle: "Original Classic PC Client & Auxiliary .ksv Viewing",
-    originalGameBeforeCode: "We encourage visitors and racing fans to support and play the original Crazyracing KartRider classic PC game; alongside primary .ksvx replays, Stage 1 also provides optional ",
+    originalGameBeforeCode: "We encourage visitors and racing fans to support and play the original Crazyracing KartRider classic PC game; alongside primary .ksvx replays, this page also provides optional ",
     originalGameBetweenCodeAndLink: " files for spectators who wish to watch replays in the classic PC client. Note: the China mainland service is currently the only active official classic PC server — visit the ",
     originalGameLinkLabel: "official Tiancity Classic PC homepage (Chinese) ↗",
     originalGameAfterLink: " to learn more and play (classic PC edition only, distinct from spin-off or mobile titles).",
@@ -1787,7 +1787,7 @@ const EN_BUNDLE = Object.freeze({
     starInvitational: {
       step: "Special Event · Day 60",
       datePrefix: "Target ",
-      dateSuffix: " (UTC+8; moves if Stage 0 is extended)",
+      dateSuffix: " (UTC+8)",
       title: "Celebrity Invitational · Live Human vs AI Match",
       countdownPending: (d, h) => (d > 0 ? `Starts in ${d}d ${h}h` : h > 0 ? `Starts in ${h}h` : "Starting soon"),
       countdownReached: "Day-60 Window Open",
@@ -1908,7 +1908,7 @@ const EN_BUNDLE = Object.freeze({
       },
       {
         title: "Upload Options & Replays",
-        body: "Stage 0 accepts unencrypted, instantly scored uploads only; from Stage 1, opt into daily 20:00 (UTC+8) hardware-encrypted scoring with one-click purge anytime, plus daily highlight replays with both .ksvx and .ksv downloads.",
+        body: "Choose between unencrypted instant scoring or daily 20:00 (UTC+8) hardware-encrypted scoring with one-click purge anytime, plus daily highlight replays with both .ksvx and .ksv downloads.",
       },
     ],
     poolSummaryTitle: "Track Pools",
@@ -2020,7 +2020,7 @@ const EN_BUNDLE = Object.freeze({
         {
           step: "03",
           title: "Format, Slots & Spectating, Discussed in the Community",
-          body: "Exact slot counts, qualifying/draw details, and match client setup are being finalized in Stage 0 community discussion—invite your favorite pro players to weigh in, and watch daily AI battles on Match Replays once Stage 1 opens.",
+          body: "Exact slot counts, qualifying/draw details, and match client setup are being finalized in community discussion—invite your favorite pro players to weigh in, and watch AI battles on Match Replays.",
         },
       ],
     },
@@ -2029,7 +2029,7 @@ const EN_BUNDLE = Object.freeze({
     flowSteps: [
       { title: "1. Prepare Track Data", sub: "Try demo track · Real tracks need classic client" },
       { title: "2. Build Rules or Train AI", sub: "ReKart high-speed physics engine" },
-      { title: "3. Submit for Scoring", sub: "Unencrypted scores instantly · encryption opens in Stage 1" },
+      { title: "3. Submit for Scoring", sub: "Instant standard or hardware-encrypted" },
     ],
     /* COMPATIBILITY-NOTICE:START */
     clientVersionCallout: {
@@ -2053,7 +2053,7 @@ const EN_BUNDLE = Object.freeze({
         `2. Check local Node.js and run \`node arena/cli/rekart-arena.mjs init --demo\` first. Then proactively ask whether I already have the compatible classic PC client installed—if I do not, follow the Compatibility Notice at the top of root README.md to clearly tell me the exact free classic PC game edition and guide me to download and install it from its official publisher website or the community client archive (${cfg.clientArchiveUrl}) (distinguishing the classic PC edition from newer spin-offs/mobile), explain the local official-track physics conversion flow (\`arena/byoa/BYOA-SCHEMA.md\` and the pinned guide in ${cfg.issuesUrl}), and note that community discussion channels are available for setup help;`,
         "3. Run `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` to confirm the official starter passes pre-flight, then immediately create a dedicated workspace for me (e.g., `./my_submission`), initialize my own starter sampler (`sampler.mjs`) and initial exportable model / training script (exporting `model.onnx` without locking me into one fixed paradigm), and run the full initial loop through `prepare`, `verify`, and a full-race replay check (focus exclusively on mastering Village Expressway `village_R01` first—do not proactively push me onto multiple tracks until I ask to expand; if official tracks aren't unpacked yet, run the demo track first and then focus on `village_R01`; note: `verify` is a 128-step / ~2s smoke check only, not a full-lap finish test—validate completion via `node arena/cli/rekart-arena.mjs replay --submission <dir> --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json` and report exact steps, laps, distance, and `finished` status);",
         "4. Launch the Local Training Control Panel & 3D Replay Studio via `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/ — note built-in `train` is a minimal workflow scaffold rather than a competitive baseline; the dashboard also auto-discovers custom PyTorch `metrics.jsonl` runs and marks karts missing `model.1s` as (white-box) when local art is configured) so I can inspect curves and 3D laps directly;",
-        `5. Once the initial loop passes, stay focused on mastering and speeding up Village Expressway \`village_R01\` first (do not proactively recommend training across multiple tracks until I ask to expand); use the local replay results to briefly explain the sampler input and model output boundaries and give me concrete, actionable improvement suggestions across feature sampling, model architecture, training strategy (without prescribing one single algorithm), and step latency. Also guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux). Before uploading any submission, ALWAYS ask me to choose between "Standard upload (unencrypted, scored immediately)" and "Hardware-encrypted upload (nobody—not even the organizers—can inspect, copy, or repurpose your model; scored in a scheduled daily 24-hour batch at 20:00 UTC+8; note: Stage 0 warmup accepts Standard uploads only, and the Hardware-encrypted channel opens in Stage 1)"—do not choose a default for me.`,
+        `5. Once the initial loop passes, stay focused on mastering and speeding up Village Expressway \`village_R01\` first (do not proactively recommend training across multiple tracks until I ask to expand); use the local replay results to briefly explain the sampler input and model output boundaries and give me concrete, actionable improvement suggestions across feature sampling, model architecture, training strategy (without prescribing one single algorithm), and step latency. Also guide me to register on ${cfg.siteUrl}/#/leaderboard via email verification code (no GitHub account required) or GitHub login and save \`.rekart-arena.env\` in the repo root (auto-loaded on Windows/macOS/Linux). Before uploading any submission, ALWAYS ask me to choose between "Standard upload (unencrypted, scored immediately)" and "Hardware-encrypted upload (nobody—not even the organizers—can inspect, copy, or repurpose your model; scored in a scheduled daily 24-hour batch at 20:00 UTC+8)"—do not choose a default for me.`,
       ].join("\n"),
     workbench: {
       title: "Local Dashboard + 3D Replay Studio · 3 Starter Templates",
@@ -2145,7 +2145,7 @@ const EN_BUNDLE = Object.freeze({
     ],
     submitGuide: {
       title: "How to Submit Scores? Let Your Local AI Assistant Handle It",
-      body: "After registering for the Model Division on Signup & Boards and saving your upload token, you do not need to run commands by hand: just point your local AI assistant at the GitHub repository. The complete packing, verification, and upload workflow is documented in arena/SUBMISSION-GUIDE.md (Stage 0 accepts standard submissions only—unencrypted, scored immediately; optional hardware encryption opens in Stage 1).",
+      body: "After registering for the Model Division on Signup & Boards and saving your upload token, you do not need to run commands by hand: just point your local AI assistant at the GitHub repository. The complete packing, verification, and upload workflow is documented in arena/SUBMISSION-GUIDE.md (choose standard unencrypted instant scoring or hardware-encrypted daily 20:00 UTC+8 batch scoring).",
       registerLink: "Register & Get Upload Token →",
       securityLink: "Model Security & Verification →",
       guideLink: "GitHub Submission Guide ↗",
@@ -2556,7 +2556,7 @@ const KO_BUNDLE = Object.freeze({
       badge: "스페셜 이벤트 · 개막 60일 후",
       title: "스타 인비테이셔널 · 인간 vs AI 실시간 대결",
       datePrefix: "예정일 ",
-      dateSuffix: " (UTC+8, 단계 0이 연장되면 함께 순연)",
+      dateSuffix: " (UTC+8)",
       countdownPending: (d, h) => (d > 0 ? `개최까지 ${d}일 ${h}시간 남음` : h > 0 ? `개최까지 ${h}시간 남음` : "곧 개최"),
       countdownReached: "개막 60일차 개최 기간 도달",
       body: "웹에서 '스타 인비테이셔널'로 신청하면 참가할 수 있으며, 좋아하는 프로 선수에게도 공유해 주세요. 정원과 방식은 아직 커뮤니티에서 논의 중입니다. 출전 AI는 인간급부터 초인급 조작까지 단계별로 최강 모델이 나섭니다.",
@@ -2688,7 +2688,7 @@ const KO_BUNDLE = Object.freeze({
     },
     statusPassed: "승인됨",
     registerTitle: "참가 신청 / 로그인",
-    registerSub: "이메일 6자리 인증 코드(또는 GitHub)로 바로 로그인하세요. 이미 신청한 참가자는 본인 워밍업 기록과 토큰을 즉시 확인할 수 있고, 신규 참가자는 로그인 후 부문을 선택해 등록합니다.",
+    registerSub: "이메일 6자리 인증 코드(또는 GitHub)로 바로 로그인하세요. 이미 신청한 참가자는 팀·제출 기록·업로드 토큰을 관리할 수 있고, 신규 참가자는 로그인 후 부문을 선택해 등록합니다.",
     registerPrivacyTitle: "익명 보호 및 스타 인비테이셔널 안내",
     registerPrivacyBody: "이메일 주소와 GitHub 사용자명은 저장되거나 웹사이트에 공개되지 않으며, 서버에는 이메일을 복원할 수 없는 일방향 코드만 저장해 본인 확인에 사용합니다. 스타 인비테이셔널 신청자는 익명 닉네임을 기억해 두고 Discord 또는 QQ 그룹에 참여해 주세요. 경기 전 본인 확인 방법과 경기 시간은 커뮤니티와 웹사이트에서 함께 안내합니다.",
     registrationRules: [
@@ -2859,7 +2859,7 @@ const KO_BUNDLE = Object.freeze({
   },
   replays: {
     pageTitle: "경기 리플레이",
-    pageSub: "코딩이나 참가 신청 없이 단계 1 개막 후 바로 관전하고, .ksvx 및 .ksv 리플레이 파일을 함께 다운로드할 수 있습니다.",
+    pageSub: "코딩이나 참가 신청 없이 바로 관전하고, .ksvx 및 .ksv 리플레이 파일을 함께 다운로드할 수 있습니다.",
     wipBadge: "단계 1 개방 · 준비 중",
     wipTitle: "온라인 관전 허브를 준비 중입니다",
     wipBody: "현재는 단계 0 토론 및 워밍업 기간입니다(워밍업 순위표는 기록과 리플레이를 비공개합니다). 단계 1 정식 개막 후 매일 하이라이트 영상과 함께 개방형 .ksvx 전체 상태 리플레이 및 .ksv 리플레이 파일 다운로드를 이곳에서 제공합니다.",
@@ -2892,7 +2892,7 @@ const KO_BUNDLE = Object.freeze({
     },
     ksvx: {
       title: "개방형 리플레이 규격 .ksvx (개발자 및 복기용)",
-      sub: "단계 1부터 두 가지 리플레이를 함께 제공합니다: 원본 .ksv는 클래식 PC 클라이언트 관전 참고용(저빈도 위치 기록, 물리 검증 근거 제외), 개방형 .ksvx는 차량 상태·속도·7키 입력을 임의 샘플링 주파수로 담아 웹 3D 리플레이와 크로스 엔진 비교에 활용됩니다.",
+      sub: "매 경기 두 가지 리플레이를 함께 제공합니다: 원본 .ksv는 클래식 PC 클라이언트 관전 참고용(저빈도 위치 기록, 물리 검증 근거 제외), 개방형 .ksvx는 차량 상태·속도·7키 입력을 임의 샘플링 주파수로 담아 웹 3D 리플레이와 크로스 엔진 비교에 활용됩니다.",
       specLinkLabel: ".ksvx 전체 규격 문서 (KSVX-SPEC.md) →",
       engineLinkLabel: "물리 엔진 및 비교 메커니즘 →",
       sampleBtn: "샘플 .ksvx 내보내기",
@@ -2925,7 +2925,7 @@ const KO_BUNDLE = Object.freeze({
     },
     /* COMPATIBILITY-NOTICE:START */
     originalGameTitle: "원본 클래식 PC 클라이언트 및 보조 .ksv 관전 안내",
-    originalGameBeforeCode: "모든 방문객과 팬 여러분이 원본 카트라이더(Crazyracing KartRider) 클래식 PC 게임을 직접 즐기고 응원해 주시길 바랍니다. 정식 .ksvx 리플레이와 별도로 단계 1에서는 보조 ",
+    originalGameBeforeCode: "모든 방문객과 팬 여러분이 원본 카트라이더(Crazyracing KartRider) 클래식 PC 게임을 직접 즐기고 응원해 주시길 바랍니다. 정식 .ksvx 리플레이와 별도로 이 페이지에서는 보조 ",
     originalGameBetweenCodeAndLink: " 파일도 제공하여 클래식 PC 클라이언트 보유자가 관전 참고용으로 재생해 볼 수 있습니다. 참고: 현재 공식 운영 중인 클래식 PC 서버는 중국 본토 서버뿐이며, ",
     originalGameLinkLabel: "세기천성 공식 클래식 PC 홈페이지(중국어) ↗",
     originalGameAfterLink: " 에서 게임 확인 및 플레이가 가능합니다(클래식 PC 버전 전용, 타 파생/모바일 버전과 별개).",
@@ -2946,7 +2946,7 @@ const KO_BUNDLE = Object.freeze({
     starInvitational: {
       step: "스페셜 이벤트 · 개막 60일 후",
       datePrefix: "예정일 ",
-      dateSuffix: " (UTC+8, 단계 0이 연장되면 함께 순연)",
+      dateSuffix: " (UTC+8)",
       title: "스타 인비테이셔널 · 인간 vs AI 실시간 대결",
       countdownPending: (d, h) => (d > 0 ? `개최까지 ${d}일 ${h}시간 남음` : h > 0 ? `개최까지 ${h}시간 남음` : "곧 개최"),
       countdownReached: "개막 60일차 개최 기간 도달",
@@ -3067,7 +3067,7 @@ const KO_BUNDLE = Object.freeze({
       },
       {
         title: "제출 방식 및 리플레이",
-        body: "단계 0은 암호화 없이 즉시 채점되는 표준 제출만 가능하며, 단계 1부터 매일 20:00 (UTC+8) 하드웨어 암호화 배치(언제든 즉시 파기)와 일일 하이라이트 및 .ksvx / .ksv 리플레이 다운로드를 제공합니다.",
+        body: "암호화 없이 즉시 채점되는 표준 제출과 매일 20:00 (UTC+8) 하드웨어 암호화 배치(언제든 즉시 파기) 중 선택할 수 있으며, 일일 하이라이트 및 .ksvx / .ksv 리플레이 다운로드를 제공합니다.",
       },
     ],
     poolSummaryTitle: "트랙 목록",
@@ -3179,7 +3179,7 @@ const KO_BUNDLE = Object.freeze({
         {
           step: "03",
           title: "커뮤니티와 함께 정하는 경기 방식 & 매일 관전",
-          body: "정원·예선·온라인 진행 방식은 단계 0 토론에서 확정 중이니 좋아하는 프로 선수와 함께 의견을 남겨 주세요. 단계 1 개막 후 경기 리플레이 페이지에서 매일 AI 대결을 관전할 수 있습니다.",
+          body: "정원·예선·온라인 진행 방식은 커뮤니티 토론에서 확정 중이니 좋아하는 프로 선수와 함께 의견을 남겨 주세요. 경기 리플레이 페이지에서 AI 대결을 무료로 관전할 수 있습니다.",
         },
       ],
     },
@@ -3188,7 +3188,7 @@ const KO_BUNDLE = Object.freeze({
     flowSteps: [
       { title: "① 로컬 트랙 데이터 준비", sub: "데모로 체험 · 실제 트랙은 클래식 클라이언트" },
       { title: "② 규칙 작성 또는 AI 훈련", sub: "ReKart 초고속 시뮬레이션 엔진" },
-      { title: "③ 제출 및 채점", sub: "암호화 없이 즉시 채점 · 하드웨어 암호화는 단계 1 개방" },
+      { title: "③ 제출 및 채점", sub: "즉시 표준 채점 · 하드웨어 암호화 선택" },
     ],
     /* COMPATIBILITY-NOTICE:START */
     clientVersionCallout: {
@@ -3212,7 +3212,7 @@ const KO_BUNDLE = Object.freeze({
         `2. 로컬 Node.js 환경을 점검하고 먼저 \`node arena/cli/rekart-arena.mjs init --demo\` 로 데모 데이터를 초기화한 뒤, 호환되는 클래식 PC 클라이언트가 설치되어 있는지 물어봐 주세요. 아직 없다면 루트 README.md 상단의 호환 안내에 따라 정확한 무료 클래식 PC 버전 게임명을 알려주고 공식 배급사 웹사이트 또는 커뮤니티 클라이언트 아카이브(${cfg.clientArchiveUrl})에서 직접 다운로드·설치하도록 안내해 주세요(신작/모바일 버전과 구분). 설치 후 \`arena/byoa/BYOA-SCHEMA.md\` 절차, GitHub Issues(${cfg.issuesUrl}) 고정 가이드 및 커뮤니티 토론 채널 도움 안내도 함께 해 주세요.`,
         "3. 먼저 `node arena/cli/rekart-arena.mjs verify arena/starter-kit/01_rule_bot` 로 공식 스타터 사전 점검을 확인한 뒤, 곧바로 내 전용 작업 폴더(예: `./my_submission`)를 만들고 로컬 환경에 맞춰 나만의 초기 샘플러(`sampler.mjs`)와 내보내기 가능한 초기 모델/훈련 스크립트(`model.onnx` 출력, 향후 알고리즘 방향은 제한하지 않음)를 초기화해 `prepare` 조립, `verify` 점검, 전체 주행 리플레이 검증까지 한 번에 돌려 주세요(기본적으로 빌리지 고가의 질주 `village_R01` 한 트랙에만 집중해 주세요—내가 요청하기 전에는 여러 트랙 주행을 먼저 권하지 말고 한 트랙부터 완성한 뒤 확장합니다. 공식 트랙이 아직 준비되지 않았다면 데모 트랙으로 먼저 루프를 통과한 뒤 `village_R01` 에 집중해 주세요. 참고: `verify`는 128스텝·약 2초 스모크 테스트이며 완주 검증이 아닙니다. `node arena/cli/rekart-arena.mjs replay --submission <폴더> --pack ./.rekart-arena-cache --track village_R01 --steps 36000 --no-serve --json` 으로 완주 여부를 확인하고 스텝 수·랩 수·거리·`finished` 상태를 정확히 보고해 주세요).",
         "4. 훈련 진행률과 3D 리플레이를 바로 확인할 수 있도록 로컬 훈련 제어판 `node arena/cli/rekart-arena.mjs dashboard` (http://127.0.0.1:4180/)를 실행해 주세요(내장 `train`은 경쟁용 기준선이 아닌 최소 워크플로우 스캐폴드이며, 커스텀 PyTorch `metrics.jsonl`과 로컬 언팩 아트 기반 3D 리플레이를 지원하고 `model.1s`가 없는 카트는 드롭다운에 화이트박스로 표시됩니다).",
-        `5. 초기 루프가 통과하면 우선 빌리지 고가의 질주 \`village_R01\` 한 트랙을 완벽히 익히고 기록을 단축하는 데 집중해 주세요(내가 요청하기 전에는 여러 트랙 주행을 먼저 권하지 마세요). 방금 나온 로컬 리플레이 결과를 바탕으로 샘플러 입력과 모델 출력 경계를 간략히 설명하고, 피처 샘플링·모델 구조·훈련 전략(단일 알고리즘을 강제하지 않음)·추론 지연 최적화 관점에서 구체적이고 바로 실행할 수 있는 개선 제안을 해 주세요. 아울러 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내해 주세요(Windows/macOS/Linux 자동 인식). 업로드를 실행하기 전에는 반드시 저에게 「표준 제출(암호화 없음, 즉시 채점)」과 「하드웨어 암호화 제출(주최측을 포함한 누구도 모델을 열람·복제·전용 불가, 매일 20:00 UTC+8 24시간 주기 일괄 채점; 참고: 단계 0 워밍업 기간에는 표준 제출만 열려 있으며 하드웨어 암호화 채널은 단계 1에 개방됩니다)」 중 어떤 방식을 쓸지 먼저 물어보고 확인을 받아 주세요(임의로 기본값을 선택하지 마세요).`,
+        `5. 초기 루프가 통과하면 우선 빌리지 고가의 질주 \`village_R01\` 한 트랙을 완벽히 익히고 기록을 단축하는 데 집중해 주세요(내가 요청하기 전에는 여러 트랙 주행을 먼저 권하지 마세요). 방금 나온 로컬 리플레이 결과를 바탕으로 샘플러 입력과 모델 출력 경계를 간략히 설명하고, 피처 샘플링·모델 구조·훈련 전략(단일 알고리즘을 강제하지 않음)·추론 지연 최적화 관점에서 구체적이고 바로 실행할 수 있는 개선 제안을 해 주세요. 아울러 웹사이트 ${cfg.siteUrl}/#/leaderboard 에서 이메일 인증 코드(GitHub 계정 불필요) 또는 GitHub 로그인으로 등록 후 \`.rekart-arena.env\` 를 저장소 루트에 저장하도록 안내해 주세요(Windows/macOS/Linux 자동 인식). 업로드를 실행하기 전에는 반드시 저에게 「표준 제출(암호화 없음, 즉시 채점)」과 「하드웨어 암호화 제출(주최측을 포함한 누구도 모델을 열람·복제·전용 불가, 매일 20:00 UTC+8 24시간 주기 일괄 채점)」 중 어떤 방식을 쓸지 먼저 물어보고 확인을 받아 주세요(임의로 기본값을 선택하지 마세요).`,
       ].join("\n"),
     workbench: {
       title: "로컬 제어판 + 3D 리플레이 스튜디오 · 3종 시작 템플릿",
@@ -3304,7 +3304,7 @@ const KO_BUNDLE = Object.freeze({
     ],
     submitGuide: {
       title: "기록은 어떻게 제출하나요? 로컬 AI 도우미에게 맡기세요",
-      body: "「신청 · 순위표」에서 모델 부문 신청 후 업로드 토큰을 저장했다면 명령어를 직접 입력할 필요가 없습니다. 패키징·사전 검증·업로드 절차는 GitHub 저장소(arena/SUBMISSION-GUIDE.md)에 정리되어 있습니다(단계 0 워밍업은 암호화 없이 즉시 채점되는 표준 제출 전용, 하드웨어 암호화는 단계 1부터 선택 가능). 로컬 AI 도우미에 저장소 주소를 넘겨 맡기세요.",
+      body: "「신청 · 순위표」에서 모델 부문 신청 후 업로드 토큰을 저장했다면 명령어를 직접 입력할 필요가 없습니다. 패키징·사전 검증·업로드 절차는 GitHub 저장소(arena/SUBMISSION-GUIDE.md)에 정리되어 있습니다(암호화 없이 즉시 채점되는 표준 제출 또는 매일 20:00 UTC+8 하드웨어 암호화 배치 선택 가능). 로컬 AI 도우미에 저장소 주소를 넘겨 맡기세요.",
       registerLink: "참가 신청 및 업로드 토큰 발급 →",
       securityLink: "모델 보안 및 암호화 검증 보기 →",
       guideLink: "GitHub 제출 가이드 ↗",

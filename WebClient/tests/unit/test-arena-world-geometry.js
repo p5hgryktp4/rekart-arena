@@ -512,7 +512,7 @@ async function main() {
             },
             lapCount: 1,
           },
-          query: { f218: 1.0, f21C: 1.0, f220: 0.6 },
+          query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
           ground: { enabled: true },
           race: { lapCount: 1 },
         },

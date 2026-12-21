@@ -46,7 +46,8 @@ export function precompute(staticGeometry) {
 export function sample(frameState, queries) {
   const pos = frameState.position;
   const fwd = normalize3(frameState.forward);
-  const rgt = normalize3(frameState.right);
+  // Native basis: frameState.right = up x forward points to the kart's LEFT.
+  const lft = normalize3(frameState.right);
   const up = normalize3(frameState.up);
 
   // 1. Centerline projection via queryCourseNearest
@@ -57,8 +58,8 @@ export function sample(frameState, queries) {
     const near = queries.queryCourseNearest(pos);
     if (near && Array.isArray(near.point) && Array.isArray(near.tangent)) {
       const delta = [pos[0] - near.point[0], pos[1] - near.point[1], pos[2] - near.point[2]];
-      lateralOffset = dot3(delta, rgt);
-      headingErr = dot3(near.tangent, rgt);
+      lateralOffset = dot3(delta, lft); // + when kart is left of centerline
+      headingErr = dot3(near.tangent, lft); // + when course bends left ahead
       headingAlign = dot3(near.tangent, fwd);
     }
   } catch {
@@ -67,7 +68,7 @@ export function sample(frameState, queries) {
     headingAlign = 1;
   }
 
-  // 2. 3-ray forward fan (left -30 deg, center 0 deg, right +30 deg)
+  // 2. 3-ray forward fan (left +30 deg around +up, center 0 deg, right -30 deg)
   const rayOrigin = [
     pos[0] + up[0] * 0.6,
     pos[1] + up[1] * 0.6,
@@ -76,15 +77,15 @@ export function sample(frameState, queries) {
   const cos30 = 0.8660254;
   const sin30 = 0.5;
   const dirLeft = normalize3([
-    fwd[0] * cos30 - rgt[0] * sin30,
-    fwd[1] * cos30 - rgt[1] * sin30,
-    fwd[2] * cos30 - rgt[2] * sin30,
+    fwd[0] * cos30 + lft[0] * sin30,
+    fwd[1] * cos30 + lft[1] * sin30,
+    fwd[2] * cos30 + lft[2] * sin30,
   ]);
   const dirCenter = fwd;
   const dirRight = normalize3([
-    fwd[0] * cos30 + rgt[0] * sin30,
-    fwd[1] * cos30 + rgt[1] * sin30,
-    fwd[2] * cos30 + rgt[2] * sin30,
+    fwd[0] * cos30 - lft[0] * sin30,
+    fwd[1] * cos30 - lft[1] * sin30,
+    fwd[2] * cos30 - lft[2] * sin30,
   ]);
 
   const maxRayDist = 40.0;
@@ -103,16 +104,16 @@ export function sample(frameState, queries) {
   }
 
   // 3. Deterministic steering, drift, mini-boost/nitro & V1 Exceed decisions
-  const wallBias = clamp((rightDist - leftDist) / maxRayDist, -1, 1);
-  const steerCmd = headingErr * 1.8 - lateralOffset * 0.06 + wallBias * 0.35;
-  const absSteer = Math.abs(steerCmd);
+  const wallBias = clamp((leftDist - rightDist) / maxRayDist, -1, 1);
+  const steerLeftCmd = headingErr * 1.8 - lateralOffset * 0.06 + wallBias * 0.35;
+  const absSteer = Math.abs(steerLeftCmd);
   const speedKmh = Number(frameState.speedKmh) || 0;
 
   const emergencyBrake = centerDist < 2.2 && speedKmh > 80;
   const wantThrottle = emergencyBrake ? -1.0 : 1.0;
   const wantReverse = emergencyBrake ? 1.0 : -1.0;
-  const wantLeft = steerCmd < -0.06 ? 1.0 : -1.0;
-  const wantRight = steerCmd > 0.06 ? 1.0 : -1.0;
+  const wantLeft = steerLeftCmd > 0.06 ? 1.0 : -1.0;
+  const wantRight = steerLeftCmd < -0.06 ? 1.0 : -1.0;
   const wantDrift = absSteer > 0.42 && speedKmh > 65 && frameState.grounded ? 1.0 : -1.0;
   const wantBoost =
     frameState.miniBoostReady ||

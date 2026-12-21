@@ -978,7 +978,7 @@ function normalizeStartPose(pose) {
   const coordinateFrame = typeof pose.coordinateFrame === "string" && pose.coordinateFrame
     ? pose.coordinateFrame
     : null;
-  return {
+  const out = {
     position,
     orientation,
     velocity,
@@ -989,6 +989,13 @@ function normalizeStartPose(pose) {
     driveAxis: crossAxes(right, up),
     ...(coordinateFrame ? { coordinateFrame } : {}),
   };
+  if (pose.groundSnapCoursePlane === true) {
+    Object.defineProperty(out, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+    });
+  }
+  return out;
 }
 
 /**
@@ -3056,8 +3063,11 @@ export class rekart_physBackend {
         fail("reset-options", "reset(options): immediateRelease and standingGoTemplate are mutually exclusive");
       }
       const skipStartSnap = Boolean(options && options.skipStartSnap === true);
+      const normCustom = customPose ? normalizeStartPose(options.startPose) : null;
       this._startPose = customPose
-        ? normalizeStartPose(options.startPose)
+        ? (skipStartSnap
+          ? normCustom
+          : this._snapStartPoseToTrack(normCustom, options.startPose))
         : (skipStartSnap
           ? this._resolveStartPose()
           : this._snapStartPoseToTrack(this._resolveStartPose(), trackStartPose));
@@ -3163,9 +3173,9 @@ export class rekart_physBackend {
       if (immediateRelease) {
         this._runZeroFrame();
       } else if (standingGoTemplate) {
-        /* Exact `.rkpack` / `v8a_env.c` standing-start GO template: raw
-         * unsnapped `track-start.json` pose + `2ms + 2ms` neutral settle
-         * (`time_ms = 4`, `go_ms = 4`) + two zero-dt course ticks advancing
+        /* Exact `.rkpack` / `v8a_env.c` standing-start GO template: ground-snapped
+         * `track-start.json` pose (when `groundSnapCoursePlane === true`) + `2ms + 2ms`
+         * neutral settle (`time_ms = 4`, `go_ms = 4`) + two zero-dt course ticks advancing
          * `TWO -> ONE -> GO` with zero extra physics substeps so deterministic
          * AI/TAS tapes start at 0-ULP parity with start-boost armed at GO. */
         const savedExtrasProvider = this._extrasProvider;
@@ -3811,11 +3821,21 @@ export class rekart_physBackend {
         };
       }
     }
+    const configuredUseCount = this._kart
+      ? Math.max(0, Math.trunc(Number(this._kart.chargerSystemboosterUseCount) || 0))
+      : 0;
+    const configuredUseTimeMs = this._kart
+      ? Math.max(0, Number(this._kart.chargerSystemUseTime) || 0)
+      : 0;
     let charger = {
       chargerActive: false,
       chargerFc0: 0,
       chargerFc4: 0,
       chargerFbcMs: 0,
+      chargerCooldownMs: 0,
+      chargerUseCount: configuredUseCount,
+      chargerUseTimeMs: configuredUseTimeMs,
+      chargerRemainingMs: 0,
       stepTimeMs: null,
     };
     if (typeof ex.rekart_phys_step_slot_consume_ptr === "function" &&
@@ -3824,12 +3844,33 @@ export class rekart_physBackend {
       if (sFloats >= 8) {
         const sPtr = toU32(ex.rekart_phys_step_slot_consume_ptr());
         const sView = new Float32Array(ex.memory.buffer, sPtr, sFloats);
+        const active = sView[0] !== 0;
+        const fbcMs = Number.isFinite(sView[7]) ? sView[7] : 0;
+        // REKART_PHYS step_wasm_api.c exports `slot_consume.cooldown_ms` at
+        // [8]: the actual granted window `max(1, useTime * fc8)` (so catchup
+        // fc8 1.2/1.4/1.8 yields > static chargerSystemUseTime). Keep this as
+        // the single source for remaining/useTime window telemetry.
+        const cooldownMs = sFloats >= 9 && Number.isFinite(sView[8])
+          ? Math.max(0, Math.trunc(sView[8]))
+          : 0;
+        const stepTimeMs = sFloats >= 13 && Number.isFinite(sView[12]) ? sView[12] : null;
+        const configuredFromCore = sFloats >= 11 && Number.isFinite(sView[10]) && sView[10] >= 0
+          ? Math.max(0, Number(sView[10]))
+          : configuredUseTimeMs;
+        const grantedUseTimeMs = cooldownMs > 0 ? cooldownMs : configuredFromCore;
+        const remainingMs = active && stepTimeMs !== null && fbcMs > stepTimeMs
+          ? Math.max(0, fbcMs - stepTimeMs)
+          : 0;
         charger = {
-          chargerActive: sView[0] !== 0,
+          chargerActive: active,
           chargerFc0: sView[1],
           chargerFc4: sView[2],
-          chargerFbcMs: sView[7],
-          stepTimeMs: sFloats >= 13 ? sView[12] : null,
+          chargerFbcMs: fbcMs,
+          chargerCooldownMs: cooldownMs,
+          chargerUseCount: configuredUseCount,
+          chargerUseTimeMs: grantedUseTimeMs,
+          chargerRemainingMs: remainingMs,
+          stepTimeMs,
         };
       }
     }
@@ -4492,7 +4533,14 @@ export class rekart_physBackend {
           (u32[wireW + 1] >>> 16) !== REKART_PHYS_STEP_SNAPSHOT_VERSION ||
           u32[wireW + 2] !== REKART_PHYS_STEP_SNAPSHOT_V3_FIELD_COUNT ||
           u32[wireW + 3] !== REKART_PHYS_STEP_SNAPSHOT_V3_COMPONENT_COUNT) {
-        throw new PhysicsBackendError("decode", "RKST v3 wire header mismatch in stepFast");
+        const hdrInfo =
+          `magic=0x${(u32[wireW] >>> 0).toString(16)} ` +
+          `abi=${u32[wireW + 1] & 0xffff} ver=${u32[wireW + 1] >>> 16} ` +
+          `fields=${u32[wireW + 2] >>> 0} comps=${u32[wireW + 3] >>> 0}`;
+        throw new PhysicsBackendError(
+          "decode",
+          `RKST v3 wire header mismatch in stepFast (${hdrInfo})`,
+        );
       }
 
       this._stepFrameMaterialized = false;
@@ -6305,14 +6353,14 @@ export class rekart_physBackend {
     const runtime = kart.runtime || {};
     const geom = kart.geometry || {};
     const mass = isFiniteNumber(core.mass) && core.mass > 0 ? core.mass : 100.0;
-    /* Half-width capped at 0.98 m as single source of truth; half-height = 0.7 * f220 (default 0.42 m). */
+    /* Half-width capped at 0.98 m as single source of truth; half-height = 0.7 * f220 (default 0.7 m, f220 = 1.0). */
     const rawHalfWidth = isFiniteNumber(geom.halfWidth) && geom.halfWidth > 0 ? geom.halfWidth : 0.754264;
     const halfWidth = Math.min(0.98, rawHalfWidth);
     const halfLength = isFiniteNumber(geom.halfLength) && geom.halfLength > 0 ? geom.halfLength : 1.095991;
     const queryF220 =
       this._ctx && this._ctx.query && isFiniteNumber(this._ctx.query.f220) && this._ctx.query.f220 > 0
         ? this._ctx.query.f220
-        : 0.6;
+        : 1.0;
     const halfHeight = isFiniteNumber(geom.halfHeight) && geom.halfHeight > 0
       ? geom.halfHeight
       : 0.7 * queryF220;
@@ -6352,6 +6400,46 @@ export class rekart_physBackend {
     const ptr = toU32(ex.rekart_phys_step_slot_consume_ptr());
     const view = new Float32Array(ex.memory.buffer, ptr, floats);
     return view[0] !== 0;
+  }
+
+  /**
+   * Official ChargerSystem state at the last published step: active flag,
+   * charge count, active-window expiry timestamp, core clock (`stepTimeMs`) and
+   * configured use count/time. One read-only source for replay hydration and
+   * telemetry consumers (H1: no second washer of the same state).
+   */
+  chargerTelemetry() {
+    const fx = !this._disposed && this._ex ? this._readPlayFx() : null;
+    if (!fx) {
+      const useCount = this._kart ? (Number(this._kart.chargerSystemboosterUseCount) || 0) : 0;
+      const useTimeMs = this._kart ? (Number(this._kart.chargerSystemUseTime) || 0) : 0;
+      return {
+        chargerActive: false,
+        chargerFc4: 0,
+        chargerFbcMs: 0,
+        chargerCooldownMs: 0,
+        chargerRemainingMs: 0,
+        stepTimeMs: null,
+        chargerUseCount: Math.max(0, Math.trunc(useCount)),
+        chargerUseTimeMs: Math.max(0, useTimeMs),
+      };
+    }
+    const num = (value, fallback = 0) => {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    return {
+      chargerActive: Boolean(fx.chargerActive),
+      chargerFc4: num(fx.chargerFc4),
+      chargerFbcMs: num(fx.chargerFbcMs),
+      chargerCooldownMs: num(fx.chargerCooldownMs),
+      chargerRemainingMs: num(fx.chargerRemainingMs),
+      stepTimeMs: fx.stepTimeMs !== null && fx.stepTimeMs !== undefined && Number.isFinite(Number(fx.stepTimeMs))
+        ? Number(fx.stepTimeMs)
+        : null,
+      chargerUseCount: Math.max(0, Math.trunc(num(fx.chargerUseCount))),
+      chargerUseTimeMs: Math.max(0, num(fx.chargerUseTimeMs)),
+    };
   }
 
   /**
@@ -6799,11 +6887,17 @@ export class rekart_physBackend {
       chargerActive: fx ? Boolean(fx.chargerActive) : false,
       chargerFc4: fx && Number.isFinite(Number(fx.chargerFc4)) ? Number(fx.chargerFc4) : 0,
       chargerFbcMs: fx && Number.isFinite(Number(fx.chargerFbcMs)) ? Number(fx.chargerFbcMs) : 0,
-      stepTimeMs: fx && fx.stepTimeMs !== null && Number.isFinite(Number(fx.stepTimeMs))
+      chargerCooldownMs: fx && Number.isFinite(Number(fx.chargerCooldownMs)) ? Number(fx.chargerCooldownMs) : 0,
+      chargerRemainingMs: fx && Number.isFinite(Number(fx.chargerRemainingMs)) ? Number(fx.chargerRemainingMs) : 0,
+      stepTimeMs: fx && fx.stepTimeMs !== null && fx.stepTimeMs !== undefined && Number.isFinite(Number(fx.stepTimeMs))
         ? Number(fx.stepTimeMs)
         : null,
-      chargerUseCount: this._kart ? (Number(this._kart.chargerSystemboosterUseCount) || 0) : 0,
-      chargerUseTimeMs: this._kart ? (Number(this._kart.chargerSystemUseTime) || 0) : 0,
+      chargerUseCount: fx && Number.isFinite(Number(fx.chargerUseCount))
+        ? Number(fx.chargerUseCount)
+        : (this._kart ? (Number(this._kart.chargerSystemboosterUseCount) || 0) : 0),
+      chargerUseTimeMs: fx && Number.isFinite(Number(fx.chargerUseTimeMs))
+        ? Number(fx.chargerUseTimeMs)
+        : (this._kart ? (Number(this._kart.chargerSystemUseTime) || 0) : 0),
       wallEventFired: c.wallEventFired === true,
       wallContacts: Number(k.wallContacts) || 0,
       surfaceApplied: Number(s.applied) || 0,

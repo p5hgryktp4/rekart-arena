@@ -139,7 +139,7 @@
 | `sampleRateHz` | `number \| null` | 选填 | 固定频率时的名义采样率（Hz，`1000 / stepDtMs`，如 `31.25`、`60`、`62.5`、`100`、`125`）；变步长时为 `null`。 |
 | `durationMs` | `number` | 是 | 录像总时长（毫秒，可为浮点数）。 |
 | `coordinateSpace` | `string` | 是 | `"native"`（原始赛道世界坐标）、`"web-track"`（经 `transform` 居中偏移）或 `"raw-ksv"`。 |
-| `coordinateFrame` | `string` | 是 | `"native"`（右手 Z-up，车头朝 `-Y`、左 `+X`、上 `+Z`，推荐）或 `"web-mirrored"`（旧版 X 轴镜像）。 |
+| `coordinateFrame` | `string` | 是 | `"native"`（默认，原生右手 Z-up 坐标系，`mirrorX: false`，`right = up × forward` 指向车体左侧、`bodyToWorld = [right, -forward, up]` 行列式 `+1`）或 `"web-mirrored"`（旧版 X 轴镜像）。 |
 | `transform` | `object \| null` | 选填 | `{ centerX, centerY, groundZ, mirrorX }`，用于将坐标统一映射到 3D 场景。 |
 | `frameFields` | `string[24]` | 是 | 固定 24 列字段名数组（见第 5 节）。 |
 | `cars` | `Car[1..8]` | 是 | 1 至 8 辆车的元信息、逐帧数组 `frames`，以及可选 `frameEvents`（`ksvx/v1.1` 帧内有序按键事件）。 |

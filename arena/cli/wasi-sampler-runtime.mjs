@@ -100,7 +100,7 @@ export function packArenaOpponentsV1(opponents, outF32) {
     const pos = Array.isArray(opp.position) ? opp.position : [0, 0, 0];
     const ori = Array.isArray(opp.orientation) ? opp.orientation : [1, 0, 0, 0];
     const vel = Array.isArray(opp.velocity) ? opp.velocity : [0, 0, 0];
-    const he = Array.isArray(opp.halfExtents) ? opp.halfExtents : [0.754264, 1.095991, 0.42];
+    const he = Array.isArray(opp.halfExtents) ? opp.halfExtents : [0.754264, 1.095991, 0.7];
     outF32[base + 0] = Number(opp.slotIndex) || 0;
     outF32[base + 1] = Number(pos[0]) || 0;
     outF32[base + 2] = Number(pos[1]) || 0;
@@ -116,7 +116,7 @@ export function packArenaOpponentsV1(opponents, outF32) {
     outF32[base + 12] = Number(opp.lapProgress) || 0;
     outF32[base + 13] = Number(he[0]) || 0.754264;
     outF32[base + 14] = Number(he[1]) || 1.095991;
-    outF32[base + 15] = Number(he[2]) || 0.42;
+    outF32[base + 15] = Number(he[2]) || 0.7;
   }
   return count;
 }

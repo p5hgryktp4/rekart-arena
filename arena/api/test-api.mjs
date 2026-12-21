@@ -6434,7 +6434,275 @@ async function main() {
       );
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction)");
+    // 25. 8-Car Battle Rating Publish API (`POST /v1/judge/[confidential/]battle-results/:board`,
+    //     `GET /v1/judge/confidential/battle-pool/:board`, and `GET /v1/leaderboard?board=battle_*`)
+    {
+      const brOrigin = "https://api.arena.rekart.test";
+      const brKv = createMemoryKv();
+      const stdSecret = "battle-std-runner-secret-0123456789abcdef";
+      const confSecret = "battle-conf-runner-secret-fedcba9876543210";
+      const baseBrEnv = {
+        ARENA_STORE: brKv,
+        SEASON_PHASE: "phase1_live",
+        ENCLAVE_MODE: "sev_snp_live",
+        JUDGE_RUNNER_SECRET: stdSecret,
+        CONFIDENTIAL_JUDGE_SECRET: confSecret,
+      };
+      const prepBrEnv = { ...baseBrEnv, SEASON_PHASE: "phase0_prep" };
+
+      // Health advertises new battle endpoints
+      const brHealth = await (
+        await handleArenaApiRequest(new Request(`${brOrigin}/v1/health`), baseBrEnv)
+      ).json();
+      assert.equal(brHealth.endpoints.judgeBattleResults, "/v1/judge/battle-results/:board");
+      assert.equal(brHealth.confidentialEndpoints.battlePool, "/v1/judge/confidential/battle-pool/:board");
+      assert.equal(brHealth.confidentialEndpoints.battleResults, "/v1/judge/confidential/battle-results/:board");
+
+      // Seed active battle pool (1 standard + 1 confidential)
+      await brKv.put(
+        "battle_pool:phase1_live:battle_single",
+        JSON.stringify({
+          schema: "rekart-arena-battle-pool/v1",
+          phase: "phase1_live",
+          board: "battle_single",
+          updatedAt: "2026-12-21T10:00:00.000Z",
+          slots: {
+            alpha: {
+              teamKey: "alpha",
+              team: "AlphaBot",
+              submissionId: "sub_br_alpha_1",
+              blobId: "sub_br_alpha_1",
+              kartId: "whiteknightxun",
+              privacyMode: "standard",
+              qualifierTimeMs: 91200,
+              tasTag: "AI",
+              decisionStepDtMs: 16,
+              activatedAt: "2026-12-21T09:00:00.000Z",
+            },
+            beta: {
+              teamKey: "beta",
+              team: "BetaTEE",
+              submissionId: "sub_br_beta_1",
+              blobId: "sub_br_beta_1",
+              kartId: "goldenstormbladev1",
+              privacyMode: "confidential",
+              qualifierTimeMs: 90800,
+              tasTag: "AI",
+              decisionStepDtMs: 8,
+              activatedAt: "2026-12-21T09:05:00.000Z",
+            },
+          },
+        })
+      );
+
+      // Strict auth isolation on confidential battle-pool & battle-results
+      const wrongPoolAuth = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-pool/battle_single`, {
+          headers: { Authorization: `Bearer ${stdSecret}` },
+        }),
+        baseBrEnv
+      );
+      assert.equal(wrongPoolAuth.status, 401);
+
+      const confPoolResp = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-pool/battle_single`, {
+          headers: { Authorization: `Bearer ${confSecret}` },
+        }),
+        baseBrEnv
+      );
+      assert.equal(confPoolResp.status, 200);
+      const confPoolDoc = await confPoolResp.json();
+      assert.equal(confPoolDoc.count, 2);
+      assert.equal(
+        confPoolDoc.entries.find((e) => e.teamKey === "beta").envelopeUrl,
+        "/v1/judge/confidential/submissions/sub_br_beta_1/envelope"
+      );
+      assert.equal(
+        confPoolDoc.entries.find((e) => e.teamKey === "alpha").packageUrl,
+        "/v1/judge/submissions/sub_br_alpha_1/package"
+      );
+
+      // Stage 0 phase gate fails closed with 503 BATTLE_BOARD_NOT_OPEN_YET
+      const prepPost = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/battle-results/battle_single`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${stdSecret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            entries: [
+              { team: "alpha", rating: 1520 },
+              { team: "beta", rating: 1480 },
+            ],
+          }),
+        }),
+        prepBrEnv
+      );
+      assert.equal(prepPost.status, 503);
+      assert.equal((await prepPost.json()).code, "BATTLE_BOARD_NOT_OPEN_YET");
+
+      // Auth separation: confidential secret rejected on standard route and vice versa
+      const crossStd = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ entries: [{ team: "alpha", rating: 1510 }, { team: "beta", rating: 1490 }] }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(crossStd.status, 401);
+      const crossConf = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ entries: [{ team: "alpha", rating: 1510 }, { team: "beta", rating: 1490 }] }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(crossConf.status, 401);
+
+      // Reject invalid board / <2 entries / duplicate team / wins > matches
+      const badBoard = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/battle-results/single_tt`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ entries: [{ team: "alpha", rating: 1510 }, { team: "beta", rating: 1490 }] }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(badBoard.status, 400);
+      assert.equal((await badBoard.json()).code, "INVALID_BOARD");
+
+      const dupTeam = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ entries: [{ team: "Alpha", rating: 1510 }, { team: "alpha", rating: 1490 }] }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(dupTeam.status, 400);
+      assert.equal((await dupTeam.json()).code, "DUPLICATE_TEAM");
+
+      const badWins = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            entries: [
+              { team: "alpha", rating: 1520, matches: 2, wins: 3 },
+              { team: "beta", rating: 1480, matches: 2, wins: 0 },
+            ],
+          }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(badWins.status, 400);
+      assert.equal((await badWins.json()).code, "INVALID_WINS");
+
+      // Publish daily batch #1 via confidential channel (auto-enriches submissionId/kartId/decisionStepDtMs from battle pool)
+      const batch1Payload = {
+        batchId: "2026-12-21T12:00:00Z-r4",
+        rounds: 4,
+        runnerId: "sev-snp-cvm-01",
+        evaluatedAt: "2026-12-21T12:04:00.000Z",
+        entries: [
+          { team: "alpha", rating: 1476.4, ratingBefore: 1500, matchesDelta: 4, winsDelta: 1 },
+          { team: "beta", rating: 1523.6, ratingBefore: 1500, matchesDelta: 4, winsDelta: 3 },
+        ],
+      };
+      const postBatch1 = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify(batch1Payload),
+        }),
+        baseBrEnv
+      );
+      assert.equal(postBatch1.status, 200);
+      const batch1Doc = await postBatch1.json();
+      assert.equal(batch1Doc.ok, true);
+      assert.equal(batch1Doc.idempotent, false);
+      assert.equal(batch1Doc.count, 2);
+      assert.deepEqual(
+        batch1Doc.entries.map((e) => [e.rank, e.team, e.rating, e.ratingDelta, e.matches, e.wins, e.submissionId, e.decisionStepDtMs, e.kartId]),
+        [
+          [1, "BetaTEE", 1524, 23.6, 4, 3, "sub_br_beta_1", 8, "goldenstormbladev1"],
+          [2, "AlphaBot", 1476, -23.6, 4, 1, "sub_br_alpha_1", 16, "whiteknightxun"],
+        ]
+      );
+
+      // Re-posting identical batchId is idempotent (no double-counted matches/wins)
+      const dupBatch1 = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/confidential/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${confSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify(batch1Payload),
+        }),
+        baseBrEnv
+      );
+      assert.equal(dupBatch1.status, 200);
+      const dupBatch1Doc = await dupBatch1.json();
+      assert.equal(dupBatch1Doc.idempotent, true);
+      assert.equal(dupBatch1Doc.entries[0].matches, 4);
+
+      // Public GET /v1/leaderboard?board=battle_single serves ratings DESC & filters TAS out cleanly
+      const pubBattleLb = await (
+        await handleArenaApiRequest(new Request(`${brOrigin}/v1/leaderboard?board=battle_single`), baseBrEnv)
+      ).json();
+      assert.equal(pubBattleLb.ok, true);
+      assert.equal(pubBattleLb.count, 2);
+      assert.equal(pubBattleLb.lastBatchId, "2026-12-21T12:00:00Z-r4");
+      assert.deepEqual(
+        pubBattleLb.entries.map((e) => [e.rank, e.tier, e.team, e.rating, e.tasTag, e.decisionStepDtMs]),
+        [
+          [1, "challenger", "BetaTEE", 1524, "AI", 8],
+          [2, "challenger", "AlphaBot", 1476, "AI", 16],
+        ]
+      );
+      const pubBattleTasOnly = await (
+        await handleArenaApiRequest(new Request(`${brOrigin}/v1/leaderboard?board=battle_single&tas=tas`), baseBrEnv)
+      ).json();
+      assert.equal(pubBattleTasOnly.count, 0);
+
+      // Upcoming battle pool automatically hides both raced slots once they land on the battle leaderboard!
+      const pubPoolAfter = await (
+        await handleArenaApiRequest(new Request(`${brOrigin}/v1/battle-pool/battle_single`), baseBrEnv)
+      ).json();
+      assert.equal(pubPoolAfter.totalActiveSlots, 2);
+      assert.equal(pubPoolAfter.count, 0);
+
+      // Subsequent batch #2 via standard judge route merges a 3rd team & accumulates deltas cleanly
+      const postBatch2 = await handleArenaApiRequest(
+        new Request(`${brOrigin}/v1/judge/battle-results/battle_single`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${stdSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            batchId: "2026-12-22T12:00:00Z-r4",
+            rounds: 4,
+            entries: [
+              { team: "gamma", rating: 1560.2, ratingDelta: 60.2, matches: 4, wins: 3, kartId: "whiteknightxun", decisionStepDtMs: 8 },
+              { team: "alpha", rating: 1502.0, ratingDelta: 25.6, matchesDelta: 4, winsDelta: 2 },
+            ],
+          }),
+        }),
+        baseBrEnv
+      );
+      assert.equal(postBatch2.status, 200);
+      const batch2Doc = await postBatch2.json();
+      assert.equal(batch2Doc.count, 3);
+      assert.deepEqual(
+        batch2Doc.entries.map((e) => [e.rank, e.team, e.rating, e.matches, e.wins]),
+        [
+          [1, "gamma", 1560, 4, 3],
+          [2, "BetaTEE", 1524, 4, 3],
+          [3, "AlphaBot", 1502, 8, 3],
+        ]
+      );
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish & leaderboard API)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

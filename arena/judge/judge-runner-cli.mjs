@@ -195,7 +195,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
   return { kartId: "demo_kart", spec: defaults.demoKart };
 }
 
-function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = false } = {}) {
+function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = true } = {}) {
   const trackIds = resolveBoardTrackIds(board, trackId);
   if (trackIds.length === 0) {
     throw new Error(`Empty track pool resolved for board "${board}"`);
@@ -354,7 +354,7 @@ export async function evaluateLocalStandardJob({
       trackId: job.trackId || null,
       packDir,
       allowSynthetic,
-      nativeCoordinates: isNativeTas,
+      nativeCoordinates: true,
     });
     kartLoaded = loadKartSpecFromPack({ packDir, kartId });
   } catch (err) {

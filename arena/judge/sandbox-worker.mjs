@@ -695,13 +695,17 @@ function createBuiltinPolicy(policyName, params = {}) {
             20
           );
         }
-        const dx = (nearest && Array.isArray(nearest.point) ? nearest.point[0] : 0) - frame.position[0];
+        const pt = nearest && Array.isArray(nearest.point) ? nearest.point : frame.position;
+        const dx = (Number(pt[0]) || 0) - (Number(frame.position[0]) || 0);
+        const dy = (Number(pt[1]) || 0) - (Number(frame.position[1]) || 0);
+        const dz = (Number(pt[2]) || 0) - (Number(frame.position[2]) || 0);
         let mask = BITS.UP;
-        // When facing -Y with right=[+1,0,0], dx > 0 means target is to the right.
-        const right = Array.isArray(frame.right) ? frame.right : [1, 0, 0];
-        const lateralErr = dx * right[0];
-        if (lateralErr > 0.35) mask |= BITS.RIGHT;
-        else if (lateralErr < -0.35) mask |= BITS.LEFT;
+        // Native basis: frame.right = up x forward points to the kart's LEFT
+        // (bodyToWorld = [right, -forward, up], det = +1), so +dot(delta, right) means steer LEFT.
+        const leftAxis = Array.isArray(frame.right) ? frame.right : [1, 0, 0];
+        const lateralErrLeft = dx * leftAxis[0] + dy * leftAxis[1] + dz * leftAxis[2];
+        if (lateralErrLeft > 0.35) mask |= BITS.LEFT;
+        else if (lateralErrLeft < -0.35) mask |= BITS.RIGHT;
         return mask;
       };
 

@@ -175,7 +175,7 @@ export function buildPerturbedStartPose(
     right[2], -forward[2], up[2],
   ];
 
-  return {
+  const out = {
     ...baseStartPose,
     position,
     orientation,
@@ -185,6 +185,14 @@ export function buildPerturbedStartPose(
     bodyToWorld,
     velocity: [0, 0, 0],
   };
+  if (baseStartPose.groundSnapCoursePlane === true) {
+    Object.defineProperty(out, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return out;
 }
 
 function normalizeMaskArray(input) {

@@ -1,11 +1,20 @@
 {
   "schema": "rekart-engine-releases/v1",
   "current": {
-    "releasedAt": "2026-12-19",
+    "releasedAt": "2026-12-21",
     "wasmSha256": "3a3dbbf4a351450e11bba21839bf1f6fc973de6a98c8d4c7e5882cdbfb187aff",
     "bytes": 296118
   },
   "history": [
+    {
+      "version": "2026.12.3",
+      "date": "2026-12-21",
+      "summary": {
+        "zh": "正式开赛（阶段 1）同步发布：全链路默认切至官方原生坐标系与原始基向量、对齐 query.f220=1.0 与 0-ULP 起跑线贴齐、新增 RKEX 车型扩展块与 RKOB v3 活动路面/8 车对抗 GPU 内核、移除多余的 CTRL 剥离并补齐 8 车对抗赛评分写回接口。",
+        "en": "Stage 1 launch release: defaulted the full Arena stack to official native coordinates and raw basis vectors, aligned query.f220=1.0 and 0-ULP start-line snap, added RKEX kart-extension chunks plus RKOB v3 movable surfaces and 8-car multiplayer GPU kernels, removed the legacy CTRL-strip workaround, and added the 8-car battle rating publish API.",
+        "ko": "단계 1 정식 개막 릴리스: 전체 아레나 파이프라인을 공식 네이티브 좌표계와 원본 기저 벡터로 기본 통일하고 query.f220=1.0 및 0-ULP 출발선 스냅을 정렬했으며, RKEX 카트 확장 청크·RKOB v3 이동 노면·8인 대결 GPU 커널을 추가하고 기존 CTRL 제거 우회를 삭제하며 8인 대결 레이팅 게시 API를 완비했습니다."
+      }
+    },
     {
       "version": "2026.12.2",
       "date": "2026-12-19",

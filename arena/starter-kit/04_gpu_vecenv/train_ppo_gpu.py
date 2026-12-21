@@ -95,6 +95,7 @@ def build_lidar_1d_obs(env: ArenaGpuEnv, frames: np.ndarray) -> np.ndarray:
         return out
 
     fwd = _norm3(frames["forward"], (0.0, 1.0, 0.0))
+    # Native basis: frames["right"] = up x forward points to the kart's LEFT (lateral_speed = dot(v, right) is +left).
     rgt = _norm3(frames["right"], (1.0, 0.0, 0.0))
     up = _norm3(frames["up"], (0.0, 0.0, 1.0))
 
