@@ -81,6 +81,10 @@ async function testGpuReleasesManifestAlignment() {
   assert.equal(wasmSha, engineRel.current.wasmSha256);
   assert.ok(manifest.platforms["darwin-arm64-metal"]);
   assert.ok(manifest.platforms["linux-x86_64-cuda"]);
+  const cudaArchs = manifest.platforms["linux-x86_64-cuda"].cudaArchitectures || [];
+  for (const reqSm of ["sm_75", "sm_80", "sm_86", "sm_89", "sm_90", "sm_100", "sm_103", "sm_120"]) {
+    assert.ok(cudaArchs.includes(reqSm), `gpu-releases.json linux-x86_64-cuda missing ${reqSm}`);
+  }
   assert.equal(detectPlatformId("darwin", "arm64"), "darwin-arm64-metal");
   assert.equal(detectPlatformId("linux", "x64"), "linux-x86_64-cuda");
   assert.equal(detectPlatformId("win32", "x64"), null);

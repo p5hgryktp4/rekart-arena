@@ -30,11 +30,12 @@ EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>"
 JUDGE_DISPATCH_REPO = "p5hgryktp4/rekart-arena-ops"
 # Public Cloudflare Turnstile site key (matches TURNSTILE_SECRET_KEY widget):
 TURNSTILE_SITE_KEY = "0x4AAAAAAGorKk2fSSv5_rk4"
-# Optional public CDN base URL for `ARENA_MEDIA_R2` once enabled (e.g. "https://media.arena.rekart.racing"):
-# MEDIA_PUBLIC_BASE_URL = "https://media.arena.rekart.racing"
+# Public CDN base URL for `ARENA_MEDIA_R2` (`rekart-arena-media` custom domain):
+MEDIA_PUBLIC_BASE_URL = "https://media.arena.rekart.racing"
 
 [triggers]
-# Drain pending highlight notifications from KV outbox every minute (isolated subrequest budget).
+# 1-minute Cloudflare Cron: drains pending highlight notifications from KV outbox AND fires exact
+# UTC+8 daily GitHub repository_dispatch events (20:00 confidential, 20:05 battle) with KV dedup.
 crons = ["* * * * *"]
 
 # Optional PRIVATE R2 storage for zero-RAM / zero-CPU direct binary uploads up to 64 MiB (both standard ZIPs & TEE ciphertexts).
@@ -64,6 +65,6 @@ crons = ["* * * * *"]
 #   2. Attach a public custom domain (e.g. media.arena.rekart.racing) or let Worker stream via /v1/replays/:id/:kind
 #   3. Uncomment [[r2_buckets]] below, run `wrangler secret put REPLAY_PUBLISHER_SECRET`, and deploy.
 #
-# [[r2_buckets]]
-# binding = "ARENA_MEDIA_R2"
-# bucket_name = "rekart-arena-media"
+[[r2_buckets]]
+binding = "ARENA_MEDIA_R2"
+bucket_name = "rekart-arena-media"

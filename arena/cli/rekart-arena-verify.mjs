@@ -1955,10 +1955,10 @@ export async function verifySubmission(targetPath, opts = {}) {
       standingStart: true,
     });
 
-    const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 100;
-    const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 45;
+    const HOST_IPC_HARD_KILL_CEILING_MS = ciTimingTolerance ? 500 : 150;
+    const EXTREME_SINGLE_STEP_HANG_MS = ciTimingTolerance ? 2000 : 120;
     const effectiveE2eHardKillMs = ciTimingTolerance
-      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS, 50)
+      ? Math.max(ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS, 100)
       : ARENA_LIMITS.MAX_E2E_STEP_HARD_KILL_MS;
     const policyIo = onnxAudit.summary;
 
@@ -2103,7 +2103,7 @@ export async function verifySubmission(targetPath, opts = {}) {
           if (activeModelRunner) modelTimesMs.push(modelMs);
           e2eTimesMs.push(e2eMs);
 
-          // Unified E2E single-step hard kill (Route A: 15 ms @ 16 ms step)
+          // Unified E2E single-step hard kill (Route A: 60 ms @ 16 ms step)
           if (checkLatency && e2eMs > effectiveE2eHardKillMs) {
             e2eHardKillHits += 1;
             if (

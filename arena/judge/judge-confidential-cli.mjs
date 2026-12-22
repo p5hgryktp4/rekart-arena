@@ -2019,8 +2019,8 @@ export async function evaluateConfidentialPlaintextInMemory({
       concurrency,
       maxSteps,
       kart: kartLoaded.spec,
-      exportKsv: Boolean(exportReplays),
-      exportKsvx: Boolean(exportReplays),
+      exportKsv: Boolean(exportReplays) && !ARENA_BATTLE_BOARD_KEYS.has(String(job.board || "")),
+      exportKsvx: Boolean(exportReplays) && !ARENA_BATTLE_BOARD_KEYS.has(String(job.board || "")),
     });
   } catch (err) {
     return {
@@ -2077,9 +2077,10 @@ export async function evaluateConfidentialPlaintextInMemory({
     },
     ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
   };
-  const packedReplays = passed && exportReplays
-    ? packJudgeTrackReplays(ttRes.trackReplays || [])
-    : [];
+  const packedReplays =
+    passed && exportReplays && !ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))
+      ? packJudgeTrackReplays(ttRes.trackReplays || [])
+      : [];
   Object.defineProperty(evalOut, "_packedReplays", {
     value: packedReplays,
     enumerable: false,

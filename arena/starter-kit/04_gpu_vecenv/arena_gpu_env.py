@@ -1,7 +1,8 @@
 """
 ReKart Arena — 0-ULP GPU Vectorized Physics & Geometry Environment.
 
-Supports Apple Silicon Metal (`darwin-arm64-metal`) and NVIDIA CUDA (`linux-x86_64-cuda`)
+Supports Apple Silicon Metal (`darwin-arm64-metal`), NVIDIA CUDA (`linux-x86_64-cuda`),
+and official 0-ULP multithreaded Native CPU (`cpu`, pthread pool inside `librekart_phys_rl.so`)
 via prebuilt stripped binaries installed by `rekart-arena gpu-install` (or local dev builds).
 
 Arena Contract Guarantees:
@@ -586,8 +587,8 @@ def load_byoa_vehicle_spec(
 
 def _detect_backend(backend: str) -> str:
     if backend != "auto":
-        if backend not in ("metal", "cuda"):
-            raise ValueError(f"Unsupported backend={backend!r}; expected 'auto', 'metal', or 'cuda'")
+        if backend not in ("metal", "cuda", "cpu"):
+            raise ValueError(f"Unsupported backend={backend!r}; expected 'auto', 'metal', 'cuda', or 'cpu'")
         return backend
     return "metal" if platform.system() == "Darwin" else "cuda"
 
@@ -630,9 +631,34 @@ def resolve_gpu_runtime_paths(
     runtime_dir: Optional[str | Path] = None,
 ) -> Dict[str, Path]:
     """Locate `librekart_phys_rl.so` + Metal/CUDA backend binary (cache, env, or dev tree)."""
+    native_name = "librekart_phys_rl.so"
+    if backend == "cpu":
+        plat_id = "darwin-arm64-metal" if platform.system() == "Darwin" else "linux-x86_64-cuda"
+        candidates: List[Path] = []
+        if runtime_dir is not None:
+            candidates.append(Path(runtime_dir).expanduser().resolve())
+        env_dir = os.environ.get("REKART_ARENA_GPU_DIR", "").strip()
+        if env_dir:
+            candidates.append(Path(env_dir).expanduser().resolve())
+        for base in candidates:
+            nat = base / native_name
+            if nat.is_file():
+                return {"native": nat, "gpu": nat}
+        dev_nat = REPO_ROOT / "ai" / "native" / native_name
+        if dev_nat.is_file():
+            return {"native": dev_nat, "gpu": dev_nat}
+        cached = _default_cache_dir(plat_id)
+        if cached is not None:
+            nat = cached / native_name
+            if nat.is_file():
+                return {"native": nat, "gpu": nat}
+        raise FileNotFoundError(
+            f"ReKart Arena native runtime ({plat_id}/{native_name}) not found. "
+            f"Install via `node arena/cli/rekart-arena.mjs gpu-install` or set REKART_ARENA_GPU_DIR."
+        )
+
     plat_id = "darwin-arm64-metal" if backend == "metal" else "linux-x86_64-cuda"
     gpu_lib_name = "librekart_gpu_metal.dylib" if backend == "metal" else "librekart_gpu_cuda_f64native.so"
-    native_name = "librekart_phys_rl.so"
 
     # Prefer explicit runtime_dir / env override, then local source build, then cached release.
     candidates: List[Path] = []
@@ -789,6 +815,7 @@ class ArenaGpuEnv:
         use_split: bool = False,
         use_graph: bool = True,
         device_id: int = 0,
+        num_threads: int = 0,
         rolling_spawn: bool = False,
         kart_specs: Optional[Sequence[Optional[RlKartSpec]]] = None,
         exceed_configs: Optional[Sequence[Optional[RlExceedConfig]]] = None,
@@ -804,6 +831,7 @@ class ArenaGpuEnv:
         self.use_split = bool(use_split)
         self.use_graph = bool(use_graph)
         self.device_id = int(device_id)
+        self.num_threads = int(num_threads)
         self.step_flags = RK_GPU_STEP_FLAG_RAW_BOOST_KEY
         if not auto_grant_nitro:
             self.step_flags |= RK_GPU_STEP_FLAG_SKIP_AUTO_GRANT_NITRO
@@ -812,7 +840,7 @@ class ArenaGpuEnv:
 
         self.runtime_paths = resolve_gpu_runtime_paths(self.backend, runtime_dir=runtime_dir)
         self.native = _bind_native_rl(self.runtime_paths["native"])
-        self.gpu = ctypes.CDLL(str(self.runtime_paths["gpu"]))
+        self.gpu = self.native if self.backend == "cpu" else ctypes.CDLL(str(self.runtime_paths["gpu"]))
         self.ctx: Optional[int] = None
 
         rc = self.native.rl_load_track(str(Path(rkpack_path).resolve()).encode("utf-8"))
@@ -830,6 +858,20 @@ class ArenaGpuEnv:
                 raise RuntimeError("rk_metal_create failed")
             self.hdr_bytes = int(self.gpu.rk_metal_sizeof_track_header())
             self.env_bytes = int(self.gpu.rk_metal_sizeof_env_state())
+        elif self.backend == "cpu":
+            if not hasattr(self.gpu, "rk_cpu_create"):
+                raise RuntimeError(
+                    "Loaded librekart_phys_rl.so does not expose rk_cpu_* symbols. "
+                    "Upgrade the runtime via `node arena/cli/rekart-arena.mjs gpu-install --force`."
+                )
+            self._bind_cpu()
+            self._verify_abi_cpu()
+            self.ctx = self.gpu.rk_cpu_create(self.num_threads)
+            if not self.ctx:
+                raise RuntimeError("rk_cpu_create failed")
+            self.num_threads = int(self.gpu.rk_cpu_get_num_threads(self.ctx))
+            self.hdr_bytes = int(self.gpu.rk_cpu_sizeof_track_header())
+            self.env_bytes = int(self.gpu.rk_cpu_sizeof_env_state())
         else:
             self._bind_cuda()
             self._verify_abi_cuda()
@@ -839,7 +881,7 @@ class ArenaGpuEnv:
             self.hdr_bytes = int(self.gpu.rk_cuda_sizeof_track_header())
             self.env_bytes = int(self.gpu.rk_cuda_sizeof_env_state())
 
-        # Export track from CPU host and upload to GPU in one contiguous blob.
+        # Export track from CPU host and upload to backend in one contiguous blob.
         hdr_buf = (ctypes.c_uint8 * self.hdr_bytes)()
         blob_ptr = ctypes.c_void_p()
         blob_bytes = ctypes.c_uint32(0)
@@ -850,21 +892,25 @@ class ArenaGpuEnv:
         try:
             if self.backend == "metal":
                 rc = self.gpu.rk_metal_load_track(self.ctx, hdr_buf, blob_ptr, blob_bytes.value)
+            elif self.backend == "cpu":
+                rc = self.gpu.rk_cpu_load_track(self.ctx, hdr_buf, blob_ptr, blob_bytes.value)
             else:
                 rc = self.gpu.rk_cuda_load_track(self.ctx, hdr_buf, blob_ptr, blob_bytes.value)
             if rc != 0:
                 self.close()
-                raise RuntimeError(f"gpu load_track failed: rc={rc}")
+                raise RuntimeError(f"{self.backend} load_track failed: rc={rc}")
         finally:
             self.native.rl_free_gpu_blob(blob_ptr)
 
         if self.backend == "metal":
             rc = self.gpu.rk_metal_alloc_envs(self.ctx, self.n_envs, 1)
+        elif self.backend == "cpu":
+            rc = self.gpu.rk_cpu_alloc_envs(self.ctx, self.n_envs, 1)
         else:
             rc = self.gpu.rk_cuda_alloc_envs(self.ctx, self.n_envs, 1)
         if rc != 0:
             self.close()
-            raise RuntimeError(f"gpu alloc_envs failed: rc={rc}")
+            raise RuntimeError(f"{self.backend} alloc_envs failed: rc={rc}")
 
         self.blob_bytes = int(blob_bytes.value)
         self._host_envs = np.zeros((self.n_envs, self.env_bytes), dtype=np.uint8)
@@ -883,6 +929,19 @@ class ArenaGpuEnv:
                 (ctypes.c_uint8 * (self.n_envs * STEP_INPUT_DTYPE.itemsize)).from_address(in_addr)
             ).view(STEP_INPUT_DTYPE)
             self._metal_frames_view = np.ctypeslib.as_array(
+                (ctypes.c_uint8 * (self.n_envs * ARENA_PUBLIC_FRAME_DTYPE.itemsize)).from_address(fr_addr)
+            ).view(ARENA_PUBLIC_FRAME_DTYPE)
+        elif self.backend == "cpu":
+            envs_addr = self.gpu.rk_cpu_get_envs_ptr(self.ctx)
+            in_addr = self.gpu.rk_cpu_get_inputs_ptr(self.ctx)
+            fr_addr = self.gpu.rk_cpu_get_arena_frames_ptr(self.ctx)
+            self._cpu_envs_view = np.ctypeslib.as_array(
+                (ctypes.c_uint8 * (self.n_envs * self.env_bytes)).from_address(envs_addr)
+            ).reshape(self.n_envs, self.env_bytes)
+            self._cpu_inputs_view = np.ctypeslib.as_array(
+                (ctypes.c_uint8 * (self.n_envs * STEP_INPUT_DTYPE.itemsize)).from_address(in_addr)
+            ).view(STEP_INPUT_DTYPE)
+            self._cpu_frames_view = np.ctypeslib.as_array(
                 (ctypes.c_uint8 * (self.n_envs * ARENA_PUBLIC_FRAME_DTYPE.itemsize)).from_address(fr_addr)
             ).view(ARENA_PUBLIC_FRAME_DTYPE)
 
@@ -1060,6 +1119,82 @@ class ArenaGpuEnv:
             if got != exp:
                 raise RuntimeError(f"CUDA ABI mismatch for {name}: library={got} != python={exp}")
 
+    def _bind_cpu(self) -> None:
+        g = self.gpu
+        g.rk_cpu_create.argtypes = [ctypes.c_int32]
+        g.rk_cpu_create.restype = ctypes.c_void_p
+        g.rk_cpu_destroy.argtypes = [ctypes.c_void_p]
+        g.rk_cpu_set_num_threads.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+        g.rk_cpu_set_num_threads.restype = ctypes.c_int32
+        g.rk_cpu_get_num_threads.argtypes = [ctypes.c_void_p]
+        g.rk_cpu_get_num_threads.restype = ctypes.c_int32
+        g.rk_cpu_load_track.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        g.rk_cpu_load_track.restype = ctypes.c_int32
+        g.rk_cpu_alloc_envs.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+        g.rk_cpu_alloc_envs.restype = ctypes.c_int32
+        g.rk_cpu_upload_envs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        g.rk_cpu_upload_envs.restype = ctypes.c_int32
+        g.rk_cpu_download_envs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        g.rk_cpu_download_envs.restype = ctypes.c_int32
+        g.rk_cpu_upload_inputs.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        g.rk_cpu_upload_inputs.restype = ctypes.c_int32
+        g.rk_cpu_get_envs_ptr.argtypes = [ctypes.c_void_p]
+        g.rk_cpu_get_envs_ptr.restype = ctypes.c_void_p
+        g.rk_cpu_get_inputs_ptr.argtypes = [ctypes.c_void_p]
+        g.rk_cpu_get_inputs_ptr.restype = ctypes.c_void_p
+        g.rk_cpu_get_arena_frames_ptr.argtypes = [ctypes.c_void_p]
+        g.rk_cpu_get_arena_frames_ptr.restype = ctypes.c_void_p
+        g.rk_cpu_step_batch.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32]
+        g.rk_cpu_step_batch.restype = ctypes.c_int32
+        g.rk_cpu_pack_arena_public_frames.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        g.rk_cpu_pack_arena_public_frames.restype = ctypes.c_int32
+        g.rk_cpu_query_rays_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.c_float, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        g.rk_cpu_query_rays_batch.restype = ctypes.c_int32
+        g.rk_cpu_query_heightfield_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.c_float, ctypes.c_float, ctypes.c_uint32,
+            ctypes.c_float, ctypes.c_float, ctypes.c_void_p,
+        ]
+        g.rk_cpu_query_heightfield_batch.restype = ctypes.c_int32
+        g.rk_cpu_query_nearest_point_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_float, ctypes.c_void_p,
+        ]
+        g.rk_cpu_query_nearest_point_batch.restype = ctypes.c_int32
+        g.rk_cpu_query_course_nearest_batch.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        g.rk_cpu_query_course_nearest_batch.restype = ctypes.c_int32
+        for fn in (
+            "rk_cpu_arena_abi_version",
+            "rk_cpu_sizeof_track_header",
+            "rk_cpu_sizeof_env_state",
+            "rk_cpu_sizeof_step_input",
+            "rk_cpu_sizeof_arena_public_frame",
+            "rk_cpu_sizeof_arena_ray_hit",
+            "rk_cpu_sizeof_arena_height_hit",
+            "rk_cpu_sizeof_arena_nearest_hit",
+            "rk_cpu_sizeof_arena_course_hit",
+        ):
+            getattr(g, fn).restype = ctypes.c_uint32
+
+    def _verify_abi_cpu(self) -> None:
+        g = self.gpu
+        checks = [
+            ("arena_abi_version", int(g.rk_cpu_arena_abi_version()), ARENA_ABI_VERSION),
+            ("sizeof_step_input", int(g.rk_cpu_sizeof_step_input()), STEP_INPUT_DTYPE.itemsize),
+            ("sizeof_arena_public_frame", int(g.rk_cpu_sizeof_arena_public_frame()), ARENA_PUBLIC_FRAME_DTYPE.itemsize),
+            ("sizeof_arena_ray_hit", int(g.rk_cpu_sizeof_arena_ray_hit()), ARENA_RAY_HIT_DTYPE.itemsize),
+            ("sizeof_arena_height_hit", int(g.rk_cpu_sizeof_arena_height_hit()), ARENA_HEIGHT_HIT_DTYPE.itemsize),
+            ("sizeof_arena_nearest_hit", int(g.rk_cpu_sizeof_arena_nearest_hit()), ARENA_NEAREST_HIT_DTYPE.itemsize),
+            ("sizeof_arena_course_hit", int(g.rk_cpu_sizeof_arena_course_hit()), ARENA_COURSE_HIT_DTYPE.itemsize),
+        ]
+        for name, got, exp in checks:
+            if got != exp:
+                raise RuntimeError(f"CPU ABI mismatch for {name}: library={got} != python={exp}")
+
     def _require_open(self) -> None:
         if not getattr(self, "ctx", None):
             raise RuntimeError("ArenaGpuEnv is closed")
@@ -1095,9 +1230,14 @@ class ArenaGpuEnv:
         self._metal_envs_view = None
         self._metal_inputs_view = None
         self._metal_frames_view = None
+        self._cpu_envs_view = None
+        self._cpu_inputs_view = None
+        self._cpu_frames_view = None
         if getattr(self, "ctx", None):
             if self.backend == "metal":
                 self.gpu.rk_metal_destroy(self.ctx)
+            elif self.backend == "cpu":
+                self.gpu.rk_cpu_destroy(self.ctx)
             else:
                 self.gpu.rk_cuda_destroy(self.ctx)
             self.ctx = None
@@ -1198,6 +1338,10 @@ class ArenaGpuEnv:
             rc = self.gpu.rk_metal_sync_envs_to_soa(self.ctx, self.n_envs)
             if rc != 0:
                 raise RuntimeError(f"rk_metal_sync_envs_to_soa failed: rc={rc}")
+        elif self.backend == "cpu":
+            tpl_n = self._reset_templates.shape[0]
+            for i in idx_list:
+                self._cpu_envs_view[i] = self._reset_templates[i % tpl_n]
         else:
             rc = self.gpu.rk_cuda_download_envs(self.ctx, self._host_envs.ctypes.data, self.n_envs)
             if rc != 0:
@@ -1217,10 +1361,16 @@ class ArenaGpuEnv:
             rc = self.gpu.rk_metal_sync_envs_to_soa(self.ctx, self.n_envs)
             if rc != 0:
                 raise RuntimeError(f"rk_metal_sync_envs_to_soa failed: rc={rc}")
+        elif self.backend == "cpu":
+            self._cpu_envs_view[:] = self._host_envs
         else:
             rc = self.gpu.rk_cuda_upload_envs(self.ctx, self._host_envs.ctypes.data, self.n_envs)
             if rc != 0:
-                raise RuntimeError(f"rk_cuda_upload_envs failed: rc={rc}")
+                raise RuntimeError(
+                    f"rk_cuda_upload_envs failed: rc={rc}. "
+                    f"If running on a newer GPU architecture, update the runtime via "
+                    f"`node arena/cli/rekart-arena.mjs gpu-install --force` or use `backend='cpu'`."
+                )
 
     # --------------------- Stepping (7-bit Arena Control Mask) ---------------------
 
@@ -1257,6 +1407,19 @@ class ArenaGpuEnv:
                 raise RuntimeError(f"rk_metal_pack_arena_public_frames failed: rc={rc}")
             return self._metal_frames_view.copy()
 
+        if self.backend == "cpu":
+            self._cpu_inputs_view["action"] = -1
+            self._cpu_inputs_view["key_bits"] = arr & ARENA_CONTROL_MASK
+            self._cpu_inputs_view["dt_ms"] = dt
+            self._cpu_inputs_view["flags"] = fl
+            rc = self.gpu.rk_cpu_step_batch(self.ctx, self.n_envs, 1 if self.use_split else 0, 0)
+            if rc != 0:
+                raise RuntimeError(f"rk_cpu_step_batch failed: rc={rc}")
+            rc = self.gpu.rk_cpu_pack_arena_public_frames(self.ctx, self.n_envs, dt, None)
+            if rc != 0:
+                raise RuntimeError(f"rk_cpu_pack_arena_public_frames failed: rc={rc}")
+            return self._cpu_frames_view.copy()
+
         self._host_inputs["action"] = -1
         self._host_inputs["key_bits"] = arr & ARENA_CONTROL_MASK
         self._host_inputs["dt_ms"] = dt
@@ -1286,6 +1449,11 @@ class ArenaGpuEnv:
             if rc != 0:
                 raise RuntimeError(f"rk_metal_pack_arena_public_frames failed: rc={rc}")
             return self._metal_frames_view.copy()
+        if self.backend == "cpu":
+            rc = self.gpu.rk_cpu_pack_arena_public_frames(self.ctx, self.n_envs, dt, None)
+            if rc != 0:
+                raise RuntimeError(f"rk_cpu_pack_arena_public_frames failed: rc={rc}")
+            return self._cpu_frames_view.copy()
         rc = self.gpu.rk_cuda_pack_arena_public_frames_host(
             self.ctx, self.n_envs, dt, self._host_frames.ctypes.data
         )
@@ -1388,6 +1556,10 @@ class ArenaGpuEnv:
             rc = self.gpu.rk_metal_query_rays_batch(
                 self.ctx, o.ctypes.data, d.ctypes.data, n, float(max_dist), int(flags), out.ctypes.data
             )
+        elif self.backend == "cpu":
+            rc = self.gpu.rk_cpu_query_rays_batch(
+                self.ctx, o.ctypes.data, d.ctypes.data, n, float(max_dist), int(flags), out.ctypes.data
+            )
         else:
             rc = self.gpu.rk_cuda_query_rays_batch_host(
                 self.ctx, o.ctypes.data, d.ctypes.data, n, float(max_dist), int(flags), out.ctypes.data
@@ -1420,6 +1592,11 @@ class ArenaGpuEnv:
                 self.ctx, p.ctypes.data, n, float(z_ref_offset), float(max_drop),
                 int(flags), float(z_min), float(z_max), out.ctypes.data
             )
+        elif self.backend == "cpu":
+            rc = self.gpu.rk_cpu_query_heightfield_batch(
+                self.ctx, p.ctypes.data, n, float(z_ref_offset), float(max_drop),
+                int(flags), float(z_min), float(z_max), out.ctypes.data
+            )
         else:
             rc = self.gpu.rk_cuda_query_heightfield_batch_host(
                 self.ctx, p.ctypes.data, n, float(z_ref_offset), float(max_drop),
@@ -1448,6 +1625,10 @@ class ArenaGpuEnv:
             rc = self.gpu.rk_metal_query_nearest_point_batch(
                 self.ctx, p.ctypes.data, n, float(max_dist), out.ctypes.data
             )
+        elif self.backend == "cpu":
+            rc = self.gpu.rk_cpu_query_nearest_point_batch(
+                self.ctx, p.ctypes.data, n, float(max_dist), out.ctypes.data
+            )
         else:
             rc = self.gpu.rk_cuda_query_nearest_point_batch_host(
                 self.ctx, p.ctypes.data, n, float(max_dist), out.ctypes.data
@@ -1468,6 +1649,8 @@ class ArenaGpuEnv:
             return out
         if self.backend == "metal":
             rc = self.gpu.rk_metal_query_course_nearest_batch(self.ctx, p.ctypes.data, n, out.ctypes.data)
+        elif self.backend == "cpu":
+            rc = self.gpu.rk_cpu_query_course_nearest_batch(self.ctx, p.ctypes.data, n, out.ctypes.data)
         else:
             rc = self.gpu.rk_cuda_query_course_nearest_batch_host(self.ctx, p.ctypes.data, n, out.ctypes.data)
         if rc != 0:

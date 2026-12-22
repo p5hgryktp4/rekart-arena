@@ -399,8 +399,8 @@ export function sample() {
       assert.ok(hasErrorCode(res, "OBS_BYTES_EXCEEDED"), JSON.stringify(res.errors));
     });
 
-    // 13. Rejection: slow sampler exceeding unified E2E latency cap (5 ms P99 / 15 ms hard kill)
-    await runTest("Rejects slow sampler exceeding unified E2E step latency cap (5ms P99 & 15ms hard kill)", async () => {
+    // 13. Rejection: slow sampler exceeding unified E2E latency cap (5 ms P99 / 60 ms hard kill)
+    await runTest("Rejects slow sampler exceeding unified E2E step latency cap (5ms P99 & 60ms hard kill)", async () => {
       const slowSampler = `
 export function precompute() {}
 export function sample() {
@@ -423,12 +423,12 @@ export function sample() {
         JSON.stringify(res.errors)
       );
 
-      // ~20 ms sampler must explicitly trigger strict 15.0 ms E2E_STEP_HARD_KILL
+      // ~70 ms sampler must explicitly trigger strict 60.0 ms E2E_STEP_HARD_KILL
       const hardKillSampler = `
 export function precompute() {}
 export function sample() {
   const start = performance.now();
-  while (performance.now() - start < 20.0) {}
+  while (performance.now() - start < 70.0) {}
   const obs = new Float32Array(16);
   obs[0] = 1.0;
   return obs;

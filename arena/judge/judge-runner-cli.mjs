@@ -172,7 +172,7 @@ export function resolveBoardTrackIds(board, trackId = null) {
   throw new Error(`Unsupported board key for judge evaluation: "${cleanBoard}"`);
 }
 
-function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
+export function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
   const cleanId = String(kartId || "demo_kart").trim() || "demo_kart";
   if (!VALID_ASSET_ID_RX.test(cleanId) || cleanId.includes("..")) {
     throw new Error(`Invalid kartId "${cleanId}"`);
@@ -196,7 +196,7 @@ function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
   return { kartId: "demo_kart", spec: defaults.demoKart };
 }
 
-function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = true } = {}) {
+export function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = true } = {}) {
   const trackIds = resolveBoardTrackIds(board, trackId);
   if (trackIds.length === 0) {
     throw new Error(`Empty track pool resolved for board "${board}"`);
@@ -380,7 +380,11 @@ export async function evaluateLocalStandardJob({
     };
   }
 
-  // 2. Official Time Trial evaluation (native TAS single-pass OR 10x AI attempts, Hardest-First Fail-Fast)
+  // X-122: battle_* qualification submissions are single-car TT qualifiers;
+  // only real multi-car daily battle matches export & enqueue battle replays.
+  const exportSubmissionReplays = Boolean(exportReplays) && !ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""));
+
+  // 2. Official Time Trial evaluation (single deterministic run per track, Hardest-First Fail-Fast)
   let ttRes;
   try {
     ttRes = await runTimeTrialEvent({
@@ -407,8 +411,8 @@ export async function evaluateLocalStandardJob({
       concurrency,
       maxSteps,
       kart: kartLoaded.spec,
-      exportKsv: Boolean(exportReplays),
-      exportKsvx: Boolean(exportReplays),
+      exportKsv: exportSubmissionReplays,
+      exportKsvx: exportSubmissionReplays,
     });
   } catch (err) {
     return {
@@ -482,7 +486,7 @@ export async function evaluateLocalStandardJob({
     trackResults,
     metrics,
   };
-  const packedReplays = passed && exportReplays
+  const packedReplays = passed && exportSubmissionReplays
     ? packJudgeTrackReplays(ttRes.trackReplays || [])
     : [];
   Object.defineProperty(evalOut, "_packedReplays", {

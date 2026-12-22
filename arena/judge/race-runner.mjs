@@ -40,12 +40,18 @@ import {
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
 import {
+  DRAFT_STATIC_CONFIG,
+  REKART_PHYS_BOOST_FLAG_DRAFT,
+  computeDraftChargeFrac,
   computeStartGridPose,
+  createDraftClock,
+  isControlLocked1C0,
   resetDraftState,
+  resolvePreCollisionSpeedKmh,
+  resolveSymmetricMultiKartCollisions,
   rotMatrixFromSnapshot,
   sortRaceRankings,
   stepDraftState,
-  stepKartPairCollision,
 } from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
 import {
   buildTrackSidecar,
@@ -523,6 +529,7 @@ export function buildKsvxDocFromCarStates({
   engineSha256 = "",
   track = null,
   carStates = [],
+  standings = null,
   stepDtMs = ARENA_STEP_DT_MS,
   boardKey = "",
   tasTag = null,
@@ -543,6 +550,16 @@ export function buildKsvxDocFromCarStates({
       : null;
   const coordinateSpace = activeTransform ? "web-track" : "native";
   const coordinateFrame = activeTransform ? "web-mirrored" : "native";
+
+  const rankByRacerId = new Map();
+  const rankBySlot = new Map();
+  if (Array.isArray(standings)) {
+    for (const s of standings) {
+      if (!s || !Number.isInteger(s.rank) || s.rank < 1) continue;
+      if (s.racerId) rankByRacerId.set(String(s.racerId), s.rank);
+      if (Number.isInteger(s.slotIndex) && s.slotIndex >= 0) rankBySlot.set(s.slotIndex, s.rank);
+    }
+  }
 
   let durationMs = 0;
   const cars = playable.map((c, idx) => {
@@ -611,6 +628,16 @@ export function buildKsvxDocFromCarStates({
       (c.vehicleSpec && c.vehicleSpec.runtime && c.vehicleSpec.runtime.driftMaxGauge) ??
       (c.vehicleSpec && c.vehicleSpec.driftMaxGauge)
     );
+    const carRank =
+      mode === "battle"
+        ? (rankByRacerId.get(String(c.racerId || "")) ??
+          (Number.isInteger(c.slotIndex) ? rankBySlot.get(c.slotIndex) : undefined) ??
+          (Number.isInteger(c.rank) && c.rank >= 1 ? c.rank : null))
+        : null;
+    const carStatus =
+      mode === "battle"
+        ? (c.finished ? "finished" : (c.disqualified ? "retired" : "dnf"))
+        : null;
     return {
       carIndex: idx,
       label: String(c.racerId || c.teamId || `car_${idx}`).slice(0, 64),
@@ -619,6 +646,8 @@ export function buildKsvxDocFromCarStates({
       color: KSVX_CAR_PALETTE[idx % KSVX_CAR_PALETTE.length],
       finished: Boolean(c.finished),
       finishMs,
+      ...(carStatus ? { status: carStatus } : {}),
+      ...(Number.isInteger(carRank) && carRank >= 1 ? { rank: carRank } : {}),
       finalLap: lastTuple ? lastTuple[22] : 0,
       finalLapProgress: c.finished ? 1 : (lastTuple ? lastTuple[23] : 0),
       totalDistance: roundNum(c.distanceMeters, 3),
@@ -672,14 +701,88 @@ export function buildKsvxDocFromCarStates({
   return sanitizeKsvxEgressDoc(checked.normalized);
 }
 
-const BOOST_FLAG_DRAFT_BIT = 1 << 7;
-
 function dot3(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+export const BATTLE_FINISH_COUNTDOWN_MS = 10_000;
+
+function getCarSlotIndex(car, fallback = 0) {
+  if (car && Number.isInteger(car.slotIndex)) return car.slotIndex;
+  if (car && Number.isInteger(car.slot)) return car.slot;
+  return fallback;
+}
+
+function getCarBackend(car) {
+  return (car && car.engine && car.engine.backend) || (car && car.backend) || null;
+}
+
+function replaceLatestRecordedCarFrame(car, nextFrame) {
+  car.currentFrame = nextFrame;
+  if (Array.isArray(car.frames) && car.frames.length > 0) {
+    car.frames[car.frames.length - 1] = nextFrame;
+  }
+  if (Array.isArray(car.publicFrames) && car.publicFrames.length > 0) {
+    car.publicFrames[car.publicFrames.length - 1] = nextFrame;
+  }
+}
+
+function readCarCourseRecord(car) {
+  const b = getCarBackend(car);
+  if (!b || typeof b.courseRecord !== "function") return null;
+  try {
+    if (typeof b.courseRecordBridgeStatus === "function") {
+      const st = b.courseRecordBridgeStatus();
+      if (!st || st.ok !== true || st.runtimeReady !== 1 || st.bound !== true || st.lastStatus !== 0) {
+        return null;
+      }
+      const slot = Number.isInteger(st.boundSlot) ? st.boundSlot : 0;
+      const rec = b.courseRecord(slot);
+      if (rec && rec.valid === 1 && Number.isFinite(rec.totalArc) && Number.isFinite(rec.progress)) {
+        return rec;
+      }
+      return null;
+    }
+    const rec = b.courseRecord(0);
+    if (rec && rec.valid === 1 && Number.isFinite(rec.totalArc) && Number.isFinite(rec.progress)) {
+      return rec;
+    }
+  } catch {}
+  return null;
+}
+
+function isCarCollidable14C(car) {
+  if (!car || car.finished || car.disqualified || !car.rawSnapshot || car.rawSnapshot.released === false) {
+    return false;
+  }
+  if (car.engine && typeof car.engine.isRespawnLocked === "function" && car.engine.isRespawnLocked()) {
+    return false;
+  }
+  if (car.engine && typeof car.engine.getRespawnSnapshot === "function") {
+    const rs = car.engine.getRespawnSnapshot();
+    if (rs && rs.ghosted) return false;
+  }
+  if (car.engine && typeof car.engine.getWarpSnapshot === "function") {
+    const ws = car.engine.getWarpSnapshot();
+    if (ws && ws.flag14C === false) return false;
+  }
+  return true;
+}
+
+function isCarControlLocked1C0(car, raceoverLocked = false) {
+  const warpSequencer = car && car.engine && typeof car.engine.getWarpSnapshot === "function"
+    ? { snapshot: () => car.engine.getWarpSnapshot() }
+    : null;
+  return isControlLocked1C0({
+    warpSequencer,
+    raceoverLocked,
+    snapshot: car ? car.rawSnapshot : null,
+  });
+}
+
 function buildCollideEntity(car) {
   const s = car.rawSnapshot;
+  const backend = getCarBackend(car);
   const m = car.kartMeta || {
     mass: 100.0,
     invMass: 0.01,
@@ -688,6 +791,16 @@ function buildCollideEntity(car) {
     antiCollideBalance: 1.0,
     chargeAntiCollideBalance: 1.0,
   };
+  const kartScale =
+    backend && typeof backend.kartScale === "function"
+      ? backend.kartScale()
+      : null;
+  const f218 = Array.isArray(kartScale) && kartScale.length >= 2 && Number.isFinite(kartScale[0]) && kartScale[0] > 0
+    ? kartScale[0]
+    : 1.0;
+  const f21c = Array.isArray(kartScale) && kartScale.length >= 2 && Number.isFinite(kartScale[1]) && kartScale[1] > 0
+    ? kartScale[1]
+    : 1.0;
   return {
     pos: s.position,
     rot: rotMatrixFromSnapshot(s),
@@ -699,17 +812,17 @@ function buildCollideEntity(car) {
     scaleY: m.halfLength,
     halfX: m.halfWidth,
     halfY: m.halfLength,
-    f218: 1.0,
-    f21c: 1.0,
+    f218,
+    f21c,
     antiCollideBalance: m.antiCollideBalance,
     chargeAntiCollideBalance: m.chargeAntiCollideBalance,
     collidable: 1,
     active: s.released !== false ? 1 : 0,
     team: 0,
     chargerActive: Boolean(
-      car.engine.backend &&
-      typeof car.engine.backend.chargerActive === "function" &&
-      car.engine.backend.chargerActive()
+      backend &&
+      typeof backend.chargerActive === "function" &&
+      backend.chargerActive()
     ),
   };
 }
@@ -816,7 +929,7 @@ async function createConfiguredCarEngine({
                 data: {
                   ...mapped,
                   DRAFT: activeDraftState.active ? 1 : 0,
-                  RESERVED_FLAG_1: BOOST_FLAG_DRAFT_BIT,
+                  RESERVED_FLAG_1: REKART_PHYS_BOOST_FLAG_DRAFT,
                 },
               };
             },
@@ -902,7 +1015,7 @@ async function createConfiguredCarEngine({
   };
 }
 
-function checkCarFinished(frame, distanceMeters, track) {
+export function checkCarFinished(frame, distanceMeters, track) {
   if (frame && frame.finished === true) return true;
   const cond = track && track.finishCondition;
   if (!cond) return false;
@@ -1031,6 +1144,238 @@ function resolveRacerDecisionStepDtMs(racer, physicsStepDtMs = ARENA_PHYSICS_STE
 }
 
 /**
+ * Single-source Arena multi-car post-step physics pipeline shared by both
+ * headless Judge (`runBattleMatch`) and Dashboard/CLI Replay Studio (`recordReplay`).
+ *
+ * Executes in native multiplayer speed-stage tick order:
+ *   2. Symmetric ascending-slot sequential per-pair `rekart_phys` collisions
+ *      (preserving `overlapLatches` on skip gates + dynamic `kartScale` `f218/f21c`)
+ *   3. Post-collision slipstream `Draft` (stable peer slot identity, native-origin
+ *      `createDraftClock`, `flag1C0`, pre-collision speed, and authoritative public
+ *      self-draft fields stamped onto `currentFrame`)
+ *   4. `UpdateRankings` (`courseRecord`) + `CatchupVariant1` (`applyCatchupDelta`)
+ */
+export function stepArenaBattleMultiplayerTick({
+  primaryMp,
+  carStates = [],
+  preCollideSpeedBySlot = null,
+  stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
+  draftClock,
+  onCarFrameUpdated = null,
+} = {}) {
+  if (!primaryMp || !Array.isArray(carStates) || carStates.length < 2) {
+    return { collisionEvents: 0, draftSteps: 0, draftChargingSteps: 0 };
+  }
+
+  draftClock.advance(stepDtMs);
+  const draftNowMs = draftClock.now();
+  const carBySlot = new Map(carStates.map((c, idx) => [getCarSlotIndex(c, idx), c]));
+  const dirtyCars = new Set();
+  let collisionEvents = 0;
+  let draftSteps = 0;
+  let draftChargingSteps = 0;
+
+  // 2. Symmetric sequential per-pair native `rekart_phys.wasm` collisions
+  //    in ascending room-slot order (preserves overlapLatches on skip gates;
+  //    updates each racer's working vel/angvel immediately after each hit).
+  const collideRacers = carStates.map((c, idx) => {
+    c.frameHitIntensity = 0;
+    return {
+      slot: getCarSlotIndex(c, idx),
+      entity: isCarCollidable14C(c) ? buildCollideEntity(c) : null,
+      overlapLatches: c.overlapLatches,
+      prevHitIntensity: 0,
+    };
+  });
+  const colResult = resolveSymmetricMultiKartCollisions(primaryMp, collideRacers, {
+    disablePingScale: true,
+    applyImpulse: (selfSlot, dv, dw) => {
+      const target = carBySlot.get(selfSlot);
+      const backend = getCarBackend(target);
+      if (backend && typeof backend.applyKartImpulse === "function") {
+        backend.applyKartImpulse(dv, dw);
+      }
+    },
+  });
+  collisionEvents += colResult.totalCollisionEvents;
+
+  for (const rRes of colResult.perRacer) {
+    const c = carBySlot.get(rRes.slot);
+    if (!c) continue;
+    if (c.overlapLatches) {
+      for (const lu of rRes.latchUpdates) {
+        if (lu.slot >= 0 && lu.slot < c.overlapLatches.length) {
+          c.overlapLatches[lu.slot] = lu.latchNext;
+        }
+      }
+    }
+    if (!rRes.collided) continue;
+    c.collisionCount = (Number(c.collisionCount) || 0) + rRes.collisionCount;
+    c.frameHitIntensity = rRes.hitIntensity || 0;
+    const backend = getCarBackend(c);
+    const refreshed =
+      backend && typeof backend.snapshot === "function"
+        ? backend.snapshot()
+        : null;
+    const newVel =
+      refreshed && Array.isArray(refreshed.velocity)
+        ? refreshed.velocity.slice()
+        : (rRes.localAfter ? rRes.localAfter.vel.slice() : c.currentFrame.velocity.slice());
+    const newAngVel =
+      refreshed && Array.isArray(refreshed.angularVelocity)
+        ? refreshed.angularVelocity.slice()
+        : (rRes.localAfter ? rRes.localAfter.angvel.slice() : c.currentFrame.angularVelocity.slice());
+    const newSpeed =
+      refreshed && Number.isFinite(refreshed.speed)
+        ? refreshed.speed
+        : Math.hypot(newVel[0], newVel[1], newVel[2]);
+    const updatedFrame = {
+      ...c.currentFrame,
+      velocity: newVel,
+      angularVelocity: newAngVel,
+      forwardSpeed: dot3(newVel, c.currentFrame.forward),
+      lateralSpeed: dot3(newVel, c.currentFrame.right),
+      speedKmh: newSpeed * 3.6,
+    };
+    replaceLatestRecordedCarFrame(c, updatedFrame);
+    dirtyCars.add(c);
+    if (refreshed) {
+      c.rawSnapshot = refreshed;
+    } else if (c.rawSnapshot) {
+      c.rawSnapshot = {
+        ...c.rawSnapshot,
+        velocity: newVel,
+        angularVelocity: newAngVel,
+        speed: newSpeed,
+      };
+    }
+  }
+
+  // 3. Post-collision native slipstream Draft (multiplayer speed stage tick order):
+  //    stable peer slot identity, strict native clock (`createDraftClock`), `flag1C0`,
+  //    and authoritative public self-draft state stamped onto `currentFrame`.
+  for (let i = 0; i < carStates.length; i += 1) {
+    const self = carStates[i];
+    const selfSlot = getCarSlotIndex(self, i);
+    if (!self.draftState) {
+      self.draftState = { active: false, draftActive: false, chargingVisual: false };
+    }
+    if (self.finished || self.disqualified || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
+      self.draftState.active = false;
+      self.draftState.draftActive = false;
+      self.draftState.chargingVisual = false;
+      if (self.currentFrame) {
+        replaceLatestRecordedCarFrame(self, {
+          ...self.currentFrame,
+          draftActive: false,
+          draftChargeFrac: 0,
+          draftHit: false,
+        });
+        dirtyCars.add(self);
+      }
+      continue;
+    }
+    const selfLocked1C0 = isCarControlLocked1C0(self, false);
+    const peers = [];
+    for (let j = 0; j < carStates.length; j += 1) {
+      if (i === j) continue;
+      const other = carStates[j];
+      if (!other.rawSnapshot || !Array.isArray(other.rawSnapshot.position)) continue;
+      if (other.rawSnapshot.released === false || other.finished || other.disqualified) continue;
+      peers.push({
+        slot: getCarSlotIndex(other, j),
+        pos: other.rawSnapshot.position,
+        forward: other.rawSnapshot.forward || [0, -1, 0],
+        interactable: !isCarControlLocked1C0(other, false),
+      });
+    }
+    const selfBackend = getCarBackend(self);
+    const speedKmh =
+      preCollideSpeedBySlot instanceof Map && preCollideSpeedBySlot.has(selfSlot)
+        ? preCollideSpeedBySlot.get(selfSlot)
+        : resolvePreCollisionSpeedKmh(selfBackend, self.rawSnapshot);
+    const draftRes = stepDraftState(
+      self.mp,
+      {
+        pos: self.rawSnapshot.position,
+        speedKmh,
+        isReset: selfLocked1C0,
+        draftTickMs: self.kartMeta ? self.kartMeta.draftTickMs : 0,
+      },
+      peers,
+      draftNowMs,
+      DRAFT_STATIC_CONFIG
+    );
+    self.draftState.active = draftRes.active;
+    self.draftState.draftActive = draftRes.draftActive;
+    self.draftState.chargingVisual = draftRes.chargingVisual;
+    if (draftRes.active) {
+      draftSteps += 1;
+      self.draftActiveSteps = (Number(self.draftActiveSteps) || 0) + 1;
+    }
+    if (draftRes.chargingVisual) {
+      draftChargingSteps += 1;
+      self.draftChargingSteps = (Number(self.draftChargingSteps) || 0) + 1;
+    }
+    const draftChargeFrac = computeDraftChargeFrac(draftRes, draftNowMs);
+    if (self.currentFrame) {
+      replaceLatestRecordedCarFrame(self, {
+        ...self.currentFrame,
+        draftActive: Boolean(draftRes.active),
+        draftChargeFrac,
+        draftHit: Boolean(draftRes.hitThisFrame),
+      });
+      dirtyCars.add(self);
+    }
+  }
+
+  // 4. Native `UpdateRankings` (`courseRecord`) + `CatchupVariant1` (`applyCatchupDelta`)
+  //    when racers carry valid C course records (v5 course blob tracks).
+  const courseRecords = carStates.map((c) => readCarCourseRecord(c));
+  const allHaveValidRecords = courseRecords.every((rec) => rec !== null);
+  if (allHaveValidRecords && carStates.length <= MAX_BATTLE_SLOTS) {
+    const liveEntries = carStates.map((c, idx) => {
+      const rec = courseRecords[idx];
+      return {
+        slotId: getCarSlotIndex(c, idx),
+        finishTimeMs: c.finished && c.finishTimeMs > 0 ? c.finishTimeMs : 0,
+        passCount: c.disqualified ? -1 : rec.counter,
+        sectionIndex: c.disqualified ? 0 : rec.sectionId,
+        segProgress: c.disqualified ? 0 : rec.progress,
+      };
+    });
+    const liveRanks = sortRaceRankings(primaryMp, liveEntries);
+    let leaderIdx = -1;
+    for (let idx = 0; idx < carStates.length; idx += 1) {
+      if (!carStates[idx].disqualified && liveRanks[idx] === 1) {
+        leaderIdx = idx;
+        break;
+      }
+    }
+    if (leaderIdx >= 0) {
+      const leaderArc = courseRecords[leaderIdx].totalArc;
+      for (let idx = 0; idx < carStates.length; idx += 1) {
+        const c = carStates[idx];
+        const backend = getCarBackend(c);
+        if (c.finished || c.disqualified || !backend || typeof backend.applyCatchupDelta !== "function") {
+          continue;
+        }
+        const isLeader = idx === leaderIdx;
+        backend.applyCatchupDelta(leaderArc, courseRecords[idx].totalArc, isLeader, 1);
+      }
+    }
+  }
+
+  if (typeof onCarFrameUpdated === "function") {
+    for (const c of dirtyCars) {
+      onCarFrameUpdated(c);
+    }
+  }
+
+  return { collisionEvents, draftSteps, draftChargingSteps };
+}
+
+/**
  * Execute a multi-car (1..8) lockstep race with 1-Car-1-Sandbox process isolation,
  * unified `8 ms` (`125 Hz`) physics frames + per-car self-chosen decision stride
  * (`decisionStepDtMs` = positive multiple of `8 ms`, default `16 ms` for model submissions),
@@ -1047,6 +1392,7 @@ export async function runBattleMatch({
   stepTimeoutMs = DEFAULT_STEP_TIMEOUT_MS,
   firstStepTimeoutMs = 40,
   initTimeoutMs = 8000,
+  stepConcurrency = null,
   kartsimPath = null,
   kartsimModule = null,
   kart = null,
@@ -1098,7 +1444,7 @@ export async function runBattleMatch({
         slotIndex,
         customStartPose: r.startPose || null,
         fallbackGridPose: gridPoses[i],
-        draftState,
+        draftState: racers.length > 1 ? draftState : null,
         kart: r.kart || kart,
         kartId: r.kartId || (r.kart && r.kart.id) || (kart && kart.id) || null,
         dualBoostAuto: resolveRacerDualBoostAuto(r),
@@ -1138,6 +1484,9 @@ export async function runBattleMatch({
       const initialNormalized = {
         ...initialFrame,
         timeMs: 0,
+        ...(engineId === ARENA_ENGINE_IDS.PRIMARY && racers.length > 1
+          ? { draftActive: false, draftChargeFrac: 0, draftHit: false }
+          : {}),
       };
 
       const halfExtents =
@@ -1169,8 +1518,9 @@ export async function runBattleMatch({
         vehicleSpec,
         halfExtents,
         draftState,
-        overlapLatches: new Uint32Array(racers.length),
+        overlapLatches: new Uint32Array(MAX_BATTLE_SLOTS),
         frameHitIntensity: 0,
+        windowDraftHit: false,
         collisionCount: 0,
         draftActiveSteps: 0,
         draftChargingSteps: 0,
@@ -1196,9 +1546,19 @@ export async function runBattleMatch({
     const enableMultiplayerPhysics = Boolean(
       engineId === ARENA_ENGINE_IDS.PRIMARY && primaryMp && carStates.length > 1
     );
+    const draftClock = createDraftClock();
+    const finishCountdownMs = BATTLE_FINISH_COUNTDOWN_MS;
+    let firstFinishTimeMs = null;
+    let raceoverDeadlineMs = null;
 
     // Lockstep simulation loop at unified physics frame (`stepDtMs`, default 8 ms / 125 Hz)
     // with per-car decision stride (`decisionStride = decisionStepDtMs / stepDtMs`).
+    // Matches native multiplayer speed stage tick order:
+    //   1. local kart update (all active cars step)
+    //   2. kart-kart collision (symmetric ascending-slot sequential per-pair collisions)
+    //   3. `Draft` (stable slot + strict native clock + flag1C0)
+    //   4. `UpdateRankings` (`courseRecord`) + `CatchupVariant1` (`applyCatchupDelta`)
+    //   5. 10s `raceover` finish countdown gate
     for (let stepIdx = 0; stepIdx < maxSteps; stepIdx += 1) {
       const activeCars = carStates.filter((c) => !c.finished && !c.disqualified);
       if (activeCars.length === 0) break;
@@ -1215,96 +1575,53 @@ export async function runBattleMatch({
         halfExtents: c.halfExtents,
       }));
 
-      // Step ONLY active cars due for a decision on this physics frame concurrently (1-Car-1-Sandbox);
-      // non-decision physics frames hold each car's previous 7-bit mask with zero IPC overhead.
+      // Step ONLY active cars due for a decision on this physics frame in bounded
+      // concurrency chunks (default <= 4 workers at once for >4-car battles so an
+      // 8-car container never oversubscribes vCPUs + parent event loop and triggers
+      // false STEP_TIMEOUT DQs). Every car still receives the exact same
+      // pre-step `publicFramesByCar` snapshot for deterministic lockstep parity.
       const decisionCars = activeCars.filter((c) => stepIdx % c.decisionStride === 0);
-      const decisionResults =
-        decisionCars.length > 0
-          ? await Promise.allSettled(
-              decisionCars.map((c) => {
-                const opponents = publicFramesByCar.filter((p) => p.slotIndex !== c.slotIndex);
-                const sub = (c.sandbox && c.sandbox.subscribe) || {};
-                const dynamicWorld =
-                  typeof c.engine.getDynamicWorld === "function"
-                    ? c.engine.getDynamicWorld({
-                        includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
-                        includeMovableSurfaces: sub.movableSurfaces !== false,
-                        includeEventZones: sub.eventZones !== false,
-                        opponents,
-                      })
-                    : null;
-                // Insulate model from underlying physics step by passing its declared decisionStepDtMs
-                const modelFrame = { ...c.currentFrame, stepDtMs: c.decisionStepDtMs };
-                return c.sandbox.step(modelFrame, opponents, dynamicWorld);
-              })
-            )
-          : [];
+      const effectiveStepConcurrency =
+        Number.isFinite(Number(stepConcurrency)) && Number(stepConcurrency) >= 1
+          ? Math.trunc(Number(stepConcurrency))
+          : (carStates.length > 4 ? 4 : Math.max(1, decisionCars.length));
       const decisionOutcomeByCar = new Map();
-      for (let d = 0; d < decisionCars.length; d += 1) {
-        decisionOutcomeByCar.set(decisionCars[d], decisionResults[d]);
-      }
-
-      // Update per-racer slipstream / draft state before physics integration so
-      // `DRAFT` flows directly into `rekart_phys.wasm` via `callerDataProvider`.
-      if (enableMultiplayerPhysics) {
-        const nowBeforeStepMs = stepIdx * stepDtMs;
-        const isCarGhosted = (car) =>
-          Boolean(
-            car &&
-            car.engine &&
-            typeof car.engine.isRespawnLocked === "function" &&
-            car.engine.isRespawnLocked()
-          );
-        for (let i = 0; i < carStates.length; i += 1) {
-          const self = carStates[i];
-          if (self.finished || self.disqualified || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
-            self.draftState.active = false;
-            self.draftState.draftActive = false;
-            self.draftState.chargingVisual = false;
-            continue;
-          }
-          const selfGhosted = isCarGhosted(self);
-          const peers = [];
-          for (let j = 0; j < carStates.length; j += 1) {
-            if (i === j) continue;
-            const other = carStates[j];
-            if (!other.rawSnapshot || !Array.isArray(other.rawSnapshot.position)) continue;
-            peers.push({
-              pos: other.rawSnapshot.position,
-              forward: other.rawSnapshot.forward || [0, -1, 0],
-              interactable:
-                other.rawSnapshot.released !== false &&
-                !other.finished &&
-                !other.disqualified &&
-                !isCarGhosted(other),
-            });
-          }
-          const draftRes = stepDraftState(
-            self.mp,
-            {
-              pos: self.rawSnapshot.position,
-              speedKmh: selfGhosted ? 0 : (Number(self.rawSnapshot.speed) || 0) * 3.6,
-              isReset: selfGhosted,
-              draftTickMs: self.kartMeta ? self.kartMeta.draftTickMs : 0,
-            },
-            peers,
-            nowBeforeStepMs
-          );
-          self.draftState.active = draftRes.active;
-          self.draftState.draftActive = draftRes.draftActive;
-          self.draftState.chargingVisual = draftRes.chargingVisual;
-          if (draftRes.active) {
-            draftSteps += 1;
-            self.draftActiveSteps += 1;
-          }
-          if (draftRes.chargingVisual) {
-            draftChargingSteps += 1;
-            self.draftChargingSteps += 1;
-          }
+      for (let chunkStart = 0; chunkStart < decisionCars.length; chunkStart += effectiveStepConcurrency) {
+        const chunk = decisionCars.slice(chunkStart, chunkStart + effectiveStepConcurrency);
+        const chunkResults = await Promise.allSettled(
+          chunk.map((c) => {
+            const opponents = publicFramesByCar.filter((p) => p.slotIndex !== c.slotIndex);
+            const sub = (c.sandbox && c.sandbox.subscribe) || {};
+            const dynamicWorld =
+              typeof c.engine.getDynamicWorld === "function"
+                ? c.engine.getDynamicWorld({
+                    includeObstacleTriangles: Boolean(sub.dynamicObstacleTriangles),
+                    includeMovableSurfaces: sub.movableSurfaces !== false,
+                    includeEventZones: sub.eventZones !== false,
+                    opponents,
+                  })
+                : null;
+            // Insulate model from underlying physics step by passing its declared decisionStepDtMs
+            // and OR-latching any 8 ms substep slipstream `draftHit` across the decision window.
+            const modelFrame = {
+              ...c.currentFrame,
+              stepDtMs: c.decisionStepDtMs,
+              ...(enableMultiplayerPhysics
+                ? { draftHit: Boolean(c.currentFrame.draftHit || c.windowDraftHit) }
+                : {}),
+            };
+            c.windowDraftHit = false;
+            return c.sandbox.step(modelFrame, opponents, dynamicWorld);
+          })
+        );
+        for (let d = 0; d < chunk.length; d += 1) {
+          decisionOutcomeByCar.set(chunk[d], chunkResults[d]);
         }
       }
 
+      const simTimeMs = (stepIdx + 1) * stepDtMs;
       const steppedThisTick = [];
+      const preCollideSpeedBySlot = enableMultiplayerPhysics ? new Map() : null;
       for (let k = 0; k < activeCars.length; k += 1) {
         const c = activeCars[k];
         let mask = c.lastActionMask;
@@ -1330,10 +1647,12 @@ export async function runBattleMatch({
         }
 
         const nextFrame = c.engine.step(stepDtMs, mask);
-        const simTimeMs = (stepIdx + 1) * stepDtMs;
         const stampedFrame = {
           ...nextFrame,
           timeMs: simTimeMs,
+          ...(enableMultiplayerPhysics
+            ? { draftActive: false, draftChargeFrac: 0, draftHit: false }
+            : {}),
         };
         const dx = stampedFrame.position[0] - c.lastPos[0];
         const dy = stampedFrame.position[1] - c.lastPos[1];
@@ -1346,129 +1665,67 @@ export async function runBattleMatch({
         if (c.engine.backend && typeof c.engine.backend.snapshot === "function") {
           c.rawSnapshot = c.engine.backend.snapshot();
         }
+        if (preCollideSpeedBySlot) {
+          preCollideSpeedBySlot.set(
+            c.slotIndex,
+            resolvePreCollisionSpeedKmh(c.engine.backend, c.rawSnapshot)
+          );
+        }
         steppedThisTick.push(c);
 
         if (checkCarFinished(stampedFrame, c.distanceMeters, activeTrack)) {
           c.finished = true;
           c.finishTimeMs = simTimeMs;
+          if (firstFinishTimeMs === null) {
+            firstFinishTimeMs = simTimeMs;
+            raceoverDeadlineMs = firstFinishTimeMs + finishCountdownMs;
+          }
         }
       }
 
-      // Resolve pairwise native `rekart_phys.wasm` kart-to-kart collisions and inject
-      // impulses directly into each colliding car's active WASM step state.
       if (enableMultiplayerPhysics && steppedThisTick.length > 0) {
-        const n = carStates.length;
-        const dvSums = Array.from({ length: n }, () => [0, 0, 0]);
-        const dwSums = Array.from({ length: n }, () => [0, 0, 0]);
-        const collidedAny = new Uint8Array(n);
-
-        const entities = carStates.map((c) => {
-          c.frameHitIntensity = 0;
-          const activeForCollide =
-            !c.finished &&
-            !c.disqualified &&
-            c.rawSnapshot &&
-            c.rawSnapshot.released !== false &&
-            !(typeof c.engine.isRespawnLocked === "function" && c.engine.isRespawnLocked());
-          return activeForCollide ? buildCollideEntity(c) : null;
+        const tickRes = stepArenaBattleMultiplayerTick({
+          primaryMp,
+          carStates,
+          preCollideSpeedBySlot,
+          stepDtMs,
+          draftClock,
         });
-
-        for (let i = 0; i < n; i += 1) {
-          for (let j = i + 1; j < n; j += 1) {
-            const a = carStates[i];
-            const b = carStates[j];
-            if (!entities[i] || !entities[j]) {
-              a.overlapLatches[j] = 0;
-              b.overlapLatches[i] = 0;
-              continue;
-            }
-            const resA = stepKartPairCollision(primaryMp, entities[i], entities[j], {
-              peerIsAi: 0,
-              overlapLatchPrev: a.overlapLatches[j],
-              prevHitIntensity: a.frameHitIntensity,
-              disablePingScale: 1,
-            });
-            const resB = stepKartPairCollision(primaryMp, entities[j], entities[i], {
-              peerIsAi: 0,
-              overlapLatchPrev: b.overlapLatches[i],
-              prevHitIntensity: b.frameHitIntensity,
-              disablePingScale: 1,
-            });
-            a.overlapLatches[j] = resA.overlapLatchNext;
-            b.overlapLatches[i] = resB.overlapLatchNext;
-            if (resA.collided || resB.collided) {
-              collisionEvents += 1;
-            }
-            if (resA.collided) {
-              collidedAny[i] = 1;
-              a.collisionCount += 1;
-              dvSums[i][0] += resA.dv[0];
-              dvSums[i][1] += resA.dv[1];
-              dvSums[i][2] += resA.dv[2];
-              dwSums[i][0] += resA.dw[0];
-              dwSums[i][1] += resA.dw[1];
-              dwSums[i][2] += resA.dw[2];
-              a.frameHitIntensity = Math.max(a.frameHitIntensity, resA.hitIntensity || 0);
-            }
-            if (resB.collided) {
-              collidedAny[j] = 1;
-              b.collisionCount += 1;
-              dvSums[j][0] += resB.dv[0];
-              dvSums[j][1] += resB.dv[1];
-              dvSums[j][2] += resB.dv[2];
-              dwSums[j][0] += resB.dw[0];
-              dwSums[j][1] += resB.dw[1];
-              dwSums[j][2] += resB.dw[2];
-              b.frameHitIntensity = Math.max(b.frameHitIntensity, resB.hitIntensity || 0);
-            }
+        collisionEvents += tickRes.collisionEvents;
+        draftSteps += tickRes.draftSteps;
+        draftChargingSteps += tickRes.draftChargingSteps;
+        for (const c of steppedThisTick) {
+          if (c.currentFrame && c.currentFrame.draftHit) {
+            c.windowDraftHit = true;
           }
         }
+      }
 
-        for (let i = 0; i < n; i += 1) {
-          if (!collidedAny[i]) continue;
-          const c = carStates[i];
-          if (c.engine.backend && typeof c.engine.backend.applyKartImpulse === "function") {
-            c.engine.backend.applyKartImpulse(dvSums[i], dwSums[i]);
-          }
-          const newVel = [
-            c.currentFrame.velocity[0] + dvSums[i][0],
-            c.currentFrame.velocity[1] + dvSums[i][1],
-            c.currentFrame.velocity[2] + dvSums[i][2],
-          ];
-          const newAngVel = [
-            c.currentFrame.angularVelocity[0] + dwSums[i][0],
-            c.currentFrame.angularVelocity[1] + dwSums[i][1],
-            c.currentFrame.angularVelocity[2] + dwSums[i][2],
-          ];
-          const newSpeed = Math.hypot(newVel[0], newVel[1], newVel[2]);
-          const updatedFrame = {
-            ...c.currentFrame,
-            velocity: newVel,
-            angularVelocity: newAngVel,
-            forwardSpeed: dot3(newVel, c.currentFrame.forward),
-            lateralSpeed: dot3(newVel, c.currentFrame.right),
-            speedKmh: newSpeed * 3.6,
-          };
-          c.currentFrame = updatedFrame;
-          c.frames[c.frames.length - 1] = updatedFrame;
-          if (c.rawSnapshot) {
-            c.rawSnapshot = {
-              ...c.rawSnapshot,
-              velocity: newVel,
-              angularVelocity: newAngVel,
-              speed: newSpeed,
-            };
-          }
-        }
+      // 5. Official 10s `raceover` finish countdown gate after first finisher
+      if (raceoverDeadlineMs !== null && simTimeMs >= raceoverDeadlineMs) {
+        break;
       }
     }
 
     // Build deterministic standings using native `rekart_phys` `sortRaceRankings`
-    // when available (finishers by ascending finishTimeMs, then progress; non-finishers
-    // and disqualified cars below).
+    // preferring authoritative C `courseRecord` (`counter`, `sectionId`,
+    // `progress`) on real tracks and falling back to `distanceMeters` only on
+    // synthetic tracks without a v5 course blob.
     let sorted;
     if (primaryMp && carStates.length <= MAX_BATTLE_SLOTS) {
-      const rankEntries = carStates.map((c) => {
+      const finalCourseRecords = carStates.map((c) => readCarCourseRecord(c));
+      const useCourseRecords = finalCourseRecords.every((rec) => rec !== null);
+      const rankEntries = carStates.map((c, idx) => {
+        if (useCourseRecords) {
+          const rec = finalCourseRecords[idx];
+          return {
+            slotId: c.slotIndex,
+            finishTimeMs: c.finished && c.finishTimeMs > 0 ? c.finishTimeMs : 0,
+            passCount: c.disqualified ? -1 : rec.counter,
+            sectionIndex: c.disqualified ? 0 : rec.sectionId,
+            segProgress: c.disqualified ? 0 : rec.progress,
+          };
+        }
         const distWhole = Math.max(0, Math.floor(c.distanceMeters));
         const distFrac = Math.max(0, c.distanceMeters - distWhole);
         return {
@@ -1539,7 +1796,10 @@ export async function runBattleMatch({
     }
 
     let ratingDeltas = [];
-    if (standings.length >= 2) {
+    const uniqueTeamIds = new Set(
+      standings.map((s) => String((s && s.teamId) || "").trim()).filter(Boolean)
+    );
+    if (standings.length >= 2 && uniqueTeamIds.size >= 2) {
       ratingDeltas = updatePlackettLuceRatings(
         standings.map((s) => ({
           teamId: s.teamId,
@@ -1610,6 +1870,7 @@ export async function runBattleMatch({
         engineSha256: resolvedEngineSha256,
         track: activeTrack,
         carStates,
+        standings,
         stepDtMs,
         boardKey,
         standingStart: effectiveStandingStart,
@@ -1919,7 +2180,7 @@ export async function runTasReplayTrack({
   }
 }
 
-export const OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK = 10;
+export const OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK = 1;
 
 export async function runTimeTrialEvent({
   runId = `tt_${Date.now()}`,
@@ -1927,7 +2188,8 @@ export async function runTimeTrialEvent({
   boardKey = "classic_tt",
   tracks = [],
   racer = { racerId: "solo_bot", teamId: "solo_team", botSpec: { kind: "builtin", policy: "straight" } },
-  attemptsPerTrack = 1,
+  attemptsPerTrack = OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
+  stepTimeoutRetryLimit = 1,
   concurrency = 1,
   stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
   maxSteps = arenaDurationMsToSteps(2880, stepDtMs),
@@ -1941,6 +2203,7 @@ export async function runTimeTrialEvent({
   exportKsvx = false,
   tasProbeConfig = DEFAULT_TAS_PROBE_CONFIG,
   tasThresholds = {},
+  runMatchImpl = null,
 } = {}) {
   assertSupportedArenaEngineId(engineId);
   if (!Array.isArray(tracks) || tracks.length === 0) {
@@ -2198,9 +2461,13 @@ export async function runTimeTrialEvent({
     }
   }
   const cleanAttempts = Math.max(1, Math.trunc(Number(attemptsPerTrack) || 1));
+  const cleanStepTimeoutRetryLimit = Number.isFinite(Number(stepTimeoutRetryLimit))
+    ? Math.max(0, Math.min(3, Math.trunc(Number(stepTimeoutRetryLimit))))
+    : 1;
+  const executeMatch = typeof runMatchImpl === "function" ? runMatchImpl : runBattleMatch;
   const cleanConcurrency = Math.max(1, Math.trunc(Number(concurrency) || 1));
   // Split total concurrency cleanly across tracks and per-track attempts:
-  // single-track 10x runs fan out across attempts; multi-track pools fan out across tracks & attempts.
+  // single-track runs fan out across attempts (if attemptsPerTrack > 1); multi-track pools fan out across tracks.
   const trackConcurrency = Math.min(tracks.length, cleanConcurrency);
   const attemptConcurrency = Math.max(
     1,
@@ -2240,7 +2507,7 @@ export async function runTimeTrialEvent({
           if (attemptIdx >= cleanAttempts) return;
           nextAttempt += 1;
           const subRunId = cleanAttempts > 1 ? `${runId}_t${orderIdx}_a${attemptIdx}` : `${runId}_t${orderIdx}`;
-          const match = await runBattleMatch({
+          const match = await executeMatch({
             runId: subRunId,
             engineId,
             boardKey,
@@ -2299,15 +2566,73 @@ export async function runTimeTrialEvent({
           if (!bestKsv && match.egress.ksvBytes) bestKsv = match.egress.ksvBytes;
           if (!bestKsvx && match.egress.ksvxDoc) bestKsvx = match.egress.ksvxDoc;
         }
-        // Release slower attempt replay payloads immediately so memory stays O(1) across 10x attempts.
+        // Release slower attempt replay payloads immediately so memory stays O(1) across multi-attempt runs.
         attemptOutcomes[attemptIdx] = null;
       }
 
+      // Guard against transient host CPU jitter on single-pass deterministic TT:
+      // retry at most `cleanStepTimeoutRetryLimit` time(s) ONLY when the track failed
+      // specifically with `STEP_TIMEOUT`. Normal finishes and non-timeout failures never retry.
+      let retriesUsed = 0;
+      const initialReason = bestDiag && bestDiag.violation ? bestDiag.violation.code : null;
+      if (
+        bestFinishMs === null &&
+        initialReason === "STEP_TIMEOUT" &&
+        cleanStepTimeoutRetryLimit > 0 &&
+        !isAborted()
+      ) {
+        for (let rIdx = 0; rIdx < cleanStepTimeoutRetryLimit && !isAborted(); rIdx += 1) {
+          retriesUsed += 1;
+          const retryMatch = await executeMatch({
+            runId: `${runId}_t${orderIdx}_retry${retriesUsed}`,
+            engineId,
+            boardKey,
+            track,
+            racers: [racer],
+            maxSteps: effectiveMaxSteps,
+            stepDtMs,
+            stepTimeoutMs,
+            firstStepTimeoutMs,
+            initTimeoutMs,
+            kartsimPath,
+            kartsimModule,
+            kart,
+            exportKsv,
+            exportKsvx,
+            includeTraceDiagnostics: orderIdx === 0,
+          });
+          if (retryMatch && retryMatch.egress && retryMatch.egress.engineSha256) {
+            trackEngineSha256 = retryMatch.egress.engineSha256;
+          }
+          const retryRow = retryMatch && retryMatch.egress && retryMatch.egress.standings[0];
+          const retryDiag = retryMatch && retryMatch.diagnostics && retryMatch.diagnostics.sandboxes[0];
+          const retryFinished = Boolean(retryRow && !retryRow.dnf && Number.isFinite(retryRow.finishTimeMs));
+          attemptResultsMs.push(retryFinished ? retryRow.finishTimeMs : null);
+          if (retryFinished) {
+            bestFinishMs = retryRow.finishTimeMs;
+            bestRow = retryRow;
+            bestDiag = retryDiag;
+            bestKsv = retryMatch.egress.ksvBytes || null;
+            bestKsvx = retryMatch.egress.ksvxDoc || null;
+            if (orderIdx === 0) {
+              nominalDiag = retryDiag || nominalDiag;
+            }
+            break;
+          }
+          if (retryRow) bestRow = retryRow;
+          if (retryDiag) bestDiag = retryDiag;
+          if (!retryDiag || !retryDiag.violation || retryDiag.violation.code !== "STEP_TIMEOUT") {
+            break;
+          }
+        }
+      }
+
+      const totalAttemptsExecuted = cleanAttempts + retriesUsed;
       return {
         finished: bestFinishMs !== null,
         dnf: bestFinishMs === null,
         finishTimeMs: bestFinishMs,
-        attempts: cleanAttempts,
+        attempts: totalAttemptsExecuted,
         reason: bestDiag && bestDiag.violation ? bestDiag.violation.code : (bestFinishMs === null ? "DNF" : null),
         distanceMeters: bestRow ? bestRow.distanceMeters : 0,
         _meta: {
@@ -2319,9 +2644,10 @@ export async function runTimeTrialEvent({
           bestKsvx,
           nominalDiag,
           attemptSummary: {
-            attempts: cleanAttempts,
+            attempts: totalAttemptsExecuted,
             completedAttempts: attemptResultsMs.filter((v) => v !== null).length,
             bestFinishTimeMs: bestFinishMs,
+            ...(retriesUsed > 0 ? { stepTimeoutRetries: retriesUsed } : {}),
           },
         },
       };
@@ -2587,6 +2913,7 @@ export async function runBattleRotationSeries({
   kartsimPath = null,
   kartsimModule = null,
   exportKsv = false,
+  exportKsvx = false,
 } = {}) {
   const rotations = buildSymmetricGridRotations(racers, { roundCount });
   const ratingsByTeam = {};
@@ -2616,6 +2943,7 @@ export async function runBattleRotationSeries({
       kartsimPath,
       kartsimModule,
       exportKsv,
+      exportKsvx,
       ratingsByTeam,
     });
     for (const d of res.egress.ratingDeltas) {
@@ -2623,6 +2951,7 @@ export async function runBattleRotationSeries({
     }
     rounds.push({
       roundIndex: rot.roundIndex,
+      trackId: (res.diagnostics && res.diagnostics.trackId) || (track && (track.id || track.trackId)) || null,
       egress: res.egress,
     });
   }

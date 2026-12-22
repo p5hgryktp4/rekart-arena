@@ -387,7 +387,8 @@ def compare_geometry_queries(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ReKart Arena GPU 0-ULP Parity Verifier")
-    parser.add_argument("--backend", default="auto", choices=["auto", "metal", "cuda"])
+    parser.add_argument("--backend", default="auto", choices=["auto", "metal", "cuda", "cpu"])
+    parser.add_argument("--threads", type=int, default=0, help="Worker threads for --backend cpu (0 = auto)")
     parser.add_argument("--runtime-dir", default=None)
     parser.add_argument("--pack", default=None, help="Optional BYOA pack dir (defaults to --demo)")
     parser.add_argument("--track", default=None, help="Track ID inside --pack")
@@ -440,6 +441,7 @@ def main() -> None:
             backend=args.backend,
             runtime_dir=args.runtime_dir,
             dt_ms=dt_ms,
+            num_threads=args.threads,
             auto_grant_nitro=True,
             arena_obs_clock=True,
         ) as env:
@@ -636,6 +638,7 @@ def main() -> None:
             backend=args.backend,
             runtime_dir=args.runtime_dir,
             dt_ms=dt_ms,
+            num_threads=args.threads,
             auto_grant_nitro=True,
             arena_obs_clock=True,
             use_split=True,
@@ -687,6 +690,7 @@ def main() -> None:
                     backend=args.backend,
                     runtime_dir=args.runtime_dir,
                     dt_ms=dt_ms,
+                    num_threads=args.threads,
                     kart_specs=[demo_ks] * 520,
                 )
                 fr_big = big_env.get_public_frames()

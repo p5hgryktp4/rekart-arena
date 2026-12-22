@@ -120,12 +120,20 @@ async function main() {
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const ex = instance.exports;
 
+  const REQUIRE_ASSETS =
+    process.argv.includes("--require-assets") || process.env.REKART_REQUIRE_ASSETS === "1";
   let passed = 0;
+  let skipped = 0;
   const failures = [];
 
   async function test(name, fn) {
     try {
-      await fn();
+      const result = await fn();
+      if (result === "skip") {
+        skipped += 1;
+        console.log(`SKIP ${name}`);
+        return;
+      }
       passed += 1;
       console.log(`PASS ${name}`);
     } catch (error) {
@@ -1527,11 +1535,17 @@ async function main() {
   });
 
   await test("12-legacy authored surface set remains 2/12 (no fabrication)", () => {
-    if (!fs.existsSync(TRACKS_PATH) || !fs.existsSync(SURFACES_PATH)) {
-      return "skip";
+    let tracks;
+    let surfaces;
+    try {
+      tracks = JSON.parse(fs.readFileSync(TRACKS_PATH, "utf8"));
+      surfaces = JSON.parse(fs.readFileSync(SURFACES_PATH, "utf8"));
+    } catch (err) {
+      if (!REQUIRE_ASSETS && err && (err.code === "ENOENT" || err.code === "EPERM" || err.code === "EACCES")) {
+        return "skip";
+      }
+      throw err;
     }
-    const tracks = JSON.parse(fs.readFileSync(TRACKS_PATH, "utf8"));
-    const surfaces = JSON.parse(fs.readFileSync(SURFACES_PATH, "utf8"));
     const allPlayable = Object.keys(tracks.tracks);
     assert.equal(allPlayable.length, 443, "443 playable tracks");
     const playable = new Set(allPlayable.filter(

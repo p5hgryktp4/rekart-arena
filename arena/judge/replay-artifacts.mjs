@@ -32,7 +32,8 @@ import {
 } from "./race-runner.mjs";
 import { sanitizeKsvxEgressDoc } from "./whitelist-egress.mjs";
 
-export const MAX_REPLAY_KSVX_GZIP_BYTES = 4 * 1024 * 1024; // 4 MiB gzipped per track
+export const MAX_REPLAY_KSVX_GZIP_BYTES = 4 * 1024 * 1024; // 4 MiB gzipped per track (single-car TT)
+export const MAX_BATTLE_REPLAY_KSVX_GZIP_BYTES = 16 * 1024 * 1024; // 16 MiB gzipped per 8-car battle match
 export const MAX_REPLAY_KSVX_JSON_BYTES = 16 * 1024 * 1024; // 16 MiB uncompressed per track
 export const MAX_CUMULATIVE_KSVX_JSON_BYTES = 48 * 1024 * 1024; // 48 MiB total across container frame (gzip-bomb cap)
 export const MAX_REPLAY_KSV_BYTES = 1 * 1024 * 1024; // 1 MiB raw .ksv per track
@@ -399,6 +400,211 @@ export async function uploadJudgeTrackReplays({
     summaries.push({
       replayId: String(body.replayId || ""),
       trackId: item.trackId,
+      finishTimeMs: item.finishTimeMs,
+      ksvxSha256: item.ksvxSha256,
+      ksvxBytes: item.ksvxBytes,
+      ksvxGzipBytes: item.ksvxGzipBytes,
+      ksvSha256: item.ksvSha256 || null,
+      ksvBytes: item.ksvBytes || 0,
+    });
+  }
+  return summaries;
+}
+
+const VALID_BATTLE_MATCH_ID_RX = /^[A-Za-z0-9._-]{1,48}$/;
+
+function pickBattleChampionCar(cars = []) {
+  if (!Array.isArray(cars) || cars.length === 0) return {};
+  const byRank = cars
+    .filter((c) => c && Number.isInteger(c.rank) && c.rank >= 1)
+    .sort((a, b) => a.rank - b.rank);
+  if (byRank.length > 0) return byRank[0];
+  const finished = cars
+    .filter((c) => c && c.finished && Number.isFinite(Number(c.finishMs)) && Number(c.finishMs) > 0)
+    .sort((a, b) => Number(a.finishMs) - Number(b.finishMs));
+  if (finished.length > 0) return finished[0];
+  return cars[0];
+}
+
+/**
+ * Sanitize, compress, and hash multi-car daily battle match replays (`X-122`).
+ * Fail-closed rejects any single-car or non-battle `.ksvx` document so TT
+ * qualification artifacts can never masquerade as multi-car battle replays.
+ */
+export function packJudgeBattleReplays(battleMatches = [], { maxMatches = 64 } = {}) {
+  if (!Array.isArray(battleMatches) || battleMatches.length === 0) {
+    return [];
+  }
+  const packed = [];
+  const seenKeys = new Set();
+  const cap = Math.min(battleMatches.length, Math.max(1, Math.min(64, Math.trunc(Number(maxMatches) || 64))));
+  for (let i = 0; i < cap; i += 1) {
+    const item = battleMatches[i];
+    if (!item || !item.ksvxDoc) continue;
+
+    const cleanKsvx = sanitizeKsvxEgressDoc(item.ksvxDoc);
+    if (!cleanKsvx) continue;
+    if (cleanKsvx.mode !== "battle" || !Array.isArray(cleanKsvx.cars) || cleanKsvx.cars.length < 2) {
+      throw new Error(
+        `replay-artifacts: battle replay "${item.matchId || i}" must have mode="battle" and >= 2 cars (got mode="${cleanKsvx.mode}", cars=${Array.isArray(cleanKsvx.cars) ? cleanKsvx.cars.length : 0})`
+      );
+    }
+
+    const matchId = String(item.matchId || `m${i + 1}`).trim();
+    if (!VALID_BATTLE_MATCH_ID_RX.test(matchId) || matchId.includes("..")) {
+      throw new Error(`replay-artifacts: invalid battle matchId "${matchId}"`);
+    }
+    const dedupeKey = `${matchId}:${cleanKsvx.trackId}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const ksvxJsonBuf = Buffer.from(JSON.stringify(cleanKsvx), "utf8");
+    const ksvxGzipBuf = zlib.gzipSync(ksvxJsonBuf, { level: 6 });
+    if (ksvxGzipBuf.byteLength > MAX_BATTLE_REPLAY_KSVX_GZIP_BYTES) {
+      throw new Error(
+        `replay-artifacts: battle match "${matchId}" gzipped .ksvx (${ksvxGzipBuf.byteLength} B) exceeds ${MAX_BATTLE_REPLAY_KSVX_GZIP_BYTES} B limit`
+      );
+    }
+
+    let ksvBuf = null;
+    const rawKsv = toUint8Array(item.ksvBytes);
+    if (rawKsv && rawKsv.byteLength > 0) {
+      if (rawKsv.byteLength > MAX_REPLAY_KSV_BYTES) {
+        throw new Error(
+          `replay-artifacts: battle match "${matchId}" .ksv (${rawKsv.byteLength} B) exceeds ${MAX_REPLAY_KSV_BYTES} B limit`
+        );
+      }
+      assertStrictKsvBytes(rawKsv, cleanKsvx.trackId);
+      ksvBuf = Buffer.from(rawKsv);
+    }
+
+    const championCar = pickBattleChampionCar(cleanKsvx.cars);
+    const championTeam = String(
+      item.championTeam || championCar.team || championCar.label || "battle-field"
+    ).trim().slice(0, 64) || "battle-field";
+    const participants = Array.isArray(item.participants) && item.participants.length > 0
+      ? [...new Set(item.participants.map((p) => String(p || "").trim().slice(0, 64)).filter(Boolean))].slice(0, 8)
+      : [...new Set(cleanKsvx.cars.map((c) => String((c && (c.team || c.label)) || "").trim().slice(0, 64)).filter(Boolean))].slice(0, 8);
+    const finishTimeMs =
+      Number.isFinite(Number(item.finishTimeMs)) && Number(item.finishTimeMs) > 0
+        ? Math.round(Number(item.finishTimeMs))
+        : (Number.isFinite(Number(championCar.finishMs)) && Number(championCar.finishMs) > 0
+          ? Math.round(Number(championCar.finishMs))
+          : Math.round(Number(cleanKsvx.durationMs) || 0));
+    const roundNumber =
+      Number.isInteger(Number(item.roundNumber)) && Number(item.roundNumber) >= 1
+        ? Number(item.roundNumber)
+        : null;
+
+    packed.push({
+      matchId,
+      roundNumber,
+      trackId: cleanKsvx.trackId,
+      racerCount: cleanKsvx.cars.length,
+      championTeam,
+      participants,
+      engineId: cleanKsvx.engineId,
+      engineSha256: cleanKsvx.engineSha256 || "",
+      kartId: String(championCar.kartId || "demo_kart"),
+      laps: Number(cleanKsvx.laps) || 1,
+      stepDtMs: Number(cleanKsvx.stepDtMs) || 16,
+      durationMs: Math.round(Number(cleanKsvx.durationMs) || finishTimeMs),
+      finishTimeMs,
+      frameCount: Array.isArray(championCar.frames) ? championCar.frames.length : 0,
+      ksvxSha256: sha256Hex(ksvxJsonBuf),
+      ksvxGzipSha256: sha256Hex(ksvxGzipBuf),
+      ksvxBytes: ksvxJsonBuf.byteLength,
+      ksvxGzipBytes: ksvxGzipBuf.byteLength,
+      ksvxGzipBase64: ksvxGzipBuf.toString("base64"),
+      ...(ksvBuf
+        ? {
+            ksvSha256: sha256Hex(ksvBuf),
+            ksvBytes: ksvBuf.byteLength,
+            ksvBase64: ksvBuf.toString("base64"),
+          }
+        : {
+            ksvSha256: null,
+            ksvBytes: 0,
+            ksvBase64: null,
+          }),
+    });
+  }
+  return packed;
+}
+
+/**
+ * Upload packed multi-car battle replays out-of-band to the gateway battle replay staging
+ * endpoint (`POST /v1/judge/[confidential/]battle-replays/:board`), returning compact
+ * verified artifact summaries ready for `POST /v1/judge/[confidential/]battle-results/:board`.
+ */
+export async function uploadJudgeBattleReplays({
+  baseUrl,
+  battleReplaysUrl,
+  batchId,
+  authHeaders,
+  packedReplays = [],
+  fetchImpl = globalThis.fetch,
+  withRequestInit = (init) => init,
+} = {}) {
+  if (!battleReplaysUrl || !batchId || !Array.isArray(packedReplays) || packedReplays.length === 0) {
+    return [];
+  }
+  const base = String(baseUrl || "").trim().replace(/\/+$/, "");
+  const summaries = [];
+  for (const item of packedReplays) {
+    const res = await fetchImpl(
+      `${base}${battleReplaysUrl}`,
+      withRequestInit({
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          batchId,
+          matchId: item.matchId,
+          ...(item.roundNumber !== null && item.roundNumber !== undefined ? { roundNumber: item.roundNumber } : {}),
+          trackId: item.trackId,
+          racerCount: item.racerCount,
+          championTeam: item.championTeam,
+          participants: item.participants,
+          engineId: item.engineId,
+          engineSha256: item.engineSha256,
+          kartId: item.kartId,
+          laps: item.laps,
+          stepDtMs: item.stepDtMs,
+          durationMs: item.durationMs,
+          finishTimeMs: item.finishTimeMs,
+          frameCount: item.frameCount,
+          ksvxSha256: item.ksvxSha256,
+          ksvxGzipSha256: item.ksvxGzipSha256,
+          ksvxBytes: item.ksvxBytes,
+          ksvxGzipBytes: item.ksvxGzipBytes,
+          ksvxGzipBase64: item.ksvxGzipBase64,
+          ...(item.ksvBase64
+            ? {
+                ksvSha256: item.ksvSha256,
+                ksvBytes: item.ksvBytes,
+                ksvBase64: item.ksvBase64,
+              }
+            : {}),
+        }),
+      }),
+    );
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || !body.ok) {
+      throw new Error(
+        `replay-artifacts: battle upload failed for match "${item.matchId}" track "${item.trackId}" (HTTP ${res.status}): ${JSON.stringify(body)}`
+      );
+    }
+    summaries.push({
+      replayId: String(body.replayId || ""),
+      matchId: item.matchId,
+      ...(item.roundNumber !== null && item.roundNumber !== undefined ? { roundNumber: item.roundNumber } : {}),
+      trackId: item.trackId,
+      racerCount: item.racerCount,
+      team: item.championTeam,
+      kartId: item.kartId,
       finishTimeMs: item.finishTimeMs,
       ksvxSha256: item.ksvxSha256,
       ksvxBytes: item.ksvxBytes,

@@ -1557,8 +1557,125 @@ export async function createSession() {
   sbEng.dispose();
   sbEngFull.dispose();
 
+  // Gen-12 ChargerSystem + CatchupVariant1 tier-3 (`fc8 = 1.8`):
+  //   - `stepFast` and `forceFullStep` must expose `chargerActive`, `chargerRemainingMs`, `chargerCount` at 0-ULP.
+  //   - `chargerTelemetry()` / `aiTelemetry()` must keep `chargerConfiguredUseTimeMs === 3000`
+  //     (while `chargerUseTimeMs === 5400` preserves X-119 granted-window telemetry),
+  //     and `buildObsV8aVs` must normalize `ego[34]` by static `3000` up to `1.8` (matching CUDA `rk_cuda_pack_v8a_hud_kernel`).
+  const obsBuilderPath = path.join(WEBCLIENT, "public", "engine", "ai-obs-builder.js");
+  const obsMod = fs.existsSync(obsBuilderPath)
+    ? await import(pathToFileURL(obsBuilderPath).href)
+    : null;
+  const makeChargerEngine = () =>
+    arenaMod.createArenaEngine({
+      engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: wasmSha,
+      backendContext: {
+        purpose: "product",
+        wasmBytes,
+        sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+        expected: { sha256: wasmSha },
+        kart: {
+          id: "demo_charger_xun",
+          core: demoKart.core,
+          runtime: {
+            ...demoKart.runtime,
+            normalBoosterTimeMs: 160,
+            chargerEligible: true,
+            chargerSystemboosterUseCount: 4,
+            chargerSystemUseTime: 3000,
+          },
+          geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+        },
+        track: {
+          id: "arena_floor_charger_duration_scale",
+          ktkzBytes: floor.ktkzBytes,
+          sidecarBytes: floor.sidecarBytes,
+          railBlobBytes,
+          startPose,
+        },
+        query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+        ground: { enabled: true },
+        race: { lapCount: 2 },
+      },
+    });
+  const chFast = await makeChargerEngine();
+  const chFull = await makeChargerEngine();
+  await chFast.init({ stepDtMs: 8 });
+  await chFull.init({ stepDtMs: 8 });
+  chFast.reset({ immediateRelease: true });
+  chFull.reset({ immediateRelease: true });
+  assert.strictEqual(chFast.backend.applyCatchupDelta(800, 0, false, 1), true);
+  assert.strictEqual(chFull.backend.applyCatchupDelta(800, 0, false, 1), true);
+
+  // Fire 4 normal boosters to walk charger count 0 -> 1 -> 2 -> 3 -> active (5400 ms under 1.8x duration scale)
+  let chFireFast = null;
+  let chFireFull = null;
+  for (let cycle = 1; cycle <= 4; cycle += 1) {
+    chFast.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+    chFull.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+    const gFast = chFast.step(8, bits.UP);
+    const gFull = chFull.step(8, bits.UP, { forceFullStep: true });
+    assert.strictEqual(gFast.nitroSlots, 1);
+    assert.strictEqual(gFull.nitroSlots, 1);
+    chFireFast = chFast.step(8, bits.UP | bits.CTRL);
+    chFireFull = chFull.step(8, bits.UP | bits.CTRL, { forceFullStep: true });
+    assert.strictEqual(chFireFast.chargerActive, chFireFull.chargerActive);
+    assert.strictEqual(chFireFast.chargerCount, chFireFull.chargerCount);
+    assert.strictEqual(chFireFast.chargerRemainingMs, chFireFull.chargerRemainingMs);
+    if (cycle < 4) {
+      assert.strictEqual(chFireFast.chargerActive, false, `booster ${cycle}/4 must keep chargerActive=false`);
+      assert.strictEqual(chFireFast.chargerCount, cycle, `booster ${cycle}/4 must increment chargerCount to ${cycle}`);
+      if (obsMod) {
+        const midEgo = new Float32Array(193);
+        obsMod.buildObsV8aVs({
+          obsSnapshot: chFull.backend.snapshot(),
+          obsTelemetry: chFull.backend.aiTelemetry(),
+          outEgo: midEgo,
+        });
+        near(midEgo[32], cycle / 4.0, 1e-6, `booster ${cycle}/4 ego[32]`);
+        assert.strictEqual(midEgo[33], 0.0);
+        assert.strictEqual(midEgo[34], 0.0);
+      }
+      // Let 160ms booster expire before next nitro activation
+      for (let w = 0; w < 25; w += 1) {
+        const wf = chFast.step(8, bits.UP);
+        const wfl = chFull.step(8, bits.UP, { forceFullStep: true });
+        assert.strictEqual(wf.chargerCount, wfl.chargerCount);
+      }
+    }
+  }
+  assert.strictEqual(chFireFast.chargerActive, true, "4th nitro activation on Gen-12 kart must activate ChargerSystem");
+  assert.strictEqual(chFireFast.chargerCount, 0, "4th nitro activation resets fc4 to 0 when fbb engages");
+  assert.strictEqual(
+    chFireFast.chargerRemainingMs,
+    chFireFull.chargerRemainingMs,
+    "stepFast chargerRemainingMs must match forceFullStep 0-ULP"
+  );
+  assert.ok(
+    chFireFast.chargerRemainingMs >= 5392 && chFireFast.chargerRemainingMs <= 5400,
+    `fc8=1.8 * 3000ms must grant 5400ms charger window, got ${chFireFast.chargerRemainingMs}`
+  );
+  const chTelem = chFull.backend.aiTelemetry();
+  assert.strictEqual(chTelem.chargerConfiguredUseTimeMs, 3000, "static configured use_time_ms must stay 3000");
+  assert.strictEqual(chTelem.chargerUseTimeMs, 5400, "granted window telemetry must stay 5400 for Replay Theater");
+  if (obsMod) {
+    const egoOut = new Float32Array(193);
+    obsMod.buildObsV8aVs({
+      obsSnapshot: chFull.backend.snapshot(),
+      obsTelemetry: chTelem,
+      outEgo: egoOut,
+    });
+    assert.strictEqual(egoOut[32], 0.0, "ego[32] = fc4(0) / useCount(4) once fbb activates");
+    assert.strictEqual(egoOut[33], 1.0, "ego[33] = chargerActive");
+    near(egoOut[34], chFireFull.chargerRemainingMs / 3000.0, 1e-5, "ego[34] normalized by static 3000ms up to 1.8");
+    assert.ok(egoOut[34] > 1.79 && egoOut[34] <= 1.800001, `ego[34] under fc8=1.8 must not clamp at 1.5, got ${egoOut[34]}`);
+  }
+  chFast.dispose();
+  chFull.dispose();
+
   console.log(
-    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext + t_{i-1} obstacle clock + standing-GO startBoost + queries + rail/obstacles, separate leaderboards)"
+    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext + t_{i-1} obstacle clock + standing-GO startBoost + Charger fc8=1.8 HUD parity + queries + rail/obstacles, separate leaderboards)"
   );
 }
 

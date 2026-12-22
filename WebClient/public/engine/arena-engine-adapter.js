@@ -471,6 +471,9 @@ export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } =
     exceedGauge: Number(src.exceedGauge) || 0,
     exceedActive: Boolean(src.exceedActive),
     exceedUsable: Boolean(src.exceedUsable),
+    chargerActive: Boolean(src.chargerActive),
+    chargerRemainingMs: Math.max(0, Number(src.chargerRemainingMs) || 0),
+    chargerCount: Math.max(0, Math.trunc(Number(src.chargerCount) || 0)),
     lap: Number(src.lap) || 0,
     lapProgress: Number(src.lapProgress) || 0,
     finished: Boolean(src.finished),
@@ -550,6 +553,9 @@ function formatFastPublicFrame(raw, resolvedSha) {
     exceedGauge: raw.exceedGauge,
     exceedActive: raw.exceedActive,
     exceedUsable: Boolean(raw.exceedUsable),
+    chargerActive: Boolean(raw.chargerActive),
+    chargerRemainingMs: Math.max(0, Number(raw.chargerRemainingMs) || 0),
+    chargerCount: Math.max(0, Math.trunc(Number(raw.chargerCount) || 0)),
     lap: raw.lap,
     lapProgress: raw.lapProgress,
     finished: raw.finished,
@@ -641,6 +647,16 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
     : (Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0);
   const exceedActive = Boolean(telem && telem.exceedActive !== undefined ? telem.exceedActive : s.exceedActive);
   const exceedUsable = Boolean(telem && telem.exceedUsable !== undefined ? telem.exceedUsable : s.exceedUsable);
+  const chargerActive = Boolean(telem && telem.chargerActive !== undefined ? telem.chargerActive : s.chargerActive);
+  const chargerRemainingMs = telem && Number.isFinite(Number(telem.chargerRemainingMs))
+    ? Math.max(0, Number(telem.chargerRemainingMs))
+    : (Number.isFinite(Number(s.chargerRemainingMs)) ? Math.max(0, Number(s.chargerRemainingMs)) : 0);
+  const rawChargerCount = telem && Number.isFinite(Number(telem.chargerFc4))
+    ? Number(telem.chargerFc4)
+    : (Number.isFinite(Number(s.chargerFc4))
+      ? Number(s.chargerFc4)
+      : (Number.isFinite(Number(s.chargerCount)) ? Number(s.chargerCount) : 0));
+  const chargerCount = rawChargerCount > 0 ? Math.trunc(rawChargerCount) : 0;
 
   return normalizePublicFrameState(
     {
@@ -678,6 +694,9 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
       exceedGauge,
       exceedActive,
       exceedUsable,
+      chargerActive,
+      chargerRemainingMs,
+      chargerCount,
       lap: Number.isFinite(Number(s.lap)) ? Number(s.lap) : 0,
       lapProgress,
       finished: Boolean(s.finished),
@@ -913,6 +932,12 @@ export async function createArenaEngine(options = {}) {
     },
     isRespawnLocked() {
       return hostStep.isRespawnLocked();
+    },
+    getWarpSnapshot() {
+      return hostStep.getWarpSnapshot();
+    },
+    getRespawnSnapshot() {
+      return hostStep.getRespawnSnapshot();
     },
     async init(initOpts) {
       if (!backend) {

@@ -166,11 +166,12 @@ def compute_rewards_and_dones(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="ReKart Arena GPU PPO Starter (Metal & CUDA)")
+    parser = argparse.ArgumentParser(description="ReKart Arena GPU/CPU PPO Starter (Metal, CUDA & Native CPU)")
     parser.add_argument("--rkpack", required=True, help="Path to .rkpack produced by `rekart-arena export-rkpack`")
     parser.add_argument("--kart-json", default=None, help="Optional BYOA karts/<id>.json override")
     parser.add_argument("--runtime-dir", default=None, help="Optional directory containing GPU runtime libraries")
-    parser.add_argument("--backend", default="auto", choices=["auto", "metal", "cuda"])
+    parser.add_argument("--backend", default="auto", choices=["auto", "metal", "cuda", "cpu"])
+    parser.add_argument("--threads", type=int, default=0, help="Worker threads for --backend cpu (0 = auto)")
     parser.add_argument("--envs", type=int, default=256)
     parser.add_argument("--rollout-steps", type=int, default=128)
     parser.add_argument("--updates", type=int, default=10)
@@ -225,6 +226,7 @@ def main() -> None:
         backend=args.backend,
         runtime_dir=args.runtime_dir,
         dt_ms=16,
+        num_threads=args.threads,
         rolling_spawn=args.rolling_spawn,
         kart_specs=kart_specs,
     ) as env:

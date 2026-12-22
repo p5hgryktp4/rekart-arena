@@ -1,18 +1,18 @@
 {
   "schema": "rekart-engine-releases/v1",
   "current": {
-    "releasedAt": "2026-12-21",
-    "wasmSha256": "3a3dbbf4a351450e11bba21839bf1f6fc973de6a98c8d4c7e5882cdbfb187aff",
-    "bytes": 296118
+    "releasedAt": "2026-12-22",
+    "wasmSha256": "57f3e5928c496020262e824908044bca531f35c89bc76c036f1b6b937a6910c3",
+    "bytes": 295886
   },
   "history": [
     {
       "version": "2026.12.3",
-      "date": "2026-12-21",
+      "date": "2026-12-22",
       "summary": {
-        "zh": "默认切至官方原生坐标系与原始基向量；对齐 query.f220=1.0 与 0-ULP 起跑线贴齐；新增 RKEX 车型扩展块、RKOB v3 活动路面与 8 车对抗 GPU 内核，并移除多余的 CTRL 剥离逻辑。",
-        "en": "Defaulted to official native coordinates and raw basis vectors; aligned query.f220=1.0 and 0-ULP start-line snap; added RKEX kart-extension chunks, RKOB v3 animated movable surfaces, and 8-car multiplayer GPU kernels; removed the legacy CTRL-strip workaround.",
-        "ko": "공식 네이티브 좌표계와 원본 기저 벡터를 기본값으로 적용하고 query.f220=1.0 및 0-ULP 출발선 스냅을 정렬했습니다. RKEX 카트 확장 청크·RKOB v3 이동 노면·8인 대결 GPU 커널을 추가하고 기존 CTRL 제거 우회를 삭제했습니다."
+        "zh": "默认切至官方原生坐标系与原始基向量；对齐 query.f220=1.0 与 0-ULP 起跑线贴齐；完善多人竞速顺序碰撞、尾流与进度锁步一致性，新增 RKEX 车型扩展块、RKOB v3 活动路面，并发布 8 车对抗 GPU 预编译加速包 2026.12.3-gpu.2（Apple Silicon Metal 与 8 架构 NVIDIA CUDA sm_75..sm_120），同时移除多余的 CTRL 剥离逻辑。",
+        "en": "Defaulted to official native coordinates and raw basis vectors; aligned query.f220=1.0 and 0-ULP start-line snap; aligned multiplayer sequential collisions, slipstream draft, and course-record lockstep; added RKEX kart-extension chunks, RKOB v3 animated movable surfaces, and published the 8-car multiplayer GPU runtime 2026.12.3-gpu.2 (Apple Silicon Metal & 8-arch NVIDIA CUDA sm_75..sm_120); removed the legacy CTRL-strip workaround.",
+        "ko": "공식 네이티브 좌표계와 원본 기저 벡터를 기본값으로 적용하고 query.f220=1.0 및 0-ULP 출발선 스냅을 정렬했습니다. 멀티플레이 순차 충돌·드래프트·코스 기록 록스텝을 보정하고 RKEX 카트 확장 청크·RKOB v3 이동 노면을 추가했으며, 8인 대결 GPU 사전 빌드 런타임 2026.12.3-gpu.2(Apple Silicon Metal 및 8-아키텍처 NVIDIA CUDA sm_75..sm_120)를 배포하고 기존 CTRL 제거 우회를 삭제했습니다."
       }
     },
     {

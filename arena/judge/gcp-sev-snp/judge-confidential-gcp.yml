@@ -3,7 +3,9 @@
 # Drop this workflow into the private ops repository (`p5hgryktp4/rekart-arena-ops`)
 # at `.github/workflows/judge-confidential-gcp.yml`.
 #
-# Schedule: `0 12 * * *` UTC = `20:00 UTC+8` daily (matches gateway `CONFIDENTIAL_BATCH_SCHEDULE`).
+# Schedule: `20:00 UTC+8` daily (matches gateway `CONFIDENTIAL_BATCH_SCHEDULE`).
+# Primary trigger: Cloudflare Worker Cron (`rekart-arena-api`) sending `repository_dispatch`
+# (`daily_confidential_due`) at 20:00 UTC+8 (replacing unreliable GitHub Actions `schedule` cron).
 # Auth: GCP Workload Identity Federation (OIDC `id-token: write`, ZERO static JSON keys).
 # Cost: Ephemeral `c3d-standard-16` / `n2d-standard-16` CVM deleted unconditionally on exit ($0 idle).
 #
@@ -13,9 +15,8 @@
 name: Confidential Judge Daily Batch (GCP AMD SEV-SNP)
 
 on:
-  schedule:
-    # Daily 20:00 UTC+8 (12:00 UTC)
-    - cron: "0 12 * * *"
+  repository_dispatch:
+    types: [daily_confidential_due]
   workflow_dispatch:
     inputs:
       publish_attestation:

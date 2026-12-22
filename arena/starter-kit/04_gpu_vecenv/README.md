@@ -6,8 +6,10 @@ High-throughput 0-ULP GPU training environment bound strictly to the official
 - **Same Arena Contract**: `16 ms` (`62.5 Hz`) physics step, 7-bit control mask (`0x7F`),
   canonical `PublicFrameState` (`rekart-arena-public-frame/v2`), and all 4 GPU batch
   geometry queries (`rays`, `heightfield`, `nearest_point`, `course_nearest`).
-- **Two Platforms**: Apple Silicon Metal (`darwin-arm64-metal`) and NVIDIA CUDA Linux
-  x86_64 (`linux-x86_64-cuda`, cubin-only multi-arch `sm_75..sm_90`).
+- **Three Backends (Single-Source 0-ULP)**:
+  - Apple Silicon Metal (`darwin-arm64-metal`)
+  - NVIDIA CUDA Linux x86_64 (`linux-x86_64-cuda`, cubin-only multi-arch `sm_75..sm_120`: Turing, Ampere, Ada, Hopper, Blackwell / Blackwell Ultra & RTX 50 series; CUDA 13.0 / Driver R580+, Ubuntu 22.04+ / `glibc 2.35+`)
+  - Official Multithreaded Native CPU (`--backend cpu --threads <N>`, bundled in `librekart_phys_rl.so` on both platforms — full 7-bit `EXCEED_X` mask, `PublicFrameState`, and all 4 batch geometry queries with zero GPU dependency)
 - **BYOA Compatible**: Converts your local BYOA pack (or built-in CC0 Demo track)
   into `.rkpack` locally with zero keys.
 

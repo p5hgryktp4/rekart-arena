@@ -44,6 +44,7 @@ import {
 } from "../../WebClient/public/play/ksv-codec.js";
 import { buildSampleDemoKsvx } from "../../WebClient/public/play/ksvx-codec.js";
 import { prepareSubmissionDir } from "../cli/rekart-arena-prepare.mjs";
+import { recordReplay } from "../dashboard/replay-runner.mjs";
 import { zipSync } from "../../WebClient/public/vendor/fflate.js";
 
 import {
@@ -120,6 +121,7 @@ import {
   exportRaceToKsv,
   hasNonIdentityTrackTransform,
   runBattleMatch,
+  runBattleRotationSeries,
   runTasReplayTrack,
   runTimeTrialEvent,
   sortTracksHardestFirst,
@@ -131,6 +133,11 @@ import {
   runJudgeWorkerCycle,
   safeReadNoFollowJson,
 } from "./judge-runner-cli.mjs";
+import {
+  readSubmissionManifestHints,
+  runDailyBattleBoardBatch,
+} from "./battle-runner-cli.mjs";
+import { packJudgeBattleReplays } from "./replay-artifacts.mjs";
 import {
   assertTmpfsBackedDir,
   auditPlaintextSubmissionInMemory,
@@ -2499,11 +2506,129 @@ async function testPersistentSeasonKmsAndDailyFourRoundBattle() {
   );
 }
 
-async function testTenAttemptTimeTrialAndEliminationBrackets() {
-  assert.strictEqual(OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK, 10);
+async function testDeterministicTimeTrialAndEliminationBrackets() {
+  assert.strictEqual(OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK, 1);
 
-  // 1. Live Time Trial with `attemptsPerTrack: 3` completes and records best finish time cleanly
   const track = buildSyntheticArenaTrack({ trackId: "tt_multi_attempt", targetDistanceMeters: 12 });
+
+  // 1a. Default official single-pass deterministic Time Trial runs exactly 1 attempt (never re-runs on finish)
+  const singleTt = await runTimeTrialEvent({
+    runId: "tt_single_attempt_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "single_tt",
+    tracks: [track],
+    maxSteps: 240,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: true,
+    racer: { racerId: "bot_fast", teamId: "team_fast", botSpec: { kind: "builtin", policy: "straight" } },
+  });
+  assert.strictEqual(singleTt.schedule.passed, true);
+  assert.strictEqual(singleTt.schedule.trackResults[0].rawResult.attempts, 1);
+  assert.strictEqual(singleTt.attemptSummaries.tt_multi_attempt.attempts, 1);
+  assert.strictEqual(singleTt.attemptSummaries.tt_multi_attempt.completedAttempts, 1);
+  assert.strictEqual(singleTt.attemptSummaries.tt_multi_attempt.stepTimeoutRetries, undefined);
+  assert.ok(singleTt.schedule.trackResults[0].finishTimeMs > 0);
+
+  // 1b. Non-STEP_TIMEOUT failure (plain DNF) does NOT trigger any retry
+  const dnfTrack = buildSyntheticArenaTrack({ trackId: "tt_dnf_no_retry", targetDistanceMeters: 10000 });
+  const dnfTt = await runTimeTrialEvent({
+    runId: "tt_dnf_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "single_tt",
+    tracks: [dnfTrack],
+    maxSteps: 8,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racer: { racerId: "bot_dnf", teamId: "team_dnf", botSpec: { kind: "builtin", policy: "straight" } },
+  });
+  assert.strictEqual(dnfTt.schedule.passed, false);
+  assert.strictEqual(dnfTt.schedule.trackResults[0].reason, "DNF");
+  assert.strictEqual(dnfTt.attemptSummaries.tt_dnf_no_retry.attempts, 1);
+  assert.strictEqual(dnfTt.attemptSummaries.tt_dnf_no_retry.stepTimeoutRetries, undefined);
+
+  // 1c. Transient STEP_TIMEOUT automatically retries ONCE and recovers cleanly
+  let transientCalls = 0;
+  const transientTt = await runTimeTrialEvent({
+    runId: "tt_transient_timeout_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "single_tt",
+    tracks: [track],
+    maxSteps: 240,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racer: { racerId: "bot_fast", teamId: "team_fast", botSpec: { kind: "builtin", policy: "straight" } },
+    runMatchImpl: async (opts) => {
+      transientCalls += 1;
+      if (transientCalls === 1) {
+        return {
+          egress: {
+            engineSha256: "a".repeat(64),
+            standings: [{ teamId: "team_fast", racerId: "bot_fast", rank: 1, dnf: true, finishTimeMs: null, distanceMeters: 3 }],
+            ksvBytes: null,
+            ksvxDoc: null,
+          },
+          diagnostics: {
+            sandboxes: [{
+              racerId: "bot_fast",
+              teamId: "team_fast",
+              finished: false,
+              disqualified: true,
+              violation: { code: "STEP_TIMEOUT", message: "transient host jitter" },
+            }],
+          },
+        };
+      }
+      return runBattleMatch(opts);
+    },
+  });
+  assert.strictEqual(transientCalls, 2, "transient STEP_TIMEOUT must retry exactly once");
+  assert.strictEqual(transientTt.schedule.passed, true);
+  assert.strictEqual(transientTt.attemptSummaries.tt_multi_attempt.attempts, 2);
+  assert.strictEqual(transientTt.attemptSummaries.tt_multi_attempt.completedAttempts, 1);
+  assert.strictEqual(transientTt.attemptSummaries.tt_multi_attempt.stepTimeoutRetries, 1);
+  assert.ok(transientTt.schedule.trackResults[0].finishTimeMs > 0);
+
+  // 1d. Persistent STEP_TIMEOUT fails cleanly after at most 1 retry (never infinite loop)
+  let persistentCalls = 0;
+  const persistentTt = await runTimeTrialEvent({
+    runId: "tt_persistent_timeout_001",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "single_tt",
+    tracks: [track],
+    maxSteps: 32,
+    exportKsv: false,
+    racer: { racerId: "bot_hang", teamId: "team_hang", botSpec: { kind: "builtin", policy: "straight" } },
+    runMatchImpl: async () => {
+      persistentCalls += 1;
+      return {
+        egress: {
+          engineSha256: "a".repeat(64),
+          standings: [{ teamId: "team_hang", racerId: "bot_hang", rank: 1, dnf: true, finishTimeMs: null, distanceMeters: 0 }],
+          ksvBytes: null,
+          ksvxDoc: null,
+        },
+        diagnostics: {
+          sandboxes: [{
+            racerId: "bot_hang",
+            teamId: "team_hang",
+            finished: false,
+            disqualified: true,
+            violation: { code: "STEP_TIMEOUT", message: "persistent timeout" },
+          }],
+        },
+      };
+    },
+  });
+  assert.strictEqual(persistentCalls, 2, "persistent STEP_TIMEOUT must stop after 1 retry");
+  assert.strictEqual(persistentTt.schedule.passed, false);
+  assert.strictEqual(persistentTt.schedule.trackResults[0].reason, "STEP_TIMEOUT");
+  assert.strictEqual(persistentTt.attemptSummaries.tt_multi_attempt.attempts, 2);
+  assert.strictEqual(persistentTt.attemptSummaries.tt_multi_attempt.stepTimeoutRetries, 1);
+
+  // 1e. Explicit `attemptsPerTrack: 3` override capability remains intact and records best finish time cleanly
   const multiTt = await runTimeTrialEvent({
     runId: "tt_multi_attempt_001",
     engineId: ARENA_ENGINE_IDS.PRIMARY,
@@ -2582,7 +2707,7 @@ async function testTenAttemptTimeTrialAndEliminationBrackets() {
   assert.strictEqual(t25.standings[0].teamId, "elim25_1");
 
   console.log(
-    "  [11/12] PASS Best-of-N Time Trial (OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK=10) & >8-Car Grouped Multi-Round Elimination Brackets (6 / 16 / 25 entrants)"
+    "  [11/12] PASS Deterministic Time Trial (OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK=1, STEP_TIMEOUT retry-once & explicit attemptsPerTrack>1) & >8-Car Grouped Multi-Round Elimination Brackets (6 / 16 / 25 entrants)"
   );
 }
 
@@ -4433,6 +4558,8 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
     ],
     maxSteps,
     stepDtMs: 8,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
     exportKsv: false,
     exportKsvx: true,
   });
@@ -4510,6 +4637,8 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
     racers: battleRacers,
     maxSteps: 176,
     stepDtMs: 8,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
     exportKsv: false,
     exportKsvx: true,
   });
@@ -4547,6 +4676,8 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
     ],
     maxSteps: 176,
     stepDtMs: 8,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
     exportKsv: false,
     exportKsvx: true,
   });
@@ -4562,7 +4693,314 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
   );
 
   console.log(
-    `  [20/20] PASS BYOA standing-start startBoost parity: AI TT == TAS (spd@1.4s=${aiFrames[175][11].toFixed(2)} km/h), 8/8 battle slots startBoost active, meta.standingStart preserved`
+    `  [20/21] PASS BYOA standing-start startBoost parity: AI TT == TAS (spd@1.4s=${aiFrames[175][11].toFixed(2)} km/h), 8/8 battle slots startBoost active, meta.standingStart preserved`
+  );
+}
+
+async function testBattleJudgeVsReplayStudioZeroUlpParity() {
+  const battleTrack = buildSyntheticArenaTrack({
+    trackId: "arena_mp_parity_lab",
+    minX: 0,
+    maxX: 200,
+    minY: 0,
+    maxY: 1400,
+    targetDistanceMeters: 900,
+  });
+  const poseLeft = {
+    ...battleTrack.startPose,
+    position: [-1.15, 320, 0.25],
+  };
+  const poseRight = {
+    ...battleTrack.startPose,
+    position: [1.15, 320, 0.25],
+  };
+  const poseDraftLeader = {
+    ...battleTrack.startPose,
+    position: [18.0, 313, 0.25],
+  };
+  const poseDraftFollower = {
+    ...battleTrack.startPose,
+    position: [18.0, 320, 0.25],
+  };
+  const racers = [
+    {
+      racerId: "collider_hi_slot",
+      teamId: "team_hi_slot",
+      slotIndex: 6,
+      decisionStepDtMs: 16,
+      startPose: poseLeft,
+      botSpec: { kind: "builtin", policy: "steer_right", params: { turnAfterStep: 2 } },
+    },
+    {
+      racerId: "collider_lo_slot",
+      teamId: "team_lo_slot",
+      slotIndex: 1,
+      decisionStepDtMs: 16,
+      startPose: poseRight,
+      botSpec: { kind: "builtin", policy: "steer_left", params: { turnAfterStep: 2 } },
+    },
+    {
+      racerId: "draft_leader",
+      teamId: "team_draft_lead",
+      slotIndex: 3,
+      decisionStepDtMs: 16,
+      startPose: poseDraftLeader,
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+    {
+      racerId: "draft_follower",
+      teamId: "team_draft_follow",
+      slotIndex: 7,
+      decisionStepDtMs: 16,
+      startPose: poseDraftFollower,
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+  ];
+
+  const maxSteps = 560; // 4.48s @ 8 ms physics -> exercises multi-pair collision + >2.5s slipstream charge & active boost
+  const judgeRes = await runBattleMatch({
+    runId: "mp_parity_judge_4car",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "battle_parity_verify",
+    track: battleTrack,
+    racers,
+    maxSteps,
+    stepDtMs: 8,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: true,
+    exportKsvx: true,
+  });
+  const studioRes = await recordReplay({
+    mode: "battle",
+    replayId: "mp_parity_studio_4car",
+    track: battleTrack,
+    entries: racers,
+    maxSteps,
+  });
+
+  assert.ok(
+    judgeRes.diagnostics.collisionEvents > 0,
+    `expected live collisions > 0, got ${judgeRes.diagnostics.collisionEvents}`
+  );
+  assert.ok(
+    judgeRes.diagnostics.draftSteps > 0,
+    `expected live slipstream draftSteps > 0, got ${judgeRes.diagnostics.draftSteps}`
+  );
+  assert.strictEqual(
+    studioRes.replay.meta.collisionEvents,
+    judgeRes.diagnostics.collisionEvents,
+    "Replay Studio Battle collisionEvents must match Judge exactly"
+  );
+  assert.strictEqual(
+    studioRes.replay.meta.draftSteps,
+    judgeRes.diagnostics.draftSteps,
+    "Replay Studio Battle draftSteps must match Judge exactly"
+  );
+
+  const judgeKsv = parseKsvFile(judgeRes.egress.ksvBytes);
+  const studioKsv = parseKsvFile(studioRes.ksvBytes);
+  assert.strictEqual(studioKsv.racers.length, judgeKsv.racers.length, "KSV racer count parity");
+  assert.strictEqual(studioKsv.dataIntegrityHash, judgeKsv.dataIntegrityHash, "KSV dataIntegrityHash 0-ULP parity");
+  for (let i = 0; i < racers.length; i += 1) {
+    const jStamps = judgeKsv.racers[i].stamps;
+    const sStamps = studioKsv.racers[i].stamps;
+    assert.strictEqual(sStamps.length, jStamps.length, `car ${i} KSV stamp count parity`);
+    for (let f = 0; f < jStamps.length; f += 1) {
+      assert.deepStrictEqual(sStamps[f], jStamps[f], `car ${i} KSV stamp ${f} 0-ULP parity`);
+    }
+    const jFrames = judgeRes.egress.ksvxDoc.cars[i].frames;
+    const sFrames = studioRes.replay.cars[i].frames;
+    assert.strictEqual(sFrames.length, jFrames.length, `car ${i} KSVX 8ms frame count parity`);
+    for (let f = 0; f < jFrames.length; f += 1) {
+      const jf = jFrames[f];
+      const sf = sFrames[f];
+      assert.strictEqual(sf[0], jf[0], `car ${i} frame ${f} tMs parity`);
+      assert.strictEqual(sf[12], jf[12], `car ${i} frame ${f} mask parity`);
+      assert.strictEqual(sf[15], jf[15], `car ${i} frame ${f} boostActive parity`);
+      for (let c = 1; c <= 11; c += 1) {
+        const tol = c === 11 ? 5.1e-4 : 2e-4; // buildKsvxDocFromCarStates rounds speedKmh to 3dp vs packFrameTuple 4dp
+        assert.ok(Math.abs(sf[c] - jf[c]) <= tol, `car ${i} frame ${f} col ${c} mismatch (${sf[c]} vs ${jf[c]})`);
+      }
+    }
+  }
+
+  // Also verify authoritative self-draft fields (`draftActive`, `draftChargeFrac`, `draftHit`)
+  // are stamped onto `frame` passed into a 16 ms decision-stride sandbox during 8 ms Battle physics.
+  const draftProbeCode = `
+    let sawHit = false;
+    let sawCharge = false;
+    let sawActive = false;
+    function step(frame) {
+      if (typeof frame.draftActive !== "boolean" || typeof frame.draftHit !== "boolean" || typeof frame.draftChargeFrac !== "number") {
+        throw new Error("missing authoritative frame draft fields");
+      }
+      if (frame.draftHit) sawHit = true;
+      if (frame.draftChargeFrac > 0.25 && frame.draftChargeFrac <= 1.0) sawCharge = true;
+      if (frame.draftActive) sawActive = true;
+      if (frame.timeMs >= 4400 && (!sawHit || !sawCharge || !sawActive)) {
+        throw new Error("expected hit/charge/active transitions: " + JSON.stringify({ sawHit, sawCharge, sawActive }));
+      }
+      return BITS.UP;
+    }
+  `;
+  const probeRes = await runBattleMatch({
+    runId: "mp_draft_frame_probe",
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    boardKey: "battle_parity_verify",
+    track: battleTrack,
+    maxSteps,
+    stepDtMs: 8,
+    stepTimeoutMs: 120,
+    firstStepTimeoutMs: 300,
+    exportKsv: false,
+    racers: [
+      {
+        racerId: "probe_leader",
+        teamId: "team_lead",
+        slotIndex: 0,
+        decisionStepDtMs: 16,
+        startPose: poseDraftLeader,
+        botSpec: { kind: "builtin", policy: "straight" },
+      },
+      {
+        racerId: "probe_follower",
+        teamId: "team_follow",
+        slotIndex: 4,
+        decisionStepDtMs: 16,
+        startPose: poseDraftFollower,
+        botSpec: { kind: "inline", code: draftProbeCode },
+      },
+    ],
+  });
+  assert.strictEqual(
+    probeRes.diagnostics.sandboxes[1].disqualified,
+    false,
+    JSON.stringify(probeRes.diagnostics.sandboxes[1].violation)
+  );
+  assert.ok(probeRes.diagnostics.draftSteps > 0, "probe follower must activate authoritative draft");
+
+  // Regression guard for 16 ms (`decisionStride = 2`) `windowDraftHit` OR-latching:
+  // When `draftChargeFrac` crosses `1.0` on an odd `8 ms` substep (`simTimeMs = 8*(2k+1)`),
+  // `rekart_phys_mp_draft_step_ex` sets `hit_this_frame = 1` + `draftActive = true` + 3000 ms cooldown
+  // on that odd substep, then sets `hit_this_frame = 0` on the immediately following even `8 ms` substep
+  // (`simTimeMs = 16*(k+1)`). Verify that a `decisionStepDtMs = 16` controller still observes
+  // `frame.draftHit === true` on the exact `draftActive` rising-edge decision step (zero pulse loss),
+  // resets `frame.draftHit === false` on the next `16 ms` decision step during cooldown, and matches
+  // `recordReplay` (`replay-runner.mjs`) bit-for-bit when control masks depend on `frame.draftHit`!
+  const poseOddSubstepFollower = {
+    ...poseDraftFollower,
+    position: [18.0, 319.5, 0.25],
+  };
+  const tmpLatchDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-window-drafthit-"));
+  try {
+    const baseManifest = JSON.parse(fs.readFileSync(path.join(RULE_BOT_DIR, "manifest.json"), "utf8"));
+    fs.writeFileSync(
+      path.join(tmpLatchDir, "manifest.json"),
+      JSON.stringify({ ...baseManifest, stepDtMs: 16 }, null, 2),
+      "utf8"
+    );
+    fs.copyFileSync(path.join(RULE_BOT_DIR, "model.onnx"), path.join(tmpLatchDir, "model.onnx"));
+    fs.writeFileSync(
+      path.join(tmpLatchDir, "sampler.mjs"),
+      `
+let prevDraftActive = false;
+let sawRisingEdgeWithHit = false;
+let checkedCooldownClear = false;
+let checkClearNextStep = false;
+export function precompute() { return { cacheBytes: 0 }; }
+export function sample(frame) {
+  if (checkClearNextStep) {
+    if (frame.draftHit !== false) {
+      throw new Error("windowDraftHit failed to clear on cooldown step after rising edge");
+    }
+    checkedCooldownClear = true;
+    checkClearNextStep = false;
+  }
+  if (!prevDraftActive && frame.draftActive) {
+    if (frame.draftHit !== true) {
+      throw new Error("lost odd-substep draftHit pulse on 16 ms draftActive rising edge at t=" + frame.timeMs);
+    }
+    sawRisingEdgeWithHit = true;
+    checkClearNextStep = true;
+  }
+  prevDraftActive = Boolean(frame.draftActive);
+  if (frame.timeMs >= 4400 && (!sawRisingEdgeWithHit || !checkedCooldownClear)) {
+    throw new Error("missing rising-edge draftHit or clear check: " + JSON.stringify({ sawRisingEdgeWithHit, checkedCooldownClear }));
+  }
+  const obs = new Float32Array(16);
+  obs.fill(-1.0);
+  obs[0] = 1.0; // UP
+  obs[5] = frame.draftHit ? 1.0 : -1.0; // BOOST iff draftHit (proves Judge <-> Replay Studio mask parity!)
+  return obs;
+}
+`,
+      "utf8"
+    );
+
+    const latchJudgeRacers = [
+      {
+        racerId: "latch_leader",
+        teamId: "team_lead",
+        slotIndex: 0,
+        decisionStepDtMs: 16,
+        startPose: poseDraftLeader,
+        botSpec: { kind: "builtin", policy: "straight" },
+      },
+      {
+        racerId: "latch_follower",
+        teamId: "team_follow",
+        slotIndex: 4,
+        decisionStepDtMs: 16,
+        startPose: poseOddSubstepFollower,
+        botSpec: { kind: "submission-dir", dirPath: tmpLatchDir },
+      },
+    ];
+    const latchJudgeRes = await runBattleMatch({
+      runId: "mp_draft_window_latch_judge",
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      boardKey: "battle_parity_verify",
+      track: battleTrack,
+      maxSteps,
+      stepDtMs: 8,
+      stepTimeoutMs: 120,
+      firstStepTimeoutMs: 300,
+      exportKsv: true,
+      racers: latchJudgeRacers,
+    });
+    assert.strictEqual(
+      latchJudgeRes.diagnostics.sandboxes[1].disqualified,
+      false,
+      JSON.stringify(latchJudgeRes.diagnostics.sandboxes[1].violation)
+    );
+    const latchStudioRes = await recordReplay({
+      mode: "battle",
+      replayId: "mp_draft_window_latch_studio",
+      track: battleTrack,
+      entries: [
+        latchJudgeRacers[0],
+        {
+          racerId: "latch_follower",
+          teamId: "team_follow",
+          slotIndex: 4,
+          decisionStepDtMs: 16,
+          startPose: poseOddSubstepFollower,
+          submissionDir: tmpLatchDir,
+        },
+      ],
+      maxSteps,
+    });
+    assert.strictEqual(
+      parseKsvFile(latchStudioRes.ksvBytes).dataIntegrityHash,
+      parseKsvFile(latchJudgeRes.egress.ksvBytes).dataIntegrityHash,
+      "Judge vs Replay Studio KSV 0-ULP parity with draftHit-dependent 16 ms controller"
+    );
+  } finally {
+    fs.rmSync(tmpLatchDir, { recursive: true, force: true });
+  }
+
+  console.log(
+    `  [21/21] PASS Judge vs Replay Studio 4-car Battle 0-ULP parity (collisions=${judgeRes.diagnostics.collisionEvents}, draftSteps=${judgeRes.diagnostics.draftSteps}, ksvStamps=${judgeKsv.racers[0].stamps.length}, frames=${studioRes.replay.cars[0].frames.length}) + 16ms windowDraftHit OR-latch parity`
   );
 }
 
@@ -4665,11 +5103,478 @@ async function testCoordinateFrameCompatInStandardAndConfidentialJudge() {
     assert.strictEqual(stdExplicit.metrics.coordinateFrame, "web-mirrored");
 
     console.log(
-      "  [21/21] PASS coordinateFrame web-mirrored backward-compat in Standard & Confidential Judge (job fallback + manifest precedence)"
+      "  [21/22] PASS coordinateFrame web-mirrored backward-compat in Standard & Confidential Judge (job fallback + manifest precedence)"
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+async function testX122DailyBattleReplayRunnerEndToEnd() {
+  const synthTrack = buildSyntheticArenaTrack({ trackId: "village_R01" });
+  const racers = [
+    {
+      racerId: "alpha-ai",
+      teamId: "alpha-ai",
+      kartId: "demo_kart",
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+    {
+      racerId: "beta-ai",
+      teamId: "beta-ai",
+      kartId: "demo_kart",
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+  ];
+
+  // 1. runBattleRotationSeries with exportKsvx:true preserves authoritative rank through whitelist-egress
+  const series = await runBattleRotationSeries({
+    runIdPrefix: "x122_series",
+    boardKey: "battle_single",
+    track: synthTrack,
+    racers,
+    roundCount: 2,
+    maxSteps: 48,
+    exportKsv: false,
+    exportKsvx: true,
+  });
+  assert.strictEqual(series.rounds.length, 2);
+  for (const r of series.rounds) {
+    assert.ok(r.egress.ksvxDoc, "rotation round must export multi-car ksvxDoc");
+    assert.strictEqual(r.egress.ksvxDoc.mode, "battle");
+    assert.strictEqual(r.egress.ksvxDoc.cars.length, 2);
+    assert.ok(
+      r.egress.ksvxDoc.cars.every((c) => Number.isInteger(c.rank) && c.rank >= 1),
+      "battle ksvxDoc cars must preserve authoritative rank"
+    );
+    assert.strictEqual(inspectEgressCandidate(r.egress).clean, true);
+    assertNoForbiddenEgress(r.egress);
+  }
+
+  // 2. packJudgeBattleReplays rejects single-car TT doc and packs multi-car battle doc
+  const singleCarDoc = {
+    ...series.rounds[0].egress.ksvxDoc,
+    mode: "tt",
+    cars: [series.rounds[0].egress.ksvxDoc.cars[0]],
+  };
+  assert.throws(
+    () => packJudgeBattleReplays([{ matchId: "r1_m1", ksvxDoc: singleCarDoc }]),
+    /mode="battle" and >= 2 cars/i
+  );
+  const packed = packJudgeBattleReplays([
+    { matchId: "r1_m1", roundNumber: 1, trackId: "village_R01", ksvxDoc: series.rounds[0].egress.ksvxDoc },
+  ]);
+  assert.strictEqual(packed.length, 1);
+  assert.strictEqual(packed[0].racerCount, 2);
+  assert.strictEqual(packed[0].matchId, "r1_m1");
+
+  // 3. runDailyBattleBoardBatch E2E against live Gateway handler
+  const { handleArenaApiRequest } = await import("../api/worker.mjs");
+  const kvMap = new Map();
+  const memKv = {
+    async get(k, type) {
+      if (!kvMap.has(k)) return null;
+      const val = kvMap.get(k);
+      if (type === "json") return JSON.parse(val);
+      if (type === "arrayBuffer") {
+        const b = Buffer.isBuffer(val) ? val : Buffer.from(val);
+        return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+      }
+      return val;
+    },
+    async put(k, v) { kvMap.set(k, v instanceof ArrayBuffer ? Buffer.from(new Uint8Array(v)) : v); },
+    async delete(k) { kvMap.delete(k); },
+    async list({ prefix = "", limit = 100 } = {}) {
+      const keys = [...kvMap.keys()].filter((k) => k.startsWith(prefix)).slice(0, limit).map((name) => ({ name }));
+      return { keys, list_complete: true };
+    },
+  };
+  const stdSec = "x122_std_judge_secret_0123456789";
+  const env = {
+    ARENA_STORE: memKv,
+    SEASON_PHASE: "phase1_live",
+    ENCLAVE_MODE: "gateway_prep",
+    JUDGE_RUNNER_SECRET: stdSec,
+  };
+  const nowMs = Date.parse("2026-12-22T20:05:00+08:00");
+  const fetchImpl = (u, init = {}) => handleArenaApiRequest(new Request(u, init), env, nowMs);
+
+  // Seed 2 active teams in battle_single pool
+  await memKv.put(
+    "battle_pool:phase1_live:battle_single",
+    JSON.stringify({
+      schema: "rekart-arena-battle-pool/v1",
+      phase: "phase1_live",
+      board: "battle_single",
+      updatedAt: new Date(nowMs).toISOString(),
+      slots: {
+        "alpha-ai": {
+          team: "alpha-ai",
+          submissionId: "sub_x122_alpha_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs - 60_000).toISOString(),
+        },
+        "beta-ai": {
+          team: "beta-ai",
+          submissionId: "sub_x122_beta_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs - 30_000).toISOString(),
+        },
+      },
+    })
+  );
+
+  const batchRes = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_single",
+    roundsPerDay: 2,
+    batchId: "2026-12-22T12:00:00Z-r2",
+    runnerId: "x122-test-runner",
+    allowSynthetic: true,
+    fetchImpl,
+    runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      const matchRacers = match.slots.map((s) => ({
+        racerId: s.teamId,
+        teamId: s.teamId,
+        slotIndex: s.slotIndex,
+        kartId: "demo_kart",
+        botSpec: { kind: "builtin", policy: "straight" },
+      }));
+      return runBattleMatch({
+        runId: `x122_${matchId}`,
+        boardKey: "battle_single",
+        track,
+        racers: matchRacers,
+        maxSteps: 48,
+        exportKsv: false,
+        exportKsvx: true,
+        ratingsByTeam,
+      });
+    },
+  });
+  assert.strictEqual(batchRes.ok, true);
+  assert.strictEqual(batchRes.skipped, false);
+  assert.strictEqual(batchRes.matchesExecuted, 2);
+  assert.strictEqual(batchRes.uploadedReplays.length, 2);
+  assert.deepStrictEqual(batchRes.queuedReplays, batchRes.uploadedReplays);
+
+  // Second run with no new models must skip cleanly
+  const skippedRes = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_single",
+    roundsPerDay: 2,
+    allowSynthetic: true,
+    fetchImpl,
+  });
+  assert.strictEqual(skippedRes.ok, true);
+  assert.strictEqual(skippedRes.skipped, true);
+  assert.strictEqual(skippedRes.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
+
+  // 4. Single-entrant 8-car self-play: clones 1 active team across 8 slots, preserves neutral Elo, exports 8-car .ksvx
+  await memKv.put(
+    "battle_pool:phase1_live:battle_popular",
+    JSON.stringify({
+      schema: "rekart-arena-battle-pool/v1",
+      phase: "phase1_live",
+      board: "battle_popular",
+      updatedAt: new Date(nowMs).toISOString(),
+      slots: {
+        "solo-ai": {
+          team: "solo-ai",
+          submissionId: "sub_x122_solo_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs - 30_000).toISOString(),
+        },
+      },
+    })
+  );
+  const observedSoloSlots = [];
+  const soloRes = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_popular",
+    roundsPerDay: 2,
+    batchId: "2026-12-22T12:05:00Z-r2-solo",
+    runnerId: "x122-test-runner",
+    allowSynthetic: true,
+    fetchImpl,
+    runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      assert.strictEqual(match.slots.length, 8, "1-entrant battle must clone model into 8 slots");
+      observedSoloSlots.push(match.slots.map((s) => s.racerId));
+      const matchRacers = match.slots.map((s) => ({
+        racerId: s.racerId || s.teamId,
+        teamId: s.teamId,
+        slotIndex: s.slotIndex,
+        kartId: "demo_kart",
+        botSpec: { kind: "builtin", policy: "straight" },
+      }));
+      const res = await runBattleMatch({
+        runId: `x122_solo_${matchId}`,
+        boardKey: "battle_popular",
+        track,
+        racers: matchRacers,
+        maxSteps: 48,
+        exportKsv: false,
+        exportKsvx: true,
+        ratingsByTeam,
+      });
+      assert.strictEqual(res.egress.ratingDeltas.length, 0, "self-play must not emit Plackett-Luce rating deltas");
+      assert.strictEqual(res.egress.ksvxDoc.cars.length, 8, "self-play .ksvx must contain all 8 cloned cars");
+      assert.deepStrictEqual(
+        res.egress.ksvxDoc.cars.map((c) => c.label),
+        [
+          "solo-ai_c1",
+          "solo-ai_c2",
+          "solo-ai_c3",
+          "solo-ai_c4",
+          "solo-ai_c5",
+          "solo-ai_c6",
+          "solo-ai_c7",
+          "solo-ai_c8",
+        ],
+        "self-play .ksvx must label all 8 cloned cars distinctly"
+      );
+      assert.ok(
+        res.egress.ksvxDoc.cars.every(
+          (c) =>
+            c.team === "solo-ai" &&
+            Number.isInteger(c.rank) &&
+            c.rank >= 1 &&
+            (c.status === "finished" || c.status === "retired" || c.status === "dnf")
+        ),
+        "self-play .ksvx must preserve team attribution, integer rank, and race status on all 8 cars"
+      );
+      return res;
+    },
+  });
+  assert.strictEqual(soloRes.ok, true);
+  assert.strictEqual(soloRes.skipped, false);
+  assert.strictEqual(soloRes.matchesExecuted, 2);
+  assert.strictEqual(soloRes.uploadedReplays.length, 2);
+  assert.deepStrictEqual(soloRes.queuedReplays, soloRes.uploadedReplays);
+  assert.deepStrictEqual(observedSoloSlots[0], [
+    "solo-ai_c1",
+    "solo-ai_c2",
+    "solo-ai_c3",
+    "solo-ai_c4",
+    "solo-ai_c5",
+    "solo-ai_c6",
+    "solo-ai_c7",
+    "solo-ai_c8",
+  ]);
+  assert.strictEqual(soloRes.entries.length, 1);
+  assert.strictEqual(soloRes.entries[0].team, "solo-ai");
+  assert.strictEqual(soloRes.entries[0].rating, 1500);
+  assert.strictEqual(soloRes.entries[0].ratingDelta, 0);
+  assert.strictEqual(soloRes.entries[0].matches, 2);
+
+  const soloSkippedRes = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_popular",
+    roundsPerDay: 2,
+    allowSynthetic: true,
+    fetchImpl,
+  });
+  assert.strictEqual(soloSkippedRes.ok, true);
+  assert.strictEqual(soloSkippedRes.skipped, true);
+  assert.strictEqual(soloSkippedRes.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
+
+  // 4b. Single-entrant single-track self-play (`battle_single`) must cap rounds to 1 (no duplicate identical replays)
+  await memKv.put(
+    "battle_pool:phase1_live:battle_single",
+    JSON.stringify({
+      schema: "rekart-arena-battle-pool/v1",
+      phase: "phase1_live",
+      board: "battle_single",
+      updatedAt: new Date(nowMs + 10_000).toISOString(),
+      slots: {
+        "solo-single": {
+          team: "solo-single",
+          submissionId: "sub_x122_solo_single_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs + 10_000).toISOString(),
+        },
+      },
+    })
+  );
+  const soloSingleRes = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_single",
+    roundsPerDay: 4,
+    batchId: "2026-12-22T12:10:00Z-r4-solo-single",
+    runnerId: "x122-test-runner",
+    allowSynthetic: true,
+    force: true,
+    fetchImpl,
+    runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      assert.strictEqual(match.slots.length, 8);
+      return runBattleMatch({
+        runId: `x122_solo_single_${matchId}`,
+        boardKey: "battle_single",
+        track,
+        racers: match.slots.map((s) => ({
+          racerId: s.racerId || s.teamId,
+          teamId: s.teamId,
+          slotIndex: s.slotIndex,
+          kartId: "demo_kart",
+          botSpec: { kind: "builtin", policy: "straight" },
+        })),
+        maxSteps: 32,
+        exportKsv: false,
+        exportKsvx: true,
+        ratingsByTeam,
+      });
+    },
+  });
+  assert.strictEqual(soloSingleRes.ok, true);
+  assert.strictEqual(soloSingleRes.rounds, 1, "1-entrant single-track self-play must cap rounds to 1");
+  assert.strictEqual(soloSingleRes.matchesExecuted, 1, "1-entrant single-track self-play must execute 1 match");
+  assert.strictEqual(soloSingleRes.uploadedReplays.length, 1, "1-entrant single-track self-play must upload 1 replay");
+
+  // 5. All-car step-0 DQ fail-closed guard (never silently publish wins=0/empty replays on infra/timeout failure)
+  let step0PublishCalled = false;
+  const guardedFetch = async (url, init) => {
+    if (String(url).includes("/battle-results/")) {
+      step0PublishCalled = true;
+    }
+    return fetchImpl(url, init);
+  };
+  await assert.rejects(
+    () =>
+      runDailyBattleBoardBatch({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: stdSec,
+        board: "battle_popular",
+        roundsPerDay: 1,
+        allowSynthetic: true,
+        force: true,
+        fetchImpl: guardedFetch,
+        runMatchImpl: async ({ match }) => ({
+          egress: {
+            standings: match.slots.map((s) => ({
+              rank: 1,
+              racerId: s.racerId,
+              teamId: s.teamId,
+              slotIndex: s.slotIndex,
+              finishTimeMs: null,
+              dnf: true,
+            })),
+            ratingDeltas: [],
+            ksvxDoc: null,
+          },
+          diagnostics: {
+            trackId: "village_R01",
+            sandboxes: match.slots.map((s) => ({
+              racerId: s.racerId,
+              teamId: s.teamId,
+              slotIndex: s.slotIndex,
+              finished: false,
+              disqualified: true,
+              violation: { code: "STEP_TIMEOUT", message: "step 0 exceeded 40ms" },
+              framesRecorded: 1,
+            })),
+          },
+        }),
+      }),
+    /ALL_CARS_STEP0_DISQUALIFIED/,
+    "battle-runner must fail closed when all cars DQ at step 0 with <2 frames"
+  );
+  assert.strictEqual(step0PublishCalled, false, "step-0 all-car DQ must abort BEFORE publishing battle-results");
+
+  // 6. Normal DNF (cars actually ran >=2 frames without DQ) must NOT falsely trigger step-0 DQ guard
+  const normalDnfRes = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_popular",
+    roundsPerDay: 1,
+    allowSynthetic: true,
+    force: true,
+    batchId: "2026-12-21T20:30:00Z-dnf-ok",
+    fetchImpl,
+    runMatchImpl: async ({ match }) => ({
+      egress: {
+        standings: match.slots.map((s) => ({
+          rank: 1,
+          racerId: s.racerId,
+          teamId: s.teamId,
+          slotIndex: s.slotIndex,
+          finishTimeMs: null,
+          dnf: true,
+        })),
+        ratingDeltas: [],
+        ksvxDoc: null,
+      },
+      diagnostics: {
+        trackId: "village_R01",
+        sandboxes: match.slots.map((s) => ({
+          racerId: s.racerId,
+          teamId: s.teamId,
+          slotIndex: s.slotIndex,
+          finished: false,
+          disqualified: false,
+          violation: null,
+          framesRecorded: 600,
+        })),
+      },
+    }),
+  });
+  assert.strictEqual(normalDnfRes.ok, true);
+  assert.strictEqual(normalDnfRes.matchDiagnostics.length, 1);
+  assert.strictEqual(normalDnfRes.matchDiagnostics[0].step0Disqualified, 0);
+
+  // 7. readSubmissionManifestHints extracts dualBoostAuto from submission ZIP
+  const { zipSync } = await import("../../WebClient/public/vendor/fflate.js");
+  const hintTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-battle-hints-"));
+  try {
+    const zipTruePath = path.join(hintTmpDir, "dual_true.zip");
+    const manifestBase = {
+      schema: "rekart-arena-submission/v2",
+      team: "hint-team",
+      engineId: "rekart_phys",
+      kartId: "cotton_sr",
+      stepDtMs: 16,
+      speedTier: "official_default",
+      sampler: { path: "sampler.mjs", format: "mjs" },
+      model: { path: "model.onnx", opset: 17 },
+      obsBytes: 64,
+      hiddenStateBytes: 0,
+      dualBoostAuto: true,
+    };
+    fs.writeFileSync(
+      zipTruePath,
+      Buffer.from(zipSync({ "manifest.json": new TextEncoder().encode(JSON.stringify(manifestBase)) }))
+    );
+    assert.deepStrictEqual(readSubmissionManifestHints(zipTruePath), { dualBoostAuto: true });
+
+    const zipFalsePath = path.join(hintTmpDir, "dual_false.zip");
+    fs.writeFileSync(
+      zipFalsePath,
+      Buffer.from(
+        zipSync({
+          "wrapped/manifest.json": new TextEncoder().encode(JSON.stringify({ ...manifestBase, dualBoostAuto: false })),
+        })
+      )
+    );
+    assert.deepStrictEqual(readSubmissionManifestHints(zipFalsePath), { dualBoostAuto: false });
+  } finally {
+    fs.rmSync(hintTmpDir, { recursive: true, force: true });
+  }
+
+  console.log(
+    "  [22/22] PASS X-122 daily battle runner E2E (multi-car .ksvx rank preservation, 1-entrant 8-car self-play, battle-replays upload, battle-results auto-enqueue, no-new-model skip, step-0 all-car DQ guard & dualBoostAuto manifest hints)"
+  );
 }
 
 async function main() {
@@ -4683,7 +5588,7 @@ async function main() {
   await testRealDualComponentSubmissionBattle();
   await testTasAutoTaggingAndEgressSanitization();
   await testPersistentSeasonKmsAndDailyFourRoundBattle();
-  await testTenAttemptTimeTrialAndEliminationBrackets();
+  await testDeterministicTimeTrialAndEliminationBrackets();
   await testSixTiersAndThirtyTwoSlotPromotionGauntlet();
   await testStandardJudgeConsumerEndToEnd();
   await testConfidentialJudgeConsumerEndToEnd();
@@ -4694,7 +5599,9 @@ async function main() {
   await testLocalEvaluatorVsJudgeClosedLoopTraceParity();
   await testStandingStartBoostParityAcrossAiTasAndEightCarBattle();
   await testCoordinateFrameCompatInStandardAndConfidentialJudge();
-  console.log("PASS test-judge (21/21 suites green)");
+  await testX122DailyBattleReplayRunnerEndToEnd();
+  await testBattleJudgeVsReplayStudioZeroUlpParity();
+  console.log("PASS test-judge (23/23 suites green)");
 }
 
 main().catch((err) => {

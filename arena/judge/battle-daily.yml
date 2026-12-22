@@ -1,0 +1,145 @@
+# ReKart Arena — Automated Daily 8-Car Battle Batch (`X-122`)
+#
+# Deployed to `p5hgryktp4/rekart-arena-ops/.github/workflows/battle-daily.yml`.
+# Runs on self-hosted macOS ARM64 runner (`enixs-mac-mini.local`) at 20:05 UTC+8 daily.
+# Primary trigger: Cloudflare Worker Cron (`rekart-arena-api`) sending `repository_dispatch`
+# (`daily_battle_due`) at 20:05 UTC+8 (replacing unreliable GitHub Actions `schedule` cron).
+#
+# Two-layer new-model gate:
+#   1. Zero-cost pre-flight check on public `GET /v1/battle-pool/:board` (`shouldRunBattle === true`).
+#      If no board has >= 1 participant (1-entrant boards clone the model across all 8 slots for self-play)
+#      AND new/updated models since the last batch, exits 0 immediately without running any matches or
+#      triggering any replay video recordings.
+#   2. `battle-runner-cli.mjs` independently re-verifies `shouldRunBattle` on the authenticated
+#      `GET /v1/judge/battle-pool/:board` endpoint before running or staging replays.
+
+name: Daily 8-Car Battle Batch
+
+on:
+  repository_dispatch:
+    types: [daily_battle_due]
+  workflow_dispatch:
+    inputs:
+      board:
+        description: "Battle board to check/run (all | battle_single | battle_popular | battle_classic | battle_hard)"
+        required: false
+        default: "all"
+      force:
+        description: "Force run even when no new/updated models entered since last batch (requires >= 1 participant; 1-entrant runs 8-car self-play)"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: rekart-battle-daily
+  cancel-in-progress: false
+
+jobs:
+  daily-battle-batch:
+    runs-on: [self-hosted, macOS, ARM64, rekart-judge]
+    timeout-minutes: 45
+    steps:
+      - name: Pre-flight new-model gate (skip completely if no board has new/updated models)
+        id: preflight
+        shell: bash
+        env:
+          REKART_ARENA_ENDPOINT: https://api.arena.rekart.racing
+          INPUT_BOARD: ${{ github.event.inputs.board || 'all' }}
+          INPUT_FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          set -euo pipefail
+          NODE_BIN=""
+          for cand in \
+            "/Users/agenx/Library/Application Support/fnm/aliases/default/bin/node" \
+            "/Users/agenx/Library/Application Support/fnm/node-versions/v24.16.0/installation/bin/node" \
+            "/opt/homebrew/opt/node@22/bin/node" \
+            "/opt/homebrew/bin/node" \
+            "/usr/local/bin/node"; do
+            if [ -x "${cand}" ]; then
+              NODE_BIN="${cand}"
+              break
+            fi
+          done
+          if [ -z "${NODE_BIN}" ]; then
+            echo "ERROR: No Node.js 22+ binary found on self-hosted runner" >&2
+            exit 1
+          fi
+          echo "NODE_BIN=${NODE_BIN}" >> "$GITHUB_ENV"
+
+          BOARDS_TO_RUN="$("${NODE_BIN}" -e '
+            const endpoint = process.env.REKART_ARENA_ENDPOINT.replace(/\/+$/, "");
+            const reqBoard = (process.env.INPUT_BOARD || "all").trim();
+            const force = process.env.INPUT_FORCE === "true";
+            const boards = reqBoard === "all"
+              ? ["battle_single", "battle_popular", "battle_classic", "battle_hard"]
+              : [reqBoard];
+            const toRun = [];
+            (async () => {
+              for (const b of boards) {
+                const res = await fetch(`${endpoint}/v1/battle-pool/${encodeURIComponent(b)}`, {
+                  headers: { Accept: "application/json" },
+                });
+                if (!res.ok) {
+                  console.error(`[preflight] ${b}: HTTP ${res.status}`);
+                  process.exit(1);
+                }
+                const doc = await res.json();
+                const count = Number(doc.count || doc.totalActiveSlots || 0);
+                const pending = Number(doc.pendingNewModelsCount || 0);
+                const should = doc.shouldRunBattle === true;
+                const reason = doc.skipReason || (should ? "READY" : "SKIP");
+                console.error(`[preflight] ${b}: count=${count} pendingNewModels=${pending} shouldRunBattle=${should} reason=${reason}`);
+                if (should || (force && count >= 1)) {
+                  toRun.push(b);
+                }
+              }
+              process.stdout.write(toRun.join(" "));
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          ')"
+
+          echo "boards_to_run=${BOARDS_TO_RUN}" >> "$GITHUB_OUTPUT"
+          if [ -z "${BOARDS_TO_RUN}" ]; then
+            echo "No battle board has new/updated models with >=1 participant; skipping daily battle batch and replay recording."
+          else
+            echo "Boards scheduled to run: ${BOARDS_TO_RUN}"
+          fi
+
+      - name: Run daily 8-car battle batch and stage replays
+        if: steps.preflight.outputs.boards_to_run != ''
+        shell: bash
+        env:
+          JUDGE_RUNNER_SECRET: ${{ secrets.JUDGE_RUNNER_SECRET }}
+          REKART_ARENA_ENDPOINT: https://api.arena.rekart.racing
+          REKART_ARENA_PACK_DIR: /Users/agenx/arena-judge-pack
+          REKART_RENDER_REPO: /Users/agenx/workspace/rekart-render
+          JUDGE_DOCKER_IMAGE: rekart-arena-judge-standard:latest
+          JUDGE_DOCKER_BIN: /usr/local/bin/docker
+          BOARDS_TO_RUN: ${{ steps.preflight.outputs.boards_to_run }}
+          INPUT_FORCE: ${{ github.event.inputs.force || 'false' }}
+          PATH: /usr/local/bin:/opt/homebrew/bin:/Users/agenx/.orbstack/bin:/usr/bin:/bin
+        run: |
+          set -euo pipefail
+          if [ -d "${REKART_RENDER_REPO}/.git" ]; then
+            git -C "${REKART_RENDER_REPO}" pull --ff-only || echo "WARN: git pull skipped (offline/local), using current checkout"
+          fi
+          FORCE_FLAG=""
+          if [ "${INPUT_FORCE}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          for BOARD in ${BOARDS_TO_RUN}; do
+            echo "=== Running daily 8-car battle batch: ${BOARD} ==="
+            "${NODE_BIN}" "${REKART_RENDER_REPO}/arena/judge/battle-runner-cli.mjs" \
+              --board "${BOARD}" \
+              --endpoint "${REKART_ARENA_ENDPOINT}" \
+              --pack-dir "${REKART_ARENA_PACK_DIR}" \
+              --docker-image "${JUDGE_DOCKER_IMAGE}" \
+              --docker-bin "${JUDGE_DOCKER_BIN}" \
+              --rounds 4 \
+              --max-replays 16 \
+              --runner-id "enixs-mac-mini" \
+              ${FORCE_FLAG} \
+              --json
+          done

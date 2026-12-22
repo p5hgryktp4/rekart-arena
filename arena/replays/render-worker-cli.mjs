@@ -32,6 +32,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { isKsvxBinary, parseKsvxBytes } from "../../WebClient/public/play/ksvx-bin.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -48,6 +49,10 @@ async function resolveDefaultRenderImpl() {
 }
 
 const VALID_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
+
+export function normalizeReplayKartId(raw) {
+  return String(raw || "").trim().toLowerCase();
+}
 
 function validateRenderEndpointUrl(rawEndpoint) {
   const trimmed = String(rawEndpoint || "").trim();
@@ -77,12 +82,15 @@ function assertSafeReplayJob(job) {
   const enc = encodeURIComponent(rid);
   const expectedSource = `/v1/replays/queue/${enc}/source`;
   const expectedVideo = `/v1/replays/${enc}/media/video`;
+  const expectedChaseVideo = `/v1/replays/${enc}/media/video_chase`;
   const expectedPoster = `/v1/replays/${enc}/media/poster`;
   const expectedPosterWebp = `/v1/replays/${enc}/media/poster_webp`;
   const expectedFail = `/v1/replays/queue/${enc}/fail`;
   if (
     String(job.sourceUrl || "") !== expectedSource ||
     String(job.videoUploadUrl || "") !== expectedVideo ||
+    (job.videoChaseUploadUrl && String(job.videoChaseUploadUrl) !== expectedChaseVideo) ||
+    (job.chaseVideoUploadUrl && String(job.chaseVideoUploadUrl) !== expectedChaseVideo) ||
     String(job.posterUploadUrl || "") !== expectedPoster ||
     (job.posterWebpUploadUrl && String(job.posterWebpUploadUrl) !== expectedPosterWebp) ||
     (job.failUrl && String(job.failUrl) !== expectedFail) ||
@@ -93,13 +101,141 @@ function assertSafeReplayJob(job) {
   return rid;
 }
 
+export const DEFAULT_REPLAY_MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_REPLAY_MULTIPART_PART_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_RENDER_POST_HOLD_SEC = 3.0;
+
+function normalizePostHoldSec(raw) {
+  if (raw === undefined || raw === null || raw === "") return DEFAULT_RENDER_POST_HOLD_SEC;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_RENDER_POST_HOLD_SEC;
+  return n;
+}
+
 function sha256Hex(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-async function uploadMediaBinary({ baseUrl, uploadPath, authHeaders, filePath, contentType, fetchImpl }) {
+function sha256FileHex(filePath) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(filePath, "r");
+  const chunk = Buffer.allocUnsafe(4 * 1024 * 1024);
+  try {
+    let bytesRead;
+    while ((bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      hash.update(chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+export async function uploadMediaBinary({
+  baseUrl,
+  uploadPath,
+  authHeaders,
+  filePath,
+  contentType,
+  fetchImpl = globalThis.fetch,
+  multipartThresholdBytes = DEFAULT_REPLAY_MULTIPART_THRESHOLD_BYTES,
+  partSize = DEFAULT_REPLAY_MULTIPART_PART_BYTES,
+}) {
+  const stat = fs.statSync(filePath);
+  const totalBytes = stat.size;
+  const sha = sha256FileHex(filePath);
+  const isVideoUpload = /\/media\/(video|video_chase)$/.test(String(uploadPath || ""));
+
+  if (isVideoUpload && totalBytes > multipartThresholdBytes) {
+    const initRes = await fetchImpl(`${baseUrl}${uploadPath}/multipart/init`, {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        totalBytes,
+        sha256: sha,
+        partSize,
+      }),
+    });
+    const initBody = await initRes.json().catch(() => null);
+    if (!initRes.ok || !initBody || !initBody.ok || !initBody.uploadId) {
+      throw new Error(
+        `Multipart init failed (${uploadPath}/multipart/init, HTTP ${initRes.status}): ${JSON.stringify(initBody)}`
+      );
+    }
+    const uploadId = String(initBody.uploadId);
+    const resolvedPartSize = Number(initBody.partSize) || partSize;
+    const encUploadId = encodeURIComponent(uploadId);
+    const parts = [];
+    const fd = fs.openSync(filePath, "r");
+    try {
+      let offset = 0;
+      let partNumber = 1;
+      while (offset < totalBytes) {
+        const len = Math.min(resolvedPartSize, totalBytes - offset);
+        const buf = Buffer.allocUnsafe(len);
+        let filled = 0;
+        while (filled < len) {
+          const n = fs.readSync(fd, buf, filled, len - filled, offset + filled);
+          if (n <= 0) break;
+          filled += n;
+        }
+        const slice = filled === len ? buf : buf.subarray(0, filled);
+        const partSha = sha256Hex(slice);
+        const partRes = await fetchImpl(
+          `${baseUrl}${uploadPath}/multipart/${encUploadId}/part/${partNumber}`,
+          {
+            method: "PUT",
+            headers: {
+              ...authHeaders,
+              "Content-Type": "application/octet-stream",
+              "X-Content-Sha256": partSha,
+            },
+            body: slice,
+          },
+        );
+        const partBody = await partRes.json().catch(() => null);
+        if (!partRes.ok || !partBody || !partBody.ok || !partBody.etag) {
+          throw new Error(
+            `Multipart part ${partNumber} upload failed (HTTP ${partRes.status}): ${JSON.stringify(partBody)}`
+          );
+        }
+        parts.push({ partNumber, etag: partBody.etag });
+        offset += filled;
+        partNumber += 1;
+      }
+      const completeRes = await fetchImpl(
+        `${baseUrl}${uploadPath}/multipart/${encUploadId}/complete`,
+        {
+          method: "POST",
+          headers: {
+            ...authHeaders,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ parts }),
+        },
+      );
+      const completeBody = await completeRes.json().catch(() => null);
+      if (!completeRes.ok || !completeBody || !completeBody.ok) {
+        throw new Error(
+          `Multipart complete failed (HTTP ${completeRes.status}): ${JSON.stringify(completeBody)}`
+        );
+      }
+      return { ...completeBody, sha256: sha, bytes: totalBytes, multipartParts: parts.length };
+    } catch (err) {
+      await fetchImpl(`${baseUrl}${uploadPath}/multipart/${encUploadId}/abort`, {
+        method: "POST",
+        headers: authHeaders,
+      }).catch(() => {});
+      throw err;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   const bytes = fs.readFileSync(filePath);
-  const sha = sha256Hex(bytes);
   const res = await fetchImpl(`${baseUrl}${uploadPath}`, {
     method: "POST",
     headers: {
@@ -117,21 +253,191 @@ async function uploadMediaBinary({ baseUrl, uploadPath, authHeaders, filePath, c
 }
 
 /**
+ * Parse a raw `.ksvx` / `.ksvx.gz` buffer (JSON or KXB1 binary) into a KSVX doc.
+ */
+export function parseKsvxReplayDocBuffer(rawBuf) {
+  const raw = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(rawBuf);
+  const unpacked =
+    raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b ? zlib.gunzipSync(raw) : raw;
+  if (isKsvxBinary(unpacked)) {
+    const parsed = parseKsvxBytes(unpacked);
+    if (!parsed.ok || !parsed.doc) {
+      throw new Error(
+        `render-worker: invalid KXB1 .ksvx (${(parsed.errors || []).join("; ") || "decode failed"})`,
+      );
+    }
+    return parsed.doc;
+  }
+  return JSON.parse(unpacked.toString("utf8"));
+}
+
+/**
+ * Arena battle automatic recording requirement:
+ *   battle replays are rendered twice — (1) 追尾近景 + 自动跟拍
+ *   (mode: chase_near, autoFollow: true), and (2) champion fixed 车尾追拍
+ *   (mode: chase_far, autoFollow: false, povIndex: champion racer slot).
+ * Non-battle replays keep the single primary render (chase_near, autoFollow: false).
+ */
+export function analyzeKsvxReplayForRender(doc, options = {}) {
+  const cars = Array.isArray(doc && doc.cars) ? doc.cars : [];
+  const mode = String(doc && doc.mode ? doc.mode : "").trim().toLowerCase();
+  const battleBoard = /^battle_/i.test(String(options && options.board ? options.board : "").trim());
+  const isBattle =
+    cars.length >= 2 &&
+    (mode === "battle" ||
+      battleBoard ||
+      (mode !== "ghost" &&
+        mode !== "tt" &&
+        mode !== "time_attack" &&
+        mode !== "vs_ghost"));
+  if (!isBattle || cars.length === 0) {
+    return {
+      isBattle: false,
+      champion: null,
+      renderModes: [
+        { key: "primary", role: "primary", mode: "chase_near", autoFollow: false, povIndex: 0, cameraMode: "chase_near" },
+      ],
+    };
+  }
+
+  const fields = Array.isArray(doc.frameFields) ? doc.frameFields : [];
+  let lapFieldIdx = fields.indexOf("lap");
+  let lapProgressIdx = fields.indexOf("lapProgress");
+  if (lapFieldIdx < 0) lapFieldIdx = 22;
+  if (lapProgressIdx < 0) lapProgressIdx = 23;
+  const durationFallback = Math.max(1, Number(doc.durationMs) || 1);
+
+  const rows = cars.map((car, docIndex) => {
+    const frames = Array.isArray(car && car.frames) ? car.frames : [];
+    const last = frames.length ? frames[frames.length - 1] : null;
+    const finished =
+      Boolean(car && car.finished === true) ||
+      String(car && car.status ? car.status : "").toLowerCase() === "finished";
+    const rawFinishMs = Number(car && car.finishMs);
+    const finishMs =
+      Number.isFinite(rawFinishMs) && rawFinishMs > 0
+        ? rawFinishMs
+        : finished
+          ? durationFallback
+          : Infinity;
+    const rank =
+      Number.isInteger(car && car.rank) && car.rank > 0 ? Number(car.rank) : null;
+    const finalLap = Number.isFinite(Number(car && car.finalLap))
+      ? Number(car.finalLap)
+      : last && Number.isFinite(Number(last[lapFieldIdx]))
+        ? Number(last[lapFieldIdx])
+        : 0;
+    const lapProgress = Number.isFinite(Number(car && car.finalLapProgress))
+      ? Number(car.finalLapProgress)
+      : last && Number.isFinite(Number(last[lapProgressIdx]))
+        ? Number(last[lapProgressIdx])
+        : 0;
+    const rawDistance = Number(car && car.totalDistance);
+    const totalDistance = Number.isFinite(rawDistance) ? rawDistance : null;
+    const progress =
+      totalDistance !== null
+        ? totalDistance
+        : finalLap + Math.max(0, Math.min(1, lapProgress));
+    return {
+      car,
+      docIndex,
+      finished,
+      finishMs,
+      rank,
+      progress,
+      label: String((car && (car.label || car.team)) || `Car ${docIndex + 1}`).slice(0, 64),
+    };
+  });
+
+  const hasRank = rows.some((r) => r.rank !== null);
+  const hasFinished = rows.some((r) => r.finished);
+  const sorted = rows.slice().sort((a, b) => {
+    if (hasRank) {
+      const ar = a.rank === null ? Number.MAX_SAFE_INTEGER : a.rank;
+      const br = b.rank === null ? Number.MAX_SAFE_INTEGER : b.rank;
+      if (ar !== br) return ar - br;
+    }
+    if (hasFinished) {
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      if (a.finished && a.finishMs !== b.finishMs) return a.finishMs - b.finishMs;
+    }
+    if (Math.abs(b.progress - a.progress) > 1e-9) return b.progress - a.progress;
+    return a.docIndex - b.docIndex;
+  });
+  const championRow = sorted[0];
+
+  // Replay Theater racer slot order mirrors raceReplayToTapeRecords(): the
+  // player-designated car (explicit isPlayer, else doc index 0) is sorted first,
+  // all remaining cars keep their document order.
+  const hasExplicitPlayer = cars.some((c) => c && c.isPlayer === true);
+  const slotOrder = cars.map((car, docIndex) => ({
+    docIndex,
+    isPlayer: hasExplicitPlayer ? Boolean(car && car.isPlayer === true) : docIndex === 0,
+  }));
+  slotOrder.sort((a, b) => {
+    if (a.isPlayer === b.isPlayer) return 0;
+    return a.isPlayer ? -1 : 1;
+  });
+  const championSlotIndex = Math.max(
+    0,
+    slotOrder.findIndex((entry) => entry.docIndex === championRow.docIndex),
+  );
+  const championCar = championRow.car || {};
+  const champion = {
+    docIndex: championRow.docIndex,
+    carIndex: Number.isInteger(championCar.carIndex)
+      ? championCar.carIndex
+      : championRow.docIndex,
+    slotIndex: championSlotIndex,
+    label: championRow.label,
+    finishMs:
+      Number.isFinite(championRow.finishMs) && championRow.finishMs !== Infinity
+        ? Math.round(championRow.finishMs)
+        : null,
+    finished: championRow.finished,
+  };
+
+  return {
+    isBattle: true,
+    champion,
+    renderModes: [
+      {
+        key: "primary",
+        role: "primary",
+        mode: "chase_near",
+        autoFollow: true,
+        povIndex: 0,
+        cameraMode: "chase_near",
+      },
+      {
+        key: "champion_chase",
+        role: "champion_chase",
+        mode: "chase_far",
+        autoFollow: false,
+        povIndex: championSlotIndex,
+        cameraMode: "chase_far",
+      },
+    ],
+  };
+}
+
+/**
  * Claim, render, verify, upload, and publish up to `maxJobs` queued Time Trial replays.
  */
 export async function runReplayRenderWorkerCycle({
   endpoint,
   secret,
   workerId = os.hostname() || "arena-render-node",
-  overlay = "visor",
+  overlay = "client-replay-theater",
   width = 1920,
   height = 1080,
   fps = 60,
-  bitrateMbps = 8,
+  bitrateMbps = 5,
+  postHoldSec = DEFAULT_RENDER_POST_HOLD_SEC,
   includeBgm = true,
   defaultKart = "",
   driver = "dao",
-  paint = 1,
+  paint = null,
   boards = null,
   leaseMs = 15 * 60 * 1000,
   maxJobs = 10,
@@ -205,40 +511,73 @@ export async function runReplayRenderWorkerCycle({
       const ksvxPath = path.join(workDir, isGz ? "source.ksvx.gz" : "source.ksvx");
       fs.writeFileSync(ksvxPath, srcBytes);
 
+      let replayAnalysis;
+      try {
+        const sourceDoc = parseKsvxReplayDocBuffer(srcBytes);
+        replayAnalysis = analyzeKsvxReplayForRender(sourceDoc, { board: job.board });
+      } catch (parseErr) {
+        const msg = String(parseErr?.message || parseErr).slice(0, 280);
+        if (job.failUrl) {
+          await fetchImpl(`${base}${job.failUrl}`, {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: `Source .ksvx parse failed: ${msg}` }),
+          });
+        }
+        processed.push({ replayId: job.replayId, status: "render_failed", error: msg });
+        continue;
+      }
+      const isBattleReplay = Boolean(replayAnalysis.isBattle && replayAnalysis.champion);
+
       const outMp4Path = path.join(workDir, `${safeReplayId}.mp4`);
+      const outChaseMp4Path = path.join(workDir, `${safeReplayId}.chase_far.mp4`);
       const outPosterJpg = path.join(workDir, `${safeReplayId}.poster.jpg`);
       const outPosterWebp = path.join(workDir, `${safeReplayId}.poster.webp`);
 
-      let renderResult;
+      let renderResult = null;
+      let chaseRenderResult = null;
       try {
-        renderResult = await activeRenderImpl({
-          ksvx: ksvxPath,
-          out: outMp4Path,
-          poster: outPosterJpg,
-          posterWebp: outPosterWebp,
-          noPoster: false,
-          overlay,
-          kart: job.kartId && job.kartId !== "demo_kart" ? job.kartId : defaultKart,
-          driver,
-          paint,
-          team: job.team || "",
-          trackName: "",
-          kartName: "",
-          engine: job.engineId || "rekart_phys",
-          tag: job.tasTag || "AI",
-          width,
-          height,
-          fps,
-          bitrateMbps,
-          crf: 20,
-          preRollSec: 0.5,
-          postHoldSec: 1.8,
-          includeBgm,
-          url: webClientUrl,
-          browserPath,
-          headless,
-          json: true,
-        });
+        for (const variant of replayAnalysis.renderModes) {
+          const isChase = variant.role === "champion_chase";
+          const opts = {
+            ksvx: ksvxPath,
+            out: isChase ? outChaseMp4Path : outMp4Path,
+            poster: isChase ? "" : outPosterJpg,
+            posterWebp: isChase ? "" : outPosterWebp,
+            noPoster: isChase,
+            overlay,
+            mode: variant.mode,
+            autoFollow: Boolean(variant.autoFollow),
+            povIndex: variant.povIndex,
+            kart: isBattleReplay
+              ? ""
+              : (normalizeReplayKartId(job.kartId) && normalizeReplayKartId(job.kartId) !== "demo_kart"
+                  ? normalizeReplayKartId(job.kartId)
+                  : normalizeReplayKartId(defaultKart)),
+            driver: isBattleReplay ? "" : driver,
+            paint: isBattleReplay ? null : paint,
+            team: isBattleReplay ? "" : (job.team || ""),
+            trackName: "",
+            kartName: "",
+            engine: job.engineId || "rekart_phys",
+            tag: isBattleReplay ? "" : (job.tasTag || "AI"),
+            width,
+            height,
+            fps,
+            bitrateMbps,
+            crf: 23,
+            preRollSec: 0.5,
+            postHoldSec: normalizePostHoldSec(postHoldSec),
+            includeBgm,
+            url: webClientUrl,
+            browserPath,
+            headless,
+            json: true,
+          };
+          const result = await activeRenderImpl(opts);
+          if (isChase) chaseRenderResult = result;
+          else renderResult = result;
+        }
       } catch (renderErr) {
         const msg = String(renderErr?.message || renderErr).slice(0, 280);
         if (job.failUrl) {
@@ -260,6 +599,26 @@ export async function runReplayRenderWorkerCycle({
         contentType: "video/mp4",
         fetchImpl,
       });
+
+      let chaseVideoUp = null;
+      if (isBattleReplay) {
+        if (!chaseRenderResult || !fs.existsSync(outChaseMp4Path)) {
+          throw new Error(`Battle replay ${job.replayId} missing champion chase_far video output`);
+        }
+        const encRid = encodeURIComponent(safeReplayId);
+        const chaseUploadPath =
+          job.videoChaseUploadUrl ||
+          job.chaseVideoUploadUrl ||
+          `/v1/replays/${encRid}/media/video_chase`;
+        chaseVideoUp = await uploadMediaBinary({
+          baseUrl: base,
+          uploadPath: chaseUploadPath,
+          authHeaders,
+          filePath: outChaseMp4Path,
+          contentType: "video/mp4",
+          fetchImpl,
+        });
+      }
 
       let posterUp = null;
       if (fs.existsSync(outPosterJpg)) {
@@ -293,7 +652,7 @@ export async function runReplayRenderWorkerCycle({
           board: job.board,
           trackId: job.trackId,
           team: job.team,
-          kartId: (renderResult?.loadInfo?.kartId) || job.kartId,
+          kartId: normalizeReplayKartId((renderResult?.loadInfo?.kartId) || job.kartId) || job.kartId,
           engineId: job.engineId || "rekart_phys",
           engineSha256: job.engineSha256 || "",
           finishTimeMs: job.finishTimeMs,
@@ -307,6 +666,17 @@ export async function runReplayRenderWorkerCycle({
           fps,
           videoBytes: videoUp.bytes,
           videoSha256: videoUp.sha256,
+          cameraMode:
+            (replayAnalysis.renderModes[0] && replayAnalysis.renderModes[0].cameraMode) ||
+            "chase_near",
+          ...(isBattleReplay
+            ? {
+                chaseCameraMode: "chase_far",
+                champion: replayAnalysis.champion,
+                videoChaseBytes: chaseVideoUp.bytes,
+                videoChaseSha256: chaseVideoUp.sha256,
+              }
+            : {}),
           recordedAt: new Date().toISOString(),
         }),
       });
@@ -321,6 +691,15 @@ export async function runReplayRenderWorkerCycle({
         team: job.team,
         status: "ready",
         videoBytes: videoUp.bytes,
+        videoChaseBytes: chaseVideoUp ? chaseVideoUp.bytes : 0,
+        modes: replayAnalysis.renderModes.map((m) => ({
+          key: m.key,
+          role: m.role,
+          mode: m.mode,
+          autoFollow: Boolean(m.autoFollow),
+          povIndex: m.povIndex,
+        })),
+        champion: isBattleReplay ? replayAnalysis.champion : null,
         posterBytes: posterUp ? posterUp.bytes : 0,
         replay: pubBody.replay,
       });
@@ -342,18 +721,19 @@ export async function runReplayRenderWorkerCycle({
 export async function renderAndPublishLocalKsvx({
   ksvxPath,
   replayId,
-  board = "single_tt",
+  board = "",
   team = "official-verified-ref",
   kart = "",
   driver = "dao",
-  paint = 1,
+  paint = null,
   engineId = "rekart_phys",
   tasTag = "AI",
-  overlay = "telemetry",
+  overlay = "client-replay-theater",
   width = 1920,
   height = 1080,
   fps = 60,
-  bitrateMbps = 8,
+  bitrateMbps = 5,
+  postHoldSec = DEFAULT_RENDER_POST_HOLD_SEC,
   includeBgm = true,
   endpoint,
   secret,
@@ -374,48 +754,62 @@ export async function renderAndPublishLocalKsvx({
   };
 
   const rawBuf = fs.readFileSync(path.resolve(ksvxPath));
-  const jsonBuf = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b ? zlib.gunzipSync(rawBuf) : rawBuf;
-  const doc = JSON.parse(jsonBuf.toString("utf8"));
+  const doc = parseKsvxReplayDocBuffer(rawBuf);
+  const rawBoard = String(board || "").trim();
+  const replayAnalysis = analyzeKsvxReplayForRender(doc, { board: rawBoard });
+  const isBattleReplay = Boolean(replayAnalysis.isBattle && replayAnalysis.champion);
   const car0 = Array.isArray(doc.cars) && doc.cars[0] ? doc.cars[0] : {};
   const trackId = String(doc.trackId || "village_R01");
+  const resolvedBoard = rawBoard || (isBattleReplay ? "battle_single" : "single_tt");
   const resolvedReplayId = String(replayId || doc.replayId || `rpl_${trackId}_${Date.now()}`).replace(/[^A-Za-z0-9._-]+/g, "_");
 
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-pub-local-"));
   try {
     const outMp4Path = path.join(workDir, `${resolvedReplayId}.mp4`);
+    const outChaseMp4Path = path.join(workDir, `${resolvedReplayId}.chase_far.mp4`);
     const outPosterJpg = path.join(workDir, `${resolvedReplayId}.poster.jpg`);
     const outPosterWebp = path.join(workDir, `${resolvedReplayId}.poster.webp`);
     const outKsvxGz = path.join(workDir, `${resolvedReplayId}.ksvx.gz`);
-    fs.writeFileSync(outKsvxGz, zlib.gzipSync(jsonBuf, { level: 6 }));
+    fs.writeFileSync(outKsvxGz, zlib.gzipSync(Buffer.from(JSON.stringify(doc), "utf8"), { level: 6 }));
 
-    const renderResult = await activeRenderImpl({
-      ksvx: path.resolve(ksvxPath),
-      out: outMp4Path,
-      poster: outPosterJpg,
-      posterWebp: outPosterWebp,
-      noPoster: false,
-      overlay,
-      kart,
-      driver,
-      paint,
-      team,
-      trackName: "",
-      kartName: "",
-      engine: engineId,
-      tag: tasTag,
-      width,
-      height,
-      fps,
-      bitrateMbps,
-      crf: 20,
-      preRollSec: 0.5,
-      postHoldSec: 1.8,
-      includeBgm,
-      url: webClientUrl,
-      browserPath,
-      headless,
-      json: true,
-    });
+    let renderResult = null;
+    let chaseRenderResult = null;
+    for (const variant of replayAnalysis.renderModes) {
+      const isChase = variant.role === "champion_chase";
+      const result = await activeRenderImpl({
+        ksvx: path.resolve(ksvxPath),
+        out: isChase ? outChaseMp4Path : outMp4Path,
+        poster: isChase ? "" : outPosterJpg,
+        posterWebp: isChase ? "" : outPosterWebp,
+        noPoster: isChase,
+        overlay,
+        mode: variant.mode,
+        autoFollow: Boolean(variant.autoFollow),
+        povIndex: variant.povIndex,
+        kart: isBattleReplay ? "" : normalizeReplayKartId(kart),
+        driver: isBattleReplay ? "" : driver,
+        paint: isBattleReplay ? null : paint,
+        team: isBattleReplay ? "" : team,
+        trackName: "",
+        kartName: "",
+        engine: engineId,
+        tag: isBattleReplay ? "" : tasTag,
+        width,
+        height,
+        fps,
+        bitrateMbps,
+        crf: 23,
+        preRollSec: 0.5,
+        postHoldSec: normalizePostHoldSec(postHoldSec),
+        includeBgm,
+        url: webClientUrl,
+        browserPath,
+        headless,
+        json: true,
+      });
+      if (isChase) chaseRenderResult = result;
+      else renderResult = result;
+    }
 
     const encId = encodeURIComponent(resolvedReplayId);
     const ksvxUp = await uploadMediaBinary({
@@ -434,6 +828,20 @@ export async function renderAndPublishLocalKsvx({
       contentType: "video/mp4",
       fetchImpl,
     });
+    let chaseVideoUp = null;
+    if (isBattleReplay) {
+      if (!chaseRenderResult || !fs.existsSync(outChaseMp4Path)) {
+        throw new Error(`Battle replay ${resolvedReplayId} missing champion chase_far video output`);
+      }
+      chaseVideoUp = await uploadMediaBinary({
+        baseUrl: base,
+        uploadPath: `/v1/replays/${encId}/media/video_chase`,
+        authHeaders,
+        filePath: outChaseMp4Path,
+        contentType: "video/mp4",
+        fetchImpl,
+      });
+    }
     if (fs.existsSync(outPosterJpg)) {
       await uploadMediaBinary({
         baseUrl: base,
@@ -460,13 +868,19 @@ export async function renderAndPublishLocalKsvx({
       headers: { ...authHeaders, "Content-Type": "application/json" },
       body: JSON.stringify({
         replayId: resolvedReplayId,
-        board,
+        board: resolvedBoard,
         trackId,
         team,
-        kartId: renderResult?.loadInfo?.kartId || kart || car0.kartId || "demo_kart",
+        kartId: normalizeReplayKartId(renderResult?.loadInfo?.kartId || kart || car0.kartId) || "demo_kart",
         engineId,
         engineSha256: doc.engineSha256 || "",
-        finishTimeMs: Math.round(Number(car0.finishMs || doc.durationMs) || 0),
+        finishTimeMs: Math.round(
+          Number(
+            (isBattleReplay ? replayAnalysis.champion?.finishMs : null) ||
+              car0.finishMs ||
+              doc.durationMs
+          ) || 0
+        ),
         durationMs: Math.round(Number(doc.durationMs) || 0),
         laps: Number(doc.laps) || 1,
         stepDtMs: Number(doc.stepDtMs) || 16,
@@ -477,6 +891,17 @@ export async function renderAndPublishLocalKsvx({
         fps,
         videoBytes: videoUp.bytes,
         videoSha256: videoUp.sha256,
+        cameraMode:
+          (replayAnalysis.renderModes[0] && replayAnalysis.renderModes[0].cameraMode) ||
+          "chase_near",
+        ...(isBattleReplay
+          ? {
+              chaseCameraMode: "chase_far",
+              champion: replayAnalysis.champion,
+              videoChaseBytes: chaseVideoUp.bytes,
+              videoChaseSha256: chaseVideoUp.sha256,
+            }
+          : {}),
         ksvxBytes: ksvxUp.bytes,
         recordedAt: new Date().toISOString(),
       }),
@@ -495,30 +920,91 @@ export async function renderAndPublishLocalKsvx({
   }
 }
 
+/**
+ * Query replay render queue status and failed-replay diagnostics (`GET /v1/replays/queue/status`).
+ */
+export async function fetchReplayQueueStatus({
+  endpoint,
+  secret,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = validateRenderEndpointUrl(endpoint);
+  if (!secret || String(secret).trim().length < 16) {
+    throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
+  }
+  const res = await fetchImpl(`${base}/v1/replays/queue/status`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${String(secret).trim()}`,
+      Accept: "application/json",
+    },
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || !body.ok) {
+    throw new Error(`Replay queue status failed (HTTP ${res.status}): ${JSON.stringify(body)}`);
+  }
+  return body;
+}
+
+/**
+ * Re-enqueue failed replays (`POST /v1/replays/queue/retry-failed`).
+ */
+export async function retryFailedReplays({
+  endpoint,
+  secret,
+  replayIds = null,
+  limit = 20,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = validateRenderEndpointUrl(endpoint);
+  if (!secret || String(secret).trim().length < 16) {
+    throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
+  }
+  const res = await fetchImpl(`${base}/v1/replays/queue/retry-failed`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${String(secret).trim()}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      limit: Math.max(1, Math.min(50, Math.trunc(Number(limit) || 20))),
+      ...(Array.isArray(replayIds) && replayIds.length > 0 ? { replayIds } : {}),
+    }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || !body.ok) {
+    throw new Error(`Retry failed replays error (HTTP ${res.status}): ${JSON.stringify(body)}`);
+  }
+  return body;
+}
+
 function parseCliArgs(argv) {
   const args = {
     mode: "once",
     endpoint: process.env.REKART_ARENA_ENDPOINT || "https://api.arena.rekart.racing",
     secret: process.env.REPLAY_PUBLISHER_SECRET || "",
     workerId: process.env.REPLAY_WORKER_ID || os.hostname() || "arena-render-node",
-    overlay: "visor",
+    overlay: "client-replay-theater",
     width: 1920,
     height: 1080,
     fps: 60,
-    bitrateMbps: 8,
+    bitrateMbps: 5,
+    postHoldSec: DEFAULT_RENDER_POST_HOLD_SEC,
     includeBgm: true,
     defaultKart: "",
     driver: "dao",
-    paint: 1,
+    paint: null,
     boards: null,
     maxJobs: 10,
-    pollMs: 10_000,
+    limit: 20,
+    pollMs: 60_000,
     webClientUrl: "",
     browserPath: "",
     headless: true,
     publishLocal: "",
     replayId: "",
-    board: "single_tt",
+    board: "",
     team: "official-verified-ref",
     kart: "",
     engineId: "rekart_phys",
@@ -531,6 +1017,8 @@ function parseCliArgs(argv) {
     if (a === "--help" || a === "-h") args.help = true;
     else if (a === "--once") args.mode = "once";
     else if (a === "--loop") args.mode = "loop";
+    else if (a === "--status") args.mode = "status";
+    else if (a === "--retry-failed") args.mode = "retry-failed";
     else if (a === "--publish-local" && argv[i + 1]) {
       args.mode = "publish-local";
       args.publishLocal = argv[++i];
@@ -542,11 +1030,22 @@ function parseCliArgs(argv) {
     else if (a === "--height" && argv[i + 1]) args.height = Number(argv[++i]);
     else if (a === "--fps" && argv[i + 1]) args.fps = Number(argv[++i]);
     else if (a === "--bitrate" && argv[i + 1]) args.bitrateMbps = Number(argv[++i]);
+    else if (a === "--post-hold" && i + 1 < argv.length) {
+      const raw = argv[++i];
+      const parsed = Number(raw);
+      if (raw === "" || !Number.isFinite(parsed) || parsed < 0) {
+        throw new Error(`Invalid --post-hold value "${raw}" (expected finite number >= 0)`);
+      }
+      args.postHoldSec = parsed;
+    }
     else if (a === "--no-bgm") args.includeBgm = false;
-    else if (a === "--default-kart" && argv[i + 1]) args.defaultKart = argv[++i];
-    else if (a === "--kart" && argv[i + 1]) args.kart = argv[++i];
+    else if (a === "--default-kart" && argv[i + 1]) args.defaultKart = normalizeReplayKartId(argv[++i]);
+    else if (a === "--kart" && argv[i + 1]) args.kart = normalizeReplayKartId(argv[++i]);
     else if (a === "--driver" && argv[i + 1]) args.driver = argv[++i];
-    else if (a === "--paint" && argv[i + 1]) args.paint = Math.trunc(Number(argv[++i]));
+    else if (a === "--paint" && argv[i + 1]) {
+      const n = Math.trunc(Number(argv[++i]));
+      args.paint = Number.isFinite(n) && n >= 0 ? n : null;
+    }
     else if (a === "--boards" && argv[i + 1]) args.boards = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (a === "--board" && argv[i + 1]) args.board = argv[++i];
     else if (a === "--team" && argv[i + 1]) args.team = argv[++i];
@@ -554,6 +1053,7 @@ function parseCliArgs(argv) {
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
     else if (a === "--tag" && argv[i + 1]) args.tasTag = argv[++i];
     else if (a === "--max-jobs" && argv[i + 1]) args.maxJobs = Math.max(1, Math.trunc(Number(argv[++i])));
+    else if (a === "--limit" && argv[i + 1]) args.limit = Math.max(1, Math.min(50, Math.trunc(Number(argv[++i]))));
     else if (a === "--poll-ms" && argv[i + 1]) args.pollMs = Math.max(2000, Math.trunc(Number(argv[++i])));
     else if (a === "--webclient-url" && argv[i + 1]) args.webClientUrl = argv[++i];
     else if (a === "--browser-path" && argv[i + 1]) args.browserPath = argv[++i];
@@ -569,11 +1069,25 @@ if (isMain) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --publish-local <file.ksvx>] --endpoint <url> [--overlay clean|telemetry|visor] [--json]",
+      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status | --retry-failed | --publish-local <file.ksvx>] --endpoint <url> [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_far.",
     );
     process.exit(0);
   }
-  if (args.mode === "publish-local") {
+  if (args.mode === "status") {
+    const status = await fetchReplayQueueStatus({
+      endpoint: args.endpoint,
+      secret: args.secret,
+    });
+    console.log(JSON.stringify(status, null, 2));
+  } else if (args.mode === "retry-failed") {
+    const retried = await retryFailedReplays({
+      endpoint: args.endpoint,
+      secret: args.secret,
+      replayIds: args.replayId ? [args.replayId] : null,
+      limit: args.limit,
+    });
+    console.log(JSON.stringify(retried, null, 2));
+  } else if (args.mode === "publish-local") {
     const res = await renderAndPublishLocalKsvx({
       ksvxPath: args.publishLocal,
       replayId: args.replayId,
@@ -589,6 +1103,7 @@ if (isMain) {
       height: args.height,
       fps: args.fps,
       bitrateMbps: args.bitrateMbps,
+      postHoldSec: args.postHoldSec,
       includeBgm: args.includeBgm,
       endpoint: args.endpoint,
       secret: args.secret,
@@ -601,16 +1116,28 @@ if (isMain) {
     const res = await runReplayRenderWorkerCycle(args);
     console.log(args.json ? JSON.stringify(res, null, 2) : `[render-worker] processed ${res.processedCount} job(s)`);
   } else {
-    while (true) {
+    let stopping = false;
+    const onStop = (sig) => {
+      if (stopping) return;
+      stopping = true;
+      console.log(`[render-worker] ${new Date().toISOString()} received ${sig}; finishing current cycle before exit`);
+    };
+    process.on("SIGINT", () => onStop("SIGINT"));
+    process.on("SIGTERM", () => onStop("SIGTERM"));
+
+    while (!stopping) {
       try {
         const res = await runReplayRenderWorkerCycle(args);
         if (res.processedCount > 0) {
-          console.log(`[render-worker] processed ${res.processedCount} job(s)`);
+          console.log(`[render-worker] ${new Date().toISOString()} processed ${res.processedCount} job(s)`);
         }
       } catch (err) {
-        console.error("[render-worker] cycle error:", err?.message || err);
+        console.error(`[render-worker] ${new Date().toISOString()} cycle error:`, err?.message || err);
       }
-      await sleep(args.pollMs);
+      if (!stopping) {
+        await sleep(args.pollMs);
+      }
     }
+    console.log(`[render-worker] ${new Date().toISOString()} exited cleanly`);
   }
 }

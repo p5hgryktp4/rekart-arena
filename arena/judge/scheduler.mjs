@@ -141,7 +141,7 @@ export async function runFailFastTimeTrial({ tracks, evaluateTrack, concurrency 
 
   // Multi-core bounded worker pool (Route A 32-64 vCPU fan-out) preserving Hardest-First + Fail-Fast.
   // Phase A: Probe the single hardest track (ordered[0]) first so broken/DNF submissions abort
-  //          immediately with ZERO wasted compute on remaining tracks (its 10 attempts still fan out).
+  //          immediately with ZERO wasted compute on remaining tracks.
   // Phase B: Fan out ordered[1..N-1] across `maxConcurrency` workers; any failure sets `aborted = true`
   //          so zero additional tracks are dispatched while in-flight workers settle cleanly.
   const resultsByIdx = new Array(ordered.length).fill(null);

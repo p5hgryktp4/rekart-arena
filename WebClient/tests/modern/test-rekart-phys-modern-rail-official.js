@@ -910,8 +910,17 @@ async function testLookaheadAndMissingRail() {
 }
 
 async function main() {
-  if (fs.existsSync(RAIL_PATH)) {
-    const sidecar = readJson(RAIL_PATH);
+  const requireAssets =
+    process.argv.includes("--require-assets") || process.env.REKART_REQUIRE_ASSETS === "1";
+  let sidecar = null;
+  try {
+    sidecar = readJson(RAIL_PATH);
+  } catch (err) {
+    if (requireAssets || !err || (err.code !== "ENOENT" && err.code !== "EPERM" && err.code !== "EACCES")) {
+      throw err;
+    }
+  }
+  if (sidecar !== null) {
     testSidecar(sidecar);
     console.log("PASS sidecar v8: gates/lengths/finishGate/start-finish");
     testBlobRoundTrip(sidecar);
@@ -919,7 +928,7 @@ async function main() {
     await testCore(sidecar);
     console.log("PASS C official state/gates/sweep/reverse/0->1");
   } else {
-    console.log("SKIP external rail sidecar checks (clean checkout)");
+    console.log("SKIP external rail sidecar checks (clean checkout / CAS sandbox)");
   }
   await testSynthetic();
   console.log("PASS synthetic OUT|IN + first-condition counter (second blocked)");

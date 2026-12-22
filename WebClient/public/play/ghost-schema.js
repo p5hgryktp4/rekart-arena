@@ -982,6 +982,12 @@ const STATIC_FREEZE_CLEARED_HUD =
 export function sanitizeStaticFreezeGhostFrame(frame) {
   if (!frame || typeof frame !== "object") return frame;
   const out = { ...frame };
+  if (Array.isArray(out.velocity)) {
+    out.velocity = [0, 0, 0];
+  }
+  if (out.speed !== undefined) {
+    out.speed = 0;
+  }
   if (Number.isInteger(out.flags)) {
     out.flags = ((out.flags & ~STATIC_FREEZE_CLEARED_FLAGS) & 0xffff) >>> 0;
   }

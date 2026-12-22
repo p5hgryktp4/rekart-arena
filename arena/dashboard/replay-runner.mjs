@@ -45,11 +45,11 @@ import {
 } from "../../WebClient/public/engine/arena-world-geometry.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
 import {
+  REKART_PHYS_BOOST_FLAG_DRAFT,
   computeStartGridPose,
+  createDraftClock,
   resetDraftState,
-  rotMatrixFromSnapshot,
-  stepDraftState,
-  stepKartPairCollision,
+  resolvePreCollisionSpeedKmh,
 } from "../../WebClient/public/engine/rekart-phys-multiplayer.js";
 import { trackSceneTransform } from "../../WebClient/public/engine/rekart-phys-track.js";
 import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
@@ -74,11 +74,14 @@ import {
 import { createWasiSamplerHandle } from "../cli/wasi-sampler-runtime.mjs";
 import { buildSyntheticArenaTrack } from "../cli/rekart-arena-verify.mjs";
 import {
+  BATTLE_FINISH_COUNTDOWN_MS,
   buildGhostRecordFromFrames,
+  checkCarFinished,
   exportRaceToKsv,
   generateBattleStartGrid,
   hasNonIdentityTrackTransform,
   loadDefaultRekartPhysAssets,
+  stepArenaBattleMultiplayerTick,
 } from "../judge/race-runner.mjs";
 import {
   KSVX_BIN_MIME_TYPE,
@@ -112,7 +115,7 @@ const CAR_PALETTE = Object.freeze([
   "#84cc16",
 ]);
 
-const BOOST_FLAG_DRAFT_BIT = 1 << 7;
+const BOOST_FLAG_DRAFT_BIT = REKART_PHYS_BOOST_FLAG_DRAFT;
 const MAX_CARS = 8;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -364,15 +367,29 @@ function normalizeEntrySpec(rawEntry, idx, defaultKartId) {
   if (!rawEntry || typeof rawEntry !== "object") {
     throw new Error(`Invalid replay entry at index ${idx}`);
   }
+  const resolvedSlot =
+    Number.isInteger(rawEntry.slotIndex) && rawEntry.slotIndex >= 0 && rawEntry.slotIndex < MAX_CARS
+      ? rawEntry.slotIndex
+      : idx;
+  const rawDecisionStepDtMs =
+    rawEntry.decisionStepDtMs !== undefined ? rawEntry.decisionStepDtMs : rawEntry.stepDtMs;
+  const rawDualBoostAuto = typeof rawEntry.dualBoostAuto === "boolean" ? rawEntry.dualBoostAuto : null;
   if (rawEntry.botSpec && rawEntry.botSpec.kind === "builtin") {
     return {
       kind: "builtin",
       policy: String(rawEntry.botSpec.policy || "straight"),
-      label: rawEntry.label || rawEntry.team || `builtin_${idx + 1}`,
-      team: rawEntry.team || rawEntry.label || `builtin_${idx + 1}`,
+      params:
+        rawEntry.botSpec.params && typeof rawEntry.botSpec.params === "object"
+          ? rawEntry.botSpec.params
+          : null,
+      label: rawEntry.label || rawEntry.racerId || rawEntry.team || rawEntry.teamId || `builtin_${idx + 1}`,
+      team: rawEntry.team || rawEntry.teamId || rawEntry.label || rawEntry.racerId || `builtin_${idx + 1}`,
       kartId: rawEntry.kartId || defaultKartId || "demo_kart",
       driverId: rawEntry.driverId || "demo_driver",
-      slot: idx,
+      slot: resolvedSlot,
+      startPose: rawEntry.startPose || null,
+      decisionStepDtMs: rawDecisionStepDtMs,
+      dualBoostAuto: rawDualBoostAuto,
     };
   }
   const rawPath = String(
@@ -386,11 +403,14 @@ function normalizeEntrySpec(rawEntry, idx, defaultKartId) {
   return {
     kind: isZip ? "submission-zip" : "submission-dir",
     sourcePath: resolved,
-    label: rawEntry.label || null,
-    team: rawEntry.team || null,
+    label: rawEntry.label || rawEntry.racerId || null,
+    team: rawEntry.team || rawEntry.teamId || null,
     kartId: rawEntry.kartId || defaultKartId || null,
     driverId: rawEntry.driverId || "demo_driver",
-    slot: idx,
+    slot: resolvedSlot,
+    startPose: rawEntry.startPose || null,
+    decisionStepDtMs: rawDecisionStepDtMs,
+    dualBoostAuto: rawDualBoostAuto,
   };
 }
 
@@ -429,13 +449,51 @@ function extractZipToTempDir(zipPath) {
 
 async function loadSubmissionController(entrySpec, staticGeometry, packDir = null) {
   if (entrySpec.kind === "builtin") {
+    const policy = String(entrySpec.policy || "straight");
+    const params = entrySpec.params || {};
+    let builtinStep = 0;
+    const decisionStepDtMs =
+      entrySpec.decisionStepDtMs !== undefined
+        ? normalizeArenaModelStepDtMs(entrySpec.decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS)
+        : ARENA_PHYSICS_STEP_DT_MS;
     return {
       label: entrySpec.label,
       team: entrySpec.team,
       kartId: entrySpec.kartId || "demo_kart",
       driverId: entrySpec.driverId || "demo_driver",
+      dualBoostAuto: entrySpec.dualBoostAuto ?? null,
+      decisionStepDtMs,
       async step() {
-        const mask = entrySpec.policy === "idle" ? 0 : ARENA_CONTROL_BITS.UP;
+        const stepIndex = builtinStep;
+        builtinStep += 1;
+        let mask = ARENA_CONTROL_BITS.UP;
+        if (policy === "idle" || policy === "stall") {
+          mask = 0;
+        } else if (policy === "steer_left") {
+          mask =
+            stepIndex >= (Number(params.turnAfterStep) || 6)
+              ? (ARENA_CONTROL_BITS.UP | ARENA_CONTROL_BITS.LEFT)
+              : ARENA_CONTROL_BITS.UP;
+        } else if (policy === "steer_right") {
+          mask =
+            stepIndex >= (Number(params.turnAfterStep) || 6)
+              ? (ARENA_CONTROL_BITS.UP | ARENA_CONTROL_BITS.RIGHT)
+              : ARENA_CONTROL_BITS.UP;
+        } else if (policy === "drift_demo") {
+          if (stepIndex < 10) {
+            mask = ARENA_CONTROL_BITS.UP;
+          } else if (stepIndex < 18) {
+            mask =
+              ARENA_CONTROL_BITS.UP |
+              ARENA_CONTROL_BITS.LEFT |
+              ARENA_CONTROL_BITS.SHIFT |
+              ARENA_CONTROL_BITS.EXCEED_X;
+          } else if (stepIndex < 24) {
+            mask = ARENA_CONTROL_BITS.UP | ARENA_CONTROL_BITS.RIGHT;
+          } else {
+            mask = ARENA_CONTROL_BITS.UP | ARENA_CONTROL_BITS.CTRL;
+          }
+        }
         return { mask, debugPrimitives: null };
       },
       dispose() {},
@@ -584,21 +642,25 @@ async function loadSubmissionController(entrySpec, staticGeometry, packDir = nul
     const { subscribe } = normalizePrecomputeResult(preRes);
     let hiddenState = null;
 
-    if (manifest.stepDtMs !== undefined && !isValidArenaModelStepDtMs(manifest.stepDtMs)) {
+    const rawConfiguredDt =
+      entrySpec.decisionStepDtMs !== undefined ? entrySpec.decisionStepDtMs : manifest.stepDtMs;
+    if (rawConfiguredDt !== undefined && !isValidArenaModelStepDtMs(rawConfiguredDt)) {
       throw new RangeError(
-        `Submission manifest.stepDtMs (${manifest.stepDtMs}) must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
+        `Submission stepDtMs (${rawConfiguredDt}) must be a positive integer multiple of ${ARENA_PHYSICS_STEP_DT_MS} in [8, 496]`
       );
     }
     const decisionStepDtMs = normalizeArenaModelStepDtMs(
-      manifest.stepDtMs,
+      rawConfiguredDt,
       ARENA_DEFAULT_DECISION_STEP_DT_MS
     );
+    const resolvedDualBoostAuto =
+      typeof entrySpec.dualBoostAuto === "boolean" ? entrySpec.dualBoostAuto : dualBoostAuto;
 
     return {
       label,
       team,
       kartId,
-      dualBoostAuto,
+      dualBoostAuto: resolvedDualBoostAuto,
       driverId: entrySpec.driverId || "demo_driver",
       decisionStepDtMs,
       subscribe,
@@ -644,41 +706,7 @@ async function loadSubmissionController(entrySpec, staticGeometry, packDir = nul
 // Physics Engine Instantiation & Compact 24-Field Frame Packing
 // ---------------------------------------------------------------------------
 
-function buildCollideEntity(car) {
-  const s = car.rawSnapshot;
-  const m = car.kartMeta || {
-    mass: 100.0,
-    invMass: 0.01,
-    halfWidth: 0.754264,
-    halfLength: 1.095991,
-    antiCollideBalance: 1.0,
-    chargeAntiCollideBalance: 1.0,
-  };
-  return {
-    pos: s.position,
-    rot: rotMatrixFromSnapshot(s),
-    vel: s.velocity || [0, 0, 0],
-    angvel: s.angularVelocity || [0, 0, 0],
-    mass: m.mass,
-    invMass: m.invMass,
-    scaleX: m.halfWidth,
-    scaleY: m.halfLength,
-    halfX: m.halfWidth,
-    halfY: m.halfLength,
-    f218: 1.0,
-    f21c: 1.0,
-    antiCollideBalance: m.antiCollideBalance,
-    chargeAntiCollideBalance: m.chargeAntiCollideBalance,
-    collidable: 1,
-    active: s.released !== false ? 1 : 0,
-    team: 0,
-    chargerActive: Boolean(
-      car.engine.backend &&
-        typeof car.engine.backend.chargerActive === "function" &&
-        car.engine.backend.chargerActive()
-    ),
-  };
-}
+
 
 function packFrameTuple(frame, mask, rawSnapshot = null, aiTelem = null) {
   const pos = Array.isArray(frame.position) ? frame.position : [0, 0, 0];
@@ -723,12 +751,14 @@ async function createReplayCarInstance({
   kartSpec,
   dualBoostAuto = null,
   slotIndex,
+  customStartPose = null,
   fallbackGridPose,
   enableGridSlot,
+  enableMpDraft = false,
 }) {
   const assets = loadDefaultRekartPhysAssets();
   const draftState = { active: false, draftActive: false, chargingVisual: false };
-  let activeStartPose = (enableGridSlot && fallbackGridPose) ? fallbackGridPose : track.startPose;
+  let activeStartPose = customStartPose || ((enableGridSlot && fallbackGridPose) ? fallbackGridPose : track.startPose);
 
   const kartGeom =
     kartSpec.geometry &&
@@ -813,7 +843,7 @@ async function createReplayCarInstance({
   const kartMeta =
     backend && typeof backend.kartPhysicsMeta === "function" ? backend.kartPhysicsMeta() : null;
 
-  if (enableGridSlot && mp) {
+  if (!customStartPose && enableGridSlot && mp) {
     const officialPose = computeStartGridPose(mp, track.startPose, slotIndex, {
       raycastDown:
         typeof backend.queryTrackRay === "function"
@@ -848,7 +878,11 @@ async function createReplayCarInstance({
     draftState,
     queries,
     engineSha256: initInfo.engineSha256 || assets.wasmSha256,
-    initialFrame: { ...initialFrame, timeMs: 0 },
+    initialFrame: {
+      ...initialFrame,
+      timeMs: 0,
+      ...(enableMpDraft ? { draftActive: false, draftChargeFrac: 0, draftHit: false } : {}),
+    },
     rawSnapshot,
     aiTelem,
   };
@@ -950,6 +984,7 @@ function encodeReplayKsv(carsWithPublicFrames, track, replayId) {
 export async function recordReplay({
   mode = "tt",
   entries = [],
+  track = null,
   trackId = null,
   kartId = null,
   packDir = null,
@@ -987,8 +1022,12 @@ export async function recordReplay({
         ? arenaDurationMsToSteps(parsedMaxDurationMs, ARENA_PHYSICS_STEP_DT_MS)
         : DEFAULT_REPLAY_MAX_STEPS;
   const stepsLimit = Math.max(1, Math.min(HARD_REPLAY_MAX_STEPS, rawSteps));
-  const track = loadTrackBundleForReplay({ packDir, trackId, nativeCoordinates });
-  const resolvedReplayId = replayId ? sanitizeSlug(replayId, "replay") : generateReplayId(track.trackId, cleanMode);
+  const rawTrack = track || loadTrackBundleForReplay({ packDir, trackId, nativeCoordinates });
+  const activeTrack = {
+    ...rawTrack,
+    trackId: String(rawTrack.trackId || rawTrack.id || trackId || "arena_floor"),
+  };
+  const resolvedReplayId = replayId ? sanitizeSlug(replayId, "replay") : generateReplayId(activeTrack.trackId, cleanMode);
   if (!isValidReplayId(resolvedReplayId)) {
     throw new Error(`Invalid replayId: "${resolvedReplayId}"`);
   }
@@ -1002,7 +1041,7 @@ export async function recordReplay({
 
   try {
     for (let i = 0; i < normalizedSpecs.length; i += 1) {
-      const ctrl = await loadSubmissionController(normalizedSpecs[i], track.staticGeometry, packDir);
+      const ctrl = await loadSubmissionController(normalizedSpecs[i], activeTrack.staticGeometry, packDir);
       controllers.push(ctrl);
     }
 
@@ -1012,13 +1051,15 @@ export async function recordReplay({
         const ctrl = controllers[i];
         const loadedKart = loadKartSpecForReplay({ packDir, kartId: ctrl.kartId });
         const inst = await createReplayCarInstance({
-          track,
+          track: activeTrack,
           kartId: loadedKart.kartId,
           kartSpec: loadedKart.spec,
           dualBoostAuto: typeof ctrl.dualBoostAuto === "boolean" ? ctrl.dualBoostAuto : null,
           slotIndex: 0,
+          customStartPose: normalizedSpecs[i].startPose || null,
           fallbackGridPose: null,
           enableGridSlot: false,
+          enableMpDraft: false,
         });
         if (!engineSha256) engineSha256 = inst.engineSha256;
 
@@ -1079,7 +1120,7 @@ export async function recordReplay({
             if (debugPrimitives !== null) {
               car.debugFrames.push({ tMs: simTimeMs, step: stepIdx + 1, primitives: debugPrimitives });
             }
-            if (stamped.finished === true) {
+            if (checkCarFinished(stamped, car.distanceMeters, activeTrack)) {
               car.finished = true;
               car.finishTimeMs = simTimeMs;
             }
@@ -1094,21 +1135,24 @@ export async function recordReplay({
         carStates.push(car);
       }
     } else {
-      // `"tt"` (1 car) or `"battle"` (2..8 cars simultaneous with native collision & slipstream)
+      // `"tt"` (1 car) or `"battle"` (2..8 cars simultaneous with single-source Arena Battle physics)
       const isBattle = cleanMode === "battle";
-      const gridPoses = isBattle ? generateBattleStartGrid(track.startPose, controllers.length) : [track.startPose];
+      const gridPoses = isBattle ? generateBattleStartGrid(activeTrack.startPose, controllers.length) : [activeTrack.startPose];
 
       for (let i = 0; i < controllers.length; i += 1) {
         const ctrl = controllers[i];
+        const slotIndex = isBattle ? normalizedSpecs[i].slot : 0;
         const loadedKart = loadKartSpecForReplay({ packDir, kartId: ctrl.kartId });
         const inst = await createReplayCarInstance({
-          track,
+          track: activeTrack,
           kartId: loadedKart.kartId,
           kartSpec: loadedKart.spec,
           dualBoostAuto: typeof ctrl.dualBoostAuto === "boolean" ? ctrl.dualBoostAuto : null,
-          slotIndex: isBattle ? i : 0,
+          slotIndex,
+          customStartPose: normalizedSpecs[i].startPose || null,
           fallbackGridPose: gridPoses[i],
           enableGridSlot: isBattle,
+          enableMpDraft: isBattle,
         });
         if (!engineSha256) engineSha256 = inst.engineSha256;
 
@@ -1119,13 +1163,15 @@ export async function recordReplay({
         const decisionStride = computeArenaDecisionStride(decisionStepDtMs, ARENA_PHYSICS_STEP_DT_MS);
 
         carStates.push({
-          slot: i,
+          slot: slotIndex,
+          slotIndex,
           label: ctrl.label,
           team: ctrl.team,
           kartId: loadedKart.kartId,
           driverId: ctrl.driverId,
           decisionStepDtMs,
           decisionStride,
+          windowDraftHit: false,
           lastMask: 0,
           controller: ctrl,
           engine: inst.engine,
@@ -1135,10 +1181,12 @@ export async function recordReplay({
           draftState: inst.draftState,
           queries: inst.queries,
           rawSnapshot: inst.rawSnapshot,
-          overlapLatches: new Uint32Array(controllers.length),
+          overlapLatches: new Uint32Array(MAX_CARS),
           frameHitIntensity: 0,
           collisionCount: 0,
           draftActiveSteps: 0,
+          draftChargingSteps: 0,
+          disqualified: false,
           currentFrame: inst.initialFrame,
           publicFrames: [inst.initialFrame],
           masks: [0],
@@ -1153,9 +1201,12 @@ export async function recordReplay({
 
       const primaryMp = carStates.find((c) => c.mp)?.mp || null;
       const enableMpPhysics = Boolean(isBattle && primaryMp && carStates.length > 1);
+      const draftClock = createDraftClock();
+      let firstFinishTimeMs = null;
+      let raceoverDeadlineMs = null;
 
       for (let stepIdx = 0; stepIdx < stepsLimit; stepIdx += 1) {
-        const activeCars = carStates.filter((c) => !c.finished);
+        const activeCars = carStates.filter((c) => !c.finished && !c.disqualified);
         if (activeCars.length === 0) break;
 
         const publicRoster = carStates.map((c) => ({
@@ -1173,62 +1224,10 @@ export async function recordReplay({
               : [0.754264, 1.095991, 0.7],
         }));
 
-        // Update slipstream / draft state before physics step
-        if (enableMpPhysics) {
-          const nowBeforeStepMs = stepIdx * ARENA_PHYSICS_STEP_DT_MS;
-          const isCarGhosted = (car) =>
-            Boolean(
-              car &&
-              car.engine &&
-              typeof car.engine.isRespawnLocked === "function" &&
-              car.engine.isRespawnLocked()
-            );
-          for (let i = 0; i < carStates.length; i += 1) {
-            const self = carStates[i];
-            if (self.finished || !self.mp || !self.rawSnapshot || self.rawSnapshot.released === false) {
-              self.draftState.active = false;
-              self.draftState.draftActive = false;
-              self.draftState.chargingVisual = false;
-              continue;
-            }
-            const selfGhosted = isCarGhosted(self);
-            const peers = [];
-            for (let j = 0; j < carStates.length; j += 1) {
-              if (i === j) continue;
-              const other = carStates[j];
-              if (!other.rawSnapshot || !Array.isArray(other.rawSnapshot.position)) continue;
-              peers.push({
-                pos: other.rawSnapshot.position,
-                forward: other.rawSnapshot.forward || [0, -1, 0],
-                interactable:
-                  other.rawSnapshot.released !== false &&
-                  !other.finished &&
-                  !isCarGhosted(other),
-              });
-            }
-            const draftRes = stepDraftState(
-              self.mp,
-              {
-                pos: self.rawSnapshot.position,
-                speedKmh: selfGhosted ? 0 : (Number(self.rawSnapshot.speed) || 0) * 3.6,
-                isReset: selfGhosted,
-                draftTickMs: self.kartMeta ? self.kartMeta.draftTickMs : 0,
-              },
-              peers,
-              nowBeforeStepMs
-            );
-            self.draftState.active = draftRes.active;
-            self.draftState.draftActive = draftRes.draftActive;
-            self.draftState.chargingVisual = draftRes.chargingVisual;
-            if (draftRes.active) {
-              totalDraftSteps += 1;
-              self.draftActiveSteps += 1;
-            }
-          }
-        }
-
         // Step controllers (at each car's own decisionStride) and advance unified 8 ms physics
+        const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
         const steppedThisTick = [];
+        const preCollideSpeedBySlot = enableMpPhysics ? new Map() : null;
         for (let k = 0; k < activeCars.length; k += 1) {
           const c = activeCars[k];
           let debugPrimitives = null;
@@ -1247,8 +1246,16 @@ export async function recordReplay({
             if (c.queries && typeof c.queries.setDynamicWorld === "function") {
               c.queries.setDynamicWorld(dynamicWorld);
             }
+            const modelFrame = {
+              ...c.currentFrame,
+              stepDtMs: c.decisionStepDtMs,
+              ...(enableMpPhysics
+                ? { draftHit: Boolean(c.currentFrame.draftHit || c.windowDraftHit) }
+                : {}),
+            };
+            c.windowDraftHit = false;
             const stepRes = await c.controller.step(
-              { ...c.currentFrame, stepDtMs: c.decisionStepDtMs },
+              modelFrame,
               c.queries,
               opponents,
               dynamicWorld
@@ -1258,8 +1265,11 @@ export async function recordReplay({
           }
           const mask = c.lastMask;
           const nextFrame = c.engine.step(ARENA_PHYSICS_STEP_DT_MS, mask);
-          const simTimeMs = (stepIdx + 1) * ARENA_PHYSICS_STEP_DT_MS;
-          const stamped = { ...nextFrame, timeMs: simTimeMs };
+          const stamped = {
+            ...nextFrame,
+            timeMs: simTimeMs,
+            ...(enableMpPhysics ? { draftActive: false, draftChargeFrac: 0, draftHit: false } : {}),
+          };
           const dx = stamped.position[0] - c.lastPos[0];
           const dy = stamped.position[1] - c.lastPos[1];
           const dz = stamped.position[2] - c.lastPos[2];
@@ -1269,134 +1279,65 @@ export async function recordReplay({
           c.publicFrames.push(stamped);
           c.masks.push(mask);
           c.rawSnapshot = c.backend && typeof c.backend.snapshot === "function" ? c.backend.snapshot() : null;
+          if (preCollideSpeedBySlot) {
+            preCollideSpeedBySlot.set(
+              c.slot,
+              resolvePreCollisionSpeedKmh(c.backend, c.rawSnapshot)
+            );
+          }
           const telem = c.backend && typeof c.backend.aiTelemetry === "function" ? c.backend.aiTelemetry() : null;
           c.packedFrames.push(packFrameTuple(stamped, mask, c.rawSnapshot, telem));
           if (debugPrimitives !== null) {
             c.debugFrames.push({ tMs: simTimeMs, step: stepIdx + 1, primitives: debugPrimitives });
           }
-          if (stamped.finished === true) {
+          if (checkCarFinished(stamped, c.distanceMeters, activeTrack)) {
             c.finished = true;
             c.finishTimeMs = simTimeMs;
+            if (isBattle && firstFinishTimeMs === null) {
+              firstFinishTimeMs = simTimeMs;
+              raceoverDeadlineMs = firstFinishTimeMs + BATTLE_FINISH_COUNTDOWN_MS;
+            }
           }
           steppedThisTick.push(c);
         }
 
-        // Resolve pairwise kart-to-kart collisions in battle mode
+        // Single-source Arena Battle multiplayer post-step pipeline (`H7` parity with `runBattleMatch`)
         if (enableMpPhysics && steppedThisTick.length > 0) {
-          const n = carStates.length;
-          const dvSums = Array.from({ length: n }, () => [0, 0, 0]);
-          const dwSums = Array.from({ length: n }, () => [0, 0, 0]);
-          const collidedAny = new Uint8Array(n);
-
-          const entities = carStates.map((c) => {
-            c.frameHitIntensity = 0;
-            const activeForCollide =
-              !c.finished &&
-              c.rawSnapshot &&
-              c.rawSnapshot.released !== false &&
-              !(typeof c.engine.isRespawnLocked === "function" && c.engine.isRespawnLocked());
-            return activeForCollide ? buildCollideEntity(c) : null;
+          const tickRes = stepArenaBattleMultiplayerTick({
+            primaryMp,
+            carStates,
+            preCollideSpeedBySlot,
+            stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
+            draftClock,
+            onCarFrameUpdated: (c) => {
+              const lastIdx = c.packedFrames.length - 1;
+              const lastMask = c.masks[c.masks.length - 1] || 0;
+              const telem = c.backend && typeof c.backend.aiTelemetry === "function" ? c.backend.aiTelemetry() : null;
+              c.packedFrames[lastIdx] = packFrameTuple(c.currentFrame, lastMask, c.rawSnapshot, telem);
+            },
           });
-
-          for (let i = 0; i < n; i += 1) {
-            for (let j = i + 1; j < n; j += 1) {
-              const a = carStates[i];
-              const b = carStates[j];
-              if (!entities[i] || !entities[j]) {
-                a.overlapLatches[j] = 0;
-                b.overlapLatches[i] = 0;
-                continue;
-              }
-              const resA = stepKartPairCollision(primaryMp, entities[i], entities[j], {
-                peerIsAi: 0,
-                overlapLatchPrev: a.overlapLatches[j],
-                prevHitIntensity: a.frameHitIntensity,
-                disablePingScale: 1,
-              });
-              const resB = stepKartPairCollision(primaryMp, entities[j], entities[i], {
-                peerIsAi: 0,
-                overlapLatchPrev: b.overlapLatches[i],
-                prevHitIntensity: b.frameHitIntensity,
-                disablePingScale: 1,
-              });
-              a.overlapLatches[j] = resA.overlapLatchNext;
-              b.overlapLatches[i] = resB.overlapLatchNext;
-              if (resA.collided || resB.collided) collisionEvents += 1;
-              if (resA.collided) {
-                collidedAny[i] = 1;
-                a.collisionCount += 1;
-                dvSums[i][0] += resA.dv[0];
-                dvSums[i][1] += resA.dv[1];
-                dvSums[i][2] += resA.dv[2];
-                dwSums[i][0] += resA.dw[0];
-                dwSums[i][1] += resA.dw[1];
-                dwSums[i][2] += resA.dw[2];
-                a.frameHitIntensity = Math.max(a.frameHitIntensity, resA.hitIntensity || 0);
-              }
-              if (resB.collided) {
-                collidedAny[j] = 1;
-                b.collisionCount += 1;
-                dvSums[j][0] += resB.dv[0];
-                dvSums[j][1] += resB.dv[1];
-                dvSums[j][2] += resB.dv[2];
-                dwSums[j][0] += resB.dw[0];
-                dwSums[j][1] += resB.dw[1];
-                dwSums[j][2] += resB.dw[2];
-                b.frameHitIntensity = Math.max(b.frameHitIntensity, resB.hitIntensity || 0);
-              }
+          collisionEvents += tickRes.collisionEvents;
+          totalDraftSteps += tickRes.draftSteps;
+          for (const c of steppedThisTick) {
+            if (c.currentFrame && c.currentFrame.draftHit) {
+              c.windowDraftHit = true;
             }
           }
+        }
 
-          for (let i = 0; i < n; i += 1) {
-            if (!collidedAny[i]) continue;
-            const c = carStates[i];
-            if (c.backend && typeof c.backend.applyKartImpulse === "function") {
-              c.backend.applyKartImpulse(dvSums[i], dwSums[i]);
-            }
-            const newVel = [
-              c.currentFrame.velocity[0] + dvSums[i][0],
-              c.currentFrame.velocity[1] + dvSums[i][1],
-              c.currentFrame.velocity[2] + dvSums[i][2],
-            ];
-            const newAngVel = [
-              c.currentFrame.angularVelocity[0] + dwSums[i][0],
-              c.currentFrame.angularVelocity[1] + dwSums[i][1],
-              c.currentFrame.angularVelocity[2] + dwSums[i][2],
-            ];
-            const newSpeed = Math.hypot(newVel[0], newVel[1], newVel[2]);
-            const updatedFrame = {
-              ...c.currentFrame,
-              velocity: newVel,
-              angularVelocity: newAngVel,
-              forwardSpeed: dot3(newVel, c.currentFrame.forward),
-              lateralSpeed: dot3(newVel, c.currentFrame.right),
-              speedKmh: newSpeed * 3.6,
-            };
-            c.currentFrame = updatedFrame;
-            c.publicFrames[c.publicFrames.length - 1] = updatedFrame;
-            if (c.rawSnapshot) {
-              c.rawSnapshot = {
-                ...c.rawSnapshot,
-                velocity: newVel,
-                angularVelocity: newAngVel,
-                speed: newSpeed,
-              };
-            }
-            const lastIdx = c.packedFrames.length - 1;
-            const lastMask = c.masks[c.masks.length - 1] || 0;
-            const telem = c.backend && typeof c.backend.aiTelemetry === "function" ? c.backend.aiTelemetry() : null;
-            c.packedFrames[lastIdx] = packFrameTuple(updatedFrame, lastMask, c.rawSnapshot, telem);
-          }
+        // Official 10s `raceover` finish countdown gate after first finisher
+        if (isBattle && raceoverDeadlineMs !== null && simTimeMs >= raceoverDeadlineMs) {
+          break;
         }
       }
     }
 
-    const encodedKsv = encodeReplayKsv(carStates, track, resolvedReplayId);
+    const encodedKsv = encodeReplayKsv(carStates, activeTrack, resolvedReplayId);
     const ksvBytes = encodedKsv ? Buffer.from(encodedKsv.bytes) : null;
 
     let durationMs = 0;
-    const totalLaps = Number(track.laps) || 2;
-    const hasRail = Boolean(track.railBlobBytes);
+    const totalLaps = Number(activeTrack.laps) || 2;
+    const hasRail = Boolean(activeTrack.railBlobBytes);
     const finalizedCars = carStates.map((c) => {
       const lastT = c.packedFrames.length > 0 ? c.packedFrames[c.packedFrames.length - 1][0] : 0;
       if (lastT > durationMs) durationMs = lastT;
@@ -1411,19 +1352,19 @@ export async function recordReplay({
       createdAt: new Date().toISOString(),
       engineId: ARENA_ENGINE_IDS.PRIMARY,
       engineSha256,
-      trackId: track.trackId,
-      laps: Number(track.laps) || 2,
+      trackId: activeTrack.trackId,
+      laps: Number(activeTrack.laps) || 2,
       timingMode: "fixed",
       stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
       sampleRateHz: Number((1000 / ARENA_PHYSICS_STEP_DT_MS).toFixed(4)),
       durationMs,
-      coordinateSpace: hasNonIdentityTrackTransform(track.transform) ? "web-track" : "raw-ksv",
-      coordinateFrame: hasNonIdentityTrackTransform(track.transform) && track.transform.mirrorX ? "web-mirrored" : "native",
-      transform: track.transform ? { ...track.transform } : null,
+      coordinateSpace: hasNonIdentityTrackTransform(activeTrack.transform) ? "web-track" : "raw-ksv",
+      coordinateFrame: hasNonIdentityTrackTransform(activeTrack.transform) && activeTrack.transform.mirrorX ? "web-mirrored" : "native",
+      transform: activeTrack.transform ? { ...activeTrack.transform } : null,
       frameFields: [...REPLAY_FRAME_FIELDS],
       cars: finalizedCars,
       meta: {
-        standingStart: Boolean(track && track.fromByoaPack),
+        standingStart: Boolean(activeTrack && activeTrack.fromByoaPack),
         ksvxFile: `${resolvedReplayId}.ksvx`,
         ksvFile: ksvBytes ? `${resolvedReplayId}.ksv` : null,
         ksvBytes: ksvBytes ? ksvBytes.byteLength : 0,

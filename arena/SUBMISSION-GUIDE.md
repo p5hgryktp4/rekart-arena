@@ -51,7 +51,7 @@ node arena/cli/rekart-arena.mjs verify ./my_submission
 2. 文件后缀与二进制魔数安全扫描（拦截 `.pt`/`.pth`/`.pkl`/`.py`/`.so`/`.dll` 等）；
 3. 采样函数静态导入审计（禁止网络/文件系统/子进程/动态代码执行等危险模块）；
 4. 纯 JS ONNX Protobuf 静态审计（Opset `17..21`、官方算子白名单、全静态具体维度、禁止 `FunctionProto`/`Einsum`、多输入与原生 dtype 识别、MACs `<= 100,000,000`、`obsBytes <= 256 KB`、`hiddenStateBytes <= 64 KB`，可选 `precompute.onnx` `<= 5B MACs`）；
-5. 真实 `rekart_phys.wasm` 在统一 `8 ms`（`125 Hz`）物理帧下实跑 128 个模型决策步（按提交自身的 `stepDtMs` 计时，默认 `16 ms` 约 2 秒），验证统一端到端单步延迟（每次决策的采样 + 推理合并计时，`E2E P99 <= 5.0 ms`、单步硬杀 `15.0 ms`，标准不随 `stepDtMs` 变化，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐物理帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
+5. 真实 `rekart_phys.wasm` 在统一 `8 ms`（`125 Hz`）物理帧下实跑 128 个模型决策步（按提交自身的 `stepDtMs` 计时，默认 `16 ms` 约 2 秒），验证统一端到端单步延迟（每次决策的采样 + 推理合并计时，`E2E P99 <= 5.0 ms`、单步硬杀 `60.0 ms`，标准不随 `stepDtMs` 变化，不再拆分采样/推理独立失败阈值，仍输出分项耗时日志）与两次重放逐物理帧确定性校验。默认优先走本地 ONNX Runtime（若已安装），传入 `--pure-js` 可强制走零依赖纯 JS ONNX 执行器。
 
 > **注意：`verify` 仅做 128 个决策步（默认 `16 ms` 下约 2 秒）合规与预算预检，不代表模型能够完整跑完赛道。** 打包上传前，请务必用 `rekart-arena replay` 在本地正式赛道上跑满多圈，确认 `finished: true`、`lapsCompleted`、`finishTimeMs` 与 `distanceMeters` 均达标：
 >
@@ -200,7 +200,7 @@ node arena/cli/rekart-arena.mjs prepare \
 
 `sampler.mjs` 与 `sampler.wasm`（Node 内置 `node:wasi` preview1 沙箱，零目录挂载 `preopens: {}`、零环境变量、256 MB 线性内存上限）均在物理断网、无文件系统访问权限的独立子进程中运行，必须导出纯确定性函数（不得使用非确定性随机数或外部 I/O）。
 
-赛事采用 **Data-First（数据优先）+ WASM SIMD128 加速零 IPC 几何引擎** 架构：保持无头纯物理（不提供原始像素画面），取消采样/推理独立死预算，合并为**统一单步端到端预算 `E2E P99 <= 5.0 ms`（单步硬杀 `15.0 ms`）**——选手可自由权衡复杂几何特征工程（如 2,048 射线 / 多层 BEV / `precompute.onnx`）与网络深度。
+赛事采用 **Data-First（数据优先）+ WASM SIMD128 加速零 IPC 几何引擎** 架构：保持无头纯物理（不提供原始像素画面），取消采样/推理独立死预算，合并为**统一单步端到端预算 `E2E P99 <= 5.0 ms`（单步硬杀 `60.0 ms`）**——选手可自由权衡复杂几何特征工程（如 2,048 射线 / 多层 BEV / `precompute.onnx`）与网络深度。
 
 ```js
 /**
@@ -246,7 +246,7 @@ export async function precompute(trackWorld, vehicleSpec, precomputeCtx) {
  * 非决策物理帧（统一 `8 ms`）不调用、沿用上一次输出的按键掩码；评测机会把该 `stepDtMs` 一并传给采样函数与模型：
  * 返回单个 TypedArray（向后兼容）或命名张量字典 `{ img: Uint8Array, ego: Float32Array, ... }`，
  * 原生 dtype 字节总和须与 manifest.obsBytes 一致（<= 256 KB），支持 float32 / uint8 / float16(Uint16Array) / int32 / int64(BigInt64Array)。
- * 采样 + 推理按每次决策合并计入统一 E2E P99 <= 5.0 ms（单步硬杀 15.0 ms），标准不随 `stepDtMs` 变化。
+ * 采样 + 推理按每次决策合并计入统一 E2E P99 <= 5.0 ms（单步硬杀 60.0 ms），标准不随 `stepDtMs` 变化。
  */
 export function sample(frameState, queries, opponents = [], dynamicWorld = null) {
   const obs = new Float32Array(16);
@@ -270,7 +270,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 
 1. **`frameState`（`rekart-arena-public-frame/v2`，原生 Z-up 右手坐标系）**：
    - 位姿与运动学：`timeMs`、`position [x,y,z]`、`velocity [vx,vy,vz]`、`angularVelocity [wx,wy,wz]`、`orientation [w,x,y,z]`、`forward`、`right`（直接暴露原生 `up × forward`，即指向车体**左侧**，`bodyToWorld = [right, -forward, up]` 行列式 `+1`）、`up`、`speedKmh`、`forwardSpeed`、`lateralSpeed`（`dot(velocity, right)`，向左为正）、`steerAngleRad`
-   - 漂移、氮气与超载：`grounded`、`drifting`、`driftSlipActive`、`driftGauge`、`driftGaugeCommitted`、`driftGaugePending`、`nitroSlots`、`boostActive`、`boostRemainingMs`、`miniBoostReady`、`miniBoostWindowMs`、`miniBoostActiveMs`、`dualBoostActive`、`exceedGauge`、`exceedActive`、`exceedUsable`
+   - 漂移、氮气、蓄力与超载：`grounded`、`drifting`、`driftSlipActive`、`driftGauge`、`driftGaugeCommitted`、`driftGaugePending`、`nitroSlots`、`boostActive`、`boostRemainingMs`、`miniBoostReady`、`miniBoostWindowMs`、`miniBoostActiveMs`、`dualBoostActive`、`chargerActive`、`chargerRemainingMs`（多车竞速 `CatchupVariant1` 下按距离差档位可达静态 `chargerSystemUseTime` 的 `1.0× / 1.2× / 1.4× / 1.8×`）、`chargerCount`、`exceedGauge`、`exceedActive`、`exceedUsable`
    - 接触与进度：`wallContact`、`wallContactCount`、`groundSurfaceCode`、`groundEventKind`、`courseElementId`、`lap`、`lapProgress`、`finished`
 2. **`trackWorld`（静态，开赛前传入 `precompute`）、`vehicleSpec`（只读冻结车参）与 `dynamicWorld`（动态，每步第 4 参数）**：
    - 静态：仅含参与物理碰撞的赛道三角网格 + 事件触发面（已剥离装饰模型、贴图、UV 与原版名称），外加完整含近道岔路与匿名化传送门布尔标记 `isPortal` 的 `courseGraph`；
@@ -300,7 +300,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
   - `0`: `UP`（前进 / 小喷） · `1`: `DOWN`（刹车 / 倒车） · `2`: `LEFT`（左转） · `3`: `RIGHT`（右转） · `4`: `SHIFT`（漂移） · `5`: `CTRL`（氮气） · `6`: `EXCEED_X`（V1 氮气超载）。
 - **多张量循环隐状态**：支持 3D GRU（如 `[1, 1, 256]`）与 LSTM 双隐状态（`h_in/h_out` + `c_in/c_out`），第 0 步由评测机自动按模型真实 shape/dtype 零初始化并绑定；全部隐状态张量总大小 **`<= 64 KB`**（`65,536` 字节）。
 - **可选 `precompute.onnx`**：每条赛道开赛前仅运行 1 次（如 GNN / Transformer / `GlobalTrackEncoder` 赛道先验编码），计入 **`5,000 ms / 128 MB`** 预计算预算（单次算力上限 `5B MACs`），输出静态张量直接传回 `sampler` 供每步 `O(1)` 查询。
-- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT，统一 `8 ms` / `125 Hz` 物理帧）**：预算按**每次模型决策**计，任何 `stepDtMs`（`8 / 16 / 24 / 32 ms …`）标准完全相同——每次决策乘加 **`<= 100,000,000 MACs`**、**统一端到端 `E2E P99 <= 5.0 ms`**（单步硬杀 **`15.0 ms`**，取消独立分项卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
+- **路线 A 统一算力预算（AMD SEV-SNP 多核 Genoa AVX-512 + VNNI，单沙箱单核确定性 ORT，统一 `8 ms` / `125 Hz` 物理帧）**：预算按**每次模型决策**计，任何 `stepDtMs`（`8 / 16 / 24 / 32 ms …`）标准完全相同——每次决策乘加 **`<= 100,000,000 MACs`**、**统一端到端 `E2E P99 <= 5.0 ms`**（单步硬杀 **`60.0 ms`**，取消独立分项卡死）、单沙箱内存 **`1 GB`**、整包压缩体积 **`<= 64 MB`**。
 
 ---
 
@@ -315,11 +315,11 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 | `--board` 值 | 对应榜单 | 每次提交扣点 | 说明 |
 |---|---|---|---|
 | `single_tt` | 单图最速（主推 `village_R01` · 支持全部 141 张竞速图） | `1` 点 | 离线计时赛，可传 `--track <trackId>` 指定任意竞速赛道（默认 `village_R01`），允许 TAS（自动打标） |
-| `weekly_tt` | 每周随机 3 图最速 | `2` 点 | 每周一 `00:00 (UTC+8)` 自动无放回抽选 3 张竞速图，任一图 10 次均未完赛即算失败；完赛默认同步刷新对应单图榜（可加 `--no-sync-single` 关闭） |
-| `classic_tt` | 经典竞速随机最速（12 图总时） | `5` 点 | 每图跑 10 次取最快求和；任一赛道 10 次均未完赛即算失败（可加 `--sync-single` 顺带刷新对应单图榜） |
-| `hard_tt` | 困难图随机最速（19 图总时） | `5` 点 | 官方困难图随机（`grip4_speed`）19 张赛道，每图 10 次取最快求和（可加 `--sync-single` 顺带刷新对应单图榜） |
-| `popular_tt` | 热门赛道最速（多图总时） | `5` 点 | 精选热门竞速赛道池（`popular_speed`，22 张纯竞速赛道），每图跑 10 次取最快求和；任一赛道 10 次均未完赛即算失败 |
-| `all_tt` | 全竞速图最速（141 图总时） | `20` 点 | 全部 141 张合规竞速图，每图跑 10 次取最快成绩；任一赛道 10 次均未完赛即算失败 |
+| `weekly_tt` | 每周随机 3 图最速 | `2` 点 | 每周一 `00:00 (UTC+8)` 自动无放回抽选 3 张竞速图，每图单次确定性评测求和，任一图未完赛即算失败；完赛默认同步刷新对应单图榜（可加 `--no-sync-single` 关闭） |
+| `classic_tt` | 经典竞速随机最速（12 图总时） | `5` 点 | 每图单次确定性评测求和；任一赛道未完赛即算失败（可加 `--sync-single` 顺带刷新对应单图榜） |
+| `hard_tt` | 困难图随机最速（19 图总时） | `5` 点 | 官方困难图随机（`grip4_speed`）19 张赛道，每图单次确定性评测求和（可加 `--sync-single` 顺带刷新对应单图榜） |
+| `popular_tt` | 热门赛道最速（多图总时） | `5` 点 | 精选热门竞速赛道池（`popular_speed`，22 张纯竞速赛道），每图单次确定性评测求和；任一赛道未完赛即算失败 |
+| `all_tt` | 全竞速图最速（141 图总时） | `20` 点 | 全部 141 张合规竞速图，每图单次确定性评测求和；任一赛道未完赛即算失败 |
 | `battle_single` | 单图 8 车对抗（城镇高速公路） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；新提交先免费跑单图计时评估准入，满 32 席时由池尾 8 席打 8 车升降级附加赛，模型长期留存 |
 | `battle_classic` | 经典 12 图 8 车对抗（12 图轮换） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；免费 12 图计时准入 + 满 32 席升降级附加赛，模型长期留存 |
 | `battle_hard` | 困难 19 图 8 车对抗（19 图轮换） | `5` 点 | 最多 32 强活跃池，每日 `20:00 UTC+8` 连打 4 轮；免费 19 图计时准入 + 满 32 席升降级附加赛，模型长期留存 |
@@ -328,7 +328,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 - 对抗赛新提交免费跑对应计时赛评估（全图完赛即获入池候选资格，未完赛直接拒收不占对抗算力）；已在 32 强内的队伍提交新模型则原地替换并放宽不确定度快速重定级。
 - **决策周期同价**：`stepDtMs` 选 `8 ms`、`16 ms`、`32 ms` 或其他任意合法值，各赛项扣点与上表完全相同，不随决策频率加价。
 - **8 车对抗混跑**：不同 `stepDtMs` 的模型在同一个 32 强活跃池内同场混跑（不按 `stepDtMs` 分池，也不提供按 `stepDtMs` 的筛选），每队仅 1 台出战车；对抗榜「标记」列直接展示各车的 `stepDtMs`（如 `8ms` / `16ms` / `32ms`）。
-- **明星邀请赛实时要求**：明星邀请赛（第 60 天的线上实时人机比赛）要求参赛模型能在比赛机上实时运行；达不到实时运行要求的模型无法参赛。通过离线评测的单步预算检查（`E2E P99 <= 5.0 ms`、单步硬杀 `15.0 ms`）不等于满足实时要求。
+- **明星邀请赛实时要求**：明星邀请赛（第 60 天的线上实时人机比赛）要求参赛模型能在比赛机上实时运行；达不到实时运行要求的模型无法参赛。通过离线评测的单步预算检查（`E2E P99 <= 5.0 ms`、单步硬杀 `60.0 ms`）不等于满足实时要求。
 - 单图计时指定非默认赛道示例：`node arena/cli/rekart-arena.mjs upload ./my_submission --privacy standard --board single_tt --track forest_R02 --endpoint https://api.arena.rekart.racing`（如需硬件加密请改为 `--privacy confidential --expected-measurement <hex>`）。
 - **大包二进制直传（4–64 MB 自动启用，双通道复用）**：小于等于 `4 MB` 的提交包走 `POST /v1/submissions` 快速通道；超过 `4 MB`（最高 `64 MB`）时 CLI 自动切换至 `POST /v1/submissions/uploads` 零 Base64 二进制分块直传或 R2 预签名 PUT（`standard` 与 `confidential` 在存储前缀、魔数校验与队列隔离上完全分离，断网可按块重试，也可用 `--binary-upload` 强制测试）。
 
@@ -366,7 +366,7 @@ export function sample(frameState, queries, opponents = [], dynamicWorld = null)
 | `DYNAMIC_SHAPE_FORBIDDEN` | ONNX 输入或中间张量含动态维度 | 导出时固定 `batch_size = 1` 且关闭 `dynamic_axes` |
 | `MACS_BUDGET_EXCEEDED` | 单步计算量超过 `100,000,000 MACs` | 裁剪网络宽度/通道数或改用更轻量的特征表示 |
 | `FORBIDDEN_SAMPLER_IMPORT` | `sampler.mjs` 导入了 `fs`/`http`/`child_process` 等禁用模块 | 仅使用纯 JS/WASI 数学运算、传入的纯物理赛道数据与沙箱内只读 `queries` 工具 |
-| `E2E_STEP_P99_EXCEEDED` / `E2E_STEP_HARD_KILL` | 采样 + 推理统一端到端 P99 超过 `5.0 ms`（或单步超时 `15.0 ms`） | 使用 `packed: true` WASM SIMD BVH 批量查询、复用预分配 TypedArray、或将重计算移至 `precompute` / `sampler.wasm` / `precompute.onnx` |
+| `E2E_STEP_P99_EXCEEDED` / `E2E_STEP_HARD_KILL` | 采样 + 推理统一端到端 P99 超过 `5.0 ms`（或单步超时 `60.0 ms`） | 使用 `packed: true` WASM SIMD BVH 批量查询、复用预分配 TypedArray、或将重计算移至 `precompute` / `sampler.wasm` / `precompute.onnx` |
 | `BANNED_KART_ID` / `UNKNOWN_KART_ID` | 使用了禁用车型或未登记车型编号 | 更换为 `official-hashes.json` 中的合法车型编号（试跑用 `demo_kart`） |
 | `PRIVACY_MODE_REQUIRED` | 在线上传未显式传入 `--privacy` | 确认是否需要硬件加密后，显式传入 `--privacy standard`（不加密即跑）或 `--privacy confidential`（硬件加密每 24 小时批处理）；AI 助手不得自行代选 |
 | `STANDARD_PRIVACY_ACK_REQUIRED` | 直接调用网关 API 走 `standard` 但未传 `standardPrivacyAcknowledged: true` | 使用官方 CLI `--privacy standard` 或在请求体显式传 `standardPrivacyAcknowledged: true` |

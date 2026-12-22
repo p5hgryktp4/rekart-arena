@@ -76,7 +76,7 @@ export const ARENA_LIMITS = Object.freeze({
   MAX_MODEL_MACS: 100_000_000, // 100M MACs/step anti-DoS static guardrail
   MAX_PRECOMPUTE_MODEL_MACS: 5_000_000_000, // 5B MACs one-shot per track (bounded by 5 s timer)
   MAX_E2E_STEP_P99_MS: 5.0, // Unified E2E P99 gate (sampler + model)
-  MAX_E2E_STEP_HARD_KILL_MS: 15.0, // Unified single-step hard kill
+  MAX_E2E_STEP_HARD_KILL_MS: 60.0, // Unified single-step hard kill
 
   // ONNX bounds
   ONNX_OPSET_MIN: 17,

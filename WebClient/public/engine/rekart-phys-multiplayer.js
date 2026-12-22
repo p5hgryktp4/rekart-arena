@@ -34,6 +34,9 @@ const RANK_OUT_BASE = 64;
  * carries those XML values, so production passes the specified static
  * defaults explicitly.
  */
+/* Caller boost_flags_present bit (`RESERVED_FLAG_1`) enabling `DRAFT` slot. */
+export const REKART_PHYS_BOOST_FLAG_DRAFT = 0x00000080;
+
 export const DRAFT_STATIC_CONFIG = Object.freeze({
   area: 6.0,
   maxPoints: 5,
@@ -42,6 +45,30 @@ export const DRAFT_STATIC_CONFIG = Object.freeze({
   gapMs: 3000,
   strictNativeClock: true,
 });
+
+/**
+ * Read pre-collision step speed in km/h (`backend.speedKmh()` from
+ * `rekart_phys_step_speed_kmh`, which `rekart_phys_step_apply_kart_impulse`
+ * leaves at its pre-impulse step value), with IEEE-754 float32 snapshot
+ * fallback for test doubles without WASM step exports.
+ */
+export function resolvePreCollisionSpeedKmh(backend, snapshot) {
+  if (backend && typeof backend.speedKmh === "function") {
+    const live = backend.speedKmh();
+    if (typeof live === "number" && Number.isFinite(live)) return live;
+  }
+  if (snapshot && Array.isArray(snapshot.velocity) && snapshot.velocity.length >= 3) {
+    const vx = Math.fround(Number(snapshot.velocity[0]) || 0);
+    const vy = Math.fround(Number(snapshot.velocity[1]) || 0);
+    const vz = Math.fround(Number(snapshot.velocity[2]) || 0);
+    const len2 = Math.fround(
+      Math.fround(Math.fround(vx * vx) + Math.fround(vy * vy)) +
+      Math.fround(vz * vz),
+    );
+    return Math.fround(Math.fround(Math.sqrt(len2)) * Math.fround(3.6));
+  }
+  return Math.fround(Math.fround(Number(snapshot && snapshot.speed) || 0) * Math.fround(3.6));
+}
 
 /*
  * Native draft step entry receives the stage absolute time (`timeGetTime`-based,
@@ -83,6 +110,45 @@ export function createDraftClock() {
       return nowMs;
     },
   };
+}
+
+/**
+ * Compute normalized `[0, 1]` slipstream charge progress (`draftChargeFrac`)
+ * in the native-origin Draft clock domain (`createDraftClock().now()`).
+ *
+ * `stepDraftState` records `chargeStartMs` in the unsigned 32-bit Draft clock
+ * domain (`>= 0x40000000`), so callers MUST pass `nowDraftMs` from the same
+ * `createDraftClock` (never `snapshot.raceTimeMs`, which starts at `0`).
+ *
+ * Cross-stack 0-ULP contract (C Draft core / Web `vs_ai` / Arena `sampler.mjs` /
+ * GPU RL `rk_gpu_mp_draft_step_room`):
+ *   - Ramps `0.0 -> 1.0` in IEEE-754 float32 while `chargingVisual` is true
+ *     (`chargeStartMs !== 0`), including `1.0` on the single activation
+ *     transition frame (`now > chargeStartMs + slipstreamMs`, where
+ *     `active === true`, `draftActive === false`, and `chargeStartMs` is still
+ *     nonzero).
+ *   - Returns `0.0` across all subsequent sustained active boost frames
+ *     (`draftActive === true`), expiry, and cooldown frames where the C state
+ *     machine clears `chargeStartMs = 0`.
+ */
+export function computeDraftChargeFrac(
+  draft,
+  nowDraftMs,
+  slipstreamMs = DRAFT_STATIC_CONFIG.slipstreamMs,
+) {
+  if (!draft) return 0.0;
+  const chargeStartMs = Number(draft.chargeStartMs) >>> 0;
+  const nowU32 = Number(nowDraftMs) >>> 0;
+  const denom = Number(slipstreamMs);
+  if (
+    !draft.chargingVisual ||
+    chargeStartMs === 0 ||
+    !(denom > 0) ||
+    nowU32 < chargeStartMs
+  ) {
+    return 0.0;
+  }
+  return Math.fround(Math.min(1.0, Math.max(0.0, (nowU32 - chargeStartMs) / denom)));
 }
 
 /**
@@ -359,9 +425,9 @@ function advanceLocalCollideEntity(localEntity, res, dv, dw) {
  * Native object-manager update walks ordered pairs `(A, B)` and invokes the
  * pair-collision virtual method once per pair. Online and AI collision writers
  * each write `A->vel/angVel` immediately, so the next pair must observe the
- * updated local state. Callers supply the peer order; the native active-list
- * order is not yet proven, so existing Web iteration order is preserved rather
- * than inventing a sort.
+ * updated local state. Callers supply the peer order (`resolveNetKartCollisions`
+ * and `resolveSymmetricMultiKartCollisions` sort slotted peers in ascending
+ * room-slot order `0..7`, matching live 3-client SpeedIndi traces).
  *
  * Core physics stays in WASM (`collide`). `applyImpulse` is invoked
  * immediately after each collision, before the next pair is evaluated.
@@ -717,32 +783,66 @@ export function clearAiKnockOnContact(mp, slot) {
 }
 
 /**
+ * Native AI kart wall/obstacle knock-clear predicate (single source of truth):
+ *   - entry speed cap: skip when `|vel| > 100.0f`;
+ *   - track wall & obstacle hard contact: clear knock active/timer when
+ *     `dot(normal, relVel) < 0 && normal.z < 0.65f`.
+ * Core `step.collision.hard` sums both track-wall and dynamic-obstacle hard
+ * contacts (both enforce `dot(n, relVel) < 0 && n.z <= 0.65f`), with
+ * `snapshot.wallContacts` retained as a fallback when `lastStep` is absent.
+ */
+export function shouldClearAiKnockOnContact(snapshot, lastStep = null) {
+  if (!snapshot) return false;
+  const hardCount = Number(lastStep && lastStep.collision && lastStep.collision.hard) || 0;
+  const hasHardContact = hardCount > 0 || Number(snapshot.wallContacts) > 0;
+  if (!hasHardContact) return false;
+  const v = Array.isArray(snapshot.velocity) && snapshot.velocity.length >= 3
+    ? snapshot.velocity
+    : null;
+  const speedMps = v
+    ? Math.hypot(Number(v[0]) || 0, Number(v[1]) || 0, Number(v[2]) || 0)
+    : (Number(snapshot.speed) || 0);
+  return Number.isFinite(speedMps) && speedMps <= 100.0;
+}
+
+/**
  * Resolve online local-player-kart vs remote-network-kart collisions for one
- * frame in supplied `peers` order (online collision writer per pair, collision
- * spec §1.3/§4.3). Each collision invokes `options.applyImpulse(dv, dw, id)` immediately
+ * frame in native ascending room-slot order (online collision writer per pair,
+ * collision spec §1.3/§4.3; live-proven across 3-client SpeedIndiGameStage
+ * active-list iteration: `[1,2]` / `[0,2]` / `[0,1]`). Peers without
+ * a valid integer slot `0..7` follow slotted peers in input order.
+ * Each collision invokes `options.applyImpulse(dv, dw, id)` immediately
  * and advances the working local entity via core `velAfter/angvelAfter`, so the
  * next peer sees the cumulative local state. Returned `dv`/`dw` are diagnostic
  * sums only; do not apply them again.
  *
  * @param {object} mp - `rekartPhysBackend.mpExports()` or compatible test double.
  * @param {object|null} localEntity - local player kart collide entity.
- * @param {Array<{id:*, entity:object|null, overlapLatchPrev?:number}>} peers
- * @param {{ prevHitIntensity?: number, collide?: Function, applyImpulse?: Function }} [options]
+ * @param {Array<{id:*, slot?:number, entity:object|null, overlapLatchPrev?:number}>} peers
+ * @param {{ prevHitIntensity?: number, collide?: Function, applyImpulse?: Function, checkClientFramerate?: boolean, fpsTick60?: boolean|number, gFps?: number }} [options]
  */
 export function resolveNetKartCollisions(mp, localEntity, peers, options = {}) {
-  const sequence = [];
+  const indexed = [];
   const input = Array.isArray(peers) ? peers : [];
   for (let i = 0; i < input.length; i += 1) {
     const peer = input[i];
     if (!peer || peer.id === undefined || peer.id === null) continue;
-    sequence.push({
-      key: peer.id,
-      entity: peer.entity || null,
-      overlapLatchPrev: peer.overlapLatchPrev,
-      peerIsAi: false,
-      disablePingScale: false,
+    const rawSlot = Number.isInteger(peer.slot) ? peer.slot : (Number.isInteger(peer.id) ? peer.id : null);
+    const sortSlot = rawSlot !== null && rawSlot >= 0 && rawSlot < MAX_RACERS ? rawSlot : MAX_RACERS;
+    indexed.push({
+      sortSlot,
+      inputIndex: i,
+      entry: {
+        key: peer.id,
+        entity: peer.entity || null,
+        overlapLatchPrev: peer.overlapLatchPrev,
+        peerIsAi: false,
+        disablePingScale: Boolean(options.disablePingScale),
+      },
     });
   }
+  indexed.sort((a, b) => (a.sortSlot - b.sortSlot) || (a.inputIndex - b.inputIndex));
+  const sequence = indexed.map((item) => item.entry);
   const res = resolveCollisionSequence(mp, localEntity, sequence, options);
   return {
     collided: res.collided,
@@ -755,6 +855,103 @@ export function resolveNetKartCollisions(mp, localEntity, peers, options = {}) {
     latchUpdates: res.latchUpdates.map((l) => ({ id: l.key, latchNext: l.latchNext })),
     impulses: res.impulses.map((imp) => ({ id: imp.key, dv: imp.dv, dw: imp.dw })),
     localAfter: res.localAfter,
+  };
+}
+
+/**
+ * Resolve symmetric N-car multiplayer kart-to-kart collisions for one tick
+ * (Single Source of Truth for multi-car lockstep referees such as Arena 8-car
+ * battles).
+ *
+ * Matches native Pass 1 -> Pass 2 stage update + per-client online kart
+ * collision writer (`peer_is_ai = 0`):
+ *   - All eligible racers' post-step states are snapshotted once before Pass 2
+ *     (each racer observes peers at their Pass-1 pose/velocity).
+ *   - For each racer `i`, peers `j != i` are evaluated in strict ascending room
+ *     slot order (`0..7`).
+ *   - Every collision hit immediately updates racer `i`'s working `vel`/`angvel`
+ *     via core `velAfter`/`angvelAfter` and calls `options.applyImpulse(slotI,
+ *     dv, dw, slotJ)` before evaluating the next peer `j'`, eliminating
+ *     simultaneous pre-collision double-impulse artifacts in 3+ car pileups.
+ *   - Skip gates (inactive/ghosted/finished/non-collidable) preserve per-pair
+ *     `overlapLatches` instead of zeroing them.
+ *
+ * @param {object} mp - `rekartPhysBackend.mpExports()` or compatible test double.
+ * @param {Array<{slot:number, entity:object|null, overlapLatches?:ArrayLike<number>, prevHitIntensity?:number}>} racers
+ * @param {{ collide?: Function, applyImpulse?: Function, disablePingScale?: boolean, checkClientFramerate?: boolean, fpsTick60?: boolean|number, gFps?: number }} [options]
+ */
+export function resolveSymmetricMultiKartCollisions(mp, racers, options = {}) {
+  const input = Array.isArray(racers) ? racers : [];
+  const ordered = input
+    .map((r, idx) => ({
+      r,
+      idx,
+      slot: Number.isInteger(r && r.slot) && r.slot >= 0 && r.slot < MAX_RACERS ? r.slot : idx,
+    }))
+    .sort((a, b) => (a.slot - b.slot) || (a.idx - b.idx));
+
+  /* Snapshot Pass-1 peer entities once so racer `i`'s own sequential mutations
+   * never corrupt what racer `j` observes as peer `i`'s Pass-1 state. */
+  const peerSnapshots = ordered.map((item) => cloneLocalCollideEntity(item.r && item.r.entity));
+  const disablePingScale = options.disablePingScale !== undefined
+    ? Boolean(options.disablePingScale)
+    : true;
+
+  const perRacer = [];
+  let totalCollisionEvents = 0;
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const selfItem = ordered[i];
+    const selfSlot = selfItem.slot;
+    const selfEntity = peerSnapshots[i];
+    const selfLatches = selfItem.r && selfItem.r.overlapLatches;
+    const peers = [];
+    for (let j = 0; j < ordered.length; j += 1) {
+      if (i === j) continue;
+      const peerSlot = ordered[j].slot;
+      const latchPrev = selfLatches && selfLatches[peerSlot] ? 1 : 0;
+      peers.push({
+        key: peerSlot,
+        entity: peerSnapshots[j],
+        overlapLatchPrev: latchPrev,
+        peerIsAi: false,
+        disablePingScale,
+      });
+    }
+
+    const res = resolveCollisionSequence(mp, selfEntity, peers, {
+      collide: options.collide,
+      prevHitIntensity: selfItem.r && Number.isFinite(selfItem.r.prevHitIntensity)
+        ? selfItem.r.prevHitIntensity
+        : 0,
+      checkClientFramerate: options.checkClientFramerate,
+      fpsTick60: options.fpsTick60,
+      gFps: options.gFps,
+      applyImpulse: typeof options.applyImpulse === "function"
+        ? (dv, dw, peerSlot) => options.applyImpulse(selfSlot, dv, dw, peerSlot)
+        : null,
+    });
+
+    totalCollisionEvents += res.collisionCount;
+    perRacer.push({
+      slot: selfSlot,
+      collided: res.collided,
+      collisionCount: res.collisionCount,
+      dv: res.dv,
+      dw: res.dw,
+      hitIntensity: res.hitIntensity,
+      hitSoundFlag: res.hitSoundFlag,
+      hitSoundIntensity: res.hitSoundIntensity,
+      latchUpdates: res.latchUpdates.map((l) => ({ slot: l.key, latchNext: l.latchNext })),
+      impulses: res.impulses.map((imp) => ({ peerSlot: imp.key, dv: imp.dv, dw: imp.dw })),
+      localAfter: res.localAfter,
+    });
+  }
+
+  return {
+    collided: totalCollisionEvents > 0,
+    totalCollisionEvents,
+    perRacer,
   };
 }
 

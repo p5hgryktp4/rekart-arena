@@ -412,15 +412,6 @@ async function run() {
           phase0Qq.indexOf('data-copy-qq="88886666"') < phase0Qq.indexOf(qqCfg.discordUrl),
         "phase0 inline channel links must list QQ before Discord"
       );
-      const replaysQq = renderViewHtml("replays", { nowMs: testNowMs, siteConfig: qqCfg });
-      const replaysActions = replaysQq.match(/<div class="replays-wip-actions">[\s\S]*?<\/div>/)?.[0] || "";
-      assert.ok(
-        replaysActions.includes('class="btn" data-copy-qq="88886666"') &&
-          replaysActions.includes(`class="btn" href="${qqCfg.discordUrl}"`) &&
-          replaysActions.indexOf('data-copy-qq="88886666"') < replaysActions.indexOf(qqCfg.discordUrl),
-        "replays-wip-actions must pair QQ and Discord with identical .btn class (no orphan .btn-qq)"
-      );
-      assert.equal(replaysQq.includes("btn-qq"), false, "replays must not use legacy .btn-qq class");
       const rulesQq = renderViewHtml("rules", { nowMs: testNowMs, trackPools, weeklyTracks, siteConfig: qqCfg });
       const rulesNote = rulesQq.match(/<p class="schedule-rule-note">[\s\S]*?<\/p>/)?.[0] || "";
       assert.ok(
@@ -701,13 +692,13 @@ async function run() {
         });
         const homeFeedBlock = homeWarm.match(/<section[^>]*id="homeRecordFeed"[\s\S]*?<\/section>/)?.[0] || "";
         assert.ok(homeFeedBlock.includes(crownLabel) && homeFeedBlock.includes(trackName), `[${loc}] home record feed missing localized crown/track`);
-        assert.ok(homeFeedBlock.includes('href="#/leaderboard?board=tt_single&amp;track=village_R01"'), `[${loc}] home record feed missing deep link`);
+        assert.ok(homeFeedBlock.includes('href="#/replays?board=tt_single&amp;track=village_R01"'), `[${loc}] home record feed missing deep link`);
         assert.equal(homeFeedBlock.includes("0:49.812"), false, `[${loc}] Warmup Strategy A must NEVER render exact times`);
         assert.equal(homeFeedBlock.includes("-0.620s"), false, `[${loc}] Warmup Strategy A must NEVER render timing delta`);
         assert.equal((homeFeedBlock.match(/class="record-feed-item /g) || []).length, 3, `[${loc}] homepage record feed must cap at 3 compact items`);
         assert.equal(homeFeedBlock.includes("TrackBot4"), false, `[${loc}] 4th item must stay clipped on homepage`);
 
-        const lbWarm = renderViewHtml("leaderboard", {
+        const lbWarm = renderViewHtml("replays", {
           locale: loc,
           nowMs: testNowMs,
           trackPools,
@@ -717,7 +708,7 @@ async function run() {
         const lbFeedBlock = lbWarm.match(/<section[^>]*id="leaderboardRecordFeed"[\s\S]*?<\/section>/)?.[0] || "";
         assert.equal((lbFeedBlock.match(/class="record-feed-item /g) || []).length, 4, `[${loc}] leaderboard record feed must cap at 4 compact items`);
         assert.equal(lbFeedBlock.includes("HiddenFifth"), false, `[${loc}] 5th item must stay clipped on leaderboard`);
-        assert.equal(lbFeedBlock.includes('href="#/leaderboard"'), false, `[${loc}] leaderboard record feed must omit redundant self-link to #/leaderboard`);
+        assert.equal(lbFeedBlock.includes('href="#/replays"'), false, `[${loc}] leaderboard record feed must omit redundant self-link to #/replays`);
       }
 
       const liveSamples = [
@@ -802,7 +793,7 @@ async function run() {
       assert.ok(homeBattleFeed.includes("1560 分") && homeBattleFeed.includes("+60"), "home battle feed must show Elo rating and delta");
       assert.ok(homeBattleFeed.includes("超越 BetaTEE"), "home battle feed must show overtaken leader");
       assert.ok(homeBattleFeed.includes(">8ms<"), "home battle feed must show decision step interval pill");
-      assert.ok(homeBattleFeed.includes("#/leaderboard?board=battle_single"), "home battle feed must deep-link to battle_single");
+      assert.ok(homeBattleFeed.includes("#/replays?board=battle_single"), "home battle feed must deep-link to battle_single");
     }
     assert.equal(overviewDefault.includes("50 倍"), false, "overview must not contain '50 倍'");
     assert.ok(
@@ -814,12 +805,47 @@ async function run() {
     );
     assert.equal(SEASON_PHASES[1].note.includes("每周随机 3 图"), false, "SEASON_PHASES[1] note must not mention hidden weekly 3");
 
-    // Standalone `#/replays` view renders Under Construction notice + `.ksvx` sample export card (NO import/export buttons pre-launch; links on own row) + Option B auxiliary `.ksv` notice
-    const replaysZh = renderViewHtml("replays", { nowMs: testNowMs, siteConfig: defaultCfg });
+    // Standalone `#/replays` view ("榜单与回放") renders Record Feed + Leaderboard Overview + `.ksvx` workbench + Option B auxiliary `.ksv` notice (NO duplicate replaysShowcase or WIP card)
+    const replaysZh = renderViewHtml("replays", {
+      activeEngine: "rekart",
+      tasFilter: "all",
+      nowMs: testNowMs,
+      trackPools,
+      weeklyTracks,
+      siteConfig: defaultCfg,
+    });
     for (const tok of [
-      "赛事回放",
-      "正在施工中",
-      "replaysWipCard",
+      "榜单与回放",
+      "leaderboardRecordFeed",
+      "leaderboardSection",
+      "activeLeaderboardStage",
+      "activeLeaderboardTable",
+      "leaderboardEmptyState",
+      "leaderboardTierLadder",
+      "王者",
+      "钻石",
+      "铂金",
+      "黄金",
+      "白银",
+      "青铜",
+      "singleTrackSelect",
+      "village_R01",
+      "阶段 0 热身榜 · 点击展开查看排名与 5 项榜单",
+      "展开榜单",
+      "阶段 0 匿名热身计时榜已开放",
+      "leaderboardWarmupNote",
+      "阶段 0 热身计时榜已开放（不加密、提交即跑分）",
+      "leaderboardKsvFootnote",
+      'data-board-tab="tt_single"',
+      'data-board-tab="tt_popular"',
+      'data-board-tab="tt_all_141"',
+      'data-board-tab="battle_single"',
+      "城镇高速对抗",
+      'data-board-tab="battle_popular"',
+      "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
+      "全部",
+      "仅 AI",
+      "仅 TAS",
       "replaysKsvxWorkbench",
       "portalKsvxSampleBtn",
       'class="ksvx-links"',
@@ -827,7 +853,6 @@ async function run() {
       "采样频率不限",
       `href="${defaultCfg.repoBlob("arena/KSVX-SPEC.md")}"`,
       "不能用来评估物理效果",
-      "并提供 .ksvx 和 .ksv 录像下载",
       "replaysOriginalGameNotice",
       ".ksv",
       'href="https://popkart.tiancity.com/"',
@@ -837,8 +862,24 @@ async function run() {
     ]) {
       assert.ok(replaysZh.includes(tok), `replays missing: ${tok}`);
     }
-    for (const forbidden of ["portalKsvxDropZone", "portalKsvxImportBtn", "portalKsvxExportBtn"]) {
-      assert.equal(replaysZh.includes(forbidden), false, `replays must NOT show pre-launch ${forbidden}`);
+    assert.ok(
+      replaysZh.indexOf('id="leaderboardRecordFeed"') < replaysZh.indexOf('id="leaderboardSection"'),
+      "replays page MUST place leaderboardRecordFeed BEFORE leaderboardSection"
+    );
+    assert.ok(
+      replaysZh.includes('data-collapsed="true"') &&
+        replaysZh.includes('id="leaderboardToggleBtn"') &&
+        replaysZh.includes('aria-expanded="false"') &&
+        replaysZh.includes('id="leaderboardCollapsibleBody" hidden'),
+      "leaderboardSection on #/replays MUST be collapsed by default before Stage 1 starts"
+    );
+    assert.equal(
+      replaysZh.includes("singleTrackSelectedBadge"),
+      false,
+      "singleTrackSelect must not render redundant duplicate code badge beside select (H9)"
+    );
+    for (const forbidden of ["replaysWipCard", "replaysShowcase", "replaysGrid", "portalKsvxDropZone", "portalKsvxImportBtn", "portalKsvxExportBtn"]) {
+      assert.equal(replaysZh.includes(forbidden), false, `replays must NOT show ${forbidden}`);
     }
     assert.equal(replaysZh.includes("replayModesSection"), false, "replays must not render removed replayModesSection");
     assert.equal(replaysZh.includes("两种在线观赛形态"), false, "replays must not render removed 两种在线观赛形态 section");
@@ -857,7 +898,7 @@ async function run() {
     );
     assert.ok(indexHtml.includes('id="footerCommunity"'), "index.html footer must include #footerCommunity slot");
 
-    // Standalone `#/leaderboard` view: in Stage 0, Signup comes FIRST (above roster & above collapsed warmup boards)
+    // Standalone `#/leaderboard` view ("报名/登录"): hosts ONLY registration, login, registered teams & My Submissions (no duplicate leaderboard tables)
     const leaderboardEmpty = renderViewHtml("leaderboard", {
       activeEngine: "rekart",
       tasFilter: "all",
@@ -867,13 +908,11 @@ async function run() {
       weeklyTracks,
       siteConfig: defaultCfg,
     });
-    assert.ok(
-      leaderboardEmpty.indexOf('id="leaderboardSection"') < leaderboardEmpty.indexOf('id="registeredTeamsSection"'),
-      "Stage 0 leaderboard MUST place leaderboardSection BEFORE registeredTeamsSection"
-    );
+    assert.equal(leaderboardEmpty.includes('id="leaderboardSection"'), false, "#/leaderboard (报名/登录) must NOT duplicate #leaderboardSection");
+    assert.equal(leaderboardEmpty.includes('id="leaderboardRecordFeed"'), false, "#/leaderboard (报名/登录) must NOT duplicate #leaderboardRecordFeed");
     assert.ok(
       leaderboardEmpty.indexOf('id="registeredTeamsEmpty"') < leaderboardEmpty.indexOf('id="teamRegisterCard"'),
-      "Stage 0 leaderboard MUST place registered roster ABOVE teamRegisterCard"
+      "Stage 0 signup page MUST place registered roster ABOVE teamRegisterCard"
     );
     assert.ok(
       leaderboardEmpty.includes('<details class="portal-disclosure register-disclosure" id="teamRegisterCard">'),
@@ -894,23 +933,9 @@ async function run() {
       leaderboardSignedIn.includes('<details class="portal-disclosure register-disclosure" id="teamRegisterCard" open>'),
       "teamRegisterCard MUST auto-open when an active session is present"
     );
-    assert.ok(
-      leaderboardEmpty.includes('data-collapsed="true"') &&
-        leaderboardEmpty.includes('id="leaderboardToggleBtn"') &&
-        leaderboardEmpty.includes('aria-expanded="false"') &&
-        leaderboardEmpty.includes('id="leaderboardCollapsibleBody" hidden'),
-      "leaderboardSection MUST be collapsed by default before Stage 1 starts"
-    );
-    assert.equal(
-      leaderboardEmpty.includes("singleTrackSelectedBadge"),
-      false,
-      "singleTrackSelect must not render redundant duplicate code badge beside select (H9)"
-    );
     for (const token of [
-      "报名与榜单",
+      "报名/登录",
       "无论参加「明星邀请赛」还是「模型赛」",
-      "阶段 0 热身榜 · 点击展开查看排名与 5 项榜单",
-      "展开榜单",
       "registeredTeamsSection",
       "registeredTeamsEmpty",
       "还没有公开的报名记录",
@@ -929,45 +954,22 @@ async function run() {
       "使用 GitHub 登录（可选）→",
       "/v1/auth/github/start",
       "模型赛的模型随时可以更新替换，也可以一键彻底销毁。",
-      "leaderboardSection",
-      "activeLeaderboardStage",
-      "activeLeaderboardTable",
-      "leaderboardEmptyState",
-      "leaderboardTierLadder",
-      "王者",
-      "钻石",
-      "铂金",
-      "黄金",
-      "白银",
-      "青铜",
-      "singleTrackSelect",
-      "village_R01",
-      "阶段 0 匿名热身计时榜已开放",
       "leaderboardWarmupNote",
       "阶段 0 热身计时榜已开放（不加密、提交即跑分）",
-      "leaderboardKsvFootnote",
-      "<code>.ksvx</code>",
-      "<code>.ksv</code>",
-      'data-board-tab="tt_single"',
-      'data-board-tab="tt_popular"',
-      'data-board-tab="tt_all_141"',
-      'data-board-tab="battle_single"',
-      "城镇高速对抗",
-      'data-board-tab="battle_popular"',
-      "单图最速（主推城镇高速公路 · 支持全部 141 张竞速图）",
-      "全部",
-      "仅 AI",
-      "仅 TAS",
+      `href="${defaultCfg.repoBlob("arena/api/worker.mjs")}"`,
+      `href="${defaultCfg.repoBlob("arena/cli/rekart-arena-register.mjs")}"`,
+    ]) {
+      assert.ok(leaderboardEmpty.includes(token), `signup/login page missing: ${token}`);
+    }
+    for (const token of [
       "tasRuleNote",
       "TAS 判定标准（仅标注不扣分）",
       "向右 0.45 米、车头偏 2.5°",
       "≥98% 一致",
       "高频微调的强化学习模型",
       "完整赛制与升降级规则 →",
-      `href="${defaultCfg.repoBlob("arena/api/worker.mjs")}"`,
-      `href="${defaultCfg.repoBlob("arena/cli/rekart-arena-register.mjs")}"`,
     ]) {
-      assert.ok(leaderboardEmpty.includes(token), `leaderboard missing: ${token}`);
+      assert.ok(replaysZh.includes(token), `replays leaderboard missing: ${token}`);
     }
     // Hidden boards must NOT appear as tabs on the simplified 5-board portal
     for (const hiddenTab of [
@@ -977,36 +979,36 @@ async function run() {
       'data-board-tab="battle_classic_12"',
       'data-board-tab="battle_hard_19"',
     ]) {
-      assert.equal(leaderboardEmpty.includes(hiddenTab), false, `leaderboard must hide ${hiddenTab}`);
+      assert.equal(replaysZh.includes(hiddenTab), false, `replays leaderboard must hide ${hiddenTab}`);
     }
-    assert.equal(leaderboardEmpty.includes("8 项榜单"), false, "leaderboard must not mention old 8 项榜单");
-    assert.equal(leaderboardEmpty.includes("5 项计时赛"), false, "leaderboard must not mention old 5 项计时赛");
+    assert.equal(replaysZh.includes("8 项榜单"), false, "replays leaderboard must not mention old 8 项榜单");
+    assert.equal(replaysZh.includes("5 项计时赛"), false, "replays leaderboard must not mention old 5 项计时赛");
     assert.equal(
-      leaderboardEmpty.includes("点/次") || leaderboardEmpty.includes("点 / 次"),
+      replaysZh.includes("点/次") || replaysZh.includes("点 / 次"),
       false,
       "leaderboard board meta must not show per-run quota costs (moved to #/quickstart)"
     );
-    assert.equal(leaderboardEmpty.includes("每日 100 点"), false, "leaderboard must not mention the daily 100-point quota (moved to #/quickstart)");
+    assert.equal(replaysZh.includes("每日 100 点"), false, "leaderboard must not mention the daily 100-point quota (moved to #/quickstart)");
     // TT stage-head badge slot is fully replaced by the TAS filter control (user decision 2026-12-12)
-    assert.equal(leaderboardEmpty.includes("lb-stage-badge"), false, "TT board must render TAS filter control instead of any stage badge");
-    assert.equal(leaderboardEmpty.includes("lb-toolbar"), false, "TAS filter control must live inside the TT board, not in a toolbar above board nav");
-    assert.equal(leaderboardEmpty.includes("筛选："), false, "TAS filter state must be shown by the control itself, never as badge text suffix");
+    assert.equal(replaysZh.includes("lb-stage-badge"), false, "TT board must render TAS filter control instead of any stage badge");
+    assert.equal(replaysZh.includes("lb-toolbar"), false, "TAS filter control must live inside the TT board, not in a toolbar above board nav");
+    assert.equal(replaysZh.includes("筛选："), false, "TAS filter state must be shown by the control itself, never as badge text suffix");
     assert.ok(
-      leaderboardEmpty.indexOf('class="lb-stage-head"') < leaderboardEmpty.indexOf('data-tas-filter="all"') &&
-        leaderboardEmpty.indexOf('data-tas-filter="all"') < leaderboardEmpty.indexOf('class="lb-table-wrap"'),
+      replaysZh.indexOf('class="lb-stage-head"') < replaysZh.indexOf('data-tas-filter="all"') &&
+        replaysZh.indexOf('data-tas-filter="all"') < replaysZh.indexOf('class="lb-table-wrap"'),
       "TAS filter control must sit inside the active TT board stage head (between lb-stage-head and lb-table-wrap)"
     );
-    assert.equal(leaderboardEmpty.includes("warmupRankingNotice"), false, "compact workbench must NOT render separate warmupRankingNotice banner");
+    assert.equal(replaysZh.includes("warmupRankingNotice"), false, "compact workbench must NOT render separate warmupRankingNotice banner");
     assert.equal(
       leaderboardEmpty.includes("leaderboardSubmitGuide"),
       false,
       "submitGuide was migrated to #/quickstart under submissionContractSection and must stay absent from #/leaderboard"
     );
-    assert.equal(leaderboardEmpty.includes("leaderboardWeeklySpotlight"), false, "weekly 3 strip must stay hidden while tt_weekly_3 is hidden");
+    assert.equal(replaysZh.includes("leaderboardWeeklySpotlight"), false, "weekly 3 strip must stay hidden while tt_weekly_3 is hidden");
 
     // Requesting a hidden board falls back gracefully to tt_single and keeps weekly spotlight hidden
     for (const hiddenId of ["tt_weekly_3", "tt_classic_12", "tt_hard_19", "battle_classic_12", "battle_hard_19"]) {
-      const lbHiddenFallback = renderViewHtml("leaderboard", {
+      const lbHiddenFallback = renderViewHtml("replays", {
         activeEngine: "rekart",
         activeBoardId: hiddenId,
         tasFilter: "all",
@@ -1028,7 +1030,7 @@ async function run() {
     }
 
     // Reversibility check: clearing hiddenBoardIds re-enables all 10 boards & weekly spotlight in 1 line
-    const leaderboardReenabledWeekly = renderViewHtml("leaderboard", {
+    const leaderboardReenabledWeekly = renderViewHtml("replays", {
       activeEngine: "rekart",
       activeBoardId: "tt_weekly_3",
       hiddenBoardIds: new Set(),
@@ -1064,7 +1066,7 @@ async function run() {
     assert.equal(leaderboardReenabledWeekly.includes("singleTrackSelect"), false, "singleTrackSelect must stay hidden on tt_weekly_3");
 
     // Switching to `battle_single` shows 8-car battle columns & hides TAS filter/note
-    const leaderboardBattle = renderViewHtml("leaderboard", {
+    const leaderboardBattle = renderViewHtml("replays", {
       activeBoardId: "battle_single",
       tasFilter: "all",
       nowMs: testNowMs,
@@ -1085,20 +1087,20 @@ async function run() {
       assert.ok(leaderboardBattle.includes(token), `battle board missing: ${token}`);
     }
     assert.equal(leaderboardBattle.includes("tasRuleNote"), false, "battle board must NOT show Time Trial TAS rule disclosure");
-    assert.equal(leaderboardEmpty.includes("battleRatingNote"), false, "Time Trial board must NOT show battleRatingNote");
+    assert.equal(replaysZh.includes("battleRatingNote"), false, "Time Trial board must NOT show battleRatingNote");
     assert.equal(leaderboardBattle.includes("data-tas-filter"), false, "battle board must NOT show Time Trial TAS filter");
     assert.equal(leaderboardEmpty.includes("前往 GitHub 提交报名表单"), false, "emptySub must not reference old GitHub form flow");
-    assert.equal(leaderboardEmpty.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
-    assert.equal(leaderboardEmpty.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
+    assert.equal(replaysZh.includes("大师"), false, "6-tier ladder must not contain removed Master (大师) tier");
+    assert.equal(replaysZh.includes(["trans", "Former", "_R01"].join("")), false, "excluded crossover track must never appear in singleTrackSelect");
 
     // Unscored tracks MUST stay hidden in `singleTrackSelect` (only default `village_R01` shown when 0 scores exist)
-    const selectEmptyMatch = leaderboardEmpty.match(/<select id="singleTrackSelect"[\s\S]*?<\/select>/);
+    const selectEmptyMatch = replaysZh.match(/<select id="singleTrackSelect"[\s\S]*?<\/select>/);
     assert.ok(selectEmptyMatch, "singleTrackSelect missing from tt_single");
     const emptyOptionIds = [...selectEmptyMatch[0].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
     assert.deepEqual(emptyOptionIds, ["village_R01"], "Unscored tracks must be hidden; village_R01 always stays visible");
 
     // Once other tracks receive scores, ONLY village_R01 + scored tracks appear in singleTrackSelect
-    const leaderboardScored = renderViewHtml("leaderboard", {
+    const leaderboardScored = renderViewHtml("replays", {
       activeEngine: "rekart",
       tasFilter: "all",
       nowMs: testNowMs,
@@ -1353,29 +1355,23 @@ async function run() {
     });
     assert.ok(leaderboardSignedInUnix.includes("export REKART_ARENA_TOKEN=&quot;rekart_v1.apex-01.9999999999.sig&quot;"));
 
-    // Once Stage 1 begins (or user expands), leaderboard renders expanded & BEFORE signup
-    const leaderboardStage1 = renderViewHtml("leaderboard", {
+    // Once Stage 1 begins (or user expands), leaderboard on #/replays renders expanded without pre-race collapse bar
+    const leaderboardStage1 = renderViewHtml("replays", {
       activeEngine: "rekart",
       tasFilter: "all",
       nowMs: Date.parse("2026-12-22T06:00:00+08:00"),
       registeredTeams: [],
       siteConfig: defaultCfg,
     });
-    assert.ok(
-      leaderboardStage1.indexOf('id="leaderboardSection"') < leaderboardStage1.indexOf('id="registeredTeamsSection"'),
-      "Stage 1 live leaderboard MUST appear BEFORE registeredTeamsSection"
-    );
     assert.ok(leaderboardStage1.includes('data-collapsed="false"'), "Stage 1 leaderboard must be expanded by default");
     assert.equal(leaderboardStage1.includes("选择下方赛项查看对应榜单"), false, "Stage 1 leaderboard must not show removed boardsSub");
     const lbStage1Head = leaderboardStage1.match(/<section[^>]*id="leaderboardSection"[\s\S]*?<div class="lb-board-nav"/);
     assert.ok(lbStage1Head && !lbStage1Head[0].includes('class="section-sub"'), "Stage 1 leaderboard header must not render empty section-sub");
     assert.equal(leaderboardStage1.includes('id="leaderboardToggleBtn"'), false, "Stage 1 leaderboard should not render pre-race collapse bar");
 
-    // Standalone `#/leaderboard` view with registered teams + TAS filter (must NEVER display githubLogin or removed KartSim switch!)
-    const leaderboardPopulated = renderViewHtml("leaderboard", {
-      tasFilter: "tas",
+    // Standalone `#/leaderboard` ("报名/登录") with registered teams (must NEVER display githubLogin!) + `#/replays` ("榜单与回放") with TAS filter
+    const signupPopulated = renderViewHtml("leaderboard", {
       nowMs: testNowMs,
-      leaderboardExpanded: true,
       registeredTeams: [
         {
           teamSlug: "apex-01",
@@ -1386,15 +1382,22 @@ async function run() {
       ],
       siteConfig: defaultCfg,
     });
+    assert.ok(signupPopulated.includes("registeredTeamsTable"), "populated signup page missing teams table");
+    assert.ok(signupPopulated.includes("apex-01"));
+    assert.ok(signupPopulated.includes("PPO baseline"));
+    assert.equal(signupPopulated.includes("secret-racer-dev"), false, "website MUST NEVER display GitHub username");
+    assert.equal(signupPopulated.includes("KartSim"), false, "signup page must NOT contain removed KartSim switch");
+
+    const leaderboardPopulated = renderViewHtml("replays", {
+      tasFilter: "tas",
+      nowMs: testNowMs,
+      leaderboardExpanded: true,
+      siteConfig: defaultCfg,
+    });
     assert.ok(leaderboardPopulated.includes('data-collapsed="false"'), "manually expanded pre-race leaderboard must open");
     const lbPopulatedBar = leaderboardPopulated.match(/<div class="leaderboard-collapse-bar">[\s\S]*?<\/button>/);
     assert.ok(lbPopulatedBar && !lbPopulatedBar[0].includes('class="section-sub"'), "expanded pre-race leaderboard bar must not render empty section-sub");
     assert.ok(leaderboardPopulated.includes("收起榜单"), "expanded pre-race leaderboard shows collapse button");
-    assert.ok(leaderboardPopulated.includes("registeredTeamsTable"), "populated leaderboard missing teams table");
-    assert.ok(leaderboardPopulated.includes("apex-01"));
-    assert.ok(leaderboardPopulated.includes("PPO baseline"));
-    assert.equal(leaderboardPopulated.includes("secret-racer-dev"), false, "website MUST NEVER display GitHub username");
-    assert.equal(leaderboardPopulated.includes("KartSim"), false, "leaderboard must NOT contain removed KartSim switch");
     assert.ok(
       /class="seg-btn is-active"\s+data-tas-filter="tas"\s+aria-selected="true"/.test(leaderboardPopulated),
       "TAS filter feedback missing (active segment button inside TT board)"
@@ -1415,7 +1418,7 @@ async function run() {
         `third-party collab kart "${collabId}" must stay out of the public name catalog (falls back to raw id)`
       );
     }
-    const lbKartRows = renderViewHtml("leaderboard", {
+    const lbKartRows = renderViewHtml("replays", {
       tasFilter: "all",
       nowMs: testNowMs,
       leaderboardExpanded: true,
@@ -1443,10 +1446,85 @@ async function run() {
       "camelCase kartId from live submissions must resolve via the lowercase catalog, not fall back to raw id"
     );
     assert.ok(
-      leaderboardEmpty.includes('colspan="6"'),
-      "leaderboard empty-state row must span all 6 columns (rank/tier/team/kart/time/tag)"
+      replaysZh.includes('colspan="7"'),
+      "TT leaderboard empty-state row must span all 7 columns (rank/tier/team/kart/time/tag/replay)"
     );
-    const lbKartEn = renderViewHtml("leaderboard", {
+    const battleLeaderboardEmpty = renderViewHtml("replays", {
+      nowMs: testNowMs,
+      leaderboardExpanded: true,
+      activeBoardId: "battle_single",
+      leaderboardEntries: [],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(
+      battleLeaderboardEmpty.includes('colspan="6"'),
+      "battle leaderboard empty-state row must span 6 columns (no KSV/KSVX download column)"
+    );
+    assert.equal(
+      battleLeaderboardEmpty.includes("leaderboardKsvFootnote"),
+      false,
+      "battle leaderboard must not show KSV/KSVX download footnote"
+    );
+    assert.ok(
+      battleLeaderboardEmpty.includes('id="battleReplaysCtaLink"') &&
+        battleLeaderboardEmpty.includes('data-open-battle-replays="battle_single"'),
+      "battle leaderboard must render a CTA button in the stage header that opens the battle replay modal"
+    );
+    assert.equal(
+      battleLeaderboardEmpty.includes('id="battleReplaysCtaBanner"'),
+      false,
+      "battle leaderboard must not render the removed separate #battleReplaysCtaBanner"
+    );
+
+    // TT leaderboard rows show ONLY Watch Replay modal button (no inline KSVX/KSV buttons) in Stage 1 (and hide for non-owner in Stage 0 warmup)
+    const ttLiveRowsHtml = renderViewHtml("replays", {
+      locale: "zh",
+      nowMs: Date.parse("2026-12-22T12:00:00+08:00"),
+      competitionStarted: true,
+      activeBoardId: "tt_single",
+      selectedSingleTrackId: "village_R01",
+      kartNames: kartNamesDoc.names,
+      leaderboardEntries: [
+        {
+          rank: 1,
+          tier: "challenger",
+          team: "apex-01",
+          finishTimeMs: 91234,
+          tasTag: "AI",
+          kartId: "whiteknightxun",
+          replayId: "rpl_sub1_village_R01",
+          ksvxUrl: "/v1/replays/rpl_sub1_village_R01/ksvx",
+          ksvUrl: "/v1/replays/rpl_sub1_village_R01/ksv",
+        },
+      ],
+      siteConfig: defaultCfg,
+    });
+    assert.ok(ttLiveRowsHtml.includes('<button type="button" class="lb-action-btn is-video" data-lb-watch-replay="rpl_sub1_village_R01"'));
+    assert.ok(ttLiveRowsHtml.includes(">观看回放</button>"));
+    assert.equal(ttLiveRowsHtml.includes("data-lb-download-ksvx"), false, "TT table rows must not render KSVX download buttons");
+    assert.equal(ttLiveRowsHtml.includes("data-lb-download-ksv"), false, "TT table rows must not render KSV download buttons");
+
+    const ttWarmupOtherHtml = renderViewHtml("replays", {
+      locale: "zh",
+      nowMs: testNowMs,
+      competitionStarted: false,
+      leaderboardExpanded: true,
+      activeBoardId: "tt_single",
+      leaderboardEntries: [
+        {
+          rank: 1,
+          tier: "challenger",
+          team: "other-team",
+          finishTimeMs: 91234,
+          tasTag: "AI",
+          replayId: "rpl_secret_village_R01",
+          ksvxUrl: "/v1/replays/rpl_secret_village_R01/ksvx",
+        },
+      ],
+      siteConfig: defaultCfg,
+    });
+    assert.equal(ttWarmupOtherHtml.includes("rpl_secret_village_R01"), false, "Stage 0 warmup must hide other teams' replay links");
+    const lbKartEn = renderViewHtml("replays", {
       locale: "en",
       tasFilter: "all",
       nowMs: testNowMs,
@@ -1715,7 +1793,7 @@ async function run() {
       "128 MB",
       "ONNX",
       "1 亿次乘加",
-      "15 毫秒",
+      "60 毫秒",
       "64 MB",
       "precompute.onnx",
       "模板 02 · 模仿学习入门",
@@ -2552,8 +2630,8 @@ async function run() {
         "en",
         {
           overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-en.mp4"', 'poster="./media/arena-intro-en-poster.jpg"', "8-kart battles, Day 60 Human vs AI", "Official Intro Video", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "human-level to superhuman", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
-          leaderboard: ["Signup &amp; Leaderboards", "3 Time Trials · 2 8-Car Battles", "5 Boards", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "Show Boards", "Challenger", "Popular Tracks", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "We never store or display your email address or GitHub username on this site", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
-          replays: ["Match Replays", "Under Construction", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
+          leaderboard: ["Sign Up / Sign In", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "We never store or display your email address or GitHub username on this site"],
+          replays: ["Leaderboards &amp; Replays", "3 Time Trials &amp; 2 8-Car Battles", "5 Boards", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Show Boards", "Challenger", "Popular Tracks", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "techHubTabs", "popularTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "The race advances in 8 ms steps", "from human-level to superhuman", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Popular Tracks", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
           quickstart: ["How to Join", "client-version-callout", "steps-3", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "limitsSpecDisclosure", "What Do You Actually Submit?", "Key Interval", "harder training", "cannot keep up in real time cannot enter", "quotaCostNote", "Submission quota (100 pts/team/day)", "Single Track Best 1 pt / run", "All Speed Tracks 20 pts / run", "Village Expressway 8-Car Battle 5 pts / submit", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register &amp; Get Upload Token →", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "Compact State", "Advanced · Skills &amp; KartSim Migration"],
           security: ["Model Security", "techHubTabs", "securityStage0Notice", "Nobody—Not Even Organizers—Can Repurpose Your Model", "20:00 (UTC+8)", "How to Verify Even Organizers Cannot Misuse Your Model in 3 Steps", "One Scoring Batch a Day: 32-Slot Battles Stay Open and Your Model Still Can't Be Misused", ".ksvx / .ksv"],
@@ -2564,8 +2642,8 @@ async function run() {
         "ko",
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-ko.mp4"', 'poster="./media/arena-intro-ko-poster.jpg"', "8인 대결, 개막 60일차 인간 대 AI", "공식 소개 영상", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "인간급부터 초인급", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
-          leaderboard: ["참가 신청 및 순위표", "타임어택 3종 · 8인 대결 2종", "5개 순위표", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "참가 신청 / 로그인", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "순위표 펼치기", "챌린저", "인기 트랙", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "저장되거나 웹사이트에 공개되지 않으며", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>"],
-          replays: ["경기 리플레이", "준비 중입니다", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
+          leaderboard: ["참가 신청 / 로그인", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "저장되거나 웹사이트에 공개되지 않으며"],
+          replays: ["순위표 및 리플레이", "타임어택 3종 · 8인 대결 2종 실시간 순위표", "5개 순위표", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "순위표 펼치기", "챌린저", "인기 트랙", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "techHubTabs", "popularTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "8밀리초마다 한 걸음씩 진행", "인간급부터 초인급", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "인기 트랙", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
           quickstart: ["참가 안내", "client-version-callout", "steps-3", "2026-11-26", "클래식 PC 공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "limitsSpecDisclosure", "무엇을 제출하나요?", "키 결정 주기", "훈련은 더 어려워짐", "실시간 속도를 따라오지 못하는 모델은 출전할 수 없습니다", "quotaCostNote", "제출 한도(팀당 매일 100포인트)", "단일 트랙 최속 1포인트 / 회", "전체 스피드 트랙 최속 20포인트 / 회", "빌리지 고가 8인 대결 5포인트 / 회", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "로컬 AI 도우미에게 맡기세요", "참가 신청 및 업로드 토큰 발급 →", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "기본 차체 상태", "심화 · 주행 기법 · KartSim 이식"],
           security: ["모델 보안", "techHubTabs", "securityStage0Notice", "주최측을 포함한 누구도 모델을 전용할 수 없습니다", "20:00 (UTC+8)", "주최측도 전용할 수 없음을 참가자가 직접 3단계로 검증하는 방법", "매일 1회 일괄 채점: 32강 대결이 상시 열려도 모델은 가져갈 수 없습니다", ".ksvx / .ksv"],
@@ -2683,23 +2761,26 @@ async function run() {
       // TT boards across all 3 stages: filter control present, stage badge absent
       for (const [stageName, nowMs] of [["beforeAll", beforeAll9h], ["phase0", phase0Ms], ["phase1", phase1Ms]]) {
         for (const boardId of ["tt_single", "tt_popular", "tt_all_141"]) {
-          const lbTt = renderViewHtml("leaderboard", { locale, nowMs, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
+          const lbTt = renderViewHtml("replays", { locale, nowMs, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
           assert.ok(lbTt.includes('data-tas-filter="all"'), `[${locale}/${boardId}/${stageName}] TT board missing TAS filter control`);
           assert.equal(lbTt.includes("lb-stage-badge"), false, `[${locale}/${boardId}/${stageName}] TT board must never render a stage badge`);
         }
       }
 
-      // beforeAll battle: waitingPrefix, never live badge
-      const lbPreBat = renderViewHtml("leaderboard", { locale, nowMs: beforeAll9h, activeBoardId: "battle_single", trackPools, weeklyTracks, siteConfig: cfg });
-      assert.ok(lbPreBat.includes(expectWaitBadge), `[${locale}] beforeAll battle badge missing`);
+      // beforeAll battle: top-right CTA button replaces legacy stage badge
+      const lbPreBat = renderViewHtml("replays", { locale, nowMs: beforeAll9h, activeBoardId: "battle_single", trackPools, weeklyTracks, siteConfig: cfg });
+      assert.ok(lbPreBat.includes('id="battleReplaysCtaLink"'), `[${locale}] beforeAll battle stage-head CTA missing`);
+      assert.equal(lbPreBat.includes("lb-stage-badge"), false, `[${locale}] battle stage-head must replace legacy badge with CTA button`);
 
-      // phase0 battle: waitingPrefix; removed TAS toolbar must never come back
-      const lbP0Bat = renderViewHtml("leaderboard", { locale, nowMs: phase0Ms, activeBoardId: "battle_single", trackPools, weeklyTracks, siteConfig: cfg });
-      assert.ok(lbP0Bat.includes(expectWaitBadge), `[${locale}] phase0 battle badge missing`);
+      // phase0 battle: top-right CTA button; removed TAS toolbar must never come back
+      const lbP0Bat = renderViewHtml("replays", { locale, nowMs: phase0Ms, activeBoardId: "battle_single", trackPools, weeklyTracks, siteConfig: cfg });
+      assert.ok(lbP0Bat.includes('id="battleReplaysCtaLink"'), `[${locale}] phase0 battle stage-head CTA missing`);
       assert.equal(lbP0Bat.includes("lb-toolbar"), false, `[${locale}] battle board must not render removed TAS toolbar`);
 
-      // phase1: ALL 5 visible boards never show waitingPrefix + Stage 1 empty teams title;
-      // battle boards additionally show the live badge with is-live class
+      // phase1: ALL 5 visible boards never show waitingPrefix + Stage 1 empty teams title on #/leaderboard;
+      // battle boards keep top-right CTA button in stage-head
+      const signupP1 = renderViewHtml("leaderboard", { locale, nowMs: phase1Ms, trackPools, weeklyTracks, siteConfig: cfg });
+      assert.ok(signupP1.includes(expectLiveEmptyTitle), `[${locale}] phase1 empty teams title missing on #/leaderboard`);
       for (const boardId of [
         "tt_single",
         "tt_popular",
@@ -2707,24 +2788,23 @@ async function run() {
         "battle_single",
         "battle_popular",
       ]) {
-        const lbP1 = renderViewHtml("leaderboard", { locale, nowMs: phase1Ms, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
+        const lbP1 = renderViewHtml("replays", { locale, nowMs: phase1Ms, activeBoardId: boardId, trackPools, weeklyTracks, siteConfig: cfg });
         assert.equal(lbP1.includes(expectWaitBadge), false, `[${locale}/${boardId}] phase1 must never show waitingPrefix`);
-        assert.ok(lbP1.includes(expectLiveEmptyTitle), `[${locale}/${boardId}] phase1 empty teams title missing`);
         if (boardId.startsWith("battle_")) {
-          assert.ok(lbP1.includes(expectLiveBadge), `[${locale}/${boardId}] phase1 live badge missing`);
-          assert.ok(lbP1.includes('lb-stage-badge is-live'), `[${locale}/${boardId}] phase1 is-live badge class missing`);
+          assert.ok(lbP1.includes('id="battleReplaysCtaLink"'), `[${locale}/${boardId}] phase1 battle CTA button missing`);
+          assert.equal(lbP1.includes("lb-stage-badge"), false, `[${locale}/${boardId}] battle board must not render legacy stage badge`);
         }
       }
 
       // Explicit competitionStarted override still works
-      const lbOverride = renderViewHtml("leaderboard", {
+      const lbOverride = renderViewHtml("replays", {
         locale,
         nowMs: beforeAll9h,
         competitionStarted: true,
         activeBoardId: "battle_popular",
         siteConfig: cfg,
       });
-      assert.ok(lbOverride.includes(expectLiveBadge), `[${locale}] explicit competitionStarted=true override failed`);
+      assert.ok(lbOverride.includes('id="battleReplaysCtaLink"') && lbOverride.includes('data-open-battle-replays="battle_popular"'), `[${locale}] explicit competitionStarted=true override failed`);
     }
 
     // P0.6 + P0.7 + P1 + P2 on #/rules across locales
@@ -2839,9 +2919,9 @@ async function run() {
           assert.equal(/`[^`]+`/.test(withoutPre), false, `[${loc}/${r}] raw Markdown backticks must not leak into HTML outside <pre>`);
         }
       }
-      const lb0 = renderViewHtml("leaderboard", { locale: loc, nowMs: phase0Ms, leaderboardExpanded: true, siteConfig: cfg, trackPools, weeklyTracks });
-      assert.equal(lb0.includes("(village_R01)"), false, `[${loc}/leaderboard] singleTrackSelect must not append raw (village_R01) ID to visible option label`);
-      assert.equal(/在下方完成|下方报名|signup below|register below|아래에서/.test(lb0), false, `[${loc}/leaderboard] Stage 0 copy must not say "below" when signup sits above roster and boards`);
+      const lb0 = renderViewHtml("replays", { locale: loc, nowMs: phase0Ms, leaderboardExpanded: true, siteConfig: cfg, trackPools, weeklyTracks });
+      assert.equal(lb0.includes("(village_R01)"), false, `[${loc}/replays] singleTrackSelect must not append raw (village_R01) ID to visible option label`);
+      assert.equal(/在下方完成|下方报名|signup below|register below|아래에서/.test(lb0), false, `[${loc}/replays] Stage 0 copy must not say "below" when signup sits on separate page`);
     }
     assert.ok(cssSrc.includes("--amber:") && cssSrc.includes("--band-py:"), "styles.css must define unified --amber and --band-py design tokens");
     assert.ok(/\.prompt-pre\s*\{[\s\S]*?max-height:\s*\d+px;[\s\S]*?overflow-y:\s*auto;/.test(cssSrc), "styles.css must cap .prompt-pre max-height with vertical scroll");
@@ -2886,7 +2966,7 @@ async function run() {
 
     // Live leaderboard row rendering: before Stage 1 hides others' times while showing own submitted time;
     // Stage 1 renders mm:ss.mmm for everyone without warmup-only badges
-    const lbStage0Rows = renderViewHtml("leaderboard", {
+    const lbStage0Rows = renderViewHtml("replays", {
       locale: "zh",
       nowMs: Date.parse("2026-12-12T12:00:00+08:00"),
       leaderboardExpanded: true,
@@ -2908,7 +2988,7 @@ async function run() {
       ["ko", "비공개", "본인만 공개", "기록 (비공개)"],
     ]) {
       for (const testNow of [beforeAll9h, Date.parse("2026-12-12T12:00:00+08:00")]) {
-        const lbOwnPreStage1 = renderViewHtml("leaderboard", {
+        const lbOwnPreStage1 = renderViewHtml("replays", {
           locale,
           nowMs: testNow,
           leaderboardExpanded: true,
@@ -2926,7 +3006,7 @@ async function run() {
       }
     }
 
-    const lbStage1Rows = renderViewHtml("leaderboard", {
+    const lbStage1Rows = renderViewHtml("replays", {
       locale: "en",
       nowMs: Date.parse("2026-12-25T12:00:00+08:00"),
       leaderboardEntries: [
@@ -3060,7 +3140,7 @@ async function run() {
   });
 
   await test("10. Leaderboard displays TAS timing metadata (fixed Hz & variable-dt) on TAS pills", async () => {
-    const html = renderViewHtml("leaderboard", {
+    const html = renderViewHtml("replays", {
       locale: "zh",
       competitionStage: "phase1",
       activeBoardId: "tt_single",
@@ -3120,7 +3200,7 @@ async function run() {
 
     // Battle board uses colTag header (标记 / Tag / 태그) and displays per-car interval pills (8ms / 16ms / 32ms)
     for (const [loc, expectedHeader] of [["zh", "标记"], ["en", "Tag"], ["ko", "태그"]]) {
-      const bHtml = renderViewHtml("leaderboard", {
+      const bHtml = renderViewHtml("replays", {
         locale: loc,
         competitionStage: "phase1",
         activeBoardId: "battle_single",
@@ -3137,7 +3217,7 @@ async function run() {
     }
   });
 
-  await test("11. X-108 Route A #/replays video showcase renders player, filters, deep links, .ksvx/.ksv downloads & tri-locale copy", () => {
+  await test("11. #/replays consolidated Leaderboards & Replays view + Video Playback Modal across zh/en/ko", () => {
     const defaultCfg = resolveSiteConfig({});
     const kartNamesDoc = JSON.parse(fs.readFileSync(path.join(__dirname, "kart-names.json"), "utf8"));
     const trackPools = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "byoa", "track-pools.json"), "utf8"));
@@ -3174,77 +3254,61 @@ async function run() {
       },
     ];
 
+    // Modal is closed by default when no replay is selected
+    const closedHtml = renderViewHtml("replays", {
+      locale: "zh",
+      siteConfig: defaultCfg,
+      replaysItems: sampleReplays,
+      trackPools,
+      kartNames: kartNamesDoc.names,
+    });
+    assert.equal(closedHtml.includes('id="replayVideoModal"'), false, "video modal must stay closed when no replay is selected");
+    assert.equal(closedHtml.includes('id="replaysShowcase"'), false, "duplicate standalone replaysShowcase must be removed");
+    assert.ok(closedHtml.includes('id="leaderboardRecordFeed"') && closedHtml.includes('id="leaderboardSection"'));
+
+    // Opening modal via selectedReplayId (TT row Watch button or ?id= deep link) across zh/en/ko
+    const expectedTtTitles = {
+      zh: "计时赛 - 城镇 高速公路 - 0:50.432 - 光明骑士 迅 - apex-zero",
+      en: "Time Trial - Village Expressway - 0:50.432 - White Knight XUN - apex-zero",
+      ko: "타임어택 - 빌리지 고가의 질주 - 0:50.432 - White Knight XUN - apex-zero",
+    };
     for (const locale of ["zh", "en", "ko"]) {
-      const liveHtml = renderViewHtml("replays", {
+      const modalHtml = renderViewHtml("replays", {
         locale,
         siteConfig: defaultCfg,
         replaysItems: sampleReplays,
+        replayModalOpen: true,
+        selectedReplayId: "rpl_alpha_village_R01",
         trackPools,
         kartNames: kartNamesDoc.names,
       });
-      assert.ok(liveHtml.includes('id="replaysShowcase"'), `${locale}: missing #replaysShowcase`);
-      assert.equal(liveHtml.includes('id="replaysWipCard"'), false, `${locale}: must replace WIP card when videos exist`);
-      assert.ok(liveHtml.includes('id="replaysVideoPlayer"'), `${locale}: missing native HTML5 <video>`);
-      assert.ok(liveHtml.includes("controls") && liveHtml.includes("playsinline") && liveHtml.includes('preload="metadata"'));
-      assert.ok(liveHtml.includes(`${defaultCfg.apiUrl}/v1/replays/rpl_alpha_village_R01/video`), `${locale}: relative video URL must resolve against apiUrl`);
-      assert.ok(liveHtml.includes('id="replayDownloadKsvxBtn"'), `${locale}: missing .ksvx download link`);
-      assert.ok(liveHtml.includes('id="replayDownloadKsvBtn"'), `${locale}: missing .ksv download link`);
-      assert.ok(liveHtml.includes('id="replayCopyLinkBtn"'), `${locale}: missing share button`);
-      assert.ok(liveHtml.includes('data-copy-replay-link="#/replays?id=rpl_alpha_village_R01"'), `${locale}: missing deep-link share button`);
-      assert.ok(liveHtml.includes("0:50.432"), `${locale}: missing formatted finish clock`);
-      // P0-6 & P1-4 regression: kart display text must NEVER render [object Object], and uses styled .lb-tag-pill / .btn-ghost
-      assert.equal(liveHtml.includes("[object Object]"), false, `${locale}: kart name must NOT render [object Object]`);
-      assert.ok(liveHtml.includes("lb-tag-pill"), `${locale}: badges must use defined .lb-tag-pill class`);
-      assert.equal(liveHtml.includes("btn-secondary"), false, `${locale}: must not use undefined .btn-secondary class`);
-      if (locale === "zh") {
-        assert.ok(liveHtml.includes("光明骑士 迅"), "zh must render localized kart name");
-      } else {
-        assert.ok(liveHtml.includes("White Knight XUN"), `${locale} must render English kart name`);
-      }
+      assert.ok(modalHtml.includes('id="replayVideoModal"'), `${locale}: missing #replayVideoModal`);
+      assert.ok(modalHtml.includes('id="replayModalCloseBtn"'), `${locale}: missing modal close button`);
+      assert.ok(modalHtml.includes(`<h2 class="replays-player-title" id="replaysPlayerTitle">${expectedTtTitles[locale]}</h2>`), `${locale}: TT modal title format mismatch`);
+      assert.equal(modalHtml.includes(">rekart_phys<"), false, `${locale}: modal must not render rekart_phys engine chip`);
+      assert.equal(modalHtml.includes('id="replaysPlayerKart"'), false, `${locale}: modal must remove bottom kart/time sub-row`);
+      assert.equal(modalHtml.includes('class="replays-player-sub"'), false, `${locale}: modal must remove .replays-player-sub`);
+      assert.ok(modalHtml.includes('id="replaysVideoPlayer"'), `${locale}: missing native HTML5 <video>`);
+      assert.ok(modalHtml.includes("controls") && modalHtml.includes("playsinline") && modalHtml.includes('preload="metadata"'));
+      assert.ok(modalHtml.includes(`${defaultCfg.apiUrl}/v1/replays/rpl_alpha_village_R01/video`), `${locale}: relative video URL must resolve against apiUrl`);
+      assert.ok(modalHtml.includes('class="btn btn-ghost" id="replayDownloadKsvxBtn"'), `${locale}: .ksvx button must use plain .btn-ghost style`);
+      assert.ok(modalHtml.includes('class="btn btn-ghost" id="replayDownloadKsvBtn"'), `${locale}: .ksv button must use plain .btn-ghost style`);
+      assert.ok(modalHtml.includes('class="btn btn-ghost" id="replayCopyLinkBtn"'), `${locale}: share button must use plain .btn-ghost style`);
+      const actionsBlock = modalHtml.match(/<div class="replays-player-actions"[\s\S]*?<\/div>/)?.[0] || "";
+      assert.equal(actionsBlock.includes("btn-primary"), false, `${locale}: modal bottom buttons must not use emphasized .btn-primary`);
+      assert.ok(modalHtml.includes('data-copy-replay-link="#/replays?id=rpl_alpha_village_R01"'), `${locale}: missing deep-link share button`);
+      assert.equal(modalHtml.includes("[object Object]"), false, `${locale}: kart name must NOT render [object Object]`);
+      assert.ok(modalHtml.includes("lb-tag-pill"), `${locale}: badges must use defined .lb-tag-pill class`);
+      assert.equal(modalHtml.includes("btn-secondary"), false, `${locale}: must not use undefined .btn-secondary class`);
+      assert.equal(modalHtml.includes("replayVideoVariantSwitch"), false, `${locale}: single-video TT replay must not render dual-video switcher`);
     }
-
-    // Deep-link selection picks the requested replay card & TAS filter narrows list
-    const deepHtml = renderViewHtml("replays", {
-      locale: "zh",
-      siteConfig: defaultCfg,
-      replaysItems: sampleReplays,
-      selectedReplayId: "rpl_beta_tomb_R01",
-      replayFilterTag: "TAS",
-      trackPools,
-      kartNames: kartNamesDoc.names,
-    });
-    assert.ok(deepHtml.includes('data-active-replay-id="rpl_beta_tomb_R01"'));
-    assert.ok(deepHtml.includes("https://media.arena.rekart.racing/public/replays/rpl_beta_tomb_R01/abc.mp4"));
-    assert.equal(deepHtml.includes('data-select-replay="rpl_alpha_village_R01"'), false, "TAS filter must exclude AI item");
-
-    // P1-3 regression: selected replay excluded by active filter -> renders empty state + Reset Filters button!
-    const emptyFilterHtml = renderViewHtml("replays", {
-      locale: "zh",
-      siteConfig: defaultCfg,
-      replaysItems: sampleReplays,
-      selectedReplayId: "rpl_alpha_village_R01",
-      replayFilterTrack: "tomb_R01",
-      replayFilterTag: "AI",
-      trackPools,
-      kartNames: kartNamesDoc.names,
-    });
-    assert.ok(emptyFilterHtml.includes('id="replaysEmptyState"'), "zero-match filter must show #replaysEmptyState even when selectedReplayId is set");
-    assert.ok(emptyFilterHtml.includes("data-replay-reset-filters"), "zero-match filter must show reset button");
-
-    // Stage 1 empty state renders showcase empty notice without WIP card
-    const stage1Empty = renderViewHtml("replays", {
-      locale: "en",
-      siteConfig: defaultCfg,
-      nowMs: Date.parse("2026-12-22T00:00:00+08:00"),
-      replaysItems: [],
-    });
-    assert.ok(stage1Empty.includes('id="replaysShowcase"') && stage1Empty.includes('id="replaysEmptyState"'));
-    assert.equal(stage1Empty.includes('id="replaysWipCard"'), false);
 
     // Unsafe javascript:, credential-bearing, and path-traversal media URLs must be stripped (P1-4)
     const xssHtml = renderViewHtml("replays", {
       locale: "en",
       siteConfig: defaultCfg,
+      replayModalOpen: true,
+      selectedReplayId: sampleReplays[0].replayId,
       replaysItems: [
         {
           ...sampleReplays[0],
@@ -3255,9 +3319,132 @@ async function run() {
         },
       ],
     });
-    assert.equal(xssHtml.includes("javascript:"), false, "must reject javascript: URLs in replay showcase");
+    assert.equal(xssHtml.includes("javascript:"), false, "must reject javascript: URLs in replay modal");
     assert.equal(xssHtml.includes("user:pass@"), false, "must reject credential-bearing URLs");
     assert.equal(xssHtml.includes("/etc/passwd"), false, "must reject path-traversal relative URLs");
+
+    // X-109 battle replays modal: single #replayItemSelect above <video> + Chase Auto-Follow / Champion Rear Chase switcher
+    const battleReplay = {
+      replayId: "rpl_gamma_battle_village_R01",
+      board: "battle_single",
+      trackId: "village_R01",
+      team: "apex-zero",
+      kartId: "whiteknightxun",
+      engineId: "rekart_phys",
+      finishTimeMs: 95907,
+      durationMs: 97124,
+      tasTag: "AI",
+      cameraMode: "chase_near",
+      chaseCameraMode: "chase_far",
+      champion: { carIndex: 3, slotIndex: 3, label: "胖墩", finishMs: 95907 },
+      videoUrl: "/v1/replays/rpl_gamma_battle_village_R01/video",
+      videoChaseUrl: "/v1/replays/rpl_gamma_battle_village_R01/video_chase",
+      posterUrl: "/v1/replays/rpl_gamma_battle_village_R01/poster",
+      ksvxUrl: null,
+      ksvUrl: null,
+      recordedAt: "2026-12-21T07:10:00.000Z",
+    };
+    const battleLabels = { zh: ["追尾自动跟拍", "冠军车尾追拍"], en: ["Chase Auto-Follow", "Champion Rear Chase"], ko: ["근접 자동 추적", "우승자 후방 추적"] };
+    const expectedBattleTitles = {
+      zh: "对抗赛 - 城镇 高速公路 - 1:35.907 - 2026-12-21",
+      en: "Battle - Village Expressway - 1:35.907 - 2026-12-21",
+      ko: "대결 - 빌리지 고가의 질주 - 1:35.907 - 2026-12-21",
+    };
+    for (const locale of ["zh", "en", "ko"]) {
+      const battleHtml = renderViewHtml("replays", {
+        locale,
+        siteConfig: defaultCfg,
+        replaysItems: [sampleReplays[0], battleReplay],
+        replayModalOpen: true,
+        replayModalBoard: "battle_single",
+        trackPools,
+        kartNames: kartNamesDoc.names,
+      });
+      assert.ok(battleHtml.includes('id="replayVideoModal"'), `${locale}: battle modal missing`);
+      assert.ok(battleHtml.includes(`<h2 class="replays-player-title" id="replaysPlayerTitle">${expectedBattleTitles[locale]}</h2>`), `${locale}: battle modal title format mismatch`);
+      assert.ok(battleHtml.includes('id="replayModalToolbar"'), `${locale}: battle modal missing top toolbar`);
+      assert.ok(battleHtml.includes('id="replayItemSelect"'), `${locale}: battle modal missing compact #replayItemSelect`);
+      assert.ok(
+        battleHtml.indexOf('id="replayItemSelect"') < battleHtml.indexOf('id="replaysVideoPlayer"') &&
+          battleHtml.indexOf('id="replayVideoVariantSwitch"') < battleHtml.indexOf('id="replaysVideoPlayer"'),
+        `${locale}: both #replayItemSelect and #replayVideoVariantSwitch must appear in the toolbar ABOVE #replaysVideoPlayer`
+      );
+      assert.equal(battleHtml.includes('data-replay-option-id="rpl_alpha_village_R01"'), false, `${locale}: battle modal selector must exclude TT replays`);
+      assert.ok(battleHtml.includes('id="replayVideoVariantSwitch"'), `${locale}: battle replay missing smart/chase_far video switcher`);
+      assert.ok(battleHtml.includes(`data-replay-video-variant="smart"`), `${locale}: missing smart variant toggle`);
+      assert.ok(battleHtml.includes(`data-replay-video-variant="chase_far"`), `${locale}: missing chase_far variant toggle`);
+      assert.ok(battleHtml.includes(`${defaultCfg.apiUrl}/v1/replays/rpl_gamma_battle_village_R01/video`), `${locale}: missing smart video URL`);
+      assert.ok(battleHtml.includes(`${defaultCfg.apiUrl}/v1/replays/rpl_gamma_battle_village_R01/video_chase`), `${locale}: missing champion chase_far video URL`);
+      assert.ok(battleHtml.includes(battleLabels[locale][0]) && battleHtml.includes(battleLabels[locale][1]), `${locale}: missing localized dual-video labels`);
+      assert.ok(
+        battleHtml.includes('class="seg-btn is-active" data-replay-video-variant="chase_far"') &&
+          battleHtml.includes('data-replay-video-variant="chase_far" data-replay-video-label="chase_far" data-replay-video-src="' + `${defaultCfg.apiUrl}/v1/replays/rpl_gamma_battle_village_R01/video_chase` + '" aria-pressed="true"'),
+        `${locale}: battle replay must default-select champion chase_far variant`
+      );
+      assert.ok(
+        battleHtml.includes('data-replay-video-variant="smart" data-replay-video-label="smart" data-replay-video-src="' + `${defaultCfg.apiUrl}/v1/replays/rpl_gamma_battle_village_R01/video` + '" aria-pressed="false"'),
+        `${locale}: smart variant must start unselected when champion chase_far exists`
+      );
+      const battleVideoTag = battleHtml.match(/<video[\s\S]*?<\/video>/)?.[0] || "";
+      assert.ok(
+        battleVideoTag.includes(`src="${defaultCfg.apiUrl}/v1/replays/rpl_gamma_battle_village_R01/video_chase"`),
+        `${locale}: battle replay <video> src must default to champion chase_far video`
+      );
+    }
+
+    // Staged/rendering replay modal shows rendering notice while keeping .ksvx/.ksv downloads
+    const renderingReplayHtml = renderViewHtml("replays", {
+      locale: "zh",
+      siteConfig: defaultCfg,
+      replayModalOpen: true,
+      replaysItems: [
+        {
+          ...sampleReplays[0],
+          status: "rendering",
+          videoUrl: null,
+        },
+      ],
+      selectedReplayId: sampleReplays[0].replayId,
+      trackPools,
+      kartNames: kartNamesDoc.names,
+    });
+    assert.ok(renderingReplayHtml.includes('id="replaysRenderingNotice"'), "rendering replay must show rendering notice");
+    assert.equal(renderingReplayHtml.includes('id="replaysVideoPlayer"'), false, "rendering replay must not render empty <video>");
+    assert.ok(renderingReplayHtml.includes('id="replayDownloadKsvxBtn"'), "rendering replay must keep .ksvx download");
+    assert.ok(renderingReplayHtml.includes('id="replayDownloadKsvBtn"'), "rendering replay must keep .ksv download");
+
+    // Even if outer API status was omitted on replay object, missing videoUrl must still show rendering notice instead of broken <video>
+    const noStatusRenderingHtml = renderViewHtml("replays", {
+      locale: "zh",
+      siteConfig: defaultCfg,
+      replayModalOpen: true,
+      replaysItems: [{ ...sampleReplays[0], videoUrl: null }],
+      selectedReplayId: sampleReplays[0].replayId,
+      trackPools,
+      kartNames: kartNamesDoc.names,
+    });
+    assert.ok(noStatusRenderingHtml.includes('id="replaysRenderingNotice"'), "null videoUrl replay must show rendering notice");
+    assert.equal(noStatusRenderingHtml.includes('id="replaysVideoPlayer"'), false, "null videoUrl replay must not render empty <video>");
+
+    // Empty battle modal renders empty state cleanly
+    const emptyBattleModal = renderViewHtml("replays", {
+      locale: "en",
+      siteConfig: defaultCfg,
+      replayModalOpen: true,
+      replayModalBoard: "battle_single",
+      replaysItems: [sampleReplays[0]],
+    });
+    assert.ok(emptyBattleModal.includes('id="replayVideoModal"') && emptyBattleModal.includes('id="replaysEmptyState"'));
+
+    const battleXssHtml = renderViewHtml("replays", {
+      locale: "en",
+      siteConfig: defaultCfg,
+      replayModalOpen: true,
+      replaysItems: [{ ...battleReplay, videoChaseUrl: "javascript:alert(3)" }],
+      selectedReplayId: battleReplay.replayId,
+    });
+    assert.equal(battleXssHtml.includes("javascript:"), false, "must reject unsafe videoChaseUrl");
+    assert.equal(battleXssHtml.includes("replayVideoVariantSwitch"), false, "unresolvable chase URL must hide variant switcher");
   });
 
   await test('12. Logged-in "My Submissions" section renders only when authenticated, across zh/en/ko, states & XSS escaping', () => {
@@ -3485,7 +3672,7 @@ async function run() {
     ];
 
     // Time Trial boards must NOT render #battlePoolSection
-    const ttHtml = renderViewHtml("leaderboard", {
+    const ttHtml = renderViewHtml("replays", {
       locale: "zh",
       nowMs: Date.parse("2026-12-18T12:00:00+08:00"),
       leaderboardExpanded: true,
@@ -3504,7 +3691,7 @@ async function run() {
     ];
 
     for (const [locale, title, slotBadge, teamCol, kartCol, timeCol, tagCol, kartLabel] of localeExpectations) {
-      const html = renderViewHtml("leaderboard", {
+      const html = renderViewHtml("replays", {
         locale,
         nowMs: Date.parse("2026-12-18T12:00:00+08:00"),
         competitionStarted: false,
@@ -3532,7 +3719,7 @@ async function run() {
 
     // Already-raced models on the battle leaderboard are excluded from Upcoming Battle Models,
     // while new un-raced challengers and newer replacement submissions remain visible
-    const dedupHtml = renderViewHtml("leaderboard", {
+    const dedupHtml = renderViewHtml("replays", {
       locale: "zh",
       competitionStarted: true,
       activeBoardId: "battle_single",
@@ -3579,7 +3766,7 @@ async function run() {
     assert.ok(dedupBp.includes("FreshChallenger"), "Un-raced FreshChallenger must appear in Upcoming Battle Models");
 
     // Cross-board isolation: switching activeBoardId to battle_popular while battlePoolBoardId is still battle_single renders empty
-    const crossBoardHtml = renderViewHtml("leaderboard", {
+    const crossBoardHtml = renderViewHtml("replays", {
       locale: "zh",
       nowMs: Date.parse("2026-12-18T12:00:00+08:00"),
       leaderboardExpanded: true,

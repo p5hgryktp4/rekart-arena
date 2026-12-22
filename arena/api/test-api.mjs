@@ -14,7 +14,14 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { runReplayRenderWorkerCycle } from "../replays/render-worker-cli.mjs";
+import {
+  analyzeKsvxReplayForRender,
+  fetchReplayQueueStatus,
+  renderAndPublishLocalKsvx,
+  retryFailedReplays,
+  runReplayRenderWorkerCycle,
+  uploadMediaBinary,
+} from "../replays/render-worker-cli.mjs";
 
 import {
   BINARY_UPLOAD_INIT_SCHEMA,
@@ -29,6 +36,7 @@ import {
   LEGACY_WEB_MIRRORED_CUTOFF_MS,
   MAX_JSON_CIPHERTEXT_BYTES,
   MAX_PACKAGE_BYTES,
+  MAX_REPLAY_VIDEO_R2_BYTES,
   PRIVACY_MODES,
   R2_MULTIPART_CHUNK_BYTES,
   SESSION_TTL_SECONDS,
@@ -5702,21 +5710,55 @@ async function main() {
       const resDoc = await resPost.json();
       assert.deepEqual(resDoc.queuedReplays, [replayId]);
 
-      // Before rendering completes, public /v1/replays returns 0 ready items
+      // Before rendering completes, public /v1/replays list returns 0 ready items,
+      // while TT leaderboard already exposes replayId/ksvxUrl/ksvUrl, raw .ksvx/.ksv are downloadable,
+      // and GET /v1/replays/:id reports status="rendering".
       const preList = await (await rplFetch("https://api.arena.rekart.racing/v1/replays")).json();
       assert.equal(preList.total, 0);
+
+      const liveLbWithReplay = await (
+        await rplFetch("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01")
+      ).json();
+      assert.equal(liveLbWithReplay.entries.length, 1);
+      assert.equal(liveLbWithReplay.entries[0].replayId, replayId);
+      assert.equal(liveLbWithReplay.entries[0].ksvxUrl, `/v1/replays/${replayId}/ksvx`);
+      assert.equal(liveLbWithReplay.entries[0].ksvUrl, `/v1/replays/${replayId}/ksv`);
+
+      // Stage 0 warmup secrecy: non-owner must NEVER see replayId/ksvxUrl/ksvUrl
+      const warmupLbCheck = await (
+        await handleArenaApiRequest(
+          new Request("https://api.arena.rekart.racing/v1/leaderboard?board=single_tt&track=village_R01"),
+          { ...rplEnv, SEASON_PHASE: "phase0_prep" },
+          rplNow,
+        )
+      ).json();
+      if (warmupLbCheck.entries.length > 0) {
+        assert.equal(warmupLbCheck.entries[0].replayId, undefined);
+        assert.equal(warmupLbCheck.entries[0].ksvxUrl, undefined);
+        assert.equal(warmupLbCheck.entries[0].ksvUrl, undefined);
+      }
+
+      const stagedDetail = await (await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}`)).json();
+      assert.equal(stagedDetail.ok, true);
+      assert.equal(stagedDetail.status, "rendering");
+      assert.equal(stagedDetail.replay.videoUrl, null);
+      assert.equal(stagedDetail.replay.ksvxUrl, `/v1/replays/${replayId}/ksvx`);
+      assert.equal((await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/ksvx`)).status, 200);
+      assert.equal((await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/ksv`)).status, 200);
+      assert.equal((await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/video`)).status, 404);
 
       // 23d. Run self-hosted render worker cycle E2E (mock renderer writes valid MP4 + JPG/WebP bytes)
       const fakeMp4 = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(2048, 0x5a)]);
       const fakeJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
       const fakeWebp = Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ");
+      const ttRenderCalls = [];
       const workerCycle = await runReplayRenderWorkerCycle({
         endpoint: "https://api.arena.rekart.racing",
         secret: pubSec,
         workerId: "mac-m4-render-01",
-        overlay: "telemetry",
         fetchImpl: rplFetch,
         renderImpl: async (opts) => {
+          ttRenderCalls.push({ mode: opts.mode, autoFollow: opts.autoFollow, povIndex: opts.povIndex, overlay: opts.overlay });
           assert.ok(fs.existsSync(opts.ksvx), "render worker must pass downloaded .ksvx source");
           fs.writeFileSync(opts.out, fakeMp4);
           fs.writeFileSync(opts.poster, fakeJpg);
@@ -5727,6 +5769,9 @@ async function main() {
       assert.equal(workerCycle.processedCount, 1);
       assert.equal(workerCycle.processed[0].status, "ready");
       assert.equal(workerCycle.processed[0].replayId, replayId);
+      assert.deepEqual(ttRenderCalls, [
+        { mode: "chase_near", autoFollow: false, povIndex: 0, overlay: "client-replay-theater" },
+      ], "X-123: TT replay render worker must render fixed chase_near (autoFollow=false) with client-replay-theater overlay");
 
       // 23e. Bucket isolation check: ALL replay artifacts live in publicMediaR2; privateCipherR2 has ZERO replay objects!
       const publicKeys = [...publicMediaR2._objects.keys()];
@@ -5745,6 +5790,7 @@ async function main() {
       assert.equal(pubList.total, 1);
       assert.equal(pubList.items[0].replayId, replayId);
       assert.equal(pubList.items[0].cameraMode, "chase_near");
+      assert.equal(pubList.items[0].overlayStyle, "client-replay-theater");
       assert.equal(pubList.items[0].videoUrl, `/v1/replays/${replayId}/video`);
 
       const tasFiltered = await (await rplFetch("https://api.arena.rekart.racing/v1/replays?tag=TAS")).json();
@@ -5930,6 +5976,534 @@ async function main() {
         `Expected CDN video URL, got ${cdnDetail.replay.videoUrl}`
       );
       assert.equal(cdnList.items[0].videoUrl, cdnDetail.replay.videoUrl);
+
+      // 23h. R2 1 GiB video cap + chunked multipart upload (bypasses Cloudflare Edge 100 MiB request cap)
+      assert.equal(MAX_REPLAY_VIDEO_R2_BYTES, 1024 * 1024 * 1024);
+      const oversizeMpuInit = await rplFetch(
+        `https://api.arena.rekart.racing/v1/replays/${replayId}/media/video/multipart/init`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${pubSec}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            totalBytes: MAX_REPLAY_VIDEO_R2_BYTES + 1,
+            sha256: "a".repeat(64),
+          }),
+        },
+      );
+      assert.equal(oversizeMpuInit.status, 413);
+      assert.equal((await oversizeMpuInit.json()).code, "MEDIA_TOO_LARGE");
+
+      const mpuTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-r2-mpu-"));
+      try {
+        const partSize = 5 * 1024 * 1024;
+        const bigMp4 = Buffer.alloc(partSize + 4096, 0x33);
+        Buffer.from("00000018667479706d703432", "hex").copy(bigMp4, 0);
+        // Distinct boundary bytes across the 5 MiB part split
+        for (let i = 0; i < 64; i += 1) bigMp4[partSize - 32 + i] = i & 0xff;
+        const bigMp4Path = path.join(mpuTmpDir, "big-1080p60.mp4");
+        fs.writeFileSync(bigMp4Path, bigMp4);
+
+        const mpuUp = await uploadMediaBinary({
+          baseUrl: "https://api.arena.rekart.racing",
+          uploadPath: `/v1/replays/${replayId}/media/video`,
+          authHeaders: { Authorization: `Bearer ${pubSec}`, Accept: "application/json" },
+          filePath: bigMp4Path,
+          contentType: "video/mp4",
+          fetchImpl: rplFetch,
+          multipartThresholdBytes: 1024 * 1024,
+          partSize,
+        });
+        assert.equal(mpuUp.ok, true);
+        assert.equal(mpuUp.storageBackend, "media_r2");
+        assert.equal(mpuUp.multipartParts, 2);
+        assert.equal(mpuUp.bytes, bigMp4.byteLength);
+
+        const spanStart = partSize - 32;
+        const spanEnd = partSize + 31;
+        const spanRes = await rplFetch(`https://api.arena.rekart.racing/v1/replays/${replayId}/video`, {
+          headers: { Range: `bytes=${spanStart}-${spanEnd}` },
+        });
+        assert.equal(spanRes.status, 206);
+        assert.equal(spanRes.headers.get("Content-Range"), `bytes ${spanStart}-${spanEnd}/${bigMp4.byteLength}`);
+        assert.ok(
+          Buffer.from(await spanRes.arrayBuffer()).equals(bigMp4.subarray(spanStart, spanEnd + 1)),
+          "Range 206 across R2 multipart part boundary must match exact bytes"
+        );
+      } finally {
+        fs.rmSync(mpuTmpDir, { recursive: true, force: true });
+      }
+    }
+
+    // 25b. X-109 Arena battle auto-recording: every battle replay renders TWO videos
+    //      (1) 追尾近景+自动跟拍 chase_near (autoFollow=true)  (2) champion fixed 车尾追拍 chase_far (champion POV slot).
+    {
+      const frame24 = (t, lap = 3, lapProgress = 1) => [
+        t, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, lap, lapProgress,
+      ];
+      const frameFields = [
+        "timeMs", "x", "y", "z", "q0", "q1", "q2", "q3", "vx", "vy", "vz", "speedKmh", "mask",
+        "driftGauge", "nitroSlots", "boost", "miniBoost", "dualBoost", "exceedGauge", "exceed",
+        "drifting", "grounded", "lap", "lapProgress",
+      ];
+      const buildBattleDoc = () => ({
+        schema: "ksvx/v1.0",
+        replayId: "rpl_battle_doc",
+        mode: "battle",
+        source: "recorded",
+        engineId: "rekart_phys",
+        engineSha256: "b".repeat(64),
+        trackId: "village_R01",
+        laps: 2,
+        timingMode: "fixed",
+        stepDtMs: 16,
+        durationMs: 97124,
+        coordinateSpace: "native",
+        coordinateFrame: "native",
+        frameFields,
+        cars: [
+          { carIndex: 0, label: "宝宝", team: "apex-zero", kartId: "whiteknightxun", finished: true, finishMs: 96491, rank: 4, status: "finished", frames: [frame24(0), frame24(97124)] },
+          { carIndex: 1, label: "小乖", team: "tas-lab", kartId: "whiteknightxun", finished: true, finishMs: 96224, rank: 2, status: "finished", frames: [frame24(0), frame24(97124)] },
+          { carIndex: 2, label: "黑妞", team: "speed-lab", kartId: "whiteknightxun", finished: true, finishMs: 97124, rank: 5, status: "finished", frames: [frame24(0), frame24(97124)] },
+          { carIndex: 3, label: "胖墩", team: "nova-racing", kartId: "whiteknightxun", finished: true, finishMs: 95907, rank: 1, status: "finished", frames: [frame24(0), frame24(97124)] },
+          { carIndex: 4, label: "小强", team: "delta-ai", kartId: "whiteknightxun", finished: true, finishMs: 96424, rank: 3, status: "finished", frames: [frame24(0), frame24(97124)] },
+        ],
+      });
+
+      // Pure analysis: champion slot accounts for Replay Theater player-first slot ordering.
+      const analysis = analyzeKsvxReplayForRender(buildBattleDoc());
+      assert.equal(analysis.isBattle, true);
+      assert.equal(analysis.champion.label, "胖墩");
+      assert.equal(analysis.champion.docIndex, 3);
+      assert.equal(analysis.champion.slotIndex, 3);
+      assert.deepEqual(
+        analysis.renderModes.map((m) => [m.role, m.mode, m.autoFollow, m.povIndex]),
+        [["primary", "chase_near", true, 0], ["champion_chase", "chase_far", false, 3]]
+      );
+      // Explicit isPlayer at doc index 1 moves to slot 0 (player-first); champion doc index 0 gets slot 1.
+      const explicitPlayerDoc = buildBattleDoc();
+      explicitPlayerDoc.cars[1].isPlayer = true;
+      explicitPlayerDoc.cars[0].finishMs = 94000;
+      explicitPlayerDoc.cars[0].rank = 1;
+      explicitPlayerDoc.cars[3].finishMs = 95907;
+      explicitPlayerDoc.cars[3].rank = 2;
+      const explicitAnalysis = analyzeKsvxReplayForRender(explicitPlayerDoc);
+      assert.equal(explicitAnalysis.champion.docIndex, 0);
+      assert.equal(explicitAnalysis.champion.slotIndex, 1);
+      assert.equal(explicitAnalysis.renderModes[1].povIndex, 1);
+      // Rankless fallback: finished + positive progress determines champion without guessing.
+      const fallbackDoc = buildBattleDoc();
+      fallbackDoc.cars.forEach((c) => { delete c.rank; });
+      fallbackDoc.cars[1].finishMs = 93000;
+      fallbackDoc.cars[1].frames = [frame24(0, 3, 1), frame24(97124, 3, 1)];
+      const fallbackAnalysis = analyzeKsvxReplayForRender(fallbackDoc);
+      assert.equal(fallbackAnalysis.champion.label, "小乖");
+      // TT / single-car replay keeps single chase_near render; single-car doc on battle_single MUST NOT falsely dual-render (X-122/X-123).
+      const ttDoc = { ...buildBattleDoc(), mode: "tt", cars: [buildBattleDoc().cars[0]] };
+      assert.equal(analyzeKsvxReplayForRender(ttDoc).renderModes.length, 1);
+      assert.equal(analyzeKsvxReplayForRender(ttDoc).renderModes[0].mode, "chase_near");
+      const singleCarBattleBoard = analyzeKsvxReplayForRender(ttDoc, { board: "battle_single" });
+      assert.equal(singleCarBattleBoard.isBattle, false);
+      assert.deepEqual(singleCarBattleBoard.renderModes.map((m) => m.mode), ["chase_near"]);
+      const multiCarBattleBoard = analyzeKsvxReplayForRender(
+        { ...buildBattleDoc(), mode: "tt" },
+        { board: "battle_single" }
+      );
+      assert.equal(multiCarBattleBoard.isBattle, true);
+      assert.deepEqual(
+        multiCarBattleBoard.renderModes.map((m) => [m.mode, m.autoFollow]),
+        [["chase_near", true], ["chase_far", false]]
+      );
+
+      const bKv = createMemoryKv();
+      const bPrivR2 = createMemoryR2();
+      const bMediaR2 = createMemoryR2();
+      const bStdSec = "std_judge_secret_battle_123456";
+      const bPubSec = "replay_pub_secret_battle_987654";
+      const bEnv = {
+        ARENA_STORE: bKv,
+        ARENA_R2: bPrivR2,
+        ARENA_MEDIA_R2: bMediaR2,
+        SEASON_PHASE: "phase1_live",
+        ENCLAVE_MODE: "gateway_prep",
+        API_TOKEN_SIGNING_SECRET: "api_sign_battle_secret_000111222",
+        JUDGE_RUNNER_SECRET: bStdSec,
+        REPLAY_PUBLISHER_SECRET: bPubSec,
+      };
+      const bNow = Date.parse("2026-12-22T12:00:00+08:00");
+      const bFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), bEnv, bNow);
+      const bTok = await mintTeamApiToken({
+        team: "battle-lab",
+        secret: bEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: Math.floor(bNow / 1000) + 7200,
+      });
+      const bSub = await uploadStandardPackage("https://api.arena.rekart.racing", sampleZipBuf, {
+        board: "battle_single",
+        team: "battle-lab",
+        kartId: "whiteknightxun",
+        token: bTok,
+        standardPrivacyAcknowledged: true,
+        fetchImpl: bFetch,
+      });
+      assert.equal(bSub.status, 201);
+      const bClaim = await (
+        await bFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${bStdSec}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ runnerId: "std-battle-1" }),
+        })
+      ).json();
+      assert.ok(bClaim.job);
+      assert.equal(bClaim.job.board, "battle_single");
+
+      // X-122: Single-car battle qualification submission MUST NOT enqueue battle replay videos.
+      const qualResultRes = await bFetch(`https://api.arena.rekart.racing${bClaim.job.resultUrl}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bStdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 95907,
+          tasTag: "AI",
+          runnerId: "std-battle-1",
+          trackResults: [{ trackId: "village_R01", finished: true, finishTimeMs: 95907, attempts: 1 }],
+          replayArtifacts: [{ replayId: "rpl_ignored_qual_village_R01", trackId: "village_R01", finishTimeMs: 95907 }],
+        }),
+      });
+      assert.equal(qualResultRes.status, 200);
+      const qualResultDoc = await qualResultRes.json();
+      assert.equal(qualResultDoc.queuedReplays, undefined, "battle qualification submission must NOT enqueue replay videos");
+
+      // X-122: Out-of-band multi-car battle replay staging via /v1/judge/battle-replays/:board
+      const battleDoc = buildBattleDoc();
+      const battleJson = Buffer.from(JSON.stringify(battleDoc), "utf8");
+      const battleGz = zlib.gzipSync(battleJson);
+      const ksvxSha = crypto.createHash("sha256").update(battleJson).digest("hex");
+      const ksvxGzSha = crypto.createHash("sha256").update(battleGz).digest("hex");
+      const battleBatchId = "2026-12-22T12:00:00Z-r4";
+
+      // Fail-closed: single-car racerCount < 2 is rejected
+      const badBattleUpload = await bFetch("https://api.arena.rekart.racing/v1/judge/battle-replays/battle_single", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bStdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batchId: battleBatchId,
+          matchId: "r1_m1",
+          trackId: "village_R01",
+          racerCount: 1,
+          ksvxGzipBase64: battleGz.toString("base64"),
+        }),
+      });
+      assert.equal(badBattleUpload.status, 400);
+      assert.equal((await badBattleUpload.json()).code, "INVALID_BATTLE_RACER_COUNT");
+
+      const stageBattle = await bFetch("https://api.arena.rekart.racing/v1/judge/battle-replays/battle_single", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bStdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batchId: battleBatchId,
+          matchId: "r1_m1",
+          roundNumber: 1,
+          trackId: "village_R01",
+          racerCount: 5,
+          championTeam: "nova-racing",
+          participants: ["apex-zero", "tas-lab", "speed-lab", "nova-racing", "delta-ai"],
+          engineId: "rekart_phys",
+          engineSha256: "b".repeat(64),
+          kartId: "whiteknightxun",
+          laps: 2,
+          stepDtMs: 16,
+          durationMs: 97124,
+          finishTimeMs: 95907,
+          frameCount: 2,
+          ksvxSha256: ksvxSha,
+          ksvxGzipSha256: ksvxGzSha,
+          ksvxBytes: battleJson.byteLength,
+          ksvxGzipBytes: battleGz.byteLength,
+          ksvxGzipBase64: battleGz.toString("base64"),
+        }),
+      });
+      assert.equal(stageBattle.status, 200);
+      const stageBattleDoc = await stageBattle.json();
+      assert.equal(stageBattleDoc.racerCount, 5);
+      const battleReplayId = stageBattleDoc.replayId;
+      assert.ok(battleReplayId.startsWith("rpl_btl_battle_single_"));
+
+      // Publish battle-results with replayArtifacts -> auto-enqueues in < 50 KV ops
+      const bKvOps = { ops: 0 };
+      const bCountedKv = {
+        async get(k, type) { bKvOps.ops += 1; return bKv.get(k, type); },
+        async put(k, v, opts) { bKvOps.ops += 1; return bKv.put(k, v, opts); },
+        async delete(k) { bKvOps.ops += 1; return bKv.delete(k); },
+        async list(opts) { bKvOps.ops += 1; return bKv.list(opts); },
+      };
+      const battleResultPayload = {
+        batchId: battleBatchId,
+        rounds: 4,
+        runnerId: "std-battle-1",
+        entries: [
+          { team: "nova-racing", rating: 1528.4, ratingBefore: 1500, matchesDelta: 4, winsDelta: 3, kartId: "whiteknightxun" },
+          { team: "tas-lab", rating: 1471.6, ratingBefore: 1500, matchesDelta: 4, winsDelta: 1, kartId: "whiteknightxun" },
+        ],
+        replayArtifacts: [
+          {
+            replayId: battleReplayId,
+            matchId: "r1_m1",
+            trackId: "village_R01",
+            racerCount: 5,
+            team: "nova-racing",
+            kartId: "whiteknightxun",
+            finishTimeMs: 95907,
+            ksvxSha256: ksvxSha,
+          },
+        ],
+      };
+      const battleResultRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/judge/battle-results/battle_single", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${bStdSec}`, "Content-Type": "application/json" },
+          body: JSON.stringify(battleResultPayload),
+        }),
+        { ...bEnv, ARENA_STORE: bCountedKv },
+        bNow
+      );
+      assert.equal(battleResultRes.status, 200);
+      const battleResultDoc = await battleResultRes.json();
+      assert.deepEqual(battleResultDoc.queuedReplays, [battleReplayId], "battle-results must auto-enqueue multi-car battle replays");
+      assert.ok(bKvOps.ops < 50, `battle-results + replay staging must stay < 50 KV ops (got ${bKvOps.ops})`);
+
+      // Idempotent batchId retry must NOT re-enqueue
+      const dupBattleRes = await bFetch("https://api.arena.rekart.racing/v1/judge/battle-results/battle_single", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bStdSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify(battleResultPayload),
+      });
+      assert.equal(dupBattleRes.status, 200);
+      assert.equal((await dupBattleRes.json()).idempotent, true);
+
+      // X-124: Queue status shows pending battle batch before claim
+      const preStatus = await fetchReplayQueueStatus({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: bPubSec,
+        fetchImpl: bFetch,
+      });
+      assert.equal(preStatus.ok, true);
+      assert.equal(preStatus.mediaR2Connected, true);
+      assert.equal(preStatus.pendingBatchCount, 1);
+
+      const fakePrimaryMp4 = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(2048, 0x6a)]);
+      const fakeChaseMp4 = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(2048, 0x7b)]);
+      const fakeJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+      const fakeWebp = Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ");
+      const renderCalls = [];
+      const battleCycle = await runReplayRenderWorkerCycle({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: bPubSec,
+        workerId: "mac-battle-render-01",
+        fetchImpl: bFetch,
+        renderImpl: async (opts) => {
+          renderCalls.push({ mode: opts.mode, autoFollow: opts.autoFollow, povIndex: opts.povIndex, out: opts.out, noPoster: opts.noPoster });
+          const isChase = opts.mode === "chase_far";
+          fs.writeFileSync(opts.out, isChase ? fakeChaseMp4 : fakePrimaryMp4);
+          if (!isChase) {
+            fs.writeFileSync(opts.poster, fakeJpg);
+            if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, fakeWebp);
+          }
+          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+        },
+      });
+      assert.equal(battleCycle.processedCount, 1);
+      assert.equal(battleCycle.processed[0].status, "ready");
+      assert.equal(battleCycle.processed[0].champion.slotIndex, 3);
+      assert.equal(renderCalls.length, 2, "battle replay MUST invoke renderer twice (chase_near auto-follow + champion chase_far)");
+      assert.deepEqual(
+        renderCalls.map((c) => [c.mode, c.autoFollow, c.povIndex]),
+        [["chase_near", true, 0], ["chase_far", false, 3]],
+        "battle dual render must be chase_near (autoFollow=true) then champion chase_far POV (autoFollow=false)"
+      );
+      assert.equal(renderCalls[0].noPoster, false);
+      assert.equal(renderCalls[1].noPoster, true);
+      assert.notEqual(renderCalls[0].out, renderCalls[1].out);
+
+      const bPublicKeys = [...bMediaR2._objects.keys()];
+      const bVideoKeys = bPublicKeys.filter((k) => k.endsWith(".mp4"));
+      assert.equal(bVideoKeys.length, 2, "battle replay must upload TWO videos (chase_near auto-follow + chase_far)");
+      assert.equal(bPrivR2._objects.size, 0, "private ciphertext bucket must stay isolated from public replay media");
+
+      const bList = await (await bFetch("https://api.arena.rekart.racing/v1/replays?board=battle_single")).json();
+      assert.equal(bList.total, 1);
+      assert.equal(bList.items[0].replayId, battleReplayId);
+      assert.equal(bList.items[0].cameraMode, "chase_near");
+      assert.equal(bList.items[0].chaseCameraMode, "chase_far");
+      assert.equal(bList.items[0].overlayStyle, "client-replay-theater");
+      assert.equal(bList.items[0].champion.slotIndex, 3);
+      assert.equal(bList.items[0].videoUrl, `/v1/replays/${battleReplayId}/video`);
+      assert.equal(bList.items[0].videoChaseUrl, `/v1/replays/${battleReplayId}/video_chase`);
+
+      const chaseRangeRes = await bFetch(`https://api.arena.rekart.racing/v1/replays/${battleReplayId}/video_chase`, {
+        headers: { Range: "bytes=0-127" },
+      });
+      assert.equal(chaseRangeRes.status, 206);
+      assert.equal(chaseRangeRes.headers.get("Content-Type"), "video/mp4");
+      assert.equal(chaseRangeRes.headers.get("Content-Range"), `bytes 0-127/${fakeChaseMp4.byteLength}`);
+      assert.ok(Buffer.from(await chaseRangeRes.arrayBuffer()).equals(fakeChaseMp4.subarray(0, 128)));
+
+      // X-124: Failed render tracking + batch retry-failed recovery
+      const failReport = await bFetch(`https://api.arena.rekart.racing/v1/replays/queue/${battleReplayId}/fail`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bPubSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "simulated ffmpeg crash" }),
+      });
+      assert.equal(failReport.status, 200);
+      const statusWithFail = await fetchReplayQueueStatus({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: bPubSec,
+        fetchImpl: bFetch,
+      });
+      assert.equal(statusWithFail.failedCount, 1);
+      assert.equal(statusWithFail.failed[0].replayId, battleReplayId);
+      assert.equal(statusWithFail.failed[0].reason, "simulated ffmpeg crash");
+
+      const retryRes = await retryFailedReplays({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: bPubSec,
+        replayIds: [battleReplayId],
+        fetchImpl: bFetch,
+      });
+      assert.equal(retryRes.requeuedCount, 1);
+      assert.deepEqual(retryRes.requeuedReplays, [battleReplayId]);
+      const statusAfterRetry = await fetchReplayQueueStatus({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: bPubSec,
+        fetchImpl: bFetch,
+      });
+      assert.equal(statusAfterRetry.failedCount, 0);
+      assert.equal(statusAfterRetry.queuedCount, 1);
+
+      // Battle publish without the champion chase_far video must fail closed.
+      const noChasePublish = await bFetch("https://api.arena.rekart.racing/v1/replays/publish", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bPubSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          replayId: "rpl_battle_no_chase",
+          board: "battle_single",
+          trackId: "village_R01",
+          team: "battle-lab",
+          engineId: "rekart_phys",
+          finishTimeMs: 95907,
+          durationMs: 97124,
+          videoUrl: "https://media.arena.rekart.racing/public/replays/rpl_battle_no_chase/v.mp4",
+        }),
+      });
+      assert.equal(noChasePublish.status, 400);
+      assert.equal((await noChasePublish.json()).code, "VIDEO_CHASE_ASSET_REQUIRED");
+
+      // Legacy TT leaderboard entry (persisted before replayId field existed) must backfill replayId/ksvxUrl/ksvUrl
+      // on GET /v1/leaderboard and permanently persist replayId back onto lb: on POST /v1/replays/publish.
+      const legacySubId = "sub_20261221_legacytt001";
+      const legacyReplayId = "rpl_20261221_legacytt001_village_R01";
+      await bKv.put(
+        "lb:phase1_live:single_tt:village_R01",
+        JSON.stringify({
+          schema: "rekart-arena-leaderboard/v1",
+          phase: "phase1_live",
+          board: "single_tt",
+          trackId: "village_R01",
+          updatedAt: "2026-12-21T12:00:00.000Z",
+          entries: [
+            {
+              teamKey: "legacy-team",
+              team: "legacy-team",
+              finishTimeMs: 91500,
+              tasTag: "AI",
+              decisionStepDtMs: 16,
+              kartId: "whiteknightxun",
+              submissionId: legacySubId,
+              evaluatedAt: "2026-12-21T12:00:00.000Z",
+            },
+          ],
+        }),
+      );
+      await bKv.put(
+        `replay_meta:${legacyReplayId}`,
+        JSON.stringify({
+          replayId: legacyReplayId,
+          submissionId: legacySubId,
+          board: "single_tt",
+          trackId: "village_R01",
+          team: "legacy-team",
+          kartId: "whiteknightxun",
+          engineId: "rekart_phys",
+          finishTimeMs: 91500,
+          durationMs: 91500,
+          status: "staged",
+          ksvxAsset: { storageBackend: "media_r2", r2Key: `public/replays/${legacyReplayId}/a.ksvx.gz` },
+          ksvAsset: { storageBackend: "media_r2", r2Key: `public/replays/${legacyReplayId}/a.ksv` },
+        }),
+      );
+      const legacyLbRes = await bFetch("https://api.arena.rekart.racing/v1/leaderboard?board=tt_single&track=village_R01");
+      assert.equal(legacyLbRes.status, 200);
+      const legacyLbDoc = await legacyLbRes.json();
+      assert.equal(legacyLbDoc.entries.length, 1);
+      assert.equal(legacyLbDoc.entries[0].replayId, legacyReplayId);
+      assert.equal(legacyLbDoc.entries[0].ksvxUrl, `/v1/replays/${legacyReplayId}/ksvx`);
+      assert.equal(legacyLbDoc.entries[0].ksvUrl, `/v1/replays/${legacyReplayId}/ksv`);
+
+      const legacyPubRes = await bFetch("https://api.arena.rekart.racing/v1/replays/publish", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bPubSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          replayId: legacyReplayId,
+          submissionId: legacySubId,
+          board: "single_tt",
+          trackId: "village_R01",
+          team: "legacy-team",
+          kartId: "whiteknightxun",
+          engineId: "rekart_phys",
+          finishTimeMs: 91500,
+          durationMs: 91500,
+          cameraMode: "chase_near",
+          videoUrl: `https://media.arena.rekart.racing/public/replays/${legacyReplayId}/v.mp4`,
+        }),
+      });
+      assert.equal(legacyPubRes.status, 200);
+      const persistedLb = JSON.parse(await bKv.get("lb:phase1_live:single_tt:village_R01"));
+      assert.equal(persistedLb.entries[0].replayId, legacyReplayId, "publish must permanently backfill replayId onto lb: entry");
+      assert.equal(persistedLb.entries[0].hasKsv, true);
+
+      // Local `--publish-local` pipeline must also render & publish both videos for battle .ksvx.
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-battle-local-"));
+      try {
+        const localKsvxPath = path.join(tmpDir, "battle.ksvx");
+        fs.writeFileSync(localKsvxPath, battleJson);
+        const localCalls = [];
+        const localRes = await renderAndPublishLocalKsvx({
+          ksvxPath: localKsvxPath,
+          replayId: "rpl_battle_local_dual",
+          endpoint: "https://api.arena.rekart.racing",
+          secret: bPubSec,
+          fetchImpl: bFetch,
+          renderImpl: async (opts) => {
+            localCalls.push({ mode: opts.mode, autoFollow: opts.autoFollow, povIndex: opts.povIndex });
+            const isChase = opts.mode === "chase_far";
+            fs.writeFileSync(opts.out, isChase ? fakeChaseMp4 : fakePrimaryMp4);
+            if (!isChase) {
+              fs.writeFileSync(opts.poster, fakeJpg);
+              if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, fakeWebp);
+            }
+            return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+          },
+        });
+        assert.deepEqual(localCalls, [
+          { mode: "chase_near", autoFollow: true, povIndex: 0 },
+          { mode: "chase_far", autoFollow: false, povIndex: 3 },
+        ]);
+        assert.equal(localRes.ok, true);
+        assert.equal(localRes.replay.board, "battle_single");
+        assert.equal(localRes.replay.cameraMode, "chase_near");
+        assert.equal(localRes.replay.champion.slotIndex, 3);
+        assert.equal(localRes.replay.videoChaseUrl, "/v1/replays/rpl_battle_local_dual/video_chase");
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     }
 
     // 30. Per-interval independent Time Trial AI ranking (8ms / 16ms / 32ms + TAS coexist per team),
@@ -6434,6 +7008,78 @@ async function main() {
           ["GammaQueued", "sub_bp_gamma_q1"],
         ]
       );
+
+      // 1-entrant battle pool: allowed for 8-car self-play (`shouldRunBattle: true`), while 0-entrant stays skipped
+      const emptyHardRes = await (
+        await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_hard`), stage1Env)
+      ).json();
+      assert.equal(emptyHardRes.totalActiveSlots, 0);
+      assert.equal(emptyHardRes.shouldRunBattle, false);
+      assert.equal(emptyHardRes.skipReason, "INSUFFICIENT_PARTICIPANTS");
+
+      bpStore.set(
+        "battle_pool:phase1_live:battle_popular",
+        JSON.stringify({
+          schema: "rekart-arena-battle-pool/v1",
+          phase: "phase1_live",
+          board: "battle_popular",
+          updatedAt: "2026-12-18T14:00:00.000Z",
+          slots: {
+            "solo-bot": {
+              team: "SoloBot",
+              submissionId: "sub_bp_solo_1",
+              kartId: "whiteknightxun",
+              privacyMode: "standard",
+              decisionStepDtMs: 16,
+              activatedAt: "2026-12-18T14:00:00.000Z",
+            },
+          },
+        })
+      );
+      const soloPoolBefore = await (
+        await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_popular`), stage1Env)
+      ).json();
+      assert.equal(soloPoolBefore.totalActiveSlots, 1);
+      assert.equal(soloPoolBefore.pendingNewModelsCount, 1);
+      assert.equal(soloPoolBefore.shouldRunBattle, true);
+      assert.equal(soloPoolBefore.skipReason, null);
+
+      const soloSecret = "solo-battle-std-secret-0123456789";
+      const soloPubRes = await handleArenaApiRequest(
+        new Request(`${bpOrigin}/v1/judge/battle-results/battle_popular`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${soloSecret}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            batchId: "2026-12-18T12:05:00Z-r4-solo",
+            rounds: 4,
+            entries: [
+              {
+                team: "SoloBot",
+                submissionId: "sub_bp_solo_1",
+                kartId: "whiteknightxun",
+                rating: 1500,
+                ratingBefore: 1500,
+                ratingDelta: 0,
+                matchesDelta: 4,
+                winsDelta: 4,
+              },
+            ],
+          }),
+        }),
+        { ...stage1Env, JUDGE_RUNNER_SECRET: soloSecret }
+      );
+      assert.equal(soloPubRes.status, 200);
+      const soloPubDoc = await soloPubRes.json();
+      assert.equal(soloPubDoc.ok, true);
+      assert.equal(soloPubDoc.count, 1);
+
+      const soloPoolAfter = await (
+        await handleArenaApiRequest(new Request(`${bpOrigin}/v1/battle-pool/battle_popular`), stage1Env)
+      ).json();
+      assert.equal(soloPoolAfter.totalActiveSlots, 1);
+      assert.equal(soloPoolAfter.pendingNewModelsCount, 0);
+      assert.equal(soloPoolAfter.shouldRunBattle, false);
+      assert.equal(soloPoolAfter.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
     }
 
     // 25. 8-Car Battle Rating Publish API (`POST /v1/judge/[confidential/]battle-results/:board`,
@@ -6656,6 +7302,8 @@ async function main() {
       assert.equal(pubBattleLb.ok, true);
       assert.equal(pubBattleLb.count, 2);
       assert.equal(pubBattleLb.lastBatchId, "2026-12-21T12:00:00Z-r4");
+      assert.equal(pubBattleLb.entries[0].ksvxUrl, undefined, "battle leaderboard must never expose ksvxUrl");
+      assert.equal(pubBattleLb.entries[0].ksvUrl, undefined, "battle leaderboard must never expose ksvUrl");
       assert.deepEqual(
         pubBattleLb.entries.map((e) => [e.rank, e.tier, e.team, e.rating, e.tasTag, e.decisionStepDtMs]),
         [
@@ -6936,7 +7584,185 @@ async function main() {
       assert.equal(claim2.job.coordinateFrame, "native");
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat)");
+    // 32. Exact UTC+8 daily repository_dispatch via Cloudflare Cron (confidential 20:00, battle 20:05)
+    {
+      const dailyKv = createMemoryKv();
+      const dailyEnv = {
+        ARENA_STORE: dailyKv,
+        SEASON_PHASE: "phase1_live",
+        JUDGE_DISPATCH_REPO: "p5hgryktp4/rekart-arena-ops",
+        GITHUB_DISPATCH_TOKEN: "ghp_test_daily_dispatch_token_123456",
+      };
+      const sentDispatches = [];
+      let failBattleOnce = true;
+      const mockDispatchFetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (body.event_type === "daily_battle_due" && failBattleOnce) {
+          failBattleOnce = false;
+          return new Response("bad gateway", { status: 502 });
+        }
+        sentDispatches.push({
+          url,
+          auth: init.headers.Authorization,
+          eventType: body.event_type,
+          payload: body.client_payload,
+        });
+        return new Response(null, { status: 204 });
+      };
+
+      // Before 20:00 UTC+8 (19:59 UTC+8 = 11:59 UTC) -> no dispatches
+      const rBefore = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T11:59:00Z"),
+        mockDispatchFetch
+      );
+      assert.equal(rBefore.dailyDispatches.skipped, false);
+      assert.deepEqual(rBefore.dailyDispatches.dispatched, []);
+      assert.equal(sentDispatches.length, 0);
+
+      // At 20:00 UTC+8 (12:00 UTC) -> dispatches ONLY daily_confidential_due
+      const r2000 = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T12:00:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(r2000.dailyDispatches.dispatched, ["confidential"]);
+      assert.deepEqual(r2000.dailyDispatches.alreadySent, []);
+      assert.deepEqual(r2000.dailyDispatches.failed, []);
+      assert.equal(sentDispatches.length, 1);
+      assert.equal(sentDispatches[0].eventType, "daily_confidential_due");
+      assert.equal(sentDispatches[0].payload.dateUtc8, "2026-12-21");
+
+      // At 20:01 UTC+8 -> deduped via KV (0 new POSTs)
+      const r2001 = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T12:01:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(r2001.dailyDispatches.dispatched, []);
+      assert.deepEqual(r2001.dailyDispatches.alreadySent, ["confidential"]);
+      assert.equal(sentDispatches.length, 1);
+
+      // At 20:05 UTC+8 -> battle fails transiently with 502; dedup NOT written
+      const r2005 = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T12:05:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(r2005.dailyDispatches.dispatched, []);
+      assert.deepEqual(r2005.dailyDispatches.alreadySent, ["confidential"]);
+      assert.deepEqual(r2005.dailyDispatches.failed, [{ id: "battle", status: 502 }]);
+      assert.equal(sentDispatches.length, 1);
+
+      // At 20:06 UTC+8 -> battle retries inside 30-min window and succeeds
+      const r2006 = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T12:06:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(r2006.dailyDispatches.dispatched, ["battle"]);
+      assert.deepEqual(r2006.dailyDispatches.alreadySent, ["confidential"]);
+      assert.deepEqual(r2006.dailyDispatches.failed, []);
+      assert.equal(sentDispatches.length, 2);
+      assert.equal(sentDispatches[1].eventType, "daily_battle_due");
+      assert.equal(sentDispatches[1].payload.dateUtc8, "2026-12-21");
+
+      // At 20:07 UTC+8 -> both deduped
+      const r2007 = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T12:07:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(r2007.dailyDispatches.dispatched, []);
+      assert.deepEqual(r2007.dailyDispatches.alreadySent, ["confidential", "battle"]);
+      assert.equal(sentDispatches.length, 2);
+
+      // After grace window (20:35 UTC+8 = 12:35 UTC) -> outside both windows
+      const r2035 = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-21T12:35:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(r2035.dailyDispatches.dispatched, []);
+      assert.deepEqual(r2035.dailyDispatches.alreadySent, []);
+      assert.equal(sentDispatches.length, 2);
+
+      // Next UTC+8 day (2026-12-22 20:05 UTC+8 = 12:05 UTC) -> dispatches both fresh
+      const rNextDay = await handleArenaScheduledEvent(
+        dailyEnv,
+        Date.parse("2026-12-22T12:05:00Z"),
+        mockDispatchFetch
+      );
+      assert.deepEqual(rNextDay.dailyDispatches.dispatched, ["confidential", "battle"]);
+      assert.equal(sentDispatches.length, 4);
+      assert.equal(sentDispatches[2].payload.dateUtc8, "2026-12-22");
+      assert.equal(sentDispatches[3].payload.dateUtc8, "2026-12-22");
+    }
+
+    // 33. Replay queue empty poll must invoke KV list() 0 times (dirty-flag guard prevents 1000/day quota exhaustion)
+    {
+      const baseKv = createMemoryKv();
+      let listCalls = 0;
+      const countedKv = {
+        get: (...a) => baseKv.get(...a),
+        put: (...a) => baseKv.put(...a),
+        delete: (...a) => baseKv.delete(...a),
+        list: async (opts) => {
+          listCalls += 1;
+          return baseKv.list(opts);
+        },
+      };
+      const pubSecret = "replay_pub_secret_zero_list_guard_123456";
+      const listEnv = {
+        ARENA_STORE: countedKv,
+        SEASON_PHASE: "phase1_live",
+        REPLAY_PUBLISHER_SECRET: pubSecret,
+      };
+      const claimReq = () =>
+        handleArenaApiRequest(
+          new Request("https://api.arena.rekart.racing/v1/replays/queue/claim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${pubSecret}` },
+            body: JSON.stringify({ workerId: "mac-mini-idle" }),
+          }),
+          listEnv,
+          Date.parse("2026-12-21T14:00:00Z")
+        );
+
+      // 3 consecutive idle polls -> 0 KV list() calls!
+      for (let i = 0; i < 3; i += 1) {
+        const res = await claimReq();
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.ok, true);
+        assert.equal(body.job, null);
+      }
+      assert.equal(listCalls, 0, "idle /v1/replays/queue/claim polls must never call store.list()");
+
+      // Status endpoint when idle -> also 0 KV list() calls!
+      const statusRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/replays/queue/status", {
+          headers: { Authorization: `Bearer ${pubSecret}` },
+        }),
+        listEnv,
+        Date.parse("2026-12-21T14:00:05Z")
+      );
+      assert.equal(statusRes.status, 200);
+      assert.equal(listCalls, 0, "idle /v1/replays/queue/status must not call store.list()");
+
+      // When dirty flag IS set (simulating stagePendingReplayRenderJobs), claim calls list() once and clears flag.
+      await countedKv.put("replay_pending_dirty:v1", "1700000000000:abc");
+      const drainRes = await claimReq();
+      assert.equal(drainRes.status, 200);
+      assert.equal(listCalls, 1, "dirty marker must trigger exactly 1 store.list() drain");
+
+      // Subsequent idle poll -> back to 0 new store.list() calls!
+      const afterRes = await claimReq();
+      assert.equal(afterRes.status, 200);
+      assert.equal(listCalls, 1, "cleared dirty marker must prevent further store.list() calls");
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

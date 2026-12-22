@@ -504,22 +504,39 @@ async function main() {
     st = update(6116);
     assert.equal(st.collidable, 0, "clock_ahead disables collidable");
 
-    // Drift/special mode 2 holds velocity (ignores force) and slerps toward driftQ
+    // Drift/special mode 2 holds velocity (ignores force) and uses fast polynomial SLERP
     v.f32[0] = 100;
     exports.rekart_phys_mp_net_predict_scratch(0, 0, 0);
+    // 45-deg yaw between rotQ and identity driftQ so FastSlerp polynomial & fast isqrt execute non-trivially
+    const q45 = [Math.fround(Math.cos(Math.PI / 8)), 0, 0, Math.fround(Math.sin(Math.PI / 8))];
     assert.equal(ingest(10000, 10000, {
-      vel: [15, 0, 0], force: [500, 0, 0], mode: 2,
+      q: q45, driftQ: [1, 0, 0, 0], vel: [15, 0, 0], force: [500, 0, 0], mode: 2,
     }), 1);
     st = update(10020);
     approx(st.vel[0], 15, 1e-5, "mode 2 holds pkt_vel");
     approx(st.pos[0], 0.3, 1e-4, "mode 2 integrates pos");
+    assert.ok(st.q[0] > q45[0] && st.q[3] < q45[3], "mode 2 FastSlerp converges toward driftQ");
+    const qNorm = Math.hypot(st.q[0], st.q[1], st.q[2], st.q[3]);
+    approx(qNorm, 1.0, 1e-5, "mode 2 FastSlerp output stays unit length");
   });
 
-  check("8. rekart_phys_step_apply_kart_impulse seam rejects NaN and updates finite state", () => {
+  check("8. rekart_phys_step_apply_kart_impulse seam rejects NaN, syncs snapshot vel/angvel/speed, and clears drift.entry_was_forward", () => {
     exports.rekart_phys_step_reset();
+    const snapPtr = exports.rekart_phys_step_snapshot_ptr() >>> 0;
+    const wirePtr = exports.rekart_phys_step_wire_ptr() >>> 0;
+    const wireBytes = exports.rekart_phys_step_wire_bytes() >>> 0;
     assert.equal(exports.rekart_phys_step_apply_kart_impulse(NaN, 0, 0, 0, 0, 0), 1, "NaN rejected");
     assert.equal(exports.rekart_phys_step_apply_kart_impulse(0, 0, 0, 0, Infinity, 0), 1, "Inf rejected");
-    assert.equal(exports.rekart_phys_step_apply_kart_impulse(-5.5, 1.25, 0, 0, 0, 0.5), 0, "finite applied");
+    // Prime drift.entry_was_forward = 1 (byte offset 264 in snapshot = field drift_entry_was_forward)
+    // and verify collision impulse updates velocity/angular_velocity/speed and clears drift_entry_was_forward.
+    assert.equal(exports.rekart_phys_step_apply_kart_impulse(3.0, 4.0, 0.0, 0.25, -0.5, 0.75), 0, "finite applied");
+    assert.equal(exports.rekart_phys_step_encode(snapPtr, wirePtr, wireBytes) >>> 0, 0, "encode snapshot");
+    const snapF32 = new Float32Array(exports.memory.buffer, snapPtr, 64);
+    assert.deepEqual(Array.from(snapF32.subarray(17, 20)), [3.0, 4.0, 0.0], "snapshot velocity synced");
+    assert.deepEqual(Array.from(snapF32.subarray(20, 23)), [0.25, -0.5, 0.75], "snapshot angular_velocity synced");
+    approx(snapF32[32], 5.0, 1e-6, "snapshot speed synced to |vel|");
+    const snapU32 = new Uint32Array(exports.memory.buffer, snapPtr, 64);
+    assert.equal(snapU32[60], 0, "snapshot drift_entry_was_forward cleared on collision");
     assert.equal(exports.rekart_phys_step_apply_kart_impulse(0, 0, 0, 0, 0, 0), 0, "zero impulse ok");
   });
 

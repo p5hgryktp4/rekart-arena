@@ -101,6 +101,8 @@ const ALLOWED_KSVX_CAR_KEYS = new Set([
   "color",
   "finished",
   "finishMs",
+  "status",
+  "rank",
   "finalLap",
   "finalLapProgress",
   "totalDistance",
@@ -506,6 +508,12 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
       frames: car.frames,
       debugPrimitives: [],
     };
+    if (car.status === "finished" || car.status === "retired" || car.status === "dnf") {
+      cleanCar.status = car.status;
+    }
+    if (Number.isInteger(car.rank) && car.rank >= 1 && car.rank <= 64) {
+      cleanCar.rank = car.rank;
+    }
     if (typeof car.driverId === "string" && car.driverId.trim()) {
       cleanCar.driverId = assertSafeIdentifier(car.driverId, `ksvxDoc.cars[${idx}].driverId`, SAFE_ASSET_ID_RE, 64);
     }

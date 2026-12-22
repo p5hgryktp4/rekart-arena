@@ -3835,6 +3835,7 @@ export class rekart_physBackend {
       chargerCooldownMs: 0,
       chargerUseCount: configuredUseCount,
       chargerUseTimeMs: configuredUseTimeMs,
+      chargerConfiguredUseTimeMs: configuredUseTimeMs,
       chargerRemainingMs: 0,
       stepTimeMs: null,
     };
@@ -3869,6 +3870,7 @@ export class rekart_physBackend {
           chargerCooldownMs: cooldownMs,
           chargerUseCount: configuredUseCount,
           chargerUseTimeMs: grantedUseTimeMs,
+          chargerConfiguredUseTimeMs: configuredFromCore,
           chargerRemainingMs: remainingMs,
           stepTimeMs,
         };
@@ -4301,6 +4303,13 @@ export class rekart_physBackend {
         typeof ex.rekart_phys_step_exceed_ptr === "function" &&
         typeof ex.rekart_phys_step_exceed_floats === "function" &&
         toU32(ex.rekart_phys_step_exceed_floats()) >= 10;
+      const hasSlotConsume =
+        typeof ex.rekart_phys_step_slot_consume_ptr === "function" &&
+        typeof ex.rekart_phys_step_slot_consume_floats === "function" &&
+        toU32(ex.rekart_phys_step_slot_consume_floats()) >= 8;
+      const slotConsumeFloats = hasSlotConsume
+        ? toU32(ex.rekart_phys_step_slot_consume_floats())
+        : 0;
       this._fastPtrs = {
         scenePtr: toU32(ex.rekart_phys_step_scene_ptr()),
         inputPtr: toU32(ex.rekart_phys_input_active_frame_ptr()),
@@ -4314,6 +4323,8 @@ export class rekart_physBackend {
         wireBytes: toU32(ex.rekart_phys_step_wire_bytes()),
         hasPlayFx,
         hasExceed,
+        hasSlotConsume,
+        slotConsumeFloats,
         hasSteerKeys: typeof ex.rekart_phys_step_set_steer_keys === "function",
         hasActionEvents:
           typeof ex.rekart_phys_step_begin_action_events === "function" &&
@@ -4623,6 +4634,21 @@ export class rekart_physBackend {
         exceedUsable = f32[exW + 4] !== 0;
       }
 
+      let chargerActive = false;
+      let chargerRemainingMs = 0;
+      let chargerCount = 0;
+      const scW = ptrs.hasSlotConsume ? ((ex.rekart_phys_step_slot_consume_ptr() >>> 0) >>> 2) : -1;
+      if (scW > 0) {
+        chargerActive = f32[scW] !== 0;
+        const fc4 = f32[scW + 2];
+        chargerCount = Number.isFinite(fc4) && fc4 > 0 ? Math.trunc(fc4) : 0;
+        const fbcMs = Number.isFinite(f32[scW + 7]) ? f32[scW + 7] : 0;
+        const stepTimeMs = ptrs.slotConsumeFloats >= 13 && Number.isFinite(f32[scW + 12]) ? f32[scW + 12] : null;
+        if (chargerActive && stepTimeMs !== null && fbcMs > stepTimeMs) {
+          chargerRemainingMs = Math.max(0, fbcMs - stepTimeMs);
+        }
+      }
+
       const pLap = (u32[wireW + RKST_L_COURSE_LAP.presenceHeaderWord] & RKST_L_COURSE_LAP.presenceMask) !== 0;
       const lap = pLap ? f32[wireW + RKST_L_COURSE_LAP.payloadWordOffset] : 0;
       const pFin = (u32[wireW + RKST_L_COURSE_FINISHED.presenceHeaderWord] & RKST_L_COURSE_FINISHED.presenceMask) !== 0;
@@ -4680,6 +4706,9 @@ export class rekart_physBackend {
         exceedGauge: exceedGauge || 0,
         exceedActive,
         exceedUsable,
+        chargerActive,
+        chargerRemainingMs: chargerRemainingMs || 0,
+        chargerCount,
         lap: lap || 0,
         lapProgress: lapProgress || 0,
         finished,
@@ -5529,7 +5558,23 @@ export class rekart_physBackend {
     const status = toU32(ex.rekart_phys_step_apply_kart_impulse(
       dv[0], dv[1], dv[2], dw[0], dw[1], dw[2],
     ));
+    if (status === 0 && (this._lastStep || this._hasLiveRkstFrame)) {
+      this._publishStepFrame();
+    }
     return { ok: status === 0, status };
+  }
+
+  /**
+   * Read the active C core step pre-collision speed in km/h
+   * (`rekart_phys_step_speed_kmh`, preserved across post-step kart-kart
+   * collision impulses for slipstream 100.0 km/h gating).
+   */
+  speedKmh() {
+    if (this._disposed || !this._ex) return null;
+    const fn = this._ex.rekart_phys_step_speed_kmh;
+    if (typeof fn !== "function") return null;
+    const val = Number(fn());
+    return Number.isFinite(val) ? val : null;
   }
 
   /**
@@ -6422,6 +6467,7 @@ export class rekart_physBackend {
         stepTimeMs: null,
         chargerUseCount: Math.max(0, Math.trunc(useCount)),
         chargerUseTimeMs: Math.max(0, useTimeMs),
+        chargerConfiguredUseTimeMs: Math.max(0, useTimeMs),
       };
     }
     const num = (value, fallback = 0) => {
@@ -6439,6 +6485,7 @@ export class rekart_physBackend {
         : null,
       chargerUseCount: Math.max(0, Math.trunc(num(fx.chargerUseCount))),
       chargerUseTimeMs: Math.max(0, num(fx.chargerUseTimeMs)),
+      chargerConfiguredUseTimeMs: Math.max(0, num(fx.chargerConfiguredUseTimeMs ?? fx.chargerUseTimeMs)),
     };
   }
 
@@ -6897,6 +6944,9 @@ export class rekart_physBackend {
         : (this._kart ? (Number(this._kart.chargerSystemboosterUseCount) || 0) : 0),
       chargerUseTimeMs: fx && Number.isFinite(Number(fx.chargerUseTimeMs))
         ? Number(fx.chargerUseTimeMs)
+        : (this._kart ? (Number(this._kart.chargerSystemUseTime) || 0) : 0),
+      chargerConfiguredUseTimeMs: fx && Number.isFinite(Number(fx.chargerConfiguredUseTimeMs))
+        ? Number(fx.chargerConfiguredUseTimeMs)
         : (this._kart ? (Number(this._kart.chargerSystemUseTime) || 0) : 0),
       wallEventFired: c.wallEventFired === true,
       wallContacts: Number(k.wallContacts) || 0,
