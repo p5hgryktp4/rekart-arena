@@ -2165,7 +2165,7 @@ export function createDashboardServer({
             sendJson(res, 400, { ok: false, error: "Invalid track parameter" });
             return;
           }
-          const rawKtrk = readTrackKtrkBytes({ trackId, packDir: effPack });
+          const rawKtrk = readTrackKtrkBytes({ trackId, packDir: effPack, artDir: effArt });
           if (!rawKtrk) {
             sendJson(res, 404, { ok: false, error: `Track KTRK geometry not found: ${trackId}` });
             return;
@@ -2213,7 +2213,7 @@ export function createDashboardServer({
             sendJson(res, 400, { ok: false, error: "Invalid track parameter" });
             return;
           }
-          const sidecars = readTrackSidecarsForReplay({ trackId, packDir: effPack });
+          const sidecars = readTrackSidecarsForReplay({ trackId, packDir: effPack, artDir: effArt });
           sendJson(res, 200, sidecars);
           return;
         }

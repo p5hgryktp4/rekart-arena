@@ -35,7 +35,7 @@ import {
   writeLocalConfig,
   writePackArtSourceHint,
 } from "../cli/local-config.mjs";
-import { readKartArtModel } from "./art-bridge.mjs";
+import { clearArtBridgeCaches, readKartArtModel } from "./art-bridge.mjs";
 import {
   KART_NORMALS_FRAME_ZUP_CCW,
   alignLightPositionForMirrorX,
@@ -686,6 +686,110 @@ async function main() {
 
     const missingTex = await fetchJson(baseUrl, "/api/art/texture?track=demo_track&name=does_not_exist");
     assert.equal(missingTex.status, 404);
+
+    // 6c. Cross-theme texture fallback (shared ad_board_* / locale @zh / theme alias) +
+    // on-demand `track.1s` geometry fallback when `packDir` does not mount the track.
+    const buildSyntheticOneS = ({ meshName = "road_main", texName = "ad_board_a" } = {}) => {
+      const parts = [];
+      const u8 = (v) => Buffer.from([v & 0xff]);
+      const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v, 0); return b; };
+      const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0, 0); return b; };
+      const f32b = (arr) => {
+        const b = Buffer.alloc(arr.length * 4);
+        arr.forEach((v, i) => b.writeFloatLE(v, i * 4));
+        return b;
+      };
+      const wstr = (s) => Buffer.concat([u32(s.length), Buffer.from(s, "utf16le")]);
+      // REC_TRILIST header
+      parts.push(u16(0x47aa), u16(0x0382), u32(1));
+      parts.push(wstr(meshName));
+      parts.push(u32(0)); // childCnt = 0
+      // Identity RTS (9 rot + 3 trans + 3 scale)
+      parts.push(f32b([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1]));
+      parts.push(Buffer.alloc(61)); // fixed mesh node tail
+      // Element props: alpha=0, cull=0, matA=0, matB=0, tex=1
+      parts.push(u8(0), u8(0), u8(0), u8(0), u8(1));
+      // REC_MAT_TEX (0x0496)
+      parts.push(u16(0x47aa), u16(0x0496), u32(1));
+      parts.push(u32(0)); // header field
+      parts.push(u8(1), u16(0x27aa), u16(1), wstr(texName)); // hasTexName + SHARED_DEF
+      parts.push(Buffer.alloc(24)); // texture stage flags/fields
+      parts.push(u8(0), u8(0), u8(0), u8(0), u8(0)); // 5 uv anim slots = none
+      parts.push(f32b([1])); // baseAlpha
+      parts.push(u8(0), u8(0)); // alphaAnim=0, prop=0
+      // Remaining element props: attrB=0, attrA=0, depth=0, extraProp=0
+      parts.push(u8(0), u8(0), u8(0), u8(0));
+      parts.push(u32(0)); // alphaBias
+      // Shared inline geometry (1 triangle)
+      parts.push(u16(0x27aa), u16(1)); // SHARED_DEF + sid
+      parts.push(u16(3), u8(1)); // vc=3, hasPos=1
+      parts.push(f32b([10, 20, 5, 30, 20, 5, 10, 40, 5]));
+      parts.push(u8(0), u8(0), u8(1), u8(0)); // nrm=0, col=0, uv=1, uv2=0
+      parts.push(f32b([0, 0, 1, 0, 0, 1]));
+      parts.push(u8(0), u16(3), u16(0), u16(1), u16(2)); // gmode=0, ic=3, indices
+      return Buffer.concat(parts);
+    };
+
+    const crossOwnPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11]);
+    const crossOtherPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x22]);
+    const crossAdPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x33]);
+    const crossMechPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x44]);
+    const crossLocalePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x55]);
+
+    fs.mkdirSync(path.join(synthArtDir, "track", "fairy_R01"), { recursive: true });
+    fs.mkdirSync(path.join(synthArtDir, "theme", "fairy", "texture"), { recursive: true });
+    fs.mkdirSync(path.join(synthArtDir, "theme", "xyy", "texture"), { recursive: true });
+    fs.mkdirSync(path.join(synthArtDir, "theme", "mechanic", "texture"), { recursive: true });
+    fs.writeFileSync(
+      path.join(synthArtDir, "track", "fairy_R01", "track.1s"),
+      buildSyntheticOneS({ meshName: "fairy_road", texName: "ad_board_a" })
+    );
+    fs.writeFileSync(path.join(synthArtDir, "theme", "fairy", "texture", "shared_clash.png"), crossOwnPng);
+    fs.writeFileSync(path.join(synthArtDir, "theme", "xyy", "texture", "shared_clash.png"), crossOtherPng);
+    fs.writeFileSync(path.join(synthArtDir, "theme", "xyy", "texture", "ad_board_a.png"), crossAdPng);
+    fs.writeFileSync(path.join(synthArtDir, "theme", "xyy", "texture", "ad_fence_b@zh.png"), crossLocalePng);
+    fs.writeFileSync(path.join(synthArtDir, "theme", "mechanic", "texture", "mech_plate.png"), crossMechPng);
+    clearArtBridgeCaches();
+
+    // Own theme wins on stem collision; missing own/common resolves from cross-theme + locale strip
+    const ownHit = await fetchBytes(baseUrl, "/api/art/texture?track=fairy_R01&name=shared_clash");
+    assert.equal(ownHit.status, 200);
+    assert.deepEqual(ownHit.buf, crossOwnPng, "Own theme texture must take precedence over cross-theme fallback");
+
+    const crossAdHit = await fetchBytes(baseUrl, "/api/art/texture?track=fairy_R01&name=ad_board_a");
+    assert.equal(crossAdHit.status, 200);
+    assert.deepEqual(crossAdHit.buf, crossAdPng, "Missing track texture must resolve via cross-theme fallback");
+
+    const crossLocaleHit = await fetchBytes(baseUrl, "/api/art/texture?track=fairy_R01&name=ad_fence_b");
+    assert.equal(crossLocaleHit.status, 200);
+    assert.deepEqual(crossLocaleHit.buf, crossLocalePng, "Cross-theme fallback must support @xx locale suffix stripping");
+
+    const aliasHit = await fetchBytes(baseUrl, "/api/art/texture?track=transformer_R01&name=mech_plate");
+    assert.equal(aliasHit.status, 200);
+    assert.deepEqual(aliasHit.buf, crossMechPng, "Theme alias transformer -> mechanic must resolve");
+
+    // On-demand `track.1s` geometry + sidecar fallback when `packDir` does not mount `fairy_R01`
+    const fairyBundle = await fetchJson(baseUrl, "/api/art/track-bundle?track=fairy_R01");
+    assert.equal(fairyBundle.status, 200);
+    assert.equal(fairyBundle.json.procedural, false, "Unmounted track present in artDir/track/<id>/track.1s must not fall back to procedural");
+    assert.equal(fairyBundle.json.hasKtkz, true);
+    assert.equal(fairyBundle.json.geometrySource, "art-1s");
+    assert.ok(fairyBundle.json.transform, "On-demand track.1s fallback must provide display transform");
+    assert.equal(fairyBundle.json.textures.ad_board_a?.found, true, "On-demand track.1s bundle must resolve cross-theme textures");
+
+    const fairyKtrk = await fetchBytes(baseUrl, "/api/art/track-ktrk?track=fairy_R01");
+    assert.equal(fairyKtrk.status, 200, "GET /api/art/track-ktrk must serve on-demand KTRK bytes from artDir track.1s");
+    assert.equal(fairyKtrk.buf.subarray(0, 4).toString("ascii"), "KTRK");
+
+    const fairySidecars = await fetchJson(baseUrl, "/api/art/track-sidecars?track=fairy_R01");
+    assert.equal(fairySidecars.status, 200);
+    assert.ok(fairySidecars.json.entry && fairySidecars.json.entry.bounds, "GET /api/art/track-sidecars must fall back to artDir track.1s entry");
+
+    // Explicitly procedural demo track must NOT be overridden even if artDir exists
+    const demoBundle = await fetchJson(baseUrl, "/api/art/track-bundle?track=demo_R01");
+    assert.equal(demoBundle.status, 200);
+    assert.equal(demoBundle.json.procedural, true);
+    assert.equal(demoBundle.json.geometrySource, "none");
 
     // 7. `rekart-arena replay --no-serve` CLI integration
     const cliReplayRes = await runReplayCli([

@@ -38,6 +38,7 @@ import {
   extractPhysicsTrackProperties,
   extractPhysicsTrackStart,
   extractPhysicsTrackSurfaces,
+  hashKartId,
   sha256File,
 } from "./canonical-hash.mjs";
 import {
@@ -89,6 +90,23 @@ function compareAscii(a, b) {
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+function readJsonIfExists(filePath) {
+  try {
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function sortObjectKeysAscii(obj) {
+  const out = {};
+  for (const k of Object.keys(obj || {}).sort(compareAscii)) {
+    out[k] = obj[k];
+  }
+  return out;
 }
 
 function writeJson(filePath, obj) {
@@ -302,7 +320,7 @@ function looksLikeRawUnpackedClientDir(dir) {
   for (let i = 0; i < searchRoots.length; i += 1) {
     const rootDir = searchRoots[i];
     if (i === 0 && fs.existsSync(path.join(rootDir, "track.1s"))) return true;
-    for (const name of ["track", "track_", "kart_", "kart"]) {
+    for (const name of ["track", "track_", "tracks", "kart_", "kart"]) {
       const sub = path.join(rootDir, name);
       if (fs.existsSync(sub) && fs.statSync(sub).isDirectory()) return true;
     }
@@ -363,6 +381,7 @@ export function initFromExtractedPack({
   blacklist = undefined,
   pool = null,
   tracks = null,
+  merge = "auto",
   failOnBanned = false,
   strict = false,
 } = {}) {
@@ -657,20 +676,42 @@ export function initFromExtractedPack({
       }
     }
 
-    // 3. Emit stripped physics-only output directory
+    // 3. Emit stripped physics-only output directory (optionally merging into existing official cache)
+    const existingArenaPack = readJsonIfExists(path.join(resolvedOut, "arena-pack.json"));
+    const existingTracksDoc = readJsonIfExists(path.join(resolvedOut, "tracks.json"));
+    const hasExistingOfficialPack = Boolean(
+      existingArenaPack &&
+        existingArenaPack.mode === "official" &&
+        (existingTracksDoc || fs.existsSync(path.join(resolvedOut, "karts")))
+    );
+    const shouldMerge =
+      merge === true
+        ? hasExistingOfficialPack
+        : merge === false
+          ? false
+          : Boolean(trackFilter) && hasExistingOfficialPack;
+
+    // Clean leftover CC0 demo files when upgrading a demo cache to an official pack
+    if (!shouldMerge && existingArenaPack && existingArenaPack.mode === "demo") {
+      try {
+        fs.rmSync(path.join(resolvedOut, "karts", "demo_kart.json"), { force: true });
+        fs.rmSync(path.join(resolvedOut, "pack.manifest.json"), { force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+
     fs.mkdirSync(resolvedOut, { recursive: true });
     const outTracksDir = path.join(resolvedOut, "tracks");
     const outKartsDir = path.join(resolvedOut, "karts");
-    if (mountedTracks.length > 0) fs.mkdirSync(outTracksDir, { recursive: true });
-    if (eligibleKarts.length > 0) fs.mkdirSync(outKartsDir, { recursive: true });
 
     const outTracksManifest = {
-      default: mountedTracks.some((t) => t.trackId === "village_R01")
-        ? "village_R01"
-        : mountedTracks[0]
-          ? mountedTracks[0].trackId
-          : "",
-      mirrorX: tables.tracksManifest ? Boolean(tables.tracksManifest.mirrorX) : true,
+      default: "",
+      mirrorX: tables.tracksManifest
+        ? Boolean(tables.tracksManifest.mirrorX)
+        : existingTracksDoc
+          ? Boolean(existingTracksDoc.mirrorX)
+          : true,
       tracks: {},
     };
     const outTrackStart = { version: 1, tracks: {} };
@@ -686,6 +727,114 @@ export function initFromExtractedPack({
     const outRailPolyline = { version: 8, tracks: {}, elementGraphs: {} };
     const outRailSurfaces = { version: 1, tracks: {} };
     const arenaTracksIndex = {};
+
+    const newTrackIdSet = new Set(mountedTracks.map((t) => t.trackId));
+    const preservedTrackIds = [];
+    let preservedTracksExact = 0;
+    let preservedTracksLegacy = 0;
+    let preservedTracksDrifted = 0;
+    let preservedTracksUnlisted = 0;
+
+    if (shouldMerge) {
+      const prevStartDoc = readJsonIfExists(path.join(resolvedOut, "track-start.json"));
+      const prevPropsDoc = readJsonIfExists(path.join(resolvedOut, "track-properties.json"));
+      const prevSurfacesDoc = readJsonIfExists(path.join(resolvedOut, "track-surfaces.json"));
+      const prevRailPolyDoc = readJsonIfExists(path.join(resolvedOut, "rail-polyline.json"));
+      const prevRailSurfDoc = readJsonIfExists(path.join(resolvedOut, "rail-surfaces.json"));
+      const prevArenaTracks =
+        existingArenaPack && existingArenaPack.tracks && typeof existingArenaPack.tracks === "object"
+          ? existingArenaPack.tracks
+          : {};
+
+      if (
+        prevPropsDoc &&
+        Number.isInteger(prevPropsDoc.defaultLapCount) &&
+        !(tables.trackProperties && Number.isInteger(tables.trackProperties.defaultLapCount))
+      ) {
+        outTrackProps.defaultLapCount = prevPropsDoc.defaultLapCount;
+      }
+
+      if (existingTracksDoc && existingTracksDoc.tracks && typeof existingTracksDoc.tracks === "object") {
+        for (const prevTrackId of Object.keys(existingTracksDoc.tracks).sort(compareAscii)) {
+          if (newTrackIdSet.has(prevTrackId)) continue;
+          if (isExcludedCrossoverTrack(prevTrackId)) continue;
+          const prevEntry = existingTracksDoc.tracks[prevTrackId];
+          if (!prevEntry || typeof prevEntry !== "object") continue;
+          if (!prevEntry.procedural && typeof prevEntry.ktkz === "string" && prevEntry.ktkz.trim()) {
+            let ktkzFull = null;
+            try {
+              ktkzFull = resolveFileInDir(resolvedOut, prevEntry.ktkz.trim());
+            } catch {
+              ktkzFull = null;
+            }
+            if (!ktkzFull || !fs.existsSync(ktkzFull)) continue;
+          }
+
+          outTracksManifest.tracks[prevTrackId] = prevEntry;
+          if (prevStartDoc && prevStartDoc.tracks && prevStartDoc.tracks[prevTrackId]) {
+            outTrackStart.tracks[prevTrackId] = prevStartDoc.tracks[prevTrackId];
+          }
+          if (prevPropsDoc && prevPropsDoc.tracks && prevPropsDoc.tracks[prevTrackId]) {
+            outTrackProps.tracks[prevTrackId] = prevPropsDoc.tracks[prevTrackId];
+          }
+          if (prevSurfacesDoc && prevSurfacesDoc.tracks && prevSurfacesDoc.tracks[prevTrackId]) {
+            outTrackSurfaces.tracks[prevTrackId] = prevSurfacesDoc.tracks[prevTrackId];
+          }
+          if (prevRailPolyDoc && prevRailPolyDoc.tracks && prevRailPolyDoc.tracks[prevTrackId]) {
+            outRailPolyline.tracks[prevTrackId] = prevRailPolyDoc.tracks[prevTrackId];
+          }
+          if (
+            prevRailPolyDoc &&
+            prevRailPolyDoc.elementGraphs &&
+            prevRailPolyDoc.elementGraphs[prevTrackId]
+          ) {
+            outRailPolyline.elementGraphs[prevTrackId] = prevRailPolyDoc.elementGraphs[prevTrackId];
+          }
+          if (prevRailSurfDoc && prevRailSurfDoc.tracks && prevRailSurfDoc.tracks[prevTrackId]) {
+            outRailSurfaces.tracks[prevTrackId] = prevRailSurfDoc.tracks[prevTrackId];
+          }
+
+          const prevIndexEntry = prevArenaTracks[prevTrackId] || null;
+          if (prevIndexEntry) {
+            arenaTracksIndex[prevTrackId] = prevIndexEntry;
+          } else {
+            arenaTracksIndex[prevTrackId] = {
+              sha256: null,
+              mode: normalizeTrackMode(prevEntry.mode),
+              matchStatus: "exact",
+              hashScope: null,
+              ktkz: prevEntry.ktkz || null,
+              graph: fs.existsSync(path.join(outTracksDir, `graph_${prevTrackId}.json`))
+                ? `tracks/graph_${prevTrackId}.json`
+                : null,
+              obs: fs.existsSync(path.join(outTracksDir, `obs_${prevTrackId}.obsz`))
+                ? `tracks/obs_${prevTrackId}.obsz`
+                : null,
+              laps:
+                prevPropsDoc &&
+                prevPropsDoc.tracks &&
+                prevPropsDoc.tracks[prevTrackId] &&
+                Number.isInteger(prevPropsDoc.tracks[prevTrackId].lapCount)
+                  ? prevPropsDoc.tracks[prevTrackId].lapCount
+                  : outTrackProps.defaultLapCount,
+            };
+          }
+          const st = arenaTracksIndex[prevTrackId].matchStatus;
+          if (st === "exact-legacy") preservedTracksLegacy += 1;
+          else if (st === "version-drifted") preservedTracksDrifted += 1;
+          else if (st === "unlisted-client") preservedTracksUnlisted += 1;
+          else preservedTracksExact += 1;
+          preservedTrackIds.push(prevTrackId);
+        }
+      }
+    }
+
+    if (mountedTracks.length > 0 || preservedTrackIds.length > 0) {
+      fs.mkdirSync(outTracksDir, { recursive: true });
+    }
+    if (eligibleKarts.length > 0) {
+      fs.mkdirSync(outKartsDir, { recursive: true });
+    }
 
     for (const item of mountedTracks) {
       const { trackId, entry, components, sha256, hashScope, mode, matchStatus } = item;
@@ -751,6 +900,97 @@ export function initFromExtractedPack({
       };
     }
 
+    // Deterministic sorted keys for merged track tables & default track selection
+    outTracksManifest.tracks = sortObjectKeysAscii(outTracksManifest.tracks);
+    outTrackStart.tracks = sortObjectKeysAscii(outTrackStart.tracks);
+    outTrackProps.tracks = sortObjectKeysAscii(outTrackProps.tracks);
+    outTrackSurfaces.tracks = sortObjectKeysAscii(outTrackSurfaces.tracks);
+    outRailPolyline.tracks = sortObjectKeysAscii(outRailPolyline.tracks);
+    outRailPolyline.elementGraphs = sortObjectKeysAscii(outRailPolyline.elementGraphs);
+    outRailSurfaces.tracks = sortObjectKeysAscii(outRailSurfaces.tracks);
+    const sortedArenaTracksIndex = sortObjectKeysAscii(arenaTracksIndex);
+    const allTrackIds = Object.keys(outTracksManifest.tracks);
+    outTracksManifest.default = Object.prototype.hasOwnProperty.call(
+      outTracksManifest.tracks,
+      "village_R01"
+    )
+      ? "village_R01"
+      : existingTracksDoc &&
+          typeof existingTracksDoc.default === "string" &&
+          Object.prototype.hasOwnProperty.call(outTracksManifest.tracks, existingTracksDoc.default)
+        ? existingTracksDoc.default
+        : allTrackIds[0] || "";
+
+    // Write physics-only stripped kart JSON files and index karts strictly by id hash
+    const kartsByIdHashMap = new Map();
+    const newKartIdSet = new Set();
+    for (const kart of eligibleKarts) {
+      writeJson(path.join(outKartsDir, `${kart.kartId}.json`), kart.physicsOnly);
+      kartsByIdHashMap.set(kart.kartIdSha256, kart.sha256);
+      newKartIdSet.add(kart.kartId);
+    }
+
+    const preservedKartIds = [];
+    let preservedKartsExact = 0;
+    let preservedKartsLegacy = 0;
+    let preservedKartsDrifted = 0;
+    let preservedKartsUnlisted = 0;
+    if (shouldMerge && fs.existsSync(outKartsDir) && fs.statSync(outKartsDir).isDirectory()) {
+      const prevKartsByIdHash =
+        existingArenaPack &&
+        existingArenaPack.kartsByIdHash &&
+        typeof existingArenaPack.kartsByIdHash === "object"
+          ? existingArenaPack.kartsByIdHash
+          : {};
+      const existingKartFiles = fs
+        .readdirSync(outKartsDir)
+        .filter((f) => f.endsWith(".json") && f.toLowerCase() !== "karts-index.json")
+        .sort(compareAscii);
+      for (const file of existingKartFiles) {
+        const kartId = file.slice(0, -".json".length);
+        if (newKartIdSet.has(kartId)) continue;
+        const idHash = hashKartId(kartId);
+        let kartSha = prevKartsByIdHash[idHash] || null;
+        if (!kartSha) {
+          try {
+            const kJson = readJson(path.join(outKartsDir, file));
+            const kCheck = verifyKartEntry(kartId, kJson, {
+              hashManifest: manifest,
+              blacklist: bl,
+              mode: "official",
+              rejectBanned: false,
+            });
+            kartSha = kCheck.actualSha256;
+            if (kCheck.known && kCheck.hashMatch) {
+              if (kCheck.matchedVariant === "accepted-legacy") preservedKartsLegacy += 1;
+              else preservedKartsExact += 1;
+            } else if (!kCheck.known) {
+              preservedKartsUnlisted += 1;
+            } else {
+              preservedKartsDrifted += 1;
+            }
+          } catch {
+            continue;
+          }
+        } else {
+          preservedKartsExact += 1;
+        }
+        kartsByIdHashMap.set(idHash, kartSha);
+        preservedKartIds.push(kartId);
+      }
+    }
+
+    const totalTracksCount = allTrackIds.length;
+    const totalKartsCount = eligibleKarts.length + preservedKartIds.length;
+    const totalTracksExact = tracksExact + preservedTracksExact;
+    const totalTracksLegacy = tracksLegacy + preservedTracksLegacy;
+    const totalTracksDrifted = trackMismatches.length + preservedTracksDrifted;
+    const totalTracksUnlisted = unknownTracks.length + preservedTracksUnlisted;
+    const totalKartsExact = kartsExact + preservedKartsExact;
+    const totalKartsLegacy = kartsLegacy + preservedKartsLegacy;
+    const totalKartsDrifted = kartMismatches.length + preservedKartsDrifted;
+    const totalKartsUnlisted = unknownKarts.length + preservedKartsUnlisted;
+
     const emittedFiles = {
       tracksManifest: null,
       trackStart: null,
@@ -758,11 +998,11 @@ export function initFromExtractedPack({
       trackSurfaces: null,
       railPolyline: null,
       railSurfaces: null,
-      tracksDir: mountedTracks.length > 0 ? "tracks" : null,
-      kartsDir: eligibleKarts.length > 0 ? "karts" : null,
+      tracksDir: totalTracksCount > 0 ? "tracks" : null,
+      kartsDir: totalKartsCount > 0 ? "karts" : null,
     };
 
-    if (mountedTracks.length > 0) {
+    if (totalTracksCount > 0) {
       writeJson(path.join(resolvedOut, "tracks.json"), outTracksManifest);
       emittedFiles.tracksManifest = "tracks.json";
     }
@@ -790,19 +1030,15 @@ export function initFromExtractedPack({
       emittedFiles.railSurfaces = "rail-surfaces.json";
     }
 
-    // Write physics-only stripped kart JSON files and index karts strictly by id hash
-    const kartsByIdHashPairs = [];
-    for (const kart of eligibleKarts) {
-      writeJson(path.join(outKartsDir, `${kart.kartId}.json`), kart.physicsOnly);
-      kartsByIdHashPairs.push([kart.kartIdSha256, kart.sha256]);
-    }
-    kartsByIdHashPairs.sort(([a], [b]) => compareAscii(a, b));
+    const kartsByIdHashPairs = Array.from(kartsByIdHashMap.entries()).sort(([a], [b]) =>
+      compareAscii(a, b)
+    );
 
     const exactVerifiedAll =
-      trackMismatches.length === 0 &&
-      unknownTracks.length === 0 &&
-      kartMismatches.length === 0 &&
-      unknownKarts.length === 0;
+      totalTracksDrifted === 0 &&
+      totalTracksUnlisted === 0 &&
+      totalKartsDrifted === 0 &&
+      totalKartsUnlisted === 0;
 
     const arenaPack = {
       schema: ARENA_PACK_SCHEMA,
@@ -816,21 +1052,21 @@ export function initFromExtractedPack({
       blacklistSha256: blacklistPath && fs.existsSync(blacklistPath) ? sha256File(blacklistPath) : null,
       verified: exactVerifiedAll,
       counts: {
-        tracks: mountedTracks.length,
-        tracksExact,
-        tracksLegacy,
-        tracksVersionDrifted: trackMismatches.length,
-        tracksUnlisted: unknownTracks.length,
-        karts: eligibleKarts.length,
-        kartsExact,
-        kartsLegacy,
-        kartsVersionDrifted: kartMismatches.length,
-        kartsUnlisted: unknownKarts.length,
+        tracks: totalTracksCount,
+        tracksExact: totalTracksExact,
+        tracksLegacy: totalTracksLegacy,
+        tracksVersionDrifted: totalTracksDrifted,
+        tracksUnlisted: totalTracksUnlisted,
+        karts: totalKartsCount,
+        kartsExact: totalKartsExact,
+        kartsLegacy: totalKartsLegacy,
+        kartsVersionDrifted: totalKartsDrifted,
+        kartsUnlisted: totalKartsUnlisted,
         bannedKartsExcluded: bannedKartsExcluded.length,
         crossoverTracksExcluded: excludedCrossoverTracks.length,
       },
       files: emittedFiles,
-      tracks: arenaTracksIndex,
+      tracks: sortedArenaTracksIndex,
       kartsByIdHash: Object.fromEntries(kartsByIdHashPairs),
     };
     const arenaPackPath = path.join(resolvedOut, "arena-pack.json");
@@ -900,25 +1136,58 @@ export function initFromExtractedPack({
       );
     }
 
+    // Reconcile merged arena-pack.json counts & verified flag with postVerify ground truth
+    if (shouldMerge) {
+      const reconciledExact =
+        postVerify.trackMismatches.length === 0 &&
+        postVerify.unknownTracks.length === 0 &&
+        postVerify.kartMismatches.length === 0 &&
+        postVerify.unknownKarts.length === 0;
+      const pvTracksExact = Math.max(0, postVerify.tracksVerified - postVerify.tracksLegacyVerified);
+      const pvKartsExact = Math.max(0, postVerify.kartsVerified - postVerify.kartsLegacyVerified);
+      const nextCounts = {
+        ...arenaPack.counts,
+        tracksExact: pvTracksExact,
+        tracksLegacy: postVerify.tracksLegacyVerified,
+        tracksVersionDrifted: postVerify.trackMismatches.length,
+        tracksUnlisted: postVerify.unknownTracks.length,
+        kartsExact: pvKartsExact,
+        kartsLegacy: postVerify.kartsLegacyVerified,
+        kartsVersionDrifted: postVerify.kartMismatches.length,
+        kartsUnlisted: postVerify.unknownKarts.length,
+      };
+      if (
+        arenaPack.verified !== reconciledExact ||
+        JSON.stringify(arenaPack.counts) !== JSON.stringify(nextCounts)
+      ) {
+        arenaPack.verified = reconciledExact;
+        arenaPack.counts = nextCounts;
+        writeJson(arenaPackPath, arenaPack);
+      }
+    }
+
     return {
       ok: true,
       mode: "official",
       strict: Boolean(strict),
+      merged: Boolean(shouldMerge),
+      preservedTracks: preservedTrackIds.length,
+      preservedKarts: preservedKartIds.length,
       autoConverted,
-      verifiedExact: exactVerifiedAll,
+      verifiedExact: arenaPack.verified,
       sourceDir: resolvedPackInput,
       outDir: resolvedOut,
       artHintDir: resolvedArtHintDir,
       localConfigPath,
       arenaPackPath,
       tracksVerified: postVerify.tracksVerified,
-      tracksExact,
-      tracksLegacy,
-      tracksMounted: mountedTracks.length,
+      tracksExact: arenaPack.counts.tracksExact,
+      tracksLegacy: arenaPack.counts.tracksLegacy,
+      tracksMounted: totalTracksCount,
       kartsVerified: postVerify.kartsVerified,
-      kartsExact,
-      kartsLegacy,
-      kartsMounted: eligibleKarts.length,
+      kartsExact: arenaPack.counts.kartsExact,
+      kartsLegacy: arenaPack.counts.kartsLegacy,
+      kartsMounted: totalKartsCount,
       trackMismatches,
       unknownTracks,
       excludedCrossoverTracks,
@@ -957,6 +1226,7 @@ export function initFromClientDir({
   blacklist = undefined,
   pool = null,
   tracks = null,
+  merge = "auto",
   failOnBanned = false,
   strict = false,
 } = {}) {
@@ -989,6 +1259,7 @@ export function initFromClientDir({
         blacklist,
         pool,
         tracks,
+        merge,
         failOnBanned,
         strict,
       });
@@ -1047,6 +1318,7 @@ export function initFromClientDir({
       blacklist,
       pool,
       tracks,
+      merge,
       failOnBanned,
       strict,
     });
@@ -1067,6 +1339,11 @@ export function formatInitReport(report) {
   lines.push(`${badge} rekart-arena-init mode=${report.mode}${vMode} out=${report.outDir}`);
   if (report.autoConverted) {
     lines.push("  auto-converted  : yes (raw unpacked client directory converted automatically)");
+  }
+  if (report.merged) {
+    lines.push(
+      `  merged existing : yes (preserved ${report.preservedTracks || 0} track(s), ${report.preservedKarts || 0} kart(s) in cache)`
+    );
   }
   const tMounted = report.tracksMounted !== undefined ? report.tracksMounted : report.tracksVerified;
   const kMounted = report.kartsMounted !== undefined ? report.kartsMounted : report.kartsVerified;
@@ -1136,6 +1413,7 @@ function parseCliArgs(argv) {
     blacklist: "",
     pool: "",
     tracks: [],
+    merge: "auto",
     failOnBanned: false,
     strict: false,
     verifyHashes: true,
@@ -1160,7 +1438,9 @@ function parseCliArgs(argv) {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-    } else if (a === "--fail-on-banned") opts.failOnBanned = true;
+    } else if (a === "--merge") opts.merge = true;
+    else if (a === "--replace") opts.merge = false;
+    else if (a === "--fail-on-banned") opts.failOnBanned = true;
     else if (a === "--strict") opts.strict = true;
     else if (a === "--verify-hashes") opts.verifyHashes = true;
     else if (a === "--json") opts.json = true;
@@ -1193,7 +1473,9 @@ function runCli() {
         "  --hashes <file>                Override official-hashes.json path",
         "  --blacklist <file>             Override banned-karts.json path",
         "  --pool <single|classic_speed|classic|grip4_speed|hard|popular_speed|popular|all>  Optional track pool subset filter",
-        "  --tracks <id1,id2,...>         Optional comma-separated track ID filter",
+        "  --tracks <id1,id2,...>         Optional comma-separated track ID filter (auto-merges into existing official cache)",
+        "  --merge                        Explicitly merge into existing official cache in --out",
+        "  --replace                      Replace existing cache cleanly instead of auto-merging subset updates",
         "  --fail-on-banned               Exit non-zero if any blacklisted kart is present in source pack",
         "  --json                         Print structured JSON report",
       ].join("\n")
@@ -1228,6 +1510,7 @@ function runCli() {
       blacklistPath: opts.blacklist || DEFAULT_BLACKLIST_PATH,
       pool: opts.pool || null,
       tracks: opts.tracks.length ? opts.tracks : null,
+      merge: opts.merge,
       failOnBanned: opts.failOnBanned,
       strict: opts.strict,
     });
@@ -1242,6 +1525,7 @@ function runCli() {
       blacklistPath: opts.blacklist || DEFAULT_BLACKLIST_PATH,
       pool: opts.pool || null,
       tracks: opts.tracks.length ? opts.tracks : null,
+      merge: opts.merge,
       failOnBanned: opts.failOnBanned,
       strict: opts.strict,
     });

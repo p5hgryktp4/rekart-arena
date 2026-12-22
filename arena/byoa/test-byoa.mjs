@@ -1569,6 +1569,112 @@ function testKartConverterTransformAndExceedRules() {
   assert.strictEqual(ex11.runtime.chargeAntiCollideBalance, 0.8);
 }
 
+function testIncrementalMergeAndDemoUpgrade() {
+  const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-byoa-merge-"));
+  try {
+    const sampleKartXml =
+      '<?xml version="1.0" encoding="utf-8"?><BodyParam ForwardAccelForce="150" BackwardAccelForce="100" GripBrakeForce="0" SlipBrakeForce="0" Mass="0" AirFriction="0" DragFactor="0" MaxSteerAngle="0" SteerConstraint="0" FrontGripFactor="0" RearGripFactor="0" DriftTriggerFactor="0" DriftTriggerTime="0" DriftSlipFactor="0" DriftEscapeForce="1200" CornerDrawFactor="0" DriftLeanFactor="0.06" SteerLeanFactor="0.01" DriftMaxGauge="-550" NormalBoosterTime="2950" TeamBoosterTime="3100" BoostAccelFactor="1.5" TransAccelFactor="1.85" SpeedSlotCapacity="2" />';
+    const makeTrackJson = (zOff) =>
+      JSON.stringify({
+        meshes: [
+          {
+            name: "road_0",
+            collidable: true,
+            vertices: [
+              [0, 0, zOff, 0, 0],
+              [10, 0, zOff, 1, 0],
+              [0, 10, zOff, 0, 1],
+            ],
+            indices: [0, 1, 2],
+          },
+        ],
+      });
+
+    // Source dir with two tracks (`alpha_R01`, `beta_R01`) + one kart (`merge_k1`)
+    const srcUnpacked = path.join(tmpRoot, "src-unpacked");
+    fs.mkdirSync(path.join(srcUnpacked, "tracks"), { recursive: true });
+    fs.mkdirSync(path.join(srcUnpacked, "kart_", "merge_k1"), { recursive: true });
+    fs.writeFileSync(path.join(srcUnpacked, "tracks", "alpha_R01.json"), makeTrackJson(0), "utf8");
+    fs.writeFileSync(path.join(srcUnpacked, "tracks", "beta_R01.json"), makeTrackJson(5), "utf8");
+    fs.writeFileSync(path.join(srcUnpacked, "kart_", "merge_k1", "param.xml"), sampleKartXml, "utf8");
+
+    // Second source dir containing ONLY `gamma_R01` (zero karts)
+    const srcTrackOnly = path.join(tmpRoot, "src-track-only");
+    fs.mkdirSync(path.join(srcTrackOnly, "tracks"), { recursive: true });
+    fs.writeFileSync(path.join(srcTrackOnly, "tracks", "gamma_R01.json"), makeTrackJson(9), "utf8");
+
+    const cacheDir = path.join(tmpRoot, "cache");
+
+    // 1. Start with `--demo`, then upgrade to official `--tracks alpha_R01` in the SAME cacheDir:
+    // leftover `demo_kart.json` & `pack.manifest.json` must be cleaned up automatically.
+    const demoRep = initDemoPack({ outDir: cacheDir });
+    assert.strictEqual(demoRep.ok, true);
+    assert.strictEqual(fs.existsSync(path.join(cacheDir, "karts", "demo_kart.json")), true);
+
+    const firstRep = initFromExtractedPack({
+      packDir: srcUnpacked,
+      outDir: cacheDir,
+      tracks: ["alpha_R01"],
+    });
+    assert.strictEqual(firstRep.ok, true, `first init failed: ${firstRep.errors?.join("; ")}`);
+    assert.strictEqual(firstRep.merged, false, "Demo cache must be replaced cleanly, not merged");
+    assert.strictEqual(fs.existsSync(path.join(cacheDir, "karts", "demo_kart.json")), false, "Leftover demo_kart.json must be removed on official upgrade");
+    assert.deepStrictEqual(Object.keys(readJson(path.join(cacheDir, "tracks.json")).tracks), ["alpha_R01"]);
+    assert.strictEqual(fs.existsSync(path.join(cacheDir, "karts", "merge_k1.json")), true);
+
+    // 2. Subset init `--tracks beta_R01` into the SAME cacheDir auto-merges and preserves `alpha_R01` + `merge_k1`
+    const secondRep = initFromExtractedPack({
+      packDir: srcUnpacked,
+      outDir: cacheDir,
+      tracks: ["beta_R01"],
+    });
+    assert.strictEqual(secondRep.ok, true, `second subset init failed: ${secondRep.errors?.join("; ")}`);
+    assert.strictEqual(secondRep.merged, true);
+    assert.strictEqual(secondRep.preservedTracks, 1);
+    assert.strictEqual(secondRep.tracksMounted, 2);
+    assert.deepStrictEqual(
+      Object.keys(readJson(path.join(cacheDir, "tracks.json")).tracks),
+      ["alpha_R01", "beta_R01"]
+    );
+    const mergedPackDoc = readJson(path.join(cacheDir, "arena-pack.json"));
+    assert.strictEqual(mergedPackDoc.counts.tracks, 2);
+    assert.strictEqual(mergedPackDoc.counts.karts, 1);
+
+    // 3. Merging a track-only source (`gamma_R01`, 0 karts) preserves both prior tracks AND prior kart `merge_k1`
+    const thirdRep = initFromExtractedPack({
+      packDir: srcTrackOnly,
+      outDir: cacheDir,
+      tracks: ["gamma_R01"],
+    });
+    assert.strictEqual(thirdRep.ok, true, `track-only merge failed: ${thirdRep.errors?.join("; ")}`);
+    assert.strictEqual(thirdRep.merged, true);
+    assert.strictEqual(thirdRep.preservedTracks, 2);
+    assert.strictEqual(thirdRep.preservedKarts, 1);
+    assert.deepStrictEqual(
+      Object.keys(readJson(path.join(cacheDir, "tracks.json")).tracks),
+      ["alpha_R01", "beta_R01", "gamma_R01"]
+    );
+    assert.strictEqual(fs.existsSync(path.join(cacheDir, "karts", "merge_k1.json")), true);
+
+    // 4. Explicit `--replace` (`merge: false`) cleanly replaces track manifest with only `beta_R01`
+    const replaceRep = initFromExtractedPack({
+      packDir: srcUnpacked,
+      outDir: cacheDir,
+      tracks: ["beta_R01"],
+      merge: false,
+    });
+    assert.strictEqual(replaceRep.ok, true);
+    assert.strictEqual(replaceRep.merged, false);
+    assert.deepStrictEqual(
+      Object.keys(readJson(path.join(cacheDir, "tracks.json")).tracks),
+      ["beta_R01"]
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 function testDesensitizationSelfCheck() {
   if (fs.existsSync(CHECK_DESENSITIZE)) {
     const res = runNodeCli(CHECK_DESENSITIZE, [
@@ -1598,6 +1704,7 @@ async function main() {
   testPackInitTamperAndClientDir();
   testDecompressedHashingAndZeroKeyConverter();
   testKartConverterTransformAndExceedRules();
+  testIncrementalMergeAndDemoUpgrade();
   const realStats = testRealMountedSubsetInit();
   testDesensitizationSelfCheck();
 

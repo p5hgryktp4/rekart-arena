@@ -1309,8 +1309,8 @@ export function sample(frame, queries, opponents) {
         boardKey: "battle_classic_pool",
         maxSteps: 20,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 350,
+        stepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 300 : 120,
+        firstStepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 600 : 350,
         racers: [
           { racerId: "v8a_bot", teamId: "team_v8a", botSpec: { kind: "submission-dir", dirPath: v8aDir } },
           { racerId: "opp_cf", teamId: "team_cf", botSpec: { kind: "builtin", policy: "course_follower" } },
@@ -1422,8 +1422,8 @@ export function sample(frame, queries) {
         boardKey: "battle_classic_pool",
         maxSteps: 20,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 350,
+        stepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 300 : 120,
+        firstStepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 600 : 350,
         racers: [
           { racerId: "v5_bot", teamId: "team_v5", botSpec: { kind: "submission-dir", dirPath: v5Dir } },
           { racerId: "opp_cf", teamId: "team_cf", botSpec: { kind: "builtin", policy: "course_follower" } },

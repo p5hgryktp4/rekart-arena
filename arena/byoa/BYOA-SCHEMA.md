@@ -364,6 +364,8 @@ Once unpacked locally, pass your **already-unpacked** directory directly to `rek
 ```sh
 # 1. One-step auto-convert + verify from any locally unpacked plaintext directory (recommended)
 #    Tip: add `--pool classic_speed` (12 tracks) or `--tracks village_R01` for fast subset setup
+#    Subset runs (`--tracks` / `--pool`) automatically merge into an existing official `--out` cache
+#    (preserving previously mounted tracks & karts); pass `--replace` to overwrite cleanly.
 node arena/cli/rekart-arena.mjs init --pack ./my-unpacked-dir --out ./.rekart-arena-cache
 
 # Or run conversion and verification as two explicit steps:

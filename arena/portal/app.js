@@ -2358,11 +2358,10 @@ function renderRulesScheduleSection(state, siteConfig, t) {
   `;
 }
 
-function renderRulesView(state, siteConfig, t) {
+function renderTrackPoolsSection(state, t, { sectionId = "rulesTracksSection", footerHtml = "" } = {}) {
   const r = t.rules;
   const hiddenBoards =
     state && state.hiddenBoardIds instanceof Set ? state.hiddenBoardIds : HIDDEN_PORTAL_BOARD_IDS;
-  const weeklyHidden = isPortalBoardHidden("tt_weekly_3", hiddenBoards);
   const classicHidden =
     isPortalBoardHidden("tt_classic_12", hiddenBoards) &&
     isPortalBoardHidden("battle_classic_12", hiddenBoards);
@@ -2372,78 +2371,9 @@ function renderRulesView(state, siteConfig, t) {
   const popularHidden =
     isPortalBoardHidden("tt_popular", hiddenBoards) &&
     isPortalBoardHidden("battle_popular", hiddenBoards);
-  const visibleEvents = filterVisiblePortalBoards(r.events, hiddenBoards);
 
   return `
-    <section class="page-hero has-tabs">
-      <div class="container">
-        <div class="page-intro">
-          <h1>${esc(r.pageTitle)}</h1>
-          <p>${esc(r.pageSub)}</p>
-        </div>
-        ${renderTechHubTabs("rules", t)}
-      </div>
-    </section>
-
-    <div class="container page-body">
-      ${renderRulesScheduleSection(state, siteConfig, t)}
-
-      <section class="section" id="rulesEventsSection">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">${esc(r.whatTitle)}</h2>
-            ${r.whatSub ? `<p class="section-sub">${esc(r.whatSub)}</p>` : ""}
-          </div>
-        </div>
-        <div class="table-card">
-          <table class="simple-table events-table" id="rulesEventsTable">
-            <thead>
-              <tr>
-                <th scope="col">${esc(r.colEvent)}</th>
-                <th scope="col">${esc(r.colTrackPool)}</th>
-                <th scope="col">${esc(r.colScoring)}</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${visibleEvents.map((ev) => `
-                <tr${ev.id ? ` data-event-id="${esc(ev.id)}"` : ""}>
-                  <th scope="row">
-                    <div class="event-cell">
-                      <span class="event-stage-pill tone-${esc(ev.tone)}">${esc(ev.stage)}</span>
-                      <span class="event-name">${esc(ev.name)}</span>
-                    </div>
-                  </th>
-                  <td>${esc(ev.pool)}</td>
-                  <td>${esc(ev.scoring)}</td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        </div>
-        <div class="rules-tiers-inline">
-          ${renderTierLadderStrip(t, "rulesTierLadder")}
-          ${!weeklyHidden ? renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight") : ""}
-        </div>
-      </section>
-
-      <section class="section" id="rulesCoreSection">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">${esc(r.howTitle)}</h2>
-            ${r.howSub ? `<p class="section-sub">${esc(r.howSub)}</p>` : ""}
-          </div>
-        </div>
-        <div class="grid-2">
-          ${r.coreRules.map((item) => `
-            <article class="card core-rule-card">
-              <h3>${esc(item.title)}</h3>
-              <p>${esc(item.body)}</p>
-            </article>
-          `).join("")}
-        </div>
-      </section>
-
-      <section class="section" id="rulesTracksSection">
+      <section class="section" id="${esc(sectionId)}">
         <div class="section-header">
           <div>
             <h2 class="section-title">${esc(r.poolSummaryTitle)}</h2>
@@ -2520,7 +2450,18 @@ function renderRulesView(state, siteConfig, t) {
 
           ${renderSpeedTrackCatalogSection(state, t)}
         </div>
+        ${footerHtml}
+      </section>
+  `;
+}
 
+function renderRulesView(state, siteConfig, t) {
+  const r = t.rules;
+  const hiddenBoards =
+    state && state.hiddenBoardIds instanceof Set ? state.hiddenBoardIds : HIDDEN_PORTAL_BOARD_IDS;
+  const weeklyHidden = isPortalBoardHidden("tt_weekly_3", hiddenBoards);
+  const visibleEvents = filterVisiblePortalBoards(r.events, hiddenBoards);
+  const rulesTracksFooterHtml = `
         ${r.compliance ? `
           <div class="card compliance-card" id="rulesComplianceSection" role="note">
             <h3 class="compliance-card-title">${esc(r.compliance.title)}</h3>
@@ -2531,7 +2472,78 @@ function renderRulesView(state, siteConfig, t) {
         <div class="doc-banner">
           ${esc(r.docBannerBefore)}${extLink(siteConfig.repoTree("arena/byoa"), "<code>arena/byoa/</code>")}${!weeklyHidden ? `${esc(r.docBannerWeekly)}${extLink(siteConfig.repoBlob("arena/registry/weekly-tracks.json"), "<code>arena/registry/weekly-tracks.json</code>")}` : ""}${esc(r.docBannerEnd)}
         </div>
+  `;
+
+  return `
+    <section class="page-hero has-tabs">
+      <div class="container">
+        <div class="page-intro">
+          <h1>${esc(r.pageTitle)}</h1>
+          <p>${esc(r.pageSub)}</p>
+        </div>
+        ${renderTechHubTabs("rules", t)}
+      </div>
+    </section>
+
+    <div class="container page-body">
+      ${renderRulesScheduleSection(state, siteConfig, t)}
+
+      <section class="section" id="rulesEventsSection">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">${esc(r.whatTitle)}</h2>
+            ${r.whatSub ? `<p class="section-sub">${esc(r.whatSub)}</p>` : ""}
+          </div>
+        </div>
+        <div class="table-card">
+          <table class="simple-table events-table" id="rulesEventsTable">
+            <thead>
+              <tr>
+                <th scope="col">${esc(r.colEvent)}</th>
+                <th scope="col">${esc(r.colTrackPool)}</th>
+                <th scope="col">${esc(r.colScoring)}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${visibleEvents.map((ev) => `
+                <tr${ev.id ? ` data-event-id="${esc(ev.id)}"` : ""}>
+                  <th scope="row">
+                    <div class="event-cell">
+                      <span class="event-stage-pill tone-${esc(ev.tone)}">${esc(ev.stage)}</span>
+                      <span class="event-name">${esc(ev.name)}</span>
+                    </div>
+                  </th>
+                  <td>${esc(ev.pool)}</td>
+                  <td>${esc(ev.scoring)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="rules-tiers-inline">
+          ${renderTierLadderStrip(t, "rulesTierLadder")}
+          ${!weeklyHidden ? renderWeeklySpotlightCard(state && state.weeklyTracks, t, "rulesWeeklySpotlight") : ""}
+        </div>
       </section>
+
+      <section class="section" id="rulesCoreSection">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">${esc(r.howTitle)}</h2>
+            ${r.howSub ? `<p class="section-sub">${esc(r.howSub)}</p>` : ""}
+          </div>
+        </div>
+        <div class="grid-2">
+          ${r.coreRules.map((item) => `
+            <article class="card core-rule-card">
+              <h3>${esc(item.title)}</h3>
+              <p>${esc(item.body)}</p>
+            </article>
+          `).join("")}
+        </div>
+      </section>
+
+      ${renderTrackPoolsSection(state, t, { sectionId: "rulesTracksSection", footerHtml: rulesTracksFooterHtml })}
     </div>
   `;
 }
@@ -3735,6 +3747,8 @@ function renderReplaysView(state, siteConfig, t) {
           kartNames: state.kartNames,
           siteConfig,
         })}
+
+        ${renderTrackPoolsSection(state, t, { sectionId: "replaysTracksSection" })}
 
         ${renderReplaysKsvxWorkbench(state, siteConfig, t)}
 
@@ -5711,7 +5725,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function rerenderCatalogSection() {
-    if (state.routeId !== "rules") return;
+    if (state.routeId !== "rules" && state.routeId !== "replays") return;
     const existing = document.getElementById("allSpeedTracksCatalog");
     if (!existing) return;
     const wasOpen = Boolean(existing.querySelector("#catalogDisclosure")?.open);
@@ -5746,6 +5760,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (state.routeId === "replays") {
           rerenderLeaderboard();
           rerenderRecordFeed();
+          rerenderCatalogSection();
         }
         if (state.routeId === "overview") rerenderRecordFeed();
         if (state.replayModalOpen) refreshReplaysLabelsInPlace();

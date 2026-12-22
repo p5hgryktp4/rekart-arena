@@ -42,7 +42,7 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 # 演示包模式（零门槛快速跑通）
 node arena/cli/rekart-arena.mjs init --demo
 
-# 正式赛道模式（一步传入本地已解包明文目录，内置零密钥转换器自动处理 track/、track_/ 与 kart_/；可加 --pool classic_speed 或 --tracks village_R01 快速局部初始化，--strict 开启严格逐字节匹配）
+# 正式赛道模式（一步传入本地已解包明文目录，内置零密钥转换器自动处理 track/、track_/ 与 kart_/；可加 --pool classic_speed 或 --tracks village_R01 快速局部初始化，后续追加 --tracks 会自动增量合并保留已有缓存，加 --replace 清空重建，--strict 开启严格逐字节匹配）
 node arena/cli/rekart-arena.mjs init --pack <unpacked-dir> --out ./.rekart-arena-cache
 # 或分步转换与校验：
 # node arena/cli/rekart-arena.mjs convert --in <unpacked-dir> --out ./my-byoa-pack

@@ -34,7 +34,10 @@ import {
   mulMat4,
   rtsToMat4,
 } from "../byoa/convert-unpacked.mjs";
-import { loadCommonTrackMetadata } from "../byoa/converters/track-sidecars.mjs";
+import {
+  extractTrackSidecarsFrom1s,
+  loadCommonTrackMetadata,
+} from "../byoa/converters/track-sidecars.mjs";
 import { normalizeTrackMode } from "../byoa/official-hashes.mjs";
 import {
   KART_NORMALS_FRAME_ZUP_CCW,
@@ -67,6 +70,9 @@ const TEXTURE_EXT_META = Object.freeze({
 });
 
 const KART_MODEL_MAGIC = [0xaa, 0x47, 0x49, 0x02];
+const THEME_ALIASES = Object.freeze({
+  transformer: "mechanic",
+});
 const f32 = Math.fround;
 
 // Bounded in-memory caches keyed by resolved root path
@@ -74,8 +80,10 @@ const encryptedCheckCache = new Map();
 const commonMetaCache = new Map();
 const trackDirLookupCache = new Map();
 const textureIndexCache = new Map();
+const crossThemeTextureIndexCache = new Map();
 const ktrkBytesCache = new Map();
 const trackUvCache = new Map();
+const trackOneSFallbackCache = new Map();
 const skydomeKtrkCache = new Map();
 const kartDirIndexCache = new Map();
 const kartModelPresenceCache = new Map();
@@ -98,8 +106,10 @@ export function clearArtBridgeCaches() {
   commonMetaCache.clear();
   trackDirLookupCache.clear();
   textureIndexCache.clear();
+  crossThemeTextureIndexCache.clear();
   ktrkBytesCache.clear();
   trackUvCache.clear();
+  trackOneSFallbackCache.clear();
   skydomeKtrkCache.clear();
   kartDirIndexCache.clear();
   kartModelPresenceCache.clear();
@@ -503,93 +513,177 @@ function resolveTrackArtDirectories(artDir, trackId) {
   return dirs;
 }
 
+function addTextureFileToIndex(target, fullPath, fileName, ext, meta) {
+  const record = {
+    filePath: fullPath,
+    ext,
+    format: meta.format,
+    contentType: meta.contentType,
+  };
+  const lowerFull = normKey(fileName);
+  const stem = lowerFull.slice(0, -ext.length);
+  const trimmedStem = stem.trim();
+  if (!target.exactMap.has(lowerFull)) target.exactMap.set(lowerFull, record);
+  if (!target.stemMap.has(stem)) target.stemMap.set(stem, record);
+  if (trimmedStem && trimmedStem !== stem && !target.stemMap.has(trimmedStem)) {
+    target.stemMap.set(trimmedStem, record);
+  }
+  const stripped = trimmedStem.replace(/@[a-z]{2}$/, "");
+  if (stripped && stripped !== trimmedStem && !target.localeFallbackMap.has(stripped)) {
+    target.localeFallbackMap.set(stripped, record);
+  }
+}
+
+function indexTextureDirectory(dir, target) {
+  const st = safeStat(dir);
+  if (!st || !st.isDirectory()) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => compareAscii(a.name, b.name));
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const ext = path.extname(ent.name).toLowerCase();
+    const meta = TEXTURE_EXT_META[ext];
+    if (!meta) continue;
+    addTextureFileToIndex(target, path.join(dir, ent.name), ent.name, ext, meta);
+  }
+}
+
+function getCrossThemeTextureIndex(artDir) {
+  const themeRoot = path.join(artDir, "theme");
+  const st = safeStat(themeRoot);
+  if (!st || !st.isDirectory()) return null;
+  const cacheKey = `${artDir}:${st.mtimeMs}`;
+  if (crossThemeTextureIndexCache.has(cacheKey)) {
+    return crossThemeTextureIndexCache.get(cacheKey);
+  }
+
+  const target = {
+    exactMap: new Map(),
+    stemMap: new Map(),
+    localeFallbackMap: new Map(),
+  };
+
+  let themeEntries;
+  try {
+    themeEntries = fs
+      .readdirSync(themeRoot, { withFileTypes: true })
+      .filter((ent) => ent.isDirectory())
+      .sort((a, b) => compareAscii(a.name, b.name));
+  } catch {
+    themeEntries = [];
+  }
+
+  // Prefer `theme/<name>/texture` before top-level `theme/<name>` files across all themes
+  for (const themeEnt of themeEntries) {
+    indexTextureDirectory(path.join(themeRoot, themeEnt.name, "texture"), target);
+  }
+  for (const themeEnt of themeEntries) {
+    indexTextureDirectory(path.join(themeRoot, themeEnt.name), target);
+  }
+
+  setBoundedCache(crossThemeTextureIndexCache, cacheKey, target, 8);
+  return target;
+}
+
 function getTrackTextureIndex(artDir, trackId) {
   const cacheKey = `${artDir}::${normKey(trackId)}`;
   if (textureIndexCache.has(cacheKey)) return textureIndexCache.get(cacheKey);
 
   const trackDirs = resolveTrackArtDirectories(artDir, trackId);
   const theme = String(trackId).split("_")[0].toLowerCase();
+  const themeAlias = Object.prototype.hasOwnProperty.call(THEME_ALIASES, theme)
+    ? THEME_ALIASES[theme]
+    : null;
   const themeRoot = path.join(artDir, "theme");
   const themeIdx = getSubdirIndexCaseInsensitive(themeRoot);
   const themeDir = themeIdx.get(normKey(theme)) || path.join(themeRoot, theme);
+  const aliasThemeDir = themeAlias
+    ? themeIdx.get(normKey(themeAlias)) || path.join(themeRoot, themeAlias)
+    : null;
   const commonThemeDir = themeIdx.get("common") || path.join(themeRoot, "common");
 
-  const searchDirs = [
+  const rawSearchDirs = [
     ...trackDirs,
     path.join(themeDir, "texture"),
     themeDir,
+    ...(aliasThemeDir ? [path.join(aliasThemeDir, "texture"), aliasThemeDir] : []),
     path.join(commonThemeDir, "texture"),
     commonThemeDir,
   ];
-
-  const exactMap = new Map();
-  const stemMap = new Map();
-  const localeFallbackMap = new Map();
-
-  for (const dir of searchDirs) {
-    const st = safeStat(dir);
-    if (!st || !st.isDirectory()) continue;
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    entries.sort((a, b) => compareAscii(a.name, b.name));
-    for (const ent of entries) {
-      if (!ent.isFile()) continue;
-      const ext = path.extname(ent.name).toLowerCase();
-      const meta = TEXTURE_EXT_META[ext];
-      if (!meta) continue;
-      const fullPath = path.join(dir, ent.name);
-      const record = {
-        filePath: fullPath,
-        ext,
-        format: meta.format,
-        contentType: meta.contentType,
-      };
-      const lowerFull = normKey(ent.name);
-      const stem = lowerFull.slice(0, -ext.length);
-      const trimmedStem = stem.trim();
-      if (!exactMap.has(lowerFull)) exactMap.set(lowerFull, record);
-      if (!stemMap.has(stem)) stemMap.set(stem, record);
-      if (trimmedStem && trimmedStem !== stem && !stemMap.has(trimmedStem)) {
-        stemMap.set(trimmedStem, record);
-      }
-      const stripped = trimmedStem.replace(/@[a-z]{2}$/, "");
-      if (stripped && stripped !== trimmedStem && !localeFallbackMap.has(stripped)) {
-        localeFallbackMap.set(stripped, record);
-      }
+  const searchDirs = [];
+  const seenDirs = new Set();
+  for (const d of rawSearchDirs) {
+    const resolved = path.resolve(d);
+    if (!seenDirs.has(resolved)) {
+      seenDirs.add(resolved);
+      searchDirs.push(resolved);
     }
   }
 
-  const index = { exactMap, stemMap, localeFallbackMap, trackDirs };
+  const target = {
+    exactMap: new Map(),
+    stemMap: new Map(),
+    localeFallbackMap: new Map(),
+  };
+
+  for (const dir of searchDirs) {
+    indexTextureDirectory(dir, target);
+  }
+
+  const index = {
+    artDir,
+    exactMap: target.exactMap,
+    stemMap: target.stemMap,
+    localeFallbackMap: target.localeFallbackMap,
+    trackDirs,
+  };
   setBoundedCache(textureIndexCache, cacheKey, index, 32);
   return index;
+}
+
+function lookupTextureInMaps(maps, rawKey, trimmedKey, stem) {
+  const hit =
+    maps.exactMap.get(rawKey) ||
+    maps.stemMap.get(rawKey) ||
+    maps.exactMap.get(trimmedKey) ||
+    maps.stemMap.get(trimmedKey) ||
+    maps.localeFallbackMap.get(trimmedKey) ||
+    maps.stemMap.get(`${trimmedKey}00`);
+  if (hit) return hit;
+  if (stem) {
+    return (
+      maps.stemMap.get(stem) ||
+      maps.stemMap.get(stem.trim()) ||
+      maps.localeFallbackMap.get(stem.trim()) ||
+      null
+    );
+  }
+  return null;
 }
 
 function lookupTextureInIndex(index, texName) {
   if (!index || !isSafeTexName(texName)) return null;
   const rawKey = normKey(texName);
   const trimmedKey = rawKey.trim();
-  const hit =
-    index.exactMap.get(rawKey) ||
-    index.stemMap.get(rawKey) ||
-    index.exactMap.get(trimmedKey) ||
-    index.stemMap.get(trimmedKey) ||
-    index.localeFallbackMap.get(trimmedKey) ||
-    index.stemMap.get(`${trimmedKey}00`);
-  if (hit) return hit;
-  // Also try stripping an explicit extension from the requested name
   const ext = path.extname(trimmedKey);
-  if (ext && TEXTURE_EXT_META[ext]) {
-    const stem = trimmedKey.slice(0, -ext.length);
-    return (
-      index.stemMap.get(stem) ||
-      index.stemMap.get(stem.trim()) ||
-      index.localeFallbackMap.get(stem.trim()) ||
-      null
-    );
+  const stem = ext && TEXTURE_EXT_META[ext] ? trimmedKey.slice(0, -ext.length) : "";
+
+  const localHit = lookupTextureInMaps(index, rawKey, trimmedKey, stem);
+  if (localHit) return localHit;
+
+  // Cross-theme fallback (lazy, cached once per artDir):
+  // modern unpacked clients keep shared textures like `ad_board_*` / `ad_fence_*`
+  // or cross-theme assets under another theme's `texture/` folder.
+  if (index.artDir) {
+    const crossIndex = getCrossThemeTextureIndex(index.artDir);
+    if (crossIndex) {
+      return lookupTextureInMaps(crossIndex, rawKey, trimmedKey, stem);
+    }
   }
   return null;
 }
@@ -622,6 +716,106 @@ function findTrackOneSFile(artDir, trackId) {
   return findTrackSceneFile(artDir, trackId, "track.1s");
 }
 
+function inferTrackModeFromId(trackId, commonMeta) {
+  const metaEntry = commonMeta ? commonMeta.get(trackId) : null;
+  if (metaEntry && metaEntry.mode) return normalizeTrackMode(metaEntry.mode);
+  if (/_R\d/i.test(trackId)) return "speed";
+  if (/_I\d/i.test(trackId)) return "item";
+  if (/_(P|A|F|B|C|D|E|S)\d/i.test(trackId)) return "special";
+  return "other";
+}
+
+/**
+ * On-demand in-memory fallback for Replay Studio visual playback:
+ * when a replay references a track not mounted in `packDir` (e.g. a competitor
+ * prepared a different subset pack or imported a leaderboard `.ksvx`), convert
+ * `<artDir>/track/<trackId>/track.1s` once into KTRK + sidecars in memory so
+ * Replay Studio renders the full official 3D track without extra configuration.
+ */
+function readTrackOneSFallback({ trackId, artDir }) {
+  const cleanId = String(trackId || "").trim();
+  if (!isSafeId(cleanId)) return null;
+  const safeArtDir = validateUsableArtDir(artDir);
+  if (!safeArtDir) return null;
+
+  const track1sPath = findTrackOneSFile(safeArtDir, cleanId);
+  if (!track1sPath) return null;
+  const st = safeStat(track1sPath);
+  if (!st || !st.isFile()) return null;
+
+  const cacheKey = `${track1sPath}:${st.mtimeMs}:${st.size}`;
+  if (trackOneSFallbackCache.has(cacheKey)) {
+    return trackOneSFallbackCache.get(cacheKey);
+  }
+
+  try {
+    const raw1s = fs.readFileSync(track1sPath);
+    const built = convertOneSToKtrk(raw1s);
+    if (!built || !Buffer.isBuffer(built.rawKtrk) || built.rawKtrk.byteLength < 44) {
+      return null;
+    }
+    const commonMeta = getCachedCommonMeta(safeArtDir);
+    let sidecars = null;
+    try {
+      sidecars = extractTrackSidecarsFrom1s({
+        raw1s,
+        trackId: cleanId,
+        parsedRoot: built.root,
+        ktkzMeshes: built.meshes,
+        ktkzStats: built.stats,
+        mirrorX: true,
+        commonMeta,
+      });
+    } catch {
+      sidecars = null;
+    }
+
+    const stats = built.stats || {};
+    const patch = sidecars && sidecars.manifestPatch ? sidecars.manifestPatch : null;
+    const entry = {
+      mode: inferTrackModeFromId(cleanId, commonMeta),
+      meshCount: stats.meshCount || 0,
+      vertexCount: stats.vertexCount || 0,
+      triangleCount: stats.triangleCount || 0,
+      collidableMeshCount: stats.collidableMeshCount || 0,
+      bounds: stats.bounds || null,
+      mirrorX: true,
+      ...(patch && patch.cMin ? { cMin: patch.cMin } : {}),
+      ...(patch && patch.cMax ? { cMax: patch.cMax } : {}),
+      ...(patch && patch.cGroundZ !== undefined ? { cGroundZ: patch.cGroundZ } : {}),
+      ...(patch && patch.legacyCourse !== undefined ? { legacyCourse: Boolean(patch.legacyCourse) } : {}),
+      ...(sidecars && sidecars.graph ? { courseGraph: true } : {}),
+    };
+
+    const meshMeta = Array.isArray(built.meshes)
+      ? built.meshes.map((m) => ({
+          name: m.name || "",
+          texture: m.texture || "",
+          uvTransform: m.uvTransform || null,
+        }))
+      : [];
+
+    const result = {
+      rawKtrk: built.rawKtrk,
+      meshCount: meshMeta.length,
+      meshes: meshMeta,
+      meshUvTransforms: built.meshUvTransforms || {},
+      entry,
+      sidecars: {
+        startPose: (sidecars && sidecars.startPose) || null,
+        graph: (sidecars && sidecars.graph) || null,
+        obs: (sidecars && sidecars.obs) || null,
+        properties: (sidecars && sidecars.properties) || null,
+        entry,
+      },
+    };
+    setBoundedCache(trackOneSFallbackCache, cacheKey, result, 8);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
 function readTrackMeshUvTransforms({ trackId, artDir, ktrkBytes = null }) {
   if (!isSafeId(trackId)) return { hasTrack1s: false, meshUvTransforms: {} };
   const safeArtDir = validateUsableArtDir(artDir);
@@ -633,7 +827,7 @@ function readTrackMeshUvTransforms({ trackId, artDir, ktrkBytes = null }) {
   if (!st || !st.isFile()) return { hasTrack1s: false, meshUvTransforms: {} };
 
   const cacheKey = `${track1sPath}:${st.mtimeMs}:${st.size}`;
-  let cached = trackUvCache.get(cacheKey);
+  let cached = trackOneSFallbackCache.get(cacheKey) || trackUvCache.get(cacheKey);
   if (!cached) {
     try {
       const built = convertOneSToKtrk(fs.readFileSync(track1sPath));
@@ -711,14 +905,16 @@ function computeTrackTransformSafe(entry) {
 // ---------------------------------------------------------------------------
 
 /**
- * Return uncompressed `KTRK v2` bytes for a track in `packDir` (or `null` for
- * procedural demo tracks / missing geometry).
+ * Return uncompressed `KTRK v2` bytes for a track in `packDir` (falling back
+ * on demand to unpacked `<artDir>/track/<trackId>/track.1s` when `artDir` is
+ * supplied and `packDir` does not mount that track; returns `null` for
+ * procedural demo tracks or missing geometry).
  */
-export function readTrackKtrkBytes(optsOrTrackId, maybePackDir = null) {
+export function readTrackKtrkBytes(optsOrTrackId, maybePackDir = null, maybeArtDir = null) {
   const opts =
     optsOrTrackId && typeof optsOrTrackId === "object"
       ? optsOrTrackId
-      : { trackId: optsOrTrackId, packDir: maybePackDir };
+      : { trackId: optsOrTrackId, packDir: maybePackDir, artDir: maybeArtDir };
   const trackId = String(opts.trackId || "").trim();
   if (!isSafeId(trackId)) return null;
 
@@ -732,33 +928,38 @@ export function readTrackKtrkBytes(optsOrTrackId, maybePackDir = null) {
       ? entry.ktkz.trim()
       : `tracks/${trackId}.ktkz`;
   const ktkzPath = resolveContainedPath(packDir, relKtkz);
-  if (!ktkzPath) return null;
-  const st = safeStat(ktkzPath);
-  if (!st || !st.isFile()) return null;
-
-  const verifiedPath = verifyRealPathContained(packDir, ktkzPath);
-  if (!verifiedPath) return null;
-
-  const cacheKey = `${verifiedPath}:${st.mtimeMs}:${st.size}`;
-  if (ktrkBytesCache.has(cacheKey)) return ktrkBytesCache.get(cacheKey);
-
-  try {
-    const rawKtrk = extractCanonicalTrackBinary("ktkz", fs.readFileSync(verifiedPath));
-    if (
-      !Buffer.isBuffer(rawKtrk) ||
-      rawKtrk.byteLength < 44 ||
-      rawKtrk[0] !== 0x4b ||
-      rawKtrk[1] !== 0x54 ||
-      rawKtrk[2] !== 0x52 ||
-      rawKtrk[3] !== 0x4b
-    ) {
-      return null;
+  const st = ktkzPath ? safeStat(ktkzPath) : null;
+  if (ktkzPath && st && st.isFile()) {
+    const verifiedPath = verifyRealPathContained(packDir, ktkzPath);
+    if (verifiedPath) {
+      const cacheKey = `${verifiedPath}:${st.mtimeMs}:${st.size}`;
+      if (ktrkBytesCache.has(cacheKey)) return ktrkBytesCache.get(cacheKey);
+      try {
+        const rawKtrk = extractCanonicalTrackBinary("ktkz", fs.readFileSync(verifiedPath));
+        if (
+          Buffer.isBuffer(rawKtrk) &&
+          rawKtrk.byteLength >= 44 &&
+          rawKtrk[0] === 0x4b &&
+          rawKtrk[1] === 0x54 &&
+          rawKtrk[2] === 0x52 &&
+          rawKtrk[3] === 0x4b
+        ) {
+          setBoundedCache(ktrkBytesCache, cacheKey, rawKtrk, 16);
+          return rawKtrk;
+        }
+      } catch {
+        // Fall through to optional unpacked artDir fallback below
+      }
     }
-    setBoundedCache(ktrkBytesCache, cacheKey, rawKtrk, 16);
-    return rawKtrk;
-  } catch {
-    return null;
   }
+
+  if (opts.artDir) {
+    const fallback = readTrackOneSFallback({ trackId, artDir: opts.artDir });
+    if (fallback && Buffer.isBuffer(fallback.rawKtrk)) {
+      return fallback.rawKtrk;
+    }
+  }
+  return null;
 }
 
 function readTrackSkydomeArt({ trackId, artDir }) {
@@ -840,12 +1041,14 @@ export function readTrackTextureAsset(optsOrTrackId, maybeTexName = null, maybeA
 /**
  * Read track sidecars needed for replay playback and 3D inspection:
  * `{ startPose, graph, obs, properties, entry }`, inflating `obs_<id>.obsz` JSON.
+ * When `packDir` does not mount the track and `artDir` is supplied, falls back
+ * on demand to unpacked `<artDir>/track/<trackId>/track.1s`.
  */
-export function readTrackSidecarsForReplay(optsOrTrackId, maybePackDir = null) {
+export function readTrackSidecarsForReplay(optsOrTrackId, maybePackDir = null, maybeArtDir = null) {
   const opts =
     optsOrTrackId && typeof optsOrTrackId === "object"
       ? optsOrTrackId
-      : { trackId: optsOrTrackId, packDir: maybePackDir };
+      : { trackId: optsOrTrackId, packDir: maybePackDir, artDir: maybeArtDir };
   const trackId = String(opts.trackId || "").trim();
   if (!isSafeId(trackId)) {
     return { startPose: null, graph: null, obs: null, properties: null, entry: null };
@@ -877,6 +1080,13 @@ export function readTrackSidecarsForReplay(optsOrTrackId, maybePackDir = null) {
     }
   }
 
+  if (!entry && !startPose && !graph && !obs && !properties && opts.artDir) {
+    const fallback = readTrackOneSFallback({ trackId, artDir: opts.artDir });
+    if (fallback && fallback.sidecars) {
+      return fallback.sidecars;
+    }
+  }
+
   return { startPose, graph, obs, properties, entry };
 }
 
@@ -902,14 +1112,25 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
   });
 
   const tracksDoc = readJsonIfExists(path.join(packDir, "tracks.json"));
-  const entry = tracksDoc && tracksDoc.tracks ? tracksDoc.tracks[trackId] || null : null;
+  let entry = tracksDoc && tracksDoc.tracks ? tracksDoc.tracks[trackId] || null : null;
 
   const graphPath = resolveContainedPath(packDir, "tracks", `graph_${trackId}.json`);
   const obsPath = resolveContainedPath(packDir, "tracks", `obs_${trackId}.obsz`);
-  const hasGraph = Boolean(graphPath && safeStat(graphPath)?.isFile());
-  const hasObs = Boolean(obsPath && safeStat(obsPath)?.isFile());
+  let hasGraph = Boolean(graphPath && safeStat(graphPath)?.isFile());
+  let hasObs = Boolean(obsPath && safeStat(obsPath)?.isFile());
 
-  const ktrkBytes = readTrackKtrkBytes({ trackId, packDir });
+  let ktrkBytes = readTrackKtrkBytes({ trackId, packDir });
+  let geometrySource = ktrkBytes ? "pack" : "none";
+  if (!ktrkBytes && !(entry && entry.procedural) && artInfo.available) {
+    const fallback = readTrackOneSFallback({ trackId, artDir: artInfo.artDir });
+    if (fallback && Buffer.isBuffer(fallback.rawKtrk)) {
+      ktrkBytes = fallback.rawKtrk;
+      geometrySource = "art-1s";
+      if (!entry && fallback.entry) entry = fallback.entry;
+      if (!hasGraph && fallback.sidecars && fallback.sidecars.graph) hasGraph = true;
+      if (!hasObs && fallback.sidecars && fallback.sidecars.obs) hasObs = true;
+    }
+  }
   const hasKtkz = Boolean(ktrkBytes);
   const procedural = Boolean(!hasKtkz || (entry && entry.procedural));
   const transform = entry ? computeTrackTransformSafe(entry) : null;
@@ -969,6 +1190,7 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
     trackId,
     procedural,
     hasKtkz,
+    geometrySource,
     hasArtDir: artInfo.available,
     hasTrack1s: uvInfo.hasTrack1s,
     artSource: artInfo.source,

@@ -846,6 +846,17 @@ async function run() {
       "全部",
       "仅 AI",
       "仅 TAS",
+      "replaysTracksSection",
+      "赛道范围",
+      "popularTracksDisclosure",
+      "popularTracksGrid",
+      "热门赛道",
+      "beach_R04",
+      "allSpeedTracksCatalog",
+      "catalogDisclosure",
+      "catalogThemeSelect",
+      "catalogSearchInput",
+      "显示 141 / 141 张竞速赛道",
       "replaysKsvxWorkbench",
       "portalKsvxSampleBtn",
       'class="ksvx-links"',
@@ -863,8 +874,12 @@ async function run() {
       assert.ok(replaysZh.includes(tok), `replays missing: ${tok}`);
     }
     assert.ok(
-      replaysZh.indexOf('id="leaderboardRecordFeed"') < replaysZh.indexOf('id="leaderboardSection"'),
-      "replays page MUST place leaderboardRecordFeed BEFORE leaderboardSection"
+      replaysZh.indexOf('id="leaderboardRecordFeed"') < replaysZh.indexOf('id="leaderboardSection"') &&
+        replaysZh.indexOf('id="leaderboardSection"') < replaysZh.indexOf('id="replaysTracksSection"') &&
+        replaysZh.indexOf('id="popularTracksDisclosure"') < replaysZh.indexOf('id="allSpeedTracksCatalog"') &&
+        replaysZh.indexOf('id="replaysTracksSection"') < replaysZh.indexOf('id="replaysKsvxWorkbench"') &&
+        replaysZh.indexOf('id="replaysKsvxWorkbench"') < replaysZh.indexOf('id="replaysOriginalGameNotice"'),
+      "replays page MUST place replaysTracksSection (popular + 141 catalog) directly below leaderboardSection and above replaysKsvxWorkbench"
     );
     assert.ok(
       replaysZh.includes('data-collapsed="true"') &&
@@ -878,7 +893,7 @@ async function run() {
       false,
       "singleTrackSelect must not render redundant duplicate code badge beside select (H9)"
     );
-    for (const forbidden of ["replaysWipCard", "replaysShowcase", "replaysGrid", "portalKsvxDropZone", "portalKsvxImportBtn", "portalKsvxExportBtn"]) {
+    for (const forbidden of ["replaysWipCard", "replaysShowcase", "replaysGrid", "portalKsvxDropZone", "portalKsvxImportBtn", "portalKsvxExportBtn", "rulesComplianceSection", "classicTracksDisclosure", "hardTracksDisclosure"]) {
       assert.equal(replaysZh.includes(forbidden), false, `replays must NOT show ${forbidden}`);
     }
     assert.equal(replaysZh.includes("replayModesSection"), false, "replays must not render removed replayModesSection");
@@ -2631,7 +2646,7 @@ async function run() {
         {
           overview: ["ReKart Arena AI Racing Open", "Sign Up Now", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-en.mp4"', 'poster="./media/arena-intro-en-poster.jpg"', "8-kart battles, Day 60 Human vs AI", "Official Intro Video", "homeTracksSplit", "Two Competition Divisions", "Celebrity Invitational (Human vs AI)", "human-level to superhuman", "Model Division (AI vs AI)", "Discuss and share feedback in", "GitHub Discussions", "Discord", "https://discord.gg/drfAbpUkv2", "Season Schedule", "Ongoing Open Season", "9d 9h left", "Starts in 9d 9h", "scheduleInvitationalStrip", "Celebrity Invitational", "Model Privacy: Nobody", "Physics Engine &amp; How AI Drives"],
           leaderboard: ["Sign Up / Sign In", "Stage 0 warmup Time Trials accept anonymous submissions", "cleared when Stage 1 begins", "replace your model anytime, or destroy it with one click", "Register / Sign In", "Send 6-Digit Code", "Sign in with GitHub (Optional) →", "We never store or display your email address or GitHub username on this site"],
-          replays: ["Leaderboards &amp; Replays", "3 Time Trials &amp; 2 8-Car Battles", "5 Boards", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Show Boards", "Challenger", "Popular Tracks", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
+          replays: ["Leaderboards &amp; Replays", "3 Time Trials &amp; 2 8-Car Battles", "5 Boards", "tasRuleNote", "How TAS Is Tagged", "+0.45 m lateral, +2.5° yaw", "Show Boards", "Challenger", "Popular Tracks", "All 141", "Expressway Battle", "Full rules &amp; tiers →", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>", "replaysTracksSection", "Track Pools", "popularTracksDisclosure", "catalogDisclosure", "Showing 141 / 141 speed tracks", "replaysKsvxWorkbench", "Export Sample .ksvx", 'class="ksvx-links"', "at any sampling frequency", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "China mainland", "Non-Affiliation Notice"],
           rules: ["Rules &amp; Track Pools", "techHubTabs", "popularTracksDisclosure", "catalogDisclosure", "Schedule", "rulesStarInvitationalCard", "Celebrity Invitational", "The race advances in 8 ms steps", "from human-level to superhuman", "5 Permanent Events", "Track Pools", "UTC+8", "32-Slot Battle Promotion", "Popular Tracks", "Village Expressway", "Showing 141 / 141 speed tracks", "with both .ksvx and .ksv downloads", "rulesComplianceSection", "Copyright &amp; Compliance Boundaries"],
           quickstart: ["How to Join", "client-version-callout", "steps-3", "2026-11-26", "Official Client", "One-Click Prompt for Your Local AI Assistant", "Standard upload (unencrypted, scored immediately)", "Hardware-encrypted upload", "do not choose a default for me", "submissionContractSection", "limitsSpecDisclosure", "What Do You Actually Submit?", "Key Interval", "harder training", "cannot keep up in real time cannot enter", "quotaCostNote", "Submission quota (100 pts/team/day)", "Single Track Best 1 pt / run", "All Speed Tracks 20 pts / run", "Village Expressway 8-Car Battle 5 pts / submit", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "How to Submit Scores? Let Your Local AI Assistant Handle It", "Register &amp; Get Upload Token →", "workbenchPreviewSection", "Training Control Panel", "3D Replay Studio", "Compact State", "Advanced · Skills &amp; KartSim Migration"],
           security: ["Model Security", "techHubTabs", "securityStage0Notice", "Nobody—Not Even Organizers—Can Repurpose Your Model", "20:00 (UTC+8)", "How to Verify Even Organizers Cannot Misuse Your Model in 3 Steps", "One Scoring Batch a Day: 32-Slot Battles Stay Open and Your Model Still Can't Be Misused", ".ksvx / .ksv"],
@@ -2643,7 +2658,7 @@ async function run() {
         {
           overview: ["ReKart Arena AI 레이싱 오픈 대회", "지금 참가 신청", "homeShowcaseVideo", "homeShowcaseCaption", 'src="./media/arena-intro-ko.mp4"', 'poster="./media/arena-intro-ko-poster.jpg"', "8인 대결, 개막 60일차 인간 대 AI", "공식 소개 영상", "homeTracksSplit", "두 가지 참가 부문", "스타 인비테이셔널 (인간 vs AI)", "인간급부터 초인급", "모델 부문 (AI vs AI)", "GitHub 토론 게시판", "의견을 나누고 제안을 남겨주세요.", "Discord", "https://discord.gg/drfAbpUkv2", "대회 일정", "상시 오픈 시즌", "9일 9시간 남음", "9일 9시간 후 시작", "scheduleInvitationalStrip", "스타 인비테이셔널", "모델 프라이버시 보호", "물리 엔진 &amp; AI 주행 원리"],
           leaderboard: ["참가 신청 / 로그인", "단계 0 워밍업 타임어택은 암호화 없이 제출 즉시 채점되는 방식으로 익명 제출할 수 있으며", "단계 1 시작 시 기록이 초기화됩니다", "영구 파기할 수 있습니다", "6자리 인증 코드 보내기", "GitHub으로 로그인 (선택) →", "저장되거나 웹사이트에 공개되지 않으며"],
-          replays: ["순위표 및 리플레이", "타임어택 3종 · 8인 대결 2종 실시간 순위표", "5개 순위표", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "순위표 펼치기", "챌린저", "인기 트랙", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
+          replays: ["순위표 및 리플레이", "타임어택 3종 · 8인 대결 2종 실시간 순위표", "5개 순위표", "tasRuleNote", "TAS 판정 기준", "우측 0.45m 이동, 2.5° 회전", "순위표 펼치기", "챌린저", "인기 트랙", "전체 141", "고가 대결", "전체 규정 · 티어 보기 →", "leaderboardKsvFootnote", "<code>.ksvx</code>", "<code>.ksv</code>", "replaysTracksSection", "트랙 목록", "popularTracksDisclosure", "catalogDisclosure", "141 / 141개 스피드 트랙 표시 중", "replaysKsvxWorkbench", "샘플 .ksvx 내보내기", 'class="ksvx-links"', "임의 샘플링 주파수", "KSVX-SPEC.md", "replaysOriginalGameNotice", ".ksv", 'href="https://popkart.tiancity.com/"', 'rel="noopener noreferrer nofollow"', "중국 본토", "비공식 면책 안내"],
           rules: ["규정 및 트랙 풀", "techHubTabs", "popularTracksDisclosure", "catalogDisclosure", "일정", "rulesStarInvitationalCard", "스타 인비테이셔널", "8밀리초마다 한 걸음씩 진행", "인간급부터 초인급", "5개 상시 종목", "트랙 목록", "UTC+8", "32강 대결 승강전", "인기 트랙", "빌리지 고가의 질주", "141 / 141개 스피드 트랙 표시 중", ".ksvx / .ksv 리플레이 다운로드", "rulesComplianceSection", "저작권 및 컴플라이언스 경계"],
           quickstart: ["참가 안내", "client-version-callout", "steps-3", "2026-11-26", "클래식 PC 공식 클라이언트", "로컬 AI 도우미용 원클릭 프롬프트", "표준 제출(암호화 없음, 즉시 채점)", "하드웨어 암호화 제출", "임의로 기본값을 선택하지 마세요", "submissionContractSection", "limitsSpecDisclosure", "무엇을 제출하나요?", "키 결정 주기", "훈련은 더 어려워짐", "실시간 속도를 따라오지 못하는 모델은 출전할 수 없습니다", "quotaCostNote", "제출 한도(팀당 매일 100포인트)", "단일 트랙 최속 1포인트 / 회", "전체 스피드 트랙 최속 20포인트 / 회", "빌리지 고가 8인 대결 5포인트 / 회", "sampler.mjs", "model.onnx", "manifest.json", "quickstartSubmitGuide", "로컬 AI 도우미에게 맡기세요", "참가 신청 및 업로드 토큰 발급 →", "workbenchPreviewSection", "훈련 제어판", "3D 리플레이 스튜디오", "기본 차체 상태", "심화 · 주행 기법 · KartSim 이식"],
           security: ["모델 보안", "techHubTabs", "securityStage0Notice", "주최측을 포함한 누구도 모델을 전용할 수 없습니다", "20:00 (UTC+8)", "주최측도 전용할 수 없음을 참가자가 직접 3단계로 검증하는 방법", "매일 1회 일괄 채점: 32강 대결이 상시 열려도 모델은 가져갈 수 없습니다", ".ksvx / .ksv"],
@@ -3020,7 +3035,10 @@ async function run() {
     assert.equal(lbStage1Rows.includes("Only you"), false, "Stage 1 public time must NOT show warmup-only 'Only you' tag");
     assert.ok(lbStage1Rows.includes("#2") && lbStage1Rows.includes("—"), "Stage 1 missing time must render '—' and sanitize rank");
     assert.equal(lbStage1Rows.includes("#0"), false);
-    assert.equal(lbStage1Rows.includes("Hidden"), false, "Stage 1 missing time must not render warmup Hidden badge");
+    const lbStage1Table = lbStage1Rows.match(/<table[^>]*id="activeLeaderboardTable"[\s\S]*?<\/table>/)?.[0] || "";
+    assert.ok(lbStage1Table.length > 0, "Stage 1 replays view missing #activeLeaderboardTable");
+    assert.equal(lbStage1Table.includes("Hidden"), false, "Stage 1 missing time must not render warmup Hidden badge in leaderboard table");
+    assert.equal(lbStage1Rows.includes("Hidden during warmup"), false, "Stage 1 missing time must not render warmup Hidden badge");
 
     // Seeded ice-breaker teams in arena/registry/teams.json keep only the 2 approved mixed-style slugs
     const seededDoc = JSON.parse(
