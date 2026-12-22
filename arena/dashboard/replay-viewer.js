@@ -973,6 +973,15 @@ export class ArenaReplayViewer {
     this._disposed = false;
     this._lastRafMs = null;
     this._rafId = null;
+    this._tick = null;
+    this._onVisibilityChange = null;
+    this._renderDirty = true;
+    this._lastRenderMs = -1e9;
+    this._renderIntervalMs = 0;
+    this._pendingAdvanceMs = 0;
+    this._isVisible = true;
+    this._intersectionObserver = null;
+    this._softwareRenderer = false;
 
     // Camera state (Z-up right-handed)
     this._cameraMode = options.cameraMode === "topdown" || options.cameraMode === "orbit"
@@ -1024,12 +1033,30 @@ export class ArenaReplayViewer {
     this._lightingMirrorX = Boolean(options.lightingMirrorX);
 
     this._renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: options.antialias !== undefined ? Boolean(options.antialias) : true,
       alpha: false,
       powerPreference: "high-performance",
     });
-    const maxDpr = finiteOr(options.pixelRatio, Math.min(window.devicePixelRatio || 1, 2));
-    this._renderer.setPixelRatio(clamp(maxDpr, 1, 3));
+    try {
+      const gl = this._renderer.getContext();
+      const dbg = gl && typeof gl.getExtension === "function"
+        ? gl.getExtension("WEBGL_debug_renderer_info")
+        : null;
+      const rendererName = dbg && typeof gl.getParameter === "function"
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "")
+        : "";
+      this._softwareRenderer = /basic render driver|swiftshader|llvmpipe|software/i.test(rendererName);
+    } catch {
+      this._softwareRenderer = false;
+    }
+    if (this._softwareRenderer) {
+      this._renderIntervalMs = 66;
+    }
+    const defaultDpr = Math.min(window.devicePixelRatio || 1, this._softwareRenderer ? 0.75 : 2);
+    const maxDpr = finiteOr(options.pixelRatio, defaultDpr);
+    this._renderer.setPixelRatio(
+      clamp(maxDpr, this._softwareRenderer ? 0.5 : 1, this._softwareRenderer ? 1.5 : 3)
+    );
     this._renderer.setSize(initW, initH, false);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.NoToneMapping;
@@ -1257,6 +1284,7 @@ export class ArenaReplayViewer {
       this._lastPointerX = ev.clientX;
       this._lastPointerY = ev.clientY;
       ev.preventDefault();
+      this.requestRender();
     };
 
     this._onMouseMove = (ev) => {
@@ -1276,10 +1304,13 @@ export class ArenaReplayViewer {
         this._orbitPan.addScaledVector(right, -dx * panScale);
         this._orbitPan.addScaledVector(up, dy * panScale);
       }
+      this.requestRender();
     };
 
     this._onMouseUp = () => {
+      if (!this._dragMode) return;
       this._dragMode = null;
+      this.requestRender();
     };
 
     this._onContextMenu = (ev) => {
@@ -1300,6 +1331,7 @@ export class ArenaReplayViewer {
         this._chaseDistance = clamp(this._chaseDistance * factor, 4.5, 18.0);
         this._chaseHeight = clamp(this._chaseDistance * 0.42, 2.0, 8.0);
       }
+      this.requestRender();
     };
 
     this._onDblClick = () => {
@@ -1309,6 +1341,7 @@ export class ArenaReplayViewer {
         this._orbitDistance = 16;
         this._orbitElevation = 0.42;
       }
+      this.requestRender();
     };
 
     canvas.addEventListener("mousedown", this._onMouseDown);
@@ -1329,6 +1362,36 @@ export class ArenaReplayViewer {
       if (!this._disposed) this.resize();
     };
     window.addEventListener("resize", this._onWindowResize);
+
+    // Pause rendering/playback while the viewport is switched away or scrolled offscreen
+    if (typeof IntersectionObserver !== "undefined") {
+      this._intersectionObserver = new IntersectionObserver((entries) => {
+        const entry = entries && entries.length > 0 ? entries[entries.length - 1] : null;
+        const visible = Boolean(entry && entry.isIntersecting);
+        this._setViewportVisible(visible);
+      }, { threshold: 0.01 });
+      try {
+        this._intersectionObserver.observe(this._container);
+      } catch {
+        this._intersectionObserver = null;
+      }
+    }
+  }
+
+  _setViewportVisible(visible) {
+    const next = Boolean(visible);
+    if (!next) {
+      this._isVisible = false;
+      this._stopLoop();
+      return;
+    }
+    this._isVisible = true;
+    if (this._rafId !== null) return;
+    this._lastRafMs = null;
+    this._lastRenderMs = -1e9;
+    this._pendingAdvanceMs = 0;
+    this._renderDirty = true;
+    this._ensureLoop();
   }
 
   _effectiveMaterialSide() {
@@ -1838,6 +1901,7 @@ export class ArenaReplayViewer {
     this._syncDebugMaterials();
     this._recomputeFallbackLayers();
     this._emitUpdate();
+    this.requestRender();
     return { ok: true, artStatus: { ...this._artStatus } };
   }
 
@@ -2285,6 +2349,7 @@ export class ArenaReplayViewer {
       : null;
     let uvTransformsApplied = 0;
     const materialsByTex = new Map();
+    const trackMaterialCache = new Map();
     const wireMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       wireframe: true,
@@ -2296,12 +2361,44 @@ export class ArenaReplayViewer {
       polygonOffsetUnits: -1,
     });
 
+    const groups = new Map();
+    const wireParts = [];
+    const materialSide = this._effectiveMaterialSide();
+    const getTrackMaterialRecord = (texture, untexturedColor) => {
+      const materialKey = `${texture || ""}\u0000${untexturedColor}\u0000${materialSide}`;
+      let record = trackMaterialCache.get(materialKey);
+      if (record) return record;
+      // Match WebClient's Lambert shading for track geometry; drop to unlit basic
+      // material on software WebGL (WARP/SwiftShader/llvmpipe) to spare CPU rasterization.
+      const mat = this._softwareRenderer
+        ? new THREE.MeshBasicMaterial({ color: untexturedColor, side: materialSide, fog: true })
+        : new THREE.MeshLambertMaterial({ color: untexturedColor, side: materialSide });
+      const entry = {
+        material: mat,
+        officialTexture: null,
+        officialAlphaTest: 0,
+        officialTransparent: false,
+        officialDepthWrite: true,
+        untexturedColor,
+      };
+      record = { materialKey, mat, entry };
+      trackMaterialCache.set(materialKey, record);
+      this._trackMaterials.push(entry);
+      if (texture) {
+        let bucket = materialsByTex.get(texture);
+        if (!bucket) {
+          bucket = [];
+          materialsByTex.set(texture, bucket);
+        }
+        bucket.push(entry);
+      }
+      return record;
+    };
+
     for (let i = 0; i < parsed.meshes.length; i += 1) {
       const m = parsed.meshes[i];
       if (!m.positions.length || !m.indices.length) continue;
 
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
       const uvXf = meshUvTransforms ? (meshUvTransforms[i] ?? meshUvTransforms[String(i)]) : null;
       let uvsBuf = m.uvs;
       if (uvXf) {
@@ -2311,56 +2408,94 @@ export class ArenaReplayViewer {
           uvTransformsApplied += 1;
         }
       }
-      geo.setAttribute("uv", new THREE.BufferAttribute(uvsBuf, 2));
-      geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
-      geo.computeVertexNormals();
-      this._sharedGeometries.add(geo);
 
       const isCollidable = (m.flags & 1) !== 0;
       const untexturedColor = isCollidable ? 0x64748b : 0x94a3b8;
-
-      const mat = new THREE.MeshStandardMaterial({
-        color: untexturedColor,
-        roughness: 0.78,
-        metalness: 0.02,
-        side: this._effectiveMaterialSide(),
-      });
-
-      const entry = {
-        material: mat,
-        officialTexture: null,
-        officialAlphaTest: 0,
-        officialTransparent: false,
-        officialDepthWrite: true,
-        untexturedColor,
-      };
-      this._trackMaterials.push(entry);
-
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.name = m.name || `track_mesh_${i}`;
-      mesh.userData.ktrkMeshIndex = i;
-      mesh.userData.textureName = m.texture || "";
-      mesh.userData.uvTransformApplied = Boolean(uvXf);
-      this._trackRoot.add(mesh);
-      if (obsStaticSkip && obsStaticSkip.has(i)) {
-        this._obsStaticMeshes.push(mesh);
+      const skippable = Boolean(obsStaticSkip && obsStaticSkip.has(i));
+      const rec = getTrackMaterialRecord(m.texture || "", untexturedColor);
+      // Merge static KTRK submeshes per material & obstacle-skip bucket to collapse
+      // 500+ per-mesh draw calls down to a few dozen batches on all GPUs.
+      const groupKey = `${rec.materialKey}\u0000${skippable ? "skip" : "main"}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = {
+          material: rec.mat,
+          texture: m.texture || "",
+          skippable,
+          parts: [],
+          meshIndices: [],
+          uvTransformApplied: false,
+          vertexCount: 0,
+          indexCount: 0,
+        };
+        groups.set(groupKey, group);
       }
+      group.parts.push({ pos: m.positions, uv: uvsBuf, idx: m.indices });
+      group.meshIndices.push(i);
+      group.uvTransformApplied = group.uvTransformApplied || Boolean(uvXf);
+      group.vertexCount += Math.floor(m.positions.length / 3);
+      group.indexCount += m.indices.length;
 
       if (isCollidable) {
-        const wireMesh = new THREE.Mesh(geo, wireMat);
-        wireMesh.name = `collision_wire_${i}`;
-        wireMesh.renderOrder = 4;
-        this._collisionWireRoot.add(wireMesh);
+        wireParts.push({ pos: m.positions, idx: m.indices });
       }
+    }
 
-      if (m.texture) {
-        let bucket = materialsByTex.get(m.texture);
-        if (!bucket) {
-          bucket = [];
-          materialsByTex.set(m.texture, bucket);
+    const buildMergedGeometry = (parts, totalVertexCount, totalIndexCount, withUv) => {
+      const positions = new Float32Array(totalVertexCount * 3);
+      const uvs = withUv ? new Float32Array(totalVertexCount * 2) : null;
+      const indices = new Uint32Array(totalIndexCount);
+      let vOff = 0;
+      let uvOff = 0;
+      let iOff = 0;
+      for (const part of parts) {
+        positions.set(part.pos, vOff);
+        if (withUv) {
+          uvs.set(part.uv, uvOff);
+          uvOff += part.uv.length;
         }
-        bucket.push(entry);
+        const vertBase = vOff / 3;
+        for (let k = 0; k < part.idx.length; k += 1) {
+          indices[iOff + k] = part.idx[k] + vertBase;
+        }
+        iOff += part.idx.length;
+        vOff += part.pos.length;
       }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      if (withUv) {
+        geo.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+      }
+      geo.setIndex(new THREE.BufferAttribute(indices, 1));
+      if (withUv) {
+        geo.computeVertexNormals();
+      }
+      this._sharedGeometries.add(geo);
+      return geo;
+    };
+
+    for (const group of groups.values()) {
+      const geo = buildMergedGeometry(group.parts, group.vertexCount, group.indexCount, true);
+      const mesh = new THREE.Mesh(geo, group.material);
+      mesh.name = `track_batch_${group.meshIndices.length}`;
+      mesh.userData.ktrkMeshIndex = group.meshIndices[0];
+      mesh.userData.ktrkMeshIndices = group.meshIndices;
+      mesh.userData.textureName = group.texture;
+      mesh.userData.uvTransformApplied = group.uvTransformApplied;
+      this._trackRoot.add(mesh);
+      if (group.skippable) {
+        this._obsStaticMeshes.push(mesh);
+      }
+    }
+
+    if (wireParts.length > 0) {
+      const wireVertexCount = wireParts.reduce((sum, part) => sum + Math.floor(part.pos.length / 3), 0);
+      const wireIndexCount = wireParts.reduce((sum, part) => sum + part.idx.length, 0);
+      const wireGeo = buildMergedGeometry(wireParts, wireVertexCount, wireIndexCount, false);
+      const wireMesh = new THREE.Mesh(wireGeo, wireMat);
+      wireMesh.name = "collision_wire_merged";
+      wireMesh.renderOrder = 4;
+      this._collisionWireRoot.add(wireMesh);
     }
 
     this._artStatus.uvTransformsApplied = uvTransformsApplied;
@@ -2410,6 +2545,7 @@ export class ArenaReplayViewer {
               }
               this._applyTrackMaterialMode(item);
             }
+            this.requestRender();
           } catch {
             this._artStatus.texturesFailed += 1;
           }
@@ -2424,6 +2560,7 @@ export class ArenaReplayViewer {
       if (!this._disposed && loadToken === this._loadToken) {
         this._recomputeFallbackLayers();
         this._emitUpdate();
+        this.requestRender();
       }
     };
 
@@ -2818,6 +2955,7 @@ export class ArenaReplayViewer {
               }
               this._applyTrackMaterialMode(item);
             }
+            this.requestRender();
           })
           .catch(() => {});
       }
@@ -3479,8 +3617,12 @@ export class ArenaReplayViewer {
     return clamp(Math.floor(this._tMs / this._stepDtMs), 0, Math.max(0, this._totalFrames - 1));
   }
 
-  _emitUpdate() {
-    if (!this._onUpdate || this._disposed) return;
+  _emitUpdate({ markDirty = true } = {}) {
+    if (this._disposed) return;
+    if (markDirty) {
+      this.requestRender();
+    }
+    if (!this._onUpdate) return;
     const focused = this._getFocusedActor();
     const { leaderboard, splitDeltaMs } = this._buildLeaderboardAndSplit();
     const frameIndex = this._resolveCurrentFrameIndex(focused);
@@ -3506,34 +3648,116 @@ export class ArenaReplayViewer {
     });
   }
 
+  requestRender() {
+    if (this._disposed) return;
+    this._renderDirty = true;
+    this._ensureLoop();
+  }
+
+  _isViewportInactive() {
+    if (typeof document !== "undefined" && document.hidden === true) return true;
+    if (!this._isVisible) return true;
+    if (this._container) {
+      if ((this._container.clientWidth || 0) === 0) return true;
+      if ((this._container.clientHeight || 0) === 0) return true;
+    }
+    return false;
+  }
+
+  _stopLoop() {
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+  }
+
+  _ensureLoop() {
+    if (this._disposed || this._rafId !== null || this._isViewportInactive()) return;
+    if (typeof this._tick !== "function") return;
+    this._rafId = requestAnimationFrame(this._tick);
+  }
+
   _startLoop() {
-    const tick = (nowMs) => {
-      if (this._disposed) return;
-      this._rafId = requestAnimationFrame(tick);
+    this._tick = (nowMs) => {
+      this._rafId = null;
+      if (this._disposed || this._isViewportInactive()) return;
+      const now = Number.isFinite(nowMs)
+        ? nowMs
+        : (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const elapsedMs = this._lastRafMs === null ? 16.667 : clamp(now - this._lastRafMs, 0, 100);
+      this._lastRafMs = now;
 
-      const dtMs = this._lastRafMs === null ? 16.667 : clamp(nowMs - this._lastRafMs, 0, 100);
-      this._lastRafMs = nowMs;
-
-      if (this._playing && this._replay && this._durationMs > 0) {
-        this._exactFrameIndex = null;
-        this._tMs += dtMs * this._speed;
-        if (this._tMs >= this._durationMs) {
-          if (this._loop) {
-            this._tMs = this._tMs % this._durationMs;
-            this._snapCamera = true;
-          } else {
-            this._tMs = this._durationMs;
-            this._playing = false;
-          }
-        }
-        this._applyStateAtTime(this._tMs, null);
-        this._emitUpdate();
+      const playing = Boolean(this._playing && this._replay && this._durationMs > 0);
+      if (playing) {
+        this._pendingAdvanceMs = Math.min(250, this._pendingAdvanceMs + elapsedMs);
+      } else {
+        this._pendingAdvanceMs = 0;
       }
 
-      this._updateCamera(dtMs * 0.001);
-      this._renderer.render(this._scene, this._camera);
+      // On-demand rendering: idle paused views consume 0% CPU/GPU.
+      // Hardware GPUs run uncapped at native rAF cadence (intervalMs = 0);
+      // software WebGL adaptively paces frames to stay responsive.
+      const intervalMs = playing && this._softwareRenderer ? this._renderIntervalMs : 0;
+      const due = this._renderDirty || playing || this._dragMode !== null;
+      const shouldRender =
+        due && (this._renderDirty || intervalMs <= 0 || now - this._lastRenderMs >= intervalMs - 1);
+
+      if (shouldRender) {
+        const advanceMs = playing ? this._pendingAdvanceMs : 0;
+        this._pendingAdvanceMs = 0;
+        if (playing) {
+          this._exactFrameIndex = null;
+          this._tMs += advanceMs * this._speed;
+          if (this._tMs >= this._durationMs) {
+            if (this._loop) {
+              this._tMs = this._tMs % this._durationMs;
+              this._snapCamera = true;
+            } else {
+              this._tMs = this._durationMs;
+              this._playing = false;
+            }
+          }
+          this._applyStateAtTime(this._tMs, null);
+          this._emitUpdate({ markDirty: false });
+        }
+
+        this._updateCamera((advanceMs || elapsedMs) * 0.001);
+        const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+        this._renderer.render(this._scene, this._camera);
+        const renderCostMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
+        this._renderDirty = false;
+        this._lastRenderMs = now;
+
+        if (this._playing && this._softwareRenderer) {
+          if (renderCostMs > 22) this._renderIntervalMs = Math.min(180, this._renderIntervalMs + 10);
+          else if (renderCostMs < 10) this._renderIntervalMs = Math.max(50, this._renderIntervalMs - 4);
+        }
+      }
+
+      if (!this._disposed && (this._playing || this._dragMode !== null || this._renderDirty)) {
+        this._ensureLoop();
+      }
     };
-    this._rafId = requestAnimationFrame(tick);
+
+    if (!this._onVisibilityChange) {
+      this._onVisibilityChange = () => {
+        if (this._disposed) return;
+        if (this._isViewportInactive()) {
+          this._stopLoop();
+          return;
+        }
+        this._lastRafMs = null;
+        this._lastRenderMs = -1e9;
+        this._pendingAdvanceMs = 0;
+        this._renderDirty = true;
+        this._ensureLoop();
+      };
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", this._onVisibilityChange);
+      }
+    }
+    this._renderDirty = true;
+    this._ensureLoop();
   }
 
   // ---------------------------------------------------------------------------
@@ -3651,6 +3875,7 @@ export class ArenaReplayViewer {
     this._orbitElevation = 0.42;
     this._orbitPan.set(0, 0, 0.8);
     this._snapCamera = true;
+    this.requestRender();
   }
 
   setShowOfficialTextures(enabled) {
@@ -3658,11 +3883,13 @@ export class ArenaReplayViewer {
     for (let i = 0; i < this._trackMaterials.length; i += 1) {
       this._applyTrackMaterialMode(this._trackMaterials[i]);
     }
+    this.requestRender();
   }
 
   setShowSkydome(enabled) {
     this._toggles.showSkydome = Boolean(enabled);
     this._skydomeRoot.visible = this._toggles.showSkydome;
+    this.requestRender();
   }
 
   setShowObstacles(enabled) {
@@ -3670,26 +3897,31 @@ export class ArenaReplayViewer {
     this._obstaclesRoot.visible = this._toggles.showObstacles;
     this._obstaclesFallbackRoot.visible = this._toggles.showObstacles;
     this._syncObstacleStaticMeshVisibility();
+    this.requestRender();
   }
 
   setShowTrajectory(enabled) {
     this._toggles.showTrajectory = Boolean(enabled);
     this._trajectoryRoot.visible = this._toggles.showTrajectory;
+    this.requestRender();
   }
 
   setShowCenterline(enabled) {
     this._toggles.showCenterline = Boolean(enabled);
     this._centerlineRoot.visible = this._toggles.showCenterline;
+    this.requestRender();
   }
 
   setShowCollisionWireframe(enabled) {
     this._toggles.showCollisionWireframe = Boolean(enabled);
     this._collisionWireRoot.visible = this._toggles.showCollisionWireframe;
+    this.requestRender();
   }
 
   setShowDebugPrimitives(enabled) {
     this._toggles.showDebugPrimitives = Boolean(enabled);
     this._updateDebugPrimitives(this._tMs);
+    this.requestRender();
   }
 
   setDebugRenderMode(mode) {
@@ -3725,6 +3957,7 @@ export class ArenaReplayViewer {
   setLightingMirrorX(mirrorX) {
     this._lightingMirrorX = Boolean(mirrorX);
     this._syncLightingRig();
+    this.requestRender();
   }
 
   getDebugRenderState() {
@@ -3787,12 +4020,20 @@ export class ArenaReplayViewer {
     this._camera.aspect = w / h;
     this._camera.updateProjectionMatrix();
     this._renderer.setSize(w, h, false);
+    if ((this._container.clientWidth || 0) > 0 && (this._container.clientHeight || 0) > 0) {
+      this._isVisible = true;
+      this._lastRafMs = null;
+      this._pendingAdvanceMs = 0;
+    }
+    this.requestRender();
   }
 
   render() {
     if (this._disposed) return;
     this._updateCamera(0.016);
     this._renderer.render(this._scene, this._camera);
+    this._renderDirty = false;
+    this._lastRenderMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   }
 
   dispose() {
@@ -3804,6 +4045,19 @@ export class ArenaReplayViewer {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    if (this._onVisibilityChange && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._onVisibilityChange);
+      this._onVisibilityChange = null;
+    }
+    if (this._intersectionObserver) {
+      try {
+        this._intersectionObserver.disconnect();
+      } catch {
+        // ignore observer cleanup failure
+      }
+      this._intersectionObserver = null;
+    }
+    this._tick = null;
 
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();

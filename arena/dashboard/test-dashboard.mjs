@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { summarizeStaticUvSlots } from "../byoa/convert-unpacked.mjs";
@@ -99,10 +99,11 @@ async function main() {
     const addr = handle.server.address();
     const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    // 1. Health + HTML Control Panel & Replay Workbench UI
+    // 1. Health + HTML Training Monitor & Replay Workbench UI
     const health = await fetchJson(baseUrl, "/api/health");
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
+    assert.equal(health.json.monitorOnly, true);
     assert.equal(health.json.replaysDir, replaysDir);
 
     const htmlRes = await fetchJson(baseUrl, "/");
@@ -111,19 +112,29 @@ async function main() {
     assert.ok(htmlRes.text.includes("runErrorBox"), "HTML must contain runErrorBox");
     assert.ok(htmlRes.text.includes("reward-chart"), "HTML must contain reward-chart");
     assert.ok(htmlRes.text.includes("speed-chart"), "HTML must contain speed-chart");
-    assert.ok(htmlRes.text.includes("/api/runs/start"), "HTML must wire /api/runs/start");
+    assert.ok(htmlRes.text.includes("monitorOnlyNotice"), "HTML must display prominent monitor-only AI notice");
+    assert.equal(htmlRes.text.includes('id="startForm"'), false, "Monitor UI must not expose manual training start form");
+    assert.equal(htmlRes.text.includes('id="startBtn"'), false, "Monitor UI must not expose manual start training button");
+    assert.equal(htmlRes.text.includes('id="samplerSelect"'), false, "Monitor UI must not expose manual parameter controls");
+    assert.equal(htmlRes.text.includes('id="stopBtn"'), false, "Monitor UI must not expose manual stop training button");
+    assert.equal(htmlRes.text.includes("/api/runs/start"), false, "Monitor UI must not wire /api/runs/start");
     assert.ok(htmlRes.text.includes("metrics.jsonl"), "HTML must document external metrics.jsonl");
     assert.ok(htmlRes.text.includes("dashboardLangSwitch"), "HTML must include trilingual locale switcher");
-    assert.ok(htmlRes.text.includes("dashboardTabSwitch"), "HTML must include Training / 3D Replay tab switcher");
-    assert.ok(htmlRes.text.includes("samplerSelect"), "HTML must include sampler preset selector");
+    assert.ok(htmlRes.text.includes("dashboardTabSwitch"), "HTML must include Training Monitor / 3D Replay tab switcher");
     assert.ok(htmlRes.text.includes("replayViewport"), "HTML must include 3D replay viewport");
     assert.ok(htmlRes.text.includes("replayFallbackNotice"), "HTML must include per-layer fallback notice");
     assert.ok(htmlRes.text.includes("/dashboard/replay-panel.js"), "HTML must import replay-panel.js");
     assert.ok(
-      htmlRes.text.includes("로컬 학습 제어판") &&
-        htmlRes.text.includes("本地训练控制面板") &&
-        htmlRes.text.includes("Local Training Control Panel"),
-      "HTML must include zh/en/ko dashboard translations"
+      htmlRes.text.includes("로컬 학습 모니터") &&
+        htmlRes.text.includes("本地训练监测面板") &&
+        htmlRes.text.includes("Local Training Monitor"),
+      "HTML must include zh/en/ko Training Monitor translations"
+    );
+    assert.ok(
+      htmlRes.text.includes("当前页面只能用于监测训练，请通过 AI 助手来操作训练") &&
+        htmlRes.text.includes("This page only monitors training — operate training via your AI assistant") &&
+        htmlRes.text.includes("이 페이지는 학습 모니터링 전용입니다"),
+      "HTML must include trilingual AI-operated monitor notice"
     );
     assert.equal(htmlRes.text.includes("Malgun Gothic"), false, "Dashboard CSS must not include Malgun Gothic");
 
@@ -186,40 +197,64 @@ async function main() {
     assert.equal((await fetchJson(baseUrl, "/api/art/kart-model?kart=..%2Fetc")).status, 400);
     assert.equal((await fetchJson(baseUrl, "/api/art/kart-texture?kart=demo_kart&slot=bad")).status, 400);
 
-    // 3. Start real training run (lidar_1d preset) with 5 iterations & live progress polling
-    const startRes = await fetchJson(baseUrl, "/api/runs/start", {
+    // 3. Enforce monitor-only API guards (POST /api/runs/start, /stop, and training defaults edits must 403),
+    // then launch real CLI training externally (as an AI assistant would) and monitor live progress.
+    const blockedStart = await fetchJson(baseUrl, "/api/runs/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        team: "dash-sim-bot",
-        sampler: "lidar_1d",
-        steps: 640, // 4 envs * 32 evalSteps * 5 iters = 640 steps
-        envs: 4,
-        evalSteps: 32,
-        stepDelayMs: 90,
-        seed: 7,
-      }),
+      body: JSON.stringify({ team: "blocked-ui-start", steps: 256 }),
     });
-    assert.equal(startRes.status, 201, `Unexpected start response: ${startRes.text}`);
-    const runId = startRes.json.runId;
-    assert.ok(runId && typeof runId === "string");
+    assert.equal(blockedStart.status, 403, `POST /api/runs/start must be blocked (403), got ${blockedStart.status}`);
+    assert.equal(blockedStart.json.code, "MONITOR_ONLY");
+
+    const blockedDefaults = await fetchJson(baseUrl, "/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ defaults: { steps: 9999, envs: 8 } }),
+    });
+    assert.equal(blockedDefaults.status, 403, "POST /api/config with training defaults must be blocked (403)");
+    assert.equal(blockedDefaults.json.code, "MONITOR_ONLY");
+
+    const runId = "dash-sim-bot-cli-monitor";
+    const trainChild = spawn(
+      process.execPath,
+      [
+        path.join(__dirname, "train-starter.mjs"),
+        "--team", "dash-sim-bot",
+        "--sampler", "lidar_1d",
+        "--steps", "640", // 4 envs * 32 evalSteps * 5 iters = 640 steps
+        "--envs", "4",
+        "--eval-steps", "32",
+        "--step-delay-ms", "90",
+        "--seed", "7",
+        "--runs-dir", runsDir,
+        "--run-id", runId,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    const trainExitPromise = new Promise((resolve) => {
+      trainChild.once("close", (code) => resolve(code));
+    });
 
     let sawIntermediate = false;
     let finalDetail = null;
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
       const detailRes = await fetchJson(baseUrl, `/api/runs/${encodeURIComponent(runId)}`);
-      assert.equal(detailRes.status, 200);
-      const r = detailRes.json.run;
-      if (r.progressPct > 0 && r.progressPct < 100) {
-        sawIntermediate = true;
-      }
-      if (r.status === "completed" || r.status === "failed") {
-        finalDetail = detailRes.json;
-        break;
+      if (detailRes.status === 200 && detailRes.json && detailRes.json.run) {
+        const r = detailRes.json.run;
+        if (r.progressPct > 0 && r.progressPct < 100) {
+          sawIntermediate = true;
+        }
+        if (r.status === "completed" || r.status === "failed") {
+          finalDetail = detailRes.json;
+          break;
+        }
       }
       await sleep(45);
     }
+    const trainExitCode = await trainExitPromise;
+    assert.equal(trainExitCode, 0, `External CLI training exited with code ${trainExitCode}`);
 
     assert.ok(finalDetail, "Training run did not finish within timeout");
     assert.equal(finalDetail.run.status, "completed", `Run failed: ${finalDetail.run.error}`);
@@ -847,38 +882,12 @@ async function main() {
     assert.equal(extDetail.json.run.bestReward, 7.2);
     assert.equal(extDetail.json.run.maxSpeedKmh, 155);
 
-    // 9. Stop running job cleanly
-    const longStart = await fetchJson(baseUrl, "/api/runs/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        team: "stop-test",
-        steps: 100000,
-        envs: 2,
-        evalSteps: 32,
-        stepDelayMs: 120,
-      }),
-    });
-    assert.equal(longStart.status, 201);
-    const stopId = longStart.json.runId;
-    await sleep(150);
-    const stopRes = await fetchJson(baseUrl, `/api/runs/${encodeURIComponent(stopId)}/stop`, {
+    // 9. Monitor-only enforcement on POST /api/runs/:id/stop
+    const blockedStop = await fetchJson(baseUrl, `/api/runs/${encodeURIComponent(runId)}/stop`, {
       method: "POST",
     });
-    assert.equal(stopRes.status, 200);
-    assert.equal(stopRes.json.stopping, true);
-
-    let stoppedStatus = null;
-    const stopDeadline = Date.now() + 8000;
-    while (Date.now() < stopDeadline) {
-      const d = await fetchJson(baseUrl, `/api/runs/${encodeURIComponent(stopId)}`);
-      if (d.json && d.json.run && d.json.run.status === "stopped") {
-        stoppedStatus = d.json.run.status;
-        break;
-      }
-      await sleep(50);
-    }
-    assert.equal(stoppedStatus, "stopped", "Stopped training run did not transition to status=stopped");
+    assert.equal(blockedStop.status, 403, `POST /api/runs/:id/stop must be blocked (403), got ${blockedStop.status}`);
+    assert.equal(blockedStop.json.code, "MONITOR_ONLY");
 
     // 10. Task 1: Persistent local config (.rekart-arena.local.json), precedence chain & restart reload
     const cfgSandbox = path.join(tmpDir, "cfg-sandbox");
@@ -1002,13 +1011,10 @@ async function main() {
           packDir: packFromConfig,
           artDir: artFromConfig,
           persist: true,
-          defaults: { team: "persisted-team", trackId: "village_R01", kartId: "cottonX", sampler: "grid_2d", envs: 6, steps: 2048 },
         }),
       });
       assert.equal(pRes.status, 200, `Persist config failed: ${pRes.text}`);
       assert.equal(pRes.json.persisted, true);
-      assert.equal(pRes.json.defaults.team, "persisted-team");
-      assert.equal(pRes.json.defaults.sampler, "grid_2d");
       assert.ok(fs.existsSync(persistCfgPath), "Persisted .rekart-arena.local.json must exist on disk");
     } finally {
       await srv1.closeAll();
@@ -1017,8 +1023,6 @@ async function main() {
     const reloaded = resolveLocalEnvironment({ cli: {}, env: {}, cwd: cfgSandbox, configPath: persistCfgPath });
     assert.equal(reloaded.packDir, packFromConfig);
     assert.equal(reloaded.artDir, artFromConfig);
-    assert.equal(reloaded.defaults.team, "persisted-team");
-    assert.equal(reloaded.defaults.sampler, "grid_2d");
     const srv2 = createDashboardServer({
       runsDir: reloaded.runsDir,
       replaysDir: reloaded.replaysDir,
@@ -1038,8 +1042,6 @@ async function main() {
       assert.equal(cfgAfterRestart.status, 200);
       assert.equal(cfgAfterRestart.json.packDir, packFromConfig);
       assert.equal(cfgAfterRestart.json.artDir, artFromConfig);
-      assert.equal(cfgAfterRestart.json.defaults.team, "persisted-team");
-      assert.equal(cfgAfterRestart.json.defaults.steps, 2048);
       assert.equal(cfgAfterRestart.json.sources.packDir, "config");
       assert.equal(cfgAfterRestart.json.sources.artDir, "config");
     } finally {
@@ -1211,6 +1213,21 @@ async function main() {
     assert.ok(viewerSrc.includes("DEFAULT_SUN_INTENSITY = 2.0"), "Viewer default sun intensity must be 2.0");
     assert.ok(viewerSrc.includes("DEFAULT_AMBIENT_INTENSITY = 0.35"), "Viewer default ambient intensity must be 0.35");
 
+    // Rendering performance & quality invariants (batching, on-demand rAF, hardware GPU quality preserved)
+    assert.ok(viewerSrc.includes("antialias: options.antialias !== undefined ? Boolean(options.antialias) : true"), "Hardware GPU viewer must preserve default antialias: true");
+    assert.ok(viewerSrc.includes("new THREE.MeshLambertMaterial("), "Track meshes should use MeshLambertMaterial on hardware GPUs");
+    assert.ok(viewerSrc.includes("track_batch_"), "Track KTRK submeshes must be batched per material");
+    assert.ok(viewerSrc.includes("collision_wire_merged"), "Collidable wireframe meshes must be merged into a single batch");
+    assert.ok(viewerSrc.includes("if (!this._isVisible) return true;"), "On-demand render loop must stay paused while viewport is scrolled out of view");
+    assert.ok(viewerSrc.includes("this._softwareRenderer ? this._renderIntervalMs : 0"), "Hardware GPUs must not be artificially capped below native rAF cadence");
+    const mergeIdxStart = viewerSrc.indexOf("const buildMergedGeometry");
+    const mergeSnippet = viewerSrc.slice(mergeIdxStart, mergeIdxStart + 1200);
+    assert.ok(
+      mergeSnippet.indexOf("geo.setIndex(") !== -1 &&
+        mergeSnippet.indexOf("geo.computeVertexNormals()") > mergeSnippet.indexOf("geo.setIndex("),
+      "Merged BufferGeometry must call setIndex() before computeVertexNormals()"
+    );
+
     // Optional real unpacked kart verification when caller supplies REKART_ARENA_TEST_ART_DIR
     const optTestArtDir = String(process.env.REKART_ARENA_TEST_ART_DIR || "").trim();
     if (optTestArtDir && fs.existsSync(path.join(optTestArtDir, "kart_", "cottonX", "model.1s"))) {
@@ -1227,7 +1244,7 @@ async function main() {
     }
 
     console.log(
-      `PASS arena/dashboard (live progress=${sawIntermediate ? "mid-run+100%" : "100%"}, sampler=lidar_1d, verify=OK [688 MACs], replays=tt+battle+ghost+ksv-import, art-bridge=OK, local-config=OK, layout-css=OK, normals-ccw=OK, external_jsonl=OK, stop=OK)`
+      `PASS arena/dashboard (monitor-only=OK, live progress=${sawIntermediate ? "mid-run+100%" : "100%"}, sampler=lidar_1d, verify=OK [688 MACs], replays=tt+battle+ghost+ksv-import, art-bridge=OK, local-config=OK, layout-css=OK, normals-ccw=OK, viewer-perf=OK, external_jsonl=OK)`
     );
   } finally {
     await handle.closeAll();

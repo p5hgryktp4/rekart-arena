@@ -10,7 +10,7 @@
  *   rekart-arena gpu-install   [args...] -> Download & SHA-256 verify prebuilt GPU accelerator binaries (Metal/CUDA)
  *   rekart-arena train     [args...] -> Zero-dependency starter policy trainer (exports verified submission)
  *   rekart-arena bc        [args...] -> Extract .ksvx BC dataset (.npz) & optional zero-PyTorch JS BC trainer
- *   rekart-arena dashboard [args...] -> Local Training Control Panel (http://127.0.0.1:4180/)
+ *   rekart-arena dashboard [args...] -> Local Training Monitor & 3D Replay Studio (http://127.0.0.1:4180/)
  *   rekart-arena replay       [args...] -> Record AI replay (.ksvx) or import .ksvx/.ksv & open Local Replay Studio
  *   rekart-arena compare-ksvx [args...] -> Compare .ksvx telemetry across Official Client / ReKart / external engines
  *   rekart-arena prepare   [args...] -> Assemble submission dir from sampler + model.onnx (alias: scaffold)
@@ -70,7 +70,7 @@ Commands:
   gpu-install   Install & SHA-256 verify prebuilt closed-source GPU accelerator binaries (Metal / CUDA)
   train      Run zero-dependency starter RL training on local rekart_phys.wasm and export submission
   bc         Extract .npz dataset from .ksvx replays & optional zero-PyTorch BC training + ONNX export
-  dashboard  Launch local browser Training Control Panel (progress bar, curves, start/stop & verify)
+  dashboard  Launch local browser Training Monitor (read-only telemetry, curves, verify & 3D Replay)
   replay       Record AI replay (.ksvx) or import .ksvx / .ksv and launch Local Replay Studio
   compare-ksvx Evaluate .ksvx telemetry against ReKart or external physics engines (ghost .ksvx output)
   ksvx-pack    Losslessly pack/unpack .ksvx between KXB1 binary and UTF-8 JSON (--verify for 0-ULP check)

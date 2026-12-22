@@ -906,24 +906,6 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       const packDir = ($("replayPackInput") && $("replayPackInput").value.trim()) || "";
       const artDir = ($("replayArtInput") && $("replayArtInput").value.trim()) || "";
       const payload = { packDir, artDir, persist: Boolean(persist) };
-      if (persist) {
-        const teamEl = $("teamInput");
-        const samplerEl = $("samplerSelect");
-        const stepsEl = $("stepsInput");
-        const envsEl = $("envsInput");
-        const kartEl = $("kartInput");
-        const trackEl = $("trackInput");
-        if (teamEl || samplerEl || stepsEl || envsEl || kartEl || trackEl) {
-          payload.defaults = {
-            team: teamEl ? teamEl.value.trim() : undefined,
-            sampler: samplerEl ? samplerEl.value : undefined,
-            steps: stepsEl ? Number(stepsEl.value) : undefined,
-            envs: envsEl ? Number(envsEl.value) : undefined,
-            kartId: kartEl ? kartEl.value.trim() : undefined,
-            trackId: trackEl ? trackEl.value.trim() : undefined,
-          };
-        }
-      }
       const res = await fetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -932,9 +914,6 @@ export function createReplayWorkbench({ getLocale = () => "en" } = {}) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       configData = data;
-      if (typeof window.__rekartApplyTrainDefaults === "function") {
-        window.__rekartApplyTrainDefaults(data);
-      }
       renderArtConfigStatus();
       populateAssetSelectors();
       renderRacerRows();

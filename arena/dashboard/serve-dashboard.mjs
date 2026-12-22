@@ -1,20 +1,19 @@
 #!/usr/bin/env node
 /*
- * ReKart Arena — Local Training Control Panel & 3D Replay Studio Server (`rekart-arena dashboard`)
+ * ReKart Arena — Local Training Monitor & 3D Replay Studio Server (`rekart-arena dashboard`)
  *
  * Zero-dependency browser UI + JSON/Binary API for competitors and AI coding assistants:
- *   1. Launch & monitor starter RL training directly on local `rekart_phys.wasm`
- *      (with pluggable samplers: minimal_state, lidar_1d, waypoints_ego, grid_2d)
- *   2. Visualize external Python/PyTorch training runs writing `metrics.jsonl`
- *   3. Trigger one-click `rekart-arena verify` pre-flight checks
- *   4. Watch 3D single-car TT, 2–8 AI battle, ghost comparisons, and imported `.ksv` replays
+ *   1. Monitor local training runs (`rekart-arena train` or external Python/PyTorch scripts
+ *      writing `metrics.jsonl`) in read-only mode — manual training launch & parameter editing
+ *      from the web UI are disabled so training is operated through AI assistants / CLI
+ *   2. Trigger one-click `rekart-arena verify` pre-flight checks on exported submissions
+ *   3. Watch 3D single-car TT, 2–8 AI battle, ghost comparisons, and imported `.ksvx` / `.ksv` replays
  *      using the competitor's own local unpacked official art on demand (zero keys or commercial
  *      assets shipped in this repository)
  *
  * Zero external npm dependencies; Node.js built-ins + local ESM modules only.
  */
 
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -22,7 +21,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   ARENA_PHYSICS_STEP_DT_MS,
-  ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
@@ -59,14 +57,16 @@ import {
   recordReplay,
 } from "./replay-runner.mjs";
 import { isKsvxBinary } from "../verify-physics/ksvx-codec.mjs";
-import { TRAINING_STATUS_SCHEMA, createDefaultRunId } from "./train-starter.mjs";
+import { TRAINING_STATUS_SCHEMA } from "./train-starter.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
-const TRAIN_SCRIPT_PATH = path.resolve(__dirname, "train-starter.mjs");
 const BANNED_KARTS_PATH = path.resolve(__dirname, "..", "byoa", "banned-karts.json");
 const STARTER_RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
+
+const MONITOR_ONLY_ERROR =
+  "Training dashboard is monitor-only: manual training launch and parameter adjustments are disabled. Operate training via your AI coding assistant or local CLI.";
 
 const STATIC_ESM_WHITELIST = Object.freeze({
   "/vendor/three.module.js": path.resolve(REPO_ROOT, "WebClient", "public", "vendor", "three.module.js"),
@@ -197,7 +197,7 @@ function computeStatusFromMetrics(runId, runDir, metrics) {
   };
 }
 
-function readRunDetail(runsDir, runId, activeRuns) {
+function readRunDetail(runsDir, runId) {
   const runDir = path.join(runsDir, runId);
   if (!fs.existsSync(runDir) || !fs.statSync(runDir).isDirectory()) return null;
 
@@ -236,8 +236,7 @@ function readRunDetail(runsDir, runId, activeRuns) {
     }
   }
 
-  const managed = activeRuns.has(runId);
-  status.managedActive = managed;
+  status.managedActive = false;
   const subDir = status.submissionDir || path.join(runDir, "submission");
   status.submissionReady = fs.existsSync(path.join(subDir, "manifest.json"));
   if (status.submissionReady) {
@@ -265,13 +264,13 @@ function readRunDetail(runsDir, runId, activeRuns) {
   };
 }
 
-function listAllRuns(runsDir, activeRuns) {
+function listAllRuns(runsDir) {
   if (!fs.existsSync(runsDir)) return [];
   const entries = fs.readdirSync(runsDir, { withFileTypes: true });
   const runs = [];
   for (const ent of entries) {
     if (!ent.isDirectory() || !isValidRunId(ent.name)) continue;
-    const detail = readRunDetail(runsDir, ent.name, activeRuns);
+    const detail = readRunDetail(runsDir, ent.name);
     if (detail) {
       runs.push({
         ...detail.run,
@@ -289,7 +288,7 @@ function listAllRuns(runsDir, activeRuns) {
   return runs;
 }
 
-function listDiscoverableSubmissions(runsDir, activeRuns) {
+function listDiscoverableSubmissions(runsDir) {
   const out = [];
   if (fs.existsSync(path.join(STARTER_RULE_BOT_DIR, "manifest.json"))) {
     const manifest = readJsonSafe(path.join(STARTER_RULE_BOT_DIR, "manifest.json"));
@@ -301,7 +300,7 @@ function listDiscoverableSubmissions(runsDir, activeRuns) {
       team: (manifest && manifest.team) || "starter-rule-bot",
     });
   }
-  const runs = listAllRuns(runsDir, activeRuns);
+  const runs = listAllRuns(runsDir);
   for (const r of runs) {
     if (!r.submissionReady || !r.submissionDir) continue;
     out.push({
@@ -373,7 +372,7 @@ function renderDashboardHtml(runsDir) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ReKart Arena · Local Training Control Panel</title>
+  <title>ReKart Arena · Local Training Monitor</title>
   <style>
     :root {
       --bg: #f6f8fb;
@@ -850,14 +849,68 @@ function renderDashboardHtml(runsDir) {
       min-width: 30px;
       text-align: right;
     }
+    .monitor-banner {
+      grid-column: 1 / -1;
+      background: linear-gradient(135deg, #fffbeb 0%, #eff6ff 100%);
+      border: 1.5px solid #f59e0b;
+      border-left: 5px solid #d97706;
+      border-radius: 12px;
+      padding: 14px 18px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      box-shadow: 0 2px 8px rgba(217, 119, 6, 0.08);
+    }
+    .monitor-banner-main { min-width: 0; flex: 1; }
+    .monitor-banner-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+    }
+    .monitor-banner-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #f59e0b;
+      white-space: nowrap;
+    }
+    .monitor-banner-title {
+      font-size: 15px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .monitor-banner-desc {
+      margin: 0;
+      font-size: 13px;
+      color: #334155;
+      line-height: 1.55;
+    }
+    .monitor-banner-desc strong { color: #0f172a; }
+    .monitor-banner-desc code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(15, 23, 42, 0.06);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="header-left">
-      <div class="brand"><span class="brand-dot"></span><span id="brandTitle">ReKart Arena · Local Training Control Panel</span></div>
+      <div class="brand"><span class="brand-dot"></span><span id="brandTitle">ReKart Arena · Local Training Monitor</span></div>
       <div class="tab-switch" id="dashboardTabSwitch" role="tablist">
-        <button type="button" class="tab-btn active" data-tab="train" role="tab" aria-selected="true" data-i18n="tabTrain">Training</button>
+        <button type="button" class="tab-btn active" data-tab="train" role="tab" aria-selected="true" data-i18n="tabTrain">Training Monitor</button>
         <button type="button" class="tab-btn" data-tab="replay" role="tab" aria-selected="false" data-i18n="tabReplay">3D Replay</button>
       </div>
     </div>
@@ -872,60 +925,24 @@ function renderDashboardHtml(runsDir) {
   </header>
 
   <main>
-    <!-- TAB 1: TRAINING CONTROL PANEL -->
+    <!-- TAB 1: TRAINING MONITOR (READ-ONLY; AI-OPERATED TRAINING) -->
     <div id="trainTabView" class="tab-pane active">
+      <div id="monitorOnlyNotice" class="monitor-banner" role="status" aria-live="polite">
+        <div class="monitor-banner-main">
+          <div class="monitor-banner-head">
+            <span class="monitor-banner-badge" data-i18n="monitorBadge">Monitor Only · AI Operated</span>
+            <span class="monitor-banner-title" data-i18n="monitorTitle">This page only monitors training — operate training via your AI assistant</span>
+          </div>
+          <p class="monitor-banner-desc" id="monitorOnlyDesc">
+            Manual training launch and hyperparameter edits are disabled here. Ask your <strong>AI coding assistant</strong> (or run CLI/Python scripts) to start, tune, and stop training; runs writing to <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> appear automatically with live curves and 3D replays.
+          </p>
+        </div>
+      </div>
+
       <aside>
         <section class="card">
-          <h2 data-i18n="newRunTitle">Start Local Training</h2>
-          <form id="startForm">
-            <div class="field">
-              <label for="teamInput" data-i18n="labelTeam">Team ID (team)</label>
-              <input id="teamInput" name="team" value="starter-team" required />
-            </div>
-            <div class="field">
-              <label for="samplerSelect" data-i18n="labelSampler">Sampler Preset</label>
-              <select id="samplerSelect" name="sampler">
-                <option value="minimal_state">minimal_state (16D · Kinematics)</option>
-                <option value="lidar_1d">lidar_1d (36D · 15-Ray Lidar)</option>
-                <option value="waypoints_ego">waypoints_ego (32D · Ego Waypoints)</option>
-                <option value="grid_2d">grid_2d (242D · 2D Occupancy Grid)</option>
-              </select>
-            </div>
-            <div class="row-2">
-              <div class="field">
-                <label for="stepsInput" data-i18n="labelSteps">Target Steps</label>
-                <input id="stepsInput" name="steps" type="number" min="128" max="2000000" step="256" value="4096" />
-              </div>
-              <div class="field">
-                <label for="envsInput" data-i18n="labelEnvs">Parallel Envs</label>
-                <input id="envsInput" name="envs" type="number" min="2" max="32" value="4" />
-              </div>
-            </div>
-            <div class="row-2">
-              <div class="field">
-                <label for="evalStepsInput" data-i18n="labelEvalSteps">Eval Steps</label>
-                <input id="evalStepsInput" name="evalSteps" type="number" min="16" max="1024" value="128" />
-              </div>
-              <div class="field">
-                <label for="kartInput" data-i18n="labelKart">Kart ID</label>
-                <input id="kartInput" name="kartId" value="demo_kart" />
-              </div>
-            </div>
-            <div class="field">
-              <label for="packInput" data-i18n="labelPack">BYOA Pack Dir (leave blank for built-in demo)</label>
-              <input id="packInput" name="packDir" placeholder="./.rekart-arena-cache" />
-            </div>
-            <div class="field">
-              <label for="trackInput" data-i18n="labelTrack">Track ID (optional)</label>
-              <input id="trackInput" name="trackId" placeholder="village_R01" />
-            </div>
-            <button id="startBtn" type="submit" class="btn btn-primary" data-i18n="startBtn">Start Training</button>
-          </form>
-        </section>
-
-        <section class="card">
           <h2><span data-i18n="runsTitle">Training Runs</span> <span id="runsCount" class="header-meta">0</span></h2>
-          <div id="runsList" class="run-list"><div class="empty" data-i18n="noRuns">No training runs yet. Click above to start your first run.</div></div>
+          <div id="runsList" class="run-list"><div class="empty" data-i18n="noRuns">No training runs yet. Ask your AI assistant to start training and write metrics to .rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl.</div></div>
         </section>
       </aside>
 
@@ -970,7 +987,6 @@ function renderDashboardHtml(runsDir) {
           </div>
 
           <div class="actions-bar">
-            <button id="stopBtn" class="btn btn-danger" disabled data-i18n="stopBtn">Stop</button>
             <button id="verifyBtn" class="btn btn-success" disabled data-i18n="verifyBtn">Run Local Verify</button>
             <button id="watchReplayBtn" class="btn btn-accent" disabled data-i18n="watchReplayBtn">Watch 3D Replay</button>
           </div>
@@ -1239,28 +1255,20 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
     const I18N = {
       zh: {
         htmlLang: "zh-CN",
-        docTitle: "ReKart Arena · 本地训练控制面板",
-        brandTitle: "ReKart Arena · 本地训练控制面板",
-        tabTrain: "训练监控",
+        docTitle: "ReKart Arena · 本地训练监测面板",
+        brandTitle: "ReKart Arena · 本地训练监测面板",
+        tabTrain: "训练监测",
         tabReplay: "3D 回放",
-        newRunTitle: "启动本地训练",
-        labelTeam: "队伍标识 (team)",
-        labelSampler: "采样策略预设",
-        labelSteps: "目标步数",
-        labelEnvs: "并行环境数",
-        labelEvalSteps: "单轮步数",
-        labelKart: "车型 ID",
-        labelPack: "BYOA 赛道包目录（留空使用内置演示赛道）",
-        labelTrack: "赛道 ID（可选）",
-        startBtn: "开始训练",
+        monitorBadge: "仅限监测 · AI 操作训练",
+        monitorTitle: "当前页面只能用于监测训练，请通过 AI 助手来操作训练",
+        monitorOnlyDesc: "本页面已禁止手动开始训练或调整训练参数。请直接让你的 <strong>AI 编程助手</strong>（或本地 CLI / Python 脚本）负责启动、调参与管理训练；训练日志写入 <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> 后，本监测面板将自动实时刷新进度、曲线与 3D 回放。",
         runsTitle: "训练记录",
-        noRuns: "暂无训练记录，点击上方按钮开始第一次训练。",
+        noRuns: "暂无训练记录。请让你的 AI 助手启动训练并写入 .rekart-arena-runs/<run_id>/metrics.jsonl，本页会自动发现并实时监测。",
         noSelected: "未选择训练任务",
         statRewardLabel: "奖励 (Reward / Best)",
         statSpeedLabel: "速度 (Avg / Max km/h)",
         statThroughputLabel: "模拟吞吐",
         statSubmissionLabel: "产物与预检",
-        stopBtn: "停止训练",
         verifyBtn: "一键本地校验",
         verifyingBtn: "正在校验…",
         watchReplayBtn: "观看 3D 回放",
@@ -1273,38 +1281,29 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         waitingIter: "等待首轮迭代完成…",
         noChartData: "暂无曲线数据",
         externalTitle: "接入自定义 Python / PyTorch 训练脚本 (metrics.jsonl)",
-        externalDesc: "任意外部训练脚本（如 PyTorch PPO / BC）只需向 <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> 追加一行 JSON，控制面板即可自动发现并实时绘制进度条与曲线：",
+        externalDesc: "任意外部训练脚本（如 PyTorch PPO / BC）只需向 <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> 追加一行 JSON，监测面板即可自动发现并实时绘制进度条与曲线：",
         status: { running: "运行中", completed: "已完成", stopped: "已停止", failed: "失败", idle: "空闲" },
         verifyState: { failed: "失败", ready: "已导出", stopped: "已停止", training: "训练中" },
         errPrefix: "训练失败: ",
-        startFailPrefix: "启动失败: ",
         verifyPassPrefix: "本地预检 PASS",
         verifyFailPrefix: "本地预检 FAIL",
       },
       en: {
         htmlLang: "en",
-        docTitle: "ReKart Arena · Local Training Control Panel",
-        brandTitle: "ReKart Arena · Local Training Control Panel",
-        tabTrain: "Training",
+        docTitle: "ReKart Arena · Local Training Monitor",
+        brandTitle: "ReKart Arena · Local Training Monitor",
+        tabTrain: "Training Monitor",
         tabReplay: "3D Replay",
-        newRunTitle: "Start Local Training",
-        labelTeam: "Team ID (team)",
-        labelSampler: "Sampler Preset",
-        labelSteps: "Target Steps",
-        labelEnvs: "Parallel Envs",
-        labelEvalSteps: "Eval Steps",
-        labelKart: "Kart ID",
-        labelPack: "BYOA Pack Dir (blank for built-in demo)",
-        labelTrack: "Track ID (optional)",
-        startBtn: "Start Training",
+        monitorBadge: "Monitor Only · AI Operated",
+        monitorTitle: "This page only monitors training — operate training via your AI assistant",
+        monitorOnlyDesc: "Manual training launch and parameter editing are disabled in this panel. Ask your <strong>AI coding assistant</strong> (or run local CLI / Python training scripts) to start, tune, and manage runs; anything written to <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code> is discovered and plotted live.",
         runsTitle: "Training Runs",
-        noRuns: "No training runs yet. Click above to start your first run.",
+        noRuns: "No training runs yet. Ask your AI assistant to start training and write telemetry to .rekart-arena-runs/<run_id>/metrics.jsonl.",
         noSelected: "No run selected",
         statRewardLabel: "Reward / Best",
         statSpeedLabel: "Speed (Avg / Max km/h)",
         statThroughputLabel: "Throughput",
         statSubmissionLabel: "Submission & Verify",
-        stopBtn: "Stop",
         verifyBtn: "Run Local Verify",
         verifyingBtn: "Verifying…",
         watchReplayBtn: "Watch 3D Replay",
@@ -1321,34 +1320,25 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         status: { running: "Running", completed: "Completed", stopped: "Stopped", failed: "Failed", idle: "Idle" },
         verifyState: { failed: "Failed", ready: "Exported", stopped: "Stopped", training: "Training" },
         errPrefix: "Training failed: ",
-        startFailPrefix: "Failed to start: ",
         verifyPassPrefix: "Pre-flight verify PASS",
         verifyFailPrefix: "Pre-flight verify FAIL",
       },
       ko: {
         htmlLang: "ko",
-        docTitle: "ReKart Arena · 로컬 학습 제어판",
-        brandTitle: "ReKart Arena · 로컬 학습 제어판",
+        docTitle: "ReKart Arena · 로컬 학습 모니터",
+        brandTitle: "ReKart Arena · 로컬 학습 모니터",
         tabTrain: "학습 모니터",
         tabReplay: "3D 리플레이",
-        newRunTitle: "로컬 학습 시작",
-        labelTeam: "팀 식별자 (team)",
-        labelSampler: "샘플러 프리셋",
-        labelSteps: "목표 스텝",
-        labelEnvs: "병렬 환경 수",
-        labelEvalSteps: "평가 스텝",
-        labelKart: "카트 ID",
-        labelPack: "BYOA 트랙 팩 경로 (비워두면 데모 트랙)",
-        labelTrack: "트랙 ID (선택)",
-        startBtn: "학습 시작",
+        monitorBadge: "모니터링 전용 · AI 실행",
+        monitorTitle: "이 페이지는 학습 모니터링 전용입니다 — AI를 통해 학습을 실행하세요",
+        monitorOnlyDesc: "이 패널에서는 수동 학습 시작 및 파라미터 조정이 비활성화되어 있습니다. <strong>AI 코딩 어시스턴트</strong>(또는 로컬 CLI / Python 학습 스크립트)를 통해 학습을 시작하고 조정하면 <code>.rekart-arena-runs/&lt;run_id&gt;/metrics.jsonl</code>을 자동 감지해 실시간 그래프와 3D 리플레이를 표시합니다.",
         runsTitle: "학습 기록",
-        noRuns: "학습 기록이 없습니다. 위 버튼을 눌러 첫 학습을 시작하세요.",
+        noRuns: "학습 기록이 없습니다. AI 어시스턴트로 학습을 실행해 .rekart-arena-runs/<run_id>/metrics.jsonl에 로그를 기록하면 자동으로 표시됩니다.",
         noSelected: "선택된 학습 없음",
         statRewardLabel: "보상 (Reward / Best)",
         statSpeedLabel: "속도 (Avg / Max km/h)",
         statThroughputLabel: "시뮬레이션 처리량",
         statSubmissionLabel: "제출물 및 검증",
-        stopBtn: "학습 중지",
         verifyBtn: "로컬 검증 실행",
         verifyingBtn: "검증 중…",
         watchReplayBtn: "3D 리플레이 보기",
@@ -1365,7 +1355,6 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         status: { running: "실행 중", completed: "완료", stopped: "중지됨", failed: "실패", idle: "대기" },
         verifyState: { failed: "실패", ready: "내보내기 완료", stopped: "중지됨", training: "학습 중" },
         errPrefix: "학습 실패: ",
-        startFailPrefix: "시작 실패: ",
         verifyPassPrefix: "로컬 검증 PASS",
         verifyFailPrefix: "로컬 검증 FAIL",
       },
@@ -1432,6 +1421,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       document.documentElement.lang = d.htmlLang;
       document.title = d.docTitle;
       document.getElementById("brandTitle").textContent = d.brandTitle;
+      document.getElementById("monitorOnlyDesc").innerHTML = d.monitorOnlyDesc;
       document.getElementById("externalDesc").innerHTML = d.externalDesc;
       document.querySelectorAll("[data-i18n]").forEach((el) => {
         const key = el.getAttribute("data-i18n");
@@ -1594,7 +1584,6 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
         verifyBox.style.display = "none";
       }
 
-      document.getElementById("stopBtn").disabled = !(r.managedActive && (r.status === "running" || r.status === "starting"));
       document.getElementById("verifyBtn").disabled = !r.submissionReady || state.verifying;
 
       const replayTargetId = r.bestReplayPublicId || r.latestReplayPublicId || null;
@@ -1668,46 +1657,6 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       renderDetail();
     }
 
-    document.getElementById("startForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("startBtn");
-      btn.disabled = true;
-      try {
-        const fd = new FormData(e.target);
-        const payload = {
-          team: fd.get("team"),
-          sampler: String(fd.get("sampler") || "minimal_state").trim() || "minimal_state",
-          steps: Number(fd.get("steps")),
-          envs: Number(fd.get("envs")),
-          evalSteps: Number(fd.get("evalSteps")),
-          kartId: fd.get("kartId"),
-          packDir: String(fd.get("packDir") || "").trim() || null,
-          trackId: String(fd.get("trackId") || "").trim() || null,
-        };
-        const res = await fetch("/api/runs/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to start");
-        state.selectedRunId = data.runId;
-        await refreshRuns();
-        await refreshDetail();
-      } catch (err) {
-        alert(t().startFailPrefix + err.message);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    document.getElementById("stopBtn").addEventListener("click", async () => {
-      if (!state.selectedRunId) return;
-      await fetch("/api/runs/" + encodeURIComponent(state.selectedRunId) + "/stop", { method: "POST" });
-      await refreshRuns();
-      await refreshDetail();
-    });
-
     document.getElementById("verifyBtn").addEventListener("click", async () => {
       if (!state.selectedRunId) return;
       const btn = document.getElementById("verifyBtn");
@@ -1730,48 +1679,7 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
       if (replayId) switchTab("replay", { replayId });
     });
 
-    const touchedStartFields = new Set();
-    for (const fid of ["teamInput", "samplerSelect", "stepsInput", "envsInput", "kartInput", "packInput", "trackInput"]) {
-      const el = document.getElementById(fid);
-      if (el) {
-        el.addEventListener("input", () => touchedStartFields.add(fid));
-        el.addEventListener("change", () => touchedStartFields.add(fid));
-      }
-    }
-
-    function applyConfigToTrainForm(cfg) {
-      if (!cfg) return;
-      const d = cfg.defaults || {};
-      const setIfUntouched = (id, val) => {
-        if (touchedStartFields.has(id)) return;
-        const el = document.getElementById(id);
-        if (!el || document.activeElement === el) return;
-        if (val !== undefined && val !== null && String(val) !== "") {
-          el.value = String(val);
-        }
-      };
-      setIfUntouched("teamInput", d.team);
-      setIfUntouched("samplerSelect", d.sampler);
-      setIfUntouched("stepsInput", d.steps);
-      setIfUntouched("envsInput", d.envs);
-      setIfUntouched("kartInput", d.kartId);
-      setIfUntouched("trackInput", d.trackId);
-      setIfUntouched("packInput", cfg.packDir);
-    }
-
-    window.__rekartApplyTrainDefaults = applyConfigToTrainForm;
-
-    async function loadInitialConfig() {
-      try {
-        const res = await fetch("/api/config");
-        if (!res.ok) return;
-        const cfg = await res.json();
-        applyConfigToTrainForm(cfg);
-      } catch {}
-    }
-
     applyStaticLocale();
-    loadInitialConfig();
 
     // Honor initial ?tab=replay&replay=<id> or ?debug=... deep-link
     const initQs = new URLSearchParams(window.location.search);
@@ -1837,7 +1745,6 @@ export function createDashboardServer({
     startupWarnings: Array.isArray(warnings) ? [...warnings] : (diskCfg.error ? [diskCfg.error] : []),
   };
 
-  const activeRuns = new Map();
   let bannedKartsCache = null;
 
   function loadBannedKarts() {
@@ -1872,6 +1779,7 @@ export function createDashboardServer({
     const combinedWarnings = [...new Set([...config.startupWarnings, ...liveWarnings])];
     return {
       ok: true,
+      monitorOnly: true,
       runsDir: resolvedRunsDir,
       replaysDir: resolvedReplaysDir,
       packDir: config.packDir,
@@ -1891,7 +1799,7 @@ export function createDashboardServer({
         packDir: config.packDir,
         artDir: artInfo.available ? artInfo.artDir : null,
       }),
-      submissions: listDiscoverableSubmissions(resolvedRunsDir, activeRuns),
+      submissions: listDiscoverableSubmissions(resolvedRunsDir),
     };
   }
 
@@ -1909,103 +1817,6 @@ export function createDashboardServer({
       artDir: artInfo.available ? artInfo.artDir : null,
       artInfo,
     };
-  }
-
-  function spawnTrainingRun(body) {
-    const team = String(body.team || "starter-team").trim() || "starter-team";
-    const sampler = String(body.sampler || "minimal_state").trim() || "minimal_state";
-    const steps = Math.max(64, Math.min(2_000_000, Math.trunc(Number(body.steps) || 4096)));
-    const envs = Math.max(2, Math.min(32, Math.trunc(Number(body.envs) || 4)));
-    const defaultEvalSteps = arenaDurationMsToSteps(2048, ARENA_STEP_DT_MS);
-    const evalSteps = Math.max(16, Math.min(1024, Math.trunc(Number(body.evalSteps) || defaultEvalSteps)));
-    const seed = Number.isFinite(Number(body.seed)) ? Math.trunc(Number(body.seed)) : 42;
-    const stepDelayMs = Math.max(0, Math.min(5000, Math.trunc(Number(body.stepDelayMs) || 0)));
-    const kartId = String(body.kartId || "demo_kart").trim() || "demo_kart";
-    const reqPackDir = body.packDir ? path.resolve(String(body.packDir)) : null;
-    const trackId = body.trackId ? String(body.trackId).trim() : null;
-    const runId = body.runId && isValidRunId(String(body.runId))
-      ? String(body.runId)
-      : createDefaultRunId(team);
-
-    const runDir = path.join(resolvedRunsDir, runId);
-    fs.mkdirSync(runDir, { recursive: true });
-    const nowIso = new Date().toISOString();
-    const initialStatus = {
-      schema: TRAINING_STATUS_SCHEMA,
-      runId,
-      team,
-      engineId: "rekart_phys",
-      trackId: trackId || "arena_verify_track",
-      kartId,
-      packDir: reqPackDir,
-      samplerPreset: sampler,
-      status: "starting",
-      startedAt: nowIso,
-      updatedAt: nowIso,
-      finishedAt: null,
-      elapsedMs: 0,
-      currentStep: 0,
-      targetSteps: steps,
-      progressPct: 0,
-      iteration: 0,
-      totalIterations: Math.max(1, Math.ceil(steps / (envs * evalSteps))),
-      numEnvs: envs,
-      evalSteps,
-      stepsPerSec: 0,
-      latestReward: 0,
-      bestReward: null,
-      avgSpeedKmh: 0,
-      maxSpeedKmh: 0,
-      submissionDir: null,
-      error: null,
-    };
-    fs.writeFileSync(path.join(runDir, "status.json"), JSON.stringify(initialStatus, null, 2) + "\n", "utf8");
-
-    const cliArgs = [
-      TRAIN_SCRIPT_PATH,
-      "--team", team,
-      "--sampler", sampler,
-      "--steps", String(steps),
-      "--envs", String(envs),
-      "--eval-steps", String(evalSteps),
-      "--seed", String(seed),
-      "--kart-id", kartId,
-      "--runs-dir", resolvedRunsDir,
-      "--run-id", runId,
-    ];
-    if (reqPackDir) cliArgs.push("--pack", reqPackDir);
-    if (trackId) cliArgs.push("--track", trackId);
-    if (stepDelayMs > 0) cliArgs.push("--step-delay-ms", String(stepDelayMs));
-
-    const child = spawn(process.execPath, cliArgs, {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const stderrChunks = [];
-    child.stderr.on("data", (chunk) => {
-      if (stderrChunks.length < 20) stderrChunks.push(chunk.toString("utf8"));
-    });
-
-    const entry = { child, startedAt: nowIso, stopRequested: false };
-    activeRuns.set(runId, entry);
-
-    child.once("close", (code, signal) => {
-      activeRuns.delete(runId);
-      const stPath = path.join(runDir, "status.json");
-      const current = readJsonSafe(stPath);
-      if (current && (current.status === "starting" || current.status === "running")) {
-        const endIso = new Date().toISOString();
-        current.status = entry.stopRequested || signal ? "stopped" : code === 0 ? "completed" : "failed";
-        current.updatedAt = endIso;
-        current.finishedAt = endIso;
-        if (current.status === "failed") {
-          current.error = stderrChunks.join("").trim() || `Trainer exited with code ${code}`;
-        }
-        fs.writeFileSync(stPath, JSON.stringify(current, null, 2) + "\n", "utf8");
-      }
-    });
-
-    return { runId, run: initialStatus };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -2041,11 +1852,12 @@ export function createDashboardServer({
         const artInfo = resolveEffectiveArt(config.packDir);
         sendJson(res, 200, {
           ok: true,
+          monitorOnly: true,
           runsDir: resolvedRunsDir,
           replaysDir: resolvedReplaysDir,
           packDir: config.packDir,
           artAvailable: artInfo.available,
-          activeProcesses: activeRuns.size,
+          activeProcesses: 0,
         });
         return;
       }
@@ -2057,13 +1869,19 @@ export function createDashboardServer({
 
       if (req.method === "POST" && pathname === "/api/config") {
         const body = await readJsonBody(req);
+        if (body.defaults !== undefined) {
+          sendJson(res, 403, {
+            ok: false,
+            code: "MONITOR_ONLY",
+            error: MONITOR_ONLY_ERROR,
+          });
+          return;
+        }
         let nextPackDir = config.packDir;
         let nextArtDir = config.artDir;
         let nextConfigArtDir = config.configArtDir;
-        let nextDefaults = config.defaults;
         let packUpdated = false;
         let artUpdated = false;
-        let defaultsUpdated = false;
 
         if (body.packDir !== undefined) {
           packUpdated = true;
@@ -2096,21 +1914,11 @@ export function createDashboardServer({
           }
         }
 
-        if (body.defaults && typeof body.defaults === "object" && !Array.isArray(body.defaults)) {
-          defaultsUpdated = true;
-          nextDefaults = normalizeTrainingDefaults({
-            ...config.defaults,
-            ...body.defaults,
-          });
-        }
-
         config.packDir = nextPackDir;
         config.artDir = nextArtDir;
         config.configArtDir = nextConfigArtDir;
-        config.defaults = nextDefaults;
         if (packUpdated) config.sources.packDir = nextPackDir ? (body.persist ? "config" : "cli") : "none";
         if (artUpdated) config.sources.artDir = nextArtDir ? (body.persist ? "config" : "cli") : "none";
-        if (defaultsUpdated) config.sources.defaults = body.persist ? "config" : config.sources.defaults;
         config.startupWarnings = [];
         clearArtBridgeCaches();
 
@@ -2124,14 +1932,12 @@ export function createDashboardServer({
               artDir: config.artDir || (effArt.available ? effArt.artDir : null),
               runsDir: resolvedRunsDir,
               replaysDir: resolvedReplaysDir,
-              defaults: config.defaults,
             },
             { configPath: config.configPath }
           );
           config.configArtDir = saved.config.artDir;
           if (config.packDir) config.sources.packDir = "config";
           if (saved.config.artDir) config.sources.artDir = "config";
-          config.sources.defaults = "config";
           persisted = true;
           savedPath = saved.path;
         }
@@ -2478,20 +2284,23 @@ export function createDashboardServer({
         return;
       }
 
-      // 5. Training Runs API
+      // 5. Training Runs Monitor API (read-only telemetry + verify; start/stop disabled)
       if (req.method === "GET" && pathname === "/api/runs") {
         sendJson(res, 200, {
           ok: true,
+          monitorOnly: true,
           runsDir: resolvedRunsDir,
-          runs: listAllRuns(resolvedRunsDir, activeRuns),
+          runs: listAllRuns(resolvedRunsDir),
         });
         return;
       }
 
       if (req.method === "POST" && pathname === "/api/runs/start") {
-        const body = await readJsonBody(req);
-        const started = spawnTrainingRun(body);
-        sendJson(res, 201, { ok: true, ...started });
+        sendJson(res, 403, {
+          ok: false,
+          code: "MONITOR_ONLY",
+          error: MONITOR_ONLY_ERROR,
+        });
         return;
       }
 
@@ -2511,7 +2320,7 @@ export function createDashboardServer({
         const action = runMatch[2] || "";
 
         if (req.method === "GET" && !action) {
-          const detail = readRunDetail(resolvedRunsDir, runId, activeRuns);
+          const detail = readRunDetail(resolvedRunsDir, runId);
           if (!detail) {
             sendJson(res, 404, { ok: false, error: `Run not found: ${runId}` });
             return;
@@ -2521,19 +2330,16 @@ export function createDashboardServer({
         }
 
         if (req.method === "POST" && action === "stop") {
-          const active = activeRuns.get(runId);
-          if (!active) {
-            sendJson(res, 404, { ok: false, error: `Run is not actively running: ${runId}` });
-            return;
-          }
-          active.stopRequested = true;
-          active.child.kill("SIGTERM");
-          sendJson(res, 200, { ok: true, runId, stopping: true });
+          sendJson(res, 403, {
+            ok: false,
+            code: "MONITOR_ONLY",
+            error: MONITOR_ONLY_ERROR,
+          });
           return;
         }
 
         if (req.method === "POST" && action === "verify") {
-          const detail = readRunDetail(resolvedRunsDir, runId, activeRuns);
+          const detail = readRunDetail(resolvedRunsDir, runId);
           if (!detail || !detail.run.submissionReady || !detail.run.submissionDir) {
             sendJson(res, 400, { ok: false, error: "Submission not yet exported for this run" });
             return;
@@ -2577,20 +2383,6 @@ export function createDashboardServer({
   });
 
   async function closeAll() {
-    const waitExits = [];
-    for (const [, entry] of activeRuns) {
-      waitExits.push(
-        new Promise((resolve) => {
-          entry.child.once("close", resolve);
-          try {
-            entry.child.kill("SIGTERM");
-          } catch {
-            resolve();
-          }
-        })
-      );
-    }
-    await Promise.all(waitExits);
     await new Promise((resolve) => {
       server.close(() => resolve());
       if (typeof server.closeAllConnections === "function") {
@@ -2604,7 +2396,6 @@ export function createDashboardServer({
     runsDir: resolvedRunsDir,
     replaysDir: resolvedReplaysDir,
     config,
-    activeRuns,
     closeAll,
   };
 }
@@ -2636,7 +2427,7 @@ function parseCliArgs(argv) {
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log(`ReKart Arena — Local Training Control Panel & 3D Replay Studio
+    console.log(`ReKart Arena — Local Training Monitor & 3D Replay Studio
 
 Usage:
   node arena/cli/rekart-arena.mjs dashboard [options]

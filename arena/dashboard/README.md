@@ -1,11 +1,11 @@
-# ReKart Arena — Local Training Control Panel & 3D Replay Studio (`arena/dashboard`)
+# ReKart Arena — Local Training Monitor & 3D Replay Studio (`arena/dashboard`)
 
 Zero-dependency local web dashboard, starter policy trainer, and integrated **Local 3D Replay Workbench** (Phase 1 + Phase 2) for human competitors and AI coding assistants.
 
 ## Quick Start
 
 ```sh
-# 1. Start the Local Training Control Panel & 3D Replay Studio (http://127.0.0.1:4180/)
+# 1. Start the Local Training Monitor & 3D Replay Studio (http://127.0.0.1:4180/)
 node arena/cli/rekart-arena.mjs dashboard
 # Reads paths in strict priority: CLI > Env > .rekart-arena.local.json > Auto-detect.
 # Or point explicitly to a BYOA pack and your locally unpacked art directory:
@@ -63,9 +63,9 @@ node arena/cli/rekart-arena.mjs replay --ksv ./daily_best.ksv --pack ./.rekart-a
 
 ## Features
 
-### Training Control Panel Tab
-1. **Start / Stop Training** on built-in demo tracks or a local BYOA track pack (`--pack` / `--track`) with selectable starter samplers (`minimal_state`, `lidar_1d`, `waypoints_ego`, `grid_2d`). Note that built-in `rekart-arena train` (default `--eval-steps 64`) is a deliberately minimal workflow scaffold for verifying training, dashboard telemetry, replay recording, and ONNX export—not a strong competitive racing baseline.
-2. **Monitor Real-Time Progress**: live percentage progress bar (`currentStep / targetSteps`), reward & best-reward curves, average/max speed (`km/h`) curves, and throughput (`steps/s`).
+### Training Monitor Tab (Read-Only; AI-Operated Training)
+1. **Monitor-Only Mode**: Manual training launch and parameter editing are disabled in the browser UI (`POST /api/runs/start`, `/api/runs/:id/stop`, and `defaults` mutations return `403 MONITOR_ONLY`). Operate training via your AI coding assistant or local CLI (`rekart-arena train` / custom Python scripts).
+2. **Monitor Real-Time Progress**: live percentage progress bar (`currentStep / targetSteps`), reward & best-reward curves, average/max speed (`km/h`) curves, and throughput (`steps/s`) discovered automatically from `.rekart-arena-runs/<run_id>/metrics.jsonl`.
 3. **Auto-Saved `.ksvx` Replays + One-Click 3D Watch**: starter training automatically saves `replays/best.{ksvx,ksv}` and `replays/latest.{ksvx,ksv}` per run so you can inspect driving behavior immediately in 3D or export open `.ksvx` (`ksvx/v1.0`, see [`arena/KSVX-SPEC.md`](../KSVX-SPEC.md)).
 4. **One-Click Pre-Flight Verify**: runs `rekart-arena verify` directly on `<runDir>/submission` and displays PASS/FAIL, MACs, P99 latency, and determinism status.
 
@@ -182,13 +182,13 @@ Any external training script (PyTorch PPO, behavioral cloning, evolutionary sear
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/` | `GET` | Browser Training Control Panel & 3D Replay Studio UI (supports `?tab=replay&replay=<id>`) |
-| `/api/health` | `GET` | Server health, configured directories, art readiness & active process count |
-| `/api/config` | `GET` / `POST` | Inspect or update local `packDir` / `artDir` / `defaults` (pass `persist: true` to save `.rekart-arena.local.json`; returns effective `sources`, `defaults` & `warnings`; refuses encrypted archive dirs) |
+| `/` | `GET` | Browser Training Monitor & 3D Replay Studio UI (supports `?tab=replay&replay=<id>`) |
+| `/api/health` | `GET` | Server health, `monitorOnly: true`, configured directories & art readiness |
+| `/api/config` | `GET` / `POST` | Inspect or update local `packDir` / `artDir` for 3D Replay (pass `persist: true` to save `.rekart-arena.local.json`; returns `403 MONITOR_ONLY` if `defaults` training parameters are supplied; refuses encrypted archive dirs) |
 | `/api/runs` | `GET` | List all training runs with live status & progress % |
-| `/api/runs/start` | `POST` | Launch starter training (`team`, `sampler`, `steps`, `envs`, `evalSteps`, `packDir`, `trackId`, `kartId`) |
+| `/api/runs/start` | `POST` | Disabled (`403 MONITOR_ONLY`; operate training via AI assistant / CLI) |
 | `/api/runs/:id` | `GET` | Full run status, `metrics.jsonl` history, replay IDs & cached verify result |
-| `/api/runs/:id/stop` | `POST` | Gracefully stop an active managed training run |
+| `/api/runs/:id/stop` | `POST` | Disabled (`403 MONITOR_ONLY`; operate training via AI assistant / CLI) |
 | `/api/runs/:id/verify` | `POST` | Run real `rekart-arena verify` pre-flight check on `<runDir>/submission` |
 | `/api/replays` | `GET` | List all recorded, training auto-saved, and imported `.ksvx` / `.ksv` replays |
 | `/api/replays/record` | `POST` | Record a deterministic 16 ms `tt` / `battle` / `ghost` `.ksvx` replay from 1–8 submissions |
