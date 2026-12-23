@@ -1573,7 +1573,7 @@ async function main() {
         else if (text.startsWith("MR")) codes.add("MR");
       }
     }
-    assert.equal(entries, 7, "exactly the seven authored surface records");
+    assert.equal(entries, 6, "exactly the six authored surface records (mine_I05=5 + desert_I01=1)");
     assert.deepEqual([...codes].sort(), ["DF", "DJ"]);
     assert.ok(!codes.has("JM") && !codes.has("MZ") &&
               !codes.has("BS") && !codes.has("MR"));

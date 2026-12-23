@@ -34,6 +34,8 @@ export const ARENA_MIN_MODEL_STEP_DT_MS = 8;
 export const ARENA_MAX_MODEL_STEP_DT_MS = 496;
 /** Backward-compatible 16 ms alias retained for starter templates and legacy 16 ms physics test vectors. */
 export const ARENA_STEP_DT_MS = ARENA_DEFAULT_DECISION_STEP_DT_MS;
+/** Official obstacle animation elapsed time at GO after the 3000 ms "3-2-1" countdown. */
+export const ARENA_STANDING_GO_OBSTACLE_CLOCK_MS = 3000;
 
 function parseStrictDecimalInt(value) {
   if (typeof value === "number") {
@@ -615,7 +617,8 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
   const resolvedSha = engineSha256 || (health && typeof health.sha256 === "string" ? health.sha256 : "");
 
   // When an official v8/v9 course graph is active in the core, compute smooth [0, 1]
-  // per-lap progress from current element / total elements; otherwise keep legacy `s.advance`.
+  // per-lap progress from `(element + intraElementArcFrac) / totalElements`;
+  // otherwise keep legacy `s.advance`.
   let lapProgress = Number.isFinite(Number(s.advance)) ? Number(s.advance) : 0;
   const railHealth = health && health.rail;
   if (
@@ -625,9 +628,15 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
     Number.isInteger(railHealth.graphCurrentElement) &&
     railHealth.graphCurrentElement >= 0
   ) {
-    lapProgress = s.finished
-      ? 1.0
-      : Math.max(0, Math.min(0.9999, railHealth.graphCurrentElement / railHealth.graphElementCount));
+    const continuous =
+      backend && typeof backend.computeRailLapProgress === "function"
+        ? backend.computeRailLapProgress(s.position, Boolean(s.finished), railHealth.graphCurrentElement)
+        : undefined;
+    lapProgress = Number.isFinite(continuous)
+      ? continuous
+      : (s.finished
+          ? 1.0
+          : Math.max(0, Math.min(0.9999, railHealth.graphCurrentElement / railHealth.graphElementCount)));
     if (courseElementId < 0) {
       courseElementId = railHealth.graphCurrentElement;
     }
@@ -758,6 +767,85 @@ function projectPointOnRouteSectionsZUp(point, routeSections) {
   return best;
 }
 
+function countWarpnextElements(graph) {
+  if (!graph || !Array.isArray(graph.elements)) return 0;
+  let count = 0;
+  for (let i = 0; i < graph.elements.length; i += 1) {
+    const el = graph.elements[i];
+    if (
+      el &&
+      typeof el.name === "string" &&
+      (el.name === "warpnext" || el.name.startsWith("warpnext:"))
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Inspect track wiring completeness for `createArenaEngine` (`rekart_phys`).
+ * Detects common misconfigurations that break portals (`warpnext`) or course actions:
+ *   - `WARPNEXT_MISSING_RAIL_BLOB`: course graph has `warpnext` edges without `railBlobBytes`
+ *   - `RAIL_BLOB_MISSING_COURSE_GRAPH`: `railBlobBytes` loaded without `worldCourseGraph`/`courseGraph`
+ *   - `FAIRY_TRACK_MISSING_WARP_CONFIG`: `fairy_*` portal track missing `warpConfig` (silently degrades to 3s deferred lock)
+ */
+export function inspectArenaTrackWiring(trackObj) {
+  const t = trackObj && typeof trackObj === "object" ? trackObj : null;
+  const trackId = t ? String(t.id || t.trackId || "") : "";
+  const graph = t ? t.worldCourseGraph || t.courseGraph || null : null;
+  const hasCourseGraph = Boolean(graph && Array.isArray(graph.elements) && graph.elements.length > 0);
+  const hasRailBlob = Boolean(t && t.railBlobBytes && Number(t.railBlobBytes.byteLength) > 0);
+  const warpEdgeCount = hasCourseGraph ? countWarpnextElements(graph) : 0;
+  const hasWarpConfig = Boolean(t && t.warpConfig && typeof t.warpConfig === "object");
+  const rawInType = hasWarpConfig && typeof t.warpConfig.inType === "string"
+    ? t.warpConfig.inType.trim().toLowerCase()
+    : "";
+  const warpMode = warpEdgeCount === 0 ? "none" : rawInType === "fairy" ? "fairy" : "deferred";
+
+  const issues = [];
+  if (warpEdgeCount > 0 && !hasRailBlob) {
+    issues.push({
+      severity: "error",
+      code: "WARPNEXT_MISSING_RAIL_BLOB",
+      message:
+        `Track "${trackId || "unknown"}" has ${warpEdgeCount} warpnext portal edge(s) in courseGraph, ` +
+        `but railBlobBytes is missing. Portals will never trigger; load tracks via loadByoaTrackRuntime() ` +
+        `or createLiveArenaTestEngine() / createArenaTrackSession().`,
+    });
+  }
+  if (hasRailBlob && !hasCourseGraph) {
+    issues.push({
+      severity: "warn",
+      code: "RAIL_BLOB_MISSING_COURSE_GRAPH",
+      message:
+        `Track "${trackId || "unknown"}" provides railBlobBytes without worldCourseGraph/courseGraph. ` +
+        `Host-side portal (warpnext) and fall-respawn actions are disabled.`,
+    });
+  }
+  if (warpEdgeCount > 0 && !hasWarpConfig && /^fairy_/i.test(trackId)) {
+    issues.push({
+      severity: "warn",
+      code: "FAIRY_TRACK_MISSING_WARP_CONFIG",
+      message:
+        `Track "${trackId}" has ${warpEdgeCount} warpnext portal edge(s) but warpConfig is missing. ` +
+        `Portals will fall back to 3s deferred zero-velocity lock instead of instant fairy warp. ` +
+        `Re-run \`rekart-arena convert\` on unpacked client files to generate warp-config.json.`,
+    });
+  }
+
+  return {
+    ok: !issues.some((iss) => iss.severity === "error"),
+    trackId,
+    hasRailBlob,
+    hasCourseGraph,
+    warpEdgeCount,
+    warpMode,
+    hasWarpConfig,
+    issues,
+  };
+}
+
 /**
  * Engine factory supporting primary (`rekart_phys`) and secondary (`kartsim`) backends.
  */
@@ -803,6 +891,9 @@ export async function createArenaEngine(options = {}) {
   let lastObstacleVisualEvalMs = -1;
   let resolvedVehicleSpec = null;
   let lastStepDtMs = ARENA_STEP_DT_MS;
+  let trackWiringDiagnostics = null;
+  const strictWiring = Boolean(options.strictWiring);
+  const quietWiringWarnings = Boolean(options.quietWiringWarnings);
   const hostStep = createKartHostStepController({
     restoreFailurePolicy: "fail-closed",
     includeFinishLock1C0: true,
@@ -810,6 +901,23 @@ export async function createArenaEngine(options = {}) {
   });
 
   const configureCourseForTrack = (trackObj) => {
+    trackWiringDiagnostics = inspectArenaTrackWiring(trackObj);
+    if (trackWiringDiagnostics.issues.length > 0) {
+      if (strictWiring) {
+        const summary = trackWiringDiagnostics.issues
+          .map((i) => `[${i.code}] ${i.message}`)
+          .join(" | ");
+        const err = new Error(`Arena track wiring invalid: ${summary}`);
+        err.code = "TRACK_WIRING_INVALID";
+        err.diagnostics = trackWiringDiagnostics;
+        throw err;
+      }
+      if (!quietWiringWarnings && typeof console !== "undefined" && typeof console.warn === "function") {
+        for (const iss of trackWiringDiagnostics.issues) {
+          console.warn(`[ReKart Arena][${iss.code}] ${iss.message}`);
+        }
+      }
+    }
     if (!trackObj || typeof trackObj !== "object") {
       hostStep.configureCourse(null);
       return;
@@ -938,6 +1046,9 @@ export async function createArenaEngine(options = {}) {
     },
     getRespawnSnapshot() {
       return hostStep.getRespawnSnapshot();
+    },
+    getTrackWiringDiagnostics() {
+      return trackWiringDiagnostics;
     },
     async init(initOpts) {
       if (!backend) {
@@ -1133,9 +1244,13 @@ export async function createArenaEngine(options = {}) {
         resetOpts && resetOpts.standingGoTemplate === true && resetOpts.seedStartLine === true
       );
       hostStep.reset();
+      const initialObstacleMs =
+        resetOpts && resetOpts.standingGoTemplate === true
+          ? ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+          : 0;
       if (obstacleRuntime) {
-        obstacleClock.reset(0);
-        syncObstaclesToBackend(b, 0, { forceAll: true });
+        obstacleClock.reset(initialObstacleMs);
+        syncObstaclesToBackend(b, initialObstacleMs, { forceAll: true });
       }
       if (typeof b.reset === "function") {
         b.reset(resetOpts);

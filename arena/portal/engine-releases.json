@@ -1,11 +1,20 @@
 {
   "schema": "rekart-engine-releases/v1",
   "current": {
-    "releasedAt": "2026-12-22",
-    "wasmSha256": "57f3e5928c496020262e824908044bca531f35c89bc76c036f1b6b937a6910c3",
-    "bytes": 295886
+    "releasedAt": "2026-12-23",
+    "wasmSha256": "3301ac6b158508fc8a21152522730e8a39ab5537bc0996b58538feb61a992396",
+    "bytes": 295963
   },
   "history": [
+    {
+      "version": "2026.12.4",
+      "date": "2026-12-23",
+      "summary": {
+        "zh": "全部 443 条竞速/道具赛道几何、起跑位与官方哈希表同步至最新官方数据源；新增发车倒计时期间速度钳位（消除坡道静止滑移），统一全路径为确定性 3000 ms 发车静置与 GO 时刻 3000 ms 动态障碍物基准相位（移除旧 4 ms 兼容分支），在 WASM / Native CPU / Metal / CUDA 四端实现 0-ULP 对齐；同步刷新全部 10 条官方黄金 .ksvx 录像；BYOA 转换器新增赛道传送门配置（warp-config.json）提取与严格接线诊断，并发布匹配 3301ac6b 核心的 2026.12.4-gpu.1 GPU 预编译加速包。",
+        "en": "Updated all 443 official playable track geometries, start poses, and canonical BYOA hashes to the latest official source; added pre-GO countdown velocity clamping to eliminate sloped-start creep, unified all paths onto a deterministic 3000 ms standing-start settle and 3000 ms GO dynamic-obstacle reference clock (removing the legacy 4 ms split) with 0-ULP parity across WASM, Native CPU, Metal, and CUDA; refreshed all 10 official golden .ksvx replays; added per-track warp-config.json extraction and strict track-wiring diagnostics to the BYOA toolchain, and published the matching 2026.12.4-gpu.1 prebuilt GPU runtime.",
+        "ko": "전체 443개 공식 트랙 지오메트리·출발 자세·BYOA 표준 해시를 최신 공식 소스로 동기화했습니다. 출발 카운트다운 속도 클램프를 추가해 경사로 미세 미끄러짐을 제거하고, 모든 경로를 결정론적 3000 ms 정지 출발 안정화 및 GO 시점 3000 ms 동적 장애물 기준 클럭으로 통일(기존 4 ms 분기 제거)해 WASM·Native CPU·Metal·CUDA 간 0-ULP 일치를 달성했습니다. 공식 골든 .ksvx 리플레이 10종을 갱신하고 BYOA 트랙 워프 설정(warp-config.json) 추출·와이어링 진단을 추가했으며, 3301ac6b 코어와 일치하는 2026.12.4-gpu.1 GPU 런타임을 배포했습니다."
+      }
+    },
     {
       "version": "2026.12.3",
       "date": "2026-12-22",

@@ -37,6 +37,11 @@ import {
   resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
+import { hashTrackPhysicsDetailed } from "../byoa/canonical-hash.mjs";
+import {
+  collectTrackPhysicsComponents,
+  loadPackPhysicsTables,
+} from "../byoa/official-hashes.mjs";
 import {
   loadByoaTrackRuntime,
   resolveByoaKartSpec,
@@ -187,6 +192,15 @@ function startPoseFromKsvxFrame0(
     if (posMatches && qDot >= 1 - 1e-6 && vNorm <= vMax) {
       const out = {
         ...trackStartPose,
+        ...(wantsSnap
+          ? {}
+          : {
+              position: [
+                Math.fround(pos[0]),
+                Math.fround(pos[1]),
+                trackStartPose.position[2],
+              ],
+            }),
         velocity: [0, 0, 0],
       };
       if (wantsSnap) {
@@ -273,17 +287,76 @@ function loadKartSpecForCompare(kartId, byoaPackDir, defaultAssets, refMeta = nu
   };
 }
 
-function loadTrackForCompare(trackId, byoaPackDir, nativeCoordinates = true) {
+const cachedPackTablesByDir = new Map();
+
+function getCachedPackPhysicsTables(resolvedPack) {
+  let mtimeKey = "0";
+  try {
+    const st = fs.statSync(path.join(resolvedPack, "tracks.json"));
+    mtimeKey = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    // Fall through if tracks.json is missing
+  }
+  const hit = cachedPackTablesByDir.get(resolvedPack);
+  if (hit && hit.mtimeKey === mtimeKey) return hit.tables;
+  const tables = loadPackPhysicsTables(resolvedPack);
+  cachedPackTablesByDir.set(resolvedPack, { mtimeKey, tables });
+  return tables;
+}
+
+function computeLoadedTrackProvenance(resolvedPack, trackId, refMeta = null) {
+  const meta = refMeta && typeof refMeta === "object" ? refMeta : {};
+  const rawWant =
+    typeof meta.trackPhysicsSha256 === "string" ? meta.trackPhysicsSha256.trim().toLowerCase() : "";
+  const wantSha = /^[0-9a-f]{64}$/.test(rawWant) ? rawWant : null;
+  const warnings = [];
+  let actualSha = null;
+  try {
+    const tables = getCachedPackPhysicsTables(resolvedPack);
+    const entry =
+      tables.tracksManifest && tables.tracksManifest.tracks
+        ? tables.tracksManifest.tracks[trackId]
+        : null;
+    if (entry) {
+      const components = collectTrackPhysicsComponents(resolvedPack, trackId, entry, tables);
+      actualSha = hashTrackPhysicsDetailed(components).sha256;
+    }
+  } catch {
+    actualSha = null;
+  }
+  const matched = wantSha && actualSha ? actualSha === wantSha : null;
+  if (matched === false) {
+    warnings.push(
+      `Track physics SHA-256 differs from reference (local=${actualSha.slice(0, 12)}..., ref=${wantSha.slice(0, 12)}...); client-version track geometry or metadata delta may occur.`
+    );
+  }
+  return {
+    trackPhysicsSha256: actualSha,
+    trackPhysicsHashMatched: matched,
+    warnings,
+  };
+}
+
+function loadTrackForCompare(trackId, byoaPackDir, nativeCoordinates = true, refMeta = null) {
   if (byoaPackDir && isOfficialTrackId(trackId)) {
+    const resolvedPack = path.resolve(byoaPackDir);
     const loaded = loadByoaTrackRuntime({
-      packDir: path.resolve(byoaPackDir),
+      packDir: resolvedPack,
       trackId,
       strictTrackLookup: true,
       nativeCoordinates: Boolean(nativeCoordinates),
     });
-    if (loaded) return loaded;
+    if (loaded) {
+      const prov = computeLoadedTrackProvenance(resolvedPack, trackId, refMeta);
+      return {
+        ...loaded,
+        trackPhysicsSha256: prov.trackPhysicsSha256,
+        trackPhysicsHashMatched: prov.trackPhysicsHashMatched,
+        warnings: prov.warnings,
+      };
+    }
     throw new Error(
-      `Track "${trackId}" could not be loaded as a real physics track from BYOA pack "${path.resolve(byoaPackDir)}".`
+      `Track "${trackId}" could not be loaded as a real physics track from BYOA pack "${resolvedPack}".`
     );
   }
   if (!byoaPackDir && isOfficialTrackId(trackId)) {
@@ -304,6 +377,9 @@ function loadTrackForCompare(trackId, byoaPackDir, nativeCoordinates = true) {
     movableTrackMeshes: null,
     transform: null,
     fromByoaPack: false,
+    trackPhysicsSha256: null,
+    trackPhysicsHashMatched: null,
+    warnings: [],
   };
 }
 
@@ -328,7 +404,7 @@ export async function rolloutEngineFromKsvx({
   const defaultAssets = loadDefaultRekartPhysRuntimeAssets();
   const isNativeRef =
     referenceDoc.coordinateFrame === "native" || referenceDoc.coordinateSpace === "native";
-  const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir, isNativeRef);
+  const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir, isNativeRef, referenceDoc.meta);
   const kartRes = loadKartSpecForCompare(referenceCar.kartId, byoaPackDir, defaultAssets, referenceDoc.meta);
   const kart = kartRes.spec;
   const resolvedKartId = kartRes.kartId;
@@ -514,8 +590,11 @@ export async function rolloutEngineFromKsvx({
     return {
       engineId: resolvedEngineId,
       engineSha256,
-      warnings: kartRes.warnings,
+      warnings: [...(track.warnings || []), ...(kartRes.warnings || [])],
       resolvedKartId,
+      trackPhysicsSha256: track.trackPhysicsSha256 || null,
+      trackPhysicsHashMatched:
+        track.trackPhysicsHashMatched === undefined ? null : track.trackPhysicsHashMatched,
       trackTransform: track.transform || null,
       throughput: {
         steps: timeline.steps.length,
@@ -630,6 +709,8 @@ export async function compareKsvx({
         kind: "engine-rollout",
         engineId: rekartRun.engineId,
         engineSha256: rekartRun.engineSha256,
+        trackPhysicsSha256: rekartRun.trackPhysicsSha256,
+        trackPhysicsHashMatched: rekartRun.trackPhysicsHashMatched,
         label: "ReKart (rekart_phys)",
         deltas,
         throughput: rekartRun.throughput,

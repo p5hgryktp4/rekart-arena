@@ -2,8 +2,8 @@
 /*
  * ReKart Arena — Self-Hosted Offline Replay Video Render Worker CLI (`X-108` M3).
  *
- * Pulls queued Time Trial replay jobs from `arena/api` (`POST /v1/replays/queue/claim`)
- * using dedicated `REPLAY_PUBLISHER_SECRET`, renders deterministic 1080p60 `chase_near`
+ * Pulls queued replay jobs from `arena/api` (`POST /v1/replays/queue/claim`)
+ * using dedicated `REPLAY_PUBLISHER_SECRET`, renders 720p60 `chase_near`
  * MP4 + JPEG/WebP posters via `WebClient/scripts/record-replay-video.mjs` (SFX + Track BGM),
  * uploads public media artifacts to isolated `ARENA_MEDIA_R2` via `/v1/replays/:id/media/:kind`,
  * and publishes the entry to `#/replays` (`POST /v1/replays/publish`).
@@ -103,6 +103,9 @@ function assertSafeReplayJob(job) {
 
 export const DEFAULT_REPLAY_MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_REPLAY_MULTIPART_PART_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_RENDER_WIDTH = 1280;
+export const DEFAULT_RENDER_HEIGHT = 720;
+export const DEFAULT_RENDER_FPS = 60;
 export const DEFAULT_RENDER_POST_HOLD_SEC = 3.0;
 
 function normalizePostHoldSec(raw) {
@@ -274,8 +277,8 @@ export function parseKsvxReplayDocBuffer(rawBuf) {
 /**
  * Arena battle automatic recording requirement:
  *   battle replays are rendered twice — (1) 追尾近景 + 自动跟拍
- *   (mode: chase_near, autoFollow: true), and (2) champion fixed 车尾追拍
- *   (mode: chase_far, autoFollow: false, povIndex: champion racer slot).
+ *   (mode: chase_near, autoFollow: true), and (2) champion fixed 追尾近景
+ *   (mode: chase_near, autoFollow: false, povIndex: champion racer slot).
  * Non-battle replays keep the single primary render (chase_near, autoFollow: false).
  */
 export function analyzeKsvxReplayForRender(doc, options = {}) {
@@ -412,10 +415,10 @@ export function analyzeKsvxReplayForRender(doc, options = {}) {
       {
         key: "champion_chase",
         role: "champion_chase",
-        mode: "chase_far",
+        mode: "chase_near",
         autoFollow: false,
         povIndex: championSlotIndex,
-        cameraMode: "chase_far",
+        cameraMode: "chase_near",
       },
     ],
   };
@@ -429,9 +432,9 @@ export async function runReplayRenderWorkerCycle({
   secret,
   workerId = os.hostname() || "arena-render-node",
   overlay = "client-replay-theater",
-  width = 1920,
-  height = 1080,
-  fps = 60,
+  width = DEFAULT_RENDER_WIDTH,
+  height = DEFAULT_RENDER_HEIGHT,
+  fps = DEFAULT_RENDER_FPS,
   bitrateMbps = 5,
   postHoldSec = DEFAULT_RENDER_POST_HOLD_SEC,
   includeBgm = true,
@@ -530,7 +533,7 @@ export async function runReplayRenderWorkerCycle({
       const isBattleReplay = Boolean(replayAnalysis.isBattle && replayAnalysis.champion);
 
       const outMp4Path = path.join(workDir, `${safeReplayId}.mp4`);
-      const outChaseMp4Path = path.join(workDir, `${safeReplayId}.chase_far.mp4`);
+      const outChaseMp4Path = path.join(workDir, `${safeReplayId}.champion_chase.mp4`);
       const outPosterJpg = path.join(workDir, `${safeReplayId}.poster.jpg`);
       const outPosterWebp = path.join(workDir, `${safeReplayId}.poster.webp`);
 
@@ -601,9 +604,10 @@ export async function runReplayRenderWorkerCycle({
       });
 
       let chaseVideoUp = null;
+      const chaseVariant = replayAnalysis.renderModes.find((m) => m.role === "champion_chase") || null;
       if (isBattleReplay) {
         if (!chaseRenderResult || !fs.existsSync(outChaseMp4Path)) {
-          throw new Error(`Battle replay ${job.replayId} missing champion chase_far video output`);
+          throw new Error(`Battle replay ${job.replayId} missing champion chase_near video output`);
         }
         const encRid = encodeURIComponent(safeReplayId);
         const chaseUploadPath =
@@ -671,7 +675,7 @@ export async function runReplayRenderWorkerCycle({
             "chase_near",
           ...(isBattleReplay
             ? {
-                chaseCameraMode: "chase_far",
+                chaseCameraMode: (chaseVariant && chaseVariant.cameraMode) || "chase_near",
                 champion: replayAnalysis.champion,
                 videoChaseBytes: chaseVideoUp.bytes,
                 videoChaseSha256: chaseVideoUp.sha256,
@@ -729,9 +733,9 @@ export async function renderAndPublishLocalKsvx({
   engineId = "rekart_phys",
   tasTag = "AI",
   overlay = "client-replay-theater",
-  width = 1920,
-  height = 1080,
-  fps = 60,
+  width = DEFAULT_RENDER_WIDTH,
+  height = DEFAULT_RENDER_HEIGHT,
+  fps = DEFAULT_RENDER_FPS,
   bitrateMbps = 5,
   postHoldSec = DEFAULT_RENDER_POST_HOLD_SEC,
   includeBgm = true,
@@ -766,7 +770,7 @@ export async function renderAndPublishLocalKsvx({
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-pub-local-"));
   try {
     const outMp4Path = path.join(workDir, `${resolvedReplayId}.mp4`);
-    const outChaseMp4Path = path.join(workDir, `${resolvedReplayId}.chase_far.mp4`);
+    const outChaseMp4Path = path.join(workDir, `${resolvedReplayId}.champion_chase.mp4`);
     const outPosterJpg = path.join(workDir, `${resolvedReplayId}.poster.jpg`);
     const outPosterWebp = path.join(workDir, `${resolvedReplayId}.poster.webp`);
     const outKsvxGz = path.join(workDir, `${resolvedReplayId}.ksvx.gz`);
@@ -829,9 +833,10 @@ export async function renderAndPublishLocalKsvx({
       fetchImpl,
     });
     let chaseVideoUp = null;
+    const chaseVariant = replayAnalysis.renderModes.find((m) => m.role === "champion_chase") || null;
     if (isBattleReplay) {
       if (!chaseRenderResult || !fs.existsSync(outChaseMp4Path)) {
-        throw new Error(`Battle replay ${resolvedReplayId} missing champion chase_far video output`);
+        throw new Error(`Battle replay ${resolvedReplayId} missing champion chase_near video output`);
       }
       chaseVideoUp = await uploadMediaBinary({
         baseUrl: base,
@@ -896,7 +901,7 @@ export async function renderAndPublishLocalKsvx({
           "chase_near",
         ...(isBattleReplay
           ? {
-              chaseCameraMode: "chase_far",
+              chaseCameraMode: (chaseVariant && chaseVariant.cameraMode) || "chase_near",
               champion: replayAnalysis.champion,
               videoChaseBytes: chaseVideoUp.bytes,
               videoChaseSha256: chaseVideoUp.sha256,
@@ -986,9 +991,9 @@ function parseCliArgs(argv) {
     secret: process.env.REPLAY_PUBLISHER_SECRET || "",
     workerId: process.env.REPLAY_WORKER_ID || os.hostname() || "arena-render-node",
     overlay: "client-replay-theater",
-    width: 1920,
-    height: 1080,
-    fps: 60,
+    width: DEFAULT_RENDER_WIDTH,
+    height: DEFAULT_RENDER_HEIGHT,
+    fps: DEFAULT_RENDER_FPS,
     bitrateMbps: 5,
     postHoldSec: DEFAULT_RENDER_POST_HOLD_SEC,
     includeBgm: true,
@@ -1069,7 +1074,7 @@ if (isMain) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status | --retry-failed | --publish-local <file.ksvx>] --endpoint <url> [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_far.",
+      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status | --retry-failed | --publish-local <file.ksvx>] --endpoint <url> [--width 1280] [--height 720] [--fps 60] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near.",
     );
     process.exit(0);
   }

@@ -3353,7 +3353,7 @@ async function run() {
       durationMs: 97124,
       tasTag: "AI",
       cameraMode: "chase_near",
-      chaseCameraMode: "chase_far",
+      chaseCameraMode: "chase_near",
       champion: { carIndex: 3, slotIndex: 3, label: "胖墩", finishMs: 95907 },
       videoUrl: "/v1/replays/rpl_gamma_battle_village_R01/video",
       videoChaseUrl: "/v1/replays/rpl_gamma_battle_village_R01/video_chase",

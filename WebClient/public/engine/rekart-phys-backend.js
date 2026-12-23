@@ -3128,7 +3128,7 @@ export class rekart_physBackend {
         fail("course-config", `course config status ${courseStatus}`);
       }
       const armStatus = standingGoTemplate
-        ? toU32(ex.rekart_phys_step_course_arm_at(1, 4))
+        ? toU32(ex.rekart_phys_step_course_arm_at(1, 3000))
         : toU32(ex.rekart_phys_step_course_arm_at(immediateRelease ? 1 : 0, 0));
       if (armStatus !== 0) fail("course-arm", `course arm status ${armStatus}`);
       /* X-119-D3-I: after load_io (start-pose position in g_step_state) and
@@ -3174,10 +3174,11 @@ export class rekart_physBackend {
         this._runZeroFrame();
       } else if (standingGoTemplate) {
         /* Exact `.rkpack` / `v8a_env.c` standing-start GO template: ground-snapped
-         * `track-start.json` pose (when `groundSnapCoursePlane === true`) + `2ms + 2ms`
-         * neutral settle (`time_ms = 4`, `go_ms = 4`) + two zero-dt course ticks advancing
-         * `TWO -> ONE -> GO` with zero extra physics substeps so deterministic
-         * AI/TAS tapes start at 0-ULP parity with start-boost armed at GO. */
+         * `track-start.json` pose (when `groundSnapCoursePlane === true`) + `6 x 500ms`
+         * (`3000ms` total, `go_ms = 3000`) neutral pre-GO countdown settle advancing
+         * `IDLE -> THREE -> TWO -> ONE -> GO` across 1,500 locked 2ms substeps,
+         * followed by one zero-dt frame to seed `lap = 1` at `raceTimeMs = 0` so
+         * sloped start grids start at 0-ULP parity with start-boost armed at GO. */
         const savedExtrasProvider = this._extrasProvider;
         const seedStartLine = Boolean(options && options.seedStartLine === true);
         const neutral = {
@@ -3195,11 +3196,10 @@ export class rekart_physBackend {
         };
         this._extrasProvider = null;
         try {
-          this.setInput(neutral);
-          this.step(2);
-          this.setInput(neutral);
-          this.step(2);
-          this._runZeroFrame({ useLastSnapshot: true });
+          for (let settleIdx = 0; settleIdx < 6; settleIdx += 1) {
+            this.setInput(neutral);
+            this.step(500);
+          }
           this._runZeroFrame({
             useLastSnapshot: true,
             extras: seedStartLine
@@ -4333,6 +4333,9 @@ export class rekart_physBackend {
         hasExceedInput: typeof ex.rekart_phys_step_set_exceed_input === "function",
         hasGaugeItems: typeof ex.rekart_phys_step_gauge_items === "function",
         hasRailCurElem: typeof ex.rekart_phys_rail_current_element === "function",
+        hasRailElemArc:
+          typeof ex.rekart_phys_rail_element_path_length === "function" &&
+          typeof ex.rekart_phys_rail_element_project_arc === "function",
       };
     }
     if (this._cachedMemBuf !== ex.memory.buffer) {
@@ -4352,6 +4355,47 @@ export class rekart_physBackend {
 
   isTrackMirrored() {
     return this._trackMirrorCached;
+  }
+
+  /**
+   * Continuous normalized per-lap progress [0, 1] from the active official
+   * rail graph: `(elementId + clamp(projectArc / elementLength, 0, 1)) / count`.
+   * Single truth shared by `stepFast()`, `arena-engine-adapter.js`, and
+   * `race-replay-schema.js:resolveBackendLapProgress()`.
+   */
+  computeRailLapProgress(position = null, finished = false, elementId = null) {
+    if (this._disposed || !this._ex) return undefined;
+    if (!this._railGraphAvailCached || !(this._railGraphCountCached > 0)) return undefined;
+    const ex = this._ex;
+    let elemId = elementId;
+    if (!Number.isInteger(elemId) || elemId < 0) {
+      if (typeof ex.rekart_phys_rail_current_element !== "function") return undefined;
+      const cur = ex.rekart_phys_rail_current_element() >>> 0;
+      if (cur === 0xFFFFFFFF) return undefined;
+      elemId = cur;
+    }
+    if (elemId < 0 || elemId >= this._railGraphCountCached) return undefined;
+    if (finished) return 1.0;
+    let elemFrac = 0;
+    if (
+      Array.isArray(position) && position.length >= 3 &&
+      typeof ex.rekart_phys_rail_element_path_length === "function" &&
+      typeof ex.rekart_phys_rail_element_project_arc === "function"
+    ) {
+      const px = Number(position[0]);
+      const py = Number(position[1]);
+      const pz = Number(position[2]);
+      if (Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)) {
+        const elemLen = ex.rekart_phys_rail_element_path_length(elemId);
+        if (Number.isFinite(elemLen) && elemLen > 1e-6) {
+          const elemArc = ex.rekart_phys_rail_element_project_arc(elemId, px, py, pz);
+          if (Number.isFinite(elemArc)) {
+            elemFrac = Math.max(0, Math.min(1, elemArc / elemLen));
+          }
+        }
+      }
+    }
+    return Math.max(0, Math.min(0.9999, (elemId + elemFrac) / this._railGraphCountCached));
   }
 
   canStepFast() {
@@ -4664,9 +4708,29 @@ export class rekart_physBackend {
 
       let lapProgress = 0;
       if (this._railGraphAvailCached && this._railGraphCountCached > 0 && courseElementId >= 0) {
-        lapProgress = finished
-          ? 1.0
-          : Math.max(0, Math.min(0.9999, courseElementId / this._railGraphCountCached));
+        if (finished) {
+          lapProgress = 1.0;
+        } else {
+          let elemFrac = 0;
+          if (ptrs.hasRailElemArc && courseElementId < this._railGraphCountCached) {
+            const elemLen = ex.rekart_phys_rail_element_path_length(courseElementId);
+            if (Number.isFinite(elemLen) && elemLen > 1e-6) {
+              const elemArc = ex.rekart_phys_rail_element_project_arc(
+                courseElementId,
+                f32[posBase] || 0,
+                f32[posBase + 1] || 0,
+                f32[posBase + 2] || 0,
+              );
+              if (Number.isFinite(elemArc)) {
+                elemFrac = Math.max(0, Math.min(1, elemArc / elemLen));
+              }
+            }
+          }
+          lapProgress = Math.max(
+            0,
+            Math.min(0.9999, (courseElementId + elemFrac) / this._railGraphCountCached),
+          );
+        }
       } else if ((u32[wireW + RKST_L_COURSE_ADVANCE.presenceHeaderWord] & RKST_L_COURSE_ADVANCE.presenceMask) !== 0) {
         lapProgress = f32[wireW + RKST_L_COURSE_ADVANCE.payloadWordOffset];
       }

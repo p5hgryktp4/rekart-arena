@@ -177,6 +177,7 @@ export async function createArenaVecEnv({
   let resolvedTrackId = trackId || "arena_verify_track";
   let kartFromPack = false;
   let trackFromPack = false;
+  let wiringDiagnostics = null;
 
   for (let i = 0; i < count; i += 1) {
     const handle = await createLiveArenaTestEngine({
@@ -186,12 +187,14 @@ export async function createArenaVecEnv({
       trackId,
       kartsimPath,
       stepDtMs: ARENA_PHYSICS_STEP_DT_MS,
+      quietWiringWarnings: i > 0,
     });
     staticGeometry = handle.staticGeometry;
     vehicleSpec = handle.vehicleSpec || vehicleSpec;
     resolvedTrackId = handle.trackId || resolvedTrackId;
     kartFromPack = Boolean(handle.kartFromPack);
     trackFromPack = Boolean(handle.trackFromPack);
+    if (i === 0) wiringDiagnostics = handle.wiringDiagnostics || null;
     envs.push({
       id: i,
       engine: handle.engine,
@@ -203,6 +206,23 @@ export async function createArenaVecEnv({
       lastFrame: null,
     });
   }
+
+  // Derive a track-floor-aware Z out-of-bounds threshold so low-elevation or portal tracks never false-reset.
+  let courseMinZ = Infinity;
+  if (staticGeometry && staticGeometry.bounds && Array.isArray(staticGeometry.bounds.min)) {
+    const bz = Number(staticGeometry.bounds.min[2]);
+    if (Number.isFinite(bz) && bz < courseMinZ) courseMinZ = bz;
+  }
+  if (staticGeometry && Array.isArray(staticGeometry.routeSections)) {
+    for (const sec of staticGeometry.routeSections) {
+      if (!sec || !Array.isArray(sec.points)) continue;
+      for (const pt of sec.points) {
+        const pz = Array.isArray(pt) ? Number(pt[2]) : NaN;
+        if (Number.isFinite(pz) && pz < courseMinZ) courseMinZ = pz;
+      }
+    }
+  }
+  const fallThresholdZ = Number.isFinite(courseMinZ) ? Math.min(-5.0, courseMinZ - 15.0) : -5.0;
 
   const preRes = await samplerMod.precompute(staticGeometry, vehicleSpec, { hasPrecomputeModel: false });
   const { subscribe } = normalizePrecomputeResult(preRes);
@@ -259,6 +279,8 @@ export async function createArenaVecEnv({
     trackId: resolvedTrackId,
     kartFromPack,
     trackFromPack,
+    wiringDiagnostics,
+    fallThresholdZ,
     samplerPreset: samplerSpec.preset,
     samplerPath: samplerSpec.samplerPath,
     reset(indices = null) {
@@ -313,7 +335,7 @@ export async function createArenaVecEnv({
         }
 
         const outOfBounds =
-          frame.position[2] < -5.0 || (near && Number.isFinite(near.distance) && near.distance > 35.0);
+          frame.position[2] < fallThresholdZ || (near && Number.isFinite(near.distance) && near.distance > 35.0);
         const elapsedStepMs = Math.max(ARENA_PHYSICS_STEP_DT_MS, substepsExecuted * ARENA_PHYSICS_STEP_DT_MS);
         const reward = computeStepReward(frame, near, outOfBounds, elapsedStepMs);
         env.episodeReturn += reward;
@@ -420,6 +442,7 @@ async function runStdioServer(args) {
       trackId: vec.trackId,
       kartFromPack: vec.kartFromPack,
       trackFromPack: vec.trackFromPack,
+      wiringDiagnostics: vec.wiringDiagnostics,
       samplerPreset: vec.samplerPreset,
       samplerPath: vec.samplerPath,
     }) + "\n"
@@ -503,10 +526,13 @@ async function runBenchmark(args) {
   const meanSpeedKmh =
     lastRes.infos.reduce((acc, info) => acc + info.speedKmh, 0) / Math.max(1, lastRes.infos.length);
 
+  const warpSummary = vec.wiringDiagnostics && vec.wiringDiagnostics.warpEdgeCount > 0
+    ? ` warpMode=${vec.wiringDiagnostics.warpMode}(edges=${vec.wiringDiagnostics.warpEdgeCount})`
+    : "";
   console.log(
     `PASS ArenaVecEnv engine=${vec.engineId} track=${vec.trackId} kart=${vec.kartId} sampler=${vec.samplerPreset} envs=${vec.numEnvs} steps=${args.steps} totalEnvSteps=${totalEnvSteps} ` +
       `obsDim=${vec.obsDim} elapsedMs=${elapsedMs.toFixed(2)} throughput=${stepsPerSec.toFixed(0)} steps/s ` +
-      `meanSpeedKmh=${meanSpeedKmh.toFixed(2)}`
+      `meanSpeedKmh=${meanSpeedKmh.toFixed(2)}${warpSummary}`
   );
   vec.dispose();
 }

@@ -22,7 +22,7 @@
     "theme": "village",
     "difficulty": 2,
     "laps": 2,
-    "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
+    "sha256": "0799d5c5fd65da3cdc443dd5d35b8b6e9923a89975eaa723bd949a63af5786e9"
   },
   "classicRandomPool": {
     "id": "classic_speed",
@@ -64,7 +64,7 @@
         "mode": "item",
         "hasRail": true,
         "hasCollidableObstacles": false,
-        "sha256": "b84fa0a82e26e2db67a6419da94f5d8c9ab39c11e8f98315d1851581a2a26474"
+        "sha256": "50e67bae06b271109e92249451522447195b9ef69323b526c9ea0a1f5665b3c9"
       },
       {
         "id": "desert_R01",
@@ -80,7 +80,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": false,
-        "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
+        "sha256": "2a3759075887ab32177097732cf8652a70a40c0d33bb613d5d64e4c5cc0c46c3"
       },
       {
         "id": "desert_R02",
@@ -96,7 +96,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "a0812fb77c6031222f333e5082468ace1f4f50e2163a6c88eb9adf0e5c9ebe09"
+        "sha256": "c8a814f7a6302c2611375c40ec855427807b3f309b2e73b32bc2132153e881d0"
       },
       {
         "id": "forest_R02",
@@ -112,7 +112,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+        "sha256": "dbe519627db08a6566a3255bff320d832cac72b155291d9041cefb31512ce686"
       },
       {
         "id": "ice_I01",
@@ -128,7 +128,7 @@
         "mode": "item",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "eee8fb4b05cb648a6bea40277ffa4fac450f3f3a96ade9bec7c7a924445e11dc"
+        "sha256": "d44380470ae1c25d6088510131347ed5c61f2a20e3c694b674c7ee2e4d408cb8"
       },
       {
         "id": "ice_R01",
@@ -144,7 +144,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
+        "sha256": "bbae6e9e9c19a6e8fd3ccddf0ac3146941343b2afc3a9f0840407fe127e6c41f"
       },
       {
         "id": "mine_R01",
@@ -160,7 +160,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+        "sha256": "0840a590792792e220f1f4cd30616c07efa5558dd44c3e08a638334b45541c66"
       },
       {
         "id": "tomb_R01",
@@ -176,7 +176,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825"
+        "sha256": "3d2bb4c8781638629a0610cecda00b83594d2cf9178b0143fc53472d0adb9ee8"
       },
       {
         "id": "village_I02",
@@ -192,7 +192,7 @@
         "mode": "item",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "90ac995f2c9fb136b7e9872c0a66291c248ee4034f804b20cba6cdc10d5b8790"
+        "sha256": "3a0ae29c11ced4237dea0de24956429c359cdb220fc2ada24dacc5d6c9f12158"
       },
       {
         "id": "village_R01",
@@ -208,7 +208,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
+        "sha256": "0799d5c5fd65da3cdc443dd5d35b8b6e9923a89975eaa723bd949a63af5786e9"
       },
       {
         "id": "village_R03",
@@ -224,7 +224,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+        "sha256": "5d8550febaee3ce390a36c4b27c95bb99d7076268f43f2d00275c63e962cc0a5"
       },
       {
         "id": "northeu_R01",
@@ -240,7 +240,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+        "sha256": "8dc7fb622da2a439591e007b4e18dc6cc12bf8bc22a280a71767d0a8791cac7d"
       }
     ]
   },
@@ -291,7 +291,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+        "sha256": "5d8550febaee3ce390a36c4b27c95bb99d7076268f43f2d00275c63e962cc0a5"
       },
       {
         "id": "china_R01",
@@ -307,7 +307,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5f07ba11d3c5f85824976dd3369cea020741e1464817986e31c665eee8e7f814"
+        "sha256": "d0239ff9854b76eb63c12db6915a1875a3e3c7548c36a85d133e8b8f3c72854f"
       },
       {
         "id": "maple_R03",
@@ -323,7 +323,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367"
+        "sha256": "9121adda6a233719d6b1bbcef94edc49ad7c57297dc893ca979f78cd6b3ec3a6"
       },
       {
         "id": "fairy_R01",
@@ -339,7 +339,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1aeca87b1cc9227118c1a752c73c5c6ce729ad1755a88d19570e66fc5eb88a94"
+        "sha256": "620a3141e4b41dd73e68aa1944ed40c6a37ef1ccd8f56440d2e20b26d7fd5014"
       },
       {
         "id": "forest_R04",
@@ -355,7 +355,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "51ef5e8d74ff4d55f05f8cea625b5ee6c9605401212d8493be0c1065e2f70ea8"
+        "sha256": "e618f3f90572596a8a1c0dd7358bf2d564cff22c026a6fbfbcb9d258300b6c31"
       },
       {
         "id": "forest_R05",
@@ -371,7 +371,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "51c73a1ad42dc6e715a43eae9ad368a740e10c2a8c19fd869c8b1b7b0f6852b9"
+        "sha256": "8ded1f340cd8c8b3711256d24450140bc60ab17698bfd8bacb321b8853a68f25"
       },
       {
         "id": "mabi_R02",
@@ -387,7 +387,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "6c48863fc2fe0dc2c2348e976d4c29d45abbfd6c661dc5441cfc2afcc42bba2f"
+        "sha256": "67b6d04fbaf79bf77e5c42017ad29cf3971d6dc87681ac165a00e2cb3f2d65c3"
       },
       {
         "id": "pirate_R04",
@@ -403,7 +403,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "fdaa3a9378bf7c79a05b7e94a3912ba16f4978650636b97d218ddd2ab189e07f"
+        "sha256": "5b302282285b164aaa23314ae022408f61cdebd5059c730f310bbbc33b05baa4"
       },
       {
         "id": "gold_R02",
@@ -419,7 +419,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "9fa19ef5186d41376bce9075ac9de8019b6dc2fd6fc28dffdb2245a294392a36"
+        "sha256": "0e8b04672ca8183cea6f673e60f001c66777e2472992a762f415b809ee13e61e"
       },
       {
         "id": "china_R02",
@@ -435,7 +435,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5a01c7083c8f32babaec4012ebc31f8b4b7a15125a562d471eb86a401bfa9a9a"
+        "sha256": "d294294120cabf69563da47912356dde358741e3ac30e967d8852b31f2839224"
       },
       {
         "id": "ice_R03",
@@ -451,7 +451,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e4c5ba977f78d1a5e20d579f00baa47de74ae3d699050dd68069eb54d480f4cf"
+        "sha256": "fb0bddf32644cbb715aec3fdefb59c374af0506c4dd1b2a8b4605dbd6b33a706"
       },
       {
         "id": "mine_R01",
@@ -467,7 +467,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+        "sha256": "0840a590792792e220f1f4cd30616c07efa5558dd44c3e08a638334b45541c66"
       },
       {
         "id": "mine_R04",
@@ -483,7 +483,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "b72c72e77760c2ef77ac79b6c181733c9c264efd9aa0880fd2a5610679b659e1"
+        "sha256": "f1be55d727adfb3b0c72299152d6fc4c8b1ad941727680cc5cf4ea9ba281ccbf"
       },
       {
         "id": "tomb_R03",
@@ -499,7 +499,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "0038b59eb425041bae3ba4ab96f34c4616cd8b1c386d823f0e912cfa2fe70a03"
+        "sha256": "174c9018dbf4cf69c557d70888d79eb75de402c34a5f14eb7df824e101f7a739"
       },
       {
         "id": "northeu_R01",
@@ -515,7 +515,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+        "sha256": "8dc7fb622da2a439591e007b4e18dc6cc12bf8bc22a280a71767d0a8791cac7d"
       },
       {
         "id": "pirate_R01",
@@ -531,7 +531,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "db5956853c950103588841bd9d4308aeca33a73b8dbbdf40db488a5b77c8fd28"
+        "sha256": "f65cd265d4aa0fcab579559c002b6c920a2efc61463c3cf9100a88b65b75721d"
       },
       {
         "id": "sword_R01",
@@ -547,7 +547,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e4da0580549c029cddb68d572cce8b930458eb8c1f75f5e6eb49c36b6ebccf85"
+        "sha256": "17adf1e6b9d4acabbb7e0f0b3fc7df64855750e9815c155a60543fa426f45516"
       },
       {
         "id": "tomb_R02",
@@ -563,7 +563,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5e41a069ca630faf5384fdb5c9aac6e77152d6683dda5625335f4557133148b8"
+        "sha256": "16505b3ddb2fb88dd903e93fe5b9150fd92b1e57f3bfb1f40ccc50f6e4240423"
       },
       {
         "id": "forest_R02",
@@ -579,7 +579,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+        "sha256": "dbe519627db08a6566a3255bff320d832cac72b155291d9041cefb31512ce686"
       }
     ]
   },
@@ -633,7 +633,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
+        "sha256": "0799d5c5fd65da3cdc443dd5d35b8b6e9923a89975eaa723bd949a63af5786e9"
       },
       {
         "id": "desert_R01",
@@ -649,7 +649,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": false,
-        "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
+        "sha256": "2a3759075887ab32177097732cf8652a70a40c0d33bb613d5d64e4c5cc0c46c3"
       },
       {
         "id": "northeu_R01",
@@ -665,7 +665,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+        "sha256": "8dc7fb622da2a439591e007b4e18dc6cc12bf8bc22a280a71767d0a8791cac7d"
       },
       {
         "id": "mine_R01",
@@ -681,7 +681,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+        "sha256": "0840a590792792e220f1f4cd30616c07efa5558dd44c3e08a638334b45541c66"
       },
       {
         "id": "forest_R02",
@@ -697,7 +697,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+        "sha256": "dbe519627db08a6566a3255bff320d832cac72b155291d9041cefb31512ce686"
       },
       {
         "id": "village_R04",
@@ -713,7 +713,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "3ba0a83f0f59b24ca4796c1252be8d6b6d78d61950a0c77cb44a01763081fb31"
+        "sha256": "2ea30a389b17e223564a58e6b9b03ee18a32a15c5615164af8435409c66c6a35"
       },
       {
         "id": "maple_R03",
@@ -729,7 +729,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367"
+        "sha256": "9121adda6a233719d6b1bbcef94edc49ad7c57297dc893ca979f78cd6b3ec3a6"
       },
       {
         "id": "pirate_R01",
@@ -745,7 +745,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "db5956853c950103588841bd9d4308aeca33a73b8dbbdf40db488a5b77c8fd28"
+        "sha256": "f65cd265d4aa0fcab579559c002b6c920a2efc61463c3cf9100a88b65b75721d"
       },
       {
         "id": "ice_R01",
@@ -761,7 +761,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
+        "sha256": "bbae6e9e9c19a6e8fd3ccddf0ac3146941343b2afc3a9f0840407fe127e6c41f"
       },
       {
         "id": "moonhill_R02",
@@ -777,7 +777,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "8c6676f2186d74c3292de6cacf5f6d0b8d4bcb02c9b10bafb714eab2e32779bd"
+        "sha256": "c2e390a316a59d9524910e614e19a6c9cf51ba16a02ef1ae45c744821cde36f4"
       },
       {
         "id": "beach_R04",
@@ -793,7 +793,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "165fb9c8808757e9bf92b95253dc72ae0a132ef749e279e8d4ac60fbc9f36647"
+        "sha256": "d47e5e81a5868f0dcc83844a599834431b6c20a0f73d7919a0235472413c94c8"
       },
       {
         "id": "factory_R01",
@@ -809,7 +809,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "94c4829af5e4812d4cf037f1a3acaa957db523df1643dd528bb15ca0f8de66cd"
+        "sha256": "ab544ee845fd6b8e98afe64ed02feb39a6e61b9e1ac1cee52299f7244d481fc4"
       },
       {
         "id": "castle_R01",
@@ -825,7 +825,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "ca35b29440b67d73131f49aa068a93bc742061ad55b1865725a98b788babff88"
+        "sha256": "8fc0d728b2fe6995f12ed5eff7e97419858220084d5f8fb51b0719b66c50aa19"
       },
       {
         "id": "world_R06",
@@ -841,7 +841,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "cf403015b55ec4785cf7ae115d74e882c653b1b8351bd884ef721fbaa7db88bd"
+        "sha256": "2f448182a6d09af510ac6925bb8bc5170994d44edabc11c99900d6378ced2e9a"
       },
       {
         "id": "china_R11",
@@ -857,7 +857,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "189f8992d8ef531e70e848c02a5f4d0a86a6e12028fc6080991a09a904d83625"
+        "sha256": "3fdd1afe87a08dd92c6aba1d07562191fa6b475af1b713d0277df3e8ffe6f0af"
       },
       {
         "id": "wkc_R02",
@@ -873,7 +873,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1d32da05cda098bf0ab1c18b012fd20d443fc1d3cca99eaca75a233c289dcc60"
+        "sha256": "3139e47805ca121a869d77560e8acd69d2061f17267d83ad5f9450630c2772f0"
       },
       {
         "id": "pirate_R02",
@@ -889,7 +889,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "bd34e167a457ab75289a9e278c8b99a5f05c577be47967987bc9a409301f836e"
+        "sha256": "b207b9ba2e0bfe91d22b790f7c145241ba1454d062cf0a4e1eae296bef53e29f"
       },
       {
         "id": "fengshen_R01",
@@ -905,7 +905,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "16f05687e0344e8ab0928d121b7e4a83ac299334bd081e0945116cc8c6a5ee13"
+        "sha256": "39969241380f8ca658a92b5c70cf9a93538c9fb92b7b67b9038e0bc90e923e39"
       },
       {
         "id": "fairy_R01",
@@ -921,7 +921,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1aeca87b1cc9227118c1a752c73c5c6ce729ad1755a88d19570e66fc5eb88a94"
+        "sha256": "620a3141e4b41dd73e68aa1944ed40c6a37ef1ccd8f56440d2e20b26d7fd5014"
       },
       {
         "id": "village_R03",
@@ -937,7 +937,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+        "sha256": "5d8550febaee3ce390a36c4b27c95bb99d7076268f43f2d00275c63e962cc0a5"
       },
       {
         "id": "forest_R04",
@@ -953,7 +953,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "51ef5e8d74ff4d55f05f8cea625b5ee6c9605401212d8493be0c1065e2f70ea8"
+        "sha256": "e618f3f90572596a8a1c0dd7358bf2d564cff22c026a6fbfbcb9d258300b6c31"
       },
       {
         "id": "abyss_R01",
@@ -969,7 +969,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "324eb0767dba1112fb89fc8d54c35da06a85deb738129e287646f366fd739f08"
+        "sha256": "ca7a3864712d899faeb99772b6add491eab41513ce4c49524a2a66eec42649d6"
       }
     ]
   },
@@ -1406,7 +1406,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "324eb0767dba1112fb89fc8d54c35da06a85deb738129e287646f366fd739f08"
+        "sha256": "ca7a3864712d899faeb99772b6add491eab41513ce4c49524a2a66eec42649d6"
       },
       {
         "id": "abyss_R02",
@@ -1422,7 +1422,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "3b03abba29a6eb575bfcd312d34a5e5f3e58d6c9ba46115a078abd78f558a571"
+        "sha256": "af59088269ff964149b280f15df53414dd9af8c66b8d991be396c4bc25ded495"
       },
       {
         "id": "abyss_R03",
@@ -1438,7 +1438,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "83e70075ac59bffb0940c890058e9841c0fd10f795e8522720dc5f884a337b1c"
+        "sha256": "1953be78de6f6f199cb70ee131df2e8514f1400fc6e40bd3fa6b76afcf12cae8"
       },
       {
         "id": "abyss_R04",
@@ -1454,7 +1454,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "000ed87bf8206c6d157b7aa5603160a7dbb71a126eea5706eeb810a02dc1d793"
+        "sha256": "397bf3ff6a43552efd7f4714c8d3433d09ab47f58ee69de3ce510a16640e1393"
       },
       {
         "id": "abyss_R05",
@@ -1470,7 +1470,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "c582adf058e2a73beb413b8b2eb386ea291b8099161242c000a9cd83ef270dd5"
+        "sha256": "63397f451b5a5f3b362440226031c8ce18dc2b9c8bcc359b75210193e15e548a"
       },
       {
         "id": "beach_R01",
@@ -1486,7 +1486,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "bc9231a7c7bf41d1a8b18601bfad0505a6f54e3fcde50e6e420e89e5335fb0dc"
+        "sha256": "f14332847ff7a4de89c829c53a32d1902a7f13063d124d7da82431a3ce489070"
       },
       {
         "id": "beach_R02",
@@ -1502,7 +1502,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "943e9ed527a4d0f449755008c46b5b51df3c6fe03ae62ed92d8c60329e8ebcd9"
+        "sha256": "ca691ef04904363ca9a7a7af36b1a51c4f98eb8b8118d0303e49da18d4b8d390"
       },
       {
         "id": "beach_R03",
@@ -1518,7 +1518,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "adc21427942b7cded5fd7402ad9ed80e12e962e46172d3b5575a74fe03e5f039"
+        "sha256": "d3362c3bf6602f262d63ab201edce18df7b6d385371e997972970284609783c0"
       },
       {
         "id": "beach_R04",
@@ -1534,7 +1534,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "165fb9c8808757e9bf92b95253dc72ae0a132ef749e279e8d4ac60fbc9f36647"
+        "sha256": "d47e5e81a5868f0dcc83844a599834431b6c20a0f73d7919a0235472413c94c8"
       },
       {
         "id": "brodi_R01",
@@ -1550,7 +1550,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "60996ca670c3c9238874884b2aabc91dfa215234ac35b6a2ecdb8177c289c374"
+        "sha256": "2bc108c7553e7619d37fa60657e359a08a0f0f715ba5d507ff27f5fff16111e1"
       },
       {
         "id": "brodi_R02",
@@ -1566,7 +1566,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "48767cb43f06c2c617b9fe4b0616daf79eea1f594ce1e51951688bda1c57387d"
+        "sha256": "7ab05a482e077feefdfdeff9887faa8e960987ac34fa5a2efacb07b828ba26f5"
       },
       {
         "id": "camelot_R01",
@@ -1582,7 +1582,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "6706105df7c2a080a9033a1f676dea7808d3ae224bacf9005f5403cdff59f740"
+        "sha256": "cf50fda0221e86887a82d17caaad8fab24fc3952916a6dcd7de2b5eaf6fd44da"
       },
       {
         "id": "camelot_R02",
@@ -1598,7 +1598,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "f50c4c374921ea340ac831c2df615541e6df17cead693ab507f0b3d477116bbf"
+        "sha256": "98eb83f0775679424fb612682a59085a2e841bbee6f5140528dfeda52a2b11d5"
       },
       {
         "id": "camelot_R03",
@@ -1614,7 +1614,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0e7af49e9e3136dc1e1181e32eb89215359ac8f6e6cd1859db480f4126a8e811"
+        "sha256": "4dd1b85f539c22c7f75e960dfaa38d5b237c4e86cf592227e97e6f8f7fac624f"
       },
       {
         "id": "castle_R01",
@@ -1630,7 +1630,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "ca35b29440b67d73131f49aa068a93bc742061ad55b1865725a98b788babff88"
+        "sha256": "8fc0d728b2fe6995f12ed5eff7e97419858220084d5f8fb51b0719b66c50aa19"
       },
       {
         "id": "castle_R02",
@@ -1646,7 +1646,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e35b3a608d525b57e371d6675a7fca3a51a8514747f095859e1eb6c144e3cc7a"
+        "sha256": "5982cb669d794de7a95da359198dc98519bc5dff603af6c9b77bec1ad18ebf00"
       },
       {
         "id": "china_R01",
@@ -1662,7 +1662,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5f07ba11d3c5f85824976dd3369cea020741e1464817986e31c665eee8e7f814"
+        "sha256": "d0239ff9854b76eb63c12db6915a1875a3e3c7548c36a85d133e8b8f3c72854f"
       },
       {
         "id": "china_R02",
@@ -1678,7 +1678,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5a01c7083c8f32babaec4012ebc31f8b4b7a15125a562d471eb86a401bfa9a9a"
+        "sha256": "d294294120cabf69563da47912356dde358741e3ac30e967d8852b31f2839224"
       },
       {
         "id": "china_R03",
@@ -1694,7 +1694,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "9f1c8dc724b5b8b8c9faabbcf270550be0f92a2623bbd5788fbc3f5cb5534271"
+        "sha256": "8979a2da484dde6ee858b7ad9b576ae76b478f8ff3e1169852527ab47fab8d34"
       },
       {
         "id": "china_R04",
@@ -1710,7 +1710,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "9d34b821c8fc98472a4cf7eeb8c96dd1b45fe11eb4abda485385222b97b155c7"
+        "sha256": "0a808cc25054bb22c2da0be543356872dcb4bcc0cb5ecae8a8dc96657ced642c"
       },
       {
         "id": "china_R05",
@@ -1726,7 +1726,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "f6a21bca993a065fcde1ac7b272930720496b582e846f05960eb83b11dabb166"
+        "sha256": "93b13956b91d175b3287bef10c6b9321341ef29f18a709c0b865d37e79431cbf"
       },
       {
         "id": "china_R06",
@@ -1742,7 +1742,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "f40574f62a23cbf67fde65b3bcf4462ca6d1b287b10290a616b3aa4e43e6370b"
+        "sha256": "68de8a177d5c31568ee5a793c4950e4c98ddbe264f285bf48c79c6f04baaea8c"
       },
       {
         "id": "china_R07",
@@ -1758,7 +1758,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f30af5bfc5164f2cae7cd0c79fb5a8dc76b3287edba5ff104caa1f12e2ad46f7"
+        "sha256": "10752f4ed5498c14be7e1b32db99134979a39100a8f3d24fd2ccbf28b3c9e37d"
       },
       {
         "id": "china_R08",
@@ -1774,7 +1774,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "4d5f092780e183a835967879bd7036c6988e6e7c286e1ecca06c90ef7bfdcbd4"
+        "sha256": "78c7516cc365a325981e3ba25b939e3cd9223d9054e240b1421aa62cb8b3266a"
       },
       {
         "id": "china_R09",
@@ -1790,7 +1790,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "d644ec007fe21b8b4ea4a4f9933271abc8e07755fd0fbc0e0427584efcd123e8"
+        "sha256": "4dee96b7ee0f200ffad8d49e83eefc7ab0632a906581c60614a95fff8dec5065"
       },
       {
         "id": "china_R10",
@@ -1806,7 +1806,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1d3ec4b6f4563f99e83fbb5056211f2c58919c12f51753eaf2a14b0cb06865a5"
+        "sha256": "a6f98ca2a9bbd6c82728c0e9a38564d4f9a3699390c064b613684185103af1ef"
       },
       {
         "id": "china_R11",
@@ -1822,7 +1822,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "189f8992d8ef531e70e848c02a5f4d0a86a6e12028fc6080991a09a904d83625"
+        "sha256": "3fdd1afe87a08dd92c6aba1d07562191fa6b475af1b713d0277df3e8ffe6f0af"
       },
       {
         "id": "china_R12",
@@ -1838,7 +1838,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0096907db939436b3b3506d905d8066dfb5babf1709fb5253b23f0f081d4045d"
+        "sha256": "2174a32aeab556b21d2529fd0007e3765ae802e4ae15acde0513dacd91044b45"
       },
       {
         "id": "china_R13",
@@ -1854,7 +1854,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "21971f2313b6fbbcafd5ad3f9017890fd18c429ce158442c015594430b67e345"
+        "sha256": "2673c4f1ca21992d6499b2dbc789ba3437fdbe95aff6c93175a6ed5fd0e53234"
       },
       {
         "id": "desert_R01",
@@ -1870,7 +1870,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": false,
-        "sha256": "5bc6431efc409dfa6c0bab59e1f7b0c5a6e9eae5d8f173940dbc11c883ad0993"
+        "sha256": "2a3759075887ab32177097732cf8652a70a40c0d33bb613d5d64e4c5cc0c46c3"
       },
       {
         "id": "desert_R02",
@@ -1886,7 +1886,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "a0812fb77c6031222f333e5082468ace1f4f50e2163a6c88eb9adf0e5c9ebe09"
+        "sha256": "c8a814f7a6302c2611375c40ec855427807b3f309b2e73b32bc2132153e881d0"
       },
       {
         "id": "desert_R03",
@@ -1902,7 +1902,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "af235b68980ca327160fa9d74fe062cd929b87b60a9344c4b55f8b8ef2bdb1b8"
+        "sha256": "919d07c8da265629e84a6f9463b102e1f212c9f714d8645decae1b2cb2f4a725"
       },
       {
         "id": "desert_R04",
@@ -1918,7 +1918,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "b6abc88491a6ab2cd12999a9275efd8dc3fcd55a71f8869ebea21ea7c0dcdef0"
+        "sha256": "1521ae4e49ca00bdf873a575c26d895510ddf8d48b2210cca1a5f9f1ac53dd33"
       },
       {
         "id": "desert_R06",
@@ -1934,7 +1934,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "844481a0c45f315a7c9bd9a38f91cd0a02e9f105f7291c8ea7ecdfecf2a9fcb5"
+        "sha256": "908707cb45b91004730b383a69f16f58b0d11bb7c0de4d03742177ccb059ec66"
       },
       {
         "id": "factory_R01",
@@ -1950,7 +1950,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "94c4829af5e4812d4cf037f1a3acaa957db523df1643dd528bb15ca0f8de66cd"
+        "sha256": "ab544ee845fd6b8e98afe64ed02feb39a6e61b9e1ac1cee52299f7244d481fc4"
       },
       {
         "id": "factory_R02",
@@ -1966,7 +1966,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "8369d447d478b07441a39d964db0bd079556fbbd2757d891a6337241ded7b443"
+        "sha256": "d56884c0164f94b842e2aa0c6ea6b0909d0e798ba40caf12a99b92c8addbaa31"
       },
       {
         "id": "factory_R03",
@@ -1982,7 +1982,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "439b5e7b42ec83074587aa137d8639995a5d8cf04aefec1b6b7a4b499037e717"
+        "sha256": "8c65eda7addfaf37d53629f6f8c45621c95318828a9a5accf55848d64cd9d76a"
       },
       {
         "id": "fairy_R01",
@@ -1998,7 +1998,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1aeca87b1cc9227118c1a752c73c5c6ce729ad1755a88d19570e66fc5eb88a94"
+        "sha256": "620a3141e4b41dd73e68aa1944ed40c6a37ef1ccd8f56440d2e20b26d7fd5014"
       },
       {
         "id": "fairy_R02",
@@ -2014,7 +2014,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "2cd0e8462d0fbdb3da89c38fd21f4c5decc6d2644d8b14781d41fad72f2793ba"
+        "sha256": "23561badb5bbbe19e1bfd6df06f9d6d0bc24e9e77629f50e3d0670456eb95ba0"
       },
       {
         "id": "fairy_R03",
@@ -2030,7 +2030,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "7d11a2ff4de678808a79637f681dc1db66aa152e3003dcb778256f5b4c6c69a2"
+        "sha256": "11aa44168809f5d778792fc08555b62cac3512dd0a45e6b40a7475bd434a24fe"
       },
       {
         "id": "fengshen_R01",
@@ -2046,7 +2046,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "16f05687e0344e8ab0928d121b7e4a83ac299334bd081e0945116cc8c6a5ee13"
+        "sha256": "39969241380f8ca658a92b5c70cf9a93538c9fb92b7b67b9038e0bc90e923e39"
       },
       {
         "id": "fengshen_R02",
@@ -2062,7 +2062,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "dc7156708a310cef5f94161ec8831b0ec1bbcf8204a3541e4bf2dfe1bf320f06"
+        "sha256": "bd50bf6130ef6506f64b9c9eb56e51fc8a170fcf822230576b27dfa6733d7dac"
       },
       {
         "id": "forest_R02",
@@ -2078,7 +2078,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1d52328fa2f294c6fc48b52c64d7336d2c7ae7e94cc33b79032e25d7c909a496"
+        "sha256": "dbe519627db08a6566a3255bff320d832cac72b155291d9041cefb31512ce686"
       },
       {
         "id": "forest_R03",
@@ -2094,7 +2094,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f87ecc2bc0c177b46a87b9ed10a5ca38af2761864e6d1127f7263b0290f48672"
+        "sha256": "c2db28fa434a466dd3ee9d840116f3e6fefc71302f083c6a1cdf3429ac56eb3a"
       },
       {
         "id": "forest_R04",
@@ -2110,7 +2110,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "51ef5e8d74ff4d55f05f8cea625b5ee6c9605401212d8493be0c1065e2f70ea8"
+        "sha256": "e618f3f90572596a8a1c0dd7358bf2d564cff22c026a6fbfbcb9d258300b6c31"
       },
       {
         "id": "forest_R05",
@@ -2126,7 +2126,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "51c73a1ad42dc6e715a43eae9ad368a740e10c2a8c19fd869c8b1b7b0f6852b9"
+        "sha256": "8ded1f340cd8c8b3711256d24450140bc60ab17698bfd8bacb321b8853a68f25"
       },
       {
         "id": "forest_R06",
@@ -2142,7 +2142,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f376cd224f302fa9a160205ed162d78c7569e5bfe7fc1a6439887bc1a58edc6a"
+        "sha256": "5af571e731eb9a64fccfaa9631280b7e6e48ea9ae75d6e7473743c2c4366ce19"
       },
       {
         "id": "forest_R07",
@@ -2158,7 +2158,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "3cab65e6c91dbf958dc7767b62a1adfdfabafb2b153c4b45584ec17ab12d91cc"
+        "sha256": "8cf2b9bebda7d74e8f4113dfc0d638a8684d5a933e50fbc8aaa2100afceaa51d"
       },
       {
         "id": "god_R01",
@@ -2174,7 +2174,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "dcb0845716a714ce04f3e52a1e9bb87c9611dda96f115323aa05f2f8a6d0781d"
+        "sha256": "d0a7c533edf4e416c4ed3b5e5bd312e5085458be92df2647d45280d7b7277ee8"
       },
       {
         "id": "god_R02",
@@ -2190,7 +2190,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "f5c47eab3f4fada9c69d3ac604cdac2f0e936ef20ae96e5a71c239015fde85e7"
+        "sha256": "30dc4112ef8879b8f5fdec0c28301f7333c51fd7bc44249fe867e688687b0df6"
       },
       {
         "id": "god_R03",
@@ -2206,7 +2206,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "91fb5c089985d09b2b81a12ab682ff91cb5d9bb9fd24a1948c139b42681ae9eb"
+        "sha256": "94b401bf497a990bc731ae98c4eb0f369280a1a00c6470bbfcbac4fae28f6eea"
       },
       {
         "id": "gold_R01",
@@ -2222,7 +2222,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "ef44e4e99e551ebef2ba6adff58ef22fb39af11b97ae1ff7872039452e6492ca"
+        "sha256": "5b8fbb581173d3f7cf056929aaf1bf84cd42b7563dd941e4eb19728cd03a94af"
       },
       {
         "id": "gold_R02",
@@ -2238,7 +2238,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "9fa19ef5186d41376bce9075ac9de8019b6dc2fd6fc28dffdb2245a294392a36"
+        "sha256": "0e8b04672ca8183cea6f673e60f001c66777e2472992a762f415b809ee13e61e"
       },
       {
         "id": "gold_R03",
@@ -2254,7 +2254,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "de323e94767307b878a6c5b298bddf84d49a961de48f5d409ea25e654aab32f9"
+        "sha256": "6f12c9245ed8df0c13d93e583b822260bc5d1e9a4b90e6c27a9da13a2bfabd74"
       },
       {
         "id": "ice_R01",
@@ -2270,7 +2270,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "946a70caf9cce61f20a6b334e32efa03f69d96702c42aa04509e94414c66577c"
+        "sha256": "bbae6e9e9c19a6e8fd3ccddf0ac3146941343b2afc3a9f0840407fe127e6c41f"
       },
       {
         "id": "ice_R02",
@@ -2286,7 +2286,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5ee12d52bc75e3154159c5974c79d5c6b45b8e6e680501200a1891ac27b3f47f"
+        "sha256": "f04739a3b0417eccbb871165787639660e6f6f4b5b672a707b9c05dad2619146"
       },
       {
         "id": "ice_R03",
@@ -2302,7 +2302,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e4c5ba977f78d1a5e20d579f00baa47de74ae3d699050dd68069eb54d480f4cf"
+        "sha256": "fb0bddf32644cbb715aec3fdefb59c374af0506c4dd1b2a8b4605dbd6b33a706"
       },
       {
         "id": "ice_R04",
@@ -2318,7 +2318,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f7bd3744032778386a9fe197d224d8713938f89162d4e3740bd08595997693ee"
+        "sha256": "e64cd63e2a884e56b861cc92bf0eed1e4a8c8a29901b317ab8c118a3656b035b"
       },
       {
         "id": "ice_R05",
@@ -2334,7 +2334,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "8ed216976b70611fbc26ebef87bfb9cb82db54877a1fd518f492bf435e76a8c9"
+        "sha256": "f9ba681c35c19db404ab5e9a6d62eda07eefd0f880e1498ffd5b81d029406305"
       },
       {
         "id": "ice_R07",
@@ -2350,7 +2350,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "005d736f5e56ca3be4e82ff74c706e227f382e6628e3fa9df09cc64314f61b6b"
+        "sha256": "81d36c0bb560390fb676c2638b759eeb9cc8a71bfb1fc043f2bb7a75389540e0"
       },
       {
         "id": "ice_R08",
@@ -2366,7 +2366,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5be176e1021d5681aef981a8ce30228348f93f4db3a51b7c55fce395af60f268"
+        "sha256": "751f7d4b89f98a421fdedf56c59926bd08b3edb474a2d0bc381c1d8359e04d75"
       },
       {
         "id": "jurassic_R01",
@@ -2382,7 +2382,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "786cc3f4c3c7917365b629b5b1359a3df1f7c5e72a8a49c6c2997f947749c5a9"
+        "sha256": "5c1ddd73e6afca4618a13ab136836f64a8398be8ad2ee26570febad23e48bdaa"
       },
       {
         "id": "jurassic_R03",
@@ -2398,7 +2398,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "8c7a07bc7113c2b9e6f646938f9a56e9baccb48105690593d76e52956739aff8"
+        "sha256": "b830a4fdf9fc45f4ddbb20a75841829c937937da7bd35e48a48294e96ce31f85"
       },
       {
         "id": "jurassic_R04",
@@ -2414,7 +2414,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "623643b8bb350971c582598a588adb3efad777881d6596e16ffcf1e22de25684"
+        "sha256": "381cabfd2b059ded7124e3ad2ad21cecec2593e5e47227bbb838fbd1a9ba0895"
       },
       {
         "id": "mabi_R01",
@@ -2430,7 +2430,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1752ba2c94855d431bfe325f19f21cddd7daaa310ff9c86e23a0f6f99c6a906a"
+        "sha256": "5c6f9ef5c871739c10ac1eaa665524156e169a3f7031c278e8f9b73e9ca27446"
       },
       {
         "id": "mabi_R02",
@@ -2446,7 +2446,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "6c48863fc2fe0dc2c2348e976d4c29d45abbfd6c661dc5441cfc2afcc42bba2f"
+        "sha256": "67b6d04fbaf79bf77e5c42017ad29cf3971d6dc87681ac165a00e2cb3f2d65c3"
       },
       {
         "id": "maple_R01",
@@ -2462,7 +2462,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "79f2f799f365573a2f7a80e7c66d61ee7a27ee5c495a11877500e957b0ceb96c"
+        "sha256": "0bc4e4a20dd76a770f4b45f9a1ba1b4c86587a65611773a29f56bd070912ab87"
       },
       {
         "id": "maple_R02",
@@ -2478,7 +2478,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "72d937f739cd2b1b41dc0e989cd55d8f450c780fb63f297a85b137e5ce1b51c6"
+        "sha256": "4e20321285b5c8254519778d0ddad928cbdada721f257a8c156104f5b7c997f6"
       },
       {
         "id": "maple_R03",
@@ -2494,7 +2494,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "34f43dae7c286429732cf55a38059b55f7047fbe38381a192a7e2ced1b590367"
+        "sha256": "9121adda6a233719d6b1bbcef94edc49ad7c57297dc893ca979f78cd6b3ec3a6"
       },
       {
         "id": "mechanic_R01",
@@ -2510,7 +2510,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0fda01e7a5b7e6d8f6ae7780a7b16838047bf6dc91c9e745fa2de59796bcd5dd"
+        "sha256": "d1e6e34f4e8f4940455678ddb71498779c1fb3d2b8aefbf40ec4e048a9553e0d"
       },
       {
         "id": "mine_R01",
@@ -2526,7 +2526,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0f61f7ffa4515128c72495b5914252ba453b190b49c4bb679a02208656c6ae27"
+        "sha256": "0840a590792792e220f1f4cd30616c07efa5558dd44c3e08a638334b45541c66"
       },
       {
         "id": "mine_R02",
@@ -2542,7 +2542,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "425e3d51d0f5c3155b5ceb98e5dc5cac23db644fc6db926b663323381ae7b27d"
+        "sha256": "53f71c75cbc12833d8082deb03fb3db26f11b92e607600a1cd98ee7b4ef21a78"
       },
       {
         "id": "mine_R03",
@@ -2558,7 +2558,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "216317c451ea7bb1d0d11730189c0bd7ce24dcacd28b4bdd489d2bd26355810f"
+        "sha256": "8af7091d354d7b6ceca8449e6547f58c0a97290b507d1d8b39fd55d09d66309b"
       },
       {
         "id": "mine_R04",
@@ -2574,7 +2574,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "b72c72e77760c2ef77ac79b6c181733c9c264efd9aa0880fd2a5610679b659e1"
+        "sha256": "f1be55d727adfb3b0c72299152d6fc4c8b1ad941727680cc5cf4ea9ba281ccbf"
       },
       {
         "id": "mine_R05",
@@ -2590,7 +2590,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "7cb44df2dde2e61575ccf9b750492dafe60c394c3e71de355fe95a41e8c15a3e"
+        "sha256": "ec07fac3f58c1aa64c524ca96ba16172e5d1ff8b1f770cfdc8478dfd8cc10639"
       },
       {
         "id": "mine_R06",
@@ -2606,7 +2606,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "774d3ad3bd637305470c0eb645a65b70c785097293e1185668913e2b192f3f67"
+        "sha256": "502faa38dd9349b5e31c71654393dc35affa5b36b71098ecb6fb97802cc567ee"
       },
       {
         "id": "mine_R07",
@@ -2622,7 +2622,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "6bc71d6359efd46bf85d8fed5f3eb96875ec3cb69060f0359ca49f7ee1a94c8e"
+        "sha256": "415a0a7bc0f551799dc5c777be10f061ae805b800dd373b90df60adba6764de2"
       },
       {
         "id": "mine_R08",
@@ -2638,7 +2638,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "407a49895182f9829894dcd71498cb88e9b461be0ff060a4cadbb18fef5563ca"
+        "sha256": "02dc681cdad95526ab7b354259285a6082b21be3e7bd47d4e22a705c9cdbb875"
       },
       {
         "id": "moonhill_R01",
@@ -2654,7 +2654,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5bd43bd5218a8d2dd0cdc3404a66d69010207995bd431bac212d105baad02ad5"
+        "sha256": "54808c93614d64a68923f990405ca2caec92fc547dfdc70b075cbdfb8493ed76"
       },
       {
         "id": "moonhill_R02",
@@ -2670,7 +2670,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "8c6676f2186d74c3292de6cacf5f6d0b8d4bcb02c9b10bafb714eab2e32779bd"
+        "sha256": "c2e390a316a59d9524910e614e19a6c9cf51ba16a02ef1ae45c744821cde36f4"
       },
       {
         "id": "moonhill_R04",
@@ -2686,7 +2686,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "20feb44d8331b26fce6fc3a2a6f095d60fa563db25ca1a1795dd62ee9378bc37"
+        "sha256": "4626a884be9d1bbd55f28c2d8b3c5cc83d2f5b418f14a4ad3023f1779c20c0f5"
       },
       {
         "id": "nemo_R01",
@@ -2702,7 +2702,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "7253f3b67f3364135d919bf52272f3679a72412956cde99944bfdab6233e564f"
+        "sha256": "10cbf75006e9e4e34f447dd386404d523fcbd6bc57e5f8d5c31893a8c2c56998"
       },
       {
         "id": "nemo_R02",
@@ -2718,7 +2718,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "8ad931c7034b221c2500dcf03dccb688a27826be2399de3ff6cfdb920ba44b26"
+        "sha256": "abb6ca9cc0f116f224d9b57992acf851407daa6e3b9e2d06b9627756c8551dd0"
       },
       {
         "id": "nemo_R03",
@@ -2734,7 +2734,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0241cd45dfc9cf37383cc9db58475b31c5ef748530e62ce150b4a0f7dbd1530a"
+        "sha256": "818476c9f5748c6a72f947ba79792b2450c800a68c6d791b2495f394307badf8"
       },
       {
         "id": "northeu_R01",
@@ -2750,7 +2750,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0190fe6a8bd5673d50951bd56400a40c771b11a27164fb08173516b239fea15e"
+        "sha256": "8dc7fb622da2a439591e007b4e18dc6cc12bf8bc22a280a71767d0a8791cac7d"
       },
       {
         "id": "northeu_R02",
@@ -2766,7 +2766,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f0cf6c1b5a2859aa3842a9c22c14472019be33a1ea14eab04e7236fb061d60f8"
+        "sha256": "a7cae061f25b136382786c8f21b52d5cc45af08241b0e72886846fa4e1b25edb"
       },
       {
         "id": "northeu_R03",
@@ -2782,7 +2782,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "561a7a2144fc7539a394ba91d11dafd3e2b4cd662f7013b4a208daed957a1187"
+        "sha256": "e6050866becd90285c0909d59860a039c164d10c9f05d73ac2b7ee442dc5c2be"
       },
       {
         "id": "nymph_R01",
@@ -2798,7 +2798,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "57a6101f8e100db16a7e89498e2c44fae473a73c6bd25164f282f289779dc101"
+        "sha256": "330e0df23c5358e149484ad167e70eb7ccb1db0aa478673e1079f12ecc8e7b07"
       },
       {
         "id": "nymph_R02",
@@ -2814,7 +2814,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1dbabbd3dd8da5bfe33a95c9c7e894a623ec78a7ee205210972f6de6ce80451e"
+        "sha256": "de1d2da7e7e89030f4020af1e8706eeeeafe13c9a7db9d358e9651ab722dfc37"
       },
       {
         "id": "olympos_R01",
@@ -2830,7 +2830,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "8b6b909eb46937abdde8e43d94c3afb201d0ffb0c559d2be98efb64581582988"
+        "sha256": "47df46a0b96b3bd2c2275692eef8d0d720ded71c1256718a4f292217b3cf1fca"
       },
       {
         "id": "olympos_R02",
@@ -2846,7 +2846,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "3385ccbd5cfbf7b595802630ce8af540e54aa35774898fda4cc0cc8c63b17b97"
+        "sha256": "87f22cd350b4b14a87de9644d1154efb9cd6d15d0e8415a521478976c46e817b"
       },
       {
         "id": "park_R01",
@@ -2862,7 +2862,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "2f3b41e9d6339cf53f3cade76ec496c687e4d5fc8c1b910c586d577ad8557051"
+        "sha256": "7f204b6143f0ccbc458ee4da8a098c666b50c178593ef851f74b1ab022f71138"
       },
       {
         "id": "pirate_R01",
@@ -2878,7 +2878,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "db5956853c950103588841bd9d4308aeca33a73b8dbbdf40db488a5b77c8fd28"
+        "sha256": "f65cd265d4aa0fcab579559c002b6c920a2efc61463c3cf9100a88b65b75721d"
       },
       {
         "id": "pirate_R02",
@@ -2894,7 +2894,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "bd34e167a457ab75289a9e278c8b99a5f05c577be47967987bc9a409301f836e"
+        "sha256": "b207b9ba2e0bfe91d22b790f7c145241ba1454d062cf0a4e1eae296bef53e29f"
       },
       {
         "id": "pirate_R03",
@@ -2910,7 +2910,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "56ec14495335dce144f3356abf8617841d362ee1af6374fa95779f01b09644e7"
+        "sha256": "42ec9b0ae06647140fc2f43b30784eb8d1994c9d7be0bae4f1965cd0ecdde600"
       },
       {
         "id": "pirate_R04",
@@ -2926,7 +2926,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "fdaa3a9378bf7c79a05b7e94a3912ba16f4978650636b97d218ddd2ab189e07f"
+        "sha256": "5b302282285b164aaa23314ae022408f61cdebd5059c730f310bbbc33b05baa4"
       },
       {
         "id": "pirate_R05",
@@ -2942,7 +2942,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "58b7ccff3a91b18cd33800d75296f6e3ca290bf3a1c4860ca225b4ac9e82e294"
+        "sha256": "8af3ee5bf7ede3ab83c2307f31e56c33c95bf49fb41b9a7392ed82659b5ce4ef"
       },
       {
         "id": "pirate_R06_kd",
@@ -2958,7 +2958,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "bb231e5ca7c3594f77638f4d66fb6896f206a8a43a6210837bfb191229d6e127"
+        "sha256": "dd37042e2376ca13c17522391cfe4bb33fe751acf5c857ba94a9a795020f218e"
       },
       {
         "id": "steam_R01",
@@ -2974,7 +2974,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "db8c623f2bbcf5474d32490b15c3081d5846ee03fab594db25ddc540dfb16eae"
+        "sha256": "fb58846756905c920760eb78cc2f9fe832bb5cf877a48527bd98d0bc993da177"
       },
       {
         "id": "steam_R02",
@@ -2990,7 +2990,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "a16e4c75d6eb7b0a49d99d823e69b93ecb89ef2ac12576b17a4cea8ae3ef40a1"
+        "sha256": "bb37c58f0e0f9ad6a39c277e5c1dee77c965287ad8a45c858d73e8f1bca85eb0"
       },
       {
         "id": "sword_R01",
@@ -3006,7 +3006,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e4da0580549c029cddb68d572cce8b930458eb8c1f75f5e6eb49c36b6ebccf85"
+        "sha256": "17adf1e6b9d4acabbb7e0f0b3fc7df64855750e9815c155a60543fa426f45516"
       },
       {
         "id": "sword_R02",
@@ -3022,7 +3022,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f928bd325c3ec3476a6f0265d967e736a18c1000d0f2b777efc88daa0cb88eb6"
+        "sha256": "d740552474fe0fc204c7cf6685826a0ac6fb5c09d49b5d08ceb851a38758d192"
       },
       {
         "id": "sword_R03",
@@ -3038,7 +3038,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "adace9f40b52ea6231c658e9f2768ef43e14596228311b3a2a57c8cabda402d2"
+        "sha256": "bcbd341ec11518084184f8192ba5e3ab578bdee12f60f88284dab343d0904aea"
       },
       {
         "id": "tomb_R01",
@@ -3054,7 +3054,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825"
+        "sha256": "3d2bb4c8781638629a0610cecda00b83594d2cf9178b0143fc53472d0adb9ee8"
       },
       {
         "id": "tomb_R02",
@@ -3070,7 +3070,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "5e41a069ca630faf5384fdb5c9aac6e77152d6683dda5625335f4557133148b8"
+        "sha256": "16505b3ddb2fb88dd903e93fe5b9150fd92b1e57f3bfb1f40ccc50f6e4240423"
       },
       {
         "id": "tomb_R03",
@@ -3086,7 +3086,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "0038b59eb425041bae3ba4ab96f34c4616cd8b1c386d823f0e912cfa2fe70a03"
+        "sha256": "174c9018dbf4cf69c557d70888d79eb75de402c34a5f14eb7df824e101f7a739"
       },
       {
         "id": "tomb_R04",
@@ -3102,7 +3102,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "ac3b1447434e09bb8153a83ba88f02b6bbece9b905676d358a932d134e264901"
+        "sha256": "741c0847a34e8460437a136cf399acefb88a3c7536f8031e3f0495f1ae3c143e"
       },
       {
         "id": "tomb_R05",
@@ -3118,7 +3118,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "556da98904d13a0f545ffb5eb73aba161c41922d4af5aee182d77078863d9d93"
+        "sha256": "30660d039570a492be660335f339d271e263517d41584114f463ca8c6ac15b06"
       },
       {
         "id": "tomb_R06",
@@ -3134,7 +3134,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "b6a9ae91f3fd7641eefe138218a972e94c0f3f6ef7490a29e5cdf6dd7eece14c"
+        "sha256": "f096fab2e34138205441f53c28c7529fc377e42df2c74ae7a6f6092cd6e67a87"
       },
       {
         "id": "tomb_R07",
@@ -3150,7 +3150,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e7005de8006aea08b37e15055a700bcf9a967b3ce8045782f90b7a945ded0d23"
+        "sha256": "c37d504c9787373fef30570e5a89e064f0fbb44493b74e6941e1e6fe431aa425"
       },
       {
         "id": "tomb_R08",
@@ -3166,7 +3166,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "418cd083a5fb7d4a121ddd1de6d83f23cb414061207022e27dff681b5e1a4e79"
+        "sha256": "71b217646ce532ce5e2f36e125c94e4b3092d280d86a2aa04c0c75b8f9e73c62"
       },
       {
         "id": "village_R01",
@@ -3182,7 +3182,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774"
+        "sha256": "0799d5c5fd65da3cdc443dd5d35b8b6e9923a89975eaa723bd949a63af5786e9"
       },
       {
         "id": "village_R02",
@@ -3198,7 +3198,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f2976f80cb665ba8b9c1fe1f2180cfb4d818cae03e459b7fb62d6b73bc1e43b8"
+        "sha256": "4275e62c1f506811c166a3ebabf515c8608e89fa018bab5122e96c6f1460a0fa"
       },
       {
         "id": "village_R03",
@@ -3214,7 +3214,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "aa3b3d4c765c5c37587cc85670fce0971519361fdac668555ac8d53e7c703ed9"
+        "sha256": "5d8550febaee3ce390a36c4b27c95bb99d7076268f43f2d00275c63e962cc0a5"
       },
       {
         "id": "village_R04",
@@ -3230,7 +3230,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "3ba0a83f0f59b24ca4796c1252be8d6b6d78d61950a0c77cb44a01763081fb31"
+        "sha256": "2ea30a389b17e223564a58e6b9b03ee18a32a15c5615164af8435409c66c6a35"
       },
       {
         "id": "village_R05",
@@ -3246,7 +3246,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "b817f38074fa15bf6c09dd75d6951e555bb357d3ad3cac2efc021a61e5f3b2ea"
+        "sha256": "2683a88e023f02a669e079ac74ace1072f80ebb55756edebfb19545d71b061d9"
       },
       {
         "id": "village_R06",
@@ -3262,7 +3262,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "a7a6ae6aa6497ebc3527e8a91e12142dada21ffb345184ffae0dcdeedf5fc58e"
+        "sha256": "9e3eb97dd85a9bfe1c68339e6d86d976f59492fa4e8f147e34101a57702eebe3"
       },
       {
         "id": "village_R07",
@@ -3278,7 +3278,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": false,
-        "sha256": "112b1f11600332f1b154717039795c961012b1332175de065c8c7384d10cce09"
+        "sha256": "b5b268ed7d990f9659f1308b0050fc2859642fc20c9c4341e0bec8bc818b9724"
       },
       {
         "id": "village_R08",
@@ -3294,7 +3294,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "c80e9885e6d2ead3ca72464bfa8aaf01948261fef5135e9141f0c2790ef10e58"
+        "sha256": "b21adce031baa1b33e319fcdf3a828be93601a339bf2256751f2530273657b3d"
       },
       {
         "id": "village_R09",
@@ -3310,7 +3310,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "48a4cab725bb27114b848876c666d804d055297b5d8544954d77985cc6060500"
+        "sha256": "850eca2293619c741cb4dd6dd52eb8fabcc6a71508b7b801c7c16cefcc4d2e11"
       },
       {
         "id": "village_R10",
@@ -3326,7 +3326,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "ecc434e034fdfb97619391914f351186391169aade56ee581043ef9cabb009a3"
+        "sha256": "a3327f372ed105a3f0d9d84e10b0bc79a91ef4bf232fcf437d71acd13d7ba1fc"
       },
       {
         "id": "village_R12",
@@ -3342,7 +3342,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "9460fbd401e1c18f9a8705167f1d9fe56def339147b196c266d782a40cd57bb4"
+        "sha256": "314148716b798066c90ece0f49fdd535c82c46dfdd55f1efb7f34d7c7c8a0b31"
       },
       {
         "id": "village_R13",
@@ -3358,7 +3358,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "f1090b62f36b67d255c2527384ee90e36a031671824d6c15f49d7fe5ab265826"
+        "sha256": "a0ce70d3c00cafdb7d041a9ed44d7a999718aef70276ea9b776ed19cb166a18b"
       },
       {
         "id": "village_R14",
@@ -3374,7 +3374,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "0920a74797a23a66ed780704a63965ff18f2e60d9561edf9154b8985eb5164d1"
+        "sha256": "fb92497a5461fbf83fdb480e05be19788f95faf3f8a050a33730636b4c30007a"
       },
       {
         "id": "wkc_R01",
@@ -3390,7 +3390,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "eb3cdf3828015b7fff003c109e6827aa65af527269bec73b76a3d19d0bcd751e"
+        "sha256": "25afd5ea3ede01fcc00a2e1fc90125241325f9839ced04633277df4858eb7245"
       },
       {
         "id": "wkc_R02",
@@ -3406,7 +3406,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "1d32da05cda098bf0ab1c18b012fd20d443fc1d3cca99eaca75a233c289dcc60"
+        "sha256": "3139e47805ca121a869d77560e8acd69d2061f17267d83ad5f9450630c2772f0"
       },
       {
         "id": "wkc_R03",
@@ -3422,7 +3422,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "e17bdbbcccb1f0d8417cb4942a1c33f3c6d9237acb2eee7f83abf182c0600fae"
+        "sha256": "7cbdabeabb7563f97df08a91a97a9051df5b67a123b9f4abf5052d64c245e1ad"
       },
       {
         "id": "wkc_R04",
@@ -3438,7 +3438,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "a54a42f38cd8ed265b96806038b8b75f841a23284aa87589b3de29e854afa18c"
+        "sha256": "0ecdd197cd38bbb6c6603f8ad1c7995231279cb0241d41664e8591283842ff7a"
       },
       {
         "id": "wkc_R05",
@@ -3454,7 +3454,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "aca9b128f4add1e3fc33100d18e6c83572379d351a95b4c2d91bf1b372a319b0"
+        "sha256": "ebe73524e63fd79647c1de876f229bc3183565cc8c2e296be73379ec46490a8e"
       },
       {
         "id": "wkc_R06",
@@ -3470,7 +3470,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "3094e2a2779a467cc02ba85b43cc3df85ff55dfc5e512be85af5599c8717c33f"
+        "sha256": "4ef35cd8635f3d2d9e8b8852cb6925ecca336b48f7059235755f1acf0d4692d0"
       },
       {
         "id": "wkc_R07",
@@ -3486,7 +3486,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "c7df11d65db72f7296e398c2fe00b6d5629455aa371201086f6758e818e992bb"
+        "sha256": "0419cf1d37335201a60cb0857f25ba2e3bcb1e79c1068c2ffdb6abefab209864"
       },
       {
         "id": "wkc_R09",
@@ -3502,7 +3502,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "6046d1efe41b80e36cb4d8fe477392588197129095a897efb77597478d067c6c"
+        "sha256": "21870b3376154b487def6da955fd2a58f29f65bdff3344c33611aa1c7c5f3f0d"
       },
       {
         "id": "wkc_R11",
@@ -3518,7 +3518,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "772d838e4884feb45d1568a0d29d55616c76beabcc7d48dccae6f9d23dc9c2e6"
+        "sha256": "edc6d1ecc5871f4407920f65112c1401bc60ff326986ebe32ba7363798fcff38"
       },
       {
         "id": "wkc_R12",
@@ -3534,7 +3534,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "78e3a6902b228ead0ca0ca6d87ee7b641e40364130247358d7a92fd9a9dc27f3"
+        "sha256": "1b68c5421d863f653140c347f14f1e77ca0196a40de72ffdd6b2901675c2d82b"
       },
       {
         "id": "world_R01",
@@ -3550,7 +3550,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "fbdf51e75ea4cb93f7082d5ac04ffc16cb72b4e376d74302b5ac16a6cd743c12"
+        "sha256": "1002f6da2f38348a75b7747d6d0b0be6e4ca3ecb77339e2bb0879bb607c4fecd"
       },
       {
         "id": "world_R02",
@@ -3566,7 +3566,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "0ab7b73279cca30d9efe64cc51e1026c3ede9135eec675871c30fcf63e0b8d6b"
+        "sha256": "8b38fdb9ed8353bb6caa41411d5be938a9b933a9fea109bbbd47453c5b2271d8"
       },
       {
         "id": "world_R03",
@@ -3582,7 +3582,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "3916aaa9bb5a7b5f928ece168fd1fb06253faf301b18bc0f3d88a42aa417ca40"
+        "sha256": "f393d2189ce56052d03dbfe773e954b8453b1a95598d3cd7b1da731d45b6b5f9"
       },
       {
         "id": "world_R04",
@@ -3598,7 +3598,7 @@
         "mode": "speed",
         "hasRail": false,
         "hasCollidableObstacles": true,
-        "sha256": "a1ddcc5acec819fcd89d9243d5b5bb007514f288002118c8d92b44ea71f68511"
+        "sha256": "c38ef61d53e8b4fdc35138e94f6e691819c1b92c32738c18efbf0efd7768891d"
       },
       {
         "id": "world_R05",
@@ -3614,7 +3614,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "98c4c6c98a3a8a151fb2c9c256e427fbd8f1f2c0dd59ea81c3ad7c6a0158b046"
+        "sha256": "c832fed332e1bc89ef682b024d0a4c2f1b84d2c4749cb184e57d25b8f032e36c"
       },
       {
         "id": "world_R06",
@@ -3630,7 +3630,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "cf403015b55ec4785cf7ae115d74e882c653b1b8351bd884ef721fbaa7db88bd"
+        "sha256": "2f448182a6d09af510ac6925bb8bc5170994d44edabc11c99900d6378ced2e9a"
       },
       {
         "id": "world_R10",
@@ -3646,7 +3646,7 @@
         "mode": "speed",
         "hasRail": true,
         "hasCollidableObstacles": true,
-        "sha256": "a5fd55a82f9bfd123841ea7d6440566fc87be1a90e43a0c533b2ee492f8b366c"
+        "sha256": "f49411c64f78a89ec327f7d0a04dd250b65f82df3c4b5f06384635aae0efe5de"
       }
     ]
   }

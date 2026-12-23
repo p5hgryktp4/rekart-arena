@@ -396,6 +396,157 @@ function parseTrackMetadataFile(filePath) {
   return parseBmlTrackList(buf);
 }
 
+function normalizeTrackWarpAttrs(attrs) {
+  if (!attrs || typeof attrs !== "object") return null;
+  const inType = typeof attrs.inType === "string" ? attrs.inType.trim() : "";
+  const outType = typeof attrs.outType === "string" ? attrs.outType.trim() : "";
+  const rawOutTime = Number(attrs.outTime);
+  const outTime = Number.isFinite(rawOutTime) && rawOutTime > 0 ? Math.trunc(rawOutTime) : 0;
+  const outFovAdjust = parsePropertyBool(attrs.outFovAdjust, false);
+  const rawOutFovBase = Number(attrs.outFovBase);
+  const outFovBase =
+    Number.isFinite(rawOutFovBase) && rawOutFovBase > 0 ? cleanZero(rawOutFovBase) : 0;
+  if (!inType && !outType && outTime === 0 && !outFovAdjust && outFovBase === 0) {
+    return null;
+  }
+  return {
+    inType,
+    outType,
+    outTime,
+    outFovAdjust,
+    outFovBase,
+  };
+}
+
+/**
+ * Parse a per-track `track.bml` binary tree and extract its `<warp ...>` config, if any.
+ */
+export function parseTrackWarpConfigFromBml(buf) {
+  const data = toBuffer(buf);
+  const size = data.length;
+  let offset = 0;
+
+  function readU32() {
+    if (offset + 4 > size) {
+      throw new Error(`Truncated track.bml u32 at ${offset} of ${size}`);
+    }
+    const val = data.readUInt32LE(offset);
+    offset += 4;
+    return val;
+  }
+
+  function readStr() {
+    const len = readU32();
+    if (len > 1_000_000) {
+      throw new Error(`Implausible track.bml string length ${len} at ${offset}`);
+    }
+    const end = offset + len * 2;
+    if (end > size) {
+      throw new Error(`Truncated track.bml string at ${offset}`);
+    }
+    const str = len === 0 ? "" : data.subarray(offset, end).toString("utf16le");
+    offset = end;
+    return str;
+  }
+
+  function readNode(depth) {
+    if (depth > MAX_BML_DEPTH) {
+      throw new Error(`track.bml nesting exceeds ${MAX_BML_DEPTH}`);
+    }
+    const name = readStr();
+    const val = readStr();
+    void val;
+    const attrCount = readU32();
+    if (attrCount > MAX_BML_ITEMS) {
+      throw new Error(`Implausible track.bml attrCount ${attrCount} on ${name}`);
+    }
+    const attrs = {};
+    for (let i = 0; i < attrCount; i += 1) {
+      const key = readStr();
+      attrs[key] = readStr();
+    }
+    const childCount = readU32();
+    if (childCount > MAX_BML_ITEMS) {
+      throw new Error(`Implausible track.bml childCount ${childCount} on ${name}`);
+    }
+    const children = [];
+    for (let i = 0; i < childCount; i += 1) {
+      children.push(readNode(depth + 1));
+    }
+    return { name, attrs, children };
+  }
+
+  const root = readNode(0);
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node) continue;
+    if (node.name === "warp") {
+      const cfg = normalizeTrackWarpAttrs(node.attrs);
+      if (cfg) return cfg;
+    }
+    if (Array.isArray(node.children)) {
+      for (let i = node.children.length - 1; i >= 0; i -= 1) {
+        stack.push(node.children[i]);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse a per-track `track.xml` (UTF-16LE/BE or UTF-8) and extract its `<warp ...>` config, if any.
+ */
+export function parseTrackWarpConfigFromXml(buf) {
+  const raw = decodeTextBuffer(toBuffer(buf));
+  const cleaned = raw
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\?[\s\S]*?\?>/g, "");
+  const tagRx = /<warp\b([^>]*?)\/?\s*>/g;
+  const attrRx = /([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  for (let m; (m = tagRx.exec(cleaned)) !== null; ) {
+    const attrText = m[1] || "";
+    const attrs = {};
+    attrRx.lastIndex = 0;
+    for (let am; (am = attrRx.exec(attrText)) !== null; ) {
+      const val = am[2] !== undefined ? am[2] : am[3];
+      attrs[am[1]] = unescapeXmlEntities(val);
+    }
+    const cfg = normalizeTrackWarpAttrs(attrs);
+    if (cfg) return cfg;
+  }
+  return null;
+}
+
+/**
+ * Load per-track `<warp>` config from `<trackDir>/track.bml` or `<trackDir>/track.xml`.
+ * Returns `null` if neither file exists or contains a `<warp>` node.
+ */
+export function loadTrackWarpConfigFromDir(trackDir) {
+  if (!trackDir || typeof trackDir !== "string") return null;
+  const resolved = path.resolve(trackDir);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return null;
+
+  for (const cand of ["track.bml", "track.xml"]) {
+    const full = path.join(resolved, cand);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+    try {
+      const buf = fs.readFileSync(full);
+      const isXml =
+        cand.endsWith(".xml") ||
+        (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) ||
+        (buf.length >= 1 && buf[0] === 0x3c);
+      const cfg = isXml
+        ? parseTrackWarpConfigFromXml(buf)
+        : parseTrackWarpConfigFromBml(buf);
+      if (cfg) return cfg;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 function normalizeGameTypeToMode(gameType) {
   if (typeof gameType !== "string" || !gameType.trim()) return undefined;
   const g = gameType.trim().toLowerCase();
@@ -3997,6 +4148,7 @@ function extractTrackObstacles(buf, trackId) {
 export function extractTrackSidecarsFrom1s({
   raw1s,
   trackId,
+  trackDir = null,
   parsedRoot = null,
   ktkzMeshes = null,
   ktkzStats = null,
@@ -4081,6 +4233,9 @@ export function extractTrackSidecarsFrom1s({
     graph = null;
   }
 
+  // 8. Optional per-track `<warp>` config from adjacent `track.bml` / `track.xml`
+  const warpConfig = trackDir ? loadTrackWarpConfigFromDir(trackDir) : null;
+
   return {
     manifestPatch,
     startPose,
@@ -4090,5 +4245,6 @@ export function extractTrackSidecarsFrom1s({
     railPolyline,
     graph,
     obs,
+    warpConfig,
   };
 }

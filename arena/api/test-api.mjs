@@ -5758,7 +5758,15 @@ async function main() {
         workerId: "mac-m4-render-01",
         fetchImpl: rplFetch,
         renderImpl: async (opts) => {
-          ttRenderCalls.push({ mode: opts.mode, autoFollow: opts.autoFollow, povIndex: opts.povIndex, overlay: opts.overlay });
+          ttRenderCalls.push({
+            mode: opts.mode,
+            autoFollow: opts.autoFollow,
+            povIndex: opts.povIndex,
+            overlay: opts.overlay,
+            width: opts.width,
+            height: opts.height,
+            fps: opts.fps,
+          });
           assert.ok(fs.existsSync(opts.ksvx), "render worker must pass downloaded .ksvx source");
           fs.writeFileSync(opts.out, fakeMp4);
           fs.writeFileSync(opts.poster, fakeJpg);
@@ -5770,8 +5778,8 @@ async function main() {
       assert.equal(workerCycle.processed[0].status, "ready");
       assert.equal(workerCycle.processed[0].replayId, replayId);
       assert.deepEqual(ttRenderCalls, [
-        { mode: "chase_near", autoFollow: false, povIndex: 0, overlay: "client-replay-theater" },
-      ], "X-123: TT replay render worker must render fixed chase_near (autoFollow=false) with client-replay-theater overlay");
+        { mode: "chase_near", autoFollow: false, povIndex: 0, overlay: "client-replay-theater", width: 1280, height: 720, fps: 60 },
+      ], "X-123: TT replay render worker must render fixed chase_near (autoFollow=false) at 720p60 with client-replay-theater overlay");
 
       // 23e. Bucket isolation check: ALL replay artifacts live in publicMediaR2; privateCipherR2 has ZERO replay objects!
       const publicKeys = [...publicMediaR2._objects.keys()];
@@ -5791,6 +5799,9 @@ async function main() {
       assert.equal(pubList.items[0].replayId, replayId);
       assert.equal(pubList.items[0].cameraMode, "chase_near");
       assert.equal(pubList.items[0].overlayStyle, "client-replay-theater");
+      assert.equal(pubList.items[0].width, 1280);
+      assert.equal(pubList.items[0].height, 720);
+      assert.equal(pubList.items[0].fps, 60);
       assert.equal(pubList.items[0].videoUrl, `/v1/replays/${replayId}/video`);
 
       const tasFiltered = await (await rplFetch("https://api.arena.rekart.racing/v1/replays?tag=TAS")).json();
@@ -6034,8 +6045,8 @@ async function main() {
       }
     }
 
-    // 25b. X-109 Arena battle auto-recording: every battle replay renders TWO videos
-    //      (1) 追尾近景+自动跟拍 chase_near (autoFollow=true)  (2) champion fixed 车尾追拍 chase_far (champion POV slot).
+    // 25b. X-109 Arena battle auto-recording: every battle replay renders TWO videos at 720p60:
+    //      (1) 追尾近景+自动跟拍 chase_near (autoFollow=true)  (2) champion fixed 追尾近景 chase_near (champion POV slot).
     {
       const frame24 = (t, lap = 3, lapProgress = 1) => [
         t, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, lap, lapProgress,
@@ -6076,8 +6087,8 @@ async function main() {
       assert.equal(analysis.champion.docIndex, 3);
       assert.equal(analysis.champion.slotIndex, 3);
       assert.deepEqual(
-        analysis.renderModes.map((m) => [m.role, m.mode, m.autoFollow, m.povIndex]),
-        [["primary", "chase_near", true, 0], ["champion_chase", "chase_far", false, 3]]
+        analysis.renderModes.map((m) => [m.role, m.mode, m.autoFollow, m.povIndex, m.cameraMode]),
+        [["primary", "chase_near", true, 0, "chase_near"], ["champion_chase", "chase_near", false, 3, "chase_near"]]
       );
       // Explicit isPlayer at doc index 1 moves to slot 0 (player-first); champion doc index 0 gets slot 1.
       const explicitPlayerDoc = buildBattleDoc();
@@ -6111,7 +6122,7 @@ async function main() {
       assert.equal(multiCarBattleBoard.isBattle, true);
       assert.deepEqual(
         multiCarBattleBoard.renderModes.map((m) => [m.mode, m.autoFollow]),
-        [["chase_near", true], ["chase_far", false]]
+        [["chase_near", true], ["chase_near", false]]
       );
 
       const bKv = createMemoryKv();
@@ -6300,8 +6311,17 @@ async function main() {
         workerId: "mac-battle-render-01",
         fetchImpl: bFetch,
         renderImpl: async (opts) => {
-          renderCalls.push({ mode: opts.mode, autoFollow: opts.autoFollow, povIndex: opts.povIndex, out: opts.out, noPoster: opts.noPoster });
-          const isChase = opts.mode === "chase_far";
+          renderCalls.push({
+            mode: opts.mode,
+            autoFollow: opts.autoFollow,
+            povIndex: opts.povIndex,
+            width: opts.width,
+            height: opts.height,
+            fps: opts.fps,
+            out: opts.out,
+            noPoster: opts.noPoster,
+          });
+          const isChase = Boolean(opts.noPoster);
           fs.writeFileSync(opts.out, isChase ? fakeChaseMp4 : fakePrimaryMp4);
           if (!isChase) {
             fs.writeFileSync(opts.poster, fakeJpg);
@@ -6313,11 +6333,11 @@ async function main() {
       assert.equal(battleCycle.processedCount, 1);
       assert.equal(battleCycle.processed[0].status, "ready");
       assert.equal(battleCycle.processed[0].champion.slotIndex, 3);
-      assert.equal(renderCalls.length, 2, "battle replay MUST invoke renderer twice (chase_near auto-follow + champion chase_far)");
+      assert.equal(renderCalls.length, 2, "battle replay MUST invoke renderer twice (chase_near auto-follow + champion chase_near)");
       assert.deepEqual(
-        renderCalls.map((c) => [c.mode, c.autoFollow, c.povIndex]),
-        [["chase_near", true, 0], ["chase_far", false, 3]],
-        "battle dual render must be chase_near (autoFollow=true) then champion chase_far POV (autoFollow=false)"
+        renderCalls.map((c) => [c.mode, c.autoFollow, c.povIndex, c.width, c.height, c.fps]),
+        [["chase_near", true, 0, 1280, 720, 60], ["chase_near", false, 3, 1280, 720, 60]],
+        "battle dual render must be chase_near (autoFollow=true) then champion chase_near POV (autoFollow=false) at 720p60"
       );
       assert.equal(renderCalls[0].noPoster, false);
       assert.equal(renderCalls[1].noPoster, true);
@@ -6325,14 +6345,17 @@ async function main() {
 
       const bPublicKeys = [...bMediaR2._objects.keys()];
       const bVideoKeys = bPublicKeys.filter((k) => k.endsWith(".mp4"));
-      assert.equal(bVideoKeys.length, 2, "battle replay must upload TWO videos (chase_near auto-follow + chase_far)");
+      assert.equal(bVideoKeys.length, 2, "battle replay must upload TWO videos (chase_near auto-follow + champion chase_near)");
       assert.equal(bPrivR2._objects.size, 0, "private ciphertext bucket must stay isolated from public replay media");
 
       const bList = await (await bFetch("https://api.arena.rekart.racing/v1/replays?board=battle_single")).json();
       assert.equal(bList.total, 1);
       assert.equal(bList.items[0].replayId, battleReplayId);
       assert.equal(bList.items[0].cameraMode, "chase_near");
-      assert.equal(bList.items[0].chaseCameraMode, "chase_far");
+      assert.equal(bList.items[0].chaseCameraMode, "chase_near");
+      assert.equal(bList.items[0].width, 1280);
+      assert.equal(bList.items[0].height, 720);
+      assert.equal(bList.items[0].fps, 60);
       assert.equal(bList.items[0].overlayStyle, "client-replay-theater");
       assert.equal(bList.items[0].champion.slotIndex, 3);
       assert.equal(bList.items[0].videoUrl, `/v1/replays/${battleReplayId}/video`);
@@ -6482,8 +6505,15 @@ async function main() {
           secret: bPubSec,
           fetchImpl: bFetch,
           renderImpl: async (opts) => {
-            localCalls.push({ mode: opts.mode, autoFollow: opts.autoFollow, povIndex: opts.povIndex });
-            const isChase = opts.mode === "chase_far";
+            localCalls.push({
+              mode: opts.mode,
+              autoFollow: opts.autoFollow,
+              povIndex: opts.povIndex,
+              width: opts.width,
+              height: opts.height,
+              fps: opts.fps,
+            });
+            const isChase = Boolean(opts.noPoster);
             fs.writeFileSync(opts.out, isChase ? fakeChaseMp4 : fakePrimaryMp4);
             if (!isChase) {
               fs.writeFileSync(opts.poster, fakeJpg);
@@ -6493,12 +6523,16 @@ async function main() {
           },
         });
         assert.deepEqual(localCalls, [
-          { mode: "chase_near", autoFollow: true, povIndex: 0 },
-          { mode: "chase_far", autoFollow: false, povIndex: 3 },
+          { mode: "chase_near", autoFollow: true, povIndex: 0, width: 1280, height: 720, fps: 60 },
+          { mode: "chase_near", autoFollow: false, povIndex: 3, width: 1280, height: 720, fps: 60 },
         ]);
         assert.equal(localRes.ok, true);
         assert.equal(localRes.replay.board, "battle_single");
         assert.equal(localRes.replay.cameraMode, "chase_near");
+        assert.equal(localRes.replay.chaseCameraMode, "chase_near");
+        assert.equal(localRes.replay.width, 1280);
+        assert.equal(localRes.replay.height, 720);
+        assert.equal(localRes.replay.fps, 60);
         assert.equal(localRes.replay.champion.slotIndex, 3);
         assert.equal(localRes.replay.videoChaseUrl, "/v1/replays/rpl_battle_local_dual/video_chase");
       } finally {

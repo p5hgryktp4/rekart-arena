@@ -522,6 +522,7 @@ export function loadByoaTrackRuntime({
   const trackSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "track-surfaces.json"));
   const railSurfacesDoc = readJsonIfExists(path.join(resolvedPack, "rail-surfaces.json"));
   const railPolylineDoc = readJsonIfExists(path.join(resolvedPack, "rail-polyline.json"));
+  const warpConfigDoc = readJsonIfExists(path.join(resolvedPack, "warp-config.json"));
   const warpCamerasDoc = readJsonIfExists(path.join(resolvedPack, "warpnext-cameras.json"));
   const graphJson = readJsonIfExists(
     resolveContainedFile(resolvedPack, `tracks/graph_${selectedId}.json`)
@@ -639,9 +640,12 @@ export function loadByoaTrackRuntime({
   const routeGraph = isUsableCourseGraph(graphJson) ? graphJson : railGraph;
   const worldCourseGraph = routeGraph ? courseGraphToWorld(routeGraph, transform) : null;
   const warpConfig =
-    warpCamerasDoc && warpCamerasDoc.warpConfig && typeof warpCamerasDoc.warpConfig === "object"
+    (warpConfigDoc && warpConfigDoc.tracks && typeof warpConfigDoc.tracks === "object"
+      ? warpConfigDoc.tracks[selectedId] || null
+      : null) ||
+    (warpCamerasDoc && warpCamerasDoc.warpConfig && typeof warpCamerasDoc.warpConfig === "object"
       ? warpCamerasDoc.warpConfig[selectedId] || null
-      : null;
+      : null);
   const routeSections = extractRouteSectionsFromGraph(routeGraph, transform);
   const laps =
     propsRec && Number.isInteger(propsRec.lapCount) && propsRec.lapCount > 0

@@ -34,6 +34,11 @@ import {
   unpackVisualState,
   validateGhostRecord,
 } from "./ghost-schema.js";
+import {
+  DRAFT_NATIVE_CLOCK_ORIGIN_MS,
+  DRAFT_STATIC_CONFIG,
+  computeDraftChargeFrac,
+} from "../engine/rekart-phys-multiplayer.js";
 
 const TELEPORT_SPEED_THRESHOLD_MPS = 140.0; // Matches ksv-codec.js (504 km/h)
 const MAX_CONTINUOUS_SPAN_SEC = 0.5;
@@ -772,6 +777,8 @@ export class GhostPlayback {
           chargerActive: visualState.chargerActive,
           dualBoosterReady: visualState.dualBoosterReady,
           draftActive: visualState.draftActive,
+          draftCharging: visualState.draftCharging,
+          draftRecorded: visualState.draftRecorded,
         }
       : (this.fallbackChargerFlags
         ? { chargerActive: Boolean(this.fallbackChargerFlags[baseIdx]) }
@@ -1354,6 +1361,247 @@ export function deriveOfficialChargerFlagsForReplay(playback, kartSpec = null) {
   const sim = simulateOfficialChargerReplay(playback, kartSpec);
   if (!sim || !sim.anyActive) return null;
   return sim.activeFlags;
+}
+
+/** Official REKART_PHYS continuous draft charge window (`slipStream` static default). */
+export const REPLAY_DRAFT_CHARGE_MS = DRAFT_STATIC_CONFIG.slipstreamMs;
+
+/**
+ * Build a per-actor replay Draft timeline from recorded `webVisualStates`
+ * (`DRAFT_ACTIVE` / `DRAFT_CHARGING` / `DRAFT_TELEMETRY` bits).
+ *
+ * Minimal no-format-change scheme: charging progress is derived from the
+ * recorded charging-state span against the proven 2500 ms `slipStream` window
+ * (33 ms sample quantization). Runs are half-open `[start, end)` spans capped
+ * at the driver finish boundary (`raceFinishTimeMs`), after one nominal sample
+ * across a long synthetic freeze gap, and at the last recorded timestamp for
+ * open-ended tails, so finished/padded karts never hold active/charging FX.
+ * Active-only tapes without `DRAFT_TELEMETRY` (e.g. online remote peers) emit
+ * `recorded: false` / `visible: false` so the study meter stays fail-closed
+ * (`—`) while the 3D slipstream wave still receives finish/freeze/tail bounds.
+ * Returns null when the tape carries neither draft telemetry nor active-only
+ * draft bits (legacy/`.ksv`/single-car Time Attack) so callers fail closed.
+ */
+export function createReplayDraftTimeline(playback) {
+  if (!playback || !(playback.count > 0)) return null;
+  const n = playback.count;
+  const visualStates = playback.visualStates;
+  if (
+    !(visualStates instanceof Uint16Array || Array.isArray(visualStates)) ||
+    visualStates.length < n
+  ) {
+    return null;
+  }
+  const times = playback.times;
+  if (!times || times.length < n) return null;
+  const activeFlags = new Uint8Array(n);
+  const chargingFlags = new Uint8Array(n);
+  let anyTelemetryRecorded = false;
+  let anyActiveOnly = false;
+  for (let i = 0; i < n; i += 1) {
+    const vs = unpackVisualState(visualStates[i] || 0);
+    if (!vs.valid) continue;
+    if (vs.draftRecorded) {
+      anyTelemetryRecorded = true;
+      const active = vs.draftActive === true;
+      activeFlags[i] = active ? 1 : 0;
+      chargingFlags[i] = !active && vs.draftCharging === true ? 1 : 0;
+    } else if (vs.draftActive === true) {
+      anyActiveOnly = true;
+      activeFlags[i] = 1;
+    }
+  }
+  if (!anyTelemetryRecorded && !anyActiveOnly) return null;
+
+  const timeSpacings = [];
+  for (let i = 1; i < n; i += 1) {
+    const dt = (Number(times[i]) || 0) - (Number(times[i - 1]) || 0);
+    if (dt > 0) timeSpacings.push(dt);
+  }
+  timeSpacings.sort((a, b) => a - b);
+  const medianSpacingMs = timeSpacings.length > 0
+    ? Math.max(1, Math.round(timeSpacings[Math.floor(timeSpacings.length / 2)]))
+    : 33;
+  const record = playback.record && typeof playback.record === "object" ? playback.record : null;
+  const recordedIntervalMs = record ? Number(record.sampleIntervalMs) : NaN;
+  const sampleSpacingMs = Number.isFinite(recordedIntervalMs) && recordedIntervalMs > 0
+    ? Math.max(1, Math.round(recordedIntervalMs))
+    : medianSpacingMs;
+  const rawFinishTimeMs = record ? Number(record.raceFinishTimeMs) : NaN;
+  const finishBoundaryMs = record &&
+    record.raceDriverStatus === "finished" &&
+    Number.isFinite(rawFinishTimeMs) &&
+    rawFinishTimeMs > 0
+    ? Math.max(0, Math.round(rawFinishTimeMs))
+    : null;
+  const lastTimeMs = Number(times[n - 1]) || 0;
+
+  const buildRuns = (flags) => {
+    const runs = [];
+    let i = 0;
+    while (i < n) {
+      if (!flags[i]) {
+        i += 1;
+        continue;
+      }
+      const startIdx = i;
+      while (i < n && flags[i]) i += 1;
+      const endIdxExclusive = i;
+      const startMs = Number(times[startIdx]) || 0;
+      let endMs;
+      let closed = endIdxExclusive < n;
+      if (closed) {
+        const nextMs = Number(times[endIdxExclusive]) || startMs;
+        const lastRunMs = Number(times[endIdxExclusive - 1]) || startMs;
+        endMs = nextMs;
+        // A long synthetic freeze gap before the final appended frame is not a
+        // natural falling edge: cap one nominal sample after the last state frame.
+        if (endIdxExclusive === n - 1 && nextMs - lastRunMs > sampleSpacingMs * 2) {
+          endMs = lastRunMs + sampleSpacingMs;
+          closed = false;
+        }
+      } else {
+        // Open-ended final sample: never persist past the last recorded sample.
+        endMs = lastTimeMs;
+        closed = false;
+      }
+      if (finishBoundaryMs !== null) {
+        if (startMs >= finishBoundaryMs) continue;
+        if (endMs > finishBoundaryMs) endMs = finishBoundaryMs;
+      }
+      if (endMs > startMs) {
+        runs.push({ startMs, endMs, startIdx, endIdxExclusive, closed });
+      }
+    }
+    return runs;
+  };
+  const activeRuns = buildRuns(activeFlags);
+  const chargingRuns = anyTelemetryRecorded ? buildRuns(chargingFlags) : [];
+  const locateRun = (runs, tMs) => {
+    let lo = 0;
+    let hi = runs.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const run = runs[mid];
+      if (tMs < run.startMs) hi = mid - 1;
+      else if (tMs >= run.endMs) lo = mid + 1;
+      else return run;
+    }
+    return null;
+  };
+  if (!anyTelemetryRecorded) {
+    return {
+      count: n,
+      recorded: false,
+      activeFlags,
+      chargingFlags,
+      activeRuns,
+      chargingRuns,
+      sampleAt(tMs) {
+        const t = Math.max(0, Number(tMs) || 0);
+        const activeRun = locateRun(activeRuns, t);
+        return {
+          visible: false,
+          active: Boolean(activeRun),
+          charging: false,
+          chargeFrac: 0,
+          activeRemainFrac: 0,
+        };
+      },
+    };
+  }
+  return {
+    count: n,
+    recorded: true,
+    activeFlags,
+    chargingFlags,
+    activeRuns,
+    chargingRuns,
+    sampleAt(tMs) {
+      const t = Math.max(0, Number(tMs) || 0);
+      const activeRun = locateRun(activeRuns, t);
+      if (activeRun) {
+        const spanMs = activeRun.endMs - activeRun.startMs;
+        const activeRemainFrac = spanMs > 0
+          ? Math.max(0, Math.min(1, (activeRun.endMs - t) / spanMs))
+          : 0;
+        return {
+          visible: true,
+          active: true,
+          charging: false,
+          chargeFrac: 0,
+          activeRemainFrac,
+        };
+      }
+      const chargingRun = locateRun(chargingRuns, t);
+      if (chargingRun) {
+        const startMs = Number(times[chargingRun.startIdx]) || 0;
+        // Reuse the cross-stack official charge-progress helper (same 2500ms
+        // slipStream window/float32 semantics as live sessions and RL) instead
+        // of a second formula.
+        const chargeFrac = computeDraftChargeFrac(
+          {
+            chargingVisual: true,
+            chargeStartMs: ((DRAFT_NATIVE_CLOCK_ORIGIN_MS + startMs) >>> 0),
+          },
+          ((DRAFT_NATIVE_CLOCK_ORIGIN_MS + t) >>> 0),
+          REPLAY_DRAFT_CHARGE_MS,
+        );
+        return {
+          visible: true,
+          active: false,
+          charging: true,
+          chargeFrac,
+          activeRemainFrac: 0,
+        };
+      }
+      return {
+        visible: true,
+        active: false,
+        charging: false,
+        chargeFrac: 0,
+        activeRemainFrac: 0,
+      };
+    },
+  };
+}
+
+/**
+ * Apply the recorded Draft timeline onto a replay frame (single source for
+ * hub-live-replay / ReplayStudyPlayer telemetry). Legacy frames without the
+ * marker stay `draftVisible=false` (`—`) while preserving any recorded
+ * active-only bit for the 3D slipstream wave.
+ */
+export function applyReplayDraftTimelineToFrame(frame, timeline, tMs) {
+  if (!frame || typeof frame !== "object") return frame;
+  if (!timeline || typeof timeline.sampleAt !== "function") {
+    if (
+      frame.draftVisible === false &&
+      frame.draftCharging === false &&
+      frame.draftChargeFrac === 0 &&
+      frame.draftActiveRemainFrac === 0
+    ) {
+      return frame;
+    }
+    return {
+      ...frame,
+      draftVisible: false,
+      draftCharging: false,
+      draftChargeFrac: 0,
+      draftActiveRemainFrac: 0,
+    };
+  }
+  const sample = timeline.sampleAt(tMs);
+  return {
+    ...frame,
+    draftVisible: sample.visible === true,
+    draftActive: sample.active === true,
+    draftCharging: sample.charging === true,
+    draftChargeFrac: Math.max(0, Math.min(1, Number(sample.chargeFrac) || 0)),
+    draftActiveRemainFrac: sample.active === true
+      ? Math.max(0, Math.min(1, Number(sample.activeRemainFrac) || 0))
+      : 0,
+  };
 }
 
 /**

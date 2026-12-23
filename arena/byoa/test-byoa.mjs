@@ -43,7 +43,12 @@ import {
   wrapKobs,
   wrapKtkz,
 } from "./convert-unpacked.mjs";
-import { loadCommonTrackMetadata } from "./converters/track-sidecars.mjs";
+import {
+  loadCommonTrackMetadata,
+  loadTrackWarpConfigFromDir,
+  parseTrackWarpConfigFromBml,
+  parseTrackWarpConfigFromXml,
+} from "./converters/track-sidecars.mjs";
 import {
   EXCLUDED_CROSSOVER_THEMES,
   OFFICIAL_HASHES_SCHEMA,
@@ -63,7 +68,7 @@ import {
 } from "./official-hashes.mjs";
 import { KART_CATALOG_TUPLES } from "../../WebClient/public/engine/catalog-metadata.js";
 import { buildPhysicsKartFromAttrs, convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
-import { resolveByoaKartSpec, resolveNativeStartRecord } from "./track-runtime.mjs";
+import { loadByoaTrackRuntime, resolveByoaKartSpec, resolveNativeStartRecord } from "./track-runtime.mjs";
 import {
   ARENA_PACK_SCHEMA,
   DEFAULT_DEMO_PACK_DIR,
@@ -1675,6 +1680,150 @@ function testIncrementalMergeAndDemoUpgrade() {
   }
 }
 
+function encodeBmlString(str) {
+  const text = String(str ?? "");
+  const out = Buffer.alloc(4 + text.length * 2);
+  out.writeUInt32LE(text.length, 0);
+  for (let i = 0; i < text.length; i += 1) {
+    out.writeUInt16LE(text.charCodeAt(i), 4 + i * 2);
+  }
+  return out;
+}
+
+function encodeBmlNode(name, val = "", attrs = {}, children = []) {
+  const entries = Object.entries(attrs);
+  const parts = [encodeBmlString(name), encodeBmlString(val)];
+  const attrCountBuf = Buffer.alloc(4);
+  attrCountBuf.writeUInt32LE(entries.length, 0);
+  parts.push(attrCountBuf);
+  for (const [k, v] of entries) {
+    parts.push(encodeBmlString(k), encodeBmlString(v));
+  }
+  const childCountBuf = Buffer.alloc(4);
+  childCountBuf.writeUInt32LE(children.length, 0);
+  parts.push(childCountBuf);
+  for (const child of children) {
+    parts.push(child);
+  }
+  return Buffer.concat(parts);
+}
+
+function testTrackWarpConfigExtractionAndRuntimeLoading() {
+  const expectedFairyWarp = {
+    inType: "fairy",
+    outType: "fairy",
+    outTime: 1300,
+    outFovAdjust: true,
+    outFovBase: 1000,
+  };
+
+  // 1. Synthetic track.bml parsing
+  const bmlBuf = encodeBmlNode("track", "", {}, [
+    encodeBmlNode("warp", "", {
+      inType: "fairy",
+      outType: "fairy",
+      outTime: "1300",
+      outFovAdjust: "true",
+      outFovBase: "1000",
+    }),
+  ]);
+  assert.deepStrictEqual(parseTrackWarpConfigFromBml(bmlBuf), expectedFairyWarp);
+
+  // 2. Synthetic UTF-8 & UTF-16LE track.xml parsing
+  const xmlText = '<track><warp inType="fairy" outType="fairy" outTime="1300" outFovAdjust="true" outFovBase="1000" /></track>';
+  assert.deepStrictEqual(parseTrackWarpConfigFromXml(Buffer.from(xmlText, "utf8")), expectedFairyWarp);
+  const utf16Xml = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xmlText, "utf16le")]);
+  assert.deepStrictEqual(parseTrackWarpConfigFromXml(utf16Xml), expectedFairyWarp);
+
+  // 3. Directory loader + convertUnpackedDirectory preservation + loadByoaTrackRuntime fallback
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-warp-config-"));
+  try {
+    const bmlDir = path.join(tmpRoot, "bml-track");
+    fs.mkdirSync(bmlDir, { recursive: true });
+    fs.writeFileSync(path.join(bmlDir, "track.bml"), bmlBuf);
+    assert.deepStrictEqual(loadTrackWarpConfigFromDir(bmlDir), expectedFairyWarp);
+
+    const xmlDir = path.join(tmpRoot, "xml-track");
+    fs.mkdirSync(xmlDir, { recursive: true });
+    fs.writeFileSync(path.join(xmlDir, "track.xml"), utf16Xml);
+    assert.deepStrictEqual(loadTrackWarpConfigFromDir(xmlDir), expectedFairyWarp);
+
+    // convertUnpackedDirectory preserves warp-config.json for non-.1s inputs
+    const openIn = path.join(tmpRoot, "open-warp-in");
+    const openOut = path.join(tmpRoot, "open-warp-out");
+    fs.mkdirSync(path.join(openIn, "tracks"), { recursive: true });
+    fs.writeFileSync(
+      path.join(openIn, "tracks", "fairy_R01.json"),
+      JSON.stringify({
+        meshes: [
+          {
+            name: "road_main",
+            collidable: true,
+            vertices: [
+              [0, 0, 0, 0, 0],
+              [10, 0, 0, 1, 0],
+              [0, 10, 0, 0, 1],
+            ],
+            indices: [0, 1, 2],
+          },
+        ],
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(openIn, "warp-config.json"),
+      JSON.stringify({ version: 1, tracks: { fairy_R01: expectedFairyWarp } }),
+      "utf8"
+    );
+    const conv = convertUnpackedDirectory({ inDir: openIn, outDir: openOut });
+    assert.strictEqual(conv.ok, true);
+    assert.strictEqual(conv.tracks[0].hasWarpConfig, true);
+    assert.strictEqual(fs.existsSync(path.join(openOut, "warp-config.json")), true);
+
+    // Provide a valid native start pose so loadByoaTrackRuntime can mount the synthetic track
+    fs.writeFileSync(
+      path.join(openOut, "track-start.json"),
+      JSON.stringify({
+        version: 1,
+        tracks: {
+          fairy_R01: {
+            status: "official",
+            mirrorX: false,
+            position: [0, 0, 0.25],
+            orientation: [1, 0, 0, 0],
+            right: [1, 0, 0],
+            up: [0, 0, 1],
+            forward: [0, 1, 0],
+            native: {
+              position: [0, 0, 0.25],
+              orientation: [1, 0, 0, 0],
+              right: [1, 0, 0],
+              up: [0, 0, 1],
+              forward: [0, 1, 0],
+            },
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    // loadByoaTrackRuntime reads warp-config.json first, then falls back to warpnext-cameras.json
+    const rtFromWarpConfig = loadByoaTrackRuntime({ packDir: openOut, trackId: "fairy_R01" });
+    assert.deepStrictEqual(rtFromWarpConfig.warpConfig, expectedFairyWarp);
+
+    fs.unlinkSync(path.join(openOut, "warp-config.json"));
+    fs.writeFileSync(
+      path.join(openOut, "warpnext-cameras.json"),
+      JSON.stringify({ version: 1, warpConfig: { fairy_R01: expectedFairyWarp } }),
+      "utf8"
+    );
+    const rtFromLegacyCameras = loadByoaTrackRuntime({ packDir: openOut, trackId: "fairy_R01" });
+    assert.deepStrictEqual(rtFromLegacyCameras.warpConfig, expectedFairyWarp);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 function testDesensitizationSelfCheck() {
   if (fs.existsSync(CHECK_DESENSITIZE)) {
     const res = runNodeCli(CHECK_DESENSITIZE, [
@@ -1705,6 +1854,7 @@ async function main() {
   testDecompressedHashingAndZeroKeyConverter();
   testKartConverterTransformAndExceedRules();
   testIncrementalMergeAndDemoUpgrade();
+  testTrackWarpConfigExtractionAndRuntimeLoading();
   const realStats = testRealMountedSubsetInit();
   testDesensitizationSelfCheck();
 

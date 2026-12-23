@@ -3,7 +3,7 @@
 ## 1. Prerequisites
 
 - **Node.js 20+**
-- **Chrome / Chromium** (GPU / Apple Silicon host recommended for 1080p60 WebGL capture)
+- **Chrome / Chromium** (GPU / Apple Silicon host recommended for 720p60 WebGL capture)
 - **ffmpeg + ffprobe** on `PATH`
 - **WebClient assets** accessible via `--webclient-url http://127.0.0.1:3000` (or local auto-spawned server)
 
@@ -40,7 +40,7 @@ JUDGE_RUNNER_SECRET=<judge_secret> node arena/judge/battle-runner-cli.mjs \
   --json
 ```
 
-Each multi-car match exports `.ksvx` (`mode: "battle"`, authoritative `rank` per car), uploads out-of-band to `/v1/judge/battle-replays/:board`, and publishes ratings + `replayArtifacts` to `/v1/judge/battle-results/:board`, which auto-enqueues dual-video rendering (`chase_near` + auto-follow, and champion `chase_far`).
+Each multi-car match exports `.ksvx` (`mode: "battle"`, authoritative `rank` per car), uploads out-of-band to `/v1/judge/battle-replays/:board`, and publishes ratings + `replayArtifacts` to `/v1/judge/battle-results/:board`, which auto-enqueues dual-video rendering at 720p60 (`chase_near` + auto-follow, and champion fixed `chase_near`).
 
 ## 4. Render Worker CLI Commands
 
@@ -64,7 +64,7 @@ Each multi-car match exports `.ksvx` (`mode: "battle"`, authoritative `rank` per
   REPLAY_PUBLISHER_SECRET=<pub_secret> node arena/replays/render-worker-cli.mjs \
     --retry-failed --limit 20 --endpoint https://api.arena.rekart.racing
   ```
-- **Local direct render & publish** (TT → `chase_near`; multi-car battle → `chase_near` + auto-follow, and champion `chase_far`):
+- **Local direct render & publish** (720p60: TT → `chase_near`; multi-car battle → `chase_near` + auto-follow, and champion fixed `chase_near`):
   ```sh
   REPLAY_PUBLISHER_SECRET=<pub_secret> node arena/replays/render-worker-cli.mjs \
     --publish-local <file.ksvx> --endpoint https://api.arena.rekart.racing --team <team>
@@ -126,5 +126,5 @@ WantedBy=multi-user.target
 1. Submit 1 standard TT model and 1 TAS run → confirm `passed` & `queuedReplays` populated.
 2. Run `--status` → confirm `pendingBatchCount` or `queueDepth` increments.
 3. Run `--once` → confirm TT renders in `chase_near` (`cameraMode: "chase_near"`, `overlayStyle: "client-replay-theater"`), uploads to `ARENA_MEDIA_R2`, and publishes.
-4. Run `battle-runner-cli.mjs` on a 2+ model `battle_single` pool → confirm multi-car `.ksvx` stages via `/battle-replays/battle_single`, publishes via `/battle-results/battle_single`, and renders dual videos (`chase_near` + auto-follow, and champion `chase_far`).
+4. Run `battle-runner-cli.mjs` on a 2+ model `battle_single` pool → confirm multi-car `.ksvx` stages via `/battle-replays/battle_single`, publishes via `/battle-results/battle_single`, and renders dual 720p60 videos (`chase_near` + auto-follow, and champion fixed `chase_near`).
 5. Verify on `https://arena.rekart.racing/#/replays`: playback, HTTP `Range: bytes=0-1023` (`206`), `.ksvx`/`.ksv` downloads, battle dual-video switcher, and `ARENA_R2` isolation.

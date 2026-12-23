@@ -1328,6 +1328,8 @@ export function convertUnpackedDirectory({
   const existingSurfacesDoc = readJsonIfExists(path.join(resolvedIn, "track-surfaces.json"));
   const existingRailPolyDoc = readJsonIfExists(path.join(resolvedIn, "rail-polyline.json"));
   const existingRailSurfDoc = readJsonIfExists(path.join(resolvedIn, "rail-surfaces.json"));
+  const existingWarpConfigDoc = readJsonIfExists(path.join(resolvedIn, "warp-config.json"));
+  const existingWarpCamerasDoc = readJsonIfExists(path.join(resolvedIn, "warpnext-cameras.json"));
 
   const tracksOut = {};
   const trackStartOut = { version: 1, tracks: {} };
@@ -1342,6 +1344,7 @@ export function convertUnpackedDirectory({
   const trackSurfacesOut = { version: 4, tracks: {} };
   const railPolylineOut = { version: 8, tracks: {}, elementGraphs: {} };
   const railSurfacesOut = { version: 1, tracks: {} };
+  const warpConfigOut = { version: 1, tracks: {} };
 
   const converted = [];
   const skippedTracks = [];
@@ -1368,6 +1371,7 @@ export function convertUnpackedDirectory({
         sidecars = extractTrackSidecarsFrom1s({
           raw1s,
           trackId,
+          trackDir: path.dirname(src.filePath),
           parsedRoot: built.root,
           ktkzMeshes: built.meshes,
           ktkzStats: stats,
@@ -1453,6 +1457,14 @@ export function convertUnpackedDirectory({
 
       let hasGraph = false;
       let hasObs = false;
+      const fallbackWarpCfg =
+        (existingWarpConfigDoc &&
+          existingWarpConfigDoc.tracks &&
+          existingWarpConfigDoc.tracks[trackId]) ||
+        (existingWarpCamerasDoc &&
+          existingWarpCamerasDoc.warpConfig &&
+          existingWarpCamerasDoc.warpConfig[trackId]) ||
+        null;
 
       if (sidecars) {
         if (sidecars.startPose) {
@@ -1469,6 +1481,9 @@ export function convertUnpackedDirectory({
         }
         if (sidecars.railSurfaces) {
           railSurfacesOut.tracks[trackId] = sidecars.railSurfaces;
+        }
+        if (sidecars.warpConfig || fallbackWarpCfg) {
+          warpConfigOut.tracks[trackId] = sidecars.warpConfig || fallbackWarpCfg;
         }
         if (sidecars.graph) {
           fs.writeFileSync(
@@ -1509,6 +1524,9 @@ export function convertUnpackedDirectory({
         if (existingRailSurfDoc && existingRailSurfDoc.tracks && existingRailSurfDoc.tracks[trackId]) {
           railSurfacesOut.tracks[trackId] = existingRailSurfDoc.tracks[trackId];
         }
+        if (fallbackWarpCfg) {
+          warpConfigOut.tracks[trackId] = fallbackWarpCfg;
+        }
         hasGraph = copyIfExists(
           path.join(resolvedIn, "tracks", `graph_${trackId}.json`),
           path.join(outTracksDir, `graph_${trackId}.json`)
@@ -1542,6 +1560,7 @@ export function convertUnpackedDirectory({
         ktkzBytes: ktkzBytes.byteLength,
         hasGraph,
         hasObs,
+        hasWarpConfig: Boolean(warpConfigOut.tracks[trackId]),
         canonicalKtrkSha256: sha256Hex(rawKtrk),
       });
     } catch (err) {
@@ -1630,6 +1649,23 @@ export function convertUnpackedDirectory({
       path.join(resolvedOut, "rail-surfaces.json")
     );
   }
+
+  if (Object.keys(warpConfigOut.tracks).length > 0) {
+    fs.writeFileSync(
+      path.join(resolvedOut, "warp-config.json"),
+      JSON.stringify(warpConfigOut, null, 2) + "\n",
+      "utf8"
+    );
+  } else {
+    copyIfExists(
+      path.join(resolvedIn, "warp-config.json"),
+      path.join(resolvedOut, "warp-config.json")
+    );
+  }
+  copyIfExists(
+    path.join(resolvedIn, "warpnext-cameras.json"),
+    path.join(resolvedOut, "warpnext-cameras.json")
+  );
 
   // Convert unpacked kart directories (`kart_/`, `kart/`) and copy pre-converted `karts/*.json`
   let kartsConverted = 0;

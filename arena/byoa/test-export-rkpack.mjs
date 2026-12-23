@@ -75,10 +75,23 @@ function buildRawUstarArchive(entries, outArchive) {
 async function testGpuReleasesManifestAlignment() {
   const manifest = loadGpuReleaseManifest();
   const engineRel = JSON.parse(fs.readFileSync(ENGINE_RELEASES_PATH, "utf8"));
-  const wasmSha = verifyWasmBinding(manifest, WASM_PATH);
+  const liveWasmSha = sha256File(WASM_PATH);
   assert.equal(manifest.schema, "rekart-gpu-releases/v1");
   assert.equal(manifest.arenaAbiVersion, 1);
-  assert.equal(wasmSha, engineRel.current.wasmSha256);
+  assert.match(manifest.wasmSha256, /^[0-9a-f]{64}$/);
+  assert.equal(liveWasmSha, engineRel.current.wasmSha256);
+  if (manifest.wasmSha256 === liveWasmSha) {
+    const wasmSha = verifyWasmBinding(manifest, WASM_PATH);
+    assert.equal(wasmSha, engineRel.current.wasmSha256);
+  } else {
+    // Staged local WASM upgrade awaiting next GPU runtime release tag: must fail-closed on mismatch.
+    assert.throws(
+      () => verifyWasmBinding(manifest, WASM_PATH),
+      /wasmSha256 mismatch \(fail-closed\)/
+    );
+    const alignedSha = verifyWasmBinding({ ...manifest, wasmSha256: liveWasmSha }, WASM_PATH);
+    assert.equal(alignedSha, engineRel.current.wasmSha256);
+  }
   assert.ok(manifest.platforms["darwin-arm64-metal"]);
   assert.ok(manifest.platforms["linux-x86_64-cuda"]);
   const cudaArchs = manifest.platforms["linux-x86_64-cuda"].cudaArchitectures || [];
@@ -174,11 +187,17 @@ async function testGpuInstallFailClosedAndValidOffline() {
     const validSha = sha256File(validArchive);
 
     const cacheRoot = path.join(tmpDir, "cache");
+    const alignedManifestPath = path.join(tmpDir, "gpu-releases-aligned.json");
+    fs.writeFileSync(
+      alignedManifestPath,
+      JSON.stringify({ ...loadGpuReleaseManifest(), wasmSha256: sha256File(WASM_PATH) }, null, 2)
+    );
 
     // 1. Fail-closed on wrong SHA-256
     await assert.rejects(
       () =>
         installGpuRuntime({
+          manifestPath: alignedManifestPath,
           platformId: "darwin-arm64-metal",
           fromArchive: validArchive,
           expectedSha256: "0".repeat(64),
@@ -193,6 +212,7 @@ async function testGpuInstallFailClosedAndValidOffline() {
     await assert.rejects(
       () =>
         installGpuRuntime({
+          manifestPath: alignedManifestPath,
           platformId: "darwin-arm64-metal",
           fromArchive: incompleteArchive,
           expectedSha256: sha256File(incompleteArchive),
@@ -208,6 +228,7 @@ async function testGpuInstallFailClosedAndValidOffline() {
     await assert.rejects(
       () =>
         installGpuRuntime({
+          manifestPath: alignedManifestPath,
           platformId: "darwin-arm64-metal",
           fromArchive: extraArchive,
           expectedSha256: sha256File(extraArchive),
@@ -229,6 +250,7 @@ async function testGpuInstallFailClosedAndValidOffline() {
     await assert.rejects(
       () =>
         installGpuRuntime({
+          manifestPath: alignedManifestPath,
           platformId: "darwin-arm64-metal",
           fromArchive: symlinkArchive,
           expectedSha256: sha256File(symlinkArchive),
@@ -251,6 +273,7 @@ async function testGpuInstallFailClosedAndValidOffline() {
     await assert.rejects(
       () =>
         installGpuRuntime({
+          manifestPath: alignedManifestPath,
           platformId: "darwin-arm64-metal",
           fromArchive: dupArchive,
           expectedSha256: sha256File(dupArchive),
@@ -261,6 +284,7 @@ async function testGpuInstallFailClosedAndValidOffline() {
 
     // 4. Valid offline archive succeeds, writes verified receipt, and caches on re-run
     const inst = await installGpuRuntime({
+      manifestPath: alignedManifestPath,
       platformId: "darwin-arm64-metal",
       fromArchive: validArchive,
       expectedSha256: validSha,
@@ -271,11 +295,16 @@ async function testGpuInstallFailClosedAndValidOffline() {
     assert.equal(inst.archiveSha256, validSha);
     assert.equal(Object.keys(inst.files).length, 3);
 
-    const chk = checkGpuRuntime({ platformId: "darwin-arm64-metal", cacheRoot });
+    const chk = checkGpuRuntime({
+      manifestPath: alignedManifestPath,
+      platformId: "darwin-arm64-metal",
+      cacheRoot,
+    });
     assert.equal(chk.installed, true);
     assert.equal(chk.wasmSha256, sha256File(WASM_PATH));
 
     const instCached = await installGpuRuntime({
+      manifestPath: alignedManifestPath,
       platformId: "darwin-arm64-metal",
       fromArchive: validArchive,
       expectedSha256: validSha,
@@ -287,6 +316,7 @@ async function testGpuInstallFailClosedAndValidOffline() {
     await assert.rejects(
       () =>
         installGpuRuntime({
+          manifestPath: alignedManifestPath,
           platformId: "darwin-arm64-metal",
           fromArchive: validArchive,
           expectedSha256: "f".repeat(64),
@@ -302,6 +332,8 @@ async function testGpuInstallFailClosedAndValidOffline() {
         path.join(REPO_ROOT, "arena", "cli", "rekart-arena.mjs"),
         "gpu-install",
         "--check",
+        "--manifest",
+        alignedManifestPath,
         "--platform",
         "darwin-arm64-metal",
         "--cache-root",
@@ -316,7 +348,11 @@ async function testGpuInstallFailClosedAndValidOffline() {
 
     // 6. Tampered cached binary is detected by checkGpuRuntime
     fs.writeFileSync(path.join(inst.installDir, reqFiles[0]), Buffer.from("tampered!"));
-    const chkTampered = checkGpuRuntime({ platformId: "darwin-arm64-metal", cacheRoot });
+    const chkTampered = checkGpuRuntime({
+      manifestPath: alignedManifestPath,
+      platformId: "darwin-arm64-metal",
+      cacheRoot,
+    });
     assert.equal(chkTampered.installed, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

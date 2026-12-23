@@ -1,10 +1,10 @@
 {
   "schema": "rekart-gpu-releases/v1",
-  "version": "2026.12.3-gpu.2",
-  "releasedAt": "2026-12-22",
+  "version": "2026.12.4-gpu.1",
+  "releasedAt": "2026-12-23",
   "arenaAbiVersion": 1,
-  "wasmSha256": "57f3e5928c496020262e824908044bca531f35c89bc76c036f1b6b937a6910c3",
-  "releaseTag": "gpu-v2026.12.3-2",
+  "wasmSha256": "3301ac6b158508fc8a21152522730e8a39ab5537bc0996b58538feb61a992396",
+  "releaseTag": "gpu-v2026.12.4-1",
   "repository": "p5hgryktp4/rekart-arena",
   "platforms": {
     "darwin-arm64-metal": {
@@ -12,10 +12,10 @@
       "arch": "arm64",
       "backend": "metal",
       "description": "Apple Silicon Metal + Native CPU (M1/M2/M3/M4, macOS 14+, stripped dylib + metallib + 0-ULP CPU backend)",
-      "archive": "rekart-arena-gpu-v2026.12.3-2-darwin-arm64-metal.tar.gz",
-      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.3-2/rekart-arena-gpu-v2026.12.3-2-darwin-arm64-metal.tar.gz",
-      "sha256": "fa13ce461e2cd27b806f09638213b3b8dfa8d8f92eb799a78c6f2e898da2f966",
-      "bytes": 1474968,
+      "archive": "rekart-arena-gpu-v2026.12.4-1-darwin-arm64-metal.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.4-1/rekart-arena-gpu-v2026.12.4-1-darwin-arm64-metal.tar.gz",
+      "sha256": "f8efecbd5f64a3f529db72f5a321b6bc202abad6416ed22fd14a136b93998b92",
+      "bytes": 1491914,
       "status": "published",
       "files": [
         "librekart_phys_rl.so",
@@ -38,10 +38,10 @@
         "sm_103",
         "sm_120"
       ],
-      "archive": "rekart-arena-gpu-v2026.12.3-2-linux-x86_64-cuda.tar.gz",
-      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.3-2/rekart-arena-gpu-v2026.12.3-2-linux-x86_64-cuda.tar.gz",
-      "sha256": "b5c091cfffb0b78f828651d8053f000d8f4f3afa81d5128de475270d869fb2c4",
-      "bytes": 12613221,
+      "archive": "rekart-arena-gpu-v2026.12.4-1-linux-x86_64-cuda.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.4-1/rekart-arena-gpu-v2026.12.4-1-linux-x86_64-cuda.tar.gz",
+      "sha256": "45cf10545ea8cfd7666947466f345d55ccd7f2d62660c479677074aedafa653d",
+      "bytes": 12656785,
       "status": "published",
       "files": [
         "librekart_phys_rl.so",

@@ -308,12 +308,30 @@ export function buildTrackRailBlob({
   if ((!entries || Object.keys(entries).length === 0) && !graphPresent) {
     return null;
   }
+  let blobGraph = graph === undefined ? null : graph;
+  if (graphMode === "proxy" && isPlainObject(blobGraph)) {
+    const stripped = { ...blobGraph };
+    for (const k of Object.keys(stripped)) {
+      if (k.startsWith("runtime")) delete stripped[k];
+    }
+    if (Array.isArray(stripped.elements)) {
+      stripped.elements = stripped.elements.map((el) => {
+        if (!isPlainObject(el)) return el;
+        const copy = { ...el };
+        for (const k of Object.keys(copy)) {
+          if (k.startsWith("runtime")) delete copy[k];
+        }
+        return copy;
+      });
+    }
+    blobGraph = stripped;
+  }
   const built = buildRailGateBlob({
     trackId,
     entries: entries || {},
     transform,
     meshIndexByName,
-    graph: graph === undefined ? null : graph,
+    graph: blobGraph,
     graphMode,
     closeLoop,
   });

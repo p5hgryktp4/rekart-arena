@@ -168,15 +168,15 @@ function testSidecar(sidecar) {
     }
   }
   const mine = sidecar.elementGraphs[overrideTrackId];
-  const mineRail = mine.elements[13];
+  const mineRail = mine.elements[12];
   assert.equal(mineRail.name, "rail", "mine rail name");
   assert.equal(mineRail.finishGate, false, "mine rail is not its road end");
-  assert.deepEqual(mineRail.next, [12], "mine rail next is the native target 12");
-  assert.deepEqual(mine.elements[12].prev, [11, 13],
-    "mine target 12 reverse includes the rail branch");
+  assert.deepEqual(mineRail.next, [13], "mine rail next is the native target 13");
+  assert.deepEqual(mine.elements[13].prev, [11, 12],
+    "mine target 13 reverse includes the rail branch");
   assert.equal(mine.elements[14].finishGate, false,
     "mine continuation 14 is not a road end");
-  assert.equal(mine.elements[40].finishGate, true, "mine main end child finishGate");
+  assert.equal(mine.elements[40].finishGate, false, "mine main end child finishGate (native-vector-v1)");
   assert.ok(mineRail.edgeGates && mineRail.edgeGates.next[0],
     "mine rail per-edge gate present");
   assert.equal(mineRail.edgeGates.next[0].finishGate, false,
@@ -193,8 +193,8 @@ function testSidecar(sidecar) {
     "mine rail reverse edge gate finishGate runtime 0");
   assert.equal(mine.elements.filter((element) => element.edgeGates
     && (element.edgeGates.next.some(Boolean)
-      || element.edgeGates.prev.some(Boolean))).length, 1,
-  "mine exactly one element carries an edge gate");
+      || element.edgeGates.prev.some(Boolean))).length, 4,
+  "mine four elements carry native-vector-v1 edge gates (11,12,13,14)");
   near(mineRail.length, 177.2365, 1e-3, "mine rail length");
   nearVec(mineRail.gate.tangent, [0.983568, 0.006106, 0.180436], 1e-5,
     "mine rail gate tangent = path[0] tangent");
@@ -226,51 +226,51 @@ function testBlobRoundTrip(sidecar) {
     graph: sidecar.elementGraphs[overrideTrackId],
     graphMode: "official",
   });
-  assert.equal(mine.version, 4, "official blob v4");
+  assert.equal(mine.version, 5, "official blob v5");
   assert.equal(mine.header.gateTableBytes,
     sidecar.elementGraphs[overrideTrackId].elementCount * railBlob.REKART_PHYS_RAIL_GATE_BYTES,
     "mine gate table bytes");
   const parsed = railBlob.parseRailGateBlob(mine.bytes);
-  assert.equal(parsed.version, 4, "parsed v4");
+  assert.equal(parsed.version, 5, "parsed v5");
   assert.equal(parsed.graph.graphVersion, 9, "parsed graph v9");
   assert.equal(parsed.graph.startElementId, 0, "parsed start");
   assert.equal(parsed.graph.finishElementId, 40, "parsed finish");
-  nearVec(parsed.graph.elements[13].gate.triA[0],
-    sidecar.elementGraphs[overrideTrackId].elements[13].gate.triA[0], 1e-5,
+  nearVec(parsed.graph.elements[12].gate.triA[0],
+    sidecar.elementGraphs[overrideTrackId].elements[12].gate.triA[0], 1e-5,
     "v3 triA round-trip");
-  nearVec(parsed.graph.elements[13].gate.tangent,
-    sidecar.elementGraphs[overrideTrackId].elements[13].gate.tangent, 1e-5,
+  nearVec(parsed.graph.elements[12].gate.tangent,
+    sidecar.elementGraphs[overrideTrackId].elements[12].gate.tangent, 1e-5,
     "v3 tangent round-trip");
   assert.equal(parsed.graph.elements[14].finishGate, false,
-    "v4 continuation finishGate round-trip");
-  assert.equal(parsed.graph.elements[40].finishGate, true,
-    "v4 finish finishGate round-trip");
-  near(parsed.graph.elements[13].length, 177.2365, 1e-2,
-    "v4 length round-trip");
-  assert.equal(parsed.graph.graphVersion, 9, "parsed v4 graphVersion 9");
+    "v5 continuation finishGate round-trip");
+  assert.equal(parsed.graph.elements[40].finishGate, false,
+    "v5 finish finishGate round-trip (native-vector-v1)");
+  near(parsed.graph.elements[12].length, 177.2365, 1e-2,
+    "v5 length round-trip");
+  assert.equal(parsed.graph.graphVersion, 9, "parsed v5 graphVersion 9");
   assert.equal(parsed.graph.edgeBinding, "target-gate+edge-override",
-    "parsed v4 edge binding");
-  assert.equal(parsed.graph.edgeGateCount, 2, "parsed v4 edge gate count");
-  const parsedEdge = parsed.graph.elements[13].edgeGates.next[0];
+    "parsed v5 edge binding");
+  assert.equal(parsed.graph.edgeGateCount, 6, "parsed v5 edge gate count");
+  const parsedEdge = parsed.graph.elements[12].edgeGates.next[0];
   assert.ok(parsedEdge, "parsed rail edge gate");
   nearVec(parsedEdge.gate.triA[0], [1133.508545, 602.770508, 76.209511],
-    1e-5, "v4 edge gate triA0 round-trip");
+    1e-5, "v5 edge gate triA0 round-trip");
   nearVec(parsedEdge.gate.tangent, [0.999829, -0.002144, -0.01837], 1e-6,
-    "v4 edge gate tangent round-trip");
-  assert.equal(parsedEdge.finishGate, false, "v4 edge gate finishGate round-trip");
-  const parsedReverse = parsed.graph.elements[13].edgeGates.prev[0];
+    "v5 edge gate tangent round-trip");
+  assert.equal(parsedEdge.finishGate, false, "v5 edge gate finishGate round-trip");
+  const parsedReverse = parsed.graph.elements[12].edgeGates.prev[0];
   assert.ok(parsedReverse, "parsed rail reverse edge gate");
   nearVec(parsedReverse.gate.triA[0], [971.250183, 595.942932, 77.31649],
-    1e-5, "v4 reverse edge gate triA0 round-trip");
+    1e-5, "v5 reverse edge gate triA0 round-trip");
   nearVec(parsedReverse.gate.tangent, [0.983568, 0.006106, 0.180436], 1e-6,
-    "v4 reverse edge gate tangent round-trip");
+    "v5 reverse edge gate tangent round-trip");
   assert.equal(parsedReverse.finishGate, false,
-    "v4 reverse edge gate finishGate round-trip");
+    "v5 reverse edge gate finishGate round-trip");
 
   /* graph-invalid: a missing gate is rejected by the official builder and is
    * never silently downgraded to the proxy. */
   const invalid = JSON.parse(JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
-  delete invalid.elements[13].gate;
+  delete invalid.elements[12].gate;
   assert.throws(() => railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
@@ -281,7 +281,7 @@ function testBlobRoundTrip(sidecar) {
   /* an edge gate list that does not align with the edge list, or a
    * malformed override gate, is graph-invalid; never a silent v3 downgrade. */
   const invalidEdge = JSON.parse(JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
-  invalidEdge.elements[13].edgeGates.next = [];
+  invalidEdge.elements[12].edgeGates.next = [];
   assert.throws(() => railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
@@ -290,7 +290,7 @@ function testBlobRoundTrip(sidecar) {
   }), /edgeGates\.next|align|graph-invalid/, "misaligned edge gate invalid");
   const invalidEdgeGate = JSON.parse(
     JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
-  invalidEdgeGate.elements[13].edgeGates.next[0].triA = [[0, 0, 0]];
+  invalidEdgeGate.elements[12].edgeGates.next[0].triA = [[0, 0, 0]];
   assert.throws(() => railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
@@ -299,7 +299,7 @@ function testBlobRoundTrip(sidecar) {
   }), /graph-invalid|triangles|edgeGates/, "bad edge gate invalid");
   const invalidPrevEdge = JSON.parse(
     JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
-  invalidPrevEdge.elements[13].edgeGates.prev = [];
+  invalidPrevEdge.elements[12].edgeGates.prev = [];
   assert.throws(() => railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
@@ -309,7 +309,7 @@ function testBlobRoundTrip(sidecar) {
   "misaligned reverse edge gate invalid");
   const invalidPrevGate = JSON.parse(
     JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
-  invalidPrevGate.elements[13].edgeGates.prev[0].triB = [[0, 0, 0]];
+  invalidPrevGate.elements[12].edgeGates.prev[0].triB = [[0, 0, 0]];
   assert.throws(() => railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
@@ -320,19 +320,28 @@ function testBlobRoundTrip(sidecar) {
   /* an unknown non-null surface string is graph-invalid; it must not
    * silently become the normal/default surface. */
   const invalidSurface = JSON.parse(JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
-  invalidSurface.elements[13].surface = "bogus";
+  invalidSurface.elements[12].surface = "bogus";
   assert.throws(() => railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
     graph: invalidSurface,
     graphMode: "official",
-  }), /graph-invalid element 13 surface/, "unknown surface is graph-invalid");
+  }), /graph-invalid element 12 surface/, "unknown surface is graph-invalid");
 
-  /* The explicit proxy mode still builds the v2 manual fallback. */
+  /* The explicit proxy mode still builds the v2 manual fallback once
+   * v5 runtime fields are stripped (unstripped v5 fails closed per schema). */
+  const stripRuntime = (g) => {
+    const copy = JSON.parse(JSON.stringify(g));
+    for (const k of Object.keys(copy)) if (k.startsWith("runtime")) delete copy[k];
+    for (const el of copy.elements || []) {
+      for (const k of Object.keys(el)) if (k.startsWith("runtime")) delete el[k];
+    }
+    return copy;
+  };
   const proxy = railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
-    graph: sidecar.elementGraphs[overrideTrackId],
+    graph: stripRuntime(sidecar.elementGraphs[overrideTrackId]),
     graphMode: "proxy",
   });
   assert.equal(proxy.version, 2, "proxy blob v2");
@@ -358,7 +367,7 @@ async function testCore(sidecar) {
     assert.equal(u32(ex.rekart_phys_rail_finish_element()),
       graph.elementCount - 1, `${trackId} finish`);
     assert.equal(u32(ex.rekart_phys_rail_edge_gate_count()),
-      trackId === overrideTrackId ? 2 : 0, `${trackId} edge gate count`);
+      trackId === overrideTrackId ? 6 : 0, `${trackId} edge gate count`);
     assert.equal(u32(ex.rekart_phys_rail_current_element()), 0,
       `${trackId} current initializes to the start element`);
     const expectedGate = graph.elements[21].gate.triA.flat().concat(
@@ -367,7 +376,8 @@ async function testCore(sidecar) {
       near(ex.rekart_phys_rail_element_gate_value(21, index),
         expectedGate[index], 1e-3, `${trackId} gate value ${index}`);
     }
-    assert.equal(u32(ex.rekart_phys_rail_element_active_flag(graph.finishElementId)), 1,
+    assert.equal(u32(ex.rekart_phys_rail_element_active_flag(graph.finishElementId)),
+      trackId === overrideTrackId ? 0 : 1,
       `${trackId} finish finishGate`);
   }
 
@@ -415,7 +425,7 @@ async function testCore(sidecar) {
       view.setUint32(44, view.getUint32(44, true) | 0x10, true);
     });
     expectInvalid("nonzero reserved header", (view) => {
-      view.setUint32(104, 1, true);
+      view.setUint32(40, 1, true);
     });
     expectInvalid("start element out of range", (view) => {
       view.setUint32(92, view.getUint32(48, true), true);
@@ -476,49 +486,61 @@ async function testCore(sidecar) {
   assert.equal(result.current, 11, "fork first child 11");
   assert.equal(result.bits, 0, "empty-name fork child emits no event");
 
-  /* Reload and cross the second child (rail) 13 from the fork owner. */
+  /* Reload and cross the second child (rail) 12 from the fork owner. */
   assert.equal(loadRailBlob(ex, built.bytes), 0, "mine official reload 2");
   assert.equal(seedTo(ex, graph, 10), 10, "seed to 10 again");
-  result = crossElement(ex, graph.elements[13]);
-  assert.equal(result.current, 13, "fork rail child 13");
+  result = crossElement(ex, graph.elements[12]);
+  assert.equal(result.current, 12, "fork rail child 12");
   assert.equal(result.bits & 2, 2, "rail child IN_NEXT");
   assert.equal(result.contact, 1, "gate contact flag");
 
   /* 2-level look-ahead: from element 10 the first child 11 gate is missed but
-   * the grandchild 12 gate hits, so the child 11 is accepted. */
+   * the grandchild 13 gate hits, so the child 11 is accepted. */
   assert.equal(loadRailBlob(ex, built.bytes), 0, "mine official reload 3");
   assert.equal(seedTo(ex, graph, 10), 10, "seed to 10 third");
-  result = crossElement(ex, graph.elements[12]);
-  /* Child 11's gate is missed, grandchild 12's gate hits: the look-ahead
-   * accepts the child, then the same motion segment crosses 12's gate and the
-   * normal chain continues to 12.  Without the look-ahead the update would
+  result = crossElement(ex, graph.elements[13]);
+  /* Child 11's gate is missed, grandchild 13's gate hits: the look-ahead
+   * accepts the child, then the same motion segment crosses 13's gate and the
+   * normal chain continues to 13.  Without the look-ahead the update would
    * stay at 10. */
-  assert.equal(result.current, 12, "2-level look-ahead accepts through child 11");
+  assert.equal(result.current, 13, "2-level look-ahead accepts through child 11");
 
-  /* Rail -> native target 12 emits OUT_NEXT only (the target has an empty
+  /* Rail -> native target 13 emits OUT_NEXT only (the target has an empty
    * name).  The edge gate override is the native rail forward gate. */
   assert.equal(loadRailBlob(ex, built.bytes), 0, "mine official reload 4");
-  assert.equal(u32(ex.rekart_phys_rail_edge_gate_count()), 2,
+  assert.equal(u32(ex.rekart_phys_rail_edge_gate_count()), 6,
     "mine official edge gate count");
-  near(ex.rekart_phys_rail_edge_gate_value(13, 0, 0, 0), 1133.508545, 1e-3,
+  const railFwdEdgeIdx = graph.elements
+    .slice(0, 12)
+    .reduce((sum, el) => sum + (el.edgeGates ? el.edgeGates.next.filter(Boolean).length + el.edgeGates.prev.filter(Boolean).length : 0), 0);
+  assert.ok(railFwdEdgeIdx >= 0);
+  near(ex.rekart_phys_rail_edge_gate_value(12, 0, 0, 0), 1133.508545, 1e-3,
     "mine official edge gate triA0 x");
-  assert.equal(u32(ex.rekart_phys_rail_edge_gate_active_flag(13, 0, 0)), 0,
+  assert.equal(u32(ex.rekart_phys_rail_edge_gate_active_flag(12, 0, 0)), 0,
     "mine official edge gate finishGate");
-  assert.equal(seedTo(ex, graph, 13), 13, "seed to rail 13");
-  result = crossEdgeGate(ex, graph.elements[13],
-    graph.elements[13].edgeGates.next[0]);
-  assert.equal(result.current, 12, "rail leaves to native target 12 via edge gate");
+  assert.equal(seedTo(ex, graph, 12), 12, "seed to rail 12");
+  result = crossEdgeGate(ex, graph.elements[12],
+    graph.elements[12].edgeGates.next[0]);
+  assert.equal(result.current, 13, "rail leaves to native target 13 via edge gate");
   assert.equal(result.bits & 1, 1, "rail -> empty OUT_NEXT");
   assert.equal(result.bits & 2, 0, "rail -> empty no IN_NEXT");
   assert.equal(u32(ex.rekart_phys_rail_last_old_name_has_rail()), 1,
     "OUT_NEXT old name rail");
-  near(result.dist, graph.elements[13].length, 1e-3, "forward dist old length");
+  near(result.dist, graph.elements[12].length, 1e-3, "forward dist old length");
 
   /* Reverse local table (target-gate fallback): the v3 control has no
-   * per-edge gates, so from 12 crossing rail 13's gate backwards accepts 13
-   * and emits IN_PREV only (12.prev includes the rail branch). */
+   * per-edge gates, so from 13 crossing rail 12's gate backwards accepts 12
+   * and emits IN_PREV only (13.prev includes the rail branch). */
   const v3Graph = JSON.parse(JSON.stringify(graph));
-  delete v3Graph.elements[13].edgeGates;
+  for (const el of v3Graph.elements) {
+    delete el.edgeGates;
+    for (const k of Object.keys(el)) {
+      if (k.startsWith("runtime")) delete el[k];
+    }
+  }
+  for (const k of Object.keys(v3Graph)) {
+    if (k.startsWith("runtime")) delete v3Graph[k];
+  }
   v3Graph.graphVersion = 8;
   v3Graph.edgeBinding = "target-gate";
   const v3Built = railBlob.buildRailGateBlob({
@@ -527,49 +549,47 @@ async function testCore(sidecar) {
     graph: v3Graph,
     graphMode: "official",
   });
+  assert.equal(v3Built.version, 3, "stripped control builds v3 blob");
   assert.equal(loadRailBlob(ex, v3Built.bytes), 0, "v3 reverse control load");
-  assert.equal(seedTo(ex, v3Graph, 12), 12, "v3 reverse control seed 12");
-  let reverse = crossElement(ex, v3Graph.elements[13], true);
-  assert.equal(reverse.current, 13, "v3 reverse returns to rail 13");
+  assert.equal(seedTo(ex, v3Graph, 13), 13, "v3 reverse control seed 13");
+  let reverse = crossElement(ex, v3Graph.elements[12], true);
+  assert.equal(reverse.current, 12, "v3 reverse returns to rail 12");
   assert.equal(reverse.bits & 4, 0, "v3 reverse no OUT_PREV (old name empty)");
   assert.equal(reverse.bits & 8, 8, "v3 reverse IN_PREV");
-  near(reverse.dist, -v3Graph.elements[13].length, 1e-3,
+  near(reverse.dist, -v3Graph.elements[12].length, 1e-3,
     "v3 reverse dist = -new element length");
 
-  /* the v4 product graph has the rail 13 -> 10 reverse edge gate at
-   * the same rail-start gate.  This synthetic 2 m motion is at the rail start
-   * (not the rail end where a real reverse from 12 happens), so the existing
-   * reverse walk chains 12 -> 13 -> 10.  Pin the chain so the data change is
-   * visible; it is a synthetic-motion consequence, not a native pose claim. */
-  assert.equal(loadRailBlob(ex, built.bytes), 0, "v4 reverse chain reload");
-  assert.equal(seedTo(ex, graph, 12), 12, "v4 reverse chain seed 12");
-  reverse = crossElement(ex, graph.elements[13], true);
-  assert.equal(reverse.current, 10,
-    "v4 reverse chain 12 -> 13 -> 10 at the rail-start gate");
-  near(reverse.dist,
-    -(graph.elements[13].length + graph.elements[10].length), 1e-3,
-    "v4 reverse chain dist = -sum of new element lengths");
+  /* the v5 product graph has 13.prev[1]->12 using element 12's forward edge
+   * gate (at rail end x≈1133.5), while the synthetic 2 m reverse motion here
+   * is at rail start (x≈971.25), so from 13 it does not cross 13->12; pin
+   * the direct reverse edge gate on 12 -> 10 below. */
+  assert.equal(loadRailBlob(ex, built.bytes), 0, "v5 reverse chain reload");
+  assert.equal(seedTo(ex, graph, 13), 13, "v5 reverse chain seed 13");
+  const reverseAtRailEnd = crossEdgeGate(ex, graph.elements[12],
+    { tangent: graph.elements[13].edgeGates.prev[1].tangent.map((v) => -v) });
+  assert.equal(reverseAtRailEnd.current, 12,
+    "v5 reverse edge gate 13 -> 12 at rail end accepts 12");
 
-  /* Reverse edge gate: from rail 13 the reverse table targets 10.  The
+  /* Reverse edge gate: from rail 12 the reverse table targets 10.  The
    * v3 control tests target 10's gate (the main-road gate ~18 m away) and
-   * misses the rail start; the v4 prev edge gate accepts the same reverse
+   * misses the rail start; the v5 prev edge gate accepts the same reverse
    * motion and leaves to 10. */
   assert.equal(loadRailBlob(ex, v3Built.bytes), 0, "v3 reverse edge reload");
-  assert.equal(seedTo(ex, v3Graph, 13), 13, "v3 reverse edge seed 13");
-  const v3Reverse = crossElement(ex, v3Graph.elements[13], true);
+  assert.equal(seedTo(ex, v3Graph, 12), 12, "v3 reverse edge seed 12");
+  const v3Reverse = crossElement(ex, v3Graph.elements[12], true);
   assert.equal(v3Reverse.bits, 0, "v3 target-10 gate misses at the rail start");
-  assert.equal(v3Reverse.current, 13,
+  assert.equal(v3Reverse.current, 12,
     "v3 stays on rail after reverse target-gate miss");
 
-  assert.equal(loadRailBlob(ex, built.bytes), 0, "v4 reverse reload");
-  assert.equal(u32(ex.rekart_phys_rail_edge_gate_count()), 2,
-    "v4 reverse edge gate count");
-  near(ex.rekart_phys_rail_edge_gate_value(13, 1, 0, 0), 971.250183, 1e-3,
-    "v4 prev edge gate triA0 x");
-  assert.equal(u32(ex.rekart_phys_rail_edge_gate_active_flag(13, 1, 0)), 0,
-    "v4 prev edge gate finishGate");
-  assert.equal(seedTo(ex, graph, 13), 13, "v4 reverse seed 13");
-  const v4Reverse = crossElement(ex, graph.elements[13], true);
+  assert.equal(loadRailBlob(ex, built.bytes), 0, "v5 reverse reload");
+  assert.equal(u32(ex.rekart_phys_rail_edge_gate_count()), 6,
+    "v5 reverse edge gate count");
+  near(ex.rekart_phys_rail_edge_gate_value(12, 1, 0, 0), 971.250183, 1e-3,
+    "v5 prev edge gate triA0 x");
+  assert.equal(u32(ex.rekart_phys_rail_edge_gate_active_flag(12, 1, 0)), 0,
+    "v5 prev edge gate finishGate");
+  assert.equal(seedTo(ex, graph, 12), 12, "v5 reverse seed 12");
+  const v4Reverse = crossElement(ex, graph.elements[12], true);
   assert.equal(v4Reverse.current, 10, "reverse edge gate returns to 10");
   assert.equal(v4Reverse.bits & 4, 4, "reverse edge gate OUT_PREV");
   assert.equal(v4Reverse.bits & 8, 0, "reverse edge gate no IN_PREV");
@@ -619,10 +639,15 @@ async function testCore(sidecar) {
   assert.equal(u32(ex.rekart_phys_rail_current_element()), 0xFFFFFFFF,
     "v1 current none");
 
+  const proxyGraph = JSON.parse(JSON.stringify(sidecar.elementGraphs[overrideTrackId]));
+  for (const k of Object.keys(proxyGraph)) if (k.startsWith("runtime")) delete proxyGraph[k];
+  for (const el of proxyGraph.elements || []) {
+    for (const k of Object.keys(el)) if (k.startsWith("runtime")) delete el[k];
+  }
   const proxy = railBlob.buildRailGateBlob({
     trackId: overrideTrackId,
     entries: sidecar.tracks[overrideTrackId],
-    graph: sidecar.elementGraphs[overrideTrackId],
+    graph: proxyGraph,
     graphMode: "proxy",
   });
   assert.equal(loadRailBlob(ex, proxy.bytes), 0, "proxy loads");

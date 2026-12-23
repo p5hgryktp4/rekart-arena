@@ -217,6 +217,8 @@ export const GHOST_VISUAL_STATE_BITS = Object.freeze({
   DUAL_READY_SHIFT: 9,      // bits 9..10: dualBoosterReady (0..3)
   DUAL_READY_MASK: 0x0003,
   DRAFT_ACTIVE: 1 << 11,    // bit 11: slipstream draft active
+  DRAFT_CHARGING: 1 << 12,  // bit 12: slipstream draft charging (draft/effect)
+  DRAFT_TELEMETRY: 1 << 13, // bit 13: draft active+charging state recorded (new replays)
   VALID: 1 << 15,           // bit 15: 1 = visual state packed; 0 = legacy frame
 });
 
@@ -226,7 +228,9 @@ export function packVisualState(snapshot = null) {
   const hasTransform = Number.isInteger(snapshot.transformState);
   const hasCharger = typeof snapshot.chargerActive === "boolean";
   const hasDualReady = Number.isInteger(snapshot.dualBoosterReady) || Number.isInteger(snapshot.dualBoostReady);
-  const hasDraft = typeof snapshot.draftActive === "boolean";
+  const hasDraftActive = typeof snapshot.draftActive === "boolean";
+  const hasDraftCharging = typeof snapshot.draftCharging === "boolean";
+  const hasDraft = hasDraftActive || hasDraftCharging;
   if (!hasAction && !hasTransform && !hasCharger && !hasDualReady && !hasDraft) return 0;
   const act = hasAction
     ? Math.max(0, Math.min(31, snapshot.actionState)) & GHOST_VISUAL_STATE_BITS.ACTION_MASK
@@ -243,7 +247,12 @@ export function packVisualState(snapshot = null) {
     (tr << GHOST_VISUAL_STATE_BITS.TRANSFORM_SHIFT) |
     (dual << GHOST_VISUAL_STATE_BITS.DUAL_READY_SHIFT);
   if (snapshot.chargerActive === true) word |= GHOST_VISUAL_STATE_BITS.CHARGER_ACTIVE;
-  if (snapshot.draftActive === true) word |= GHOST_VISUAL_STATE_BITS.DRAFT_ACTIVE;
+  if (hasDraftActive && snapshot.draftActive === true) word |= GHOST_VISUAL_STATE_BITS.DRAFT_ACTIVE;
+  if (hasDraftCharging && snapshot.draftCharging === true) word |= GHOST_VISUAL_STATE_BITS.DRAFT_CHARGING;
+  // Both booleans present = full draft telemetry captured (drives learning panel).
+  // Active-only legacy/peer snapshots still pack bit 11 for the 3D wave but stay
+  // fail-closed (`—`) in the meter because charging state was not recorded.
+  if (hasDraftActive && hasDraftCharging) word |= GHOST_VISUAL_STATE_BITS.DRAFT_TELEMETRY;
   return word >>> 0;
 }
 
@@ -257,6 +266,8 @@ export function unpackVisualState(word = 0) {
       chargerActive: false,
       dualBoosterReady: 0,
       draftActive: false,
+      draftCharging: false,
+      draftRecorded: false,
     };
   }
   return {
@@ -266,6 +277,8 @@ export function unpackVisualState(word = 0) {
     chargerActive: (w & GHOST_VISUAL_STATE_BITS.CHARGER_ACTIVE) !== 0,
     dualBoosterReady: (w >> GHOST_VISUAL_STATE_BITS.DUAL_READY_SHIFT) & GHOST_VISUAL_STATE_BITS.DUAL_READY_MASK,
     draftActive: (w & GHOST_VISUAL_STATE_BITS.DRAFT_ACTIVE) !== 0,
+    draftCharging: (w & GHOST_VISUAL_STATE_BITS.DRAFT_CHARGING) !== 0,
+    draftRecorded: (w & GHOST_VISUAL_STATE_BITS.DRAFT_TELEMETRY) !== 0,
   };
 }
 
@@ -736,6 +749,15 @@ export function serializeTapeJson(record, overrides = {}) {
   }
   if (overrides.aiMeta || record.aiMeta) out.aiMeta = overrides.aiMeta || record.aiMeta;
   if (overrides.ksvMeta || record.ksvMeta) out.ksvMeta = overrides.ksvMeta || record.ksvMeta;
+  const webVisualStates = overrides.webVisualStates !== undefined
+    ? overrides.webVisualStates
+    : record.webVisualStates;
+  if (
+    (Array.isArray(webVisualStates) || webVisualStates instanceof Uint16Array) &&
+    webVisualStates.length === record.sampleCount
+  ) {
+    out.webVisualStates = Array.from(webVisualStates, (v) => (Number(v) >>> 0) & 0xffff);
+  }
   // X-072: preserve full-race tape metadata when exporting a per-driver stream.
   for (const key of ["raceReplayId", "raceReplayMode", "raceDriverStatus"]) {
     if (typeof record[key] === "string" && record[key]) out[key] = record[key];
@@ -997,7 +1019,10 @@ export function sanitizeStaticFreezeGhostFrame(frame) {
   if (Number.isInteger(out.visualState)) {
     const word = out.visualState >>> 0;
     if (word & GHOST_VISUAL_STATE_BITS.VALID) {
-      out.visualState = GHOST_VISUAL_STATE_BITS.VALID;
+      // Preserve only the draft-telemetry availability marker so a padded
+      // freeze frame still reports "recorded, inactive" (never active charge).
+      out.visualState = GHOST_VISUAL_STATE_BITS.VALID |
+        (word & GHOST_VISUAL_STATE_BITS.DRAFT_TELEMETRY);
     } else if (word !== 0) {
       out.visualState = 0;
     }

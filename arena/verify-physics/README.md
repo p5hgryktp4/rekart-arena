@@ -50,7 +50,7 @@ node arena/verify-physics/run-verify-vectors.mjs --case demo_drift_steer_miniboo
 
 ### 第 2 步：使用内置 10 条实机验证黄金 `.ksvx`（或任意 `.ksvx`）对比引擎
 
-仓库内置 [`arena/verify-physics/golden/`](./golden/manifest.json)（共 **10 条**在原版经典 PC 客户端实机逐帧验证过的单圈全量遥测 `.ksvx`，含 `village_R01` `50.432 s` 与 9 条 25–34 s 短赛道，覆盖普通竞速、经典池、困难池、滑轨、360° 大回环与动态障碍/可动路面；所有车型严格以 `sha256:<64-hex>` 索引，零商业车型明文与素材）：
+仓库内置 [`arena/verify-physics/golden/`](./golden/manifest.json)（共 **10 条**在原版经典 PC 客户端实机逐帧验证过的单圈全量遥测 `.ksvx`，含 `village_R01` `63.520 s` 与 9 条 36–59 s 短赛道，覆盖普通竞速、经典池、困难池、滑轨、360° 大回环与动态障碍/可动路面；所有车型严格以 `sha256:<64-hex>` 索引，零商业车型明文与素材）：
 
 ```sh
 # 1. 一键批量验证全部 10 条实机黄金 `.ksvx`（自动解析本地 BYOA 赛道、滑轨、动障与 sha256 车型）

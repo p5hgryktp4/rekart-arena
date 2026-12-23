@@ -352,6 +352,8 @@ export async function createLiveArenaTestEngine({
   dualBoostAuto = null,
   nativeCoordinates = true,
   stepDtMs = null,
+  strictWiring = false,
+  quietWiringWarnings = false,
 } = {}) {
   const assets = loadDefaultEngineAssets();
   let kartSpec = assets.demoKart;
@@ -402,6 +404,7 @@ export async function createLiveArenaTestEngine({
       kartId,
       kartFromPack,
       trackFromPack,
+      wiringDiagnostics: null,
     };
   }
 
@@ -414,6 +417,8 @@ export async function createLiveArenaTestEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     engineSha256: assets.wasmSha,
     staticGeometry: trackBundle.staticGeometry,
+    strictWiring,
+    quietWiringWarnings,
     backendContext: {
       purpose: "product",
       wasmBytes: assets.wasmBytes,
@@ -461,8 +466,12 @@ export async function createLiveArenaTestEngine({
     kartId,
     kartFromPack,
     trackFromPack,
+    wiringDiagnostics: typeof engine.getTrackWiringDiagnostics === "function" ? engine.getTrackWiringDiagnostics() : null,
   };
 }
+
+/** Canonical alias for contestant scripts & agents creating a fully wired Arena track session. */
+export const createArenaTrackSession = createLiveArenaTestEngine;
 
 // ---------------------------------------------------------------------------
 // Directory & ZIP Loader / Packer
@@ -2188,6 +2197,7 @@ export async function verifySubmission(targetPath, opts = {}) {
       kartId: engineBundle.kartId,
       kartFromPack: engineBundle.kartFromPack,
       trackFromPack: engineBundle.trackFromPack,
+      wiringDiagnostics: engineBundle.wiringDiagnostics || null,
       coordinateFrame: effectiveCoordinateFrame,
       samplerFormat: norm.samplerFormat,
       runnerMode,

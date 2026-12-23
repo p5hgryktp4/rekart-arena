@@ -133,6 +133,9 @@ class NodeVecEnvClient:
             raise RuntimeError(f"vec_env.mjs failed to start: {banner}")
         self.num_envs = int(banner["numEnvs"])
         self.obs_dim = int(banner["obsDim"])
+        self.sampler_preset = banner.get("samplerPreset") or "lidar_1d"
+        self.sampler_path = banner.get("samplerPath")
+        self.kart_id = banner.get("kartId") or kart_id
 
     def _rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.proc.stdin is not None and self.proc.stdout is not None
@@ -168,9 +171,12 @@ class NodeVecEnvClient:
 class MockVecEnv:
     """Fast synthetic fallback for testing the training loop without Node."""
 
-    def __init__(self, num_envs: int, seed: int = 7):
+    def __init__(self, num_envs: int, seed: int = 7, kart_id: str = "demo_kart", sampler: str | None = None):
         self.num_envs = num_envs
         self.obs_dim = OBS_DIM
+        self.kart_id = kart_id
+        self.sampler_preset = sampler or "lidar_1d"
+        self.sampler_path = None
         self.rng = np.random.default_rng(seed)
 
     def reset(self) -> np.ndarray:
@@ -251,7 +257,7 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     env: NodeVecEnvClient | MockVecEnv = (
-        MockVecEnv(args.envs, seed=args.seed)
+        MockVecEnv(args.envs, seed=args.seed, kart_id=args.kart_id, sampler=args.sampler)
         if args.mock_env
         else NodeVecEnvClient(
             args.envs,
@@ -367,6 +373,9 @@ def main() -> None:
                 "obs_dim": obs_dim,
                 "hidden_dim": args.hidden_dim,
                 "state_dim": args.state_dim,
+                "sampler_preset": env.sampler_preset,
+                "sampler_path": env.sampler_path,
+                "kart_id": env.kart_id,
                 "state_dict": policy.state_dict(),
             },
             args.save_ckpt,

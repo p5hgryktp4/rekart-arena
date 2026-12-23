@@ -13,7 +13,9 @@ Zero-dependency, zero-commercial-asset competition runtime, CLI, training dashbo
 > - **Non-Affiliation & Zero Commercial Assets / 非官方免责与零版权资产**: ReKart Arena is an independent, unofficial community open-source project and is **not affiliated with, endorsed by, or authorized by Nexon, Tiancity (世纪天成), or their affiliates**; all trademarks belong to their respective owners. This repository distributes zero commercial game files, artwork, audio, proprietary parameter tables, or archive decryption keys. Local official-track data is verified strictly as physics-only geometry via `convert` → `init --pack` or `init --client-dir --extractor`.
 <!-- COMPATIBILITY-NOTICE:END -->
 
-## Daily Sync for Contestant AI Agents (Required)
+## Daily Sync & Playbook for Contestant AI Agents (Required)
+
+AI coding assistants should read [`AGENTS.md`](./AGENTS.md) first for the step-by-step asset loading, high-efficiency GPU/CPU training, and submission decision tree.
 
 This repository ships frequent engine updates. Before the first training or submission of each day, run `git pull --ff-only` and check whether `WebClient/public/assets/rekart_phys.wasm`, `arena/verify-physics/golden/`, `arena/judge/`, or `arena/SUBMISSION-GUIDE.md` changed. Any change to the engine hash or these judging files is an **important engine update**: alert the player immediately, re-run `rekart-arena verify` and a local `replay`, and only then continue training/uploading. Never ignore it silently.
 
@@ -121,12 +123,13 @@ Models already trained on KartSim migrate to the primary `rekart_phys` engine at
 | Guide / Module | Path | Description |
 |---|---|---|
 | **Submission & Upload Guide** | [`arena/SUBMISSION-GUIDE.md`](./arena/SUBMISSION-GUIDE.md) | Complete `sampler.mjs` / `model.onnx` contract, `prepare` / `upload` CLI, board keys & error codes |
-| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | 4 minimal distinct baseline paradigms (`01_rule_bot`, `02_bc_imitation` ego-waypoints, `03_rl_vecenv` with `minimal_state` / `lidar_1d` / `grid_2d` + `--sampler`) |
+| **AI Assistant Playbook** | [`AGENTS.md`](./AGENTS.md) | Concise decision tree for contestant AI agents: BYOA tracks/karts, character-model scope boundary, `04_gpu_vecenv` vs. CPU training, and pre-upload gates |
+| **Starter Templates** | [`arena/starter-kit/README.md`](./arena/starter-kit/README.md) | 4 starter templates: `01_rule_bot`, `02_bc_imitation` (golden `.ksvx` BC), `03_rl_vecenv` (CPU sampler-pluggable PPO), and **`04_gpu_vecenv` (256–4096 env Metal/CUDA/Native CPU PPO)** |
 | **Training Panel & 3D Replay** | [`arena/dashboard/README.md`](./arena/dashboard/README.md) | Browser Training Control Panel & Local 3D Replay Studio (`http://127.0.0.1:4180/`, on-demand local official art bridge, TT/battle/ghost, **`.ksvx` import/export** + auxiliary `.ksv` viewing) |
 | **Open `.ksvx` Replay Spec** | [`arena/KSVX-SPEC.md`](./arena/KSVX-SPEC.md) | Versioned (`schema: "ksvx/v1.0"`), arbitrary-frequency & variable-dt 24-field JSON replay/evaluation format, shared codec ([`ksvx-codec.mjs`](./arena/verify-physics/ksvx-codec.mjs)) & cross-engine diff CLI (`compare-ksvx.mjs`) |
 | **BYOA Physics Pack Spec** | [`arena/byoa/BYOA-SCHEMA.md`](./arena/byoa/BYOA-SCHEMA.md) | Zero-key `convert-unpacked.mjs`, canonical SHA-256 verification ([`official-hashes.json`](./arena/byoa/official-hashes.json)), [`track-pools.json`](./arena/byoa/track-pools.json) & [`banned-karts.json`](./arena/byoa/banned-karts.json) |
 | **Model Security Proof** | [`arena/judge/SECURITY-PROOF.md`](./arena/judge/SECURITY-PROOF.md) | How competitors independently verify even organizers cannot read plaintext model weights |
-| **Physics Evaluation & Golden `.ksvx`** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | 10 live-verified golden `.ksvx` replays ([`golden/manifest.json`](./arena/verify-physics/golden/manifest.json): `village_R01` `50.432 s` + 9 short tracks), `compare-ksvx --suite` cross-engine diff & black-box verification vectors |
+| **Physics Evaluation & Golden `.ksvx`** | [`arena/verify-physics/README.md`](./arena/verify-physics/README.md) | 10 live-verified golden `.ksvx` replays ([`golden/manifest.json`](./arena/verify-physics/golden/manifest.json): `village_R01` `63.520 s` + 9 short tracks), `compare-ksvx --suite` cross-engine diff & black-box verification vectors |
 | **KartSim BYOE Adapter** | [`arena/starter-kit/KARTSIM-BYOE.md`](./arena/starter-kit/KARTSIM-BYOE.md) | External headless KartSim wrapper contract & separate `kartsim:*` leaderboard setup |
 | **Platform Architecture** | [`arena/README.md`](./arena/README.md) | Full M0–M6 module overview (`byoa`, `cli`, `judge`, `verify-physics`, `portal`, `registry`, `dashboard`, `api`) |
 | **Registration & Gateway** | [`arena/cli/rekart-arena-register.mjs`](./arena/cli/rekart-arena-register.mjs) | Anonymous Email OTP / GitHub Device Flow CLI + Cloudflare Worker Auth/Token API ([`arena/api/worker.mjs`](./arena/api/worker.mjs)) |
@@ -143,10 +146,11 @@ cd WebClient && npm test
 node arena/verify-physics/run-verify-vectors.mjs
 node arena/cli/rekart-arena.mjs compare-ksvx --suite arena/verify-physics/golden --byoa-pack ./.rekart-arena-cache
 
-# Optional 0-ULP GPU accelerator (Apple Metal / NVIDIA CUDA via GitHub Releases)
+# Recommended high-throughput 0-ULP GPU / Native CPU RL (macOS 14+ Apple Silicon, Linux x86_64 CUDA/CPU, or Windows via WSL2 Linux)
 node arena/cli/rekart-arena.mjs gpu-install
 node arena/cli/rekart-arena.mjs export-rkpack --demo --out ./rkpacks
 python3 arena/starter-kit/04_gpu_vecenv/train_ppo_gpu.py --rkpack ./rkpacks/arena_verify_track.rkpack --envs 256 --updates 10
+# Note: character models have zero physics impact and are not rendered in Replay Studio.
 
 # Preview the trilingual (zh / en / ko) static portal locally
 node arena/portal/serve-portal.mjs --port 4173

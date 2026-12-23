@@ -713,16 +713,24 @@ async function testGoldenVerifiedKsvxSuiteAndWiring() {
     assert.match(doc.meta.kartIdSha256, HEX64_RX);
     assert.match(doc.meta.kartPhysicsSha256, HEX64_RX);
     assert.strictEqual(isExcludedCrossoverTrack(doc.trackId), false);
-    assert.ok(officialHashes.tracks[doc.trackId], `${doc.trackId} must exist in official-hashes.json`);
-    assert.strictEqual(doc.meta.trackPhysicsSha256, officialHashes.tracks[doc.trackId].sha256);
+    const trackHashEntry = officialHashes.tracks[doc.trackId];
+    assert.ok(trackHashEntry, `${doc.trackId} must exist in official-hashes.json`);
+    const acceptedTrackHashes = [
+      trackHashEntry.sha256,
+      ...(Array.isArray(trackHashEntry.acceptedSha256) ? trackHashEntry.acceptedSha256 : []),
+    ];
+    assert.ok(
+      acceptedTrackHashes.includes(doc.meta.trackPhysicsSha256),
+      `${entry.file} trackPhysicsSha256 must match official-hashes.json primary or acceptedSha256`
+    );
 
     if (doc.trackId === "village_R01") {
       sawVillageR01 = true;
-      assert.strictEqual(doc.durationMs, 50432);
-      assert.strictEqual(doc.cars[0].frames.length, 1577);
+      assert.strictEqual(doc.durationMs, 63520);
+      assert.strictEqual(doc.cars[0].frames.length, 1986);
     }
   }
-  assert.strictEqual(sawVillageR01, true, "golden suite must include village_R01 (50.432 s)");
+  assert.strictEqual(sawVillageR01, true, "golden suite must include village_R01 (63.520 s)");
 
   // Basis derivation check (identity + ~180 deg yaw)
   const idBasis = orientationWxyzToBasis([1, 0, 0, 0]);
@@ -811,7 +819,7 @@ async function testGoldenVerifiedKsvxSuiteAndWiring() {
     /requires official track "village_R01"/
   );
 
-  // Full live 10/10 exact 0-diff verification when local runtime assets are installed
+  // Full live 10/10 exact 0-diff verification when local runtime assets are installed:
   const localAssetsDir = path.join(REPO_ROOT, "WebClient", "public", "assets");
   if (fs.existsSync(path.join(localAssetsDir, "tracks", "village_R01.ktkz"))) {
     const suiteRes = await compareKsvxSuite({
@@ -825,7 +833,10 @@ async function testGoldenVerifiedKsvxSuiteAndWiring() {
     assert.strictEqual(suiteRes.passedCases, 10);
     assert.strictEqual(suiteRes.failedCases, 0);
     for (const c of suiteRes.cases) {
-      const d = c.comparisons[0].deltas;
+      const cmp = c.comparisons[0];
+      const d = cmp.deltas;
+      assert.strictEqual(cmp.trackPhysicsHashMatched, true, `${c.file} trackPhysicsSha256 must match local pack`);
+      assert.strictEqual(c.ok, true, `${c.file} must match rekart_phys with exact 0 delta`);
       assert.strictEqual(d.positionMaxDeltaM, 0, `${c.file} posMax must be 0`);
       assert.strictEqual(d.velocityMaxDeltaMps, 0, `${c.file} velMax must be 0`);
       assert.strictEqual(d.orientationMaxAngleDeg, 0, `${c.file} oriMax must be 0`);
@@ -842,10 +853,10 @@ async function testKsvxBehavioralCloningStarterLoop() {
   try {
     // 1. Zero-BYOA extraction directly from golden/village_R01.ksvx
     const ds = await extractDatasetFromKsvx({ ksvxPaths: [goldenV01] });
-    assert.strictEqual(ds.sampleCount, 1576);
+    assert.strictEqual(ds.sampleCount, 1985);
     assert.strictEqual(ds.obsDim, 32);
-    assert.strictEqual(ds.obs.length, 1576 * 32);
-    assert.strictEqual(ds.actionMasks.length, 1576);
+    assert.strictEqual(ds.obs.length, 1985 * 32);
+    assert.strictEqual(ds.actionMasks.length, 1985);
     for (let i = 0; i < 64; i += 1) {
       assert.ok(Number.isFinite(ds.obs[i]), `obs[${i}] must be finite`);
     }

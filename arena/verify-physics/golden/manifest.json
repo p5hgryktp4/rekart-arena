@@ -1,11 +1,11 @@
 {
   "schema": "rekart-golden-ksvx-index/v1",
   "ksvxSchema": "ksvx/v1.0",
-  "createdAt": "2026-12-10T00:00:00.000Z",
+  "createdAt": "2026-12-22T00:00:00.000Z",
   "purpose": "10 single-lap full-telemetry .ksvx replays verified bit-exact on local original classic PC client against rekart_phys.wasm, suitable for cross-engine physics parity validation (`compare-ksvx --suite`) and starter Behavioral Cloning training (`bc_train_and_export.py --ksvx`).",
-  "verifiedRekartPhysSha256": "2d32488433d25ad34c41b01ea90dd01e06ca6a884527c49b3ac369e68849899c",
+  "verifiedRekartPhysSha256": "3301ac6b158508fc8a21152522730e8a39ab5537bc0996b58538feb61a992396",
   "count": 10,
-  "totalBytes": 2951403,
+  "totalBytes": 4462332,
   "replays": [
     {
       "trackId": "village_R01",
@@ -16,15 +16,15 @@
         "en": "Village Expressway"
       },
       "file": "village_R01.ksvx",
-      "bytes": 453015,
-      "sha256": "c492d39a410da723bd5e26079cf5e49fe5f7bcad6c4852320d97ccb56640952f",
+      "bytes": 566158,
+      "sha256": "27303a77df44fa29dd0a3bfa5ac5dbe37fbd14dc78007a1c9e0fbddfb598e79f",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 50432,
-      "frames": 1577,
-      "avgSpeedKmh": 253.54,
-      "maxSpeedKmh": 293.67,
+      "durationMs": 63520,
+      "frames": 1986,
+      "avgSpeedKmh": 205.1,
+      "maxSpeedKmh": 284.67,
       "pools": [
         "single_tt",
         "classic_tt",
@@ -35,7 +35,7 @@
       "obstacleCount": 12,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "1e28081570af79d9699a1c7dc4b590398d0dd304bca20ab655c9eb3e64719774",
+      "trackPhysicsSha256": "0799d5c5fd65da3cdc443dd5d35b8b6e9923a89975eaa723bd949a63af5786e9",
       "verifiedOnOriginalClient": true
     },
     {
@@ -47,15 +47,15 @@
         "en": "Brodi Perilous Press Plant"
       },
       "file": "brodi_R02.ksvx",
-      "bytes": 228538,
-      "sha256": "fd9d055449481b5bb487575b44e69f9bf81aa083666f0255e7c732bf1256c497",
+      "bytes": 330171,
+      "sha256": "1d90ecfe2f4d92bb3ae8e4c87a3887f875bd5b63c85e2951a4492fd3730689dc",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 25568,
-      "frames": 800,
-      "avgSpeedKmh": 240.45,
-      "maxSpeedKmh": 324.18,
+      "durationMs": 36480,
+      "frames": 1141,
+      "avgSpeedKmh": 171.11,
+      "maxSpeedKmh": 273.73,
       "pools": [
         "all_tt"
       ],
@@ -64,7 +64,7 @@
       "obstacleCount": 60,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "48767cb43f06c2c617b9fe4b0616daf79eea1f594ce1e51951688bda1c57387d",
+      "trackPhysicsSha256": "7ab05a482e077feefdfdeff9887faa8e960987ac34fa5a2efacb07b828ba26f5",
       "verifiedOnOriginalClient": true
     },
     {
@@ -76,15 +76,15 @@
         "en": "Village Shattered Finger"
       },
       "file": "village_R10.ksvx",
-      "bytes": 261684,
-      "sha256": "5bf0f2f572b3a2807018e9328627effa2683ae399ca459b8c5c5bbf828205966",
+      "bytes": 487124,
+      "sha256": "3bbcd16ddf8b947d9aa8536e5593c127f03c6fd970ade2b5dc2a14d025832130",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 28576,
-      "frames": 894,
-      "avgSpeedKmh": 208.96,
-      "maxSpeedKmh": 278.8,
+      "durationMs": 54112,
+      "frames": 1692,
+      "avgSpeedKmh": 139.02,
+      "maxSpeedKmh": 189.08,
       "pools": [
         "all_tt"
       ],
@@ -93,7 +93,7 @@
       "obstacleCount": 95,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "ecc434e034fdfb97619391914f351186391169aade56ee581043ef9cabb009a3",
+      "trackPhysicsSha256": "a3327f372ed105a3f0d9d84e10b0bc79a91ef4bf232fcf437d71acd13d7ba1fc",
       "verifiedOnOriginalClient": true
     },
     {
@@ -105,15 +105,15 @@
         "en": "Cemetery Skeleton Finger"
       },
       "file": "tomb_R01.ksvx",
-      "bytes": 261469,
-      "sha256": "46ef034711497e647d1b9a750c8cea50571904eec8bdc66be8bda8daafa32e69",
+      "bytes": 504725,
+      "sha256": "223a2127a60f09fd64341b939463ea0bed9cadab76305a9e10144a12210f1f63",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 28704,
-      "frames": 898,
-      "avgSpeedKmh": 196.47,
-      "maxSpeedKmh": 296.65,
+      "durationMs": 55456,
+      "frames": 1734,
+      "avgSpeedKmh": 132.88,
+      "maxSpeedKmh": 245.4,
       "pools": [
         "classic_tt",
         "all_tt"
@@ -123,7 +123,7 @@
       "obstacleCount": 24,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "2aeb9582a76210f88e10711b4b4ce527594d27c21e00c811af3a422b92922825",
+      "trackPhysicsSha256": "3d2bb4c8781638629a0610cecda00b83594d2cf9178b0143fc53472d0adb9ee8",
       "verifiedOnOriginalClient": true
     },
     {
@@ -135,15 +135,15 @@
         "en": "Nymph Thrilling Log Jump"
       },
       "file": "nymph_R02.ksvx",
-      "bytes": 279418,
-      "sha256": "40d85a7fb726f7da608fe9700bbed527f2cec2f9aeed9adfe904aa97deb883f4",
+      "bytes": 365992,
+      "sha256": "a16fc875280cdf74af2dc301975ed9a44b32e4d146c2bdb9110eff5f5b9c7195",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 30752,
-      "frames": 962,
-      "avgSpeedKmh": 233.24,
-      "maxSpeedKmh": 385.35,
+      "durationMs": 40128,
+      "frames": 1255,
+      "avgSpeedKmh": 182.41,
+      "maxSpeedKmh": 354.42,
       "pools": [
         "all_tt"
       ],
@@ -152,7 +152,7 @@
       "obstacleCount": 24,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "1dbabbd3dd8da5bfe33a95c9c7e894a623ec78a7ee205210972f6de6ce80451e",
+      "trackPhysicsSha256": "de1d2da7e7e89030f4020af1e8706eeeeafe13c9a7db9d358e9651ab722dfc37",
       "verifiedOnOriginalClient": true
     },
     {
@@ -164,15 +164,15 @@
         "en": "Theme Park 360 Tower"
       },
       "file": "park_R01.ksvx",
-      "bytes": 272711,
-      "sha256": "5791df73ee49b25891aa6f1047e4ea602fbe0b5b384c7e1e2346aff8e8841564",
+      "bytes": 339332,
+      "sha256": "396ce6926bfacfaf747a8688ffcda78a7f9b9c8a42200965a1de911224b10fc2",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 30880,
-      "frames": 966,
-      "avgSpeedKmh": 247.63,
-      "maxSpeedKmh": 350.35,
+      "durationMs": 37568,
+      "frames": 1175,
+      "avgSpeedKmh": 212.11,
+      "maxSpeedKmh": 317.33,
       "pools": [
         "all_tt"
       ],
@@ -181,7 +181,7 @@
       "obstacleCount": 68,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "2f3b41e9d6339cf53f3cade76ec496c687e4d5fc8c1b910c586d577ad8557051",
+      "trackPhysicsSha256": "7f204b6143f0ccbc458ee4da8a098c666b50c178593ef851f74b1ab022f71138",
       "verifiedOnOriginalClient": true
     },
     {
@@ -193,15 +193,15 @@
         "en": "Mine Precarious Tramway"
       },
       "file": "mine_R02.ksvx",
-      "bytes": 284681,
-      "sha256": "6ec3a660ba3e43e1738743eee3ffd056b2ad2f7aa916ab3a7cc974e1a5ff28b4",
+      "bytes": 509121,
+      "sha256": "7516c8970fb1e452a27d67e220e3111ce4967d98458d8545fbfc9c6adf82814a",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 31488,
-      "frames": 985,
-      "avgSpeedKmh": 241.39,
-      "maxSpeedKmh": 349.55,
+      "durationMs": 57312,
+      "frames": 1792,
+      "avgSpeedKmh": 143.82,
+      "maxSpeedKmh": 288.7,
       "pools": [
         "all_tt"
       ],
@@ -210,7 +210,7 @@
       "obstacleCount": 76,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "425e3d51d0f5c3155b5ceb98e5dc5cac23db644fc6db926b663323381ae7b27d",
+      "trackPhysicsSha256": "53f71c75cbc12833d8082deb03fb3db26f11b92e607600a1cd98ee7b4ef21a78",
       "verifiedOnOriginalClient": true
     },
     {
@@ -222,15 +222,15 @@
         "en": "Moonhill City Hall Plaza"
       },
       "file": "moonhill_R04.ksvx",
-      "bytes": 289688,
-      "sha256": "2683e296ddf10dfd611a5dd0cbb4b6f311613f7fea21af94aa9f496714f2b7f2",
+      "bytes": 476200,
+      "sha256": "a3030a455785be83b25ce949dfaa55f321adcf720d0fbfc55084728b9d96a70b",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 31648,
-      "frames": 990,
-      "avgSpeedKmh": 251.46,
-      "maxSpeedKmh": 287.4,
+      "durationMs": 53472,
+      "frames": 1672,
+      "avgSpeedKmh": 152.87,
+      "maxSpeedKmh": 280.03,
       "pools": [
         "all_tt"
       ],
@@ -239,7 +239,7 @@
       "obstacleCount": 40,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "20feb44d8331b26fce6fc3a2a6f095d60fa563db25ca1a1795dd62ee9378bc37",
+      "trackPhysicsSha256": "4626a884be9d1bbd55f28c2d8b3c5cc83d2f5b418f14a4ad3023f1779c20c0f5",
       "verifiedOnOriginalClient": true
     },
     {
@@ -251,15 +251,15 @@
         "en": "The World"
       },
       "file": "world_R04.ksvx",
-      "bytes": 307885,
-      "sha256": "80137562668608015081bb629cacf743ae0ce221092e758573b096261415d08f",
+      "bytes": 398190,
+      "sha256": "bf6021b46244d3bae5fc0453effa53c3b319c3ff8c33512c9f5efa201e19a86b",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 34016,
-      "frames": 1064,
-      "avgSpeedKmh": 247.44,
-      "maxSpeedKmh": 290.33,
+      "durationMs": 44576,
+      "frames": 1394,
+      "avgSpeedKmh": 198.91,
+      "maxSpeedKmh": 276.96,
       "pools": [
         "all_tt"
       ],
@@ -268,7 +268,7 @@
       "obstacleCount": 42,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "a1ddcc5acec819fcd89d9243d5b5bb007514f288002118c8d92b44ea71f68511",
+      "trackPhysicsSha256": "c38ef61d53e8b4fdc35138e94f6e691819c1b92c32738c18efbf0efd7768891d",
       "verifiedOnOriginalClient": true
     },
     {
@@ -280,15 +280,15 @@
         "en": "Mine Three Shortcuts"
       },
       "file": "mine_R04.ksvx",
-      "bytes": 312314,
-      "sha256": "1227a4c9ac23a761215978812c281dc759831abf368f4441ff434752ff510677",
+      "bytes": 485319,
+      "sha256": "89eac6081c0a9b8769d28f1eaaf1f55d3e509bab2c6a2e5fddd321b8b9d77c83",
       "laps": 1,
       "stepDtMs": 32,
       "sampleRateHz": 31.25,
-      "durationMs": 34368,
-      "frames": 1075,
-      "avgSpeedKmh": 206.66,
-      "maxSpeedKmh": 275.06,
+      "durationMs": 54144,
+      "frames": 1693,
+      "avgSpeedKmh": 137.66,
+      "maxSpeedKmh": 222.4,
       "pools": [
         "hard_tt",
         "all_tt"
@@ -298,7 +298,7 @@
       "obstacleCount": 39,
       "kartIdSha256": "05224536b82a0163a95d51cd90dc31e58bc7c8b4849132518bf3fe1335897229",
       "kartPhysicsSha256": "105b7e6c51a9d0a76e34fb823850ef615e686464cf6fce8777a67b9616618a0f",
-      "trackPhysicsSha256": "b72c72e77760c2ef77ac79b6c181733c9c264efd9aa0880fd2a5610679b659e1",
+      "trackPhysicsSha256": "f1be55d727adfb3b0c72299152d6fc4c8b1ad941727680cc5cf4ea9ba281ccbf",
       "verifiedOnOriginalClient": true
     }
   ]

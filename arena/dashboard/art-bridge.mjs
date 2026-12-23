@@ -38,6 +38,7 @@ import {
   extractTrackSidecarsFrom1s,
   loadCommonTrackMetadata,
 } from "../byoa/converters/track-sidecars.mjs";
+import { collectUnpackedSearchRoots } from "../byoa/converters/unpacked-layout.mjs";
 import { normalizeTrackMode } from "../byoa/official-hashes.mjs";
 import {
   KART_NORMALS_FRAME_ZUP_CCW,
@@ -77,6 +78,8 @@ const f32 = Math.fround;
 
 // Bounded in-memory caches keyed by resolved root path
 const encryptedCheckCache = new Map();
+const unpackedRootsCache = new Map();
+const unpackedThemeRootsCache = new Map();
 const commonMetaCache = new Map();
 const trackDirLookupCache = new Map();
 const textureIndexCache = new Map();
@@ -103,6 +106,8 @@ function setBoundedCache(map, key, value, maxEntries = MAX_CACHE_ENTRIES) {
 
 export function clearArtBridgeCaches() {
   encryptedCheckCache.clear();
+  unpackedRootsCache.clear();
+  unpackedThemeRootsCache.clear();
   commonMetaCache.clear();
   trackDirLookupCache.clear();
   textureIndexCache.clear();
@@ -470,6 +475,53 @@ function getSubdirIndexCaseInsensitive(parentDir) {
   return map;
 }
 
+function getCachedUnpackedRoots(artDir) {
+  const st = safeStat(artDir);
+  const key = `${artDir}:${st ? st.mtimeMs : 0}`;
+  if (unpackedRootsCache.has(key)) return unpackedRootsCache.get(key);
+  const roots = collectUnpackedSearchRoots(artDir);
+  setBoundedCache(unpackedRootsCache, key, roots, 16);
+  return roots;
+}
+
+function getCachedThemeRoots(artDir) {
+  const st = safeStat(artDir);
+  const key = `${artDir}:${st ? st.mtimeMs : 0}`;
+  if (unpackedThemeRootsCache.has(key)) return unpackedThemeRootsCache.get(key);
+
+  const themeRoots = [];
+  const seen = new Set();
+  const addThemeRoot = (candidate) => {
+    const resolved = path.resolve(candidate);
+    if (seen.has(resolved)) return;
+    const dirSt = safeStat(resolved);
+    if (dirSt && dirSt.isDirectory()) {
+      seen.add(resolved);
+      themeRoots.push(resolved);
+    }
+  };
+
+  for (const root of getCachedUnpackedRoots(artDir)) {
+    addThemeRoot(path.join(root, "theme"));
+  }
+
+  // Also support per-archive split layouts where `theme/` lives in its own top-level archive folder.
+  try {
+    const topEntries = fs
+      .readdirSync(artDir, { withFileTypes: true })
+      .filter((ent) => ent.isDirectory())
+      .sort((a, b) => compareAscii(a.name, b.name));
+    for (const ent of topEntries) {
+      addThemeRoot(path.join(artDir, ent.name, "theme"));
+    }
+  } catch {
+    // ignore unreadable dir
+  }
+
+  setBoundedCache(unpackedThemeRootsCache, key, themeRoots, 16);
+  return themeRoots;
+}
+
 function resolveTrackArtDirectories(artDir, trackId) {
   const dirs = [];
   const seen = new Set();
@@ -484,16 +536,7 @@ function resolveTrackArtDirectories(artDir, trackId) {
     }
   };
 
-  const trackRoot = path.join(artDir, "track");
-  const trackAltRoot = path.join(artDir, "track_");
-  const trackIdx = getSubdirIndexCaseInsensitive(trackRoot);
-  const trackAltIdx = getSubdirIndexCaseInsensitive(trackAltRoot);
-
   const idKey = normKey(trackId);
-  addDir(trackIdx.get(idKey));
-  addDir(trackAltIdx.get(idKey));
-
-  // Optional `folder=` alias from unpacked common track metadata
   const commonMeta = getCachedCommonMeta(artDir);
   let meta = commonMeta.get(trackId) || null;
   if (!meta) {
@@ -504,10 +547,20 @@ function resolveTrackArtDirectories(artDir, trackId) {
       }
     }
   }
-  if (meta && typeof meta.folder === "string" && meta.folder.trim()) {
-    const folderKey = normKey(meta.folder.trim());
-    addDir(trackIdx.get(folderKey));
-    addDir(trackAltIdx.get(folderKey));
+  const folderKey =
+    meta && typeof meta.folder === "string" && meta.folder.trim()
+      ? normKey(meta.folder.trim())
+      : null;
+
+  for (const root of getCachedUnpackedRoots(artDir)) {
+    const trackIdx = getSubdirIndexCaseInsensitive(path.join(root, "track"));
+    const trackAltIdx = getSubdirIndexCaseInsensitive(path.join(root, "track_"));
+    addDir(trackIdx.get(idKey));
+    addDir(trackAltIdx.get(idKey));
+    if (folderKey) {
+      addDir(trackIdx.get(folderKey));
+      addDir(trackAltIdx.get(folderKey));
+    }
   }
 
   return dirs;
@@ -554,10 +607,11 @@ function indexTextureDirectory(dir, target) {
 }
 
 function getCrossThemeTextureIndex(artDir) {
-  const themeRoot = path.join(artDir, "theme");
-  const st = safeStat(themeRoot);
-  if (!st || !st.isDirectory()) return null;
-  const cacheKey = `${artDir}:${st.mtimeMs}`;
+  const themeRoots = getCachedThemeRoots(artDir);
+  if (themeRoots.length === 0) return null;
+  const cacheKey = themeRoots
+    .map((r) => `${r}:${safeStat(r)?.mtimeMs || 0}`)
+    .join("|");
   if (crossThemeTextureIndexCache.has(cacheKey)) {
     return crossThemeTextureIndexCache.get(cacheKey);
   }
@@ -568,22 +622,27 @@ function getCrossThemeTextureIndex(artDir) {
     localeFallbackMap: new Map(),
   };
 
-  let themeEntries;
-  try {
-    themeEntries = fs
-      .readdirSync(themeRoot, { withFileTypes: true })
-      .filter((ent) => ent.isDirectory())
-      .sort((a, b) => compareAscii(a.name, b.name));
-  } catch {
-    themeEntries = [];
+  const allThemeDirs = [];
+  for (const themeRoot of themeRoots) {
+    try {
+      const themeEntries = fs
+        .readdirSync(themeRoot, { withFileTypes: true })
+        .filter((ent) => ent.isDirectory())
+        .sort((a, b) => compareAscii(a.name, b.name));
+      for (const themeEnt of themeEntries) {
+        allThemeDirs.push(path.join(themeRoot, themeEnt.name));
+      }
+    } catch {
+      // ignore unreadable dir
+    }
   }
 
   // Prefer `theme/<name>/texture` before top-level `theme/<name>` files across all themes
-  for (const themeEnt of themeEntries) {
-    indexTextureDirectory(path.join(themeRoot, themeEnt.name, "texture"), target);
+  for (const themeDir of allThemeDirs) {
+    indexTextureDirectory(path.join(themeDir, "texture"), target);
   }
-  for (const themeEnt of themeEntries) {
-    indexTextureDirectory(path.join(themeRoot, themeEnt.name), target);
+  for (const themeDir of allThemeDirs) {
+    indexTextureDirectory(themeDir, target);
   }
 
   setBoundedCache(crossThemeTextureIndexCache, cacheKey, target, 8);
@@ -599,21 +658,29 @@ function getTrackTextureIndex(artDir, trackId) {
   const themeAlias = Object.prototype.hasOwnProperty.call(THEME_ALIASES, theme)
     ? THEME_ALIASES[theme]
     : null;
-  const themeRoot = path.join(artDir, "theme");
-  const themeIdx = getSubdirIndexCaseInsensitive(themeRoot);
-  const themeDir = themeIdx.get(normKey(theme)) || path.join(themeRoot, theme);
-  const aliasThemeDir = themeAlias
-    ? themeIdx.get(normKey(themeAlias)) || path.join(themeRoot, themeAlias)
-    : null;
-  const commonThemeDir = themeIdx.get("common") || path.join(themeRoot, "common");
+  const themeRoots = getCachedThemeRoots(artDir);
+  const ownThemeSearchDirs = [];
+  const aliasThemeSearchDirs = [];
+  const commonThemeSearchDirs = [];
+
+  for (const themeRoot of themeRoots) {
+    const themeIdx = getSubdirIndexCaseInsensitive(themeRoot);
+    const themeDir = themeIdx.get(normKey(theme)) || path.join(themeRoot, theme);
+    ownThemeSearchDirs.push(path.join(themeDir, "texture"), themeDir);
+    if (themeAlias) {
+      const aliasThemeDir =
+        themeIdx.get(normKey(themeAlias)) || path.join(themeRoot, themeAlias);
+      aliasThemeSearchDirs.push(path.join(aliasThemeDir, "texture"), aliasThemeDir);
+    }
+    const commonThemeDir = themeIdx.get("common") || path.join(themeRoot, "common");
+    commonThemeSearchDirs.push(path.join(commonThemeDir, "texture"), commonThemeDir);
+  }
 
   const rawSearchDirs = [
     ...trackDirs,
-    path.join(themeDir, "texture"),
-    themeDir,
-    ...(aliasThemeDir ? [path.join(aliasThemeDir, "texture"), aliasThemeDir] : []),
-    path.join(commonThemeDir, "texture"),
-    commonThemeDir,
+    ...ownThemeSearchDirs,
+    ...aliasThemeSearchDirs,
+    ...commonThemeSearchDirs,
   ];
   const searchDirs = [];
   const seenDirs = new Set();
@@ -1220,22 +1287,24 @@ export function getTrackArtBundle(optsOrTrackId, maybePackDir = null, maybeArtDi
 function getKartDirectoryIndex(artDir) {
   if (kartDirIndexCache.has(artDir)) return kartDirIndexCache.get(artDir);
   const index = new Map();
-  for (const container of ["kart_", "kart"]) {
-    const containerPath = path.join(artDir, container);
-    const st = safeStat(containerPath);
-    if (!st || !st.isDirectory()) continue;
-    let entries;
-    try {
-      entries = fs.readdirSync(containerPath, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    entries.sort((a, b) => compareAscii(a.name, b.name));
-    for (const ent of entries) {
-      if (!ent.isDirectory()) continue;
-      const key = normKey(ent.name);
-      if (!index.has(key)) {
-        index.set(key, path.join(containerPath, ent.name));
+  for (const root of getCachedUnpackedRoots(artDir)) {
+    for (const container of ["kart_", "kart"]) {
+      const containerPath = path.join(root, container);
+      const st = safeStat(containerPath);
+      if (!st || !st.isDirectory()) continue;
+      let entries;
+      try {
+        entries = fs.readdirSync(containerPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => compareAscii(a.name, b.name));
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const key = normKey(ent.name);
+        if (!index.has(key)) {
+          index.set(key, path.join(containerPath, ent.name));
+        }
       }
     }
   }

@@ -24,6 +24,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
+import json
 import math
 import time
 from pathlib import Path
@@ -47,6 +49,7 @@ from arena_gpu_env import (
     FRAME_FLAG_MINI_BOOST_READY,
     FRAME_FLAG_WALL_CONTACT,
     ArenaGpuEnv,
+    load_byoa_exceed_config,
     load_byoa_kart_spec,
 )
 
@@ -165,12 +168,46 @@ def compute_rewards_and_dones(
     return rewards, dones
 
 
+def _iso_now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _resolve_torch_device(device_arg: str, torch_mod):
+    if device_arg == "cuda":
+        return torch_mod.device("cuda")
+    if device_arg == "mps":
+        return torch_mod.device("mps")
+    if device_arg == "cpu":
+        return torch_mod.device("cpu")
+    if torch_mod.cuda.is_available():
+        return torch_mod.device("cuda")
+    mps_backend = getattr(torch_mod.backends, "mps", None)
+    if mps_backend is not None and mps_backend.is_available():
+        return torch_mod.device("mps")
+    return torch_mod.device("cpu")
+
+
+def _infer_kart_id_from_json(kart_json_path: str) -> str:
+    p = Path(kart_json_path)
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            for key in ("id", "kartId", "name"):
+                val = doc.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+    except Exception:
+        pass
+    return p.stem or "demo_kart"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ReKart Arena GPU/CPU PPO Starter (Metal, CUDA & Native CPU)")
     parser.add_argument("--rkpack", required=True, help="Path to .rkpack produced by `rekart-arena export-rkpack`")
-    parser.add_argument("--kart-json", default=None, help="Optional BYOA karts/<id>.json override")
+    parser.add_argument("--kart-json", default=None, help="Optional BYOA karts/<id>.json override (loads both KartSpec and ExceedConfig)")
     parser.add_argument("--runtime-dir", default=None, help="Optional directory containing GPU runtime libraries")
     parser.add_argument("--backend", default="auto", choices=["auto", "metal", "cuda", "cpu"])
+    parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"], help="PyTorch policy training device (auto picks cuda > mps > cpu)")
     parser.add_argument("--threads", type=int, default=0, help="Worker threads for --backend cpu (0 = auto)")
     parser.add_argument("--envs", type=int, default=256)
     parser.add_argument("--rollout-steps", type=int, default=128)
@@ -178,12 +215,15 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=1024)
     parser.add_argument("--hidden-dim", type=int, default=128)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--gamma", type=float, default=0.99)
+    parser.add_argument("--gamma", type=float, default=0.995, help="Discount factor (0.995 ≈ 3.2s horizon @ 16 ms)")
     parser.add_argument("--gae-lambda", type=float, default=0.95)
     parser.add_argument("--clip-eps", type=float, default=0.2)
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--minibatches", type=int, default=4)
     parser.add_argument("--rolling-spawn", action="store_true")
+    parser.add_argument("--runs-dir", default="./.rekart-arena-runs", help="Dashboard runs directory for status.json + metrics.jsonl")
+    parser.add_argument("--run-id", default=None, help="Optional run ID under --runs-dir (auto-generated when omitted)")
+    parser.add_argument("--no-dashboard-log", action="store_true", help="Disable writing Dashboard status.json / metrics.jsonl telemetry")
     parser.add_argument("--save-ckpt", default="./gpu_ppo_ckpt.pt")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -194,7 +234,7 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    device = torch.device("cuda" if (args.backend == "cuda" or (args.backend == "auto" and torch.cuda.is_available())) else "cpu")
+    device = _resolve_torch_device(args.device, torch)
 
     class ActorCriticPolicy(nn.Module):
         def __init__(self, obs_dim: int, hidden_dim: int):
@@ -216,9 +256,14 @@ def main() -> None:
             return self.actor_head(feat), self.critic_head(feat)
 
     kart_specs = None
+    exceed_configs = None
+    override_kart_id = None
     if args.kart_json:
         ks = load_byoa_kart_spec(args.kart_json)
+        ec = load_byoa_exceed_config(args.kart_json)
         kart_specs = [ks] * args.envs
+        exceed_configs = [ec] * args.envs
+        override_kart_id = _infer_kart_id_from_json(args.kart_json)
 
     with ArenaGpuEnv(
         args.rkpack,
@@ -229,7 +274,12 @@ def main() -> None:
         num_threads=args.threads,
         rolling_spawn=args.rolling_spawn,
         kart_specs=kart_specs,
+        exceed_configs=exceed_configs,
     ) as env:
+        track_id = env.track_info.track_id.decode("utf-8", errors="ignore").strip("\x00") or Path(args.rkpack).stem
+        pack_kart_id = env.track_info.kart_id.decode("utf-8", errors="ignore").strip("\x00")
+        resolved_kart_id = override_kart_id or pack_kart_id or "demo_kart"
+
         policy = ActorCriticPolicy(OBS_DIM, args.hidden_dim).to(device)
         opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
@@ -239,8 +289,45 @@ def main() -> None:
 
         t_steps = args.rollout_steps
         b_envs = args.envs
+        target_steps = int(args.updates) * int(t_steps) * int(b_envs)
         total_env_steps = 0
+        best_reward = float("-inf")
+        max_speed_kmh = 0.0
         t0 = time.perf_counter()
+        started_at = _iso_now()
+
+        run_dir = None
+        metrics_path = None
+        status_path = None
+        run_id = args.run_id or f"gpu-ppo-{track_id}-{int(time.time())}"
+        if not args.no_dashboard_log and args.runs_dir:
+            run_dir = Path(args.runs_dir).resolve() / run_id
+            run_dir.mkdir(parents=True, exist_ok=True)
+            metrics_path = run_dir / "metrics.jsonl"
+            status_path = run_dir / "status.json"
+            status_path.write_text(
+                json.dumps(
+                    {
+                        "schema": "rekart-arena-training-status/v1",
+                        "runId": run_id,
+                        "status": "running",
+                        "startedAt": started_at,
+                        "updatedAt": started_at,
+                        "trackId": track_id,
+                        "kartId": resolved_kart_id,
+                        "samplerPreset": "lidar_1d",
+                        "obsDim": OBS_DIM,
+                        "backend": env.backend,
+                        "device": str(device),
+                        "envs": b_envs,
+                        "currentStep": 0,
+                        "targetSteps": target_steps,
+                        "progressPct": 0.0,
+                    },
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
 
         for upd in range(1, args.updates + 1):
             buf_obs = np.zeros((t_steps, b_envs, OBS_DIM), dtype=np.float32)
@@ -332,10 +419,59 @@ def main() -> None:
             sps = total_env_steps / dt_wall
             mean_rew = float(buf_rew.mean())
             mean_kmh = float(frames["speed_kmh"].mean())
+            iter_max_kmh = float(frames["speed_kmh"].max())
+            best_reward = max(best_reward, mean_rew)
+            max_speed_kmh = max(max_speed_kmh, iter_max_kmh)
+            progress_pct = min(100.0, (total_env_steps / max(1, target_steps)) * 100.0)
             print(
-                f"[gpu-ppo] upd={upd:03d}/{args.updates} backend={env.backend} envs={b_envs} "
-                f"steps={total_env_steps} sps={sps:,.0f} mean_r={mean_rew:+.4f} mean_kmh={mean_kmh:.1f}"
+                f"[gpu-ppo] upd={upd:03d}/{args.updates} backend={env.backend} device={device} "
+                f"kart={resolved_kart_id} envs={b_envs} steps={total_env_steps} "
+                f"sps={sps:,.0f} mean_r={mean_rew:+.4f} mean_kmh={mean_kmh:.1f}"
             )
+            if metrics_path is not None and status_path is not None:
+                now_iso = _iso_now()
+                row = {
+                    "ts": now_iso,
+                    "iteration": upd,
+                    "totalIterations": args.updates,
+                    "step": total_env_steps,
+                    "targetSteps": target_steps,
+                    "progressPct": round(progress_pct, 2),
+                    "reward": round(mean_rew, 6),
+                    "bestReward": round(best_reward, 6),
+                    "avgSpeedKmh": round(mean_kmh, 3),
+                    "maxSpeedKmh": round(max_speed_kmh, 3),
+                    "stepsPerSec": round(sps, 1),
+                }
+                with metrics_path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row) + "\n")
+                status_path.write_text(
+                    json.dumps(
+                        {
+                            "schema": "rekart-arena-training-status/v1",
+                            "runId": run_id,
+                            "status": "completed" if upd == args.updates else "running",
+                            "startedAt": started_at,
+                            "updatedAt": now_iso,
+                            "trackId": track_id,
+                            "kartId": resolved_kart_id,
+                            "samplerPreset": "lidar_1d",
+                            "obsDim": OBS_DIM,
+                            "backend": env.backend,
+                            "device": str(device),
+                            "envs": b_envs,
+                            "currentStep": total_env_steps,
+                            "targetSteps": target_steps,
+                            "progressPct": round(progress_pct, 2),
+                            "bestReward": round(best_reward, 6),
+                            "avgSpeedKmh": round(mean_kmh, 3),
+                            "maxSpeedKmh": round(max_speed_kmh, 3),
+                            "stepsPerSec": round(sps, 1),
+                        },
+                        indent=2,
+                    ) + "\n",
+                    encoding="utf-8",
+                )
 
         out_path = Path(args.save_ckpt).resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -345,6 +481,7 @@ def main() -> None:
                 "hidden_dim": args.hidden_dim,
                 "state_dim": 0,
                 "sampler_preset": "lidar_1d",
+                "kart_id": resolved_kart_id,
                 "state_dict": policy.state_dict(),
             },
             out_path,
@@ -353,7 +490,7 @@ def main() -> None:
         print(
             "Export to ONNX submission:\n"
             f"  python3 arena/starter-kit/03_rl_vecenv/export_onnx.py --ckpt {out_path} "
-            "--out ./my_gpu_bot --team my-team\n"
+            f"--kart-id {resolved_kart_id} --out ./my_gpu_bot --team my-team\n"
             "  node arena/cli/rekart-arena.mjs verify ./my_gpu_bot"
         )
 

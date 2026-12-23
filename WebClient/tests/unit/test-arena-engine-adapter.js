@@ -1483,7 +1483,7 @@ export async function createSession() {
   );
 
   // Official standing-start startBoost invariant with official course rail (`hasOfficialCourseGraph`):
-  // standingGoTemplate + seedStartLine arms go_ms=4, seeds lap=1 at GO without double-advancing on step 1,
+  // standingGoTemplate + seedStartLine arms go_ms=3000, seeds lap=1 at GO without double-advancing on step 1,
   // enables `stepFast`, and matches `forceFullStep: true` at 0-ULP across 175 steps.
   const makeSbEngine = () =>
     arenaMod.createArenaEngine({
@@ -1674,8 +1674,203 @@ export async function createSession() {
   chFast.dispose();
   chFull.dispose();
 
+  // 13. Track wiring diagnostics (`inspectArenaTrackWiring`, `strictWiring`, `getTrackWiringDiagnostics`)
+  //     and synthetic `fairy` immediate portal warp execution.
+  const fairyWarpConfig = {
+    inType: "fairy",
+    outType: "fairy",
+    outTime: 1300,
+    outFovAdjust: true,
+    outFovBase: 1000,
+  };
+  const diagMissingRail = arenaMod.inspectArenaTrackWiring({
+    id: "fairy_R01",
+    worldCourseGraph: warpWorldGraph,
+    warpConfig: fairyWarpConfig,
+  });
+  assert.strictEqual(diagMissingRail.ok, false, "missing railBlobBytes on warpnext track must report ok=false");
+  assert.strictEqual(diagMissingRail.warpEdgeCount, 2);
+  assert.strictEqual(
+    diagMissingRail.issues.some((i) => i.code === "WARPNEXT_MISSING_RAIL_BLOB" && i.severity === "error"),
+    true
+  );
+
+  const diagMissingGraph = arenaMod.inspectArenaTrackWiring({
+    id: "arena_floor_rail",
+    railBlobBytes,
+  });
+  assert.strictEqual(diagMissingGraph.ok, true);
+  assert.strictEqual(
+    diagMissingGraph.issues.some((i) => i.code === "RAIL_BLOB_MISSING_COURSE_GRAPH" && i.severity === "warn"),
+    true
+  );
+
+  const diagFairyMissingConfig = arenaMod.inspectArenaTrackWiring({
+    id: "fairy_R01",
+    railBlobBytes,
+    worldCourseGraph: warpWorldGraph,
+  });
+  assert.strictEqual(diagFairyMissingConfig.ok, true);
+  assert.strictEqual(diagFairyMissingConfig.warpMode, "deferred");
+  assert.strictEqual(diagFairyMissingConfig.hasWarpConfig, false);
+  assert.strictEqual(
+    diagFairyMissingConfig.issues.some((i) => i.code === "FAIRY_TRACK_MISSING_WARP_CONFIG" && i.severity === "warn"),
+    true
+  );
+
+  const diagFairyClean = arenaMod.inspectArenaTrackWiring({
+    id: "fairy_R01",
+    railBlobBytes,
+    worldCourseGraph: warpWorldGraph,
+    warpConfig: fairyWarpConfig,
+  });
+  assert.strictEqual(diagFairyClean.ok, true);
+  assert.strictEqual(diagFairyClean.warpMode, "fairy");
+  assert.strictEqual(diagFairyClean.hasWarpConfig, true);
+  assert.strictEqual(diagFairyClean.issues.length, 0);
+
+  // strictWiring: true fails closed with TRACK_WIRING_INVALID on incomplete portal wiring
+  await assert.rejects(
+    async () => {
+      const badEng = await arenaMod.createArenaEngine({
+        engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+        engineSha256: wasmSha,
+        strictWiring: true,
+        quietWiringWarnings: true,
+        backendContext: {
+          purpose: "product",
+          wasmBytes,
+          sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+          expected: { sha256: wasmSha },
+          kart: {
+            id: "demo_kart",
+            core: demoKart.core,
+            runtime: demoKart.runtime,
+            geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+          },
+          track: {
+            id: "fairy_R01",
+            ktkzBytes: floor.ktkzBytes,
+            sidecarBytes: floor.sidecarBytes,
+            railBlobBytes,
+            transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+            worldCourseGraph: warpWorldGraph,
+            startPose,
+          },
+          query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+          ground: { enabled: true },
+          race: { lapCount: 2 },
+        },
+      });
+      await badEng.init();
+    },
+    (err) => err && err.code === "TRACK_WIRING_INVALID" && err.diagnostics && err.diagnostics.issues.length > 0
+  );
+
+  // Non-strict mode allows initialization and exposes diagnostics via getTrackWiringDiagnostics()
+  const nonStrictFairy = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    strictWiring: false,
+    quietWiringWarnings: true,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "fairy_R01",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        worldCourseGraph: warpWorldGraph,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  await nonStrictFairy.init();
+  const nonStrictDiag = nonStrictFairy.getTrackWiringDiagnostics();
+  assert.strictEqual(nonStrictDiag.warpMode, "deferred");
+  assert.strictEqual(
+    nonStrictDiag.issues.some((i) => i.code === "FAIRY_TRACK_MISSING_WARP_CONFIG"),
+    true
+  );
+  nonStrictFairy.dispose();
+
+  // Synthetic `fairy` portal execution: immediate teleport on entry step (zero 3000 ms block, preserves speed)
+  const fairyEngine = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    strictWiring: true,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "fairy_R01",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        worldCourseGraph: warpWorldGraph,
+        warpConfig: fairyWarpConfig,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  await fairyEngine.init();
+  const fairyDiag = fairyEngine.getTrackWiringDiagnostics();
+  assert.strictEqual(fairyDiag.ok, true);
+  assert.strictEqual(fairyDiag.warpMode, "fairy");
+  assert.strictEqual(fairyDiag.issues.length, 0);
+  fairyEngine.reset({ immediateRelease: true });
+  for (let i = 0; i < 15; i += 1) {
+    fairyEngine.step(32, bits.UP);
+  }
+  const origFairyCurEl = fairyEngine.backend.currentCourseElement.bind(fairyEngine.backend);
+  let injectFairyEl = true;
+  fairyEngine.backend.currentCourseElement = () => (injectFairyEl ? 0 : origFairyCurEl());
+  const fairyTeleportFrame = fairyEngine.step(32, bits.UP);
+  injectFairyEl = false;
+  assert.strictEqual(
+    fairyEngine.isWarpBlockingAction(),
+    false,
+    "fairy portal must teleport immediately without entering 3000 ms deferred lock"
+  );
+  nearVec(
+    fairyTeleportFrame.position,
+    [0, 50.2, 0],
+    1e-2,
+    "fairy immediate portal must relocate kart to target exit pose on the trigger step"
+  );
+  assert.ok(
+    fairyTeleportFrame.speedKmh > 10,
+    `fairy immediate portal must preserve forward speed (got ${fairyTeleportFrame.speedKmh} km/h)`
+  );
+  fairyEngine.dispose();
+
   console.log(
-    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext + t_{i-1} obstacle clock + standing-GO startBoost + Charger fc8=1.8 HUD parity + queries + rail/obstacles, separate leaderboards)"
+    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext/fairy + wiring diagnostics + t_{i-1} obstacle clock + standing-GO startBoost + Charger fc8=1.8 HUD parity + queries + rail/obstacles, separate leaderboards)"
   );
 }
 

@@ -1,6 +1,6 @@
 # Template 02: Behavioral Cloning from Verified `.ksvx` Replays (`02_bc_imitation`)
 
-Imitation-learning starter template that trains a compact 7-bit control policy directly from verified `.ksvx` replays (including the 10 built-in golden replays under [`arena/verify-physics/golden/`](../../verify-physics/golden/manifest.json), starting with `village_R01.ksvx` `50.432 s`) and exports a verified `submission.zip`. Runs locally on any standard Windows / macOS / Linux machine (no cloud platform required).
+Imitation-learning starter template that trains a compact 7-bit control policy directly from verified `.ksvx` replays (including the 10 built-in golden replays under [`arena/verify-physics/golden/`](../../verify-physics/golden/manifest.json), starting with `village_R01.ksvx` `63.520 s`) and exports a verified `submission.zip`. Runs locally on any standard Windows / macOS / Linux machine (no cloud platform required).
 
 ## Contents
 

@@ -826,6 +826,63 @@ async function main() {
     assert.equal(demoBundle.json.procedural, true);
     assert.equal(demoBundle.json.geometrySource, "none");
 
+    // 6d. Nested wrapper & per-archive split unpacked art layouts resolve track, theme, and kart models
+    const nestedArtDir = path.join(tmpDir, "unpacked-nested-art");
+    fs.mkdirSync(path.join(nestedArtDir, "extracted", "track", "fairy_R01"), { recursive: true });
+    fs.mkdirSync(path.join(nestedArtDir, "extracted", "theme", "fairy", "texture"), { recursive: true });
+    fs.mkdirSync(path.join(nestedArtDir, "extracted", "kart_", "demo_kart"), { recursive: true });
+    fs.writeFileSync(
+      path.join(nestedArtDir, "extracted", "track", "fairy_R01", "track.1s"),
+      buildSyntheticOneS({ meshName: "nested_road", texName: "nested_tex" })
+    );
+    fs.writeFileSync(path.join(nestedArtDir, "extracted", "theme", "fairy", "texture", "nested_tex.png"), crossOwnPng);
+    fs.writeFileSync(path.join(nestedArtDir, "extracted", "kart_", "demo_kart", "model.1s"), Buffer.from([0xaa, 0x47, 0x49, 0x02]));
+    fs.writeFileSync(path.join(nestedArtDir, "extracted", "kart_", "demo_kart", "0.png"), fakePng);
+
+    const cfgNested = await fetchJson(baseUrl, "/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artDir: nestedArtDir }),
+    });
+    assert.equal(cfgNested.status, 200, `Expected nested artDir acceptance: ${cfgNested.text}`);
+    assert.ok(cfgNested.json.assets.kartsWithModel.includes("demo_kart"), "Nested wrapper kart_/demo_kart/model.1s must be detected");
+    const nestedTex = await fetchBytes(baseUrl, "/api/art/texture?track=fairy_R01&name=nested_tex");
+    assert.equal(nestedTex.status, 200, "Nested wrapper theme texture must resolve");
+    assert.deepEqual(nestedTex.buf, crossOwnPng);
+    const nestedBundle = await fetchJson(baseUrl, "/api/art/track-bundle?track=fairy_R01");
+    assert.equal(nestedBundle.status, 200);
+    assert.equal(nestedBundle.json.geometrySource, "art-1s");
+    assert.equal(nestedBundle.json.textures.nested_tex?.found, true);
+    const nestedKartTex = await fetchBytes(baseUrl, "/api/art/kart-texture?kart=demo_kart&slot=0");
+    assert.equal(nestedKartTex.status, 200, "Nested wrapper kart texture slot 0 must resolve");
+    assert.deepEqual(nestedKartTex.buf, fakePng);
+
+    const splitArtDir = path.join(tmpDir, "unpacked-split-art");
+    fs.mkdirSync(path.join(splitArtDir, "pack_tracks", "track", "fairy_R01"), { recursive: true });
+    fs.mkdirSync(path.join(splitArtDir, "pack_theme", "theme", "fairy", "texture"), { recursive: true });
+    fs.mkdirSync(path.join(splitArtDir, "pack_karts", "kart_", "demo_kart"), { recursive: true });
+    fs.writeFileSync(
+      path.join(splitArtDir, "pack_tracks", "track", "fairy_R01", "track.1s"),
+      buildSyntheticOneS({ meshName: "split_road", texName: "split_tex" })
+    );
+    fs.writeFileSync(path.join(splitArtDir, "pack_theme", "theme", "fairy", "texture", "split_tex.png"), crossAdPng);
+    fs.writeFileSync(path.join(splitArtDir, "pack_karts", "kart_", "demo_kart", "model.1s"), Buffer.from([0xaa, 0x47, 0x49, 0x02]));
+    fs.writeFileSync(path.join(splitArtDir, "pack_karts", "kart_", "demo_kart", "1.png"), crossMechPng);
+
+    const cfgSplit = await fetchJson(baseUrl, "/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ artDir: splitArtDir }),
+    });
+    assert.equal(cfgSplit.status, 200, `Expected split artDir acceptance: ${cfgSplit.text}`);
+    assert.ok(cfgSplit.json.assets.kartsWithModel.includes("demo_kart"), "Per-archive split kart_/demo_kart/model.1s must be detected");
+    const splitTex = await fetchBytes(baseUrl, "/api/art/texture?track=fairy_R01&name=split_tex");
+    assert.equal(splitTex.status, 200, "Per-archive split theme texture must resolve");
+    assert.deepEqual(splitTex.buf, crossAdPng);
+    const splitKartTex = await fetchBytes(baseUrl, "/api/art/kart-texture?kart=demo_kart&slot=1");
+    assert.equal(splitKartTex.status, 200, "Per-archive split kart texture slot 1 must resolve");
+    assert.deepEqual(splitKartTex.buf, crossMechPng);
+
     // 7. `rekart-arena replay --no-serve` CLI integration
     const cliReplayRes = await runReplayCli([
       "--submission", RULE_BOT_DIR,
