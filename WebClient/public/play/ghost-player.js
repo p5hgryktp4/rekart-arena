@@ -771,15 +771,26 @@ export class GhostPlayback {
       ? unpackVisualState(this.visualStates[baseIdx])
       : null;
     const visualOverrides = visualState && visualState.valid
-      ? {
-          actionState: visualState.actionState,
-          transformState: visualState.transformState,
-          chargerActive: visualState.chargerActive,
-          dualBoosterReady: visualState.dualBoosterReady,
-          draftActive: visualState.draftActive,
-          draftCharging: visualState.draftCharging,
-          draftRecorded: visualState.draftRecorded,
-        }
+      ? (visualState.draftOnly
+        ? {
+            ...(this.fallbackChargerFlags
+              ? { chargerActive: Boolean(this.fallbackChargerFlags[baseIdx]) }
+              : {}),
+            draftActive: visualState.draftActive,
+            draftCharging: visualState.draftCharging,
+            draftRecorded: visualState.draftRecorded,
+          }
+        : {
+            actionState: visualState.actionState,
+            transformState: visualState.transformState,
+            chargerActive: visualState.chargerActive,
+            ...(visualState.dualBoosterReady > 0
+              ? { dualBoosterReady: visualState.dualBoosterReady }
+              : {}),
+            draftActive: visualState.draftActive,
+            draftCharging: visualState.draftCharging,
+            draftRecorded: visualState.draftRecorded,
+          })
       : (this.fallbackChargerFlags
         ? { chargerActive: Boolean(this.fallbackChargerFlags[baseIdx]) }
         : null);
@@ -955,7 +966,7 @@ function simulateOfficialChargerReplay(playback, kartSpec = null) {
   if (hasVisualStates) {
     for (let i = 0; i < n; i += 1) {
       const vs = unpackVisualState(visualStates[i] || 0);
-      if (!vs.valid) continue;
+      if (!vs.valid || vs.draftOnly) continue;
       recordedFlags[i] = vs.chargerActive ? 1 : 0;
       hasRecordedValidVisualState = true;
     }
@@ -1080,7 +1091,7 @@ function simulateOfficialChargerReplay(playback, kartSpec = null) {
     const hud = unpackHudTelemetry(playback.reserved[i] || 0);
     const curItems = hud.hasHudTelemetry ? hud.nitroItems : null;
     const vs = hasVisualStates ? unpackVisualState(visualStates[i] || 0) : null;
-    const validVisual = Boolean(vs && vs.valid);
+    const validVisual = Boolean(vs && vs.valid && !vs.draftOnly);
     const recordedActive = hasRecordedValidVisualState
       ? (validVisual ? vs.chargerActive === true : null)
       : null;

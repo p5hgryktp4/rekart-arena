@@ -29,6 +29,7 @@ import { ensureArenaAudioAssets } from "./generate-arena-audio.mjs";
 import { ensureKartDriverRenders } from "./generate-kart-driver-renders.mjs";
 import { ensureP5AudioAssets } from "./generate-p5-audio.mjs";
 import { ensureP5TrackMinimap } from "./generate-p5-track-minimaps.mjs";
+import { buildBroadcastOutroProps } from "./p5-opener-data.mjs";
 import {
   buildP5TournamentPlan,
   buildP5TournamentPlanFromDirectory,
@@ -46,6 +47,23 @@ function resolveBin(name) {
     if (fs.existsSync(cand)) return cand;
   }
   return name;
+}
+
+function hasValidCachedVideo(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return false;
+  try {
+    return fs.statSync(filePath).size > 1024;
+  } catch {
+    return false;
+  }
+}
+
+function writeVideoAtomically(srcMp4Path, destMp4Path) {
+  const destAbs = path.resolve(destMp4Path);
+  fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+  const tmpPath = `${destAbs}.tmp.${process.pid}.${Date.now()}`;
+  fs.copyFileSync(path.resolve(srcMp4Path), tmpPath);
+  fs.renameSync(tmpPath, destAbs);
 }
 
 export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
@@ -290,7 +308,7 @@ async function openRemotionBrowserWithFallback(tag = "TOURNAMENT") {
     const browser = await openBrowser("chrome", { chromiumOptions: {} });
     return { browser, chromiumOptions: {}, singleProcessFallback: false };
   } catch {
-    console.log(
+    console.error(
       `[${tag}] Multi-process Chromium unavailable; falling back to single-process Chromium...`
     );
     const chromiumOptions = {
@@ -674,7 +692,7 @@ export async function runTournamentCli(
         const evergreenCachePath = isEvergreenOutro
           ? resolveReusableOutroCachePath(ch.compositionId, ch.props)
           : "";
-        if (isEvergreenOutro && !args.refreshOutro && fs.existsSync(evergreenCachePath)) {
+        if (isEvergreenOutro && !args.refreshOutro && hasValidCachedVideo(evergreenCachePath)) {
           console.log(
             `[${tag}] [${renderedIdx}/${remotionChapters.length}] Reusing evergreen cached ${ch.compositionId} -> ${path.basename(evergreenCachePath)}`
           );
@@ -713,8 +731,7 @@ export async function runTournamentCli(
           chromiumOptions,
         });
         if (isEvergreenOutro && evergreenCachePath) {
-          fs.mkdirSync(path.dirname(evergreenCachePath), { recursive: true });
-          fs.copyFileSync(segMp4, evergreenCachePath);
+          writeVideoAtomically(segMp4, evergreenCachePath);
         }
 
         stitchList.push({
@@ -763,10 +780,190 @@ export async function runTournamentCli(
 }
 
 /**
+ * Ensure the evergreen reusable 5.5s Broadcast Outro MP4 (`ArenaBroadcastOutro` or
+ * `P5BroadcastOutro`) exists in content-addressed disk cache for `(style, locale, width, height, fps)`.
+ * On cache hit, returns immediately in 0ms without bundling Remotion or launching Chromium.
+ */
+export async function ensureEvergreenBroadcastOutroMp4({
+  style = "arena",
+  locale = "zh",
+  width = 1920,
+  height = 1080,
+  fps = 60,
+  crf = 21,
+  refreshOutro = false,
+} = {}) {
+  process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
+  const resolvedStyle = String(style || "arena").trim().toLowerCase() === "p5" ? "p5" : "arena";
+  const compositionId = resolvedStyle === "arena" ? "ArenaBroadcastOutro" : "P5BroadcastOutro";
+  const outroProps = buildBroadcastOutroProps(
+    {},
+    {
+      style: resolvedStyle,
+      locale,
+      width,
+      height,
+      fps,
+    }
+  );
+  const cachePath = resolveReusableOutroCachePath(compositionId, outroProps);
+  if (!refreshOutro && hasValidCachedVideo(cachePath)) {
+    return {
+      cachePath,
+      compositionId,
+      outroProps,
+      fromCache: true,
+    };
+  }
+
+  if (resolvedStyle === "arena") {
+    ensureArenaAudioAssets();
+  } else {
+    ensureP5AudioAssets();
+  }
+
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+  const workDir = fs.mkdtempSync(path.join(path.dirname(cachePath), "outro-render-"));
+  try {
+    const serveUrl = await bundle({
+      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
+      publicDir: path.join(VIDEO_ROOT, "public"),
+    });
+    const { browser, chromiumOptions, singleProcessFallback } =
+      await openRemotionBrowserWithFallback("ARENA OUTRO");
+    try {
+      const tmpOutMp4 = path.join(workDir, "outro.mp4");
+      const comp = await selectComposition({
+        serveUrl,
+        id: compositionId,
+        inputProps: outroProps,
+        puppeteerInstance: browser,
+        chromiumOptions,
+      });
+      await renderMedia({
+        composition: comp,
+        serveUrl,
+        codec: "h264",
+        crf,
+        pixelFormat: "yuv420p",
+        audioCodec: "aac",
+        audioBitrate: "192k",
+        outputLocation: tmpOutMp4,
+        inputProps: outroProps,
+        ...(singleProcessFallback
+          ? { puppeteerInstance: browser, concurrency: 1 }
+          : { concurrency: "75%" }),
+        chromiumOptions,
+      });
+      writeVideoAtomically(tmpOutMp4, cachePath);
+    } finally {
+      await browser.close({ silent: true });
+    }
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+
+  return {
+    cachePath,
+    compositionId,
+    outroProps,
+    fromCache: false,
+  };
+}
+
+/**
+ * Package a recorded Time Trial replay MP4 with the evergreen reusable 5.5s Official Website
+ * Broadcast Outro (`[Time Trial Race + 02-outro]`) in a single FFmpeg pass.
+ * Once the evergreen outro is cached for `(width, height, fps, locale)`, this runs in pure FFmpeg
+ * without launching Remotion or Chromium.
+ */
+export async function packageArenaTimeTrialBroadcast({
+  raceMp4Path,
+  outMp4Path,
+  width = 1280,
+  height = 720,
+  fps = 60,
+  crf = 21,
+  locale = "zh",
+  style = "arena",
+  includeOutro = true,
+  refreshOutro = false,
+} = {}) {
+  process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
+  if (!raceMp4Path || !fs.existsSync(raceMp4Path)) {
+    throw new Error(`packageArenaTimeTrialBroadcast: missing raceMp4Path: ${raceMp4Path}`);
+  }
+  if (!outMp4Path) {
+    throw new Error("packageArenaTimeTrialBroadcast: missing outMp4Path");
+  }
+
+  const raceChapterTitle =
+    locale === "en"
+      ? "Time Trial Run"
+      : locale === "ko"
+        ? "타임어택 주행"
+        : "计时赛实录";
+  const outroChapterTitle =
+    locale === "en"
+      ? "Official Website & How to Join"
+      : locale === "ko"
+        ? "공식 웹사이트 안내 및 참가 초대"
+        : "片尾 · 官网观赛与参赛邀请";
+
+  if (!includeOutro) {
+    const chapters = concatTournamentSegments({
+      segments: [{ videoPath: raceMp4Path, chapterTitle: raceChapterTitle }],
+      outMp4Path,
+      width,
+      height,
+      fps,
+      crf,
+    });
+    return {
+      ok: true,
+      outMp4Path: path.resolve(outMp4Path),
+      outroMp4Path: "",
+      fromOutroCache: false,
+      includeOutro: false,
+      chapters,
+    };
+  }
+
+  const outro = await ensureEvergreenBroadcastOutroMp4({
+    style,
+    locale,
+    width,
+    height,
+    fps,
+    crf,
+    refreshOutro,
+  });
+  const chapters = concatTournamentSegments({
+    segments: [
+      { videoPath: raceMp4Path, chapterTitle: raceChapterTitle },
+      { videoPath: outro.cachePath, chapterTitle: outroChapterTitle },
+    ],
+    outMp4Path,
+    width,
+    height,
+    fps,
+    crf,
+  });
+  return {
+    ok: true,
+    outMp4Path: path.resolve(outMp4Path),
+    outroMp4Path: outro.cachePath,
+    fromOutroCache: outro.fromCache,
+    includeOutro: true,
+    chapters,
+  };
+}
+
+/**
  * Package BOTH battle replay variants (`primary`: chase_near + autoFollow, and
  * `champion_chase`: fixed chase_near champion POV) into complete Arena broadcast
- * MP4s (`[01-opener + race + 03-podium]`) plus 16:9 cover poster (`.jpg` + `.webp`),
- * rendering Remotion opener, podium, and cover poster ONCE (`H7 Single truth`).
+ * MP4s (`[01-opener + race + 03-podium + 04-outro]`) plus 16:9 cover poster (`.jpg` + `.webp`),
+ * rendering Remotion opener, podium, cover poster ONCE and reusing the evergreen cached outro (`H7 Single truth`).
  */
 export async function packageArenaBattleBroadcast({
   ksvxPath,
@@ -781,6 +978,9 @@ export async function packageArenaBattleBroadcast({
   fps = 60,
   crf = 21,
   date = "",
+  locale = "zh",
+  includeOutro = true,
+  refreshOutro = false,
 } = {}) {
   process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
   if (!ksvxPath || !fs.existsSync(ksvxPath)) {
@@ -793,6 +993,8 @@ export async function packageArenaBattleBroadcast({
   ensureArenaAudioAssets();
   const plan = buildP5TournamentPlanFromKsvxFiles([ksvxPath], {
     style: "arena",
+    locale,
+    includeOutro,
     width,
     height,
     fps,
@@ -850,7 +1052,7 @@ export async function packageArenaBattleBroadcast({
         const evergreenCachePath = isEvergreenOutro
           ? resolveReusableOutroCachePath(ch.compositionId, ch.props)
           : "";
-        if (isEvergreenOutro && fs.existsSync(evergreenCachePath)) {
+        if (isEvergreenOutro && !refreshOutro && hasValidCachedVideo(evergreenCachePath)) {
           renderedRemotionById.set(ch.id, {
             videoPath: evergreenCachePath,
             chapterTitle: ch.chapterTitle,
@@ -881,8 +1083,7 @@ export async function packageArenaBattleBroadcast({
           chromiumOptions,
         });
         if (isEvergreenOutro && evergreenCachePath) {
-          fs.mkdirSync(path.dirname(evergreenCachePath), { recursive: true });
-          fs.copyFileSync(segMp4, evergreenCachePath);
+          writeVideoAtomically(segMp4, evergreenCachePath);
         }
         renderedRemotionById.set(ch.id, { videoPath: segMp4, chapterTitle: ch.chapterTitle });
       }
@@ -944,7 +1145,7 @@ export async function packageArenaBattleBroadcast({
       return segs;
     };
 
-    concatTournamentSegments({
+    const chaptersPrimary = concatTournamentSegments({
       segments: buildSegmentsForRace(primaryRaceMp4),
       outMp4Path: outPrimaryMp4,
       width,
@@ -953,8 +1154,9 @@ export async function packageArenaBattleBroadcast({
       crf,
     });
 
+    let chaptersChampion = [];
     if (championRaceMp4 && outChampionMp4 && fs.existsSync(championRaceMp4)) {
-      concatTournamentSegments({
+      chaptersChampion = concatTournamentSegments({
         segments: buildSegmentsForRace(championRaceMp4),
         outMp4Path: outChampionMp4,
         width,
@@ -966,10 +1168,13 @@ export async function packageArenaBattleBroadcast({
 
     return {
       ok: true,
+      includeOutro: Boolean(includeOutro),
       outPrimaryMp4: path.resolve(outPrimaryMp4),
       outChampionMp4: outChampionMp4 ? path.resolve(outChampionMp4) : "",
       outPosterJpg: outPosterJpg && fs.existsSync(outPosterJpg) ? path.resolve(outPosterJpg) : "",
       outPosterWebp: outPosterWebp && fs.existsSync(outPosterWebp) ? path.resolve(outPosterWebp) : "",
+      chaptersPrimary,
+      chaptersChampion,
     };
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });

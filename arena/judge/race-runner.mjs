@@ -590,25 +590,59 @@ export function buildKsvxDocFromCarStates({
   const cars = playable.map((c, idx) => {
     const tuples = [];
     const webVisualStates = [];
+    const carVisualFrames =
+      Array.isArray(c.visualFrames) && c.visualFrames.length === c.frames.length
+        ? c.visualFrames
+        : null;
+    let hasCoreVisual = false;
     let hasDraftTelemetry = false;
     let maxSpeedKmh = 0;
     let speedSum = 0;
     let prevT = -1;
     for (let i = 0; i < c.frames.length; i += 1) {
       const f = c.frames[i];
-      if (
+      const vf = carVisualFrames ? carVisualFrames[i] : null;
+      const frameHasDraft =
         mode === "battle" ||
         typeof f?.draftActive === "boolean" ||
-        typeof f?.draftCharging === "boolean"
-      ) {
+        typeof f?.draftCharging === "boolean";
+      if (frameHasDraft) {
         hasDraftTelemetry = true;
       }
-      webVisualStates.push(
-        packVisualState({
-          draftActive: Boolean(f?.draftActive),
-          draftCharging: Boolean(f?.draftCharging),
-        })
+      const frameHasCoreVisual = Boolean(
+        (vf && Number.isInteger(vf.actionState)) ||
+        Number.isInteger(f?.actionState) ||
+        Number.isInteger(f?.transformState)
       );
+      if (frameHasCoreVisual) {
+        hasCoreVisual = true;
+      }
+      if (frameHasCoreVisual || frameHasDraft) {
+        const snapVisual = {};
+        if (frameHasCoreVisual) {
+          snapVisual.actionState = Number.isInteger(vf?.actionState)
+            ? vf.actionState
+            : (Number.isInteger(f?.actionState) ? f.actionState : 0);
+          snapVisual.transformState = Number.isInteger(vf?.transformState)
+            ? vf.transformState
+            : (Number.isInteger(f?.transformState) ? f.transformState : 0);
+          snapVisual.chargerActive = typeof vf?.chargerActive === "boolean"
+            ? vf.chargerActive
+            : Boolean(f?.chargerActive);
+          if (Number.isInteger(vf?.dualBoosterReady)) {
+            snapVisual.dualBoosterReady = vf.dualBoosterReady;
+          } else if (Number.isInteger(f?.dualBoosterReady)) {
+            snapVisual.dualBoosterReady = f.dualBoosterReady;
+          }
+        }
+        if (frameHasDraft) {
+          snapVisual.draftActive = Boolean(f?.draftActive);
+          snapVisual.draftCharging = Boolean(f?.draftCharging);
+        }
+        webVisualStates.push(packVisualState(snapVisual));
+      } else {
+        webVisualStates.push(0);
+      }
       const m = Number((c.masks && c.masks[i]) || 0) & ARENA_CONTROL_BITS.MASK;
       let tMs =
         f && f.timeMs !== null && f.timeMs !== undefined && Number.isFinite(Number(f.timeMs))
@@ -683,7 +717,7 @@ export function buildKsvxDocFromCarStates({
     if (Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000) {
       carMeta.gaugeCap = roundNum(carGaugeCap, 3);
     }
-    if (hasDraftTelemetry && webVisualStates.length === tuples.length) {
+    if ((hasCoreVisual || hasDraftTelemetry) && webVisualStates.length === tuples.length) {
       carMeta.webVisualStates = webVisualStates;
     }
     return {
@@ -1607,6 +1641,9 @@ export async function runBattleMatch({
       const decisionStepDtMs = resolveRacerDecisionStepDtMs(r, stepDtMs);
       const decisionStride = computeArenaDecisionStride(decisionStepDtMs, stepDtMs);
 
+      const initialVisualState =
+        typeof engine.getVisualState === "function" ? engine.getVisualState() : null;
+
       carStates.push({
         index: i,
         slotIndex,
@@ -1638,6 +1675,7 @@ export async function runBattleMatch({
         sandbox,
         currentFrame: initialNormalized,
         frames: [initialNormalized],
+        visualFrames: [initialVisualState],
         masks: [0],
         distanceMeters: 0,
         finished: false,
@@ -1756,6 +1794,8 @@ export async function runBattleMatch({
         }
 
         const nextFrame = c.engine.step(stepDtMs, mask);
+        const nextVisual =
+          typeof c.engine.getVisualState === "function" ? c.engine.getVisualState() : null;
         const stampedFrame = {
           ...nextFrame,
           timeMs: simTimeMs,
@@ -1770,6 +1810,7 @@ export async function runBattleMatch({
         c.lastPos = stampedFrame.position.slice();
         c.currentFrame = stampedFrame;
         c.frames.push(stampedFrame);
+        c.visualFrames.push(nextVisual);
         c.masks.push(mask);
         if (c.engine.backend && typeof c.engine.backend.snapshot === "function") {
           c.rawSnapshot = c.engine.backend.snapshot();
@@ -2134,6 +2175,9 @@ export async function runTasReplayTrack({
     const initialNormalized = { ...initialFrame, timeMs: 0 };
     const recordFrames = Boolean(exportKsv || exportKsvx);
     const frames = recordFrames ? [initialNormalized] : null;
+    const visualFrames = recordFrames
+      ? [typeof engine.getVisualState === "function" ? engine.getVisualState() : null]
+      : null;
     const masks = recordFrames ? [0] : null;
     const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
     const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
@@ -2200,6 +2244,7 @@ export async function runTasReplayTrack({
 
       if (recordFrames) {
         frames.push({ ...nextFrame, timeMs: simTimeMs });
+        visualFrames.push(typeof engine.getVisualState === "function" ? engine.getVisualState() : null);
         masks.push(mask);
       }
 
@@ -2275,6 +2320,7 @@ export async function runTasReplayTrack({
             finishTimeMs,
             distanceMeters,
             frames,
+            visualFrames,
             masks,
           },
         ],

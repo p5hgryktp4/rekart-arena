@@ -60,8 +60,22 @@ import {
   buildP5TournamentPlan,
   buildP5TournamentPlanFromDirectory,
 } from "./p5-tournament-data.mjs";
-import { parseP5CliArgs, resolveReusableOutroCachePath } from "./render-p5-opener.mjs";
-import { parseP5TournamentCliArgs } from "./render-p5-tournament.mjs";
+import {
+  parseP5CliArgs,
+  probeVideoSpec,
+  resolveReusableOutroCachePath,
+} from "./render-p5-opener.mjs";
+import {
+  concatTournamentSegments,
+  ensureEvergreenBroadcastOutroMp4,
+  packageArenaBattleBroadcast,
+  packageArenaTimeTrialBroadcast,
+  parseP5TournamentCliArgs,
+} from "./render-p5-tournament.mjs";
+import {
+  resolveDefaultBattleBroadcastPackager,
+  resolveDefaultTimeTrialBroadcastPackager,
+} from "../../replays/render-worker-cli.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIDEO_ROOT = path.resolve(__dirname, "..");
@@ -997,12 +1011,57 @@ function testBroadcastOutroAndQrCode() {
   assert.equal(noOutroTourneyCli.includeOutro, false);
   assert.equal(noOutroTourneyCli.refreshOutro, true);
 
+  // 4. Resolution-keyed evergreen cache paths for 720p60 render-worker vs 1080p60 tournament
+  const worker720Outro = buildBroadcastOutroProps({}, { locale: "zh", style: "arena", width: 1280, height: 720, fps: 60 });
+  const tourney1080Outro = buildBroadcastOutroProps({}, { locale: "zh", style: "arena", width: 1920, height: 1080, fps: 60 });
+  const cache720 = resolveReusableOutroCachePath("ArenaBroadcastOutro", worker720Outro);
+  const cache1080 = resolveReusableOutroCachePath("ArenaBroadcastOutro", tourney1080Outro);
+  assert.ok(cache720.includes("arenabroadcastoutro-zh-1280x720-60fps-"));
+  assert.ok(cache1080.includes("arenabroadcastoutro-zh-1920x1080-60fps-"));
+  assert.notEqual(cache720, cache1080);
+
   console.log(
     "  [PASS] Evergreen reusable 5.5s Broadcast Outro (zero date/character fields, cross-match cache invariance) & ISO/IEC 18004 QR verification"
   );
 }
 
-function main() {
+async function testAutomatedRenderWorkerPackagers() {
+  const battlePackager = await resolveDefaultBattleBroadcastPackager();
+  const ttPackager = await resolveDefaultTimeTrialBroadcastPackager();
+  assert.equal(battlePackager, packageArenaBattleBroadcast);
+  assert.equal(ttPackager, packageArenaTimeTrialBroadcast);
+  assert.equal(typeof ensureEvergreenBroadcastOutroMp4, "function");
+  assert.equal(typeof concatTournamentSegments, "function");
+  assert.equal(typeof probeVideoSpec, "function");
+
+  // Verify single-match battle plan used by `packageArenaBattleBroadcast` includes 01-opener + 03-podium + 04-outro
+  // for BOTH multi-car battle AND 1-entrant 8-car self-play battle
+  const battlePlan = buildP5TournamentPlan(
+    {
+      track: { id: "village_R01" },
+      entrants: [
+        { name: "Bot_A", kartId: "whiteknightxun", stepDtMs: 8 },
+        { name: "Bot_B", kartId: "cottonxun", stepDtMs: 16 },
+      ],
+    },
+    { style: "arena", width: 1280, height: 720, fps: 60 }
+  );
+  assert.deepEqual(
+    battlePlan.chapters.map((c) => c.compositionId),
+    ["ArenaRaceOpener", "ArenaTournamentPodium", "ArenaBroadcastOutro"]
+  );
+  assert.deepEqual(battlePlan.chapters[2].props.video, {
+    width: 1280,
+    height: 720,
+    fps: 60,
+  });
+
+  console.log(
+    "  [PASS] Automated render-worker packager bindings (Time Trial + dual-pipeline Battle 720p60 ArenaBroadcastOutro)"
+  );
+}
+
+async function main() {
   console.log("Running Persona 5 & Official Arena Race Opener / Tournament test suite...");
   testWavSynthesis();
   testKartNamesAndTournamentBrand();
@@ -1015,7 +1074,11 @@ function main() {
   testArenaOfficialPipeline();
   testSoloEntrantPipeline();
   testBroadcastOutroAndQrCode();
+  await testAutomatedRenderWorkerPackagers();
   console.log("PASS p5 + arena opener & tournament tests");
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

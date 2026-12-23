@@ -1058,6 +1058,11 @@ export async function createArenaEngine(options = {}) {
     getTrackWiringDiagnostics() {
       return trackWiringDiagnostics;
     },
+    getVisualState() {
+      return backend && typeof backend.readVisualState === "function"
+        ? backend.readVisualState()
+        : null;
+    },
     async init(initOpts) {
       if (!backend) {
         const rawCtx = options.backendContext || initOpts || options;

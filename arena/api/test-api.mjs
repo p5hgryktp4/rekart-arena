@@ -8080,7 +8080,341 @@ async function main() {
       assert.equal("preferredColorId" in clrDoc.team, false);
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling + entrant appearance preferences)");
+    // Automated Broadcast Outro wiring across Time Trial AND Battle (both primary autoFollow & champion_chase pipelines)
+    // across BOTH `runReplayRenderWorkerCycle` (queue daemon) AND `renderAndPublishLocalKsvx` (`--publish-local`).
+    {
+      const outroKv = createMemoryKv();
+      const outroPrivR2 = createMemoryR2();
+      const outroMediaR2 = createMemoryR2();
+      const outroJudgeSec = "outro_judge_secret_0123456789";
+      const outroPubSec = "outro_publisher_secret_0123456789";
+      const outroEnv = {
+        ...env,
+        SEASON_PHASE: "phase1_live",
+        ALLOW_PREP_BATTLE: "1",
+        ARENA_STORE: outroKv,
+        ARENA_R2: outroPrivR2,
+        ARENA_MEDIA_R2: outroMediaR2,
+        JUDGE_RUNNER_SECRET: outroJudgeSec,
+        REPLAY_PUBLISHER_SECRET: outroPubSec,
+      };
+      const outroNow = Date.parse("2026-12-23T15:00:00Z");
+      const apiBase = "https://api.arena.rekart.racing";
+      const outroApi = (pathname, init = {}) =>
+        handleArenaApiRequest(new Request(new URL(pathname, apiBase), init), outroEnv, outroNow);
+      const outroFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), outroEnv, outroNow);
+
+      const rawTtBytes = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(1024, 0x31)]);
+      const packagedTtBytes = Buffer.concat([rawTtBytes, Buffer.from("EVERGREEN_TT_OUTRO_5P5S")]);
+      const rawBattlePrimaryBytes = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(1024, 0x41)]);
+      const rawBattleChaseBytes = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(1024, 0x42)]);
+      const packagedBattlePrimaryBytes = Buffer.concat([rawBattlePrimaryBytes, Buffer.from("EVERGREEN_BATTLE_PRIMARY_OUTRO")]);
+      const packagedBattleChaseBytes = Buffer.concat([rawBattleChaseBytes, Buffer.from("EVERGREEN_BATTLE_CHASE_OUTRO")]);
+      const sampleJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+      const sampleWebp = Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ");
+
+      // 1) Time Trial via `renderAndPublishLocalKsvx` + `packageTimeTrialBroadcastImpl`
+      const ttDoc = {
+        schema: "ksvx/v1.0",
+        replayId: "rpl_tt_outro_local",
+        mode: "tt",
+        trackId: "village_R01",
+        engineId: "rekart_phys",
+        durationMs: 51234,
+        stepDtMs: 16,
+        cars: [
+          {
+            carIndex: 0,
+            team: "tt-outro-team",
+            label: "tt-outro-team",
+            kartId: "whiteknightxun",
+            finished: true,
+            finishMs: 51234,
+            frames: [
+              [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0],
+              [51234, 10, 0, 0, 1, 0, 0, 0, 10, 0, 0, 36, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1],
+            ],
+          },
+        ],
+      };
+      const ttLocalFile = path.join(tmpDir, "tt_outro.ksvx");
+      fs.writeFileSync(ttLocalFile, JSON.stringify(ttDoc), "utf8");
+
+      const ttPackagerCalls = [];
+      const ttLocalRes = await renderAndPublishLocalKsvx({
+        ksvxPath: ttLocalFile,
+        replayId: "rpl_tt_outro_local",
+        board: "single_tt",
+        team: "tt-outro-team",
+        kart: "whiteknightxun",
+        endpoint: apiBase,
+        secret: outroPubSec,
+        fetchImpl: outroFetch,
+        renderImpl: async (opts) => {
+          assert.equal(opts.noPoster, false, "TT Replay Theater capture must retain native 3D action poster");
+          assert.ok(opts.out.endsWith(".raw_tt.mp4"), "TT raw capture must stage to .raw_tt.mp4 before outro stitch");
+          fs.writeFileSync(opts.out, rawTtBytes);
+          fs.writeFileSync(opts.poster, sampleJpg);
+          if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, sampleWebp);
+          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+        },
+        packageTimeTrialBroadcastImpl: async (pkgOpts) => {
+          ttPackagerCalls.push(pkgOpts);
+          assert.ok(fs.existsSync(pkgOpts.raceMp4Path));
+          fs.writeFileSync(pkgOpts.outMp4Path, packagedTtBytes);
+          return { ok: true, includeOutro: true, outMp4Path: pkgOpts.outMp4Path };
+        },
+      });
+      assert.equal(ttLocalRes.ok, true);
+      assert.equal(ttPackagerCalls.length, 1);
+      assert.equal(ttPackagerCalls[0].includeOutro, true);
+      assert.equal(ttPackagerCalls[0].width, 1280);
+      assert.equal(ttPackagerCalls[0].height, 720);
+      assert.equal(ttPackagerCalls[0].fps, 60);
+      assert.equal(ttLocalRes.replay.videoBytes, packagedTtBytes.byteLength);
+
+      // 2) Battle (BOTH primary chase_near+autoFollow AND champion_chase pipelines) via `renderAndPublishLocalKsvx`
+      const battleOutroDoc = {
+        schema: "ksvx/v1.0",
+        replayId: "rpl_battle_outro_dual",
+        mode: "battle",
+        trackId: "village_R01",
+        engineId: "rekart_phys",
+        durationMs: 96500,
+        stepDtMs: 8,
+        cars: [
+          {
+            carIndex: 0,
+            team: "AlphaBot",
+            label: "AlphaBot",
+            kartId: "cottonxun",
+            finished: true,
+            finishMs: 96500,
+            rank: 2,
+            frames: [[0, 0, 0, 0], [96500, 10, 0, 0]],
+          },
+          {
+            carIndex: 1,
+            team: "ChampionBot",
+            label: "ChampionBot",
+            kartId: "whiteknightxun",
+            finished: true,
+            finishMs: 94800,
+            rank: 1,
+            frames: [[0, 0, 0, 0], [94800, 12, 0, 0]],
+          },
+        ],
+      };
+      const battleLocalFile = path.join(tmpDir, "battle_outro.ksvx");
+      fs.writeFileSync(battleLocalFile, JSON.stringify(battleOutroDoc), "utf8");
+
+      const battlePackagerCalls = [];
+      const battleLocalRes = await renderAndPublishLocalKsvx({
+        ksvxPath: battleLocalFile,
+        replayId: "rpl_battle_outro_dual",
+        board: "battle_single",
+        team: "ChampionBot",
+        endpoint: apiBase,
+        secret: outroPubSec,
+        fetchImpl: outroFetch,
+        renderImpl: async (opts) => {
+          assert.equal(opts.noPoster, true, "Battle raw capture delegates 16:9 poster to Arena broadcast packager");
+          const isChase = opts.out.endsWith(".raw_champion_chase.mp4");
+          fs.writeFileSync(opts.out, isChase ? rawBattleChaseBytes : rawBattlePrimaryBytes);
+          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+        },
+        packageBattleBroadcastImpl: async (pkgOpts) => {
+          battlePackagerCalls.push(pkgOpts);
+          assert.equal(pkgOpts.includeOutro, true, "Battle packager must enable evergreen outro across both pipelines");
+          assert.ok(fs.existsSync(pkgOpts.primaryRaceMp4), "primary pipeline raw MP4 must exist");
+          assert.ok(fs.existsSync(pkgOpts.championRaceMp4), "champion_chase pipeline raw MP4 must exist");
+          fs.writeFileSync(pkgOpts.outPrimaryMp4, packagedBattlePrimaryBytes);
+          fs.writeFileSync(pkgOpts.outChampionMp4, packagedBattleChaseBytes);
+          fs.writeFileSync(pkgOpts.outPosterJpg, sampleJpg);
+          fs.writeFileSync(pkgOpts.outPosterWebp, sampleWebp);
+          return { ok: true, includeOutro: true };
+        },
+      });
+      assert.equal(battleLocalRes.ok, true);
+      assert.equal(battlePackagerCalls.length, 1);
+      assert.equal(battleLocalRes.replay.videoBytes, packagedBattlePrimaryBytes.byteLength);
+      assert.equal(battleLocalRes.replay.videoChaseBytes, packagedBattleChaseBytes.byteLength);
+
+      // Verify uploaded R2 objects for BOTH Battle pipelines contain the outro-packaged streams
+      const primaryStreamRes = await outroApi(battleLocalRes.replay.videoUrl);
+      assert.equal(primaryStreamRes.status, 200);
+      assert.ok(Buffer.from(await primaryStreamRes.arrayBuffer()).equals(packagedBattlePrimaryBytes));
+      const chaseStreamRes = await outroApi(battleLocalRes.replay.videoChaseUrl);
+      assert.equal(chaseStreamRes.status, 200);
+      assert.ok(Buffer.from(await chaseStreamRes.arrayBuffer()).equals(packagedBattleChaseBytes));
+
+      // 3) Queue worker cycle (`runReplayRenderWorkerCycle`) wires Time Trial + Battle dual-pipeline outro identically
+      const ttTeamTok = await mintTeamApiToken({
+        team: "queue-tt-team",
+        secret: outroEnv.API_TOKEN_SIGNING_SECRET,
+        expUnixSec: Math.floor(outroNow / 1000) + 3600,
+      });
+      const dummyZip = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(60, 0x41)]);
+      const subUpRes = await outroApi("/v1/submissions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${ttTeamTok}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schema: UPLOAD_REQUEST_SCHEMA,
+          board: "single_tt",
+          trackId: "village_R01",
+          team: "queue-tt-team",
+          kartId: "whiteknightxun",
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          packageBytes: dummyZip.byteLength,
+          packageSha256: crypto.createHash("sha256").update(dummyZip).digest("hex"),
+          packageBase64: dummyZip.toString("base64"),
+        }),
+      });
+      assert.equal(subUpRes.status, 201);
+      const subId = (await subUpRes.json()).submissionId;
+      await outroApi("/v1/judge/claim", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${outroJudgeSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ runnerId: "outro-judge" }),
+      });
+      const ttDocJson = JSON.stringify(ttDoc);
+      const ttGz = zlib.gzipSync(Buffer.from(ttDocJson, "utf8"));
+      const ttSha = crypto.createHash("sha256").update(ttDocJson).digest("hex");
+      const stageTt = await (
+        await outroApi(`/v1/judge/submissions/${subId}/replays`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${outroJudgeSec}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            trackId: "village_R01",
+            kartId: "whiteknightxun",
+            engineId: "rekart_phys",
+            finishTimeMs: 51234,
+            durationMs: 51234,
+            ksvxSha256: ttSha,
+            ksvxGzipSha256: crypto.createHash("sha256").update(ttGz).digest("hex"),
+            ksvxGzipBase64: ttGz.toString("base64"),
+          }),
+        })
+      ).json();
+      await outroApi(`/v1/judge/submissions/${subId}/result`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${outroJudgeSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "scored",
+          passed: true,
+          finishTimeMs: 51234,
+          trackTimesMs: { village_R01: 51234 },
+          tasTag: "AI",
+          replayArtifacts: [{ trackId: "village_R01", replayId: stageTt.replayId, finishTimeMs: 51234, ksvxSha256: ttSha }],
+        }),
+      });
+
+      const battleRawBuf = Buffer.from(JSON.stringify(battleOutroDoc), "utf8");
+      const battleGz = zlib.gzipSync(battleRawBuf);
+      const battleSha = crypto.createHash("sha256").update(battleRawBuf).digest("hex");
+      const battleGzSha = crypto.createHash("sha256").update(battleGz).digest("hex");
+      const stageBatUploadRes = await outroApi("/v1/judge/battle-replays/battle_single", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${outroJudgeSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batchId: "batch_outro_20261223",
+          matchId: "r1_m1",
+          roundNumber: 1,
+          trackId: "village_R01",
+          racerCount: 2,
+          championTeam: "ChampionBot",
+          participants: ["ChampionBot", "AlphaBot"],
+          engineId: "rekart_phys",
+          engineSha256: "b".repeat(64),
+          kartId: "whiteknightxun",
+          laps: 2,
+          stepDtMs: 8,
+          durationMs: 96500,
+          finishTimeMs: 94800,
+          frameCount: 2,
+          ksvxSha256: battleSha,
+          ksvxGzipSha256: battleGzSha,
+          ksvxBytes: battleRawBuf.byteLength,
+          ksvxGzipBytes: battleGz.byteLength,
+          ksvxGzipBase64: battleGz.toString("base64"),
+        }),
+      });
+      assert.equal(stageBatUploadRes.status, 200);
+      const stagedBatDoc = await stageBatUploadRes.json();
+
+      const stageBatRes = await outroApi("/v1/judge/battle-results/battle_single", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${outroJudgeSec}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          batchId: "batch_outro_20261223",
+          rounds: 1,
+          runnerId: "outro-battle-judge",
+          entries: [
+            { team: "ChampionBot", rating: 1518, ratingBefore: 1500, matchesDelta: 1, winsDelta: 1, kartId: "whiteknightxun" },
+            { team: "AlphaBot", rating: 1482, ratingBefore: 1500, matchesDelta: 1, winsDelta: 0, kartId: "cottonxun" },
+          ],
+          replayArtifacts: [
+            {
+              replayId: stagedBatDoc.replayId,
+              matchId: "r1_m1",
+              trackId: "village_R01",
+              racerCount: 2,
+              team: "ChampionBot",
+              kartId: "whiteknightxun",
+              finishTimeMs: 94800,
+              ksvxSha256: battleSha,
+            },
+          ],
+        }),
+      });
+      assert.equal(stageBatRes.status, 200);
+
+      let queueTtCalls = 0;
+      let queueBattleCalls = 0;
+      const queueCycle = await runReplayRenderWorkerCycle({
+        endpoint: apiBase,
+        secret: outroPubSec,
+        workerId: "mac-outro-queue-worker",
+        fetchImpl: outroFetch,
+        renderImpl: async (opts) => {
+          if (opts.out.endsWith(".raw_tt.mp4")) {
+            fs.writeFileSync(opts.out, rawTtBytes);
+            fs.writeFileSync(opts.poster, sampleJpg);
+            if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, sampleWebp);
+          } else if (opts.out.endsWith(".raw_champion_chase.mp4")) {
+            fs.writeFileSync(opts.out, rawBattleChaseBytes);
+          } else {
+            fs.writeFileSync(opts.out, rawBattlePrimaryBytes);
+          }
+          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+        },
+        packageTimeTrialBroadcastImpl: async (pkgOpts) => {
+          queueTtCalls += 1;
+          assert.equal(pkgOpts.includeOutro, true);
+          fs.writeFileSync(pkgOpts.outMp4Path, packagedTtBytes);
+          return { ok: true };
+        },
+        packageBattleBroadcastImpl: async (pkgOpts) => {
+          queueBattleCalls += 1;
+          assert.equal(pkgOpts.includeOutro, true);
+          fs.writeFileSync(pkgOpts.outPrimaryMp4, packagedBattlePrimaryBytes);
+          fs.writeFileSync(pkgOpts.outChampionMp4, packagedBattleChaseBytes);
+          fs.writeFileSync(pkgOpts.outPosterJpg, sampleJpg);
+          return { ok: true };
+        },
+      });
+      assert.equal(queueCycle.processedCount, 2);
+      assert.equal(queueTtCalls, 1, "Queue worker must package Time Trial video with evergreen Broadcast Outro");
+      assert.equal(queueBattleCalls, 1, "Queue worker must package both Battle pipelines with evergreen Broadcast Outro");
+      const processedTt = queueCycle.processed.find((p) => p.replayId === stageTt.replayId);
+      const processedBat = queueCycle.processed.find((p) => p.replayId === stagedBatDoc.replayId);
+      assert.equal(processedTt.videoBytes, packagedTtBytes.byteLength);
+      assert.equal(processedBat.videoBytes, packagedBattlePrimaryBytes.byteLength);
+      assert.equal(processedBat.videoChaseBytes, packagedBattleChaseBytes.byteLength);
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling + entrant appearance preferences + evergreen Broadcast Outro across TT & dual-pipeline Battle)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -5680,6 +5680,33 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
   assert.strictEqual(new Set(battleCars.map((c) => c.driverId)).size, 8, "8-car battle .ksvx must assign 8 distinct driverIds");
   assert.strictEqual(new Set(battleCars.map((c) => c.officialColorId)).size, 8, "8-car battle .ksvx must assign 8 distinct officialColorIds");
   assert.ok(battleCars.every((c) => c.driverId !== "demo_driver" && c.officialColorId >= 1));
+  const { unpackVisualState } = await import("../../WebClient/public/play/ghost-schema.js");
+  for (let carIdx = 0; carIdx < battleCars.length; carIdx += 1) {
+    const bc = battleCars[carIdx];
+    assert.ok(
+      Array.isArray(bc.meta && bc.meta.webVisualStates) && bc.meta.webVisualStates.length === bc.frames.length,
+      `battle car ${bc.label} must emit full per-frame webVisualStates`,
+    );
+    const decodedWvs = bc.meta.webVisualStates.map((w) => unpackVisualState(w));
+    assert.ok(
+      decodedWvs.every((v) => v.valid && v.draftRecorded && !v.draftOnly),
+      `battle car ${bc.label} webVisualStates must carry full native visual state (draftOnly=false) + draftRecorded=true`,
+    );
+    let boostFrameCount = 0;
+    let boostWithActionCount = 0;
+    for (let i = 0; i < bc.frames.length; i += 1) {
+      if (Number(bc.frames[i][15]) > 0 || Number(bc.frames[i][17]) > 0) {
+        boostFrameCount += 1;
+        if (decodedWvs[i].actionState > 0) boostWithActionCount += 1;
+      }
+    }
+    if (boostFrameCount > 0) {
+      assert.ok(
+        boostWithActionCount > 0,
+        `battle car ${bc.label} had ${boostFrameCount} boostActive frames but 0 non-zero actionState`,
+      );
+    }
+  }
   const parsedKsv = parseKsvFile(battleRes.egress.ksvBytes);
   assert.strictEqual(parsedKsv.players.length, 8);
 
