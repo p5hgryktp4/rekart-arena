@@ -10,6 +10,9 @@ import { resolveAssetSrc } from "../p5/P5Primitives";
 import {
   DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS,
   P5TournamentMasterOpenerProps,
+  P5TournamentMatchScheduleItem,
+  P5TournamentTierCountItem,
+  P5TournamentTopSeedItem,
   computeMasterOpenerTimeline,
 } from "../p5/tournament-types";
 import { COLORS } from "../theme";
@@ -17,7 +20,7 @@ import { ArenaLaserWipeOverlay } from "./ArenaPrimitives";
 import {
   ArenaAct1CallingCard,
   ArenaAct2FormatRules,
-  ArenaOverviewBracketScene,
+  ArenaScheduleSpotlightScene,
 } from "./ArenaSharedActs";
 
 function resolveArenaBgmSrc(rawBgm?: string): string {
@@ -27,15 +30,75 @@ function resolveArenaBgmSrc(rawBgm?: string): string {
   return rawBgm;
 }
 
+function buildFallbackMatchSchedule(
+  props: P5TournamentMasterOpenerProps
+): P5TournamentMatchScheduleItem[] {
+  const qualItems: P5TournamentMatchScheduleItem[] = props.groups.map(
+    (g, idx) => ({
+      matchNumber: idx + 1,
+      stageCode: `GROUP ${g.groupCode}`,
+      stageTitle: g.groupTitle,
+      isFinal: false,
+      entrantCount: g.members.length || 8,
+      advanceCount: g.advanceCount,
+      ruleBadge: `前 ${g.advanceCount} 名晋级`,
+      avgRating: g.avgRating,
+      track: {
+        ...props.track,
+        name: g.trackName || props.track.name,
+      },
+    })
+  );
+  qualItems.push({
+    matchNumber: props.totalMatches || qualItems.length + 1,
+    stageCode: "GRAND FINAL",
+    stageTitle: "总决赛",
+    isFinal: true,
+    entrantCount: props.finalistCount || 8,
+    ruleBadge: "冠军决胜局",
+    track: props.track,
+  });
+  return qualItems;
+}
+
+function buildFallbackTopSeeds(
+  props: P5TournamentMasterOpenerProps
+): P5TournamentTopSeedItem[] {
+  return props.groups.slice(0, 4).map((g, idx) => {
+    const m = g.members[0];
+    const seed = m?.seed || idx + 1;
+    return {
+      slot: seed,
+      seed,
+      name: m?.name || `Seed_${seed}`,
+      division: "AI",
+      kart: m?.kart || "光明骑士 迅",
+      stepLabel: m?.stepLabel || "16ms",
+      tier: seed <= 2 ? "challenger" : "diamond",
+      tierLabel: seed <= 2 ? "王者" : "钻石",
+      statPrimary: m?.statPrimary || `SEED #${String(seed).padStart(2, "0")}`,
+      groupCode: g.groupCode,
+      groupTitle: g.groupTitle,
+    };
+  });
+}
+
 /**
  * Official ReKart Arena Website Style Tournament Master Opener (`9..32` entrants):
  *   Act 1: Sunlit Ceramic Event Hero + Official Website + 2D Track Console
  *   Act 2: Adaptive Tournament Rules (`2x2` "赛制法则")
- *   Act 3: Full 9..32 Entrant Snake-Seeded Group Bracket Overview (kart omitted for crisp readable names)
+ *   Act 3 (Scheme B): Full Chronological Match & 2D Circuit Roadmap + Official 6-Tier
+ *          Field Strength Distribution + Top-Seed 3D Character+Kart Showcase Pods
+ *          (eliminating the low-density 32-name plain-text dump that duplicated Heat Intros).
  */
 export const ArenaTournamentMasterOpener: React.FC<
   P5TournamentMasterOpenerProps
 > = (rawProps) => {
+  const groups =
+    Array.isArray(rawProps?.groups) && rawProps.groups.length > 0
+      ? rawProps.groups
+      : DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.groups;
+
   const props: P5TournamentMasterOpenerProps = {
     ...DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS,
     ...rawProps,
@@ -51,10 +114,7 @@ export const ArenaTournamentMasterOpener: React.FC<
       ...DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.format,
       ...(rawProps?.format || {}),
     },
-    groups:
-      Array.isArray(rawProps?.groups) && rawProps.groups.length > 0
-        ? rawProps.groups
-        : DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.groups,
+    groups,
     audio: {
       ...DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.audio,
       ...(rawProps?.audio || {}),
@@ -65,6 +125,28 @@ export const ArenaTournamentMasterOpener: React.FC<
       ...(rawProps?.video || {}),
     },
   };
+
+  const matchSchedule: P5TournamentMatchScheduleItem[] =
+    Array.isArray(rawProps?.matchSchedule) && rawProps.matchSchedule.length > 0
+      ? rawProps.matchSchedule
+      : rawProps?.groups
+        ? buildFallbackMatchSchedule(props)
+        : DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.matchSchedule ||
+          buildFallbackMatchSchedule(props);
+
+  const tierDistribution: P5TournamentTierCountItem[] =
+    Array.isArray(rawProps?.tierDistribution) &&
+    rawProps.tierDistribution.length > 0
+      ? rawProps.tierDistribution
+      : DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.tierDistribution || [];
+
+  const topSeeds: P5TournamentTopSeedItem[] =
+    Array.isArray(rawProps?.topSeeds) && rawProps.topSeeds.length > 0
+      ? rawProps.topSeeds
+      : rawProps?.groups
+        ? buildFallbackTopSeeds(props)
+        : DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS.topSeeds ||
+          buildFallbackTopSeeds(props);
 
   const { width, height, fps, durationInFrames } = useVideoConfig();
   const tl = useMemo(
@@ -134,15 +216,15 @@ export const ArenaTournamentMasterOpener: React.FC<
             </Sequence>
           ))}
 
-          {props.groups.map((_, gIdx) => (
+          {matchSchedule.slice(0, 5).map((_, mIdx) => (
             <Sequence
-              key={`arena-master-grp-${gIdx}`}
-              from={tl.bracketStart + Math.round(fps * (0.05 + gIdx * 0.08))}
+              key={`arena-master-sched-${mIdx}`}
+              from={tl.bracketStart + Math.round(fps * (0.03 + mIdx * 0.055))}
               durationInFrames={Math.round(fps * 0.4)}
             >
               <Audio
                 src={resolveAssetSrc("audio/arena/sfx-card.wav")}
-                volume={props.audio.sfxVolume * 0.7}
+                volume={props.audio.sfxVolume * 0.65}
               />
             </Sequence>
           ))}
@@ -175,11 +257,14 @@ export const ArenaTournamentMasterOpener: React.FC<
         </Sequence>
 
         <Sequence from={tl.bracketStart} durationInFrames={tl.bracketFrames}>
-          <ArenaOverviewBracketScene
-            groups={props.groups}
+          <ArenaScheduleSpotlightScene
+            matchSchedule={matchSchedule}
+            tierDistribution={tierDistribution}
+            topSeeds={topSeeds}
             totalEntrants={props.totalEntrants}
             finalistCount={props.finalistCount}
             totalMatches={props.totalMatches}
+            avgRating={props.avgRating}
             event={props.event}
           />
         </Sequence>

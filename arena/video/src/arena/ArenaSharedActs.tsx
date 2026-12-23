@@ -7,47 +7,55 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { resolveAssetSrc } from "../p5/P5Primitives";
-import { P5TournamentGroupSummary, P5TournamentProgressNode } from "../p5/tournament-types";
+import { parseP5DateStamp, resolveAssetSrc } from "../p5/P5Primitives";
 import {
-  P5CtaInfo,
+  P5TournamentGroupSummary,
+  P5TournamentMatchScheduleItem,
+  P5TournamentProgressNode,
+  P5TournamentTierCountItem,
+  P5TournamentTopSeedItem,
+} from "../p5/tournament-types";
+import {
   P5EventInfo,
   P5FormatInfo,
   P5RacerItem,
   P5TrackInfo,
-  computeP5CountdownStepFrames,
 } from "../p5/types";
 import { COLORS, FONTS, SPRING_POP, SPRING_SMOOTH, SPRING_SNAPPY } from "../theme";
 import {
   ARENA_SHADOWS,
   ArenaDriverBadge,
   ArenaStudioBackground,
+  ArenaTierPill,
   ArenaTopbar,
   ArenaVermilionDot,
   ensureHttpsUrl,
+  resolveArenaTierVisual,
 } from "./ArenaPrimitives";
 
-const OFFICIAL_TIER_LADDER = [
-  { id: "bronze", label: "青铜", color: "#D97706" },
-  { id: "silver", label: "白银", color: "#64748B" },
-  { id: "gold", label: "黄金", color: "#EAB308" },
-  { id: "platinum", label: "铂金", color: "#14B8A6" },
-  { id: "diamond", label: "钻石", color: "#0284C7" },
-  { id: "challenger", label: "王者", color: "#0044FF" },
-] as const;
-
 /**
- * Act 1 (Official Arena Portal Style): Rich, Full-Density Hero & Anodized Obsidian Workbench.
- * Mirrors `.hero-stage` + `.flow-strip` + `.demo-kbd-card` + `.tier-ladder-card` + `.workbench-shell`
- * on `https://arena.rekart.racing`.
+ * Act 1 (Official Arena Portal Style): Bold, Spectator-First Hero & Target Track Map.
+ *
+ * Strictly zero meaningless technical/marketing filler: fills the 1920x1080 canvas
+ * cleanly by scaling up ONLY essential spectator information (Round/Stage, huge Event
+ * Title, Official Website URL with `https://`, Match Date & Broadcast Time, Contender
+ * Scale & Laps, and Target Track Name + full-bleed 2D Track Map).
  */
 export const ArenaAct1CallingCard: React.FC<{
   event: P5EventInfo;
   track: P5TrackInfo;
   totalEntrants?: number;
   totalMatches?: number;
+  selfPlayCars?: number;
   progressNodes?: P5TournamentProgressNode[];
-}> = ({ event, track, totalEntrants = 8, totalMatches = 1, progressNodes }) => {
+}> = ({
+  event,
+  track,
+  totalEntrants = 8,
+  totalMatches = 1,
+  selfPlayCars,
+  progressNodes,
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -56,13 +64,8 @@ export const ArenaAct1CallingCard: React.FC<{
     fps,
     config: SPRING_SNAPPY,
   });
-  const archIn = spring({
+  const bottomIn = spring({
     frame: frame - Math.round(fps * 0.12),
-    fps,
-    config: SPRING_SNAPPY,
-  });
-  const metricsIn = spring({
-    frame: frame - Math.round(fps * 0.2),
     fps,
     config: SPRING_SNAPPY,
   });
@@ -77,29 +80,22 @@ export const ArenaAct1CallingCard: React.FC<{
   );
   const minimapSrc = track.minimapSrc || `minimaps/arena/${track.id}.svg`;
   const starsCount = Math.max(1, Math.min(6, Math.round(track.difficulty || 3)));
+  const { year, month, day } = parseP5DateStamp(event.dateStamp);
+  const titleVisualEms = Array.from(String(event.title || "")).reduce(
+    (sum, ch) => sum + (/[\x20-\x7E]/.test(ch) ? 0.58 : 1),
+    0
+  );
 
-  // Animated 7-Key Driving Cycle (mirrors `evaluateDrivingDemoFrame` on `arena.rekart.racing`)
-  const cyclePhase = Math.floor(frame / 18) % 4;
-  const activeKeys = {
-    up: true,
-    left: cyclePhase === 1 || cyclePhase === 2,
-    right: cyclePhase === 3,
-    down: false,
-    shift: cyclePhase === 1,
-    ctrl: cyclePhase === 0 || cyclePhase === 3,
-    exceed: cyclePhase === 2,
-  };
-
-  const isMultiMatch = totalEntrants > 8 || totalMatches > 1;
-  const heroLeadText = isMultiMatch
-    ? `${totalEntrants} 支实时闭环 AI 战队蛇形分组集结 · 统一 8ms (${track.physicsHz || 125}Hz) 确定性竞速物理，多车真实碰撞、尾流与氮气超载全开，共 ${totalMatches} 局硬核决冠。`
-    : `8 台实时闭环 AI 同场混战 · 人类车手同款 7 键操控与 8ms (${track.physicsHz || 125}Hz) 确定性物理步长，严禁背板脚本，全量开放 .ksvx 24 列遥测对拍。`;
-
-  const scanY = 12 + ((frame * 1.6) % 76);
-  const chartReveal = interpolate(frame, [6, Math.round(fps * 1.1)], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const matchFormatSub =
+    totalEntrants === 1
+      ? selfPlayCars && selfPlayCars > 1
+        ? `${selfPlayCars} 车克隆自博弈 · ${track.laps} 圈`
+        : totalMatches > 1
+          ? `共 ${totalMatches} 局赛道实测 · ${track.laps} 圈`
+          : `单人守擂实测 · ${track.laps} 圈`
+      : totalMatches > 1
+        ? `共 ${totalMatches} 局淘汰决胜 · ${track.laps} 圈`
+        : `单局决胜 · ${track.laps} 圈`;
 
   return (
     <AbsoluteFill>
@@ -110,136 +106,89 @@ export const ArenaAct1CallingCard: React.FC<{
         progressNodes={progressNodes}
       />
 
-      {/* Left Full-Density Hero Column (`x = 52..1036`, `y = 110..1044`) */}
+      {/* Left Column (`x = 56..1036`, `width = 980`, `y = 116..1038`): Monumental Essential Match Info */}
       <div
         style={{
           position: "absolute",
-          left: 52,
-          top: 110,
-          width: 984,
-          bottom: 36,
+          left: 56,
+          top: 116,
+          width: 980,
+          bottom: 42,
           display: "flex",
           flexDirection: "column",
-          justifyContent: "space-between",
-          gap: 16,
+          gap: 24,
           zIndex: 35,
         }}
       >
-        {/* Module 1: Hero Masthead, Lead Description & Official Portal Bar */}
+        {/* Top Hero Masthead Card (`flex: 1`) */}
         <div
           style={{
-            backgroundColor: "rgba(255, 255, 255, 0.88)",
-            border: `1px solid ${COLORS.ruleStrong}`,
-            borderTop: `5px solid ${COLORS.cobalt}`,
+            flex: 1,
+            backgroundColor: "rgba(255, 255, 255, 0.92)",
+            border: `1.5px solid ${COLORS.ruleStrong}`,
+            borderTop: `6px solid ${COLORS.cobalt}`,
             boxShadow: ARENA_SHADOWS.card,
-            padding: "22px 28px 24px",
+            padding: "42px 48px",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
             opacity: interpolate(leftIn, [0, 1], [0, 1]),
             transform: `translateY(${interpolate(leftIn, [0, 1], [24, 0]).toFixed(1)}px)`,
           }}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              marginBottom: 14,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "5px 14px",
-                  borderRadius: 999,
-                  backgroundColor: COLORS.emeraldSoft,
-                  border: `1px solid ${COLORS.emeraldBorder}`,
-                  color: COLORS.emeraldInk,
-                  fontFamily: FONTS.mono,
-                  fontWeight: 800,
-                  fontSize: 16,
-                }}
-              >
-                <span
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: "50%",
-                    backgroundColor: COLORS.emerald,
-                  }}
-                />
-                LIVE CLOSED-LOOP AI RACING
-              </span>
-
-              <span
-                style={{
-                  padding: "5px 14px",
-                  borderRadius: 999,
-                  backgroundColor: COLORS.cobaltSoft,
-                  border: `1px solid ${COLORS.cobaltBorder}`,
-                  color: COLORS.cobalt,
-                  fontFamily: FONTS.mono,
-                  fontWeight: 800,
-                  fontSize: 16,
-                }}
-              >
-                {totalEntrants} CONTENDERS · {totalMatches}{" "}
-                {totalMatches > 1 ? "MATCHES" : "MATCH"}
-              </span>
-            </div>
-
-            <span
+          <div>
+            {/* Round / Stage Pill */}
+            <div
               style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 15,
-                letterSpacing: "0.06em",
-                color: COLORS.inkMuted,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 12,
+                padding: "10px 24px",
+                backgroundColor: COLORS.cobaltSoft,
+                border: `1.5px solid ${COLORS.cobaltBorder}`,
+                color: COLORS.cobalt,
+                fontFamily: FONTS.sans,
+                fontWeight: 900,
+                fontSize: 28,
+                letterSpacing: "0.02em",
               }}
             >
-              {event.eyebrow}
-            </span>
+              <span
+                style={{
+                  width: 11,
+                  height: 11,
+                  borderRadius: "50%",
+                  backgroundColor: COLORS.vermilion,
+                }}
+              />
+              {event.roundLabel}
+            </div>
+
+            {/* Monumental Event Title */}
+            <div
+              style={{
+                marginTop: 34,
+                fontFamily: FONTS.sans,
+                fontWeight: 900,
+                fontSize: 162,
+                ...(titleVisualEms > 5.4 ? { fontSize: 132 } : {}),
+                lineHeight: 1.02,
+                letterSpacing: "-0.04em",
+                color: COLORS.ink,
+              }}
+            >
+              {event.title}
+              <ArenaVermilionDot size={28} />
+            </div>
           </div>
 
-          {/* Giant Official Portal Headline + Skewed Vermilion Square */}
-          <div
-            style={{
-              fontFamily: FONTS.sans,
-              fontWeight: 900,
-              fontSize: 114,
-              lineHeight: 1.03,
-              letterSpacing: "-0.038em",
-              color: COLORS.ink,
-            }}
-          >
-            {event.title}
-            <ArenaVermilionDot size={22} />
-          </div>
-
-          {/* Portal `.hero-lead` Narrative Subtitle */}
-          <div
-            style={{
-              marginTop: 14,
-              fontFamily: FONTS.sans,
-              fontWeight: 700,
-              fontSize: 22,
-              lineHeight: 1.44,
-              color: COLORS.inkBody,
-            }}
-          >
-            {heroLeadText}
-          </div>
-
-          {/* Official Website Console Bar + Open Competition Pillars */}
+          {/* Prominent Official Website Console Bar */}
           {siteUrl ? (
             <div
               style={{
-                marginTop: 18,
                 display: "flex",
                 alignItems: "stretch",
-                gap: 12,
+                boxShadow: ARENA_SHADOWS.card,
               }}
             >
               <div
@@ -248,14 +197,14 @@ export const ArenaAct1CallingCard: React.FC<{
                   alignItems: "center",
                   backgroundColor: COLORS.cobalt,
                   color: "#FFFFFF",
-                  padding: "10px 18px",
+                  padding: "18px 28px",
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 19,
-                  boxShadow: ARENA_SHADOWS.cobalt,
+                  fontSize: 26,
+                  letterSpacing: "0.02em",
                 }}
               >
-                官方赛事门户 →
+                赛事官网
               </div>
 
               <div
@@ -263,174 +212,47 @@ export const ArenaAct1CallingCard: React.FC<{
                   flex: 1,
                   display: "flex",
                   alignItems: "center",
-                  justifyContent: "space-between",
                   backgroundColor: COLORS.obsidian,
-                  borderLeft: `4px solid ${COLORS.emerald}`,
-                  padding: "10px 20px",
+                  padding: "18px 32px",
                 }}
               >
                 <span
                   style={{
                     fontFamily: FONTS.mono,
                     fontWeight: 900,
-                    fontSize: 25,
+                    fontSize: 34,
                     color: "#FFFFFF",
                     letterSpacing: "0.01em",
                   }}
                 >
                   {siteUrl}
                 </span>
-                <span
-                  style={{
-                    fontFamily: FONTS.sans,
-                    fontWeight: 800,
-                    fontSize: 16,
-                    color: "#6EE7B7",
-                  }}
-                >
-                  免费开源参赛 · TEE 硬件加密保护
-                </span>
               </div>
             </div>
           ) : null}
         </div>
 
-        {/* Module 2: Portal Closed-Loop Control Pipeline + Live 7-Key Action Deck (`.flow-strip` + `.demo-kbd-card`) */}
+        {/* Bottom Essential Schedule & Scale Row (`height = 296px`) */}
         <div
           style={{
-            backgroundColor: COLORS.ceramic,
-            border: `1px solid ${COLORS.ruleStrong}`,
-            borderLeft: `5px solid ${COLORS.emerald}`,
-            boxShadow: ARENA_SHADOWS.card,
-            padding: "16px 24px",
-            display: "flex",
-            alignItems: "center",
-            gap: 22,
-            opacity: interpolate(archIn, [0, 1], [0, 1]),
-            transform: `translateY(${interpolate(archIn, [0, 1], [22, 0]).toFixed(1)}px)`,
+            height: 296,
+            display: "grid",
+            gridTemplateColumns: "1.08fr 0.92fr",
+            gap: 24,
+            opacity: interpolate(bottomIn, [0, 1], [0, 1]),
+            transform: `translateY(${interpolate(bottomIn, [0, 1], [22, 0]).toFixed(1)}px)`,
           }}
         >
-          {/* Left: 3-Stage Closed-Loop Execution Flow */}
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                marginBottom: 12,
-              }}
-            >
-              <span
-                style={{
-                  fontFamily: FONTS.mono,
-                  fontWeight: 900,
-                  fontSize: 15,
-                  letterSpacing: "0.07em",
-                  color: COLORS.cobalt,
-                }}
-              >
-                LIVE DECISION LOOP // 实时闭环竞技链路
-              </span>
-              <span
-                style={{
-                  backgroundColor: COLORS.studio,
-                  border: `1px solid ${COLORS.ruleStrong}`,
-                  color: COLORS.inkBody,
-                  fontFamily: FONTS.mono,
-                  fontWeight: 800,
-                  fontSize: 14,
-                  padding: "2px 10px",
-                  borderRadius: 999,
-                }}
-              >
-                ZERO TAS
-              </span>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(3, 1fr)",
-                gap: 10,
-              }}
-            >
-              {[
-                {
-                  num: "01",
-                  title: "125Hz 物理感知",
-                  sub: "位姿·速度·邻车尾流",
-                  accent: COLORS.cobalt,
-                },
-                {
-                  num: "02",
-                  title: "断网沙盒推理",
-                  sub: "单车隔离 P99 ≤ 5ms",
-                  accent: COLORS.emerald,
-                },
-                {
-                  num: "03",
-                  title: "同源 7 键回写",
-                  sub: "零和战力 & 晋级结算",
-                  accent: COLORS.vermilion,
-                },
-              ].map((st) => (
-                <div
-                  key={st.num}
-                  style={{
-                    backgroundColor: COLORS.studio,
-                    border: `1px solid ${COLORS.ruleStrong}`,
-                    borderTop: `3px solid ${st.accent}`,
-                    padding: "10px 12px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 14,
-                      color: st.accent,
-                    }}
-                  >
-                    STEP {st.num}
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 3,
-                      fontFamily: FONTS.sans,
-                      fontWeight: 900,
-                      fontSize: 19,
-                      color: COLORS.ink,
-                    }}
-                  >
-                    {st.title}
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 2,
-                      fontFamily: FONTS.sans,
-                      fontWeight: 600,
-                      fontSize: 14,
-                      color: COLORS.inkMuted,
-                    }}
-                  >
-                    {st.sub}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Right: Official 7-Key Action Space Deck (`.demo-kbd-card` from `arena/portal/app.js`) */}
+          {/* Match Date & Broadcast Time Block */}
           <div
             style={{
-              width: 332,
-              flexShrink: 0,
               backgroundColor: COLORS.obsidian,
-              borderTop: `3px solid ${COLORS.cobalt}`,
-              padding: "12px 16px",
+              borderTop: `6px solid ${COLORS.cobalt}`,
+              boxShadow: ARENA_SHADOWS.obsidian,
+              padding: "28px 36px",
               display: "flex",
               flexDirection: "column",
-              gap: 10,
+              justifyContent: "space-between",
             }}
           >
             <div
@@ -440,336 +262,158 @@ export const ArenaAct1CallingCard: React.FC<{
                 justifyContent: "space-between",
               }}
             >
-              <span
-                style={{
-                  fontFamily: FONTS.mono,
-                  fontWeight: 800,
-                  fontSize: 14,
-                  letterSpacing: "0.06em",
-                  color: "#93C5FD",
-                }}
-              >
-                7-KEY ACTION SPACE
-              </span>
               <span
                 style={{
                   fontFamily: FONTS.sans,
                   fontWeight: 800,
-                  fontSize: 13,
-                  color: "#6EE7B7",
+                  fontSize: 24,
+                  color: "#93C5FD",
                 }}
               >
-                人机同源 7 键
+                {year ? `${year} · 比赛时间` : "比赛时间"}
+              </span>
+
+              <span
+                style={{
+                  backgroundColor: COLORS.cobalt,
+                  color: "#FFFFFF",
+                  padding: "6px 18px",
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 26,
+                  letterSpacing: "0.06em",
+                }}
+              >
+                {event.dayOfWeek}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 108,
+                  lineHeight: 0.92,
+                  letterSpacing: "-0.04em",
+                  color: "#FFFFFF",
+                }}
+              >
+                {month}
+              </span>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 88,
+                  lineHeight: 0.92,
+                  color: COLORS.sky,
+                  margin: "0 4px",
+                }}
+              >
+                /
+              </span>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 112,
+                  lineHeight: 0.92,
+                  letterSpacing: "-0.04em",
+                  color: "#FFFFFF",
+                }}
+              >
+                {day}
               </span>
             </div>
 
             <div
               style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
+                fontFamily: FONTS.mono,
+                fontWeight: 800,
+                fontSize: 30,
+                color: "#E2E8F0",
+                letterSpacing: "0.03em",
               }}
             >
-              {/* Left Modifiers: SHIFT / CTRL / X */}
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
-                <div
-                  style={{
-                    backgroundColor: activeKeys.shift
-                      ? COLORS.cobalt
-                      : COLORS.obsidian2,
-                    border: `1px solid ${
-                      activeKeys.shift ? "#93C5FD" : COLORS.ruleDarkStrong
-                    }`,
-                    padding: "5px 10px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 14,
-                      color: "#FFFFFF",
-                    }}
-                  >
-                    SHIFT
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 700,
-                      fontSize: 13,
-                      color: activeKeys.shift ? "#FFFFFF" : "#94A3B8",
-                    }}
-                  >
-                    漂移
-                  </span>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                  <div
-                    style={{
-                      backgroundColor: activeKeys.ctrl
-                        ? COLORS.vermilion
-                        : COLORS.obsidian2,
-                      border: `1px solid ${
-                        activeKeys.ctrl ? "#FCA5A5" : COLORS.ruleDarkStrong
-                      }`,
-                      padding: "5px 8px",
-                      textAlign: "center",
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 13,
-                      color: "#FFFFFF",
-                    }}
-                  >
-                    CTRL 氮
-                  </div>
-                  <div
-                    style={{
-                      backgroundColor: activeKeys.exceed
-                        ? COLORS.emerald
-                        : COLORS.obsidian2,
-                      border: `1px solid ${
-                        activeKeys.exceed ? "#A7F3D0" : COLORS.ruleDarkStrong
-                      }`,
-                      padding: "5px 8px",
-                      textAlign: "center",
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 13,
-                      color: "#FFFFFF",
-                    }}
-                  >
-                    X 超载
-                  </div>
-                </div>
-              </div>
-
-              {/* Right Arrow Cluster: ↑ ← ↓ → */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, 38px)",
-                  gridTemplateRows: "repeat(2, 34px)",
-                  gap: 5,
-                }}
-              >
-                <div />
-                <div
-                  style={{
-                    backgroundColor: activeKeys.up
-                      ? COLORS.cobalt
-                      : COLORS.obsidian2,
-                    border: `1px solid ${
-                      activeKeys.up ? "#93C5FD" : COLORS.ruleDarkStrong
-                    }`,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontFamily: FONTS.mono,
-                    fontWeight: 900,
-                    fontSize: 17,
-                    color: "#FFFFFF",
-                  }}
-                >
-                  ↑
-                </div>
-                <div />
-                {(
-                  [
-                    ["←", activeKeys.left],
-                    ["↓", activeKeys.down],
-                    ["→", activeKeys.right],
-                  ] as const
-                ).map(([arrow, on]) => (
-                  <div
-                    key={arrow}
-                    style={{
-                      backgroundColor: on ? COLORS.cobalt : COLORS.obsidian2,
-                      border: `1px solid ${
-                        on ? "#93C5FD" : COLORS.ruleDarkStrong
-                      }`,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 17,
-                      color: "#FFFFFF",
-                    }}
-                  >
-                    {arrow}
-                  </div>
-                ))}
-              </div>
+              {event.timeOfDay}
             </div>
           </div>
-        </div>
 
-        {/* Module 3: 4-Card Telemetry Spec Grid + Official 6-Tier Ladder Bar */}
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 12,
-            opacity: interpolate(metricsIn, [0, 1], [0, 1]),
-            transform: `translateY(${interpolate(metricsIn, [0, 1], [20, 0]).toFixed(1)}px)`,
-          }}
-        >
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(4, 1fr)",
-              gap: 14,
-            }}
-          >
-            {[
-              {
-                code: "PHYSICS CORE",
-                value: `8ms / ${track.physicsHz || 125}Hz`,
-                desc: "确定性竞速物理步长",
-                accent: COLORS.cobalt,
-              },
-              {
-                code: "SIM THROUGHPUT",
-                value: "200,000×",
-                desc: "单机极速无头并行训车",
-                accent: COLORS.emerald,
-              },
-              {
-                code: "TRACK CATALOG",
-                value: "141 张",
-                desc: "官方竞速图池与热门榜",
-                accent: COLORS.vermilion,
-              },
-              {
-                code: "OPEN AUDIT",
-                value: ".KSVX 24列",
-                desc: "逐帧位姿与按键可验证",
-                accent: COLORS.amber,
-              },
-            ].map((m) => (
-              <div
-                key={m.code}
-                style={{
-                  backgroundColor: COLORS.ceramic,
-                  border: `1px solid ${COLORS.ruleStrong}`,
-                  borderTop: `4px solid ${m.accent}`,
-                  padding: "14px 16px",
-                  boxShadow: ARENA_SHADOWS.card,
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 13,
-                    letterSpacing: "0.07em",
-                    color: COLORS.inkMuted,
-                  }}
-                >
-                  {m.code}
-                </div>
-                <div
-                  style={{
-                    marginTop: 5,
-                    fontFamily: FONTS.mono,
-                    fontWeight: 900,
-                    fontSize: 27,
-                    letterSpacing: "-0.02em",
-                    color: COLORS.ink,
-                  }}
-                >
-                  {m.value}
-                </div>
-                <div
-                  style={{
-                    marginTop: 4,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 700,
-                    fontSize: 16,
-                    color: COLORS.inkBody,
-                  }}
-                >
-                  {m.desc}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Official 6-Tier Ladder Strip (`.tier-ladder-card` from `arena/portal/app.js`) */}
+          {/* Contender Scale & Laps Block */}
           <div
             style={{
               backgroundColor: COLORS.ceramic,
-              border: `1px solid ${COLORS.ruleStrong}`,
-              padding: "10px 20px",
+              border: `1.5px solid ${COLORS.ruleStrong}`,
+              borderTop: `6px solid ${COLORS.emerald}`,
               boxShadow: ARENA_SHADOWS.card,
+              padding: "28px 36px",
               display: "flex",
-              alignItems: "center",
+              flexDirection: "column",
               justifyContent: "space-between",
             }}
           >
-            <span
+            <div
               style={{
-                fontFamily: FONTS.mono,
+                fontFamily: FONTS.sans,
                 fontWeight: 800,
-                fontSize: 15,
-                letterSpacing: "0.06em",
+                fontSize: 24,
+                color: COLORS.emeraldInk,
+              }}
+            >
+              参赛规模
+            </div>
+
+            <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+              <span
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 108,
+                  lineHeight: 0.92,
+                  letterSpacing: "-0.04em",
+                  color: COLORS.ink,
+                }}
+              >
+                {totalEntrants}
+              </span>
+              <span
+                style={{
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 40,
+                  color: COLORS.ink,
+                }}
+              >
+                名选手
+              </span>
+            </div>
+
+            <div
+              style={{
+                fontFamily: FONTS.sans,
+                fontWeight: 800,
+                fontSize: 28,
                 color: COLORS.inkBody,
               }}
             >
-              OFFICIAL TIERS // 六档段位与 1500 零和战力分
-            </span>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              {OFFICIAL_TIER_LADDER.map((tier) => (
-                <span
-                  key={tier.id}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "4px 12px",
-                    borderRadius: 999,
-                    backgroundColor: COLORS.studio,
-                    border: `1px solid ${COLORS.ruleStrong}`,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 800,
-                    fontSize: 15,
-                    color: COLORS.ink,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      backgroundColor: tier.color,
-                    }}
-                  />
-                  {tier.label}
-                </span>
-              ))}
+              {matchFormatSub}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Right Column: Anodized Obsidian `.workbench-shell` 2D Circuit + Telemetry Console (`x = 1062..1868`) */}
+      {/* Right Column (`x = 1068..1864`, `width = 796`, `y = 116..1038`): Large Track Title + Full-Height 2D Map */}
       <div
         style={{
           position: "absolute",
-          right: 52,
-          top: 110,
-          width: 806,
-          bottom: 36,
+          right: 56,
+          top: 116,
+          width: 796,
+          bottom: 42,
           backgroundColor: COLORS.obsidian,
           border: "1px solid rgba(5, 9, 20, 0.32)",
-          borderTop: `5px solid ${COLORS.cobalt}`,
+          borderTop: `6px solid ${COLORS.cobalt}`,
           boxShadow: ARENA_SHADOWS.obsidian,
           display: "flex",
           flexDirection: "column",
@@ -778,116 +422,85 @@ export const ArenaAct1CallingCard: React.FC<{
           transform: `translateX(${interpolate(rightIn, [0, 1], [64, 0]).toFixed(1)}px)`,
         }}
       >
-        {/* Workbench Topbar */}
+        {/* Clean Large Track Header */}
         <div
           style={{
-            padding: "14px 24px",
+            padding: "28px 34px 24px",
             backgroundColor: COLORS.obsidian2,
             borderBottom: `1px solid ${COLORS.ruleDarkStrong}`,
             display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span
-              style={{
-                width: 10,
-                height: 10,
-                backgroundColor: COLORS.cobalt,
-                display: "inline-block",
-              }}
-            />
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 18,
-                letterSpacing: "0.06em",
-                color: "#93C5FD",
-              }}
-            >
-              WORKBENCH // TARGET CIRCUIT · {track.id}
-            </span>
-          </div>
-
-          <span
-            style={{
-              backgroundColor: "rgba(0, 196, 122, 0.16)",
-              border: "1px solid rgba(52, 211, 153, 0.38)",
-              color: "#6EE7B7",
-              fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 15,
-              padding: "4px 12px",
-            }}
-          >
-            ● .1S PURE-VECTOR 2D
-          </span>
-        </div>
-
-        {/* Track Title & Circuit Spec Row */}
-        <div
-          style={{
-            padding: "18px 24px 14px",
-            borderBottom: `1px solid ${COLORS.ruleDark}`,
-            display: "flex",
             alignItems: "flex-end",
             justifyContent: "space-between",
-            gap: 16,
+            gap: 20,
           }}
         >
           <div>
             <div
               style={{
                 fontFamily: FONTS.sans,
+                fontWeight: 800,
+                fontSize: 22,
+                color: "#93C5FD",
+                marginBottom: 8,
+              }}
+            >
+              比赛赛道
+            </div>
+            <div
+              style={{
+                fontFamily: FONTS.sans,
                 fontWeight: 900,
-                fontSize: 46,
-                lineHeight: 1.08,
+                fontSize: 58,
+                lineHeight: 1.06,
                 color: "#FFFFFF",
               }}
             >
               {track.name}
             </div>
-            <div
-              style={{
-                marginTop: 6,
-                fontFamily: FONTS.mono,
-                fontWeight: 700,
-                fontSize: 16,
-                letterSpacing: "0.05em",
-                color: "#94A3B8",
-              }}
-            >
-              {track.subName || track.id.toUpperCase()} ·{" "}
-              {track.theme || "OFFICIAL SPEED CIRCUIT"}
-            </div>
+            {track.subName ? (
+              <div
+                style={{
+                  marginTop: 8,
+                  fontFamily: FONTS.mono,
+                  fontWeight: 700,
+                  fontSize: 19,
+                  letterSpacing: "0.06em",
+                  color: "#94A3B8",
+                }}
+              >
+                {track.subName}
+              </div>
+            ) : null}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-end",
+              gap: 10,
+              flexShrink: 0,
+            }}
+          >
             <span
               style={{
-                backgroundColor: "rgba(0, 68, 255, 0.28)",
-                border: `1px solid ${COLORS.cobalt}`,
+                backgroundColor: COLORS.cobalt,
                 color: "#FFFFFF",
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 19,
-                padding: "6px 14px",
+                fontFamily: FONTS.sans,
+                fontWeight: 900,
+                fontSize: 28,
+                padding: "8px 22px",
               }}
             >
-              {track.laps} LAPS
+              {track.laps} 圈
             </span>
             <span
               style={{
-                backgroundColor: "rgba(255, 255, 255, 0.08)",
-                border: `1px solid ${COLORS.ruleDarkStrong}`,
                 color: COLORS.amber,
                 fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 19,
-                padding: "6px 14px",
-                letterSpacing: "0.06em",
+                fontWeight: 900,
+                fontSize: 26,
+                letterSpacing: "0.08em",
               }}
             >
               {"★".repeat(starsCount)}
@@ -895,7 +508,7 @@ export const ArenaAct1CallingCard: React.FC<{
           </div>
         </div>
 
-        {/* Pure-Vector 2D Top-Down Spline Viewport with HUD Telemetry Overlays */}
+        {/* Full-Height Pure-Vector 2D Top-Down Track Map */}
         <div
           style={{
             flex: 1,
@@ -903,224 +516,18 @@ export const ArenaAct1CallingCard: React.FC<{
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px 24px",
+            padding: 28,
             overflow: "hidden",
           }}
         >
-          {/* Subtle animated radar scanline */}
-          <div
-            style={{
-              position: "absolute",
-              left: 0,
-              right: 0,
-              top: `${scanY}%`,
-              height: 2,
-              background:
-                "linear-gradient(90deg, transparent 0%, rgba(56, 189, 248, 0.28) 50%, transparent 100%)",
-              pointerEvents: "none",
-            }}
-          />
-
-          {/* Top-Left & Bottom-Right HUD Telemetry Tags */}
-          <div
-            style={{
-              position: "absolute",
-              top: 14,
-              left: 20,
-              fontFamily: FONTS.mono,
-              fontWeight: 700,
-              fontSize: 14,
-              color: "#64748B",
-              letterSpacing: "0.06em",
-            }}
-          >
-            SPLINE ΔS = 2.00M · OVERPASS Z-SORTED
-          </div>
-          <div
-            style={{
-              position: "absolute",
-              bottom: 12,
-              right: 20,
-              fontFamily: FONTS.mono,
-              fontWeight: 700,
-              fontSize: 14,
-              color: "#6EE7B7",
-              letterSpacing: "0.06em",
-            }}
-          >
-            COLLISION + SLIPSTREAM + EXCEED: ON
-          </div>
-
           <Img
             src={resolveAssetSrc(minimapSrc)}
             style={{
-              width: "94%",
-              height: "94%",
+              width: "96%",
+              height: "96%",
               objectFit: "contain",
             }}
           />
-        </div>
-
-        {/* Docked Bottom Workbench Telemetry Curve & Observation Sampler Chips (mirrors `renderWorkbenchChartSvg` in `app.js`) */}
-        <div
-          style={{
-            height: 212,
-            backgroundColor: COLORS.obsidian2,
-            borderTop: `1px solid ${COLORS.ruleDarkStrong}`,
-            padding: "14px 24px 16px",
-            display: "flex",
-            flexDirection: "column",
-            justifyContent: "space-between",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span
-                style={{
-                  backgroundColor: "rgba(0, 68, 255, 0.24)",
-                  border: `1px solid ${COLORS.cobalt}`,
-                  color: "#93C5FD",
-                  fontFamily: FONTS.mono,
-                  fontWeight: 800,
-                  fontSize: 13,
-                  padding: "2px 9px",
-                }}
-              >
-                TELEMETRY STREAM
-              </span>
-              <span
-                style={{
-                  fontFamily: FONTS.sans,
-                  fontWeight: 800,
-                  fontSize: 16,
-                  color: "#E2E8F0",
-                }}
-              >
-                实时观测特征与速度/集气曲线
-              </span>
-            </div>
-
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 15,
-                color: "#38BDF8",
-              }}
-            >
-              PEAK ~268 KM/H · 125HZ
-            </span>
-          </div>
-
-          {/* SVG Dual Telemetry Waveform */}
-          <svg
-            viewBox="0 0 756 96"
-            width="100%"
-            height="96"
-            fill="none"
-            style={{ display: "block" }}
-          >
-            <line
-              x1="0"
-              y1="22"
-              x2="756"
-              y2="22"
-              stroke="rgba(255,255,255,0.08)"
-              strokeDasharray="5 5"
-            />
-            <line
-              x1="0"
-              y1="54"
-              x2="756"
-              y2="54"
-              stroke="rgba(255,255,255,0.08)"
-              strokeDasharray="5 5"
-            />
-            <line
-              x1="0"
-              y1="86"
-              x2="756"
-              y2="86"
-              stroke="rgba(255,255,255,0.14)"
-            />
-            <defs>
-              <linearGradient id="arena-wb-emerald" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#00C47A" stopOpacity="0.32" />
-                <stop offset="100%" stopColor="#00C47A" stopOpacity="0.02" />
-              </linearGradient>
-              <clipPath id="arena-wb-clip">
-                <rect
-                  x="0"
-                  y="0"
-                  width={Math.round(756 * chartReveal)}
-                  height="96"
-                />
-              </clipPath>
-            </defs>
-            <g clipPath="url(#arena-wb-clip)">
-              <path
-                d="M 4 82 C 78 76, 132 58, 206 48 C 282 38, 344 52, 424 32 C 508 14, 612 22, 748 12 L 748 86 L 4 86 Z"
-                fill="url(#arena-wb-emerald)"
-              />
-              <path
-                d="M 4 82 C 78 76, 132 58, 206 48 C 282 38, 344 52, 424 32 C 508 14, 612 22, 748 12"
-                stroke="#00C47A"
-                strokeWidth="3"
-                strokeLinecap="round"
-              />
-              <path
-                d="M 4 76 C 92 70, 168 62, 248 56 C 334 49, 430 42, 536 30 C 622 22, 690 26, 748 20"
-                stroke="#38BDF8"
-                strokeWidth="2.2"
-                strokeDasharray="7 5"
-                strokeLinecap="round"
-              />
-              <circle
-                cx="748"
-                cy="12"
-                r="4.5"
-                fill="#00C47A"
-                stroke="#050914"
-                strokeWidth="2"
-              />
-            </g>
-          </svg>
-
-          {/* Portal Observation Sampler Chips */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {[
-              { label: "赛道中心线进度", active: true },
-              { label: "1D-LiDAR 边界射线", active: true },
-              { label: "前方路点曲率", active: false },
-              { label: "8车碰撞/尾流感知", active: true },
-            ].map((chip) => (
-              <span
-                key={chip.label}
-                style={{
-                  padding: "4px 12px",
-                  borderRadius: 999,
-                  backgroundColor: chip.active
-                    ? "rgba(0, 68, 255, 0.24)"
-                    : "rgba(255, 255, 255, 0.05)",
-                  border: `1px solid ${
-                    chip.active ? COLORS.cobalt : COLORS.ruleDarkStrong
-                  }`,
-                  fontFamily: FONTS.sans,
-                  fontWeight: 700,
-                  fontSize: 14,
-                  color: chip.active ? "#DBEAFE" : "#94A3B8",
-                }}
-              >
-                {chip.label}
-              </span>
-            ))}
-          </div>
         </div>
       </div>
     </AbsoluteFill>
@@ -1128,7 +535,8 @@ export const ArenaAct1CallingCard: React.FC<{
 };
 
 /**
- * Act 2 (Official Arena Portal Style): Architectural 2x2 Rule Cards + Neat 2-Char-Per-Row "赛制法则".
+ * Act 2 (Official Arena Portal Style): Bold, High-Legibility 2x2 Rule Cards
+ * + Full-Height Left Intro Slab with Neat 2-Char-Per-Row "赛制 / 法则" & Fluent Chinese Prose.
  */
 export const ArenaAct2FormatRules: React.FC<{
   format: P5FormatInfo;
@@ -1148,7 +556,37 @@ export const ArenaAct2FormatRules: React.FC<{
   const isFourCjk =
     Array.from(cleanHeading).length === 4 && !/^[\x20-\x7E]+$/.test(cleanHeading);
   const headingChars = Array.from(cleanHeading);
-  const ruleAccents = [COLORS.cobalt, COLORS.vermilion, COLORS.emerald, COLORS.amber];
+  const leadSummary = String(
+    format.leadSummary ||
+      "所有参赛选手在统一物理环境中同场竞速，全程以完赛成绩公开裁决名次。"
+  ).trim();
+
+  const ruleThemes = [
+    {
+      accent: COLORS.cobalt,
+      pillBg: COLORS.cobaltSoft,
+      pillBorder: COLORS.cobaltBorder,
+      pillFg: COLORS.cobalt,
+    },
+    {
+      accent: COLORS.vermilion,
+      pillBg: COLORS.vermilionSoft,
+      pillBorder: COLORS.vermilionBorder,
+      pillFg: COLORS.vermilion,
+    },
+    {
+      accent: COLORS.emerald,
+      pillBg: COLORS.emeraldSoft,
+      pillBorder: COLORS.emeraldBorder,
+      pillFg: COLORS.emeraldInk,
+    },
+    {
+      accent: COLORS.amber,
+      pillBg: "rgba(245, 158, 11, 0.16)",
+      pillBorder: "rgba(217, 119, 6, 0.44)",
+      pillFg: "#B45309",
+    },
+  ];
 
   return (
     <AbsoluteFill>
@@ -1159,14 +597,18 @@ export const ArenaAct2FormatRules: React.FC<{
         progressNodes={progressNodes}
       />
 
-      {/* Left `.page-intro` Section Intro Column (`x = 56..556`) */}
+      {/* Left Full-Height Intro Card (`x = 52..526`, `width = 474`, `y = 112..1044`) */}
       <div
         style={{
           position: "absolute",
-          left: 56,
-          top: 146,
-          width: 496,
-          bottom: 96,
+          left: 52,
+          top: 112,
+          width: 474,
+          bottom: 36,
+          backgroundColor: "rgba(255, 255, 255, 0.94)",
+          border: `1.5px solid ${COLORS.ruleStrong}`,
+          borderTop: `6px solid ${COLORS.cobalt}`,
+          boxShadow: ARENA_SHADOWS.card,
           display: "flex",
           flexDirection: "column",
           justifyContent: "space-between",
@@ -1175,15 +617,21 @@ export const ArenaAct2FormatRules: React.FC<{
           transform: `translateX(${interpolate(introIn, [0, 1], [-36, 0]).toFixed(1)}px)`,
         }}
       >
-        <div>
+        <div style={{ padding: "36px 38px 24px" }}>
           <div
             style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "7px 18px",
+              backgroundColor: COLORS.cobaltSoft,
+              border: `1.5px solid ${COLORS.cobaltBorder}`,
               fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 19,
-              letterSpacing: "0.08em",
+              fontWeight: 900,
+              fontSize: 20,
+              letterSpacing: "0.06em",
               color: COLORS.cobalt,
-              marginBottom: 18,
+              marginBottom: 24,
             }}
           >
             02 // {format.subheading}
@@ -1195,8 +643,8 @@ export const ArenaAct2FormatRules: React.FC<{
               style={{
                 fontFamily: FONTS.sans,
                 fontWeight: 900,
-                fontSize: 132,
-                lineHeight: 1.06,
+                fontSize: 156,
+                lineHeight: 1.03,
                 letterSpacing: "-0.02em",
                 color: COLORS.ink,
               }}
@@ -1204,7 +652,7 @@ export const ArenaAct2FormatRules: React.FC<{
               <div>{headingChars.slice(0, 2).join("")}</div>
               <div>
                 {headingChars.slice(2, 4).join("")}
-                <ArenaVermilionDot size={24} />
+                <ArenaVermilionDot size={28} />
               </div>
             </div>
           ) : (
@@ -1212,81 +660,85 @@ export const ArenaAct2FormatRules: React.FC<{
               style={{
                 fontFamily: FONTS.sans,
                 fontWeight: 900,
-                fontSize: 102,
+                fontSize: 112,
                 lineHeight: 1.06,
                 letterSpacing: "-0.03em",
                 color: COLORS.ink,
               }}
             >
               {cleanHeading}
-              <ArenaVermilionDot size={22} />
+              <ArenaVermilionDot size={24} />
             </div>
           )}
 
           <div
             style={{
-              marginTop: 26,
-              display: "inline-block",
-              backgroundColor: COLORS.cobaltSoft,
-              border: `1.5px solid ${COLORS.cobaltBorder}`,
-              color: COLORS.cobalt,
-              padding: "10px 20px",
-              fontFamily: FONTS.mono,
+              width: 96,
+              height: 4,
+              backgroundColor: COLORS.cobalt,
+              marginTop: 28,
+              marginBottom: 24,
+            }}
+          />
+
+          {/* Large, Fluent Overview Paragraph Filling Left Column Cleanly */}
+          <div
+            style={{
+              fontFamily: FONTS.sans,
+              fontWeight: 700,
+              fontSize: 30,
+              lineHeight: 1.56,
+              color: COLORS.inkBody,
+            }}
+          >
+            {leadSummary}
+          </div>
+        </div>
+
+        <div
+          style={{
+            backgroundColor: COLORS.obsidian,
+            borderTop: `5px solid ${COLORS.cobalt}`,
+            padding: "26px 38px",
+          }}
+        >
+          <div
+            style={{
+              fontFamily: FONTS.sans,
               fontWeight: 800,
-              fontSize: 20,
+              fontSize: 19,
+              color: "#93C5FD",
+              marginBottom: 8,
+            }}
+          >
+            本场竞赛模式
+          </div>
+          <div
+            style={{
+              fontFamily: FONTS.sans,
+              fontWeight: 900,
+              fontSize: 30,
+              color: "#FFFFFF",
+              letterSpacing: "0.01em",
             }}
           >
             {format.boardBadge}
           </div>
         </div>
-
-        {/* Obsidian Fair-Play & Determinism Assurance Console */}
-        <div
-          style={{
-            backgroundColor: COLORS.obsidian,
-            borderTop: `4px solid ${COLORS.emerald}`,
-            padding: "22px 26px",
-            boxShadow: ARENA_SHADOWS.obsidian,
-          }}
-        >
-          <div
-            style={{
-              fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 16,
-              letterSpacing: "0.08em",
-              color: "#6EE7B7",
-            }}
-          >
-            VERIFIED FAIR PLAY · 公平性技术保障
-          </div>
-          <div
-            style={{
-              marginTop: 8,
-              fontFamily: FONTS.sans,
-              fontWeight: 700,
-              fontSize: 21,
-              lineHeight: 1.45,
-              color: "#E2E8F0",
-            }}
-          >
-            全员共享确定性物理内核与公开 .ksvx 遥测验证，零背板脚本、零信息泄露。
-          </div>
-        </div>
       </div>
 
-      {/* Right 2x2 Architectural Rule Cards (`x = 592..1864`) */}
+      {/* Right 2x2 Architectural Rule Cards (`x = 550..1868`, `y = 112..1044`) */}
       <div
         style={{
           position: "absolute",
-          left: 592,
-          right: 56,
-          top: 146,
-          bottom: 96,
+          left: 550,
+          right: 52,
+          top: 112,
+          bottom: 36,
           display: "grid",
           gridTemplateColumns: "1fr 1fr",
           gridTemplateRows: "1fr 1fr",
-          gap: 24,
+          gap: 22,
           zIndex: 35,
         }}
       >
@@ -1296,17 +748,17 @@ export const ArenaAct2FormatRules: React.FC<{
             fps,
             config: SPRING_POP,
           });
-          const accent = ruleAccents[idx % ruleAccents.length];
+          const theme = ruleThemes[idx % ruleThemes.length];
 
           return (
             <div
               key={rule.code || idx}
               style={{
                 backgroundColor: COLORS.ceramic,
-                border: `1px solid ${COLORS.ruleStrong}`,
-                borderTop: `5px solid ${accent}`,
+                border: `1.5px solid ${COLORS.ruleStrong}`,
+                borderTop: `6px solid ${theme.accent}`,
                 boxShadow: ARENA_SHADOWS.card,
-                padding: "30px 34px",
+                padding: "30px 38px",
                 display: "flex",
                 flexDirection: "column",
                 justifyContent: "space-between",
@@ -1319,6 +771,8 @@ export const ArenaAct2FormatRules: React.FC<{
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
+                  paddingBottom: 18,
+                  borderBottom: `1.5px solid ${COLORS.rule}`,
                 }}
               >
                 <span
@@ -1326,9 +780,9 @@ export const ArenaAct2FormatRules: React.FC<{
                     fontFamily: FONTS.mono,
                     fontStyle: "italic",
                     fontWeight: 900,
-                    fontSize: 44,
-                    lineHeight: 1,
-                    color: accent,
+                    fontSize: 62,
+                    lineHeight: 0.95,
+                    color: theme.accent,
                   }}
                 >
                   {rule.code}
@@ -1336,27 +790,36 @@ export const ArenaAct2FormatRules: React.FC<{
 
                 <span
                   style={{
-                    backgroundColor: COLORS.studio,
-                    border: `1px solid ${COLORS.ruleStrong}`,
-                    color: COLORS.ink,
-                    padding: "6px 16px",
+                    backgroundColor: theme.pillBg,
+                    border: `1.5px solid ${theme.pillBorder}`,
+                    color: theme.pillFg,
+                    padding: "7px 20px",
                     borderRadius: 999,
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 18,
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: 23,
                   }}
                 >
                   {rule.badge}
                 </span>
               </div>
 
-              <div>
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "center",
+                  gap: 16,
+                  paddingTop: 10,
+                }}
+              >
                 <div
                   style={{
                     fontFamily: FONTS.sans,
                     fontWeight: 900,
-                    fontSize: 38,
-                    lineHeight: 1.18,
+                    fontSize: 48,
+                    lineHeight: 1.15,
                     letterSpacing: "-0.02em",
                     color: COLORS.ink,
                   }}
@@ -1365,11 +828,10 @@ export const ArenaAct2FormatRules: React.FC<{
                 </div>
                 <div
                   style={{
-                    marginTop: 12,
                     fontFamily: FONTS.sans,
-                    fontWeight: 600,
-                    fontSize: 22,
-                    lineHeight: 1.45,
+                    fontWeight: 700,
+                    fontSize: 30,
+                    lineHeight: 1.52,
                     color: COLORS.inkBody,
                   }}
                 >
@@ -1379,37 +841,6 @@ export const ArenaAct2FormatRules: React.FC<{
             </div>
           );
         })}
-      </div>
-
-      {/* Bottom Clean Telemetry Ticker Bar */}
-      <div
-        style={{
-          position: "absolute",
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: 52,
-          backgroundColor: COLORS.obsidian,
-          borderTop: `2px solid ${COLORS.cobalt}`,
-          padding: "0 56px",
-          display: "flex",
-          alignItems: "center",
-          zIndex: 40,
-          overflow: "hidden",
-        }}
-      >
-        <div
-          style={{
-            fontFamily: FONTS.mono,
-            fontWeight: 800,
-            fontSize: 17,
-            letterSpacing: "0.08em",
-            color: "#93C5FD",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {format.footerTicker}
-        </div>
       </div>
     </AbsoluteFill>
   );
@@ -1437,7 +868,7 @@ export const ArenaOverviewBracketScene: React.FC<{
       <ArenaStudioBackground variant="ceramic" />
       <ArenaTopbar
         event={event}
-        stageBadge={`${totalEntrants} 强蛇形分组总览 · TOURNAMENT BRACKET`}
+        stageBadge={`${totalEntrants} 强蛇形分组总览`}
         subBadge={`共 ${totalMatches} 局决胜`}
       />
 
@@ -1454,7 +885,7 @@ export const ArenaOverviewBracketScene: React.FC<{
           zIndex: 35,
         }}
       >
-        {/* Left Adaptive 2/3/4-Group `.lb-stage` Ceramic Cards (Kart labels omitted -> large entrant names!) */}
+        {/* Left Adaptive 2/3/4-Group Ceramic Cards (Kart labels omitted -> large entrant names!) */}
         <div
           style={{
             flex: 1,
@@ -1656,7 +1087,7 @@ export const ArenaOverviewBracketScene: React.FC<{
                 color: "#94A3B8",
               }}
             >
-              各初赛组优胜者直接锁定总决赛发车位，最终一局定总冠军。
+              各初赛组优胜者直接锁定总决赛发车位，最终一局决出总冠军。
             </div>
           </div>
 
@@ -1725,13 +1156,13 @@ export const ArenaOverviewBracketScene: React.FC<{
               border: `1px solid ${COLORS.cobalt}`,
               padding: "12px 16px",
               textAlign: "center",
-              fontFamily: FONTS.mono,
+              fontFamily: FONTS.sans,
               fontWeight: 800,
-              fontSize: 18,
+              fontSize: 19,
               color: "#FFFFFF",
             }}
           >
-            {totalEntrants} ENTRANTS · {totalMatches} MATCHES
+            {totalEntrants} 名选手 · 共 {totalMatches} 局
           </div>
         </div>
       </div>
@@ -1740,9 +1171,829 @@ export const ArenaOverviewBracketScene: React.FC<{
 };
 
 /**
- * Contender Starting Grid Wave (`1..4` cars per wave, `4.4s–4.8s` hold).
- * Displays Chinese kart names + raw ID (`光明骑士 迅 (whiteknightxun)`), division/step pills,
- * qualifier origin badges (`A组 #1`), tier chips, and pre-race telemetry/ratings.
+ * Scheme B — Master Opener Act 3 (`ArenaScheduleSpotlightScene`):
+ * Replaces the redundant 32-name plain-text dump with high-value tournament intelligence:
+ *   - Top Band (`height = 492px`): Full Chronological Match & 2D Circuit Roadmap (`Match 1..M`)
+ *     with pure-vector 2D Track Maps, Track Names, Laps, Difficulty Stars, Advancement Rule,
+ *     and Group Average Rating.
+ *   - Bottom-Left (`width = 496px`): Official 6-Tier Field Strength Distribution (`王者`..`青铜`).
+ *   - Bottom-Right (`flex: 1`): Group-Headlining #1 Seeds (`SEED #01..#04`) in 3D Seated-Character
+ *     + Painted-Kart Studio Showcase Pods.
+ */
+export const ArenaScheduleSpotlightScene: React.FC<{
+  matchSchedule: P5TournamentMatchScheduleItem[];
+  tierDistribution: P5TournamentTierCountItem[];
+  topSeeds: P5TournamentTopSeedItem[];
+  totalEntrants: number;
+  finalistCount: number;
+  totalMatches: number;
+  avgRating?: number;
+  event: P5EventInfo;
+}> = ({
+  matchSchedule,
+  tierDistribution,
+  topSeeds,
+  totalEntrants,
+  finalistCount,
+  totalMatches,
+  avgRating,
+  event,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+
+  const matches = matchSchedule.slice(0, 5);
+  const mCount = Math.max(1, matches.length);
+  const tiers = tierDistribution.slice(0, 6);
+  const maxTierCount = Math.max(1, ...tiers.map((t) => t.count));
+  const seeds = topSeeds.slice(0, 4);
+  const sCount = Math.max(1, seeds.length);
+
+  const tierPanelIn = spring({
+    frame: frame - Math.round(fps * 0.16),
+    fps,
+    config: SPRING_SNAPPY,
+  });
+  const seedPanelIn = spring({
+    frame: frame - Math.round(fps * 0.22),
+    fps,
+    config: SPRING_SNAPPY,
+  });
+
+  const groupAccents = [COLORS.cobalt, COLORS.ink, COLORS.emerald, "#0284C7"];
+
+  return (
+    <AbsoluteFill>
+      <ArenaStudioBackground variant="ceramic" />
+      <ArenaTopbar
+        event={event}
+        stageBadge={`全赛程赛道与种子巡礼 · 共 ${totalMatches} 局`}
+        subBadge={`${totalEntrants} 强 → ${finalistCount} 人总决赛`}
+      />
+
+      <div
+        style={{
+          position: "absolute",
+          top: 98,
+          bottom: 22,
+          left: 42,
+          right: 42,
+          display: "flex",
+          flexDirection: "column",
+          gap: 16,
+          zIndex: 35,
+        }}
+      >
+        {/* Top Band (`height = 492px`): Adaptive 3..5 Match Circuit Roadmap */}
+        <div
+          style={{
+            height: 492,
+            flexShrink: 0,
+            display: "grid",
+            gridTemplateColumns: `repeat(${mCount}, minmax(0, 1fr))`,
+            gap: 14,
+          }}
+        >
+          {matches.map((m, idx) => {
+            const cardIn = spring({
+              frame: frame - Math.round(fps * (0.03 + idx * 0.055)),
+              fps,
+              config: SPRING_POP,
+            });
+            const isFinal = Boolean(m.isFinal);
+            const accent = isFinal
+              ? COLORS.vermilion
+              : groupAccents[idx % groupAccents.length];
+            const minimapSrc =
+              m.track.minimapSrc || `minimaps/arena/${m.track.id}.svg`;
+            const starsCount = Math.max(
+              1,
+              Math.min(6, Math.round(m.track.difficulty || 3))
+            );
+
+            return (
+              <div
+                key={`sched-${m.matchNumber}-${m.stageCode}`}
+                style={{
+                  backgroundColor: isFinal ? COLORS.obsidian : COLORS.ceramic,
+                  border: `1.5px solid ${
+                    isFinal ? "rgba(56, 189, 248, 0.34)" : COLORS.ruleStrong
+                  }`,
+                  borderTop: `5px solid ${accent}`,
+                  boxShadow: isFinal
+                    ? ARENA_SHADOWS.obsidian
+                    : ARENA_SHADOWS.card,
+                  display: "flex",
+                  flexDirection: "column",
+                  minWidth: 0,
+                  overflow: "hidden",
+                  opacity: interpolate(cardIn, [0, 1], [0, 1]),
+                  transform: `translateY(${interpolate(
+                    cardIn,
+                    [0, 1],
+                    [26, 0]
+                  ).toFixed(1)}px)`,
+                }}
+              >
+                {/* Match Header */}
+                <div
+                  style={{
+                    padding: "12px 15px 10px",
+                    backgroundColor: isFinal
+                      ? COLORS.obsidian2
+                      : "rgba(255, 255, 255, 0.96)",
+                    borderBottom: `1px solid ${
+                      isFinal ? COLORS.ruleDarkStrong : COLORS.rule
+                    }`,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <span
+                      style={{
+                        backgroundColor: isFinal ? accent : COLORS.obsidian,
+                        color: "#FFFFFF",
+                        fontFamily: FONTS.mono,
+                        fontWeight: 900,
+                        fontSize: 15.5,
+                        padding: "3px 10px",
+                        letterSpacing: "0.04em",
+                        flexShrink: 0,
+                      }}
+                    >
+                      MATCH {String(m.matchNumber).padStart(2, "0")}
+                    </span>
+
+                    <span
+                      style={{
+                        backgroundColor: isFinal
+                          ? "rgba(255, 42, 75, 0.20)"
+                          : COLORS.emeraldSoft,
+                        border: `1px solid ${
+                          isFinal
+                            ? "rgba(255, 42, 75, 0.48)"
+                            : COLORS.emeraldBorder
+                        }`,
+                        color: isFinal ? "#FDA4AF" : COLORS.emeraldInk,
+                        padding: "3px 11px",
+                        borderRadius: 999,
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 15.5,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {m.ruleBadge}
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      marginTop: 8,
+                      display: "flex",
+                      alignItems: "baseline",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: mCount >= 5 ? 30 : 34,
+                        lineHeight: 1.08,
+                        letterSpacing: "-0.02em",
+                        color: isFinal ? "#FFFFFF" : COLORS.ink,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {m.stageTitle}
+                      {isFinal ? <ArenaVermilionDot size={10} /> : null}
+                    </span>
+
+                    <span
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontWeight: 800,
+                        fontSize: 15.5,
+                        color: isFinal ? "#93C5FD" : COLORS.inkMuted,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {m.entrantCount} 车同场
+                    </span>
+                  </div>
+                </div>
+
+                {/* Central Pure-Vector 2D Circuit Map Stage */}
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    margin: "10px 12px 0",
+                    backgroundColor: COLORS.obsidian,
+                    border: `1px solid ${
+                      isFinal ? COLORS.ruleDarkStrong : "rgba(5, 9, 20, 0.18)"
+                    }`,
+                    position: "relative",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: 12,
+                    overflow: "hidden",
+                  }}
+                >
+                  <Img
+                    src={resolveAssetSrc(minimapSrc)}
+                    style={{
+                      width: "94%",
+                      height: "92%",
+                      objectFit: "contain",
+                    }}
+                  />
+                </div>
+
+                {/* Track Name, Laps, Difficulty & Group Avg Rating Footer */}
+                <div
+                  style={{
+                    padding: "11px 15px 13px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: FONTS.sans,
+                      fontWeight: 900,
+                      fontSize: mCount >= 5 ? 24 : 27,
+                      lineHeight: 1.12,
+                      color: isFinal ? "#FFFFFF" : COLORS.ink,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {m.track.name}
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span
+                        style={{
+                          backgroundColor: isFinal
+                            ? COLORS.cobalt
+                            : COLORS.cobaltSoft,
+                          border: isFinal
+                            ? "none"
+                            : `1px solid ${COLORS.cobaltBorder}`,
+                          color: isFinal ? "#FFFFFF" : COLORS.cobalt,
+                          padding: "2px 10px",
+                          fontFamily: FONTS.sans,
+                          fontWeight: 900,
+                          fontSize: 16,
+                        }}
+                      >
+                        {m.track.laps} 圈
+                      </span>
+                      <span
+                        style={{
+                          color: COLORS.amber,
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: 17,
+                          letterSpacing: "0.05em",
+                        }}
+                      >
+                        {"★".repeat(starsCount)}
+                      </span>
+                    </div>
+
+                    <span
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontWeight: 800,
+                        fontSize: 15.5,
+                        color: isFinal ? "#6EE7B7" : COLORS.inkBody,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {m.avgRating
+                        ? `组均 ${m.avgRating} PTS`
+                        : `${finalistCount} 强终局决战`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Bottom Band (`flex: 1`): Left 6-Tier Strength Distribution + Right Top-Seed 3D Showcase */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            alignItems: "stretch",
+            gap: 16,
+          }}
+        >
+          {/* Bottom-Left (`width = 496px`): Official 6-Tier Distribution */}
+          <div
+            style={{
+              width: 496,
+              flexShrink: 0,
+              backgroundColor: COLORS.ceramic,
+              border: `1.5px solid ${COLORS.ruleStrong}`,
+              borderTop: `5px solid ${COLORS.cobalt}`,
+              boxShadow: ARENA_SHADOWS.card,
+              padding: "16px 22px",
+              display: "flex",
+              flexDirection: "column",
+              opacity: interpolate(tierPanelIn, [0, 1], [0, 1]),
+              transform: `translateY(${interpolate(
+                tierPanelIn,
+                [0, 1],
+                [22, 0]
+              ).toFixed(1)}px)`,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingBottom: 11,
+                borderBottom: `1px solid ${COLORS.ruleStrong}`,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+                <span
+                  style={{
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: 26,
+                    color: COLORS.ink,
+                  }}
+                >
+                  全场段位战力构成
+                </span>
+                <span
+                  style={{
+                    fontFamily: FONTS.mono,
+                    fontWeight: 800,
+                    fontSize: 17,
+                    color: COLORS.cobalt,
+                  }}
+                >
+                  {totalEntrants} 人
+                </span>
+              </div>
+
+              {avgRating ? (
+                <span
+                  style={{
+                    backgroundColor: COLORS.obsidian,
+                    color: "#FFFFFF",
+                    padding: "4px 12px",
+                    fontFamily: FONTS.mono,
+                    fontWeight: 900,
+                    fontSize: 16.5,
+                  }}
+                >
+                  场均 {avgRating} PTS
+                </span>
+              ) : null}
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                marginTop: 12,
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              {tiers.map((item, tIdx) => {
+                const barGrow = spring({
+                  frame: frame - Math.round(fps * (0.24 + tIdx * 0.05)),
+                  fps,
+                  config: SPRING_SMOOTH,
+                });
+                const tierVis = resolveArenaTierVisual(
+                  item.tier,
+                  item.tierLabel
+                );
+                const widthPct =
+                  Math.max(12, (item.count / maxTierCount) * 100) *
+                  interpolate(barGrow, [0, 1], [0, 1]);
+                const rangeLabel =
+                  item.minRating && item.maxRating
+                    ? item.minRating === item.maxRating
+                      ? `${item.minRating}`
+                      : `${item.minRating}–${item.maxRating}`
+                    : "";
+
+                return (
+                  <div
+                    key={`tier-dist-${item.tier}`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ width: 82, flexShrink: 0 }}>
+                      <ArenaTierPill
+                        tier={item.tier}
+                        tierLabel={item.tierLabel}
+                        fontSize={16.5}
+                      />
+                    </div>
+
+                    <div
+                      style={{
+                        flex: 1,
+                        height: 28,
+                        backgroundColor: COLORS.studio,
+                        border: `1px solid ${COLORS.rule}`,
+                        position: "relative",
+                        display: "flex",
+                        alignItems: "center",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${widthPct.toFixed(1)}%`,
+                          height: "100%",
+                          backgroundColor: tierVis.accent,
+                          opacity: 0.86,
+                        }}
+                      />
+                      {rangeLabel ? (
+                        <span
+                          style={{
+                            position: "absolute",
+                            right: 10,
+                            fontFamily: FONTS.mono,
+                            fontWeight: 800,
+                            fontSize: 14.5,
+                            color: COLORS.ink,
+                          }}
+                        >
+                          {rangeLabel} PTS
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div
+                      style={{
+                        width: 62,
+                        textAlign: "right",
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 20,
+                        color: COLORS.ink,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {item.count} 人
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom-Right (`flex: 1`): Group-Headlining #1 Seeds 3D Character+Kart Showcase */}
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              backgroundColor: "rgba(255, 255, 255, 0.94)",
+              border: `1.5px solid ${COLORS.ruleStrong}`,
+              borderTop: `5px solid ${COLORS.emerald}`,
+              boxShadow: ARENA_SHADOWS.card,
+              padding: "16px 20px",
+              display: "flex",
+              flexDirection: "column",
+              opacity: interpolate(seedPanelIn, [0, 1], [0, 1]),
+              transform: `translateY(${interpolate(
+                seedPanelIn,
+                [0, 1],
+                [22, 0]
+              ).toFixed(1)}px)`,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingBottom: 11,
+                borderBottom: `1px solid ${COLORS.ruleStrong}`,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <span
+                  style={{
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: 26,
+                    color: COLORS.ink,
+                  }}
+                >
+                  各组头号种子巡礼
+                </span>
+                <span
+                  style={{
+                    backgroundColor: COLORS.emeraldSoft,
+                    border: `1px solid ${COLORS.emeraldBorder}`,
+                    color: COLORS.emeraldInk,
+                    padding: "3px 12px",
+                    borderRadius: 999,
+                    fontFamily: FONTS.mono,
+                    fontWeight: 900,
+                    fontSize: 15.5,
+                  }}
+                >
+                  SEED #01 → #0{seeds.length}
+                </span>
+              </div>
+
+              <span
+                style={{
+                  fontFamily: FONTS.sans,
+                  fontWeight: 700,
+                  fontSize: 17,
+                  color: COLORS.inkMuted,
+                }}
+              >
+                完整小组 8 人首发阵容将于各局赛前揭晓
+              </span>
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                marginTop: 12,
+                display: "grid",
+                gridTemplateColumns: `repeat(${sCount}, minmax(0, 1fr))`,
+                gap: 14,
+              }}
+            >
+              {seeds.map((s, sIdx) => {
+                const podPop = spring({
+                  frame: frame - Math.round(fps * (0.24 + sIdx * 0.06)),
+                  fps,
+                  config: SPRING_POP,
+                });
+                const tierVis = resolveArenaTierVisual(s.tier, s.tierLabel);
+                const shortKart = String(s.kart || "").replace(
+                  /\s*\([^)]*\)\s*$/,
+                  ""
+                );
+
+                return (
+                  <div
+                    key={`top-seed-${s.groupCode}-${s.name}`}
+                    style={{
+                      backgroundColor: COLORS.ceramic,
+                      border: `1.5px solid ${COLORS.ruleStrong}`,
+                      borderTop: `4px solid ${tierVis.accent}`,
+                      display: "flex",
+                      flexDirection: "column",
+                      minWidth: 0,
+                      minHeight: 0,
+                      overflow: "hidden",
+                      opacity: interpolate(podPop, [0, 1], [0, 1]),
+                      transform: `translateY(${interpolate(
+                        podPop,
+                        [0, 1],
+                        [20, 0]
+                      ).toFixed(1)}px)`,
+                    }}
+                  >
+                    {/* Seed Pod Header */}
+                    <div
+                      style={{
+                        padding: "8px 12px",
+                        backgroundColor: "rgba(255, 255, 255, 0.96)",
+                        borderBottom: `1px solid ${COLORS.rule}`,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        style={{
+                          backgroundColor: COLORS.obsidian,
+                          color: "#FFFFFF",
+                          padding: "3px 9px",
+                          fontFamily: FONTS.sans,
+                          fontWeight: 900,
+                          fontSize: 15,
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {s.groupCode}组头号 · #{String(s.seed).padStart(2, "0")}
+                      </span>
+
+                      <ArenaTierPill
+                        tier={s.tier}
+                        tierLabel={s.tierLabel}
+                        fontSize={15.5}
+                      />
+                    </div>
+
+                    {/* 3D Seated-Character + Painted-Kart Studio Render */}
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        position: "relative",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        background: `radial-gradient(ellipse 80% 68% at 50% 58%, ${tierVis.glow}, rgba(238, 243, 251, 0.72) 58%, rgba(255, 255, 255, 0.96) 100%)`,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          position: "absolute",
+                          bottom: 8,
+                          left: "14%",
+                          right: "14%",
+                          height: 22,
+                          borderRadius: "50%",
+                          background:
+                            "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.24) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
+                        }}
+                      />
+                      {s.rigImageSrc ? (
+                        <Img
+                          src={resolveAssetSrc(s.rigImageSrc)}
+                          style={{
+                            width: "96%",
+                            height: "95%",
+                            objectFit: "contain",
+                            position: "relative",
+                            zIndex: 2,
+                            filter:
+                              "drop-shadow(0 10px 14px rgba(5, 9, 20, 0.18))",
+                          }}
+                        />
+                      ) : (
+                        <ArenaDriverBadge
+                          seed={s.name}
+                          slot={s.seed}
+                          division={s.division}
+                          accentColor={tierVis.accent}
+                          avatarSrc={s.avatarSrc}
+                          size={108}
+                        />
+                      )}
+                    </div>
+
+                    {/* Seed Identity Footer */}
+                    <div
+                      style={{
+                        padding: "9px 12px 10px",
+                        borderTop: `1px solid ${COLORS.ruleStrong}`,
+                        backgroundColor: COLORS.ceramic,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "baseline",
+                          justifyContent: "space-between",
+                          gap: 8,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: FONTS.sans,
+                            fontWeight: 900,
+                            fontSize: 24,
+                            lineHeight: 1.1,
+                            color: COLORS.ink,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {s.name}
+                        </span>
+                        <span
+                          style={{
+                            fontFamily: FONTS.mono,
+                            fontWeight: 900,
+                            fontSize: 17.5,
+                            color: COLORS.cobalt,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {s.statPrimary}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          marginTop: 5,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 7,
+                          minWidth: 0,
+                        }}
+                      >
+                        {s.driverName ? (
+                          <span
+                            style={{
+                              backgroundColor: COLORS.obsidian,
+                              color: "#FFFFFF",
+                              borderLeft: `3px solid ${tierVis.accent}`,
+                              padding: "1px 8px",
+                              fontFamily: FONTS.sans,
+                              fontWeight: 800,
+                              fontSize: 14.5,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {s.driverName}
+                          </span>
+                        ) : null}
+                        <span
+                          style={{
+                            fontFamily: FONTS.sans,
+                            fontWeight: 800,
+                            fontSize: 16.5,
+                            color: COLORS.inkBody,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {shortKart}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+export interface ArenaHeatMatchBannerInfo {
+  matchNumber: number;
+  totalMatches: number;
+  stageTitle: string;
+  advanceRuleLabel: string;
+  isFinal?: boolean;
+  track: P5TrackInfo;
+}
+
+/**
+ * Single-Page Contender Lineup Showcase (`1..8` contenders on ONE `1920x1080` page).
+ *
+ * - Merges all 8 contenders into a balanced `4 columns x 2 rows` showcase card grid
+ *   (adapts to `2x2` for 3..4 contenders and `2x1` for 1..2 contenders).
+ * - When `matchBanner` is provided (Scheme C — `ArenaTournamentHeatIntro`), integrates a
+ *   sleek `134px` Match + Advancement Rule + Obsidian 2D Track Map Header Strip right above
+ *   the `4x2` 3D Character+Kart Showcase Grid so each heat intro completes in ONE rich page!
+ * - Places a large 3D seated-Character + painted-Kart studio render in the center showcase
+ *   stage of every card and colors every tier badge with official ReKart Arena palette colors.
  */
 export const ArenaContenderWaveScene: React.FC<{
   waveRacers: P5RacerItem[];
@@ -1752,6 +2003,7 @@ export const ArenaContenderWaveScene: React.FC<{
   stageBadge?: string;
   subBadge?: string;
   progressNodes?: P5TournamentProgressNode[];
+  matchBanner?: ArenaHeatMatchBannerInfo;
 }> = ({
   waveRacers,
   waveIndex,
@@ -1760,15 +2012,44 @@ export const ArenaContenderWaveScene: React.FC<{
   stageBadge,
   subBadge,
   progressNodes,
+  matchBanner,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
+  const racers = waveRacers.slice(0, 8);
+  const count = Math.max(1, racers.length);
+  const soloRacer = count === 1 ? racers[0] : null;
+  const cols = count <= 2 ? 2 : count <= 4 ? 2 : 4;
+  const rows = count <= 2 ? 1 : 2;
+
   const resolvedStageBadge =
     stageBadge ||
-    (totalWaves > 1
-      ? `参赛阵容 · STARTING GRID (WAVE ${waveIndex + 1}/${totalWaves})`
-      : "参赛阵容 · STARTING GRID");
+    (soloRacer
+      ? "单人首发主角"
+      : totalWaves > 1
+        ? `参赛阵容 (${waveIndex + 1}/${totalWaves})`
+        : "参赛阵容");
+
+  const resolvedSubBadge =
+    subBadge ||
+    (soloRacer
+      ? soloRacer.originBadge || "单人守擂实测"
+      : `${count} 名选手同场首发`);
+
+  const bannerIn = spring({
+    frame,
+    fps,
+    config: SPRING_SNAPPY,
+  });
+  const bannerAccent = matchBanner?.isFinal ? COLORS.vermilion : COLORS.cobalt;
+  const bannerMinimapSrc = matchBanner
+    ? matchBanner.track.minimapSrc ||
+      `minimaps/arena/${matchBanner.track.id}.svg`
+    : "";
+  const bannerStars = matchBanner
+    ? Math.max(1, Math.min(6, Math.round(matchBanner.track.difficulty || 3)))
+    : 3;
 
   return (
     <AbsoluteFill>
@@ -1776,39 +2057,661 @@ export const ArenaContenderWaveScene: React.FC<{
       <ArenaTopbar
         event={event}
         stageBadge={resolvedStageBadge}
-        subBadge={subBadge}
+        subBadge={resolvedSubBadge}
         progressNodes={progressNodes}
       />
 
+      {/* Scheme C Integrated Match + Advancement Rule + 2D Track Map Header Banner (`height = 134px`) */}
+      {matchBanner ? (
+        <div
+          style={{
+            position: "absolute",
+            top: 98,
+            height: 134,
+            left: 40,
+            right: 40,
+            display: "flex",
+            alignItems: "stretch",
+            gap: 16,
+            zIndex: 35,
+            opacity: interpolate(bannerIn, [0, 1], [0, 1]),
+            transform: `translateY(${interpolate(
+              bannerIn,
+              [0, 1],
+              [-16, 0]
+            ).toFixed(1)}px)`,
+          }}
+        >
+          {/* Left & Center Match Title + Advancement Rule Callout */}
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              backgroundColor: "rgba(255, 255, 255, 0.96)",
+              border: `1.5px solid ${COLORS.ruleStrong}`,
+              borderTop: `5px solid ${bannerAccent}`,
+              boxShadow: ARENA_SHADOWS.card,
+              padding: "0 26px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 20,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 18,
+                minWidth: 0,
+              }}
+            >
+              <span
+                style={{
+                  backgroundColor: COLORS.obsidian,
+                  color: "#FFFFFF",
+                  borderLeft: `5px solid ${bannerAccent}`,
+                  padding: "9px 18px",
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 21,
+                  letterSpacing: "0.05em",
+                  flexShrink: 0,
+                }}
+              >
+                MATCH {String(matchBanner.matchNumber).padStart(2, "0")} /{" "}
+                {String(matchBanner.totalMatches).padStart(2, "0")}
+              </span>
+
+              <span
+                style={{
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 54,
+                  lineHeight: 1.04,
+                  letterSpacing: "-0.03em",
+                  color: COLORS.ink,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {matchBanner.stageTitle}
+                <ArenaVermilionDot size={13} />
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                backgroundColor: matchBanner.isFinal
+                  ? COLORS.vermilionSoft
+                  : COLORS.emeraldSoft,
+                border: `1.5px solid ${
+                  matchBanner.isFinal
+                    ? COLORS.vermilionBorder
+                    : COLORS.emeraldBorder
+                }`,
+                borderLeft: `5px solid ${
+                  matchBanner.isFinal ? COLORS.vermilion : COLORS.emerald
+                }`,
+                padding: "12px 20px",
+                flexShrink: 0,
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 26,
+                  color: matchBanner.isFinal
+                    ? COLORS.vermilion
+                    : COLORS.emeraldInk,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {matchBanner.advanceRuleLabel}
+              </span>
+              <span
+                style={{
+                  backgroundColor: COLORS.obsidian,
+                  color: "#FFFFFF",
+                  padding: "4px 13px",
+                  fontFamily: FONTS.sans,
+                  fontWeight: 800,
+                  fontSize: 17.5,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {soloRacer
+                  ? soloRacer.originBadge
+                    ? "8 车克隆同场"
+                    : "单人基准首发"
+                  : `${count} 车同场首发`}
+              </span>
+            </div>
+          </div>
+
+          {/* Right Anodized Obsidian Circuit & Pure-Vector 2D Map Console (`width = 540px`) */}
+          <div
+            style={{
+              width: 540,
+              flexShrink: 0,
+              backgroundColor: COLORS.obsidian,
+              borderTop: `5px solid ${bannerAccent}`,
+              boxShadow: ARENA_SHADOWS.obsidian,
+              padding: "10px 18px 10px 22px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 16,
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  fontFamily: FONTS.mono,
+                  fontWeight: 800,
+                  fontSize: 14.5,
+                  letterSpacing: "0.06em",
+                  color: "#93C5FD",
+                }}
+              >
+                本场赛道 · CIRCUIT
+              </div>
+              <div
+                style={{
+                  marginTop: 4,
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 29,
+                  lineHeight: 1.12,
+                  color: "#FFFFFF",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {matchBanner.track.name}
+              </div>
+              <div
+                style={{
+                  marginTop: 8,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 12,
+                }}
+              >
+                <span
+                  style={{
+                    backgroundColor: bannerAccent,
+                    color: "#FFFFFF",
+                    padding: "3px 13px",
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: 17.5,
+                  }}
+                >
+                  {matchBanner.track.laps} 圈竞速
+                </span>
+                <span
+                  style={{
+                    color: COLORS.amber,
+                    fontFamily: FONTS.mono,
+                    fontWeight: 900,
+                    fontSize: 18.5,
+                    letterSpacing: "0.06em",
+                  }}
+                >
+                  {"★".repeat(bannerStars)}
+                </span>
+              </div>
+            </div>
+
+            <div
+              style={{
+                width: 196,
+                height: 110,
+                backgroundColor: COLORS.obsidian2,
+                border: `1px solid ${COLORS.ruleDarkStrong}`,
+                padding: 6,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                overflow: "hidden",
+              }}
+            >
+              <Img
+                src={resolveAssetSrc(bannerMinimapSrc)}
+                style={{
+                  width: "96%",
+                  height: "96%",
+                  objectFit: "contain",
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {soloRacer ? (() => {
+        const soloPop = spring({
+          frame: frame - Math.round(fps * 0.04),
+          fps,
+          config: SPRING_POP,
+        });
+        const soloTierVis = resolveArenaTierVisual(
+          soloRacer.tier,
+          soloRacer.tierLabel
+        );
+        const soloDivBg =
+          soloRacer.division === "HUMAN"
+            ? COLORS.vermilionSoft
+            : soloRacer.division === "TAS"
+              ? "rgba(245, 158, 11, 0.14)"
+              : COLORS.cobaltSoft;
+        const soloDivBorder =
+          soloRacer.division === "HUMAN"
+            ? COLORS.vermilionBorder
+            : soloRacer.division === "TAS"
+              ? "rgba(245, 158, 11, 0.36)"
+              : COLORS.cobaltBorder;
+        const soloDivFg =
+          soloRacer.division === "HUMAN"
+            ? COLORS.vermilion
+            : soloRacer.division === "TAS"
+              ? "#B45309"
+              : COLORS.cobalt;
+
+        return (
+          <div
+            style={{
+              position: "absolute",
+              top: matchBanner ? 246 : 104,
+              bottom: matchBanner ? 20 : 24,
+              left: 40,
+              right: 40,
+              backgroundColor: COLORS.ceramic,
+              border: `1.5px solid ${COLORS.ruleStrong}`,
+              borderTop: `6px solid ${soloTierVis.accent}`,
+              boxShadow: ARENA_SHADOWS.card,
+              display: "flex",
+              alignItems: "stretch",
+              overflow: "hidden",
+              zIndex: 35,
+              opacity: interpolate(soloPop, [0, 1], [0, 1]),
+              transform: `translateY(${interpolate(
+                soloPop,
+                [0, 1],
+                [26, 0]
+              ).toFixed(1)}px)`,
+            }}
+          >
+            {/* Left 55% Full-Bleed 3D Seated-Character + Painted-Kart Studio Stage */}
+            <div
+              style={{
+                width: "55%",
+                flexShrink: 0,
+                position: "relative",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: `radial-gradient(ellipse 78% 68% at 50% 56%, ${soloTierVis.glow}, rgba(238, 243, 251, 0.76) 58%, rgba(255, 255, 255, 0.98) 100%)`,
+                borderRight: `1.5px solid ${COLORS.ruleStrong}`,
+                overflow: "hidden",
+              }}
+            >
+              <div
+                style={{
+                  position: "absolute",
+                  top: 24,
+                  left: 28,
+                  right: 28,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  zIndex: 4,
+                }}
+              >
+                <span
+                  style={{
+                    backgroundColor: COLORS.cobalt,
+                    color: "#FFFFFF",
+                    padding: "8px 20px",
+                    fontFamily: FONTS.mono,
+                    fontWeight: 900,
+                    fontSize: 24,
+                    letterSpacing: "0.02em",
+                    boxShadow: ARENA_SHADOWS.cobalt,
+                  }}
+                >
+                  P{soloRacer.slot} · 首发主角
+                </span>
+
+                <ArenaTierPill
+                  tier={soloRacer.tier}
+                  tierLabel={soloRacer.tierLabel}
+                  fontSize={24}
+                />
+              </div>
+
+              <div
+                style={{
+                  position: "absolute",
+                  bottom: 34,
+                  left: "12%",
+                  right: "12%",
+                  height: 44,
+                  borderRadius: "50%",
+                  background:
+                    "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.26) 0%, rgba(5, 9, 20, 0.09) 54%, rgba(5, 9, 20, 0) 78%)",
+                  pointerEvents: "none",
+                }}
+              />
+
+              {soloRacer.rigImageSrc ? (
+                <Img
+                  src={resolveAssetSrc(soloRacer.rigImageSrc)}
+                  style={{
+                    width: "92%",
+                    height: "88%",
+                    objectFit: "contain",
+                    position: "relative",
+                    zIndex: 2,
+                    filter: "drop-shadow(0 18px 24px rgba(5, 9, 20, 0.22))",
+                  }}
+                />
+              ) : (
+                <ArenaDriverBadge
+                  seed={soloRacer.name}
+                  slot={soloRacer.slot}
+                  division={soloRacer.division}
+                  accentColor={soloTierVis.accent}
+                  avatarSrc={soloRacer.avatarSrc}
+                  size={236}
+                />
+              )}
+            </div>
+
+            {/* Right 45% Contender Profile & Equipment Console */}
+            <div
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: matchBanner ? "26px 38px" : "38px 46px",
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                backgroundColor: COLORS.ceramic,
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 12,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span
+                    style={{
+                      backgroundColor: soloDivBg,
+                      border: `1.5px solid ${soloDivBorder}`,
+                      color: soloDivFg,
+                      padding: "6px 18px",
+                      borderRadius: 999,
+                      fontFamily: FONTS.mono,
+                      fontWeight: 900,
+                      fontSize: 20,
+                    }}
+                  >
+                    {soloRacer.division} · {soloRacer.stepLabel}
+                  </span>
+
+                  <span
+                    style={{
+                      backgroundColor: COLORS.emeraldSoft,
+                      border: `1.5px solid ${COLORS.emeraldBorder}`,
+                      color: COLORS.emeraldInk,
+                      padding: "6px 20px",
+                      borderRadius: 999,
+                      fontFamily: FONTS.sans,
+                      fontWeight: 900,
+                      fontSize: 20,
+                    }}
+                  >
+                    ★ {soloRacer.originBadge || "单人守擂实测"}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    marginTop: matchBanner ? 18 : 26,
+                    fontFamily: FONTS.mono,
+                    fontWeight: 800,
+                    fontSize: 17,
+                    letterSpacing: "0.08em",
+                    color: COLORS.cobalt,
+                  }}
+                >
+                  CONTENDER HANDLE · 参赛选手
+                </div>
+
+                <div
+                  style={{
+                    marginTop: 8,
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: matchBanner ? 68 : 78,
+                    lineHeight: 1.04,
+                    letterSpacing: "-0.03em",
+                    color: COLORS.ink,
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {soloRacer.name}
+                  <ArenaVermilionDot size={18} />
+                </div>
+              </div>
+
+              {/* 2x2 Essential Contender Attribute Cards */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: matchBanner ? 14 : 18,
+                }}
+              >
+                <div
+                  style={{
+                    backgroundColor: COLORS.studio,
+                    border: `1.5px solid ${COLORS.ruleStrong}`,
+                    borderLeft: `5px solid ${COLORS.cobalt}`,
+                    padding: matchBanner ? "14px 20px" : "18px 22px",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: FONTS.sans,
+                      fontWeight: 800,
+                      fontSize: 18,
+                      color: COLORS.inkMuted,
+                    }}
+                  >
+                    当前战力
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 6,
+                      fontFamily: FONTS.mono,
+                      fontWeight: 900,
+                      fontSize: matchBanner ? 34 : 40,
+                      color: COLORS.cobalt,
+                    }}
+                  >
+                    {soloRacer.statPrimary}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    backgroundColor: COLORS.studio,
+                    border: `1.5px solid ${COLORS.ruleStrong}`,
+                    borderLeft: `5px solid ${soloTierVis.accent}`,
+                    padding: matchBanner ? "14px 20px" : "18px 22px",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: FONTS.sans,
+                      fontWeight: 800,
+                      fontSize: 18,
+                      color: COLORS.inkMuted,
+                    }}
+                  >
+                    官方段位
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <ArenaTierPill
+                      tier={soloRacer.tier}
+                      tierLabel={soloRacer.tierLabel}
+                      fontSize={22}
+                    />
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    backgroundColor: COLORS.studio,
+                    border: `1.5px solid ${COLORS.ruleStrong}`,
+                    borderLeft: `5px solid ${COLORS.emerald}`,
+                    padding: matchBanner ? "14px 20px" : "18px 22px",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: FONTS.sans,
+                      fontWeight: 800,
+                      fontSize: 18,
+                      color: COLORS.inkMuted,
+                    }}
+                  >
+                    出战角色
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 6,
+                      fontFamily: FONTS.sans,
+                      fontWeight: 900,
+                      fontSize: matchBanner ? 30 : 34,
+                      color: COLORS.ink,
+                    }}
+                  >
+                    {soloRacer.driverName || "默认车手"}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    backgroundColor: COLORS.studio,
+                    border: `1.5px solid ${COLORS.ruleStrong}`,
+                    borderLeft: `5px solid ${COLORS.ink}`,
+                    padding: matchBanner ? "14px 20px" : "18px 22px",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: FONTS.sans,
+                      fontWeight: 800,
+                      fontSize: 18,
+                      color: COLORS.inkMuted,
+                    }}
+                  >
+                    控制与步长
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 6,
+                      fontFamily: FONTS.mono,
+                      fontWeight: 900,
+                      fontSize: matchBanner ? 28 : 32,
+                      color: COLORS.ink,
+                    }}
+                  >
+                    {soloRacer.division} · {soloRacer.stepLabel}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom Anodized Obsidian Racing Kart Plaque */}
+              <div
+                style={{
+                  backgroundColor: COLORS.obsidian,
+                  borderLeft: `6px solid ${soloTierVis.accent}`,
+                  boxShadow: ARENA_SHADOWS.obsidian,
+                  padding: matchBanner ? "16px 24px" : "22px 28px",
+                }}
+              >
+                <div
+                  style={{
+                    fontFamily: FONTS.mono,
+                    fontWeight: 800,
+                    fontSize: 16,
+                    letterSpacing: "0.06em",
+                    color: "#93C5FD",
+                  }}
+                >
+                  出战赛车 · RACING KART
+                </div>
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: matchBanner ? 30 : 34,
+                    lineHeight: 1.15,
+                    color: "#FFFFFF",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {soloRacer.kart}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })() : (
       <div
         style={{
           position: "absolute",
-          top: 118,
-          bottom: 38,
-          left: 56,
-          right: 56,
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          gap: 18,
+          top: matchBanner ? 246 : 104,
+          bottom: matchBanner ? 20 : 24,
+          left: 40,
+          right: 40,
+          display: "grid",
+          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+          gap: matchBanner ? 14 : 16,
           zIndex: 35,
         }}
       >
-        {waveRacers.map((r, idx) => {
-          const slide = spring({
-            frame: frame - Math.round(fps * (0.04 + idx * 0.08)),
+        {racers.map((r, idx) => {
+          const colIdx = idx % cols;
+          const rowIdx = Math.floor(idx / cols);
+          const staggerSec = 0.03 + rowIdx * 0.09 + colIdx * 0.045;
+          const pop = spring({
+            frame: frame - Math.round(fps * staggerSec),
             fps,
             config: SPRING_POP,
           });
 
-          const tierAccent =
-            r.slot === 1 || r.highlight
-              ? COLORS.cobalt
-              : r.tier === "challenger"
-                ? COLORS.amber
-                : r.tier === "diamond"
-                  ? COLORS.sky
-                  : COLORS.emerald;
+          const tierVisual = resolveArenaTierVisual(r.tier, r.tierLabel);
 
           const divBadgeBg =
             r.division === "HUMAN"
@@ -1833,83 +2736,193 @@ export const ArenaContenderWaveScene: React.FC<{
             <div
               key={`${r.slot}-${r.name}`}
               style={{
-                flex: 1,
-                maxHeight: 206,
                 backgroundColor: COLORS.ceramic,
-                border: `1px solid ${COLORS.ruleStrong}`,
-                borderLeft: `7px solid ${tierAccent}`,
+                border: `1.5px solid ${COLORS.ruleStrong}`,
+                borderTop: `5px solid ${tierVisual.accent}`,
                 boxShadow: ARENA_SHADOWS.card,
-                padding: "0 30px",
                 display: "flex",
-                alignItems: "center",
-                gap: 24,
-                opacity: interpolate(slide, [0, 1], [0, 1]),
-                transform: `translateX(${interpolate(slide, [0, 1], [96, 0]).toFixed(1)}px)`,
+                flexDirection: "column",
+                minWidth: 0,
+                minHeight: 0,
+                overflow: "hidden",
+                opacity: interpolate(pop, [0, 1], [0, 1]),
+                transform: `translateY(${interpolate(pop, [0, 1], [28, 0]).toFixed(1)}px) scale(${interpolate(
+                  pop,
+                  [0, 1],
+                  [0.965, 1]
+                ).toFixed(3)})`,
               }}
             >
-              {/* Grid Slot Block */}
+              {/* Top Header Bar: Grid Slot + Origin / Cadence + Official Colored Tier Pill */}
               <div
                 style={{
-                  width: 86,
-                  height: 86,
-                  backgroundColor: r.slot === 1 ? COLORS.cobalt : COLORS.obsidian,
-                  color: "#FFFFFF",
+                  padding: "10px 16px 9px",
+                  backgroundColor: "rgba(255, 255, 255, 0.96)",
+                  borderBottom: `1px solid ${COLORS.rule}`,
                   display: "flex",
-                  flexDirection: "column",
                   alignItems: "center",
-                  justifyContent: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
                   flexShrink: 0,
                 }}
               >
-                <span
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontWeight: 700,
-                    fontSize: 14,
-                    letterSpacing: "0.08em",
-                    color: r.slot === 1 ? "#DBEAFE" : "#94A3B8",
-                  }}
-                >
-                  GRID
-                </span>
-                <span
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontWeight: 900,
-                    fontSize: 36,
-                    lineHeight: 1,
-                  }}
-                >
-                  P{r.slot}
-                </span>
-              </div>
-
-              {/* Driver Telemetry Avatar */}
-              <ArenaDriverBadge
-                seed={r.name}
-                slot={r.slot}
-                division={r.division}
-                accentColor={tierAccent}
-                avatarSrc={r.avatarSrc}
-                size={112}
-              />
-
-              {/* Main Identity, Origin, Tier & Chinese Kart Name (+ Raw ID) */}
-              <div style={{ flex: 1, minWidth: 0 }}>
                 <div
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 14,
-                    flexWrap: "nowrap",
+                    gap: 8,
+                    minWidth: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      backgroundColor:
+                        r.slot === 1 ? COLORS.cobalt : COLORS.obsidian,
+                      color: "#FFFFFF",
+                      fontFamily: FONTS.mono,
+                      fontWeight: 900,
+                      fontSize: 21,
+                      lineHeight: 1.05,
+                      padding: "4px 11px",
+                      letterSpacing: "-0.02em",
+                      flexShrink: 0,
+                    }}
+                  >
+                    P{r.slot}
+                  </span>
+
+                  {(() => {
+                    const isRedundantSlotBadge =
+                      !r.originBadge ||
+                      /^(?:GRID\s+)?P\d+\s*(?:发车位|그리드)?$/i.test(
+                        String(r.originBadge).trim()
+                      );
+                    return (
+                      <>
+                        {!isRedundantSlotBadge ? (
+                          <span
+                            style={{
+                              backgroundColor: COLORS.emeraldSoft,
+                              border: `1px solid ${COLORS.emeraldBorder}`,
+                              color: COLORS.emeraldInk,
+                              padding: "3px 11px",
+                              borderRadius: 999,
+                              fontFamily: FONTS.sans,
+                              fontWeight: 800,
+                              fontSize: 16,
+                              whiteSpace: "nowrap",
+                              flexShrink: 0,
+                            }}
+                          >
+                            ★ {r.originBadge}
+                          </span>
+                        ) : null}
+
+                        <span
+                          style={{
+                            backgroundColor: divBadgeBg,
+                            border: `1px solid ${divBadgeBorder}`,
+                            color: divBadgeFg,
+                            padding: "3px 10px",
+                            borderRadius: 999,
+                            fontFamily: FONTS.mono,
+                            fontWeight: 800,
+                            fontSize: 15.5,
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {!isRedundantSlotBadge
+                            ? r.stepLabel
+                            : `${r.division} · ${r.stepLabel}`}
+                        </span>
+                      </>
+                    );
+                  })()}
+                </div>
+
+                <ArenaTierPill
+                  tier={r.tier}
+                  tierLabel={r.tierLabel}
+                  fontSize={18}
+                />
+              </div>
+
+              {/* Central Hero Showcase Stage: Large 3D Seated-Character + Painted-Kart Render */}
+              <div
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  position: "relative",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: `radial-gradient(ellipse 78% 66% at 50% 56%, ${tierVisual.glow}, rgba(238, 243, 251, 0.72) 58%, rgba(255, 255, 255, 0.96) 100%)`,
+                  overflow: "hidden",
+                }}
+              >
+                {/* Studio Podium Contact Shadow */}
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: 10,
+                    left: "14%",
+                    right: "14%",
+                    height: 26,
+                    borderRadius: "50%",
+                    background:
+                      "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.24) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
+                    pointerEvents: "none",
+                  }}
+                />
+
+                {r.rigImageSrc ? (
+                  <Img
+                    src={resolveAssetSrc(r.rigImageSrc)}
+                    style={{
+                      width: "96%",
+                      height: "95%",
+                      objectFit: "contain",
+                      position: "relative",
+                      zIndex: 2,
+                      filter: "drop-shadow(0 12px 16px rgba(5, 9, 20, 0.18))",
+                    }}
+                  />
+                ) : (
+                  <ArenaDriverBadge
+                    seed={r.name}
+                    slot={r.slot}
+                    division={r.division}
+                    accentColor={tierVisual.accent}
+                    avatarSrc={r.avatarSrc}
+                    size={136}
+                  />
+                )}
+              </div>
+
+              {/* Bottom Identity Footer: Player Name + Rating & Character + Chinese Kart Name */}
+              <div
+                style={{
+                  padding: "11px 16px 13px",
+                  backgroundColor: COLORS.ceramic,
+                  borderTop: `1px solid ${COLORS.ruleStrong}`,
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    gap: 10,
                   }}
                 >
                   <span
                     style={{
                       fontFamily: FONTS.sans,
                       fontWeight: 900,
-                      fontSize: 46,
-                      lineHeight: 1.08,
+                      fontSize: cols <= 2 ? 40 : 32,
+                      lineHeight: 1.1,
                       letterSpacing: "-0.025em",
                       color: COLORS.ink,
                       whiteSpace: "nowrap",
@@ -1920,1081 +2933,68 @@ export const ArenaContenderWaveScene: React.FC<{
                     {r.name}
                   </span>
 
-                  {/* Portal `.lb-tag-pill` */}
                   <span
                     style={{
-                      backgroundColor: divBadgeBg,
-                      border: `1px solid ${divBadgeBorder}`,
-                      color: divBadgeFg,
-                      padding: "4px 14px",
-                      borderRadius: 999,
                       fontFamily: FONTS.mono,
-                      fontWeight: 800,
-                      fontSize: 18,
+                      fontWeight: 900,
+                      fontSize: cols <= 2 ? 26 : 21,
+                      letterSpacing: "-0.02em",
+                      color: r.slot === 1 ? COLORS.cobalt : COLORS.inkBody,
                       flexShrink: 0,
                     }}
                   >
-                    {r.division} · {r.stepLabel}
+                    {r.statPrimary}
                   </span>
-
-                  {r.originBadge ? (
-                    <span
-                      style={{
-                        backgroundColor: COLORS.emeraldSoft,
-                        border: `1px solid ${COLORS.emeraldBorder}`,
-                        color: COLORS.emeraldInk,
-                        padding: "4px 14px",
-                        borderRadius: 999,
-                        fontFamily: FONTS.sans,
-                        fontWeight: 800,
-                        fontSize: 18,
-                        flexShrink: 0,
-                      }}
-                    >
-                      ★ {r.originBadge}
-                    </span>
-                  ) : null}
-
-                  {r.tierLabel ? (
-                    <span
-                      style={{
-                        backgroundColor: COLORS.studio,
-                        border: `1px solid ${COLORS.ruleStrong}`,
-                        color: COLORS.inkBody,
-                        padding: "4px 14px",
-                        borderRadius: 999,
-                        fontFamily: FONTS.sans,
-                        fontWeight: 800,
-                        fontSize: 17,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {r.tierLabel}
-                    </span>
-                  ) : null}
                 </div>
 
-                {/* Row 2: Chinese Kart Name + Raw ID (`光明骑士 迅 (whiteknightxun)`) + Model Archetype */}
                 <div
                   style={{
-                    marginTop: 12,
+                    marginTop: 7,
                     display: "flex",
                     alignItems: "center",
-                    gap: 14,
+                    gap: 8,
+                    minWidth: 0,
                   }}
                 >
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 10,
-                      backgroundColor: COLORS.studio,
-                      border: `1px solid ${COLORS.ruleStrong}`,
-                      borderLeft: `4px solid ${COLORS.cobalt}`,
-                      padding: "6px 16px",
-                      fontFamily: FONTS.sans,
-                      fontWeight: 800,
-                      fontSize: 23,
-                      color: COLORS.ink,
-                    }}
-                  >
+                  {r.driverName ? (
                     <span
                       style={{
-                        fontFamily: FONTS.mono,
+                        backgroundColor: COLORS.obsidian,
+                        color: "#FFFFFF",
+                        borderLeft: `3px solid ${tierVisual.accent}`,
+                        padding: "2px 9px",
+                        fontFamily: FONTS.sans,
                         fontWeight: 800,
-                        fontSize: 15,
-                        color: COLORS.cobalt,
-                        letterSpacing: "0.06em",
+                        fontSize: cols <= 2 ? 19 : 16.5,
+                        lineHeight: 1.25,
+                        flexShrink: 0,
                       }}
                     >
-                      KART
-                    </span>
-                    {r.kart}
-                  </span>
-
-                  {r.archetype ? (
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontWeight: 700,
-                        fontSize: 19,
-                        color: COLORS.inkMuted,
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {r.archetype}
+                      {r.driverName}
                     </span>
                   ) : null}
-                </div>
-              </div>
 
-              {/* Right Telemetry Rating / Pre-Race Stat Block */}
-              <div
-                style={{
-                  textAlign: "right",
-                  paddingLeft: 24,
-                  borderLeft: `1px solid ${COLORS.rule}`,
-                  minWidth: 220,
-                  flexShrink: 0,
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontWeight: 900,
-                    fontSize: 40,
-                    letterSpacing: "-0.02em",
-                    color: r.slot === 1 ? COLORS.cobalt : COLORS.ink,
-                  }}
-                >
-                  {r.statPrimary}
-                </div>
-                {r.statSecondary ? (
-                  <div
+                  <span
                     style={{
-                      marginTop: 4,
-                      fontFamily: FONTS.mono,
-                      fontWeight: 700,
-                      fontSize: 18,
-                      color: COLORS.inkMuted,
+                      fontFamily: FONTS.sans,
+                      fontWeight: 800,
+                      fontSize: cols <= 2 ? 21 : 18,
+                      lineHeight: 1.25,
+                      color: COLORS.inkBody,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
                     }}
                   >
-                    {r.statSecondary}
-                  </div>
-                ) : null}
+                    {r.kart}
+                  </span>
+                </div>
               </div>
             </div>
           );
         })}
       </div>
-    </AbsoluteFill>
-  );
-};
-
-/**
- * Flagship APEX Motorsport Kinetic Telemetry Launch HUD (`3 -> 2 -> 1`, `0.90s`/digit = `2.70s` total).
- *
- * Replaces plain static countdown circles with:
- *   - Converging SVG perspective runway grid & shockwave impact rings
- *   - Skewed parallelogram 16-segment RPM LED chevron array (`skewX(±22deg)`)
- *   - Left 8-Sandbox Lockstep Readiness Matrix & Right Propulsion/Nitro Spool Gauges
- *   - Multi-ring counter-rotating optical tachometer + sculpted italic chromatic-offset numeral
- *   - Zero early background video preview; ends cleanly right after `"1"`
- */
-export const ArenaCountdownScene: React.FC<{
-  cta: P5CtaInfo;
-  event: P5EventInfo;
-  stageLabel?: string;
-}> = ({ cta, event, stageLabel }) => {
-  const frame = useCurrentFrame();
-  const { fps, durationInFrames } = useVideoConfig();
-
-  const stepFrames = computeP5CountdownStepFrames(fps, durationInFrames);
-  const words = cta?.countdownWords || ["3", "2", "1"];
-  const stepIdx = Math.min(2, Math.max(0, Math.floor(frame / stepFrames)));
-  const localFrame = frame - stepIdx * stepFrames;
-  const stepProgress = Math.min(1, Math.max(0, localFrame / Math.max(1, stepFrames)));
-
-  const digitImpact = spring({
-    frame: localFrame,
-    fps,
-    config: { damping: 13, stiffness: 260, mass: 0.62 },
-  });
-
-  const isRedline = stepIdx === 2;
-  const primaryAccent =
-    stepIdx === 0 ? COLORS.cobalt : stepIdx === 1 ? "#0066FF" : COLORS.vermilion;
-  const secondaryAccent =
-    stepIdx === 0 ? COLORS.sky : stepIdx === 1 ? COLORS.emerald : COLORS.amber;
-
-  // 8 LED chevrons per side: 4 lit on "3", 6 lit on "2", all 8 redline blazing on "1"
-  const litChevronsPerSide = stepIdx === 0 ? 4 : stepIdx === 1 ? 6 : 8;
-
-  // Spool percentages across 3 -> 2 -> 1
-  const baseRpmPct = stepIdx === 0 ? 54 : stepIdx === 1 ? 76 : 94;
-  const liveRpmPct = Math.min(100, Math.round(baseRpmPct + stepProgress * 12));
-  const liveNitroPct = Math.min(
-    100,
-    Math.round((stepIdx === 0 ? 48 : stepIdx === 1 ? 74 : 92) + stepProgress * 10)
-  );
-
-  const phaseMeta = [
-    { code: "T-MINUS 03", tag: "SANDBOX LOCKSTEP SYNC", zh: "沙盒时钟同步锁定" },
-    { code: "T-MINUS 02", tag: "TELEMETRY & 7-KEY ARMED", zh: "遥测总线与 7 键就绪" },
-    { code: "T-MINUS 01", tag: "FULL THROTTLE · IGNITION", zh: "全油门增压 · 即将发车" },
-  ][stepIdx];
-
-  const outerR = 258;
-  const innerR = 216;
-  const outerCirc = 2 * Math.PI * outerR;
-  const innerCirc = 2 * Math.PI * innerR;
-  const shockScale = interpolate(localFrame, [0, Math.round(stepFrames * 0.72)], [0.76, 1.42], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
-  const shockOpacity = interpolate(localFrame, [0, Math.round(stepFrames * 0.72)], [0.75, 0], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
-  const beatFlash = interpolate(localFrame, [0, 8], [0.22, 0], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
-  const fullSiteUrl = ensureHttpsUrl(
-    event.siteUrl !== undefined ? event.siteUrl : "https://arena.rekart.racing"
-  );
-
-  return (
-    <AbsoluteFill
-      style={{
-        backgroundColor: COLORS.obsidian,
-        overflow: "hidden",
-      }}
-    >
-      {/* Top Laser Stripe */}
-      <div
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 8,
-          background: `linear-gradient(90deg, ${COLORS.cobalt} 0%, ${primaryAccent} 60%, ${COLORS.vermilion} 100%)`,
-          zIndex: 95,
-        }}
-      />
-
-      {/* Dynamic Core Atmospheric Bloom + Perspective Telemetry Runway Grid */}
-      <svg
-        viewBox="0 0 1920 1080"
-        width="100%"
-        height="100%"
-        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
-      >
-        <defs>
-          <radialGradient id="arena-cnt-bloom" cx="50%" cy="50%" r="52%">
-            <stop
-              offset="0%"
-              stopColor={primaryAccent}
-              stopOpacity={isRedline ? "0.34" : "0.26"}
-            />
-            <stop
-              offset="48%"
-              stopColor={COLORS.cobalt}
-              stopOpacity="0.09"
-            />
-            <stop offset="100%" stopColor={COLORS.obsidian} stopOpacity="0" />
-          </radialGradient>
-        </defs>
-
-        <rect width="1920" height="1080" fill="url(#arena-cnt-bloom)" />
-
-        {/* Perspective Runway Converging Lines (Floor & Ceiling) */}
-        {[-7, -5, -3, -1.5, -0.5, 0.5, 1.5, 3, 5, 7].map((k, idx) => (
-          <g key={`persp-${idx}`} opacity="0.16">
-            <line
-              x1={960 + k * 42}
-              y1={640}
-              x2={960 + k * 270}
-              y2={1080}
-              stroke={isRedline ? "#FF6B57" : "#38BDF8"}
-              strokeWidth="1.3"
-            />
-            <line
-              x1={960 + k * 42}
-              y1={440}
-              x2={960 + k * 270}
-              y2={0}
-              stroke="#38BDF8"
-              strokeWidth="1"
-              opacity="0.65"
-            />
-          </g>
-        ))}
-
-        {/* Moving Horizontal Runway Depth Bars */}
-        {[0, 1, 2, 3, 4, 5].map((rIdx) => {
-          const t = ((frame * 0.045 + rIdx / 6) % 1);
-          const yFloor = 650 + Math.pow(t, 1.85) * 430;
-          return (
-            <line
-              key={`hbar-${rIdx}`}
-              x1={120}
-              y1={yFloor}
-              x2={1800}
-              y2={yFloor}
-              stroke={primaryAccent}
-              strokeOpacity={0.06 + t * 0.18}
-              strokeWidth={1 + t * 1.4}
-            />
-          );
-        })}
-
-        {/* Architectural Hairline Crosshairs */}
-        <line
-          x1="0"
-          y1="540"
-          x2="1920"
-          y2="540"
-          stroke="rgba(255,255,255,0.07)"
-          strokeWidth="1"
-        />
-        <line
-          x1="960"
-          y1="130"
-          x2="960"
-          y2="960"
-          stroke="rgba(255,255,255,0.07)"
-          strokeWidth="1"
-        />
-      </svg>
-
-      {/* Beat Ignition Flash Scrim */}
-      {beatFlash > 0.01 ? (
-        <AbsoluteFill
-          style={{
-            backgroundColor: primaryAccent,
-            opacity: beatFlash,
-            pointerEvents: "none",
-          }}
-        />
-      ) : null}
-
-      {/* TOP ARCHITECTURAL RPM CHEVRON ARRAY (`y = 34..128`, replaces naive round circles) */}
-      <div
-        style={{
-          position: "absolute",
-          top: 34,
-          left: 56,
-          right: 56,
-          height: 92,
-          backgroundColor: "rgba(10, 18, 36, 0.92)",
-          border: `1px solid ${COLORS.ruleDarkStrong}`,
-          borderTop: `4px solid ${primaryAccent}`,
-          boxShadow: ARENA_SHADOWS.obsidian,
-          padding: "0 28px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 24,
-          zIndex: 45,
-        }}
-      >
-        {/* Left 8 Skewed RPM Chevrons (ignite inward -> outward) */}
-        <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-          {Array.from({ length: 8 }, (_, idx) => {
-            const distFromCenter = 7 - idx;
-            const lit = distFromCenter < litChevronsPerSide;
-            const segColor =
-              idx < 2
-                ? COLORS.vermilion
-                : idx < 4
-                  ? COLORS.amber
-                  : COLORS.cobalt;
-            const activeFill = isRedline ? COLORS.vermilion : segColor;
-            return (
-              <div
-                key={`rpm-l-${idx}`}
-                style={{
-                  width: 34,
-                  height: 36,
-                  transform: "skewX(-22deg)",
-                  backgroundColor: lit ? activeFill : "rgba(255,255,255,0.05)",
-                  border: `1.5px solid ${
-                    lit ? "#FFFFFF" : "rgba(255,255,255,0.14)"
-                  }`,
-                  boxShadow: lit ? `0 0 20px ${activeFill}` : "none",
-                }}
-              />
-            );
-          })}
-        </div>
-
-        {/* Center Launch Header Crest */}
-        <div style={{ textAlign: "center" }}>
-          <div
-            style={{
-              fontFamily: FONTS.mono,
-              fontWeight: 900,
-              fontSize: 15,
-              letterSpacing: "0.16em",
-              color: "#93C5FD",
-            }}
-          >
-            {event.brandName || "REKART ARENA"} //{" "}
-            {stageLabel || event.roundLabel || "OFFICIAL RACE LAUNCH"}
-          </div>
-          <div
-            style={{
-              marginTop: 4,
-              fontFamily: FONTS.mono,
-              fontWeight: 900,
-              fontSize: 22,
-              letterSpacing: "0.08em",
-              color: "#FFFFFF",
-            }}
-          >
-            {phaseMeta.code} ·{" "}
-            <span style={{ color: isRedline ? "#FF8A7A" : COLORS.sky }}>
-              {phaseMeta.tag}
-            </span>
-          </div>
-        </div>
-
-        {/* Right 8 Skewed RPM Chevrons (mirror symmetry) */}
-        <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-          {Array.from({ length: 8 }, (_, idx) => {
-            const lit = idx < litChevronsPerSide;
-            const segColor =
-              idx >= 6
-                ? COLORS.vermilion
-                : idx >= 4
-                  ? COLORS.amber
-                  : COLORS.cobalt;
-            const activeFill = isRedline ? COLORS.vermilion : segColor;
-            return (
-              <div
-                key={`rpm-r-${idx}`}
-                style={{
-                  width: 34,
-                  height: 36,
-                  transform: "skewX(22deg)",
-                  backgroundColor: lit ? activeFill : "rgba(255,255,255,0.05)",
-                  border: `1.5px solid ${
-                    lit ? "#FFFFFF" : "rgba(255,255,255,0.14)"
-                  }`,
-                  boxShadow: lit ? `0 0 20px ${activeFill}` : "none",
-                }}
-              />
-            );
-          })}
-        </div>
-      </div>
-
-      {/* LEFT TELEMETRY WING (`x = 56..542`, `y = 206..886`): 8-Sandbox Lockstep Readiness Matrix */}
-      <div
-        style={{
-          position: "absolute",
-          left: 56,
-          top: 206,
-          width: 486,
-          height: 680,
-          backgroundColor: "rgba(10, 18, 36, 0.86)",
-          border: `1px solid ${COLORS.ruleDarkStrong}`,
-          borderTop: `4px solid ${COLORS.cobalt}`,
-          boxShadow: ARENA_SHADOWS.obsidian,
-          padding: "20px 24px",
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "space-between",
-          zIndex: 38,
-        }}
-      >
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingBottom: 12,
-              borderBottom: `1px solid ${COLORS.ruleDarkStrong}`,
-            }}
-          >
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 900,
-                fontSize: 16,
-                letterSpacing: "0.08em",
-                color: "#93C5FD",
-              }}
-            >
-              SANDBOX LOCKSTEP MATRIX
-            </span>
-            <span
-              style={{
-                backgroundColor: "rgba(0, 196, 122, 0.18)",
-                border: "1px solid rgba(52, 211, 153, 0.42)",
-                color: "#6EE7B7",
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 14,
-                padding: "2px 10px",
-              }}
-            >
-              8 / 8 ISOLATED
-            </span>
-          </div>
-
-          <div
-            style={{
-              marginTop: 14,
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 10,
-            }}
-          >
-            {Array.from({ length: 8 }, (_, sIdx) => {
-              const latency = (1.4 + ((sIdx * 7 + stepIdx * 3) % 19) * 0.12).toFixed(2);
-              return (
-                <div
-                  key={`sbx-${sIdx}`}
-                  style={{
-                    backgroundColor: COLORS.obsidian,
-                    border: `1px solid ${COLORS.ruleDark}`,
-                    borderLeft: `3px solid ${
-                      isRedline ? COLORS.vermilion : COLORS.emerald
-                    }`,
-                    padding: "10px 12px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <div>
-                    <div
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontWeight: 900,
-                        fontSize: 17,
-                        color: "#FFFFFF",
-                      }}
-                    >
-                      GRID P{sIdx + 1}
-                    </div>
-                    <div
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontWeight: 700,
-                        fontSize: 13,
-                        color: "#94A3B8",
-                      }}
-                    >
-                      P99 {latency}ms
-                    </div>
-                  </div>
-                  <span
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 13,
-                      color: isRedline ? "#FCA5A5" : "#6EE7B7",
-                    }}
-                  >
-                    {isRedline ? "LAUNCH" : "ARMED"}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Physics Clock & Determinism Verification Box */}
-        <div
-          style={{
-            backgroundColor: COLORS.obsidian,
-            border: `1px solid ${COLORS.ruleDarkStrong}`,
-            padding: "16px 18px",
-          }}
-        >
-          <div
-            style={{
-              fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 14,
-              color: "#93C5FD",
-              letterSpacing: "0.08em",
-            }}
-          >
-            DETERMINISTIC ENGINE CLOCK
-          </div>
-          <div
-            style={{
-              marginTop: 6,
-              display: "flex",
-              alignItems: "baseline",
-              justifyContent: "space-between",
-            }}
-          >
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 900,
-                fontSize: 34,
-                color: "#FFFFFF",
-              }}
-            >
-              125.00 Hz
-            </span>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 18,
-                color: COLORS.sky,
-              }}
-            >
-              Δt = 8.000 ms
-            </span>
-          </div>
-          <div
-            style={{
-              marginTop: 8,
-              fontFamily: FONTS.sans,
-              fontWeight: 700,
-              fontSize: 16,
-              color: "#94A3B8",
-            }}
-          >
-            断网进程级隔离 · 零随机种子锁定 · 7 键指令同步
-          </div>
-        </div>
-      </div>
-
-      {/* CENTER HERO KINETIC TACHOMETER & SCULPTED NUMERAL (`x = 620..1300`, `y = 200..880`) */}
-      <div
-        style={{
-          position: "absolute",
-          inset: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          zIndex: 42,
-          pointerEvents: "none",
-        }}
-      >
-        <div
-          style={{
-            width: 660,
-            height: 660,
-            position: "relative",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          {/* Expanding Beat Shockwave Ring */}
-          <div
-            style={{
-              position: "absolute",
-              width: 516,
-              height: 516,
-              borderRadius: "50%",
-              border: `3px solid ${primaryAccent}`,
-              transform: `scale(${shockScale.toFixed(3)})`,
-              opacity: shockOpacity,
-            }}
-          />
-
-          {/* Precision Multi-Ring Optical Tachometer SVG */}
-          <svg
-            width="660"
-            height="660"
-            viewBox="0 0 660 660"
-            style={{ position: "absolute", inset: 0 }}
-          >
-            {/* Architectural Corner Framing Brackets */}
-            <g stroke={primaryAccent} strokeWidth="3.5" fill="none" opacity="0.85">
-              <path d="M 38 92 L 38 38 L 92 38" />
-              <path d="M 568 38 L 622 38 L 622 92" />
-              <path d="M 38 568 L 38 622 L 92 622" />
-              <path d="M 568 622 L 622 622 L 622 568" />
-            </g>
-
-            {/* 72-Tick Precision Degree Scale */}
-            <g transform={`translate(330, 330) rotate(${(frame * 0.25).toFixed(2)})`}>
-              {Array.from({ length: 72 }, (_, tIdx) => {
-                const deg = tIdx * 5;
-                const isMajor = tIdx % 6 === 0;
-                const r1 = isMajor ? 284 : 290;
-                const r2 = 300;
-                return (
-                  <line
-                    key={tIdx}
-                    x1={0}
-                    y1={-r1}
-                    x2={0}
-                    y2={-r2}
-                    stroke={
-                      isMajor
-                        ? "rgba(255,255,255,0.55)"
-                        : "rgba(147,197,253,0.22)"
-                    }
-                    strokeWidth={isMajor ? 2.5 : 1.2}
-                    transform={`rotate(${deg})`}
-                  />
-                );
-              })}
-            </g>
-
-            {/* Outer Track & Sweeping Progress Arc */}
-            <circle
-              cx="330"
-              cy="330"
-              r={outerR}
-              fill="rgba(5, 9, 20, 0.72)"
-              stroke="rgba(255, 255, 255, 0.10)"
-              strokeWidth="14"
-            />
-            <circle
-              cx="330"
-              cy="330"
-              r={outerR}
-              fill="none"
-              stroke={primaryAccent}
-              strokeWidth="14"
-              strokeDasharray={outerCirc}
-              strokeDashoffset={outerCirc * (1 - stepProgress)}
-              transform="rotate(-90 330 330)"
-            />
-
-            {/* Counter-Rotating Inner Segmented Telemetry Ring */}
-            <g transform={`translate(330, 330) rotate(${(-frame * 0.85).toFixed(2)})`}>
-              <circle
-                cx="0"
-                cy="0"
-                r={innerR}
-                fill="none"
-                stroke={secondaryAccent}
-                strokeWidth="4"
-                strokeDasharray={`${innerCirc * 0.14} ${innerCirc * 0.06} ${innerCirc * 0.22} ${innerCirc * 0.08}`}
-                opacity="0.72"
-              />
-            </g>
-
-            <circle
-              cx="330"
-              cy="330"
-              r="186"
-              fill="none"
-              stroke="rgba(255, 255, 255, 0.14)"
-              strokeWidth="1.5"
-            />
-          </svg>
-
-          {/* Sculpted Italic Motorsport Numeral with Chromatic Vector Ghost */}
-          <div
-            style={{
-              position: "relative",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              transform: `scale(${interpolate(digitImpact, [0, 1], [1.38, 1]).toFixed(3)})`,
-            }}
-          >
-            {/* Offset Chromatic Vector Layer */}
-            <span
-              style={{
-                position: "absolute",
-                top: 8,
-                left: -12,
-                fontFamily: FONTS.sans,
-                fontStyle: "italic",
-                fontWeight: 900,
-                fontSize: 336,
-                lineHeight: 0.9,
-                letterSpacing: "-0.06em",
-                color: primaryAccent,
-                opacity: 0.82,
-                paddingRight: 18,
-              }}
-            >
-              {words[stepIdx]}
-            </span>
-
-            {/* Crisp Ceramic White Front Numeral */}
-            <span
-              style={{
-                position: "relative",
-                fontFamily: FONTS.sans,
-                fontStyle: "italic",
-                fontWeight: 900,
-                fontSize: 336,
-                lineHeight: 0.9,
-                letterSpacing: "-0.06em",
-                color: "#FFFFFF",
-                paddingRight: 18,
-                textShadow: `0 18px 54px ${
-                  isRedline
-                    ? "rgba(255, 38, 18, 0.65)"
-                    : "rgba(0, 68, 255, 0.65)"
-                }`,
-              }}
-            >
-              {words[stepIdx]}
-            </span>
-          </div>
-
-          {/* Lower Bezel Phase Tag */}
-          <div
-            style={{
-              position: "absolute",
-              bottom: 102,
-              backgroundColor: isRedline ? COLORS.vermilion : COLORS.cobalt,
-              color: "#FFFFFF",
-              border: "1.5px solid #FFFFFF",
-              padding: "5px 20px",
-              fontFamily: FONTS.sans,
-              fontWeight: 900,
-              fontSize: 18,
-              letterSpacing: "0.08em",
-              transform: "skewX(-14deg)",
-              boxShadow: `0 8px 24px ${
-                isRedline
-                  ? "rgba(255, 38, 18, 0.55)"
-                  : "rgba(0, 68, 255, 0.55)"
-              }`,
-            }}
-          >
-            {phaseMeta.zh}
-          </div>
-        </div>
-      </div>
-
-      {/* RIGHT TELEMETRY WING (`x = 1378..1864`, `y = 206..886`): Propulsion, Boost & Waveform */}
-      <div
-        style={{
-          position: "absolute",
-          right: 56,
-          top: 206,
-          width: 486,
-          height: 680,
-          backgroundColor: "rgba(10, 18, 36, 0.86)",
-          border: `1px solid ${COLORS.ruleDarkStrong}`,
-          borderTop: `4px solid ${primaryAccent}`,
-          boxShadow: ARENA_SHADOWS.obsidian,
-          padding: "20px 24px",
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "space-between",
-          zIndex: 38,
-        }}
-      >
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingBottom: 12,
-              borderBottom: `1px solid ${COLORS.ruleDarkStrong}`,
-            }}
-          >
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 900,
-                fontSize: 16,
-                letterSpacing: "0.08em",
-                color: "#93C5FD",
-              }}
-            >
-              PROPULSION & BOOST TELEMETRY
-            </span>
-            <span
-              style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 900,
-                fontSize: 15,
-                color: isRedline ? "#FF8A7A" : COLORS.sky,
-              }}
-            >
-              {isRedline ? "REDLINE MAX" : "SPOOLING"}
-            </span>
-          </div>
-
-          {/* Animated Segmented Gauges */}
-          <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 20 }}>
-            {[
-              {
-                label: "MOTOR RPM SPOOL",
-                valText: `${liveRpmPct}%`,
-                pct: liveRpmPct,
-                color: isRedline ? COLORS.vermilion : COLORS.cobalt,
-              },
-              {
-                label: "NITRO EXCEED PRESSURE",
-                valText: `${liveNitroPct}%`,
-                pct: liveNitroPct,
-                color: COLORS.emerald,
-              },
-              {
-                label: "MULTI-KART COLLISION SOLVER",
-                valText: "100% LOCK",
-                pct: 100,
-                color: COLORS.sky,
-              },
-            ].map((g) => (
-              <div key={g.label}>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 15,
-                    color: "#E2E8F0",
-                    marginBottom: 8,
-                  }}
-                >
-                  <span>{g.label}</span>
-                  <span style={{ color: g.color }}>{g.valText}</span>
-                </div>
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(16, 1fr)",
-                    gap: 4,
-                    height: 18,
-                  }}
-                >
-                  {Array.from({ length: 16 }, (_, segIdx) => {
-                    const active = ((segIdx + 1) / 16) * 100 <= g.pct;
-                    return (
-                      <div
-                        key={segIdx}
-                        style={{
-                          backgroundColor: active
-                            ? g.color
-                            : "rgba(255,255,255,0.07)",
-                          transform: "skewX(-16deg)",
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Live High-Frequency Telemetry Oscilloscope */}
-        <div
-          style={{
-            backgroundColor: COLORS.obsidian,
-            border: `1px solid ${COLORS.ruleDarkStrong}`,
-            padding: "14px 16px",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 13,
-              color: "#94A3B8",
-              marginBottom: 8,
-            }}
-          >
-            <span>CLOSED-LOOP SIGNAL BUS</span>
-            <span style={{ color: "#6EE7B7" }}>ZERO PACKET DROP</span>
-          </div>
-          <svg viewBox="0 0 400 72" width="100%" height="72" fill="none">
-            <line
-              x1="0"
-              y1="36"
-              x2="400"
-              y2="36"
-              stroke="rgba(255,255,255,0.1)"
-              strokeDasharray="4 4"
-            />
-            <polyline
-              fill="none"
-              stroke={primaryAccent}
-              strokeWidth="2.6"
-              points={Array.from({ length: 41 }, (_, i) => {
-                const x = i * 10;
-                const amp = isRedline ? 24 : 16;
-                const y =
-                  36 +
-                  Math.sin(frame * 0.35 + i * 0.55) * amp * 0.65 +
-                  Math.cos(frame * 0.22 - i * 0.9) * amp * 0.35;
-                return `${x},${y.toFixed(1)}`;
-              }).join(" ")}
-            />
-          </svg>
-        </div>
-
-        {/* Official Portal Footer Chip */}
-        <div
-          style={{
-            backgroundColor: COLORS.obsidian,
-            border: `1px solid ${COLORS.ruleDarkStrong}`,
-            borderLeft: `4px solid ${COLORS.emerald}`,
-            padding: "12px 16px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          <span
-            style={{
-              fontFamily: FONTS.sans,
-              fontWeight: 800,
-              fontSize: 15,
-              color: "#6EE7B7",
-            }}
-          >
-            赛事官网
-          </span>
-          <span
-            style={{
-              fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 17,
-              color: "#FFFFFF",
-            }}
-          >
-            {fullSiteUrl}
-          </span>
-        </div>
-      </div>
-
-      {/* Bottom Telemetry Status Strip (`y = 958..1034`) */}
-      <div
-        style={{
-          position: "absolute",
-          bottom: 36,
-          left: 56,
-          right: 56,
-          height: 62,
-          backgroundColor: "rgba(10, 18, 36, 0.90)",
-          border: `1px solid ${COLORS.ruleDarkStrong}`,
-          padding: "0 28px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          zIndex: 45,
-        }}
-      >
-        <span
-          style={{
-            fontFamily: FONTS.mono,
-            fontWeight: 800,
-            fontSize: 17,
-            letterSpacing: "0.08em",
-            color: "#6EE7B7",
-          }}
-        >
-          ● 125HZ DETERMINISTIC LOCKSTEP · ALL KART SANDBOXES SYNCHRONIZED
-        </span>
-
-        <span
-          style={{
-            fontFamily: FONTS.mono,
-            fontWeight: 800,
-            fontSize: 17,
-            letterSpacing: "0.06em",
-            color: isRedline ? "#FF8A7A" : "#93C5FD",
-          }}
-        >
-          {isRedline
-            ? "CLUTCH RELEASE IN T-01 // FULL RACE START"
-            : "AWAITING GANTRY GREEN // NO PRE-SCRIPTED TAS"}
-        </span>
-      </div>
+      )}
     </AbsoluteFill>
   );
 };

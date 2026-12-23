@@ -565,6 +565,104 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               </div>
             ))}
           </div>
+        ) : props.racers.length === 1 ? (
+          (() => {
+            const r = props.racers[0];
+            return (
+              <div
+                style={{
+                  position: "absolute",
+                  left: 38,
+                  right: 38,
+                  bottom: 34,
+                  backgroundColor: P5_COLORS.yellow,
+                  color: P5_COLORS.ink,
+                  border: `6px solid ${P5_COLORS.ink}`,
+                  boxShadow: `14px 14px 0 ${P5_COLORS.crimsonBright}`,
+                  padding: "20px 36px",
+                  transform: "rotate(-1.1deg)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 32,
+                  zIndex: 40,
+                }}
+              >
+                <P5PhantomEmblem
+                  seed={r.name}
+                  slot={r.slot}
+                  division={r.division}
+                  avatarSrc={r.avatarSrc}
+                  size={168}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <span
+                      style={{
+                        backgroundColor: P5_COLORS.ink,
+                        color: P5_COLORS.yellow,
+                        padding: "4px 16px",
+                        fontFamily: P5_FONTS.display,
+                        fontWeight: 900,
+                        fontSize: 28,
+                        transform: "skewX(-10deg)",
+                      }}
+                    >
+                      P{r.slot} · {r.division} · {r.stepLabel}
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: P5_COLORS.crimsonBright,
+                        color: P5_COLORS.paper,
+                        border: `3px solid ${P5_COLORS.ink}`,
+                        padding: "4px 16px",
+                        fontFamily: P5_FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 22,
+                        transform: "skewX(-10deg)",
+                      }}
+                    >
+                      ★ {r.originBadge || "单人守擂首发"}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 8,
+                      fontFamily: P5_FONTS.display,
+                      fontWeight: 900,
+                      fontSize: 64,
+                      lineHeight: 1.04,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {r.name}
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 8,
+                      fontFamily: P5_FONTS.sans,
+                      fontWeight: 900,
+                      fontSize: 26,
+                      color: P5_COLORS.crimson,
+                    }}
+                  >
+                    赛车 · {r.kart}
+                  </div>
+                </div>
+                <div
+                  style={{
+                    fontFamily: P5_FONTS.display,
+                    fontWeight: 900,
+                    fontSize: 58,
+                    flexShrink: 0,
+                  }}
+                >
+                  {r.statPrimary}
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <div
             style={{

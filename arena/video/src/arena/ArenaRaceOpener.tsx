@@ -10,7 +10,6 @@ import { resolveAssetSrc } from "../p5/P5Primitives";
 import {
   DEFAULT_P5_OPENER_PROPS,
   P5RaceOpenerProps,
-  computeP5CountdownStepFrames,
   computeP5Timeline,
 } from "../p5/types";
 import { COLORS } from "../theme";
@@ -19,7 +18,6 @@ import {
   ArenaAct1CallingCard,
   ArenaAct2FormatRules,
   ArenaContenderWaveScene,
-  ArenaCountdownScene,
 } from "./ArenaSharedActs";
 
 function resolveArenaBgmSrc(rawBgm?: string): string {
@@ -31,7 +29,10 @@ function resolveArenaBgmSrc(rawBgm?: string): string {
 
 /**
  * Official ReKart Arena Website Style Single-Match Opener (`ArenaRaceOpener`).
- * Reuses `P5RaceOpenerProps` and `computeP5Timeline` (`H7 Single truth`).
+ *
+ * Ends cleanly after Act 3 Contender Waves (`countdownFrames = 0`) so the video cuts
+ * directly into the recorded WebClient Replay Theater starting-grid `3 -> 2 -> 1 -> GO!`
+ * countdown and race footage (`H7 Single truth`).
  */
 export const ArenaRaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
   const props: P5RaceOpenerProps = {
@@ -64,22 +65,24 @@ export const ArenaRaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
 
   const tl = useMemo(
     () =>
-      computeP5Timeline({
-        ...props,
-        video: { ...props.video, width, height, fps },
-      }),
+      computeP5Timeline(
+        {
+          ...props,
+          video: { ...props.video, width, height, fps },
+        },
+        { maxPerWave: 8 }
+      ),
     [props, width, height, fps]
   );
 
   const wipeTriggers = useMemo(() => {
-    const list = [tl.rulesStart, tl.rosterStart, tl.countdownStart];
+    const list = [tl.rulesStart, tl.rosterStart];
     for (let w = 1; w < tl.waveCount; w += 1) {
       list.push(tl.rosterStart + w * tl.rosterWaveFrames);
     }
     return list;
   }, [tl]);
 
-  const stepFrames = computeP5CountdownStepFrames(fps, tl.countdownFrames);
   const scaleX = width / 1920;
   const scaleY = height / 1080;
 
@@ -140,30 +143,17 @@ export const ArenaRaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 from={
                   tl.rosterStart +
                   wIdx * tl.rosterWaveFrames +
-                  Math.round(fps * (0.04 + rIdx * 0.08))
+                  Math.round(fps * (0.03 + rIdx * 0.055))
                 }
                 durationInFrames={Math.round(fps * 0.4)}
               >
                 <Audio
                   src={resolveAssetSrc("audio/arena/sfx-card.wav")}
-                  volume={props.audio.sfxVolume * 0.72}
+                  volume={props.audio.sfxVolume * 0.58}
                 />
               </Sequence>
             ))
           )}
-
-          {[0, 1, 2].map((cIdx) => (
-            <Sequence
-              key={`arena-sfx-cnt-${cIdx}`}
-              from={tl.countdownStart + cIdx * stepFrames}
-              durationInFrames={stepFrames}
-            >
-              <Audio
-                src={resolveAssetSrc("audio/arena/sfx-countdown.wav")}
-                volume={props.audio.sfxVolume * 0.92}
-              />
-            </Sequence>
-          ))}
         </>
       ) : null}
 
@@ -183,8 +173,9 @@ export const ArenaRaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
           <ArenaAct1CallingCard
             event={props.event}
             track={props.track}
-            totalEntrants={props.racers.length}
+            totalEntrants={props.totalEntrants || props.racers.length}
             totalMatches={1}
+            selfPlayCars={props.selfPlayCars}
           />
         </Sequence>
 
@@ -206,10 +197,6 @@ export const ArenaRaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
             />
           </Sequence>
         ))}
-
-        <Sequence from={tl.countdownStart} durationInFrames={tl.countdownFrames}>
-          <ArenaCountdownScene cta={props.cta} event={props.event} />
-        </Sequence>
 
         <ArenaLaserWipeOverlay
           triggerFrames={wipeTriggers}

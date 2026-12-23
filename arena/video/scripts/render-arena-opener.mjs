@@ -12,8 +12,12 @@ import { runOpenerCli } from "./render-p5-opener.mjs";
 const __filename = fileURLToPath(import.meta.url);
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  runOpenerCli(process.argv.slice(2), { defaultStyle: "arena" }).catch((err) => {
-    console.error("[ARENA OPENER ERROR]", err);
-    process.exit(1);
-  });
+  runOpenerCli(process.argv.slice(2), { defaultStyle: "arena" })
+    .then(() => {
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error("[ARENA OPENER ERROR]", err);
+      process.exit(1);
+    });
 }

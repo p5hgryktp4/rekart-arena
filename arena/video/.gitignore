@@ -4,6 +4,7 @@ out/
 public/audio/
 public/footage/
 public/minimaps/
+public/renders/
 src/generated/
 .remotion/
 .cache/

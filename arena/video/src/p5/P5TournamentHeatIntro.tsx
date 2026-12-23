@@ -318,7 +318,8 @@ export const P5TournamentHeatIntro: React.FC<P5TournamentHeatIntroProps> = (
   );
 
   const slashTriggers = useMemo(() => {
-    const list = [tl.rosterStart, tl.countdownStart];
+    const list = [tl.rosterStart];
+    if (tl.countdownFrames > 0) list.push(tl.countdownStart);
     for (let w = 1; w < tl.waveCount; w += 1) {
       list.push(tl.rosterStart + w * tl.waveFrames);
     }
@@ -393,18 +394,20 @@ export const P5TournamentHeatIntro: React.FC<P5TournamentHeatIntroProps> = (
             ))
           )}
 
-          {[0, 1, 2].map((cIdx) => (
-            <Sequence
-              key={`sfx-cnt-${cIdx}`}
-              from={tl.countdownStart + cIdx * stepFrames}
-              durationInFrames={stepFrames}
-            >
-              <Audio
-                src={resolveAssetSrc("audio/p5/sfx-slam.wav")}
-                volume={props.audio.sfxVolume * 0.9}
-              />
-            </Sequence>
-          ))}
+          {tl.countdownFrames > 0
+            ? [0, 1, 2].map((cIdx) => (
+                <Sequence
+                  key={`sfx-cnt-${cIdx}`}
+                  from={tl.countdownStart + cIdx * stepFrames}
+                  durationInFrames={stepFrames}
+                >
+                  <Audio
+                    src={resolveAssetSrc("audio/p5/sfx-slam.wav")}
+                    volume={props.audio.sfxVolume * 0.9}
+                  />
+                </Sequence>
+              ))
+            : null}
         </>
       ) : null}
 
@@ -440,11 +443,13 @@ export const P5TournamentHeatIntro: React.FC<P5TournamentHeatIntroProps> = (
           </Sequence>
         ))}
 
-        <Sequence from={tl.countdownStart} durationInFrames={tl.countdownFrames}>
-          <Act4RaceLaunch cta={props.cta} event={props.event} />
-        </Sequence>
+        {tl.countdownFrames > 0 ? (
+          <Sequence from={tl.countdownStart} durationInFrames={tl.countdownFrames}>
+            <Act4RaceLaunch cta={props.cta} event={props.event} />
+          </Sequence>
+        ) : null}
 
-        {frame < tl.countdownStart ? (
+        {tl.countdownFrames === 0 || frame < tl.countdownStart ? (
           <TournamentHeaderBar
             event={props.event}
             stageBadge={props.stageTitle}

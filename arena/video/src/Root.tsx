@@ -52,6 +52,7 @@ export const RemotionRoot: React.FC = () => {
 
   const arenaDefaultOpenerProps: P5RaceOpenerProps = {
     ...DEFAULT_P5_OPENER_PROPS,
+    schema: "rekart-arena-race-opener/v1",
     track: {
       ...DEFAULT_P5_OPENER_PROPS.track,
       minimapSrc: `minimaps/arena/${DEFAULT_P5_OPENER_PROPS.track.id}.svg`,
@@ -61,6 +62,13 @@ export const RemotionRoot: React.FC = () => {
       bgmSrc: "audio/arena/arena-telemetry-bgm.wav",
     },
   };
+  const arenaDefaultOpenerTl = computeP5Timeline(arenaDefaultOpenerProps, {
+    maxPerWave: 8,
+  });
+  const arenaHeatDefaultTl = computeHeatIntroTimeline(
+    DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS,
+    { maxPerWave: 8, singlePage: true }
+  );
 
   return (
     <>
@@ -242,15 +250,15 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="ArenaRaceOpener"
         component={ArenaRaceOpener as unknown as React.FC<Record<string, unknown>>}
-        durationInFrames={p5DefaultTl.totalFrames}
-        fps={p5DefaultTl.fps}
-        width={p5DefaultTl.width}
-        height={p5DefaultTl.height}
+        durationInFrames={arenaDefaultOpenerTl.totalFrames}
+        fps={arenaDefaultOpenerTl.fps}
+        width={arenaDefaultOpenerTl.width}
+        height={arenaDefaultOpenerTl.height}
         defaultProps={arenaDefaultOpenerProps as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => {
           const typed =
             (props as unknown as P5RaceOpenerProps) || arenaDefaultOpenerProps;
-          const tl = computeP5Timeline(typed);
+          const tl = computeP5Timeline(typed, { maxPerWave: 8 });
           return {
             durationInFrames: tl.totalFrames,
             fps: tl.fps,
@@ -262,13 +270,13 @@ export const RemotionRoot: React.FC = () => {
       <Still
         id="ArenaRacePoster"
         component={ArenaPosterStill as unknown as React.FC<Record<string, unknown>>}
-        width={p5DefaultTl.width}
-        height={p5DefaultTl.height}
+        width={arenaDefaultOpenerTl.width}
+        height={arenaDefaultOpenerTl.height}
         defaultProps={arenaDefaultOpenerProps as unknown as Record<string, unknown>}
         calculateMetadata={({ props }) => {
           const typed =
             (props as unknown as P5RaceOpenerProps) || arenaDefaultOpenerProps;
-          const tl = computeP5Timeline(typed);
+          const tl = computeP5Timeline(typed, { maxPerWave: 8 });
           return {
             width: tl.width,
             height: tl.height,
@@ -310,10 +318,10 @@ export const RemotionRoot: React.FC = () => {
         component={
           ArenaTournamentHeatIntro as unknown as React.FC<Record<string, unknown>>
         }
-        durationInFrames={heatDefaultTl.totalFrames}
-        fps={heatDefaultTl.fps}
-        width={heatDefaultTl.width}
-        height={heatDefaultTl.height}
+        durationInFrames={arenaHeatDefaultTl.totalFrames}
+        fps={arenaHeatDefaultTl.fps}
+        width={arenaHeatDefaultTl.width}
+        height={arenaHeatDefaultTl.height}
         defaultProps={
           DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS as unknown as Record<
             string,
@@ -324,7 +332,10 @@ export const RemotionRoot: React.FC = () => {
           const typed =
             (props as unknown as P5TournamentHeatIntroProps) ||
             DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS;
-          const tl = computeHeatIntroTimeline(typed);
+          const tl = computeHeatIntroTimeline(typed, {
+            maxPerWave: 8,
+            singlePage: true,
+          });
           return {
             durationInFrames: tl.totalFrames,
             fps: tl.fps,

@@ -37,6 +37,10 @@ export interface P5RacerItem {
   division: "AI" | "HUMAN" | "TAS";
   kart: string;
   kartId?: string;
+  driverId?: string;
+  driverName?: string;
+  officialColorId?: number;
+  rigImageSrc?: string;
   stepLabel: string;
   tier?: string;
   tierLabel?: string;
@@ -75,6 +79,7 @@ export interface P5EventInfo {
 export interface P5FormatInfo {
   heading: string;
   subheading: string;
+  leadSummary?: string;
   boardBadge: string;
   footerTicker: string;
   rules: P5RuleItem[];
@@ -120,6 +125,7 @@ export interface P5RaceOpenerProps {
   racers: P5RacerItem[];
   tournamentGroups?: P5PosterGroupPreview[];
   totalEntrants?: number;
+  selfPlayCars?: number;
   cta: P5CtaInfo;
   audio: P5AudioConfig;
   video: P5VideoConfig;
@@ -146,7 +152,7 @@ export interface P5ComputedTimeline {
 
 export function splitRacerWaves(racers: P5RacerItem[], maxPerWave = 4): P5RacerItem[][] {
   const list = Array.isArray(racers) && racers.length > 0 ? racers : DEFAULT_P5_OPENER_PROPS.racers;
-  const safeMax = Math.max(1, Math.min(4, Math.trunc(maxPerWave) || 4));
+  const safeMax = Math.max(1, Math.min(8, Math.trunc(maxPerWave) || 4));
   const waves: P5RacerItem[][] = [];
   for (let i = 0; i < list.length; i += safeMax) {
     waves.push(list.slice(i, i + safeMax));
@@ -167,28 +173,46 @@ export function computeP5CountdownStepFrames(
   return Math.max(18, Math.round(safeFps * P5_COUNTDOWN_BEAT_SEC));
 }
 
-export function computeP5Timeline(props: P5RaceOpenerProps): P5ComputedTimeline {
+export function computeP5Timeline(
+  props: P5RaceOpenerProps,
+  options?: { maxPerWave?: number }
+): P5ComputedTimeline {
   const video = props?.video || DEFAULT_P5_OPENER_PROPS.video;
   const fps = Math.max(24, Math.min(120, Math.round(Number(video.fps) || 60)));
   const width = Math.max(640, Math.round(Number(video.width) || 1920));
   const height = Math.max(360, Math.round(Number(video.height) || 1080));
   const overrides = video.actDurationsSec || {};
 
-  const waves = splitRacerWaves(props?.racers || [], 4);
+  const isArenaSchema = props?.schema === "rekart-arena-race-opener/v1";
+  const resolvedMaxPerWave =
+    options?.maxPerWave !== undefined
+      ? options.maxPerWave
+      : isArenaSchema
+        ? 8
+        : 4;
+
+  const racerList = Array.isArray(props?.racers) && props.racers.length > 0
+    ? props.racers
+    : DEFAULT_P5_OPENER_PROPS.racers;
+  const waves = splitRacerWaves(racerList, resolvedMaxPerWave);
   const waveCount = Math.max(1, waves.length);
 
   const callingCardSec = Number(overrides.callingCard) > 0 ? Number(overrides.callingCard) : 3.6;
-  const rulesSec = Number(overrides.rules) > 0 ? Number(overrides.rules) : 4.5;
+  const rulesSec = Number(overrides.rules) > 0 ? Number(overrides.rules) : 4.8;
   const rosterWaveSec =
     Number(overrides.rosterWave) > 0
       ? Number(overrides.rosterWave)
-      : waveCount === 1
-        ? 4.8
-        : 4.6;
+      : waveCount === 1 && racerList.length > 4
+        ? 5.8
+        : waveCount === 1
+          ? 4.8
+          : 4.6;
+  // Opener countdown is removed by default (`0s`): countdown now plays natively inside
+  // the recorded WebClient Replay Theater starting-grid scene (`3 -> 2 -> 1 -> GO!`).
   const countdownSec =
     Number(overrides.countdown) > 0
       ? Number(overrides.countdown)
-      : P5_COUNTDOWN_BEAT_SEC * 3;
+      : 0;
 
   const callingCardFrames = Math.round(callingCardSec * fps);
   const rulesFrames = Math.round(rulesSec * fps);
@@ -249,36 +273,37 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
   format: {
     heading: "赛制法则",
     subheading: "RULES OF ENGAGEMENT",
-    boardBadge: "8-CAR BATTLE · 32强常驻席位",
+    leadSummary: "八辆 AI 赛车同场实况竞速，统一物理与操控标准，按完赛名次即时结算积分。",
+    boardBadge: "8 车同场对抗 · 32 强常驻席位",
     footerTicker:
       "REKART ARENA ★ 8MS UNIFIED PHYSICS STEP ★ LIVE CLOSED-LOOP AI ONLY ★ NO PRE-RECORDED TAS ★ 1500 ZERO-SUM RATING ★ 1-CAR-1-SANDBOX",
     rules: [
       {
         code: "01",
-        title: "8 车同场实时混战",
-        badge: "LIVE AI ONLY",
-        detail: "真实多车碰撞与尾流博弈 · 仅限实时看路况决策 AI，禁止背板 TAS",
+        title: "八车同场实时对抗",
+        badge: "实时闭环 AI",
+        detail: "八辆赛车同场出发，全程开启真实碰撞与尾流加速；参赛模型必须根据实时路况现场决策，严禁使用固定背板脚本。",
         accent: "red",
       },
       {
         code: "02",
-        title: "统一 7 键 · 毫秒级响应",
+        title: "统一七键公平操控",
         badge: "8ms / 125Hz",
-        detail: "与人类完全一致的 7 个按键 · 8ms 物理步长，自由选择决策间隔",
+        detail: "AI 与人类玩家使用完全相同的七个操控按键，底层物理引擎以 8 毫秒步长精密推进，不同决策频率均可同台竞技。",
         accent: "yellow",
       },
       {
         code: "03",
-        title: "32 强常驻 · 连战 4 轮",
-        badge: "1500 ZERO-SUM",
-        detail: "发车位轮换抵消内外道差距 · 按 1–8 名完赛先后当场零和结算战力分",
+        title: "轮换发车零和计分",
+        badge: "零和战力积分",
+        detail: "多轮对局自动轮换发车顺位以消除内外道差异，每局结束后按第一至第八名完赛次序即时结算零和战力积分。",
         accent: "white",
       },
       {
         code: "04",
-        title: "断网沙盒 · 零泄露托管",
-        badge: "TEE / SANDBOX",
-        detail: "每辆车独立断网进程隔离运行 · 单次决策 P99 ≤ 5ms",
+        title: "独立沙盒限时响应",
+        badge: "单步 ≤ 5ms",
+        detail: "每辆赛车均在独立断网沙盒进程中隔离运行，单次决策耗时严格限制在 5 毫秒以内，确保整场对决公平透明。",
         accent: "cyan",
       },
     ],
@@ -291,10 +316,14 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "whiteknightxun",
       kart: "光明骑士 迅 (whiteknightxun)",
+      driverId: "uni",
+      driverName: "小乖",
+      officialColorId: 2,
+      rigImageSrc: "renders/rigs/whiteknightxun__uni__c2.png",
       stepLabel: "8ms · 超人级",
       tier: "challenger",
       tierLabel: "王者",
-      tierColor: "#FFE600",
+      tierColor: "#F59E0B",
       statPrimary: "1742 PTS",
       statSecondary: "WIN 68%",
       archetype: "PPO · 1D-LiDAR",
@@ -307,10 +336,14 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "cottonxun",
       kart: "棉花糖 迅 (cottonxun)",
+      driverId: "ethi",
+      driverName: "葱头",
+      officialColorId: 4,
+      rigImageSrc: "renders/rigs/cottonxun__ethi__c4.png",
       stepLabel: "16ms · 职业级",
       tier: "challenger",
       tierLabel: "王者",
-      tierColor: "#FFE600",
+      tierColor: "#F59E0B",
       statPrimary: "1708 PTS",
       statSecondary: "WIN 54%",
       archetype: "SAC + GRU · 64KB",
@@ -322,6 +355,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "saberv1",
       kart: "尖锋 V1 (saberv1)",
+      driverId: "neo",
+      driverName: "尼欧",
+      officialColorId: 19,
+      rigImageSrc: "renders/rigs/saberv1__neo__c19.png",
       stepLabel: "8ms · 超人级",
       tier: "diamond",
       tierLabel: "钻石",
@@ -337,6 +374,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "plasmax_ext",
       kart: "等离子 X EXT (plasmax_ext)",
+      driverId: "brodi",
+      driverName: "神秘工头",
+      officialColorId: 8,
+      rigImageSrc: "renders/rigs/plasmax_ext__brodi__c8.png",
       stepLabel: "16ms · 职业级",
       tier: "diamond",
       tierLabel: "钻石",
@@ -352,6 +393,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "burstxun",
       kart: "爆烈 迅 (burstxun)",
+      driverId: "erini",
+      driverName: "妮妮",
+      officialColorId: 1,
+      rigImageSrc: "renders/rigs/burstxun__erini__c1.png",
       stepLabel: "16ms · 职业级",
       tier: "platinum",
       tierLabel: "铂金",
@@ -367,6 +412,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "marathonxun",
       kart: "马拉松 迅 (marathonxun)",
+      driverId: "mobi",
+      driverName: "吉米",
+      officialColorId: 11,
+      rigImageSrc: "renders/rigs/marathonxun__mobi__c11.png",
       stepLabel: "24ms · 高手级",
       tier: "platinum",
       tierLabel: "铂金",
@@ -382,10 +431,14 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "paragonx",
       kart: "游侠 X (paragonx)",
+      driverId: "marid",
+      driverName: "蓝蓝",
+      officialColorId: 10,
+      rigImageSrc: "renders/rigs/paragonx__marid__c10.png",
       stepLabel: "32ms · 人类级",
       tier: "gold",
       tierLabel: "黄金",
-      tierColor: "#FACC15",
+      tierColor: "#EAB308",
       statPrimary: "1538 PTS",
       statSecondary: "PB 01:53.88",
       archetype: "BC · Waypoints",
@@ -397,10 +450,14 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "solidv1",
       kart: "合金 V1 (solidv1)",
+      driverId: "dizni",
+      driverName: "黑妞",
+      officialColorId: 6,
+      rigImageSrc: "renders/rigs/solidv1__dizni__c6.png",
       stepLabel: "16ms · 挑战者",
       tier: "gold",
       tierLabel: "黄金",
-      tierColor: "#FACC15",
+      tierColor: "#EAB308",
       statPrimary: "1500 PTS",
       statSecondary: "QUAL #01",
       archetype: "Pure Rule + BVH",

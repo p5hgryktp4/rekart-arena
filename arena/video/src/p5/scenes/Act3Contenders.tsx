@@ -24,8 +24,8 @@ export const Act3RacerWaveCutIn: React.FC<{
   const { fps } = useVideoConfig();
 
   const count = Math.max(1, waveRacers.length);
-  const rowHeight = count <= 2 ? 388 : count === 3 ? 270 : 204;
-  const topStart = count <= 2 ? 204 : count === 3 ? 186 : 182;
+  const rowHeight = count === 1 ? 470 : count === 2 ? 388 : count === 3 ? 270 : 204;
+  const topStart = count === 1 ? 300 : count === 2 ? 204 : count === 3 ? 186 : 182;
   const gap = count <= 2 ? 34 : count === 3 ? 22 : 16;
   const brandName = event?.brandName || "REKART ARENA";
 

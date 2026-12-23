@@ -16,6 +16,13 @@
   "track": {
     "id": "village_R01"
   },
+  "trackSchedule": [
+    "village_R01",
+    "desert_R01",
+    "forest_R02",
+    "pirate_R01",
+    "northeu_R01"
+  ],
   "entrants": [
     { "seed": 1,  "name": "veloce_rl",       "kartId": "whiteknightxun", "stepDtMs": 8,  "rating": 1768, "tier": "challenger", "archetype": "PPO · 1D-LiDAR" },
     { "seed": 2,  "name": "ZeroBrake99",     "kartId": "cottonxun",      "stepDtMs": 16, "rating": 1735, "tier": "challenger", "archetype": "SAC + GRU" },

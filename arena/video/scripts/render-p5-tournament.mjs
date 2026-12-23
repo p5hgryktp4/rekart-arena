@@ -24,7 +24,9 @@ import {
   selectComposition,
 } from "@remotion/renderer";
 
+import { recordReplayVideo } from "../../../WebClient/scripts/record-replay-video.mjs";
 import { ensureArenaAudioAssets } from "./generate-arena-audio.mjs";
+import { ensureKartDriverRenders } from "./generate-kart-driver-renders.mjs";
 import { ensureP5AudioAssets } from "./generate-p5-audio.mjs";
 import { ensureP5TrackMinimap } from "./generate-p5-track-minimaps.mjs";
 import {
@@ -55,6 +57,13 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     preset: "32car",
     count: 0,
     sampleRaceVideo: "",
+    sampleKsvx: "",
+    recordReplay: false,
+    replayMode: "chase_near",
+    replayAutoFollow: true,
+    replayPreRollSec: 0.15,
+    replayPostHoldSec: 1.5,
+    replayCountdownMs: 3000,
     locale: "",
     track: "",
     title: "",
@@ -96,9 +105,26 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     } else if (a === "--preset" && argv[i + 1]) {
       args.preset = argv[++i];
     } else if (a === "--count" && argv[i + 1]) {
-      args.count = Math.max(2, Math.min(32, Math.trunc(Number(argv[++i]) || 0)));
+      args.count = Math.max(1, Math.min(32, Math.trunc(Number(argv[++i]) || 0)));
     } else if (a === "--sample-race-video" && argv[i + 1]) {
       args.sampleRaceVideo = argv[++i];
+    } else if (a === "--sample-ksvx" && argv[i + 1]) {
+      args.sampleKsvx = argv[++i];
+      args.recordReplay = true;
+    } else if (a === "--record-replay") {
+      args.recordReplay = true;
+    } else if (a === "--replay-mode" && argv[i + 1]) {
+      args.replayMode = argv[++i];
+    } else if (a === "--replay-auto-follow") {
+      args.replayAutoFollow = true;
+    } else if (a === "--no-replay-auto-follow") {
+      args.replayAutoFollow = false;
+    } else if (a === "--replay-pre-roll" && argv[i + 1]) {
+      args.replayPreRollSec = Math.max(0, Number(argv[++i]) || 0);
+    } else if (a === "--replay-post-hold" && argv[i + 1]) {
+      args.replayPostHoldSec = Math.max(0, Number(argv[++i]) || 0);
+    } else if (a === "--replay-countdown-ms" && argv[i + 1]) {
+      args.replayCountdownMs = Math.max(0, Math.round(Number(argv[++i]) || 0));
     } else if (a === "--locale" && argv[i + 1]) args.locale = argv[++i];
     else if (a === "--track" && argv[i + 1]) args.track = argv[++i];
     else if (a === "--title" && argv[i + 1]) args.title = argv[++i];
@@ -281,7 +307,7 @@ function loadPresetConfig(presetName, explicitCount = 0) {
   if (!targetCount) {
     const numMatch = clean.match(/(\d+)/);
     if (numMatch) {
-      targetCount = Math.max(2, Math.min(32, Number(numMatch[1])));
+      targetCount = Math.max(1, Math.min(32, Number(numMatch[1])));
     } else {
       targetCount = 32;
     }
@@ -327,6 +353,10 @@ export async function runTournamentCli(
         "  --ksvx-list <a.ksvx,b.ksvx>    Explicit comma-separated .ksvx replays (auto-pairs <stem>.mp4)",
         "  --preset <32car|24car|16car|8car> Built-in adaptive tournament preset (or --count <2..32>)",
         "  --sample-race-video <clip.mp4> Attach a sample race video to every match when previewing presets",
+        "  --sample-ksvx <clip.ksvx>      Directly record Replay Theater (native 3-2-1-GO!) for preset heats",
+        "  --record-replay                Directly record Replay Theater from each heat's .ksvx[.gz] when MP4 absent",
+        "  --replay-mode <chase_near|chase_far|smart> Replay Theater camera mode (default: chase_near + auto-follow)",
+        "  --no-replay-auto-follow        Disable automatic leader switching during Replay Theater capture",
         "",
         "Overrides & Output:",
         `  --out <tournament.mp4>         Final unified MP4 path (default: out/${filePrefix}-<N>car.mp4)`,
@@ -350,6 +380,7 @@ export async function runTournamentCli(
 
   const overrides = {
     style: args.style,
+    ...(args.recordReplay ? { recordReplay: true } : {}),
     ...(args.locale ? { locale: args.locale } : {}),
     ...(args.track ? { track: args.track } : {}),
     ...(args.title ? { title: args.title } : {}),
@@ -390,11 +421,15 @@ export async function runTournamentCli(
     });
   }
 
-  // Optionally inject `--sample-race-video` after every heat/final intro if no external race video was wired
-  if (args.sampleRaceVideo) {
-    const sampleAbs = path.resolve(args.sampleRaceVideo);
-    if (!fs.existsSync(sampleAbs)) {
-      throw new Error(`--sample-race-video file not found: ${sampleAbs}`);
+  // Optionally inject `--sample-race-video` or `--sample-ksvx` after every heat/final intro if no external race video was wired
+  if (args.sampleRaceVideo || args.sampleKsvx) {
+    const sampleVideoAbs = args.sampleRaceVideo ? path.resolve(args.sampleRaceVideo) : "";
+    const sampleKsvxAbs = args.sampleKsvx ? path.resolve(args.sampleKsvx) : "";
+    if (sampleVideoAbs && !fs.existsSync(sampleVideoAbs)) {
+      throw new Error(`--sample-race-video file not found: ${sampleVideoAbs}`);
+    }
+    if (sampleKsvxAbs && !fs.existsSync(sampleKsvxAbs)) {
+      throw new Error(`--sample-ksvx file not found: ${sampleKsvxAbs}`);
     }
     const expanded = [];
     for (const ch of plan.chapters) {
@@ -412,7 +447,8 @@ export async function runTournamentCli(
             id: `${ch.id}-sample-race`,
             kind: "race_video",
             chapterTitle: `${ch.chapterTitle.replace(/ · .*$/, "")} · 比赛实录`,
-            videoPath: sampleAbs,
+            videoPath: sampleVideoAbs,
+            ...(sampleKsvxAbs ? { ksvxPath: sampleKsvxAbs } : {}),
           });
         }
       }
@@ -485,6 +521,22 @@ export async function runTournamentCli(
     return;
   }
 
+  if (isArena && !args.posterOnly) {
+    const allRigSpecs = [...(plan.posterProps?.racers || [])];
+    for (const ch of plan.chapters) {
+      if (Array.isArray(ch.props?.racers)) {
+        allRigSpecs.push(...ch.props.racers);
+      }
+      if (Array.isArray(ch.props?.standings)) {
+        allRigSpecs.push(...ch.props.standings);
+      }
+      if (Array.isArray(ch.props?.topSeeds)) {
+        allRigSpecs.push(...ch.props.topSeeds);
+      }
+    }
+    await ensureKartDriverRenders(allRigSpecs);
+  }
+
   const outDir = path.join(VIDEO_ROOT, "out");
   fs.mkdirSync(outDir, { recursive: true });
   const finalMp4Out = path.resolve(
@@ -543,16 +595,50 @@ export async function runTournamentCli(
 
     if (!args.posterOnly) {
       fs.mkdirSync(segmentsDir, { recursive: true });
+      const recordedByKsvx = new Map();
       const remotionChapters = plan.chapters.filter((c) => c.kind === "remotion");
       let renderedIdx = 0;
 
       for (const ch of plan.chapters) {
         if (ch.kind === "race_video") {
-          if (!fs.existsSync(ch.videoPath)) {
-            throw new Error(`Missing race video file for chapter "${ch.id}": ${ch.videoPath}`);
+          let resolvedRaceMp4 = ch.videoPath || "";
+          if ((!resolvedRaceMp4 || !fs.existsSync(resolvedRaceMp4)) && ch.ksvxPath) {
+            const absKsvx = path.resolve(ch.ksvxPath);
+            if (!fs.existsSync(absKsvx)) {
+              throw new Error(`Missing .ksvx replay file for chapter "${ch.id}": ${absKsvx}`);
+            }
+            if (recordedByKsvx.has(absKsvx)) {
+              resolvedRaceMp4 = recordedByKsvx.get(absKsvx);
+            } else {
+              resolvedRaceMp4 = path.join(segmentsDir, `${ch.id}-replay.mp4`);
+              const targetVideoCfg = plan.posterProps.video;
+              console.log(
+                `[${tag}] Recording Replay Theater (native 3-2-1-GO! countdown, mode=${args.replayMode}, autoFollow=${args.replayAutoFollow}) for ${ch.id} -> ${path.basename(resolvedRaceMp4)}`
+              );
+              await recordReplayVideo({
+                ksvx: absKsvx,
+                out: resolvedRaceMp4,
+                noPoster: true,
+                mode: args.replayMode || "chase_near",
+                autoFollow: args.replayAutoFollow,
+                width: targetVideoCfg.width || 1920,
+                height: targetVideoCfg.height || 1080,
+                fps: targetVideoCfg.fps || 60,
+                crf: args.crf,
+                preRollSec: args.replayPreRollSec,
+                postHoldSec: args.replayPostHoldSec,
+                countdown: args.replayCountdownMs > 0,
+                countdownMs: args.replayCountdownMs,
+              });
+              recordedByKsvx.set(absKsvx, resolvedRaceMp4);
+            }
+            ch.videoPath = resolvedRaceMp4;
+          }
+          if (!resolvedRaceMp4 || !fs.existsSync(resolvedRaceMp4)) {
+            throw new Error(`Missing race video file for chapter "${ch.id}": ${resolvedRaceMp4}`);
           }
           stitchList.push({
-            videoPath: ch.videoPath,
+            videoPath: resolvedRaceMp4,
             chapterTitle: ch.chapterTitle,
           });
           continue;
@@ -649,6 +735,193 @@ export async function runTournamentCli(
   } else {
     console.log(`\n[${tag} POSTER DONE]`);
     console.log(`  Cover Poster   : ${posterOut}`);
+  }
+}
+
+/**
+ * Package BOTH battle replay variants (`primary`: chase_near + autoFollow, and
+ * `champion_chase`: fixed chase_near champion POV) into complete Arena broadcast
+ * MP4s (`[01-opener + race + 03-podium]`) plus 16:9 cover poster (`.jpg` + `.webp`),
+ * rendering Remotion opener, podium, and cover poster ONCE (`H7 Single truth`).
+ */
+export async function packageArenaBattleBroadcast({
+  ksvxPath,
+  primaryRaceMp4,
+  championRaceMp4,
+  outPrimaryMp4,
+  outChampionMp4,
+  outPosterJpg = "",
+  outPosterWebp = "",
+  width = 1920,
+  height = 1080,
+  fps = 60,
+  crf = 21,
+  date = "",
+} = {}) {
+  process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
+  if (!ksvxPath || !fs.existsSync(ksvxPath)) {
+    throw new Error(`packageArenaBattleBroadcast: missing ksvxPath: ${ksvxPath}`);
+  }
+  if (!primaryRaceMp4 || !fs.existsSync(primaryRaceMp4)) {
+    throw new Error(`packageArenaBattleBroadcast: missing primaryRaceMp4: ${primaryRaceMp4}`);
+  }
+
+  ensureArenaAudioAssets();
+  const plan = buildP5TournamentPlanFromKsvxFiles([ksvxPath], {
+    style: "arena",
+    width,
+    height,
+    fps,
+    ...(date ? { date } : {}),
+  });
+
+  for (const trackId of plan.trackIds) {
+    ensureP5TrackMinimap(trackId, { style: "arena" });
+  }
+
+  const allRigSpecs = [...(plan.posterProps?.racers || [])];
+  for (const ch of plan.chapters) {
+    if (Array.isArray(ch.props?.racers)) allRigSpecs.push(...ch.props.racers);
+    if (Array.isArray(ch.props?.standings)) allRigSpecs.push(...ch.props.standings);
+    if (Array.isArray(ch.props?.topSeeds)) allRigSpecs.push(...ch.props.topSeeds);
+  }
+  await ensureKartDriverRenders(allRigSpecs);
+
+  const workDir = fs.mkdtempSync(path.join(path.dirname(path.resolve(outPrimaryMp4)), "arena-bcast-"));
+  const ffmpegBin = resolveBin("ffmpeg");
+  try {
+    const serveUrl = await bundle({
+      entryPoint: path.join(VIDEO_ROOT, "src", "index.ts"),
+      publicDir: path.join(VIDEO_ROOT, "public"),
+    });
+    const { browser, chromiumOptions, singleProcessFallback } =
+      await openRemotionBrowserWithFallback("ARENA BROADCAST");
+
+    const renderedRemotionById = new Map();
+    const posterPng = path.join(workDir, "poster.png");
+    try {
+      if (outPosterJpg || outPosterWebp) {
+        const posterCompId = plan.posterCompositionId || "ArenaRacePoster";
+        const posterComp = await selectComposition({
+          serveUrl,
+          id: posterCompId,
+          inputProps: plan.posterProps,
+          puppeteerInstance: browser,
+          chromiumOptions,
+        });
+        await renderStill({
+          composition: posterComp,
+          serveUrl,
+          output: posterPng,
+          inputProps: plan.posterProps,
+          imageFormat: "png",
+          puppeteerInstance: browser,
+          chromiumOptions,
+        });
+      }
+
+      for (const ch of plan.chapters) {
+        if (ch.kind !== "remotion") continue;
+        const segMp4 = path.join(workDir, `${ch.id}.mp4`);
+        const comp = await selectComposition({
+          serveUrl,
+          id: ch.compositionId,
+          inputProps: ch.props,
+          puppeteerInstance: browser,
+          chromiumOptions,
+        });
+        await renderMedia({
+          composition: comp,
+          serveUrl,
+          codec: "h264",
+          crf,
+          pixelFormat: "yuv420p",
+          audioCodec: "aac",
+          audioBitrate: "192k",
+          outputLocation: segMp4,
+          inputProps: ch.props,
+          ...(singleProcessFallback
+            ? { puppeteerInstance: browser, concurrency: 1 }
+            : { concurrency: "75%" }),
+          chromiumOptions,
+        });
+        renderedRemotionById.set(ch.id, { videoPath: segMp4, chapterTitle: ch.chapterTitle });
+      }
+    } finally {
+      await browser.close({ silent: true });
+    }
+
+    if (fs.existsSync(posterPng)) {
+      if (outPosterJpg) {
+        fs.mkdirSync(path.dirname(path.resolve(outPosterJpg)), { recursive: true });
+        execFileSync(ffmpegBin, ["-y", "-i", posterPng, "-q:v", "2", path.resolve(outPosterJpg)], {
+          stdio: "ignore",
+        });
+      }
+      if (outPosterWebp) {
+        fs.mkdirSync(path.dirname(path.resolve(outPosterWebp)), { recursive: true });
+        execFileSync(
+          ffmpegBin,
+          ["-y", "-i", posterPng, "-c:v", "libwebp", "-quality", "88", path.resolve(outPosterWebp)],
+          { stdio: "ignore" }
+        );
+      }
+    }
+
+    const buildSegmentsForRace = (raceMp4Path) => {
+      const segs = [];
+      let insertedRace = false;
+      for (const ch of plan.chapters) {
+        if (ch.kind === "remotion") {
+          const rendered = renderedRemotionById.get(ch.id);
+          if (rendered) segs.push(rendered);
+          if (!insertedRace && ch.compositionId && ch.compositionId.endsWith("RaceOpener")) {
+            const hasExplicitRace = plan.chapters.some((c) => c.kind === "race_video");
+            if (!hasExplicitRace) {
+              segs.push({ videoPath: raceMp4Path, chapterTitle: "正赛实录" });
+              insertedRace = true;
+            }
+          }
+        } else if (ch.kind === "race_video" && !insertedRace) {
+          segs.push({ videoPath: raceMp4Path, chapterTitle: ch.chapterTitle || "正赛实录" });
+          insertedRace = true;
+        }
+      }
+      if (!insertedRace) {
+        segs.push({ videoPath: raceMp4Path, chapterTitle: "正赛实录" });
+      }
+      return segs;
+    };
+
+    concatTournamentSegments({
+      segments: buildSegmentsForRace(primaryRaceMp4),
+      outMp4Path: outPrimaryMp4,
+      width,
+      height,
+      fps,
+      crf,
+    });
+
+    if (championRaceMp4 && outChampionMp4 && fs.existsSync(championRaceMp4)) {
+      concatTournamentSegments({
+        segments: buildSegmentsForRace(championRaceMp4),
+        outMp4Path: outChampionMp4,
+        width,
+        height,
+        fps,
+        crf,
+      });
+    }
+
+    return {
+      ok: true,
+      outPrimaryMp4: path.resolve(outPrimaryMp4),
+      outChampionMp4: outChampionMp4 ? path.resolve(outChampionMp4) : "",
+      outPosterJpg: outPosterJpg && fs.existsSync(outPosterJpg) ? path.resolve(outPosterJpg) : "",
+      outPosterWebp: outPosterWebp && fs.existsSync(outPosterWebp) ? path.resolve(outPosterWebp) : "",
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
 }
 

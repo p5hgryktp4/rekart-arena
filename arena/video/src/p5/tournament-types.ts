@@ -1,16 +1,15 @@
 import {
   DEFAULT_P5_OPENER_PROPS,
-  P5AudioConfig,
-  P5CtaInfo,
-  P5EventInfo,
-  P5FormatInfo,
-  P5Locale,
-  P5RacerItem,
-  P5TrackInfo,
-  P5VideoConfig,
-  P5_COUNTDOWN_BEAT_SEC,
   splitRacerWaves,
-} from "./types";
+  type P5AudioConfig,
+  type P5CtaInfo,
+  type P5EventInfo,
+  type P5FormatInfo,
+  type P5Locale,
+  type P5RacerItem,
+  type P5TrackInfo,
+  type P5VideoConfig,
+} from "./types.ts";
 
 export interface P5TournamentGroupMemberChip {
   seed: number;
@@ -30,7 +29,34 @@ export interface P5TournamentGroupSummary {
   advanceCount: number;
   status: "upcoming" | "just_finished" | "completed";
   trackName?: string;
+  avgRating?: number;
   members: P5TournamentGroupMemberChip[];
+}
+
+export interface P5TournamentMatchScheduleItem {
+  matchNumber: number;
+  stageCode: string; // "GROUP A" | "GRAND FINAL"
+  stageTitle: string; // "初赛 A 组" | "总决赛"
+  isFinal: boolean;
+  entrantCount: number;
+  advanceCount?: number;
+  ruleBadge: string; // e.g. "前 2 名晋级" | "冠军决胜局"
+  avgRating?: number;
+  track: P5TrackInfo;
+}
+
+export interface P5TournamentTierCountItem {
+  tier: "challenger" | "diamond" | "platinum" | "gold" | "silver" | "bronze";
+  tierLabel: string;
+  count: number;
+  minRating?: number;
+  maxRating?: number;
+}
+
+export interface P5TournamentTopSeedItem extends P5RacerItem {
+  seed: number;
+  groupCode: string;
+  groupTitle: string;
 }
 
 export interface P5TournamentProgressNode {
@@ -48,6 +74,10 @@ export interface P5TournamentMasterOpenerProps {
   totalMatches: number;
   finalistCount: number;
   groups: P5TournamentGroupSummary[];
+  matchSchedule?: P5TournamentMatchScheduleItem[];
+  tierDistribution?: P5TournamentTierCountItem[];
+  topSeeds?: P5TournamentTopSeedItem[];
+  avgRating?: number;
   audio: P5AudioConfig;
   video: P5VideoConfig;
 }
@@ -60,7 +90,7 @@ export interface P5TournamentHeatIntroProps {
   stageTitle: string; // e.g. "初赛 A 组" | "总决赛"
   matchNumber: number;
   totalMatches: number;
-  advanceRuleLabel: string; // e.g. "本组前 2 名直通总决赛" | "8 强巅峰决战 · 争夺总冠军"
+  advanceRuleLabel: string; // e.g. "本组前 2 名直通总决赛" | "8 强会师总决赛 · 一战决出总冠军"
   isFinal: boolean;
   racers: P5RacerItem[];
   cta: P5CtaInfo;
@@ -82,6 +112,15 @@ export interface P5TournamentFinisherRow {
   qualified: boolean;
   originBadge?: string;
   avatarSrc?: string;
+  kartId?: string;
+  driverId?: string;
+  driverName?: string;
+  officialColorId?: number;
+  rigImageSrc?: string;
+  nameColorHex?: string;
+  nameStrokeHex?: string;
+  tier?: "challenger" | "diamond" | "platinum" | "gold" | "silver" | "bronze";
+  tierLabel?: string;
 }
 
 export interface P5TournamentFinalistSlot {
@@ -122,6 +161,7 @@ export interface P5TournamentPodiumProps {
   track: P5TrackInfo;
   totalEntrants: number;
   totalMatches: number;
+  selfPlayCars?: number;
   standings: P5TournamentFinisherRow[];
   progressNodes: P5TournamentProgressNode[];
   audio: P5AudioConfig;
@@ -135,8 +175,8 @@ export function computeMasterOpenerTimeline(props: P5TournamentMasterOpenerProps
   const height = Math.max(360, Math.round(Number(video.height) || 1080));
 
   const callingCardFrames = Math.round(3.6 * fps);
-  const rulesFrames = Math.round(4.5 * fps);
-  const bracketFrames = Math.round(5.5 * fps);
+  const rulesFrames = Math.round(4.8 * fps);
+  const bracketFrames = Math.round(5.8 * fps);
 
   const callingCardStart = 0;
   const rulesStart = callingCardStart + callingCardFrames;
@@ -158,19 +198,38 @@ export function computeMasterOpenerTimeline(props: P5TournamentMasterOpenerProps
   };
 }
 
-export function computeHeatIntroTimeline(props: P5TournamentHeatIntroProps) {
+export function computeHeatIntroTimeline(
+  props: P5TournamentHeatIntroProps,
+  options?: { maxPerWave?: number; singlePage?: boolean }
+) {
   const video = props?.video || DEFAULT_P5_OPENER_PROPS.video;
   const fps = Math.max(24, Math.min(120, Math.round(Number(video.fps) || 60)));
   const width = Math.max(640, Math.round(Number(video.width) || 1920));
   const height = Math.max(360, Math.round(Number(video.height) || 1080));
 
-  const waves = splitRacerWaves(props?.racers || [], 4);
+  const maxPerWave = options?.maxPerWave ?? 4;
+  const singlePage = Boolean(options?.singlePage);
+  const racerList = props?.racers || [];
+  const waves = splitRacerWaves(racerList, maxPerWave);
   const waveCount = Math.max(1, waves.length);
 
-  const bannerFrames = Math.round(2.3 * fps);
-  const waveFrames = Math.round((waveCount === 1 ? 4.6 : 4.4) * fps);
+  const overrides = video.actDurationsSec || {};
+  const bannerFrames = singlePage ? 0 : Math.round(2.3 * fps);
+  const waveSec = singlePage
+    ? waveCount === 1 && racerList.length > 4
+      ? 5.8
+      : 5.0
+    : waveCount === 1 && racerList.length > 4
+      ? 5.4
+      : waveCount === 1
+        ? 4.6
+        : 4.4;
+  const waveFrames = Math.round(waveSec * fps);
   const rosterTotalFrames = waveFrames * waveCount;
-  const countdownFrames = Math.round(P5_COUNTDOWN_BEAT_SEC * 3 * fps);
+  const countdownFrames =
+    Number(overrides.countdown) > 0
+      ? Math.round(Number(overrides.countdown) * fps)
+      : 0;
 
   const bannerStart = 0;
   const rosterStart = bannerStart + bannerFrames;
@@ -244,15 +303,16 @@ export const DEFAULT_TOURNAMENT_GROUPS_PREVIEW: P5TournamentGroupSummary[] = [
     advanceCount: 2,
     status: "just_finished",
     trackName: "城镇 高速公路",
+    avgRating: 1582,
     members: [
-      { seed: 1, name: "veloce_rl", kart: "光明骑士 迅", statPrimary: "1742 PTS", qualified: true, rank: 1 },
-      { seed: 8, name: "RuleBot_Zero", kart: "合金 V1", statPrimary: "1610 PTS", qualified: true, rank: 2 },
-      { seed: 9, name: "DriftPulse", kart: "尖锋 V1", statPrimary: "1598 PTS", eliminated: true, rank: 3 },
-      { seed: 16, name: "KuroLine", kart: "爆烈 迅", statPrimary: "1550 PTS", eliminated: true, rank: 4 },
-      { seed: 17, name: "VectorApex", kart: "棉花糖 迅", statPrimary: "1542 PTS", eliminated: true, rank: 5 },
-      { seed: 24, name: "NeonClutch", kart: "游侠 X", statPrimary: "1518 PTS", eliminated: true, rank: 6 },
-      { seed: 25, name: "SlipZero", kart: "马拉松 迅", statPrimary: "1504 PTS", eliminated: true, rank: 7 },
-      { seed: 32, name: "Rookieppo", kart: "演示原型车 S1", statPrimary: "1492 PTS", eliminated: true, rank: 8 },
+      { seed: 1, name: "veloce_rl", kart: "光明骑士 迅", statPrimary: "1768 PTS", qualified: true, rank: 1 },
+      { seed: 8, name: "RuleBot_Zero", kart: "合金 V1", statPrimary: "1632 PTS", qualified: true, rank: 2 },
+      { seed: 9, name: "DriftPulse", kart: "尖锋 V1", statPrimary: "1618 PTS", eliminated: true, rank: 3 },
+      { seed: 16, name: "KuroLine", kart: "马拉松 迅", statPrimary: "1559 PTS", eliminated: true, rank: 4 },
+      { seed: 17, name: "VectorApex", kart: "棉花糖 迅", statPrimary: "1551 PTS", eliminated: true, rank: 5 },
+      { seed: 24, name: "NeonClutch", kart: "尖锋 V1", statPrimary: "1509 PTS", eliminated: true, rank: 6 },
+      { seed: 25, name: "SlipZero", kart: "马拉松 迅", statPrimary: "1505 PTS", eliminated: true, rank: 7 },
+      { seed: 32, name: "RookiePPO", kart: "演示原型车 S1", statPrimary: "1484 PTS", eliminated: true, rank: 8 },
     ],
   },
   {
@@ -261,16 +321,17 @@ export const DEFAULT_TOURNAMENT_GROUPS_PREVIEW: P5TournamentGroupSummary[] = [
     groupTitle: "初赛 B 组",
     advanceCount: 2,
     status: "upcoming",
-    trackName: "城镇 高速公路",
+    trackName: "沙漠 旋转工地",
+    avgRating: 1579,
     members: [
-      { seed: 2, name: "ZeroBrake99", kart: "棉花糖 迅", statPrimary: "1708 PTS" },
-      { seed: 7, name: "NitroValkyrie", kart: "游侠 X", statPrimary: "1618 PTS" },
-      { seed: 10, name: "PhantomSAC", kart: "等离子 X EXT", statPrimary: "1592 PTS" },
-      { seed: 15, name: "TurboMamba", kart: "光明骑士 迅", statPrimary: "1555 PTS" },
-      { seed: 18, name: "CyberHairpin", kart: "尖锋 V1", statPrimary: "1539 PTS" },
-      { seed: 23, name: "OmegaTire", kart: "爆烈 迅", statPrimary: "1521 PTS" },
-      { seed: 26, name: "RailRider", kart: "合金 V1", statPrimary: "1503 PTS" },
-      { seed: 31, name: "GridGhost", kart: "马拉松 迅", statPrimary: "1495 PTS" },
+      { seed: 2, name: "ZeroBrake99", kart: "棉花糖 迅", statPrimary: "1735 PTS" },
+      { seed: 7, name: "NitroValkyrie", kart: "游侠 X", statPrimary: "1645 PTS" },
+      { seed: 10, name: "PhantomSAC", kart: "等离子 X EXT", statPrimary: "1609 PTS" },
+      { seed: 15, name: "TurboMamba", kart: "光明骑士 迅", statPrimary: "1566 PTS" },
+      { seed: 18, name: "CyberHairpin", kart: "尖锋 V1", statPrimary: "1544 PTS" },
+      { seed: 23, name: "OmegaTire", kart: "棉花糖 迅", statPrimary: "1514 PTS" },
+      { seed: 26, name: "RailRider", kart: "合金 V1", statPrimary: "1502 PTS" },
+      { seed: 31, name: "GridGhost", kart: "马拉松 迅", statPrimary: "1487 PTS" },
     ],
   },
   {
@@ -279,16 +340,17 @@ export const DEFAULT_TOURNAMENT_GROUPS_PREVIEW: P5TournamentGroupSummary[] = [
     groupTitle: "初赛 C 组",
     advanceCount: 2,
     status: "upcoming",
-    trackName: "城镇 高速公路",
+    trackName: "森林 发夹",
+    avgRating: 1579,
     members: [
-      { seed: 3, name: "ApexPhantom", kart: "尖锋 V1", statPrimary: "1685 PTS" },
-      { seed: 6, name: "BoomhillMPC", kart: "马拉松 迅", statPrimary: "1622 PTS" },
-      { seed: 11, name: "RedlineGRU", kart: "光明骑士 迅", statPrimary: "1588 PTS" },
-      { seed: 14, name: "ExceedKing", kart: "棉花糖 迅", statPrimary: "1560 PTS" },
-      { seed: 19, name: "ShadowSteer", kart: "等离子 X EXT", statPrimary: "1534 PTS" },
-      { seed: 22, name: "LateBraker", kart: "游侠 X", statPrimary: "1524 PTS" },
-      { seed: 27, name: "CurbHopper", kart: "爆烈 迅", statPrimary: "1501 PTS" },
-      { seed: 30, name: "DeltaBot", kart: "合金 V1", statPrimary: "1496 PTS" },
+      { seed: 3, name: "ApexPhantom", kart: "尖锋 V1", statPrimary: "1712 PTS" },
+      { seed: 6, name: "BoomhillMPC", kart: "马拉松 迅", statPrimary: "1660 PTS" },
+      { seed: 11, name: "RedlineGRU", kart: "光明骑士 迅", statPrimary: "1598 PTS" },
+      { seed: 14, name: "ExceedKing", kart: "游侠 X", statPrimary: "1574 PTS" },
+      { seed: 19, name: "ShadowSteer", kart: "等离子 X EXT", statPrimary: "1538 PTS" },
+      { seed: 22, name: "LateBraker", kart: "游侠 X", statPrimary: "1519 PTS" },
+      { seed: 27, name: "CurbHopper", kart: "爆烈 迅", statPrimary: "1499 PTS" },
+      { seed: 30, name: "DeltaBot", kart: "演示原型车 S1", statPrimary: "1490 PTS" },
     ],
   },
   {
@@ -297,16 +359,17 @@ export const DEFAULT_TOURNAMENT_GROUPS_PREVIEW: P5TournamentGroupSummary[] = [
     groupTitle: "初赛 D 组",
     advanceCount: 2,
     status: "upcoming",
-    trackName: "城镇 高速公路",
+    trackName: "海盗 绝壁海湾",
+    avgRating: 1579,
     members: [
-      { seed: 4, name: "KuroDrift_AI", kart: "等离子 X EXT", statPrimary: "1664 PTS" },
-      { seed: 5, name: "SlipstreamX", kart: "爆烈 迅", statPrimary: "1640 PTS" },
-      { seed: 12, name: "MiragePPO", kart: "尖锋 V1", statPrimary: "1581 PTS" },
-      { seed: 13, name: "VortexLidar", kart: "光明骑士 迅", statPrimary: "1569 PTS" },
-      { seed: 20, name: "TrackHawk", kart: "棉花糖 迅", statPrimary: "1531 PTS" },
-      { seed: 21, name: "SparkNitro", kart: "马拉松 迅", statPrimary: "1527 PTS" },
-      { seed: 28, name: "ZenithBC", kart: "游侠 X", statPrimary: "1500 PTS" },
-      { seed: 29, name: "PulseZero", kart: "合金 V1", statPrimary: "1498 PTS" },
+      { seed: 4, name: "KuroDrift_AI", kart: "等离子 X EXT", statPrimary: "1694 PTS" },
+      { seed: 5, name: "SlipstreamX", kart: "爆烈 迅", statPrimary: "1678 PTS" },
+      { seed: 12, name: "MiragePPO", kart: "棉花糖 迅", statPrimary: "1590 PTS" },
+      { seed: 13, name: "VortexLidar", kart: "爆烈 迅", statPrimary: "1581 PTS" },
+      { seed: 20, name: "TrackHawk", kart: "合金 V1", statPrimary: "1531 PTS" },
+      { seed: 21, name: "SparkNitro", kart: "爆烈 迅", statPrimary: "1525 PTS" },
+      { seed: 28, name: "ZenithBC", kart: "游侠 X", statPrimary: "1496 PTS" },
+      { seed: 29, name: "PulseZero", kart: "合金 V1", statPrimary: "1493 PTS" },
     ],
   },
 ];
@@ -316,17 +379,123 @@ export const DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS: P5TournamentMasterOpenerPro
   event: {
     ...DEFAULT_P5_OPENER_PROPS.event,
     title: "32强淘汰赛",
-    roundLabel: "32 ENTRANTS · 4 GROUPS → TOP 8 FINAL",
+    roundLabel: "32 强集结 · 4 组初赛直通 8 人总决赛",
   },
   track: DEFAULT_P5_OPENER_PROPS.track,
   format: {
     ...DEFAULT_P5_OPENER_PROPS.format,
-    boardBadge: "32-CAR KNOCKOUT · 4 组初赛 → 8 人总决赛",
+    leadSummary: "三十二强按战力种子蛇形均分四组，各组前两名会师总决赛，一战决出总冠军。",
+    boardBadge: "32 强淘汰赛 · 4 组初赛 → 8 人总决赛",
   },
   totalEntrants: 32,
   totalMatches: 5,
   finalistCount: 8,
+  avgRating: 1580,
   groups: DEFAULT_TOURNAMENT_GROUPS_PREVIEW.map((g) => ({ ...g, status: "upcoming" })),
+  matchSchedule: [
+    {
+      matchNumber: 1,
+      stageCode: "GROUP A",
+      stageTitle: "初赛 A 组",
+      isFinal: false,
+      entrantCount: 8,
+      advanceCount: 2,
+      ruleBadge: "前 2 名晋级",
+      avgRating: 1582,
+      track: {
+        ...DEFAULT_P5_OPENER_PROPS.track,
+        id: "village_R01",
+        name: "城镇 高速公路",
+        laps: 2,
+        difficulty: 2,
+        minimapSrc: "minimaps/arena/village_R01.svg",
+      },
+    },
+    {
+      matchNumber: 2,
+      stageCode: "GROUP B",
+      stageTitle: "初赛 B 组",
+      isFinal: false,
+      entrantCount: 8,
+      advanceCount: 2,
+      ruleBadge: "前 2 名晋级",
+      avgRating: 1579,
+      track: {
+        ...DEFAULT_P5_OPENER_PROPS.track,
+        id: "desert_R01",
+        name: "沙漠 旋转工地",
+        laps: 2,
+        difficulty: 4,
+        minimapSrc: "minimaps/arena/desert_R01.svg",
+      },
+    },
+    {
+      matchNumber: 3,
+      stageCode: "GROUP C",
+      stageTitle: "初赛 C 组",
+      isFinal: false,
+      entrantCount: 8,
+      advanceCount: 2,
+      ruleBadge: "前 2 名晋级",
+      avgRating: 1579,
+      track: {
+        ...DEFAULT_P5_OPENER_PROPS.track,
+        id: "forest_R02",
+        name: "森林 发夹",
+        laps: 2,
+        difficulty: 4,
+        minimapSrc: "minimaps/arena/forest_R02.svg",
+      },
+    },
+    {
+      matchNumber: 4,
+      stageCode: "GROUP D",
+      stageTitle: "初赛 D 组",
+      isFinal: false,
+      entrantCount: 8,
+      advanceCount: 2,
+      ruleBadge: "前 2 名晋级",
+      avgRating: 1579,
+      track: {
+        ...DEFAULT_P5_OPENER_PROPS.track,
+        id: "pirate_R01",
+        name: "海盗 绝壁海湾",
+        laps: 2,
+        difficulty: 4,
+        minimapSrc: "minimaps/arena/pirate_R01.svg",
+      },
+    },
+    {
+      matchNumber: 5,
+      stageCode: "GRAND FINAL",
+      stageTitle: "总决赛",
+      isFinal: true,
+      entrantCount: 8,
+      ruleBadge: "冠军决胜局",
+      track: {
+        ...DEFAULT_P5_OPENER_PROPS.track,
+        id: "northeu_R01",
+        name: "太空 蜿蜒跑道",
+        laps: 1,
+        difficulty: 5,
+        minimapSrc: "minimaps/arena/northeu_R01.svg",
+      },
+    },
+  ],
+  tierDistribution: [
+    { tier: "challenger", tierLabel: "王者", count: 2, minRating: 1735, maxRating: 1768 },
+    { tier: "diamond", tierLabel: "钻石", count: 4, minRating: 1660, maxRating: 1712 },
+    { tier: "platinum", tierLabel: "铂金", count: 6, minRating: 1590, maxRating: 1645 },
+    { tier: "gold", tierLabel: "黄金", count: 8, minRating: 1531, maxRating: 1581 },
+    { tier: "silver", tierLabel: "白银", count: 6, minRating: 1502, maxRating: 1525 },
+    { tier: "bronze", tierLabel: "青铜", count: 6, minRating: 1484, maxRating: 1499 },
+  ],
+  topSeeds: DEFAULT_P5_OPENER_PROPS.racers.slice(0, 4).map((r, idx) => ({
+    ...r,
+    seed: idx + 1,
+    groupCode: ["A", "B", "C", "D"][idx],
+    groupTitle: `初赛 ${["A", "B", "C", "D"][idx]} 组`,
+  })),
   audio: DEFAULT_P5_OPENER_PROPS.audio,
   video: DEFAULT_P5_OPENER_PROPS.video,
 };
@@ -339,7 +508,7 @@ export const DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS: P5TournamentHeatIntroProps = {
   stageTitle: "初赛 A 组",
   matchNumber: 1,
   totalMatches: 5,
-  advanceRuleLabel: "本组前 2 名直通总决赛 · TOP 2 ADVANCE",
+  advanceRuleLabel: "本组前 2 名直通总决赛",
   isFinal: false,
   racers: DEFAULT_P5_OPENER_PROPS.racers,
   cta: DEFAULT_P5_OPENER_PROPS.cta,

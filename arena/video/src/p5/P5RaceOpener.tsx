@@ -59,9 +59,10 @@ export const P5RaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
     [props, width, height, fps]
   );
 
-  // Slash transition trigger frames (between acts & between roster waves; grid-lock page removed)
+  // Slash transition trigger frames (between acts & between roster waves)
   const slashTriggers = useMemo(() => {
-    const list = [tl.rulesStart, tl.rosterStart, tl.countdownStart];
+    const list = [tl.rulesStart, tl.rosterStart];
+    if (tl.countdownFrames > 0) list.push(tl.countdownStart);
     for (let w = 1; w < tl.waveCount; w += 1) {
       list.push(tl.rosterStart + w * tl.rosterWaveFrames);
     }
@@ -149,18 +150,20 @@ export const P5RaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
             })
           )}
 
-          {[0, 1, 2].map((cIdx) => (
-            <Sequence
-              key={`sfx-cnt-${cIdx}`}
-              from={tl.countdownStart + cIdx * stepFrames}
-              durationInFrames={stepFrames}
-            >
-              <Audio
-                src={resolveAssetSrc("audio/p5/sfx-slam.wav")}
-                volume={props.audio.sfxVolume * 0.9}
-              />
-            </Sequence>
-          ))}
+          {tl.countdownFrames > 0
+            ? [0, 1, 2].map((cIdx) => (
+                <Sequence
+                  key={`sfx-cnt-${cIdx}`}
+                  from={tl.countdownStart + cIdx * stepFrames}
+                  durationInFrames={stepFrames}
+                >
+                  <Audio
+                    src={resolveAssetSrc("audio/p5/sfx-slam.wav")}
+                    volume={props.audio.sfxVolume * 0.9}
+                  />
+                </Sequence>
+              ))
+            : null}
         </>
       ) : null}
 
@@ -203,13 +206,15 @@ export const P5RaceOpener: React.FC<P5RaceOpenerProps> = (rawProps) => {
           </Sequence>
         ))}
 
-        {/* Act 4: 3-2-1 Countdown */}
-        <Sequence from={tl.countdownStart} durationInFrames={tl.countdownFrames}>
-          <Act4RaceLaunch cta={props.cta} event={props.event} />
-        </Sequence>
+        {/* Optional Act 4: 3-2-1 Countdown (disabled by default; Replay Theater owns 3-2-1-GO!) */}
+        {tl.countdownFrames > 0 ? (
+          <Sequence from={tl.countdownStart} durationInFrames={tl.countdownFrames}>
+            <Act4RaceLaunch cta={props.cta} event={props.event} />
+          </Sequence>
+        ) : null}
 
         {/* Persistent Persona 5 Top-Left Calendar & REKART ARENA HUD */}
-        {frame < tl.countdownStart && (
+        {(tl.countdownFrames === 0 || frame < tl.countdownStart) && (
           <P5CalendarHud
             dateStamp={props.event.dateStamp}
             dayOfWeek={props.event.dayOfWeek}

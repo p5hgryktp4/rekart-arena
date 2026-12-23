@@ -48,6 +48,17 @@ async function resolveDefaultRenderImpl() {
   return cachedDefaultRenderImpl;
 }
 
+let cachedDefaultBattleBroadcastPackager = null;
+export async function resolveDefaultBattleBroadcastPackager() {
+  if (cachedDefaultBattleBroadcastPackager) return cachedDefaultBattleBroadcastPackager;
+  const mod = await import("../video/scripts/render-p5-tournament.mjs");
+  if (!mod || typeof mod.packageArenaBattleBroadcast !== "function") {
+    throw new Error("render-worker: arena/video/scripts/render-p5-tournament.mjs missing packageArenaBattleBroadcast export");
+  }
+  cachedDefaultBattleBroadcastPackager = mod.packageArenaBattleBroadcast;
+  return cachedDefaultBattleBroadcastPackager;
+}
+
 const VALID_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
 
 export function normalizeReplayKartId(raw) {
@@ -449,12 +460,20 @@ export async function runReplayRenderWorkerCycle({
   headless = true,
   fetchImpl = globalThis.fetch,
   renderImpl = null,
+  packageBattleBroadcastImpl = undefined,
 } = {}) {
   const base = validateRenderEndpointUrl(endpoint);
   if (!secret || String(secret).trim().length < 16) {
     throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
   }
-  const activeRenderImpl = typeof renderImpl === "function" ? renderImpl : await resolveDefaultRenderImpl();
+  const usingDefaultRenderer = typeof renderImpl !== "function";
+  const activeRenderImpl = usingDefaultRenderer ? await resolveDefaultRenderImpl() : renderImpl;
+  const activeBattlePackager =
+    typeof packageBattleBroadcastImpl === "function"
+      ? packageBattleBroadcastImpl
+      : packageBattleBroadcastImpl === null || !usingDefaultRenderer
+        ? null
+        : await resolveDefaultBattleBroadcastPackager();
 
   const authHeaders = {
     Authorization: `Bearer ${String(secret).trim()}`,
@@ -534,6 +553,13 @@ export async function runReplayRenderWorkerCycle({
 
       const outMp4Path = path.join(workDir, `${safeReplayId}.mp4`);
       const outChaseMp4Path = path.join(workDir, `${safeReplayId}.champion_chase.mp4`);
+      const useBattleBroadcast = Boolean(isBattleReplay && activeBattlePackager);
+      const rawPrimaryMp4Path = useBattleBroadcast
+        ? path.join(workDir, `${safeReplayId}.raw_primary.mp4`)
+        : outMp4Path;
+      const rawChaseMp4Path = useBattleBroadcast
+        ? path.join(workDir, `${safeReplayId}.raw_champion_chase.mp4`)
+        : outChaseMp4Path;
       const outPosterJpg = path.join(workDir, `${safeReplayId}.poster.jpg`);
       const outPosterWebp = path.join(workDir, `${safeReplayId}.poster.webp`);
 
@@ -544,10 +570,10 @@ export async function runReplayRenderWorkerCycle({
           const isChase = variant.role === "champion_chase";
           const opts = {
             ksvx: ksvxPath,
-            out: isChase ? outChaseMp4Path : outMp4Path,
-            poster: isChase ? "" : outPosterJpg,
-            posterWebp: isChase ? "" : outPosterWebp,
-            noPoster: isChase,
+            out: isChase ? rawChaseMp4Path : rawPrimaryMp4Path,
+            poster: isChase || useBattleBroadcast ? "" : outPosterJpg,
+            posterWebp: isChase || useBattleBroadcast ? "" : outPosterWebp,
+            noPoster: isChase || useBattleBroadcast,
             overlay,
             mode: variant.mode,
             autoFollow: Boolean(variant.autoFollow),
@@ -571,8 +597,9 @@ export async function runReplayRenderWorkerCycle({
             fps,
             bitrateMbps,
             crf: 23,
-            preRollSec: 0.5,
-            postHoldSec: normalizePostHoldSec(postHoldSec),
+            preRollSec: useBattleBroadcast ? 0.15 : 0.5,
+            postHoldSec: useBattleBroadcast ? 1.5 : normalizePostHoldSec(postHoldSec),
+            ...(useBattleBroadcast ? { countdown: true, countdownMs: 3000 } : {}),
             includeBgm,
             url: webClientUrl,
             browserPath,
@@ -582,6 +609,21 @@ export async function runReplayRenderWorkerCycle({
           const result = await activeRenderImpl(opts);
           if (isChase) chaseRenderResult = result;
           else renderResult = result;
+        }
+        if (useBattleBroadcast) {
+          await activeBattlePackager({
+            ksvxPath,
+            primaryRaceMp4: rawPrimaryMp4Path,
+            championRaceMp4: rawChaseMp4Path,
+            outPrimaryMp4: outMp4Path,
+            outChampionMp4: outChaseMp4Path,
+            outPosterJpg,
+            outPosterWebp,
+            width,
+            height,
+            fps,
+            crf: 21,
+          });
         }
       } catch (renderErr) {
         const msg = String(renderErr?.message || renderErr).slice(0, 280);
@@ -748,12 +790,20 @@ export async function renderAndPublishLocalKsvx({
   headless = true,
   fetchImpl = globalThis.fetch,
   renderImpl = null,
+  packageBattleBroadcastImpl = undefined,
 } = {}) {
   const base = validateRenderEndpointUrl(endpoint);
   if (!secret || String(secret).trim().length < 16) {
     throw new Error("render-worker: REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
   }
-  const activeRenderImpl = typeof renderImpl === "function" ? renderImpl : await resolveDefaultRenderImpl();
+  const usingDefaultRenderer = typeof renderImpl !== "function";
+  const activeRenderImpl = usingDefaultRenderer ? await resolveDefaultRenderImpl() : renderImpl;
+  const activeBattlePackager =
+    typeof packageBattleBroadcastImpl === "function"
+      ? packageBattleBroadcastImpl
+      : packageBattleBroadcastImpl === null || !usingDefaultRenderer
+        ? null
+        : await resolveDefaultBattleBroadcastPackager();
   const authHeaders = {
     Authorization: `Bearer ${String(secret).trim()}`,
     Accept: "application/json",
@@ -773,6 +823,13 @@ export async function renderAndPublishLocalKsvx({
   try {
     const outMp4Path = path.join(workDir, `${resolvedReplayId}.mp4`);
     const outChaseMp4Path = path.join(workDir, `${resolvedReplayId}.champion_chase.mp4`);
+    const useBattleBroadcast = Boolean(isBattleReplay && activeBattlePackager);
+    const rawPrimaryMp4Path = useBattleBroadcast
+      ? path.join(workDir, `${resolvedReplayId}.raw_primary.mp4`)
+      : outMp4Path;
+    const rawChaseMp4Path = useBattleBroadcast
+      ? path.join(workDir, `${resolvedReplayId}.raw_champion_chase.mp4`)
+      : outChaseMp4Path;
     const outPosterJpg = path.join(workDir, `${resolvedReplayId}.poster.jpg`);
     const outPosterWebp = path.join(workDir, `${resolvedReplayId}.poster.webp`);
     const outKsvxGz = path.join(workDir, `${resolvedReplayId}.ksvx.gz`);
@@ -784,10 +841,10 @@ export async function renderAndPublishLocalKsvx({
       const isChase = variant.role === "champion_chase";
       const result = await activeRenderImpl({
         ksvx: path.resolve(ksvxPath),
-        out: isChase ? outChaseMp4Path : outMp4Path,
-        poster: isChase ? "" : outPosterJpg,
-        posterWebp: isChase ? "" : outPosterWebp,
-        noPoster: isChase,
+        out: isChase ? rawChaseMp4Path : rawPrimaryMp4Path,
+        poster: isChase || useBattleBroadcast ? "" : outPosterJpg,
+        posterWebp: isChase || useBattleBroadcast ? "" : outPosterWebp,
+        noPoster: isChase || useBattleBroadcast,
         overlay,
         mode: variant.mode,
         autoFollow: Boolean(variant.autoFollow),
@@ -805,8 +862,9 @@ export async function renderAndPublishLocalKsvx({
         fps,
         bitrateMbps,
         crf: 23,
-        preRollSec: 0.5,
-        postHoldSec: normalizePostHoldSec(postHoldSec),
+        preRollSec: useBattleBroadcast ? 0.15 : 0.5,
+        postHoldSec: useBattleBroadcast ? 1.5 : normalizePostHoldSec(postHoldSec),
+        ...(useBattleBroadcast ? { countdown: true, countdownMs: 3000 } : {}),
         includeBgm,
         url: webClientUrl,
         browserPath,
@@ -815,6 +873,21 @@ export async function renderAndPublishLocalKsvx({
       });
       if (isChase) chaseRenderResult = result;
       else renderResult = result;
+    }
+    if (useBattleBroadcast) {
+      await activeBattlePackager({
+        ksvxPath: path.resolve(ksvxPath),
+        primaryRaceMp4: rawPrimaryMp4Path,
+        championRaceMp4: rawChaseMp4Path,
+        outPrimaryMp4: outMp4Path,
+        outChampionMp4: outChaseMp4Path,
+        outPosterJpg,
+        outPosterWebp,
+        width,
+        height,
+        fps,
+        crf: 21,
+      });
     }
 
     const encId = encodeURIComponent(resolvedReplayId);

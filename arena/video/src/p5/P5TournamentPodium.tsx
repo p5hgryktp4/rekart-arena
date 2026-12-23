@@ -65,6 +65,19 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
   const champ = props.standings[0];
   const second = props.standings[1] || null;
   const third = props.standings[2] || null;
+  const isSoloEntrant = props.totalEntrants === 1;
+  const isSelfPlayStandings = isSoloEntrant && props.standings.length > 1;
+  const hasCompactStandings = props.standings.length <= 3;
+  const topStageBadge = isSelfPlayStandings
+    ? "单人 8 车自博弈战报 · SELF-PLAY RESULTS"
+    : isSoloEntrant
+      ? "单人守擂完赛战报 · SOLO BENCHMARK"
+      : "总决赛终局战报 · FINAL RESULTS";
+  const topSubBadge = isSelfPlayStandings
+    ? `单人 ${props.standings.length} 车同场 · 共 ${props.totalMatches} 局`
+    : isSoloEntrant
+      ? `单人基准实测 · 共 ${props.totalMatches} 局`
+      : `${props.totalEntrants} 强争霸 · 共 ${props.totalMatches} 局`;
   const siteUrl =
     props.event.siteUrl !== undefined
       ? props.event.siteUrl
@@ -146,8 +159,8 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
 
         <TournamentHeaderBar
           event={props.event}
-          stageBadge="总决赛终局战报 · FINAL RESULTS"
-          subBadge={`${props.totalEntrants} 强争霸 · 共 ${props.totalMatches} 局`}
+          stageBadge={topStageBadge}
+          subBadge={topSubBadge}
           progressNodes={props.progressNodes}
         />
 
@@ -198,7 +211,13 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
                   }}
                 >
                   <P5RansomText
-                    text="总冠军"
+                    text={
+                      isSoloEntrant
+                        ? isSelfPlayStandings
+                          ? "最快车位"
+                          : "完赛基准"
+                        : "总冠军"
+                    }
                     fontSize={72}
                     startFrame={5}
                     noWrap
@@ -311,10 +330,11 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
             ) : null}
 
             {/* 2ND & 3RD Runner-Up Blades */}
+            {second || third ? (
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "1fr 1fr",
+                gridTemplateColumns: second && third ? "1fr 1fr" : "1fr",
                 gap: 20,
                 transform: `translateY(${interpolate(podiumSubPop, [0, 1], [160, 0]).toFixed(1)}px)`,
               }}
@@ -403,6 +423,7 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
                 ) : null
               )}
             </div>
+            ) : null}
 
             {/* Official Arena Website Closing Plaque */}
             {siteUrl ? (
@@ -500,8 +521,8 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
                 flex: 1,
                 display: "flex",
                 flexDirection: "column",
-                justifyContent: "space-between",
-                gap: 9,
+                justifyContent: hasCompactStandings ? "flex-start" : "space-between",
+                gap: hasCompactStandings ? 14 : 9,
               }}
             >
               {props.standings.slice(0, 8).map((row, idx) => {
@@ -519,7 +540,9 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
                   <div
                     key={`${row.rank}-${row.name}`}
                     style={{
-                      flex: 1,
+                      ...(hasCompactStandings
+                        ? { height: 108, flexShrink: 0 }
+                        : { flex: 1 }),
                       backgroundColor:
                         idx === 0
                           ? P5_COLORS.yellow

@@ -17,6 +17,168 @@ export const ARENA_SHADOWS = {
   cobalt: "0 14px 32px -12px rgba(0, 68, 255, 0.36)",
 } as const;
 
+export interface ArenaTierVisual {
+  id: "challenger" | "diamond" | "platinum" | "gold" | "silver" | "bronze";
+  /** Official hex from `arena/portal/i18n.js` `TIERS` */
+  officialHex: string;
+  accent: string;
+  bg: string;
+  border: string;
+  fg: string;
+  dot: string;
+  glow: string;
+  shadow?: string;
+  defaultLabelZh: string;
+}
+
+const ARENA_TIER_VISUALS: Record<ArenaTierVisual["id"], ArenaTierVisual> = {
+  challenger: {
+    id: "challenger",
+    officialHex: "#f59e0b",
+    accent: "#F59E0B",
+    bg: "linear-gradient(135deg, #F59E0B 0%, #D97706 58%, #EA580C 100%)",
+    border: "#B45309",
+    fg: "#FFFFFF",
+    dot: "#FEF3C7",
+    glow: "rgba(245, 158, 11, 0.24)",
+    shadow: "0 4px 12px rgba(245, 158, 11, 0.30)",
+    defaultLabelZh: "王者",
+  },
+  diamond: {
+    id: "diamond",
+    officialHex: "#38bdf8",
+    accent: "#38BDF8",
+    bg: "rgba(56, 189, 248, 0.20)",
+    border: "#0284C7",
+    fg: "#0369A1",
+    dot: "#0284C7",
+    glow: "rgba(56, 189, 248, 0.22)",
+    defaultLabelZh: "钻石",
+  },
+  platinum: {
+    id: "platinum",
+    officialHex: "#2dd4bf",
+    accent: "#2DD4BF",
+    bg: "rgba(45, 212, 191, 0.20)",
+    border: "#0D9488",
+    fg: "#0F766E",
+    dot: "#0D9488",
+    glow: "rgba(45, 212, 191, 0.22)",
+    defaultLabelZh: "铂金",
+  },
+  gold: {
+    id: "gold",
+    officialHex: "#eab308",
+    accent: "#EAB308",
+    bg: "rgba(234, 179, 8, 0.22)",
+    border: "#CA8A04",
+    fg: "#854D0E",
+    dot: "#CA8A04",
+    glow: "rgba(234, 179, 8, 0.20)",
+    defaultLabelZh: "黄金",
+  },
+  silver: {
+    id: "silver",
+    officialHex: "#94a3b8",
+    accent: "#94A3B8",
+    bg: "rgba(148, 163, 184, 0.26)",
+    border: "#64748B",
+    fg: "#334155",
+    dot: "#64748B",
+    glow: "rgba(148, 163, 184, 0.22)",
+    defaultLabelZh: "白银",
+  },
+  bronze: {
+    id: "bronze",
+    officialHex: "#b45309",
+    accent: "#B45309",
+    bg: "rgba(180, 83, 9, 0.18)",
+    border: "#B45309",
+    fg: "#7C2D12",
+    dot: "#B45309",
+    glow: "rgba(180, 83, 9, 0.18)",
+    defaultLabelZh: "青铜",
+  },
+};
+
+/**
+ * Resolve official Arena 6-tier color palette (`arena/portal/i18n.js` `TIERS`)
+ * from either `tier` ID or localized `tierLabel`.
+ */
+export function resolveArenaTierVisual(
+  tier?: string,
+  tierLabel?: string
+): ArenaTierVisual {
+  const rawId = String(tier ?? "").trim().toLowerCase();
+  if (rawId in ARENA_TIER_VISUALS) {
+    return ARENA_TIER_VISUALS[rawId as ArenaTierVisual["id"]];
+  }
+  const label = String(tierLabel ?? "").trim().toLowerCase();
+  if (label.includes("王者") || label.includes("challenger") || label.includes("챌린저")) {
+    return ARENA_TIER_VISUALS.challenger;
+  }
+  if (label.includes("钻石") || label.includes("diamond") || label.includes("다이아")) {
+    return ARENA_TIER_VISUALS.diamond;
+  }
+  if (label.includes("铂金") || label.includes("platinum") || label.includes("플래티넘")) {
+    return ARENA_TIER_VISUALS.platinum;
+  }
+  if (label.includes("黄金") || label.includes("gold") || label.includes("골드")) {
+    return ARENA_TIER_VISUALS.gold;
+  }
+  if (label.includes("青铜") || label.includes("bronze") || label.includes("브론즈")) {
+    return ARENA_TIER_VISUALS.bronze;
+  }
+  return ARENA_TIER_VISUALS.silver;
+}
+
+/**
+ * Colored Official Arena Tier Badge (`王者` / `钻石` / `铂金` / `黄金` / `白银` / `青铜`).
+ */
+export const ArenaTierPill: React.FC<{
+  tier?: string;
+  tierLabel?: string;
+  fontSize?: number;
+}> = ({ tier, tierLabel, fontSize = 18 }) => {
+  const vis = resolveArenaTierVisual(tier, tierLabel);
+  const text = String(tierLabel || vis.defaultLabelZh).trim();
+  if (!text) return null;
+
+  return (
+    <span
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 7,
+        background: vis.bg,
+        border: `1.5px solid ${vis.border}`,
+        color: vis.fg,
+        boxShadow: vis.shadow || "none",
+        padding: "4px 13px",
+        borderRadius: 999,
+        fontFamily: FONTS.sans,
+        fontWeight: 900,
+        fontSize,
+        lineHeight: 1.1,
+        letterSpacing: "0.02em",
+        flexShrink: 0,
+      }}
+    >
+      <span
+        style={{
+          width: Math.max(7, Math.round(fontSize * 0.44)),
+          height: Math.max(7, Math.round(fontSize * 0.44)),
+          borderRadius: vis.id === "challenger" ? 2 : "50%",
+          transform: vis.id === "challenger" ? "rotate(45deg)" : "none",
+          backgroundColor: vis.dot,
+          flexShrink: 0,
+        }}
+      />
+      {text}
+    </span>
+  );
+};
+
 /**
  * Normalize official website URLs so the explicit `https://` scheme prefix is always preserved.
  */
@@ -375,7 +537,7 @@ export const ArenaTopbar: React.FC<{
 };
 
 /**
- * Architectural AI / Driver Telemetry Avatar Chip (replaces Persona 5 comic mask).
+ * Architectural AI / Driver Telemetry Avatar Chip (fallback when 3D rig image is absent).
  */
 export const ArenaDriverBadge: React.FC<{
   seed: string;

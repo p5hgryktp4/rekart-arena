@@ -11,17 +11,21 @@ import {
   ARENA_SHADOWS,
   ArenaDriverBadge,
   ArenaStudioBackground,
+  ArenaTierPill,
   ArenaVermilionDot,
   ensureHttpsUrl,
+  resolveArenaTierVisual,
 } from "./ArenaPrimitives";
 
 /**
  * Official ReKart Arena Website Style 16:9 Cover Poster (`Still` id: `ArenaRacePoster`).
  *
- * Combines the portal's Sunlit Ceramic lightfield (`#f6f8fc -> #ffffff`), Anodized Obsidian
- * telemetry consoles (`#050914` + `border-top: 4px solid #0044ff`), prominent top-left
- * Match Date card, explicit top-right `https://arena.rekart.racing` pill, full-density
- * official telemetry spec cards, and adaptive 2–8 car OR 2–4 group bottom roster strip.
+ * Pure spectator essentials at monumental scale:
+ *   - Top-Left Prominent Match Date & Broadcast Time (`12/22 TUE 20:00 UTC+8`)
+ *   - Top-Right Stage Badge & `https://arena.rekart.racing`
+ *   - Monumental Event Title + Official Website Bar
+ *   - Right Target Track Name + Laps + Full-Height 2D Track Map
+ *   - Bottom Adaptive 2–8 Contender Cards OR 2–4 Group Bracket (kart omitted for large entrant names)
  */
 export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
   const props: P5RaceOpenerProps = {
@@ -50,17 +54,23 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
     props.locale === "en"
       ? year
         ? `${year} · MATCH DATE`
-        : "OFFICIAL MATCH DATE"
+        : "MATCH DATE"
       : props.locale === "ko"
         ? year
           ? `${year} · 매치 일자`
-          : "OFFICIAL MATCH DATE · 매치 일자"
+          : "매치 일자"
         : year
           ? `${year} · 比赛日期`
-          : "OFFICIAL MATCH DATE · 比赛日期";
+          : "比赛日期";
 
+  const titleVisualEms = Array.from(String(props.event.title || "")).reduce(
+    (sum, ch) => sum + (/[\x20-\x7E]/.test(ch) ? 0.58 : 1),
+    0
+  );
   const hasMultiGroups =
     Array.isArray(props.tournamentGroups) && props.tournamentGroups.length >= 2;
+  const soloRacer =
+    !hasMultiGroups && props.racers.length === 1 ? props.racers[0] : null;
 
   return (
     <AbsoluteFill style={{ backgroundColor: COLORS.studio, overflow: "hidden" }}>
@@ -89,7 +99,6 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
             gap: 16,
           }}
         >
-          {/* Giant Obsidian + Cobalt Date Slab */}
           <div
             style={{
               backgroundColor: COLORS.obsidian,
@@ -106,10 +115,10 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 display: "flex",
                 alignItems: "center",
                 gap: 8,
-                fontFamily: FONTS.mono,
+                fontFamily: FONTS.sans,
                 fontWeight: 800,
-                fontSize: 16,
-                letterSpacing: "0.06em",
+                fontSize: 17,
+                letterSpacing: "0.04em",
                 color: "#93C5FD",
                 marginBottom: 4,
               }}
@@ -165,7 +174,6 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
             </div>
           </div>
 
-          {/* Stacked Weekday & Broadcast Time Architectural Pills */}
           <div
             style={{
               display: "flex",
@@ -230,10 +238,10 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               border: `1.5px solid ${COLORS.cobaltBorder}`,
               borderTop: `3px solid ${COLORS.cobalt}`,
               color: COLORS.cobalt,
-              padding: "9px 20px",
+              padding: "9px 22px",
               fontFamily: FONTS.sans,
               fontWeight: 800,
-              fontSize: 21,
+              fontSize: 22,
               boxShadow: ARENA_SHADOWS.card,
             }}
           >
@@ -249,10 +257,10 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 backgroundColor: COLORS.obsidian,
                 borderTop: `3px solid ${COLORS.emerald}`,
                 color: "#FFFFFF",
-                padding: "9px 20px",
+                padding: "9px 22px",
                 fontFamily: FONTS.mono,
                 fontWeight: 800,
-                fontSize: 20,
+                fontSize: 21,
                 boxShadow: ARENA_SHADOWS.card,
               }}
             >
@@ -269,14 +277,19 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           ) : null}
         </div>
 
-        {/* Left Full-Density Hero Block (`y = 216..704`) */}
+        {/* Left Monumental Hero Title & Official URL Block (`y = 224..704`) */}
         <div
           style={{
             position: "absolute",
             left: 56,
-            top: 216,
+            top: 224,
             width: 1016,
-            height: 488,
+            height: 480,
+            backgroundColor: "rgba(255, 255, 255, 0.90)",
+            border: `1.5px solid ${COLORS.ruleStrong}`,
+            borderTop: `6px solid ${COLORS.cobalt}`,
+            boxShadow: ARENA_SHADOWS.card,
+            padding: "34px 44px",
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
@@ -284,227 +297,111 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           }}
         >
           <div>
-            {/* Portal Brand Row */}
             <div
               style={{
                 display: "flex",
                 alignItems: "center",
                 gap: 14,
-                marginBottom: 12,
+                marginBottom: 18,
               }}
             >
-              <BrandMark size={44} />
+              <BrandMark size={46} />
               <span
                 style={{
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 38,
+                  fontSize: 42,
                   letterSpacing: "-0.03em",
                   color: COLORS.ink,
                 }}
               >
                 ReKart <span style={{ color: COLORS.cobalt }}>Arena</span>
               </span>
-              <span
-                style={{
-                  marginLeft: 8,
-                  padding: "4px 15px",
-                  borderRadius: 999,
-                  backgroundColor: COLORS.emeraldSoft,
-                  border: `1px solid ${COLORS.emeraldBorder}`,
-                  color: COLORS.emeraldInk,
-                  fontFamily: FONTS.mono,
-                  fontWeight: 800,
-                  fontSize: 17,
-                }}
-              >
-                LIVE AI RACING · 实时闭环竞技
-              </span>
             </div>
 
-            {/* Giant Official Portal Headline + Vermilion Skewed Square */}
+            {/* Monumental Event Title */}
             <div
               style={{
                 fontFamily: FONTS.sans,
                 fontWeight: 900,
-                fontSize: 118,
-                lineHeight: 1.03,
-                letterSpacing: "-0.038em",
+                fontSize: 152,
+                ...(titleVisualEms > 5.4 ? { fontSize: 132 } : {}),
+                lineHeight: 1.02,
+                letterSpacing: "-0.04em",
                 color: COLORS.ink,
               }}
             >
               {props.event.title}
-              <ArenaVermilionDot size={22} />
-            </div>
-
-            {/* Joined Track & Official Portal URL Console */}
-            <div
-              style={{
-                marginTop: 18,
-                display: "flex",
-                alignItems: "stretch",
-                gap: 14,
-              }}
-            >
-              <div
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 16,
-                  backgroundColor: COLORS.ceramic,
-                  border: `1.5px solid ${COLORS.ruleStrong}`,
-                  borderLeft: `5px solid ${COLORS.cobalt}`,
-                  padding: "11px 22px",
-                  boxShadow: ARENA_SHADOWS.card,
-                }}
-              >
-                <span
-                  style={{
-                    fontFamily: FONTS.sans,
-                    fontWeight: 900,
-                    fontSize: 32,
-                    color: COLORS.ink,
-                  }}
-                >
-                  {props.track.name}
-                </span>
-                <span
-                  style={{
-                    backgroundColor: COLORS.cobaltSoft,
-                    border: `1px solid ${COLORS.cobaltBorder}`,
-                    color: COLORS.cobalt,
-                    padding: "4px 12px",
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 19,
-                  }}
-                >
-                  {props.track.laps} LAPS
-                </span>
-              </div>
-
-              {siteUrl ? (
-                <div
-                  style={{
-                    flex: 1,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    backgroundColor: COLORS.obsidian,
-                    color: "#FFFFFF",
-                    borderLeft: `5px solid ${COLORS.emerald}`,
-                    padding: "11px 22px",
-                    boxShadow: ARENA_SHADOWS.card,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 800,
-                      fontSize: 18,
-                      color: "#6EE7B7",
-                    }}
-                  >
-                    赛事官网
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 24,
-                      color: "#FFFFFF",
-                    }}
-                  >
-                    {siteUrl}
-                  </span>
-                </div>
-              ) : null}
+              <ArenaVermilionDot size={26} />
             </div>
           </div>
 
-          {/* 4-Card Official Portal Telemetry Spec Strip (eliminates middle whitespace) */}
+          {/* Large Track & Website Console Row */}
           <div
             style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(4, 1fr)",
-              gap: 12,
+              display: "flex",
+              alignItems: "stretch",
+              gap: 16,
             }}
           >
-            {[
-              {
-                code: "PHYSICS STEP",
-                val: `8ms / ${props.track.physicsHz || 125}Hz`,
-                sub: "确定性竞速物理",
-                accent: COLORS.cobalt,
-              },
-              {
-                code: "ACTION SPACE",
-                val: "7 KEYS",
-                sub: "人机同源零背板",
-                accent: COLORS.emerald,
-              },
-              {
-                code: "THROUGHPUT",
-                val: "200,000×",
-                sub: "极速无头并行训车",
-                accent: COLORS.vermilion,
-              },
-              {
-                code: "OPEN REPLAY",
-                val: ".KSVX 24列",
-                sub: "逐帧遥测公开审计",
-                accent: COLORS.amber,
-              },
-            ].map((item) => (
-              <div
-                key={item.code}
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 16,
+                backgroundColor: COLORS.studio,
+                border: `1.5px solid ${COLORS.ruleStrong}`,
+                borderLeft: `6px solid ${COLORS.cobalt}`,
+                padding: "14px 26px",
+              }}
+            >
+              <span
                 style={{
-                  backgroundColor: COLORS.ceramic,
-                  border: `1px solid ${COLORS.ruleStrong}`,
-                  borderTop: `4px solid ${item.accent}`,
-                  padding: "12px 14px",
-                  boxShadow: ARENA_SHADOWS.card,
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 36,
+                  color: COLORS.ink,
                 }}
               >
-                <div
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 12,
-                    letterSpacing: "0.07em",
-                    color: COLORS.inkMuted,
-                  }}
-                >
-                  {item.code}
-                </div>
-                <div
-                  style={{
-                    marginTop: 4,
-                    fontFamily: FONTS.mono,
-                    fontWeight: 900,
-                    fontSize: 23,
-                    color: COLORS.ink,
-                  }}
-                >
-                  {item.val}
-                </div>
-                <div
-                  style={{
-                    marginTop: 3,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 700,
-                    fontSize: 15,
-                    color: COLORS.inkBody,
-                  }}
-                >
-                  {item.sub}
-                </div>
+                {props.track.name}
+              </span>
+              <span
+                style={{
+                  backgroundColor: COLORS.cobalt,
+                  color: "#FFFFFF",
+                  padding: "5px 16px",
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 22,
+                }}
+              >
+                {props.track.laps} 圈
+              </span>
+            </div>
+
+            {siteUrl ? (
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: COLORS.obsidian,
+                  color: "#FFFFFF",
+                  borderLeft: `6px solid ${COLORS.emerald}`,
+                  padding: "14px 24px",
+                  fontFamily: FONTS.mono,
+                  fontWeight: 900,
+                  fontSize: 27,
+                }}
+              >
+                {siteUrl}
               </div>
-            ))}
+            ) : null}
           </div>
         </div>
 
-        {/* Right Top-Down Track Console (Matches `.workbench-shell` on `arena.rekart.racing`) */}
+        {/* Right Top-Down Track Console (`y = 108..704`) */}
         <div
           style={{
             position: "absolute",
@@ -513,8 +410,8 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
             width: 726,
             height: 596,
             backgroundColor: COLORS.obsidian,
-            border: `1px solid rgba(5, 9, 20, 0.28)`,
-            borderTop: `4px solid ${COLORS.cobalt}`,
+            border: "1px solid rgba(5, 9, 20, 0.28)",
+            borderTop: `5px solid ${COLORS.cobalt}`,
             boxShadow: ARENA_SHADOWS.obsidian,
             display: "flex",
             flexDirection: "column",
@@ -523,9 +420,9 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
         >
           <div
             style={{
-              padding: "12px 20px",
+              padding: "18px 26px",
               backgroundColor: COLORS.obsidian2,
-              borderBottom: `1px solid ${COLORS.ruleDark}`,
+              borderBottom: `1px solid ${COLORS.ruleDarkStrong}`,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
@@ -533,27 +430,25 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           >
             <span
               style={{
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 18,
-                letterSpacing: "0.06em",
-                color: "#93C5FD",
+                fontFamily: FONTS.sans,
+                fontWeight: 900,
+                fontSize: 32,
+                color: "#FFFFFF",
               }}
             >
-              TARGET CIRCUIT // {props.track.id}
+              {props.track.name}
             </span>
             <span
               style={{
-                backgroundColor: "rgba(0, 196, 122, 0.16)",
-                border: "1px solid rgba(52, 211, 153, 0.38)",
-                color: "#6EE7B7",
-                fontFamily: FONTS.mono,
-                fontWeight: 800,
-                fontSize: 16,
-                padding: "3px 12px",
+                backgroundColor: COLORS.cobalt,
+                color: "#FFFFFF",
+                fontFamily: FONTS.sans,
+                fontWeight: 900,
+                fontSize: 22,
+                padding: "5px 16px",
               }}
             >
-              2D PURE-PHYSICS SPLINE
+              {props.track.laps} 圈
             </span>
           </div>
 
@@ -564,40 +459,22 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              padding: 16,
+              padding: 20,
               overflow: "hidden",
             }}
           >
             <Img
               src={resolveAssetSrc(minimapSrc)}
               style={{
-                width: "95%",
-                height: "95%",
+                width: "96%",
+                height: "96%",
                 objectFit: "contain",
               }}
             />
           </div>
-
-          <div
-            style={{
-              padding: "10px 20px",
-              backgroundColor: COLORS.obsidian2,
-              borderTop: `1px solid ${COLORS.ruleDarkStrong}`,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              fontFamily: FONTS.mono,
-              fontWeight: 800,
-              fontSize: 14,
-              color: "#93C5FD",
-            }}
-          >
-            <span>SPLINE ΔS = 2.00M · OVERPASS Z-SORTED</span>
-            <span style={{ color: "#6EE7B7" }}>COLLISION + SLIPSTREAM: ON</span>
-          </div>
         </div>
 
-        {/* Bottom Adaptive Roster Strip: Multi-Group Bracket (9..32 entrants, kart omitted for large readable names) OR 2..8 Contender Cards */}
+        {/* Bottom Adaptive Roster Strip: Multi-Group Bracket (9..32 entrants) OR 2..8 Contender Cards */}
         {hasMultiGroups ? (
           <div
             style={{
@@ -725,7 +602,233 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               </div>
             ))}
           </div>
-        ) : (
+        ) : soloRacer ? (() => {
+          const soloTierVis = resolveArenaTierVisual(
+            soloRacer.tier,
+            soloRacer.tierLabel
+          );
+          const soloModeBadge =
+            soloRacer.originBadge ||
+            (props.selfPlayCars && props.selfPlayCars > 1
+              ? `P1–P${props.selfPlayCars} 八车同场自博弈`
+              : "单人守擂首发");
+          return (
+            <div
+              style={{
+                position: "absolute",
+                left: 56,
+                right: 56,
+                bottom: 28,
+                height: 316,
+                backgroundColor: COLORS.ceramic,
+                border: `1.5px solid ${COLORS.ruleStrong}`,
+                borderTop: `5px solid ${soloTierVis.accent}`,
+                boxShadow: ARENA_SHADOWS.card,
+                display: "flex",
+                alignItems: "stretch",
+                overflow: "hidden",
+                zIndex: 40,
+              }}
+            >
+              {/* Left 3D Character + Painted-Kart Studio Render */}
+              <div
+                style={{
+                  width: 580,
+                  flexShrink: 0,
+                  position: "relative",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: `radial-gradient(ellipse 80% 70% at 50% 58%, ${soloTierVis.glow}, rgba(238, 243, 251, 0.76) 58%, rgba(255, 255, 255, 0.98) 100%)`,
+                  borderRight: `1.5px solid ${COLORS.ruleStrong}`,
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: 18,
+                    left: "14%",
+                    right: "14%",
+                    height: 30,
+                    borderRadius: "50%",
+                    background:
+                      "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.25) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
+                  }}
+                />
+                {soloRacer.rigImageSrc ? (
+                  <Img
+                    src={resolveAssetSrc(soloRacer.rigImageSrc)}
+                    style={{
+                      width: "94%",
+                      height: "92%",
+                      objectFit: "contain",
+                      position: "relative",
+                      zIndex: 2,
+                      filter: "drop-shadow(0 14px 18px rgba(5, 9, 20, 0.20))",
+                    }}
+                  />
+                ) : (
+                  <ArenaDriverBadge
+                    seed={soloRacer.name}
+                    slot={soloRacer.slot}
+                    division={soloRacer.division}
+                    accentColor={soloTierVis.accent}
+                    avatarSrc={soloRacer.avatarSrc}
+                    size={168}
+                  />
+                )}
+              </div>
+
+              {/* Right Contender Handle, Official Tier & Racing Kart Banner */}
+              <div
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: "26px 38px",
+                  display: "flex",
+                  flexDirection: "column",
+                  justifyContent: "space-between",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 16,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <span
+                      style={{
+                        backgroundColor: COLORS.cobalt,
+                        color: "#FFFFFF",
+                        padding: "6px 18px",
+                        fontFamily: FONTS.mono,
+                        fontWeight: 900,
+                        fontSize: 22,
+                      }}
+                    >
+                      P{soloRacer.slot} · 首发主角
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: COLORS.emeraldSoft,
+                        border: `1.5px solid ${COLORS.emeraldBorder}`,
+                        color: COLORS.emeraldInk,
+                        padding: "5px 18px",
+                        borderRadius: 999,
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 19,
+                      }}
+                    >
+                      ★ {soloModeBadge}
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: COLORS.cobaltSoft,
+                        border: `1.5px solid ${COLORS.cobaltBorder}`,
+                        color: COLORS.cobalt,
+                        padding: "5px 16px",
+                        borderRadius: 999,
+                        fontFamily: FONTS.mono,
+                        fontWeight: 800,
+                        fontSize: 19,
+                      }}
+                    >
+                      {soloRacer.division} · {soloRacer.stepLabel}
+                    </span>
+                  </div>
+
+                  <ArenaTierPill
+                    tier={soloRacer.tier}
+                    tierLabel={soloRacer.tierLabel}
+                    fontSize={22}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    gap: 20,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontFamily: FONTS.sans,
+                      fontWeight: 900,
+                      fontSize: 68,
+                      lineHeight: 1.04,
+                      letterSpacing: "-0.03em",
+                      color: COLORS.ink,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {soloRacer.name}
+                    <ArenaVermilionDot size={16} />
+                  </div>
+
+                  <span
+                    style={{
+                      fontFamily: FONTS.mono,
+                      fontWeight: 900,
+                      fontSize: 48,
+                      color: COLORS.cobalt,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {soloRacer.statPrimary}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                  {soloRacer.driverName ? (
+                    <span
+                      style={{
+                        backgroundColor: COLORS.studio,
+                        border: `1.5px solid ${COLORS.ruleStrong}`,
+                        borderLeft: `5px solid ${COLORS.emerald}`,
+                        padding: "10px 20px",
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 24,
+                        color: COLORS.ink,
+                        flexShrink: 0,
+                      }}
+                    >
+                      角色 · {soloRacer.driverName}
+                    </span>
+                  ) : null}
+
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      backgroundColor: COLORS.obsidian,
+                      color: "#FFFFFF",
+                      borderLeft: `5px solid ${soloTierVis.accent}`,
+                      padding: "10px 24px",
+                      fontFamily: FONTS.sans,
+                      fontWeight: 900,
+                      fontSize: 25,
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    赛车 · {soloRacer.kart}
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })() : (
           <div
             style={{
               position: "absolute",

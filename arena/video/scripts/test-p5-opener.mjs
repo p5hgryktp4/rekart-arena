@@ -8,9 +8,10 @@
  *   3. Authoritative `arena/portal/kart-names.json` Chinese kart name + raw ID formatting (`<中文名> (<kartId>)`)
  *   4. `.ksvx` replay auto-extraction (real golden single-car & synthetic 8-car battle)
  *   5. Pure-vector 2D top-down `.1s` spline track map generation across all 22 popular speed tracks
- *   6. Timeline pacing: Act 3 wave hold duration (>= 4.5s/wave) & Act 4 countdown beat (>= 0.85s/digit)
- *   7. CLI argument parser & preset resolution
- *   8. Adaptive 2..32 tournament topology & Official Arena Website pipeline (`https://` URL prefix, rich Act 1, HUD countdown)
+ *   6. Timeline pacing: Act 3 wave hold duration (>= 4.5s/wave) & opener countdown removed by default (`countdownFrames === 0`)
+ *      so broadcast cuts straight into WebClient Replay Theater's native `3 -> 2 -> 1 -> GO!` countdown
+ *   7. CLI argument parser (including `--record-replay` / `--record-ksvx` / `--sample-ksvx`) & preset resolution
+ *   8. Adaptive 2..32 tournament topology & Official Arena Website pipeline (`https://` URL prefix, zero filler in Act 1, no opener countdown)
  */
 
 import assert from "node:assert/strict";
@@ -19,6 +20,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS,
+  computeHeatIntroTimeline,
+} from "../src/p5/tournament-types.ts";
 import {
   DEFAULT_P5_OPENER_PROPS,
   P5_COUNTDOWN_BEAT_SEC,
@@ -127,13 +132,38 @@ function testTimelinePacing() {
     `Expected Act 3 wave >= 270 frames (4.5s @ 60fps), got ${tl8.rosterWaveFrames}`
   );
 
-  // Act 4: pure 3-2-1 countdown (~0.9s/digit = 54 frames @ 60fps, 162 frames total, ends immediately after "1")
+  // Opener countdown is removed by default (`countdownFrames === 0`) so opener cuts directly into Replay Theater's 3-2-1-GO!
+  assert.equal(tl8.countdownFrames, 0);
+  assert.equal(
+    tl8.totalFrames,
+    tl8.callingCardFrames + tl8.rulesFrames + tl8.rosterCutInFrames
+  );
+
+  // Heat intro countdown is also removed by default (`countdownFrames === 0`)
+  const heatTl = computeHeatIntroTimeline(DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS);
+  assert.equal(heatTl.countdownFrames, 0);
+  assert.equal(heatTl.totalFrames, heatTl.bannerFrames + heatTl.rosterTotalFrames);
+
+  // Optional legacy countdown override remains supported when `actDurationsSec.countdown > 0`
   assert.ok(P5_COUNTDOWN_BEAT_SEC >= 0.85 && P5_COUNTDOWN_BEAT_SEC <= 1.1);
-  const stepFrames = computeP5CountdownStepFrames(tl8.fps, tl8.countdownFrames);
+  const tlWithOptCountdown = computeP5Timeline({
+    ...DEFAULT_P5_OPENER_PROPS,
+    video: {
+      ...DEFAULT_P5_OPENER_PROPS.video,
+      actDurationsSec: {
+        countdown: P5_COUNTDOWN_BEAT_SEC * 3,
+      },
+    },
+  });
+  const stepFrames = computeP5CountdownStepFrames(
+    tlWithOptCountdown.fps,
+    tlWithOptCountdown.countdownFrames
+  );
   assert.equal(stepFrames, 54);
-  assert.equal(tl8.countdownFrames, stepFrames * 3);
+  assert.equal(tlWithOptCountdown.countdownFrames, stepFrames * 3);
+
   console.log(
-    `  [PASS] Timeline pacing: Act 3 wave=${(tl8.rosterWaveFrames / tl8.fps).toFixed(2)}s/wave, Act 4 pure 3-2-1=${(tl8.countdownFrames / tl8.fps).toFixed(2)}s (${(stepFrames / tl8.fps).toFixed(2)}s/digit), total=${tl8.totalSec}s`
+    `  [PASS] Timeline pacing: Act 3 wave=${(tl8.rosterWaveFrames / tl8.fps).toFixed(2)}s/wave, opener countdownFrames=${tl8.countdownFrames} (delegated to Replay Theater 3-2-1-GO!), total=${tl8.totalSec}s`
   );
 }
 
@@ -263,6 +293,12 @@ function testCliParser() {
     "--poster-only",
     "--race-video",
     "race.mp4",
+    "--record-ksvx",
+    "demo.ksvx",
+    "--replay-mode",
+    "chase_far",
+    "--replay-countdown-ms",
+    "3000",
     "--concat-out",
     "full.mp4",
     "--with-popular-sheet",
@@ -276,6 +312,10 @@ function testCliParser() {
   assert.equal(parsed.time, "21:00 UTC+8");
   assert.equal(parsed.posterOnly, true);
   assert.equal(parsed.raceVideoPath, "race.mp4");
+  assert.equal(parsed.recordReplay, true);
+  assert.equal(parsed.recordKsvxPath, "demo.ksvx");
+  assert.equal(parsed.replayMode, "chase_far");
+  assert.equal(parsed.replayCountdownMs, 3000);
   assert.equal(parsed.concatOutPath, "full.mp4");
   assert.equal(parsed.alsoPopularSheet, true);
   assert.equal(parsed.fps, 60);
@@ -287,7 +327,7 @@ function testCliParser() {
   assert.equal(dateOverrideProps.event.dateStamp, "2026-12-26");
   assert.equal(dateOverrideProps.event.dayOfWeek, "SAT");
   assert.equal(dateOverrideProps.event.timeOfDay, "21:00 UTC+8");
-  console.log("  [PASS] CLI flag parsing, date/weekday auto-derivation & --poster-only override");
+  console.log("  [PASS] CLI flag parsing, Replay Theater recording flags, date/weekday auto-derivation & --poster-only override");
 }
 
 function testAdaptiveTournamentPipeline() {
@@ -361,7 +401,7 @@ function testAdaptiveTournamentPipeline() {
   assert.equal(finalIntro32.props.racers[0].originBadge, "A组 #1");
   assert.equal(finalIntro32.props.racers[7].originBadge, "D组 #2");
 
-  // 5. Direct directory scan of 5 `.ksvx` + `.mp4` files (32-car tournament: 4 qualifiers + 1 final)
+  // 5. Direct directory scan of 5 `.ksvx` files (WITHOUT pre-existing `.mp4`, using `recordReplay: true`!)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-p5-tourney-dir-"));
   try {
     const groups = [
@@ -397,7 +437,6 @@ function testAdaptiveTournamentPipeline() {
         JSON.stringify(doc),
         "utf8"
       );
-      fs.writeFileSync(path.join(tmpDir, `${stem}.mp4`), "dummy", "utf8");
     });
 
     const finalOrder = [...finalists].reverse();
@@ -424,18 +463,17 @@ function testAdaptiveTournamentPipeline() {
       JSON.stringify(finalDoc),
       "utf8"
     );
-    fs.writeFileSync(path.join(tmpDir, "05_grand_final.mp4"), "dummy", "utf8");
 
     const scannedPlan = buildP5TournamentPlanFromDirectory(tmpDir, {
       date: "2026-12-22",
+      recordReplay: true,
     });
     assert.equal(scannedPlan.structureMode, "two_round_4group");
     assert.equal(scannedPlan.totalEntrants, 32);
     assert.equal(scannedPlan.totalMatches, 5);
-    assert.equal(
-      scannedPlan.chapters.filter((c) => c.kind === "race_video").length,
-      5
-    );
+    const raceChapters = scannedPlan.chapters.filter((c) => c.kind === "race_video");
+    assert.equal(raceChapters.length, 5);
+    assert.ok(raceChapters.every((c) => c.ksvxPath && c.ksvxPath.endsWith(".ksvx")));
     const podium = scannedPlan.chapters[scannedPlan.chapters.length - 1];
     assert.equal(podium.compositionId, "P5TournamentPodium");
     assert.equal(podium.props.standings[0].name, finalOrder[0].name);
@@ -447,16 +485,24 @@ function testAdaptiveTournamentPipeline() {
   const tCli = parseP5TournamentCliArgs([
     "--from-dir",
     "./replays",
+    "--record-replay",
+    "--sample-ksvx",
+    "./demo.ksvx",
+    "--replay-mode",
+    "smart",
     "--date",
     "2026-12-28",
     "--out",
     "./out/top32.mp4",
   ]);
   assert.equal(tCli.fromDir, "./replays");
+  assert.equal(tCli.recordReplay, true);
+  assert.equal(tCli.sampleKsvx, "./demo.ksvx");
+  assert.equal(tCli.replayMode, "smart");
   assert.equal(tCli.date, "2026-12-28");
   assert.equal(tCli.outPath, "./out/top32.mp4");
   console.log(
-    "  [PASS] Adaptive 2..32 tournament topology (6/16/24/32 entrants), advancement bracket state & .ksvx+.mp4 directory scan"
+    "  [PASS] Adaptive 2..32 tournament topology (6/16/24/32 entrants), advancement bracket state & direct .ksvx Replay Theater chapter wiring"
   );
 }
 
@@ -492,6 +538,39 @@ function testArenaOfficialPipeline() {
   assert.equal(arenaOpener.track.minimapSrc, "minimaps/arena/village_R01.svg");
   assert.equal(arenaOpener.audio.bgmSrc, "audio/arena/arena-telemetry-bgm.wav");
 
+  // Act 2 fluent Chinese prose & leadSummary verification
+  assert.ok(
+    typeof arenaOpener.format.leadSummary === "string" &&
+      arenaOpener.format.leadSummary.length >= 20
+  );
+  assert.equal(arenaOpener.format.rules.length, 4);
+  for (const r of arenaOpener.format.rules) {
+    assert.ok(
+      !r.detail.includes(" · "),
+      `Expected fluent Chinese prose without choppy " · " fragments, got: ${r.detail}`
+    );
+    assert.ok(r.detail.endsWith("。"), `Expected Chinese rule sentence ending with 。, got: ${r.detail}`);
+  }
+
+  // Act 3 Arena single-page 8-contender merge (`waveCount === 1`, `waves[0].length === 8`)
+  const arenaTl8 = computeP5Timeline(arenaOpener, { maxPerWave: 8 });
+  assert.equal(arenaTl8.waveCount, 1);
+  assert.equal(arenaTl8.waves[0].length, 8);
+  assert.ok(arenaTl8.rosterWaveFrames >= 330);
+
+  // Deterministic 3D Character + Painted-Kart appearance enrichment (matches Replay Theater 1:1)
+  assert.equal(arenaOpener.racers[0].driverId, "uni");
+  assert.equal(arenaOpener.racers[0].driverName, "小乖");
+  assert.equal(arenaOpener.racers[0].officialColorId, 2);
+  assert.equal(
+    arenaOpener.racers[0].rigImageSrc,
+    "renders/rigs/whiteknightxun__uni__c2.png"
+  );
+  assert.equal(arenaOpener.racers[0].tierColor, "#f59e0b");
+  assert.equal(arenaOpener.racers[2].tierColor, "#38bdf8");
+  assert.equal(arenaOpener.racers[4].tierColor, "#2dd4bf");
+  assert.equal(arenaOpener.racers[6].tierColor, "#eab308");
+
   // Adaptive 6-car & 32-car tournament routing with `style: "arena"`
   const preset32 = JSON.parse(
     fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
@@ -511,11 +590,46 @@ function testArenaOfficialPipeline() {
   const arenaPlan32 = buildP5TournamentPlan(preset32, { style: "arena" });
   assert.equal(arenaPlan32.style, "arena");
   assert.equal(arenaPlan32.posterCompositionId, "ArenaRacePoster");
-  assert.equal(arenaPlan32.chapters[0].compositionId, "ArenaTournamentMasterOpener");
-  assert.equal(
-    arenaPlan32.chapters.filter((c) => c.compositionId === "ArenaTournamentHeatIntro").length,
-    5
+  assert.equal(arenaPlan32.trackIds.length, 5);
+  const masterCh = arenaPlan32.chapters[0];
+  assert.equal(masterCh.compositionId, "ArenaTournamentMasterOpener");
+  assert.ok(masterCh.props.format.leadSummary.length >= 20);
+  // Scheme B verification: 5-match circuit schedule + 6-tier strength distribution + 4 top seeds with 3D rigs
+  assert.equal(masterCh.props.matchSchedule.length, 5);
+  assert.deepEqual(
+    masterCh.props.matchSchedule.map((m) => m.track.id),
+    ["village_R01", "desert_R01", "forest_R02", "pirate_R01", "northeu_R01"]
   );
+  assert.equal(masterCh.props.matchSchedule[4].isFinal, true);
+  assert.equal(masterCh.props.tierDistribution.length, 6);
+  assert.equal(
+    masterCh.props.tierDistribution.reduce((acc, t) => acc + t.count, 0),
+    32
+  );
+  assert.ok(masterCh.props.avgRating >= 1550 && masterCh.props.avgRating <= 1620);
+  assert.equal(masterCh.props.topSeeds.length, 4);
+  assert.deepEqual(
+    masterCh.props.topSeeds.map((s) => s.seed),
+    [1, 2, 3, 4]
+  );
+  assert.ok(masterCh.props.topSeeds.every((s) => s.rigImageSrc && s.driverName));
+
+  // Scheme C verification: single-page heat/final intro (`bannerFrames === 0`, `waveCount === 1`, `totalFrames === 348` = `5.8s`)
+  const arenaHeatIntros = arenaPlan32.chapters.filter(
+    (c) => c.compositionId === "ArenaTournamentHeatIntro"
+  );
+  assert.equal(arenaHeatIntros.length, 5);
+  for (const hCh of arenaHeatIntros) {
+    const hTl = computeHeatIntroTimeline(hCh.props, {
+      maxPerWave: 8,
+      singlePage: true,
+    });
+    assert.equal(hTl.bannerFrames, 0);
+    assert.equal(hTl.waveCount, 1);
+    assert.equal(hTl.waves[0].length, 8);
+    assert.equal(hTl.totalFrames, 348);
+    assert.ok(hCh.props.racers.every((r) => r.rigImageSrc && r.driverName));
+  }
   assert.equal(
     arenaPlan32.chapters.filter((c) => c.compositionId === "ArenaTournamentAdvancement").length,
     4
@@ -530,34 +644,231 @@ function testArenaOfficialPipeline() {
   const tCliArenaDefault = parseP5TournamentCliArgs(["--style", "arena"]);
   assert.equal(tCliArenaDefault.style, "arena");
 
-  // Verify zero `https://` stripping across all `src/arena/*.tsx` components and verify rich Act 1 + HUD Countdown structures
+  // Verify zero `https://` stripping, zero unrequested technical filler, and zero opener countdown across `src/arena/*.tsx`
   const arenaDir = path.join(VIDEO_ROOT, "src", "arena");
   const arenaFiles = fs
     .readdirSync(arenaDir)
     .filter((name) => name.endsWith(".tsx"));
   assert.ok(arenaFiles.length >= 6);
+  const forbiddenFillerTokens = [
+    "7-KEY ACTION SPACE",
+    "TELEMETRY STREAM",
+    "SANDBOX LOCKSTEP MATRIX",
+    "PROPULSION & BOOST TELEMETRY",
+    "200,000×",
+    "TEE 硬件加密",
+    "SPLINE ΔS",
+    "1D-LiDAR",
+    "ArenaCountdownScene",
+  ];
   for (const fname of arenaFiles) {
     const src = fs.readFileSync(path.join(arenaDir, fname), "utf8");
     assert.ok(
       !src.includes("replace(/^https?:\\/\\//"),
       `Unexpected https:// stripping in ${fname}`
     );
+    for (const token of forbiddenFillerTokens) {
+      assert.ok(
+        !src.includes(token),
+        `Forbidden filler or superseded opener countdown token "${token}" still present in ${fname}`
+      );
+    }
   }
   const primitivesSrc = fs.readFileSync(
     path.join(arenaDir, "ArenaPrimitives.tsx"),
     "utf8"
   );
   assert.ok(primitivesSrc.includes("export function ensureHttpsUrl"));
+  assert.ok(primitivesSrc.includes("export const ArenaTierPill"));
+  for (const hex of ["#f59e0b", "#38bdf8", "#2dd4bf", "#eab308", "#94a3b8", "#b45309"]) {
+    assert.ok(
+      primitivesSrc.toLowerCase().includes(hex),
+      `Expected official tier hex ${hex} in ArenaPrimitives.tsx`
+    );
+  }
   const sharedActsSrc = fs.readFileSync(
     path.join(arenaDir, "ArenaSharedActs.tsx"),
     "utf8"
   );
-  assert.ok(sharedActsSrc.includes("7-KEY ACTION SPACE"));
-  assert.ok(sharedActsSrc.includes("TELEMETRY STREAM"));
-  assert.ok(sharedActsSrc.includes("SANDBOX LOCKSTEP MATRIX"));
-  assert.ok(sharedActsSrc.includes("PROPULSION & BOOST TELEMETRY"));
+  assert.ok(sharedActsSrc.includes("fontSize: 162"));
+  assert.ok(sharedActsSrc.includes("ensureHttpsUrl("));
+  assert.ok(sharedActsSrc.includes("ArenaTierPill"));
+  assert.ok(sharedActsSrc.includes("rigImageSrc"));
   console.log(
-    "  [PASS] Official ReKart Arena Website pipeline (audio WAVs, cobalt 2D track SVG, https:// URL prefix, rich Act 1 & HUD countdown)"
+    "  [PASS] Official ReKart Arena Website pipeline (audio WAVs, cobalt 2D track SVG, https:// URL prefix, fluent Act 2 prose, single-page 8-player 3D rig lineup & official 6-tier colors)"
+  );
+}
+
+function testSoloEntrantPipeline() {
+  const preset32 = JSON.parse(
+    fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
+  );
+
+  // 1. 1-entrant 8-car self-play `.ksvx` (`battle-runner-cli.mjs` output when `activeTeamEntries.length === 1`)
+  const selfPlayDoc = {
+    schema: "ksvx/v1.0",
+    mode: "battle",
+    replayId: "selfplay_solo_01",
+    trackId: "village_R01",
+    engineId: "rekart_phys",
+    laps: 2,
+    stepDtMs: 16,
+    frameFields: ["tMs", "x", "y", "z"],
+    cars: Array.from({ length: 8 }, (_, idx) => ({
+      slotIndex: idx,
+      team: "Apex_Omega",
+      label: `Apex_Omega_c${idx + 1}`,
+      kartId: "whiteknightxun",
+      decisionStepDtMs: 8,
+      ratingBefore: 1790,
+      finished: true,
+      finishMs: 104200 + ((idx * 310 + 500) % 1900),
+      frames: [[0, 0, 0, 0]],
+    })),
+  };
+
+  const selfPlayOpener = buildP5OpenerPropsFromKsvx(
+    Buffer.from(JSON.stringify(selfPlayDoc), "utf8"),
+    { locale: "zh", style: "arena" }
+  );
+  assert.equal(selfPlayOpener.racers.length, 8);
+  assert.equal(selfPlayOpener.totalEntrants, 1);
+  assert.equal(selfPlayOpener.selfPlayCars, 8);
+  assert.equal(selfPlayOpener.racers[0].slot, 1);
+  assert.equal(selfPlayOpener.racers[0].name, "Apex_Omega (P1)");
+  assert.equal(selfPlayOpener.racers[0].originBadge, "P1 发车位");
+  assert.equal(selfPlayOpener.racers[7].slot, 8);
+  assert.equal(selfPlayOpener.racers[7].name, "Apex_Omega (P8)");
+  assert.equal(selfPlayOpener.racers[7].originBadge, "P8 发车位");
+  assert.equal(selfPlayOpener.event.title, "单人自博弈赛");
+  for (const r of selfPlayOpener.racers) {
+    assert.ok(r.rigImageSrc && r.driverName, `Expected rig & driver for slot ${r.slot}`);
+  }
+  for (const r of selfPlayOpener.format.rules) {
+    assert.ok(!r.detail.includes(" · "), `Expected fluent Chinese prose in self-play rules: ${r.detail}`);
+    assert.ok(r.detail.endsWith("。"), `Expected Chinese period in self-play rules: ${r.detail}`);
+  }
+
+  // 2. Directory scan of 1-entrant 8-car self-play `.ksvx` (both single-track and 2-track board)
+  const tmpSoloDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-solo-selfplay-"));
+  try {
+    const f1 = path.join(tmpSoloDir, "01_village_selfplay.ksvx");
+    fs.writeFileSync(f1, JSON.stringify(selfPlayDoc), "utf8");
+
+    const singleTrackSoloPlan = buildP5TournamentPlanFromDirectory(tmpSoloDir, {
+      style: "arena",
+      recordReplay: true,
+    });
+    assert.equal(singleTrackSoloPlan.structureMode, "single_final");
+    assert.equal(singleTrackSoloPlan.totalEntrants, 1);
+    assert.equal(singleTrackSoloPlan.totalMatches, 1);
+    assert.equal(singleTrackSoloPlan.chapters[0].compositionId, "ArenaRaceOpener");
+    assert.equal(singleTrackSoloPlan.chapters[0].props.racers.length, 8);
+    assert.equal(singleTrackSoloPlan.chapters[0].props.racers[0].name, "Apex_Omega (P1)");
+    assert.equal(singleTrackSoloPlan.chapters[0].props.racers[7].name, "Apex_Omega (P8)");
+    assert.equal(singleTrackSoloPlan.chapters[0].props.selfPlayCars, 8);
+    assert.equal(singleTrackSoloPlan.chapters[1].kind, "race_video");
+    const soloPodium = singleTrackSoloPlan.chapters[2];
+    assert.equal(soloPodium.compositionId, "ArenaTournamentPodium");
+    assert.equal(soloPodium.props.totalEntrants, 1);
+    assert.equal(soloPodium.props.selfPlayCars, 8);
+    assert.equal(soloPodium.props.standings.length, 8);
+    assert.ok(soloPodium.props.standings[0].name.startsWith("Apex_Omega (P"));
+    assert.ok(soloPodium.props.standings[0].originBadge?.endsWith("发车位"));
+
+    // Add a second track `.ksvx` for the same 1 entrant -> `solo_series` (zero crash in `planEliminationHeats`!)
+    const f2 = path.join(tmpSoloDir, "02_forest_selfplay.ksvx");
+    fs.writeFileSync(
+      f2,
+      JSON.stringify({ ...selfPlayDoc, replayId: "selfplay_solo_02", trackId: "forest_R02" }),
+      "utf8"
+    );
+    const multiTrackSoloPlan = buildP5TournamentPlanFromDirectory(tmpSoloDir, {
+      style: "arena",
+      recordReplay: true,
+    });
+    assert.equal(multiTrackSoloPlan.structureMode, "solo_series");
+    assert.equal(multiTrackSoloPlan.totalEntrants, 1);
+    assert.equal(multiTrackSoloPlan.totalMatches, 2);
+    assert.equal(multiTrackSoloPlan.chapters[0].props.racers.length, 8);
+    assert.equal(
+      multiTrackSoloPlan.chapters.filter((c) => c.kind === "race_video").length,
+      2
+    );
+  } finally {
+    fs.rmSync(tmpSoloDir, { recursive: true, force: true });
+  }
+
+  // 3. Pure 1-car `--count 1` solo benchmark plan (both `arena` and `p5`)
+  const pureSoloArena = buildP5TournamentPlan(
+    {
+      ...preset32,
+      event: { ...preset32.event, title: undefined, roundLabel: undefined },
+      entrants: preset32.entrants.slice(0, 1),
+    },
+    { style: "arena" }
+  );
+  assert.equal(pureSoloArena.structureMode, "single_final");
+  assert.equal(pureSoloArena.totalEntrants, 1);
+  assert.equal(pureSoloArena.posterProps.racers.length, 1);
+  assert.equal(pureSoloArena.posterProps.event.title, "单人对抗首秀");
+  assert.equal(pureSoloArena.chapters[0].props.racers.length, 1);
+  assert.equal(pureSoloArena.chapters[1].props.standings.length, 1);
+
+  const cliCount1 = parseP5TournamentCliArgs(["--count", "1", "--style", "arena"]);
+  assert.equal(cliCount1.count, 1);
+  assert.equal(cliCount1.replayMode, "chase_near");
+  assert.equal(cliCount1.replayAutoFollow, true);
+
+  const openerDefaultCli = parseP5CliArgs(["--style", "arena"]);
+  assert.equal(openerDefaultCli.replayMode, "chase_near");
+  assert.equal(openerDefaultCli.replayAutoFollow, true);
+
+  const noFollowCli = parseP5TournamentCliArgs(["--no-replay-auto-follow"]);
+  assert.equal(noFollowCli.replayAutoFollow, false);
+
+  // Verify 16ms decision cadence is inferred accurately even when physics stepDtMs=8ms and decisionStepDtMs is omitted
+  const cadenceDoc = {
+    schema: "ksvx/v1.0",
+    replayId: "cadence_16ms_in_8ms_phys",
+    mode: "battle",
+    trackId: "village_R01",
+    laps: 2,
+    stepDtMs: 8,
+    frameFields: ["tMs", "x", "y", "z", "mask"],
+    cars: [
+      {
+        carIndex: 0,
+        team: "apenix",
+        label: "apenix_c1",
+        kartId: "whiteknightxun",
+        finished: true,
+        finishMs: 95000,
+        frames: [
+          [0, 0, 0, 0, 0],
+          [8, 0, 1, 0, 1],
+          [16, 0, 2, 0, 1],
+          [24, 0, 3, 0, 3],
+          [32, 0, 4, 0, 3],
+          [40, 0, 5, 0, 1],
+          [48, 0, 6, 0, 1],
+          [72, 0, 7, 0, 5],
+        ],
+      },
+    ],
+  };
+  const cadenceOpener = buildP5OpenerPropsFromKsvx(
+    Buffer.from(JSON.stringify(cadenceDoc), "utf8"),
+    { locale: "zh", style: "arena" }
+  );
+  assert.equal(
+    cadenceOpener.racers[0].stepLabel,
+    "16ms",
+    "must infer 16ms decision cadence from mask transitions instead of using 8ms physics stepDtMs"
+  );
+
+  console.log(
+    "  [PASS] 1-Entrant Battle support (8-car self-play full P1..P8 slot previews + standings, multi-track solo_series, chase_near+autoFollow defaults, and --count 1 pure solo benchmark)"
   );
 }
 
@@ -572,6 +883,7 @@ function main() {
   testCliParser();
   testAdaptiveTournamentPipeline();
   testArenaOfficialPipeline();
+  testSoloEntrantPipeline();
   console.log("PASS p5 + arena opener & tournament tests");
 }
 

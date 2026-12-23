@@ -24,7 +24,9 @@ import {
   selectComposition,
 } from "@remotion/renderer";
 
+import { recordReplayVideo } from "../../../WebClient/scripts/record-replay-video.mjs";
 import { ensureArenaAudioAssets } from "./generate-arena-audio.mjs";
+import { ensureKartDriverRenders } from "./generate-kart-driver-renders.mjs";
 import { ensureP5AudioAssets } from "./generate-p5-audio.mjs";
 import {
   ensureP5TrackMinimap,
@@ -190,6 +192,13 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     skipPoster: false,
     raceVideoPath: "",
     concatOutPath: "",
+    recordReplay: false,
+    recordKsvxPath: "",
+    replayMode: "chase_near",
+    replayAutoFollow: true,
+    replayPreRollSec: 0.15,
+    replayPostHoldSec: 1.5,
+    replayCountdownMs: 3000,
     emitPropsPath: "",
     popularSheetOnly: false,
     alsoPopularSheet: false,
@@ -229,7 +238,23 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if ((a === "--race-video" || a === "--concat-race") && argv[i + 1]) {
       args.raceVideoPath = argv[++i];
     } else if (a === "--concat-out" && argv[i + 1]) args.concatOutPath = argv[++i];
-    else if (a === "--emit-props" && argv[i + 1]) args.emitPropsPath = argv[++i];
+    else if (a === "--record-replay") args.recordReplay = true;
+    else if (a === "--record-ksvx" && argv[i + 1]) {
+      args.recordKsvxPath = argv[++i];
+      args.recordReplay = true;
+    } else if (a === "--replay-mode" && argv[i + 1]) {
+      args.replayMode = argv[++i];
+    } else if (a === "--replay-auto-follow") {
+      args.replayAutoFollow = true;
+    } else if (a === "--no-replay-auto-follow") {
+      args.replayAutoFollow = false;
+    } else if (a === "--replay-pre-roll" && argv[i + 1]) {
+      args.replayPreRollSec = Math.max(0, Number(argv[++i]) || 0);
+    } else if (a === "--replay-post-hold" && argv[i + 1]) {
+      args.replayPostHoldSec = Math.max(0, Number(argv[++i]) || 0);
+    } else if (a === "--replay-countdown-ms" && argv[i + 1]) {
+      args.replayCountdownMs = Math.max(0, Math.round(Number(argv[++i]) || 0));
+    } else if (a === "--emit-props" && argv[i + 1]) args.emitPropsPath = argv[++i];
     else if (a === "--popular-sheet-only") args.popularSheetOnly = true;
     else if (a === "--with-popular-sheet") args.alsoPopularSheet = true;
     else if (a === "--dry-run") args.dryRun = true;
@@ -366,6 +391,10 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
         "  --poster-out <poster.png>  Output 16:9 cover PNG path (or --no-poster to skip)",
         "  --poster-only              Only render the 16:9 cover poster PNG (skip MP4 video render)",
         "  --race-video <race.mp4>    Existing race video: auto-matches width/height/fps!",
+        "  --record-replay            Directly record Replay Theater (with native 3-2-1-GO!) from --from-ksvx",
+        "  --record-ksvx <file.ksvx>  Directly record Replay Theater from explicit .ksvx[.gz] & stitch",
+        "  --replay-mode <chase_near|chase_far|smart> Replay Theater camera mode (default: chase_near + auto-follow)",
+        "  --no-replay-auto-follow  Disable automatic leader switching during Replay Theater capture",
         "  --concat-out <final.mp4>   Seamlessly stitch [Opener + Race Video] into one MP4",
         "  --bgm <audio.mp3|wav>      Use custom BGM track instead of procedural BGM",
         "  --no-bgm / --no-sfx        Disable background music or transition sound effects",
@@ -403,7 +432,50 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
     ensureP5AudioAssets();
   }
 
-  // 2. Auto-match existing race video resolution & frame rate if `--race-video` is passed
+  // 2. Directly record WebClient Replay Theater (with its native 3-2-1-GO! countdown) when requested
+  if (!args.dryRun && !args.posterOnly && (args.recordReplay || args.recordKsvxPath)) {
+    const sourceKsvx = args.recordKsvxPath || args.ksvxPath;
+    if (!sourceKsvx) {
+      throw new Error("--record-replay requires --from-ksvx <file.ksvx> or --record-ksvx <file.ksvx>");
+    }
+    const absKsvx = path.resolve(sourceKsvx);
+    if (!fs.existsSync(absKsvx)) {
+      throw new Error(`Replay .ksvx file does not exist: ${absKsvx}`);
+    }
+    const outDirForReplay = path.join(VIDEO_ROOT, "out");
+    fs.mkdirSync(outDirForReplay, { recursive: true });
+    const ksvxStem = path.basename(absKsvx).replace(/\.ksvx(\.gz)?$/i, "");
+    const recordedRaceOut = args.raceVideoPath
+      ? path.resolve(args.raceVideoPath)
+      : path.join(outDirForReplay, `${isArena ? "arena" : "p5"}-${ksvxStem}-replay.mp4`);
+    console.log(
+      `[${tag}] Recording real WebClient Replay Theater (native 3-2-1-GO! countdown, mode=${args.replayMode}, autoFollow=${args.replayAutoFollow}) -> ${recordedRaceOut}`
+    );
+    await recordReplayVideo({
+      ksvx: absKsvx,
+      out: recordedRaceOut,
+      noPoster: true,
+      mode: args.replayMode || "chase_near",
+      autoFollow: args.replayAutoFollow,
+      width: args.width > 0 ? args.width : 1920,
+      height: args.height > 0 ? args.height : 1080,
+      fps: args.fps > 0 ? args.fps : 60,
+      crf: args.crf,
+      preRollSec: args.replayPreRollSec,
+      postHoldSec: args.replayPostHoldSec,
+      countdown: args.replayCountdownMs > 0,
+      countdownMs: args.replayCountdownMs,
+    });
+    args.raceVideoPath = recordedRaceOut;
+    if (!args.concatOutPath) {
+      args.concatOutPath = path.join(
+        outDirForReplay,
+        isArena ? "arena-full-demo.mp4" : "p5-full-demo.mp4"
+      );
+    }
+  }
+
+  // 2b. Auto-match existing race video resolution & frame rate if `--race-video` is passed
   let matchedSpec = null;
   if (args.raceVideoPath) {
     if (!fs.existsSync(path.resolve(args.raceVideoPath))) {
@@ -478,6 +550,10 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
   if (args.dryRun) {
     console.log(JSON.stringify(resolvedProps, null, 2));
     return;
+  }
+
+  if (isArena && !args.posterOnly) {
+    await ensureKartDriverRenders(resolvedProps.racers);
   }
 
   const outDir = path.join(VIDEO_ROOT, "out");

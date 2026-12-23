@@ -12,10 +12,12 @@ import { runTournamentCli } from "./render-p5-tournament.mjs";
 const __filename = fileURLToPath(import.meta.url);
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  runTournamentCli(process.argv.slice(2), { defaultStyle: "arena" }).catch(
-    (err) => {
+  runTournamentCli(process.argv.slice(2), { defaultStyle: "arena" })
+    .then(() => {
+      process.exit(0);
+    })
+    .catch((err) => {
       console.error("[ARENA TOURNAMENT ERROR]", err);
       process.exit(1);
-    }
-  );
+    });
 }
