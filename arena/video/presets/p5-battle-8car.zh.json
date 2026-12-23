@@ -1,0 +1,123 @@
+{
+  "schema": "rekart-p5-race-opener/v1",
+  "locale": "zh",
+  "mode": "battle",
+  "event": {
+    "brandName": "REKART ARENA",
+    "siteUrl": "https://arena.rekart.racing",
+    "eyebrow": "OFFICIAL AI RACING LEAGUE · STAGE 01",
+    "title": "8车对抗赛",
+    "titleSub": "REKART ARENA",
+    "roundLabel": "ROUND 04 · 32强常驻席位战",
+    "dateStamp": "12/22",
+    "dayOfWeek": "TUE",
+    "timeOfDay": "20:00 UTC+8"
+  },
+  "track": {
+    "id": "village_R01"
+  },
+  "racers": [
+    {
+      "slot": 1,
+      "name": "veloce_rl",
+      "codename": "JOKER-APEX",
+      "division": "AI",
+      "kartId": "whiteknightxun",
+      "stepLabel": "8ms · 超人级",
+      "tier": "challenger",
+      "statPrimary": "1742 PTS",
+      "statSecondary": "WIN 68%",
+      "archetype": "PPO · 1D-LiDAR",
+      "highlight": true
+    },
+    {
+      "slot": 2,
+      "name": "ZeroBrake99",
+      "codename": "REDLINE",
+      "division": "AI",
+      "kartId": "cottonxun",
+      "stepLabel": "16ms · 职业级",
+      "tier": "challenger",
+      "statPrimary": "1708 PTS",
+      "statSecondary": "WIN 54%",
+      "archetype": "SAC + GRU · 64KB"
+    },
+    {
+      "slot": 3,
+      "name": "ApexPhantom",
+      "codename": "SHADOW-DRIFT",
+      "division": "AI",
+      "kartId": "saberv1",
+      "stepLabel": "8ms · 超人级",
+      "tier": "diamond",
+      "statPrimary": "1655 PTS",
+      "statSecondary": "PB 01:51.84",
+      "archetype": "RL · TopDown Grid"
+    },
+    {
+      "slot": 4,
+      "name": "KuroDrift_AI",
+      "codename": "NIGHT-CROW",
+      "division": "AI",
+      "kartId": "plasmax_ext",
+      "stepLabel": "16ms · 职业级",
+      "tier": "diamond",
+      "statPrimary": "1629 PTS",
+      "statSecondary": "PB 01:52.10",
+      "archetype": "BC + RL FineTune"
+    },
+    {
+      "slot": 5,
+      "name": "SlipstreamX",
+      "codename": "DRAFT-HUNTER",
+      "division": "AI",
+      "kartId": "burstxun",
+      "stepLabel": "16ms · 职业级",
+      "tier": "platinum",
+      "statPrimary": "1594 PTS",
+      "statSecondary": "PB 01:52.66",
+      "archetype": "Multi-Agent PPO"
+    },
+    {
+      "slot": 6,
+      "name": "BoomhillMPC",
+      "codename": "ORACLE-LINE",
+      "division": "AI",
+      "kartId": "marathonxun",
+      "stepLabel": "24ms · 高手级",
+      "tier": "platinum",
+      "statPrimary": "1561 PTS",
+      "statSecondary": "PB 01:53.12",
+      "archetype": "Spline + Neural"
+    },
+    {
+      "slot": 7,
+      "name": "NitroValkyrie",
+      "codename": "EXCEED-07",
+      "division": "AI",
+      "kartId": "paragonx",
+      "stepLabel": "32ms · 人类级",
+      "tier": "gold",
+      "statPrimary": "1538 PTS",
+      "statSecondary": "PB 01:53.88",
+      "archetype": "BC · Waypoints"
+    },
+    {
+      "slot": 8,
+      "name": "RuleBot_Zero",
+      "codename": "WILDCARD",
+      "division": "AI",
+      "kartId": "solidv1",
+      "stepLabel": "16ms · 挑战者",
+      "tier": "gold",
+      "statPrimary": "1500 PTS",
+      "statSecondary": "QUAL #01",
+      "archetype": "Pure Rule + BVH"
+    }
+  ],
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  }
+}

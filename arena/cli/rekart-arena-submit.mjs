@@ -46,6 +46,10 @@ import {
   ARENA_TEE_ENVELOPE_SCHEMA,
 } from "./submission-spec.mjs";
 import {
+  normalizeArenaColorPreference,
+  normalizeArenaDriverPreference,
+} from "../../WebClient/public/play/arena-appearance.js";
+import {
   TEE_ATTESTATION_SCHEMA as JUDGE_TEE_ATTESTATION_SCHEMA,
   TEE_ENVELOPE_SCHEMA as JUDGE_TEE_ENVELOPE_SCHEMA,
   encryptSubmissionEnvelope as encryptJudgeTeeEnvelope,
@@ -809,6 +813,8 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
     authHeaders.Authorization = `Bearer ${opts.token}`;
   }
 
+  const cleanDriverId = normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId);
+  const cleanColorId = normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId);
   const initBody = {
     schema: ARENA_BINARY_UPLOAD_INIT_SCHEMA,
     privacyMode: "confidential",
@@ -818,6 +824,8 @@ export async function uploadEncryptedEnvelopeBinary(endpointUrl, envelope, opts 
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(cleanDriverId ? { driverId: cleanDriverId } : {}),
+    ...(cleanColorId !== null ? { officialColorId: cleanColorId } : {}),
     ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     envelopeHeader,
   };
@@ -881,6 +889,8 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
     headers.Authorization = `Bearer ${opts.token}`;
   }
 
+  const cleanDriverId = normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId);
+  const cleanColorId = normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId);
   const requestBody = {
     schema: ARENA_UPLOAD_REQUEST_SCHEMA,
     privacyMode: "confidential",
@@ -890,6 +900,8 @@ export async function uploadEncryptedEnvelope(endpointUrl, envelope, opts = {}) 
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(cleanDriverId ? { driverId: cleanDriverId } : {}),
+    ...(cleanColorId !== null ? { officialColorId: cleanColorId } : {}),
     ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     envelope,
   };
@@ -961,6 +973,8 @@ export async function uploadStandardPackageBinary(endpointUrl, zipBytes, opts = 
     authHeaders.Authorization = `Bearer ${opts.token}`;
   }
   const packageSha256 = sha256Hex(zipBuf);
+  const cleanDriverId = normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId);
+  const cleanColorId = normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId);
   const initBody = {
     schema: ARENA_BINARY_UPLOAD_INIT_SCHEMA,
     privacyMode: "standard",
@@ -971,6 +985,8 @@ export async function uploadStandardPackageBinary(endpointUrl, zipBytes, opts = 
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(cleanDriverId ? { driverId: cleanDriverId } : {}),
+    ...(cleanColorId !== null ? { officialColorId: cleanColorId } : {}),
     ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     packageBytes: zipBuf.byteLength,
     packageSha256,
@@ -1016,6 +1032,8 @@ export async function uploadStandardPackage(endpointUrl, zipBytes, opts = {}) {
   }
 
   const packageSha256 = sha256Hex(zipBuf);
+  const cleanDriverId = normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId);
+  const cleanColorId = normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId);
   const requestBody = {
     schema: ARENA_UPLOAD_REQUEST_SCHEMA,
     privacyMode: "standard",
@@ -1026,6 +1044,8 @@ export async function uploadStandardPackage(endpointUrl, zipBytes, opts = {}) {
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    ...(cleanDriverId ? { driverId: cleanDriverId } : {}),
+    ...(cleanColorId !== null ? { officialColorId: cleanColorId } : {}),
     ...(opts.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
     packageBytes: zipBuf.byteLength,
     packageSha256,
@@ -1079,6 +1099,8 @@ function extractManifestMetaFromZip(zipBuf) {
       team: typeof m.team === "string" && m.team.trim() ? m.team.trim() : null,
       engineId: typeof m.engineId === "string" && m.engineId.trim() ? m.engineId.trim() : null,
       kartId: typeof m.kartId === "string" && m.kartId.trim() ? m.kartId.trim() : null,
+      driverId: normalizeArenaDriverPreference(m.preferredDriverId ?? m.driverId),
+      officialColorId: normalizeArenaColorPreference(m.preferredColorId ?? m.officialColorId),
       submissionKind:
         typeof m.submissionKind === "string" && m.submissionKind.trim()
           ? m.submissionKind.trim().toLowerCase()
@@ -1188,6 +1210,8 @@ export async function submitSubmission(opts = {}) {
     team: opts.team || null,
     engineId: opts.engineId || null,
     kartId: opts.kartId || null,
+    driverId: normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId),
+    officialColorId: normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId),
     submissionKind: "model",
   };
   let tempDir = null;
@@ -1205,6 +1229,12 @@ export async function submitSubmission(opts = {}) {
             team: opts.team || m.team || null,
             engineId: opts.engineId || m.engineId || null,
             kartId: opts.kartId || m.kartId || null,
+            driverId:
+              normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId) ??
+              normalizeArenaDriverPreference(m.preferredDriverId ?? m.driverId),
+            officialColorId:
+              normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId) ??
+              normalizeArenaColorPreference(m.preferredColorId ?? m.officialColorId),
             submissionKind:
               typeof m.submissionKind === "string" && m.submissionKind.trim()
                 ? m.submissionKind.trim().toLowerCase()
@@ -1255,6 +1285,14 @@ export async function submitSubmission(opts = {}) {
           team: opts.team || zipMeta.team || null,
           engineId: opts.engineId || zipMeta.engineId || null,
           kartId: opts.kartId || zipMeta.kartId || null,
+          driverId:
+            normalizeArenaDriverPreference(opts.driverId ?? opts.preferredDriverId) ??
+            zipMeta.driverId ??
+            null,
+          officialColorId:
+            normalizeArenaColorPreference(opts.officialColorId ?? opts.preferredColorId) ??
+            zipMeta.officialColorId ??
+            null,
           submissionKind: zipMeta.submissionKind || "model",
         };
       }
@@ -1302,6 +1340,8 @@ export async function submitSubmission(opts = {}) {
           team: manifestMeta.team,
           engineId: manifestMeta.engineId,
           kartId: manifestMeta.kartId,
+          ...(manifestMeta.driverId ? { driverId: manifestMeta.driverId } : {}),
+          ...(manifestMeta.officialColorId !== null ? { officialColorId: manifestMeta.officialColorId } : {}),
           submissionKind: manifestMeta.submissionKind,
           standardPrivacyAcknowledged: true,
           uploadTransport: opts.uploadTransport || null,
@@ -1432,6 +1472,8 @@ export async function submitSubmission(opts = {}) {
         team: manifestMeta.team,
         engineId: manifestMeta.engineId,
         kartId: manifestMeta.kartId,
+        ...(manifestMeta.driverId ? { driverId: manifestMeta.driverId } : {}),
+        ...(manifestMeta.officialColorId !== null ? { officialColorId: manifestMeta.officialColorId } : {}),
         submissionKind: manifestMeta.submissionKind,
         uploadTransport: opts.uploadTransport || null,
         fetchImpl: opts.fetchImpl,

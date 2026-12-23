@@ -73,7 +73,8 @@ function buildBattleMatchFrameMarkers(nonce = "") {
 }
 
 /**
- * Extract safe, validated manifest hints (`dualBoostAuto`) from a downloaded submission ZIP.
+ * Extract safe, validated manifest hints (`dualBoostAuto`, optional `driverId` / `officialColorId`)
+ * from a downloaded submission ZIP.
  */
 export function readSubmissionManifestHints(zipPath) {
   try {
@@ -95,6 +96,10 @@ export function readSubmissionManifestHints(zipPath) {
     const norm = checked.normalized;
     return {
       dualBoostAuto: typeof norm.dualBoostAuto === "boolean" ? norm.dualBoostAuto : null,
+      ...(typeof norm.driverId === "string" && norm.driverId ? { driverId: norm.driverId } : {}),
+      ...(Number.isInteger(norm.officialColorId) && norm.officialColorId >= 1
+        ? { officialColorId: norm.officialColorId }
+        : {}),
     };
   } catch {
     return { dualBoostAuto: null };
@@ -248,6 +253,8 @@ async function evaluateLocalBattleMatchFile(jobPath, { packDir = null, frameNonc
       kartId,
       kart: kartSpecCache.get(kartId),
       decisionStepDtMs: r.decisionStepDtMs,
+      ...(typeof r.driverId === "string" && r.driverId ? { driverId: r.driverId } : {}),
+      ...(Number.isInteger(r.officialColorId) && r.officialColorId >= 1 ? { officialColorId: r.officialColorId } : {}),
       ...(typeof r.dualBoostAuto === "boolean" ? { dualBoostAuto: r.dualBoostAuto } : {}),
       botSpec: {
         kind: "submission-zip",
@@ -482,6 +489,11 @@ export async function runDailyBattleBoardBatch({
       team: teamId,
       submissionId: slot.submissionId || null,
       kartId: slot.kartId || "demo_kart",
+      driverId: slot.driverId || slot.preferredDriverId || null,
+      officialColorId:
+        Number.isInteger(slot.officialColorId) && slot.officialColorId >= 1
+          ? slot.officialColorId
+          : (Number.isInteger(slot.preferredColorId) && slot.preferredColorId >= 1 ? slot.preferredColorId : null),
       decisionStepDtMs: normalizeArenaModelStepDtMs(
         slot.decisionStepDtMs,
         ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS,
@@ -599,12 +611,16 @@ export async function runDailyBattleBoardBatch({
           const dockerRacers = match.slots.map((slot) => {
             const info = teamStats.get(slot.teamId);
             const hints = manifestHintsByTeam.get(slot.teamId) || {};
+            const prefDriver = info.driverId || hints.driverId || null;
+            const prefColor = info.officialColorId ?? hints.officialColorId ?? null;
             return {
               racerId: slot.racerId || slot.teamId,
               teamId: slot.teamId,
               slotIndex: slot.slotIndex,
               kartId: info.kartId,
               decisionStepDtMs: info.decisionStepDtMs,
+              ...(prefDriver ? { driverId: prefDriver } : {}),
+              ...(Number.isInteger(prefColor) && prefColor >= 1 ? { officialColorId: prefColor } : {}),
               ...(typeof hints.dualBoostAuto === "boolean" ? { dualBoostAuto: hints.dualBoostAuto } : {}),
               zipFileName: path.basename(zipByTeam.get(slot.teamId)),
             };
@@ -633,6 +649,8 @@ export async function runDailyBattleBoardBatch({
           const racers = match.slots.map((slot) => {
             const info = teamStats.get(slot.teamId);
             const hints = manifestHintsByTeam.get(slot.teamId) || {};
+            const prefDriver = info.driverId || hints.driverId || null;
+            const prefColor = info.officialColorId ?? hints.officialColorId ?? null;
             return {
               racerId: slot.racerId || slot.teamId,
               teamId: slot.teamId,
@@ -640,6 +658,8 @@ export async function runDailyBattleBoardBatch({
               kartId: info.kartId,
               kart: kartSpecByTeam.get(slot.teamId),
               decisionStepDtMs: info.decisionStepDtMs,
+              ...(prefDriver ? { driverId: prefDriver } : {}),
+              ...(Number.isInteger(prefColor) && prefColor >= 1 ? { officialColorId: prefColor } : {}),
               ...(typeof hints.dualBoostAuto === "boolean" ? { dualBoostAuto: hints.dualBoostAuto } : {}),
               botSpec: {
                 kind: "submission-zip",

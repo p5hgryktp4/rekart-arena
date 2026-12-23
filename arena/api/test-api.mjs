@@ -7796,7 +7796,291 @@ async function main() {
       assert.equal(listCalls, 1, "cleared dirty marker must prevent further store.list() calls");
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling)");
+    // -----------------------------------------------------------------------
+    // 29. Team & Submission Preferred Character/Paint Persistence + Replay Render Forwarding
+    // -----------------------------------------------------------------------
+    {
+      const appKv = createMemoryKv();
+      const appMediaR2 = createMemoryR2();
+      const tokSec = "appearance_token_secret_0123456789abcdef";
+      const jSec = "appearance_judge_secret_0123456789abcdef";
+      const pSec = "appearance_replay_pub_secret_0123456789";
+      const baseNow = Date.parse("2026-12-22T12:00:00Z");
+      const appEnv = {
+        ARENA_STORE: appKv,
+        ARENA_MEDIA_R2: appMediaR2,
+        SEASON_PHASE: "phase1_live",
+        API_TOKEN_SIGNING_SECRET: tokSec,
+        JUDGE_RUNNER_SECRET: jSec,
+        REPLAY_PUBLISHER_SECRET: pSec,
+      };
+      const appFetch = (url, init = {}) =>
+        handleArenaApiRequest(new Request(String(url), init), appEnv, baseNow);
+
+      const sessTok = await mintSessionToken({
+        ownerHash: "a".repeat(32),
+        secret: tokSec,
+        expUnixSec: Math.floor(baseNow / 1000) + 3600,
+      });
+
+      // Invalid preferredDriverId / preferredColorId rejected with 400
+      const badDrvReg = await appFetch("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessTok}` },
+        body: JSON.stringify({
+          team: "Style-Team",
+          bio: "Custom look",
+          rulesAccepted: true,
+          preferredDriverId: "../bad",
+        }),
+      });
+      assert.equal(badDrvReg.status, 400);
+      assert.equal((await badDrvReg.json()).code, "INVALID_DRIVER_ID");
+
+      const badColReg = await appFetch("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessTok}` },
+        body: JSON.stringify({
+          team: "Style-Team",
+          bio: "Custom look",
+          rulesAccepted: true,
+          preferredColorId: 1000,
+        }),
+      });
+      assert.equal(badColReg.status, 400);
+      assert.equal((await badColReg.json()).code, "INVALID_OFFICIAL_COLOR_ID");
+
+      // Register team with preferredDriverId & preferredColorId
+      const okReg = await appFetch("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessTok}` },
+        body: JSON.stringify({
+          team: "Style-Team",
+          bio: "Initial bio",
+          rulesAccepted: true,
+          preferredDriverId: "marid",
+          preferredColorId: 19,
+        }),
+      });
+      assert.equal(okReg.status, 201);
+      const okRegDoc = await okReg.json();
+      assert.equal(okRegDoc.team.preferredDriverId, "marid");
+      assert.equal(okRegDoc.team.preferredColorId, 19);
+      const teamApiToken = okRegDoc.apiToken;
+
+      // Updating bio without passing preferredDriverId/preferredColorId preserves existing preferences
+      const updBio = await appFetch("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessTok}` },
+        body: JSON.stringify({
+          team: "Style-Team",
+          bio: "Updated bio",
+          rulesAccepted: true,
+        }),
+      });
+      assert.equal(updBio.status, 200);
+      const updBioDoc = await updBio.json();
+      assert.equal(updBioDoc.team.preferredDriverId, "marid");
+      assert.equal(updBioDoc.team.preferredColorId, 19);
+
+      // Standard battle submission inherits team preferences automatically -> judge claim -> battle pool -> replay queue
+      const zipBytes = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(24, 0xaa)]);
+      const zipSha = crypto.createHash("sha256").update(zipBytes).digest("hex");
+      const subRes = await appFetch("https://api.arena.rekart.racing/v1/submissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${teamApiToken}` },
+        body: JSON.stringify({
+          schema: UPLOAD_REQUEST_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board: "battle_single",
+          team: "Style-Team",
+          engineId: "rekart_phys",
+          kartId: "whiteknightxun",
+          packageBase64: zipBytes.toString("base64"),
+          packageSha256: zipSha,
+        }),
+      });
+      assert.equal(subRes.status, 201);
+      const { submissionId } = await subRes.json();
+
+      // Claim judge job -> receives inherited driverId & officialColorId
+      const claimJudge = await (
+        await appFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${jSec}` },
+          body: JSON.stringify({ runnerId: "judge-app-01" }),
+        })
+      ).json();
+      assert.equal(claimJudge.job.submissionId, submissionId);
+      assert.equal(claimJudge.job.driverId, "marid");
+      assert.equal(claimJudge.job.officialColorId, 19);
+
+      // Score battle qualifier -> battle pool slot carries driverId & officialColorId
+      const resJudge = await appFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${submissionId}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${jSec}` },
+        body: JSON.stringify({
+          status: "scored",
+          passed: true,
+          finishTimeMs: 95432,
+          tasTag: "AI",
+          decisionStepDtMs: 16,
+        }),
+      });
+      assert.equal(resJudge.status, 200);
+
+      const jPoolDoc = await (
+        await appFetch("https://api.arena.rekart.racing/v1/judge/battle-pool/battle_single", {
+          headers: { Authorization: `Bearer ${jSec}` },
+        })
+      ).json();
+      assert.equal(jPoolDoc.entries.length, 1);
+      assert.equal(jPoolDoc.entries[0].driverId, "marid");
+      assert.equal(jPoolDoc.entries[0].officialColorId, 19);
+
+      // Single-car TT submission with per-submission override + replay staging -> render worker receives driver="" & preferredDriver/preferredPaint
+      const ttSubRes = await appFetch("https://api.arena.rekart.racing/v1/submissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${teamApiToken}` },
+        body: JSON.stringify({
+          schema: UPLOAD_REQUEST_SCHEMA,
+          privacyMode: "standard",
+          standardPrivacyAcknowledged: true,
+          board: "single_tt",
+          trackId: "village_R01",
+          team: "Style-Team",
+          engineId: "rekart_phys",
+          kartId: "whiteknightxun",
+          driverId: "tiera",
+          officialColorId: 54,
+          packageBase64: zipBytes.toString("base64"),
+          packageSha256: zipSha,
+        }),
+      });
+      assert.equal(ttSubRes.status, 201);
+      const ttSubId = (await ttSubRes.json()).submissionId;
+
+      const ttClaim = await (
+        await appFetch("https://api.arena.rekart.racing/v1/judge/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${jSec}` },
+          body: JSON.stringify({ runnerId: "judge-app-01" }),
+        })
+      ).json();
+      assert.equal(ttClaim.job.submissionId, ttSubId);
+      assert.equal(ttClaim.job.driverId, "tiera");
+      assert.equal(ttClaim.job.officialColorId, 54);
+
+      const sampleKsvx = {
+        schema: "ksvx/v1.0",
+        replayId: "rpl_style_tt",
+        mode: "tt",
+        trackId: "village_R01",
+        engineId: "rekart_phys",
+        durationMs: 1000,
+        stepDtMs: 16,
+        cars: [
+          {
+            carIndex: 0,
+            team: "Style-Team",
+            label: "Style-Team",
+            kartId: "whiteknightxun",
+            driverId: "tiera",
+            officialColorId: 54,
+            finished: true,
+            finishMs: 1000,
+            frames: [
+              [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0],
+              [1000, 10, 0, 0, 1, 0, 0, 0, 10, 0, 0, 36, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1],
+            ],
+          },
+        ],
+      };
+      const ksvxGz = zlib.gzipSync(Buffer.from(JSON.stringify(sampleKsvx), "utf8"));
+      const ksvxSha = crypto.createHash("sha256").update(JSON.stringify(sampleKsvx)).digest("hex");
+      const ksvxGzSha = crypto.createHash("sha256").update(ksvxGz).digest("hex");
+      const stageRes = await appFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${ttSubId}/replays`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${jSec}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          trackId: "village_R01",
+          kartId: "whiteknightxun",
+          engineId: "rekart_phys",
+          finishTimeMs: 91000,
+          durationMs: 91000,
+          ksvxSha256: ksvxSha,
+          ksvxGzipSha256: ksvxGzSha,
+          ksvxGzipBase64: ksvxGz.toString("base64"),
+        }),
+      });
+      assert.equal(stageRes.status, 200);
+      const stagedDoc = await stageRes.json();
+
+      const scoreTtRes = await appFetch(`https://api.arena.rekart.racing/v1/judge/submissions/${ttSubId}/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${jSec}` },
+        body: JSON.stringify({
+          status: "scored",
+          passed: true,
+          finishTimeMs: 91000,
+          trackTimesMs: { village_R01: 91000 },
+          tasTag: "AI",
+          replayArtifacts: [
+            {
+              trackId: "village_R01",
+              replayId: stagedDoc.replayId,
+              finishTimeMs: 91000,
+              ksvxSha256: ksvxSha,
+            },
+          ],
+        }),
+      });
+      assert.equal(scoreTtRes.status, 200);
+
+      let capturedRenderOpts = null;
+      const fakeMp4 = Buffer.concat([Buffer.from("00000018667479706d703432", "hex"), Buffer.alloc(1024, 0x5a)]);
+      const fakeJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+      const renderCycle = await runReplayRenderWorkerCycle({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: pSec,
+        workerId: "mac-style-worker",
+        fetchImpl: appFetch,
+        renderImpl: async (opts) => {
+          capturedRenderOpts = opts;
+          fs.writeFileSync(opts.out, fakeMp4);
+          fs.writeFileSync(opts.poster, fakeJpg);
+          if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 "));
+          return { ok: true, loadInfo: { kartId: "whiteknightxun", driverId: "tiera" } };
+        },
+      });
+      assert.equal(renderCycle.processedCount, 1);
+      assert.equal(capturedRenderOpts.driver, "", "render-worker must no longer force hardcoded 'dao' driver");
+      assert.equal(capturedRenderOpts.preferredDriver, "tiera");
+      assert.equal(capturedRenderOpts.preferredPaint, 54);
+
+      // Clearing preferences via null / 0 removes preferredDriverId & preferredColorId from public team doc
+      const clrReg = await appFetch("https://api.arena.rekart.racing/v1/teams/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessTok}` },
+        body: JSON.stringify({
+          team: "Style-Team",
+          bio: "Cleared prefs",
+          rulesAccepted: true,
+          preferredDriverId: null,
+          preferredColorId: 0,
+        }),
+      });
+      assert.equal(clrReg.status, 200);
+      const clrDoc = await clrReg.json();
+      assert.equal("preferredDriverId" in clrDoc.team, false);
+      assert.equal("preferredColorId" in clrDoc.team, false);
+    }
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling + entrant appearance preferences)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

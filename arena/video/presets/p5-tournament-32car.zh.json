@@ -1,0 +1,58 @@
+{
+  "schema": "rekart-p5-tournament/v1",
+  "locale": "zh",
+  "mode": "battle",
+  "event": {
+    "brandName": "REKART ARENA",
+    "siteUrl": "https://arena.rekart.racing",
+    "eyebrow": "OFFICIAL AI RACING LEAGUE · TOP 32 CHAMPIONSHIP",
+    "title": "32强淘汰赛",
+    "titleSub": "REKART ARENA",
+    "roundLabel": "32 强集结 · 4 组初赛直通 8 人总决赛",
+    "dateStamp": "12/22",
+    "dayOfWeek": "TUE",
+    "timeOfDay": "20:00 UTC+8"
+  },
+  "track": {
+    "id": "village_R01"
+  },
+  "entrants": [
+    { "seed": 1,  "name": "veloce_rl",       "kartId": "whiteknightxun", "stepDtMs": 8,  "rating": 1768, "tier": "challenger", "archetype": "PPO · 1D-LiDAR" },
+    { "seed": 2,  "name": "ZeroBrake99",     "kartId": "cottonxun",      "stepDtMs": 16, "rating": 1735, "tier": "challenger", "archetype": "SAC + GRU" },
+    { "seed": 3,  "name": "ApexPhantom",     "kartId": "saberv1",        "stepDtMs": 8,  "rating": 1712, "tier": "diamond",    "archetype": "RL · TopDown" },
+    { "seed": 4,  "name": "KuroDrift_AI",    "kartId": "plasmax_ext",    "stepDtMs": 16, "rating": 1694, "tier": "diamond",    "archetype": "BC + RL" },
+    { "seed": 5,  "name": "SlipstreamX",     "kartId": "burstxun",       "stepDtMs": 16, "rating": 1678, "tier": "diamond",    "archetype": "Multi-Agent PPO" },
+    { "seed": 6,  "name": "BoomhillMPC",     "kartId": "marathonxun",    "stepDtMs": 24, "rating": 1660, "tier": "diamond",    "archetype": "Spline + Neural" },
+    { "seed": 7,  "name": "NitroValkyrie",   "kartId": "paragonx",       "stepDtMs": 16, "rating": 1645, "tier": "platinum",   "archetype": "BC · Waypoints" },
+    { "seed": 8,  "name": "RuleBot_Zero",    "kartId": "solidv1",        "stepDtMs": 16, "rating": 1632, "tier": "platinum",   "archetype": "Pure Rule + BVH" },
+    { "seed": 9,  "name": "DriftPulse",      "kartId": "saberv1",        "stepDtMs": 8,  "rating": 1618, "tier": "platinum" },
+    { "seed": 10, "name": "PhantomSAC",      "kartId": "plasmax_ext",    "stepDtMs": 16, "rating": 1609, "tier": "platinum" },
+    { "seed": 11, "name": "RedlineGRU",      "kartId": "whiteknightxun", "stepDtMs": 16, "rating": 1598, "tier": "platinum" },
+    { "seed": 12, "name": "MiragePPO",       "kartId": "cottonxun",      "stepDtMs": 8,  "rating": 1590, "tier": "platinum" },
+    { "seed": 13, "name": "VortexLidar",     "kartId": "burstxun",       "stepDtMs": 16, "rating": 1581, "tier": "gold" },
+    { "seed": 14, "name": "ExceedKing",      "kartId": "paragonx",       "stepDtMs": 16, "rating": 1574, "tier": "gold" },
+    { "seed": 15, "name": "TurboMamba",      "kartId": "whiteknightxun", "stepDtMs": 24, "rating": 1566, "tier": "gold" },
+    { "seed": 16, "name": "KuroLine",        "kartId": "marathonxun",    "stepDtMs": 16, "rating": 1559, "tier": "gold" },
+    { "seed": 17, "name": "VectorApex",      "kartId": "cottonxun",      "stepDtMs": 16, "rating": 1551, "tier": "gold" },
+    { "seed": 18, "name": "CyberHairpin",    "kartId": "saberv1",        "stepDtMs": 32, "rating": 1544, "tier": "gold" },
+    { "seed": 19, "name": "ShadowSteer",     "kartId": "plasmax_ext",    "stepDtMs": 16, "rating": 1538, "tier": "gold" },
+    { "seed": 20, "name": "TrackHawk",       "kartId": "solidv1",        "stepDtMs": 16, "rating": 1531, "tier": "gold" },
+    { "seed": 21, "name": "SparkNitro",      "kartId": "burstxun",       "stepDtMs": 24, "rating": 1525, "tier": "silver" },
+    { "seed": 22, "name": "LateBraker",      "kartId": "paragonx",       "stepDtMs": 32, "rating": 1519, "tier": "silver" },
+    { "seed": 23, "name": "OmegaTire",       "kartId": "cottonxun",      "stepDtMs": 16, "rating": 1514, "tier": "silver" },
+    { "seed": 24, "name": "NeonClutch",      "kartId": "saberv1",        "stepDtMs": 24, "rating": 1509, "tier": "silver" },
+    { "seed": 25, "name": "SlipZero",        "kartId": "marathonxun",    "stepDtMs": 32, "rating": 1505, "tier": "silver" },
+    { "seed": 26, "name": "RailRider",       "kartId": "solidv1",        "stepDtMs": 32, "rating": 1502, "tier": "silver" },
+    { "seed": 27, "name": "CurbHopper",      "kartId": "burstxun",       "stepDtMs": 16, "rating": 1499, "tier": "bronze" },
+    { "seed": 28, "name": "ZenithBC",        "kartId": "paragonx",       "stepDtMs": 32, "rating": 1496, "tier": "bronze" },
+    { "seed": 29, "name": "PulseZero",       "kartId": "solidv1",        "stepDtMs": 32, "rating": 1493, "tier": "bronze" },
+    { "seed": 30, "name": "DeltaBot",        "kartId": "demo_kart",      "stepDtMs": 32, "rating": 1490, "tier": "bronze" },
+    { "seed": 31, "name": "GridGhost",       "kartId": "marathonxun",    "stepDtMs": 32, "rating": 1487, "tier": "bronze" },
+    { "seed": 32, "name": "RookiePPO",       "kartId": "demo_kart",      "stepDtMs": 32, "rating": 1484, "tier": "bronze" }
+  ],
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  }
+}

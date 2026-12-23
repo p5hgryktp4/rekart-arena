@@ -2004,6 +2004,14 @@ export async function evaluateConfidentialPlaintextInMemory({
         teamId: job.team,
         kartId,
         declaredTas,
+        ...((job.driverId || normalizedManifest.driverId)
+          ? { driverId: job.driverId || normalizedManifest.driverId }
+          : {}),
+        ...((Number.isInteger(job.officialColorId) && job.officialColorId >= 1)
+          ? { officialColorId: job.officialColorId }
+          : (Number.isInteger(normalizedManifest.officialColorId) && normalizedManifest.officialColorId >= 1
+            ? { officialColorId: normalizedManifest.officialColorId }
+            : {})),
         ...(!isNativeTas
           ? { decisionStepDtMs: normalizeArenaModelStepDtMs(normalizedManifest.stepDtMs, ARENA_LIMITS.DEFAULT_MODEL_STEP_DT_MS) }
           : {}),

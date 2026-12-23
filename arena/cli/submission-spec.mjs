@@ -32,6 +32,10 @@ import {
   extractInputTimelineFromKsvxCar,
 } from "../../WebClient/public/play/ksvx-codec.js";
 import { parseKsvxBytes } from "../../WebClient/public/play/ksvx-bin.js";
+import {
+  validateArenaColorPreferenceInput,
+  validateArenaDriverPreferenceInput,
+} from "../../WebClient/public/play/arena-appearance.js";
 import { hashKartId } from "../byoa/canonical-hash.mjs";
 
 export const ARENA_SUBMISSION_SCHEMA = "rekart-arena-submission/v2";
@@ -674,6 +678,27 @@ export function validateManifest(manifest, opts = {}) {
     }
   }
 
+  // Optional entrant character & paint preferences (`driverId`/`preferredDriverId`, `officialColorId`/`preferredColorId`)
+  const rawDriverPref = manifest.preferredDriverId !== undefined ? manifest.preferredDriverId : manifest.driverId;
+  const driverPrefCheck = validateArenaDriverPreferenceInput(rawDriverPref);
+  if (!driverPrefCheck.ok) {
+    errors.push({
+      code: "MANIFEST_INVALID_DRIVER_ID",
+      message: `manifest.driverId invalid: ${driverPrefCheck.error}`,
+    });
+  }
+  const preferredDriverId = driverPrefCheck.value;
+
+  const rawColorPref = manifest.preferredColorId !== undefined ? manifest.preferredColorId : manifest.officialColorId;
+  const colorPrefCheck = validateArenaColorPreferenceInput(rawColorPref);
+  if (!colorPrefCheck.ok) {
+    errors.push({
+      code: "MANIFEST_INVALID_OFFICIAL_COLOR_ID",
+      message: `manifest.officialColorId invalid: ${colorPrefCheck.error}`,
+    });
+  }
+  const preferredColorId = colorPrefCheck.value;
+
   if (submissionKind === "tas" && opts.boardKey && ARENA_BATTLE_BOARD_KEYS.has(String(opts.boardKey))) {
     errors.push({
       code: "TAS_BATTLE_FORBIDDEN",
@@ -846,6 +871,8 @@ export function validateManifest(manifest, opts = {}) {
         engineId,
         leaderboardId,
         kartId,
+        driverId: preferredDriverId,
+        officialColorId: preferredColorId,
         dualBoostAuto,
         samplerPath: null,
         samplerFormat: null,
@@ -1135,6 +1162,8 @@ export function validateManifest(manifest, opts = {}) {
       engineId,
       leaderboardId,
       kartId,
+      driverId: preferredDriverId,
+      officialColorId: preferredColorId,
       dualBoostAuto,
       samplerPath,
       samplerFormat,

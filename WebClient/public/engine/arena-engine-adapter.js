@@ -891,6 +891,14 @@ export async function createArenaEngine(options = {}) {
   let lastObstacleVisualEvalMs = -1;
   let resolvedVehicleSpec = null;
   let lastStepDtMs = ARENA_STEP_DT_MS;
+  const initialBackendSnap =
+    options.backend && typeof options.backend.snapshot === "function"
+      ? options.backend.snapshot()
+      : null;
+  let lastStepReleased =
+    initialBackendSnap && initialBackendSnap.released !== undefined
+      ? Boolean(initialBackendSnap.released)
+      : true;
   let trackWiringDiagnostics = null;
   const strictWiring = Boolean(options.strictWiring);
   const quietWiringWarnings = Boolean(options.quietWiringWarnings);
@@ -1259,6 +1267,10 @@ export async function createArenaEngine(options = {}) {
         b.setResetLock(false);
       }
       hostStep.applyItemInventoryCap(b);
+      const initSnap = typeof b.snapshot === "function" ? b.snapshot() : null;
+      lastStepReleased = initSnap && initSnap.released !== undefined
+        ? Boolean(initSnap.released)
+        : true;
       return mapRekartPhysSnapshotToPublicFrame(b, { engineSha256, stepDtMs: lastStepDtMs });
     },
     step(dtMs = ARENA_STEP_DT_MS, inputMask7Bit = 0, stepOpts = {}) {
@@ -1277,10 +1289,13 @@ export async function createArenaEngine(options = {}) {
       }
       const finishedOpt = Boolean(stepOpts && stepOpts.finished === true);
       const pre = hostStep.beginStep(b, {
+        dtMs: stepDt,
         activeRaceStage: true,
         finishLocked: finishedOpt,
+        released: lastStepReleased,
       });
-      const effectiveMask = pre.actionBlocked ? 0 : inputMask7Bit;
+      const inputBlocked = pre.inputBlocked;
+      const effectiveMask = inputBlocked ? 0 : inputMask7Bit;
 
       const useFast =
         !hasCustomCallerProvider &&
@@ -1295,10 +1310,10 @@ export async function createArenaEngine(options = {}) {
         effectiveMask,
         pre.finishLocked ? { finished: true, mirrorX } : (mirrorX ? { mirrorX: true } : undefined),
       );
-      if (!pre.actionBlocked && stepOpts && Number.isFinite(Number(stepOpts.steer))) {
+      if (!inputBlocked && stepOpts && Number.isFinite(Number(stepOpts.steer))) {
         decodedInput.steer = Math.max(-1, Math.min(1, Number(stepOpts.steer)));
       }
-      if (!pre.actionBlocked && stepOpts && Array.isArray(stepOpts.actionEvents)) {
+      if (!inputBlocked && stepOpts && Array.isArray(stepOpts.actionEvents)) {
         decodedInput.actionEvents = stepOpts.actionEvents;
       }
 
@@ -1338,6 +1353,7 @@ export async function createArenaEngine(options = {}) {
           released = Boolean(snap && snap.released === true);
         }
       }
+      lastStepReleased = released;
 
       const post = hostStep.finishStep(
         b,

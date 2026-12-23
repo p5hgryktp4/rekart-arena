@@ -882,61 +882,128 @@ export async function createSession() {
   assert.ok(falling.position[2] < -5, "kart must be below fall respawn Z");
   assert.strictEqual(
     respawnEngine.isRespawnLocked(),
-    true,
-    "fall below course must trigger adapter-owned 1 s respawn lock"
+    false,
+    "fall detected on frame k queues CheckKartReset for frame k+1 without zeroing frame k velocity"
   );
-  assert.strictEqual(lockCalls.includes(true), true, "respawn trigger must lock core motion");
+  // Step k+1: CheckKartReset enters phase 1 (locked, timestamp not stamped yet), sets resetLock=true,
+  // and settles reset gauge (settleResetGauge(false)) while keeping grantGaugeItem active!
   respawnEngine.backend.seedGauge(demoKart.runtime.driftMaxGauge);
-  const lockedFrame = respawnEngine.step(32, bits.UP | bits.CTRL);
+  const enterLockFrame = respawnEngine.step(32, bits.UP);
+  assert.strictEqual(respawnEngine.isRespawnLocked(), true, "frame k+1 enters phase 1 reset lock");
+  assert.strictEqual(respawnEngine.getRespawnSnapshot().phase, 1);
+  assert.strictEqual(lockCalls.includes(true), true, "respawn trigger must lock core motion");
   nearVec(
-    lockedFrame.position,
+    enterLockFrame.position,
     falling.position,
     1e-6,
-    "respawn lock must block stage input motion"
+    "respawn lock holds exact pose on phase 1 entry"
   );
   assert.strictEqual(
-    lockedFrame.nitroSlots,
-    0,
-    "adapter must suppress frame grant while respawn lock suppresses stage actions"
+    enterLockFrame.nitroSlots,
+    1,
+    "grantGaugeItem continues natively during respawn lock"
   );
   assert.strictEqual(
     autoResetValues.includes(true),
     true,
     "adapter must enable core auto-reset during an active race frame"
   );
-  let restoredFrame = null;
-  let lockedSteps = 1; // the lockedFrame step above
-  for (let i = 0; i < 40; i += 1) {
-    const wasLocked = respawnEngine.isRespawnLocked();
-    const f = respawnEngine.step(32, 0);
-    if (wasLocked) lockedSteps += 1;
-    if (!respawnEngine.isRespawnLocked()) {
-      restoredFrame = f;
+  // Step k+2: stamps t894 (elapsed=0), and UP+CTRL during reset_lock consumes nitro & starts boost!
+  const lockedCtrlFrame = respawnEngine.step(32, bits.UP | bits.CTRL);
+  nearVec(
+    lockedCtrlFrame.position,
+    falling.position,
+    1e-6,
+    "respawn lock holds position while UP+CTRL consumes nitro"
+  );
+  assert.strictEqual(lockedCtrlFrame.nitroSlots, 0, "UP+CTRL during reset_lock consumes held nitro item");
+
+  let respawnTeleportedFrame = null;
+  let respawnUnfrozenFrame = null;
+  let lockedSteps = 2; // enterLockFrame (phase 1 entry) + lockedCtrlFrame (stamp frame)
+  for (let i = 0; i < 45; i += 1) {
+    const prevPhase = respawnEngine.getRespawnSnapshot().phase;
+    const f = respawnEngine.step(32, bits.UP);
+    const curPhase = respawnEngine.getRespawnSnapshot().phase;
+    if (curPhase === 1 || curPhase === 2) lockedSteps += 1;
+    if (prevPhase === 1 && curPhase === 2) {
+      respawnTeleportedFrame = f;
+      nearVec(f.position, [0, 99.9, 0], 1e-3, "phase 1->2 teleports to computeCourseRespawnPose while staying locked");
+    }
+    if (prevPhase === 2 && curPhase === 3) {
+      respawnUnfrozenFrame = f;
       break;
     }
   }
-  assert.ok(restoredFrame, "respawn lock must complete and restore a course element pose");
-  assert.strictEqual(lockedSteps, 32, "respawn lock must last ~1000 ms (32 x 32 ms steps)");
-  assert.strictEqual(lockCalls[lockCalls.length - 1], false, "respawn restore must release core lock");
-  nearVec(restoredFrame.position, [0, 99.9, 0], 1e-3, "adapter respawn restores computeCourseRespawnPose");
-  near(
-    restoredFrame.driftGauge,
-    demoKart.runtime.driftMaxGauge,
-    1e-3,
-    "respawn restore frame must preserve driftGauge"
-  );
-  near(
-    restoredFrame.driftGaugeCommitted,
-    demoKart.runtime.driftMaxGauge,
-    1e-3,
-    "respawn restore frame must preserve driftGaugeCommitted even while backend._lastStep is cleared"
-  );
-  near(
-    restoredFrame.driftGaugePending,
-    preRespawnFrame.driftGaugePending,
-    1e-3,
-    "respawn restore frame must preserve driftGaugePending even while backend._lastStep is cleared"
-  );
+  assert.ok(respawnTeleportedFrame, "respawn lock must teleport via warpPose at >500 ms");
+  assert.ok(respawnUnfrozenFrame, "respawn lock must unfreeze at >1000 ms");
+  assert.strictEqual(lockedSteps, 33, "32ms step: 1 entry + 1 stamp + 31 locked steps (31*32=992<=1000, 32*32=1024>1000 unlocks)");
+  assert.strictEqual(lockCalls[lockCalls.length - 1], false, "phase 2->3 unfreeze must release core lock");
+  assert.strictEqual(respawnEngine.getRespawnSnapshot().ghosted, true, "phase 3 remains ghosted until >2000 ms");
+  assert.strictEqual(respawnUnfrozenFrame.boostActive, true, "boost triggered during reset_lock remains active across warpPose teleport and on unfreeze!");
+
+  // stepFast vs forceFullStep bit-exact parity across 3-phase respawn + UP+CTRL mid-lock!
+  const respawnParityOpts = () => ({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "arena_floor_rail",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        worldCourseGraph: respawnWorldGraph,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  const engFastR = await arenaMod.createArenaEngine(respawnParityOpts());
+  const engFullR = await arenaMod.createArenaEngine(respawnParityOpts());
+  await engFastR.init();
+  await engFullR.init();
+  engFastR.reset({ immediateRelease: true });
+  engFullR.reset({ immediateRelease: true });
+  const fallPose = {
+    position: [0, 100, -100],
+    orientation: [1, 0, 0, 0],
+    right: [1, 0, 0],
+    up: [0, 0, 1],
+    forward: [0, -1, 0],
+  };
+  engFastR.backend.warpPose(fallPose, { zeroVel: true });
+  engFullR.backend.warpPose(fallPose, { zeroVel: true });
+  engFastR.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+  engFullR.backend.seedGauge(demoKart.runtime.driftMaxGauge);
+  for (let i = 0; i < 80; i += 1) {
+    const mask = i === 10 ? (bits.UP | bits.CTRL) : bits.UP;
+    const fFast = engFastR.step(32, mask);
+    const fFull = engFullR.step(32, mask, { forceFullStep: true });
+    assert.deepStrictEqual(fFast.position, fFull.position, `respawn fast vs full position step ${i}`);
+    assert.deepStrictEqual(fFast.velocity, fFull.velocity, `respawn fast vs full velocity step ${i}`);
+    assert.strictEqual(fFast.boostActive, fFull.boostActive, `respawn fast vs full boostActive step ${i}`);
+    assert.strictEqual(fFast.nitroSlots, fFull.nitroSlots, `respawn fast vs full nitroSlots step ${i}`);
+    assert.strictEqual(
+      engFastR.getRespawnSnapshot().phase,
+      engFullR.getRespawnSnapshot().phase,
+      `respawn fast vs full phase step ${i}`
+    );
+  }
+  engFastR.dispose();
+  engFullR.dispose();
 
   // stepOpts.finished while respawnLocked must immediately cancel lock and never call respawn().
   respawnEngine.reset({ immediateRelease: true });
@@ -954,7 +1021,8 @@ export async function createSession() {
     true,
     "warpPose for finished-cancel test must apply"
   );
-  respawnEngine.step(32, bits.UP);
+  respawnEngine.step(32, bits.UP); // queues fall
+  respawnEngine.step(32, bits.UP); // enters phase 1 lock
   assert.strictEqual(respawnEngine.isRespawnLocked(), true, "fall must arm respawn lock before finish");
   let respawnCallsAfterFinish = 0;
   const originalRespawnFn = respawnEngine.backend.respawn.bind(respawnEngine.backend);
@@ -984,10 +1052,11 @@ export async function createSession() {
     "stepOpts.finished must never execute backend.respawn() after race finish"
   );
 
-  // Restore failure must fail closed (release lock after 1 s and never re-enter an endless lock loop).
+  // Restore failure must fail closed (release lock at teleport and never re-enter an endless lock loop).
   respawnEngine.reset({ immediateRelease: true });
+  const originalWarpPoseFn = respawnEngine.backend.warpPose.bind(respawnEngine.backend);
   assert.strictEqual(
-    respawnEngine.backend.warpPose(
+    originalWarpPoseFn(
       {
         position: [0, 100, -100],
         orientation: [1, 0, 0, 0],
@@ -1000,8 +1069,10 @@ export async function createSession() {
     true,
     "warpPose for restore-failure test must apply"
   );
+  respawnEngine.backend.warpPose = () => ({ ok: false, status: "injected-fail" });
   respawnEngine.backend.respawn = () => ({ ok: false, status: "injected-fail" });
-  respawnEngine.step(32, bits.UP);
+  respawnEngine.step(32, bits.UP); // queues fall
+  respawnEngine.step(32, bits.UP); // enters phase 1 lock
   assert.strictEqual(respawnEngine.isRespawnLocked(), true, "fall must trigger lock before failed restore");
   let sawUnlockAfterFail = false;
   let relockedAfterFail = false;
@@ -1013,6 +1084,7 @@ export async function createSession() {
   assert.strictEqual(sawUnlockAfterFail, true, "failed restore must release respawn lock");
   assert.strictEqual(relockedAfterFail, false, "failed restore must not re-enter endless lock loop");
   assert.strictEqual(respawnEngine.backend.resetLock(), false, "failed restore must clear core reset lock");
+  respawnEngine.backend.warpPose = originalWarpPoseFn;
   respawnEngine.backend.respawn = originalRespawnFn;
 
   // Post-finish / stepOpts.finished must block grant and disable auto-reset.
@@ -1119,7 +1191,8 @@ export async function createSession() {
     { zeroVel: true }
   );
   assert.strictEqual(warpBelowThreshold.ok, true, "deepFloor warp below threshold");
-  deepFloorEngine.step(32, 0);
+  deepFloorEngine.step(32, 0); // queues fall
+  deepFloorEngine.step(32, 0); // CheckKartReset enters phase 1 lock
   assert.strictEqual(
     deepFloorEngine.isRespawnLocked(),
     true,

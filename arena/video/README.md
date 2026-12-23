@@ -78,3 +78,33 @@ node ./scripts/brand-transitions/render-transitions.mjs
 cp ~/.cache/rekart-arena-video-assets/brand-transitions/rekart-arena-intro-light-1080p60.mp4 ~/.cache/rekart-arena-video-assets/intro-light.mp4
 cp ~/.cache/rekart-arena-video-assets/brand-transitions/rekart-arena-outro-light-1080p60.mp4 ~/.cache/rekart-arena-video-assets/outro-light.mp4
 ```
+
+## Programmatic Persona 5 Race Opener (`P5RaceOpener` & `P5RacePoster`)
+
+Reusable **Persona 5** style **REKART ARENA** match opener (Calling Card & 2D Vector Top-Down Track Circuit Dossier → Match Format Rules → All-Out-Attack Contender Cut-Ins with `中文名 (kartId)` → 3-2-1 Countdown direct cut-to-race) with zero copyrighted external assets, deterministic `.1s` spline 2D vector top-down track thumbnails (`minimaps/<trackId>.svg`), procedural 48 kHz Acid-Jazz BGM & SFX, `.ksvx` auto-extraction, and automatic `ffmpeg` stitching onto any existing race MP4:
+
+```sh
+cd arena/video
+
+# 1. Generate all 22 popular speed track top-down thumbnails + HTML visual inspection gallery
+npm run p5:minimaps
+
+# 2. Interactive GUI preview & live prop editing in Remotion Studio (select `P5RaceOpener` or `P5RacePoster`)
+npm run studio
+
+# 3. Render default 8-car battle opener (1080p60) + 16:9 poster PNG
+npm run p5:render
+
+# 4. Render from custom match JSON (or `--preset star-invitational`)
+node ./scripts/render-p5-opener.mjs --props ./presets/p5-battle-8car.zh.json --out ./out/p5-opener.mp4
+
+# 5. Auto-generate opener directly from any `.ksvx` / `.ksvx.gz` replay (auto-enriches track, minimap & kart names)
+node ./scripts/render-p5-opener.mjs --from-ksvx ../verify-physics/golden/village_R01.ksvx --locale zh --out ./out/p5-from-ksvx.mp4
+
+# 6. Auto-match an existing race video's resolution/FPS and stitch [Opener + Race] into one complete MP4
+node ./scripts/render-p5-opener.mjs \
+  --props ./presets/p5-battle-8car.zh.json \
+  --race-video ../../.rekart-arena-media/arena-highlight.mp4 \
+  --concat-out ./out/full-race-with-p5-opener.mp4
+```
+

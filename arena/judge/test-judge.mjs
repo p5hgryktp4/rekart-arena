@@ -5607,7 +5607,140 @@ async function main() {
   await testCoordinateFrameCompatInStandardAndConfidentialJudge();
   await testX122DailyBattleReplayRunnerEndToEnd();
   await testBattleJudgeVsReplayStudioZeroUlpParity();
-  console.log("PASS test-judge (23/23 suites green)");
+  await testArenaAppearanceStampingInTimeTrialAndEightCarBattle();
+  console.log("PASS test-judge (24/24 suites green)");
+}
+
+async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
+  const { resolveArenaTeamAppearance } = await import("../../WebClient/public/play/arena-appearance.js");
+  const { readSubmissionManifestHints } = await import("./battle-runner-cli.mjs");
+  const synthTrack = buildSyntheticArenaTrack({ trackId: "arena_appearance_track", targetDistanceMeters: 8 });
+
+  // 1. Single-car Time Trial stamps deterministic team-hashed driverId & non-zero officialColorId into .ksvx & .ksv
+  const ttHashRes = await runTimeTrialEvent({
+    runId: "tt_hash_appearance_01",
+    boardKey: "single_tt",
+    tracks: [synthTrack],
+    racer: {
+      racerId: "Nebula-Team",
+      teamId: "Nebula-Team",
+      kartId: "demo_kart",
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+    maxSteps: 180,
+    exportKsv: true,
+    exportKsvx: true,
+  });
+  const expectedTeamSig = resolveArenaTeamAppearance({ team: "Nebula-Team" });
+  assert.ok(ttHashRes.egress.ksvxDoc && ttHashRes.egress.ksvxDoc.cars.length === 1);
+  assert.strictEqual(ttHashRes.egress.ksvxDoc.cars[0].driverId, expectedTeamSig.driverId);
+  assert.strictEqual(ttHashRes.egress.ksvxDoc.cars[0].officialColorId, expectedTeamSig.officialColorId);
+  assert.notStrictEqual(ttHashRes.egress.ksvxDoc.cars[0].driverId, "demo_driver");
+  assert.ok(ttHashRes.egress.ksvxDoc.cars[0].officialColorId >= 1);
+
+  // Explicit entrant preference on TT racer overrides team hash cleanly
+  const ttPrefRes = await runTimeTrialEvent({
+    runId: "tt_pref_appearance_01",
+    boardKey: "single_tt",
+    tracks: [synthTrack],
+    racer: {
+      racerId: "Nebula-Team",
+      teamId: "Nebula-Team",
+      kartId: "demo_kart",
+      driverId: "tiera",
+      officialColorId: 54,
+      botSpec: { kind: "builtin", policy: "straight" },
+    },
+    maxSteps: 180,
+    exportKsv: true,
+    exportKsvx: true,
+  });
+  assert.strictEqual(ttPrefRes.egress.ksvxDoc.cars[0].driverId, "tiera");
+  assert.strictEqual(ttPrefRes.egress.ksvxDoc.cars[0].officialColorId, 54);
+
+  // 2. 8-Car Battle (with colliding preferences AND 1-team 8-car self-play) stamps 8 distinct drivers & 8 distinct non-zero paints
+  const collidingRacers = Array.from({ length: 8 }, (_, idx) => ({
+    racerId: `entrant-${idx + 1}`,
+    teamId: `entrant-${idx + 1}`,
+    kartId: "demo_kart",
+    ...(idx < 3 ? { driverId: "dao", officialColorId: 27 } : {}),
+    botSpec: { kind: "builtin", policy: "straight" },
+  }));
+  const battleRes = await runBattleMatch({
+    runId: "battle_8car_appearance_dedup",
+    boardKey: "battle_single",
+    track: synthTrack,
+    racers: collidingRacers,
+    maxSteps: 64,
+    exportKsv: true,
+    exportKsvx: true,
+  });
+  const battleCars = battleRes.egress.ksvxDoc.cars;
+  assert.strictEqual(battleCars.length, 8);
+  assert.strictEqual(new Set(battleCars.map((c) => c.driverId)).size, 8, "8-car battle .ksvx must assign 8 distinct driverIds");
+  assert.strictEqual(new Set(battleCars.map((c) => c.officialColorId)).size, 8, "8-car battle .ksvx must assign 8 distinct officialColorIds");
+  assert.ok(battleCars.every((c) => c.driverId !== "demo_driver" && c.officialColorId >= 1));
+  const parsedKsv = parseKsvFile(battleRes.egress.ksvBytes);
+  assert.strictEqual(parsedKsv.players.length, 8);
+
+  // Self-play (same teamId across all 8 cars) also produces 8 distinct drivers & 8 distinct paints
+  const selfPlayRacers = Array.from({ length: 8 }, (_, idx) => ({
+    racerId: `solo-bot_c${idx + 1}`,
+    teamId: "solo-bot",
+    kartId: "demo_kart",
+    botSpec: { kind: "builtin", policy: "straight" },
+  }));
+  const selfPlayRes = await runBattleMatch({
+    runId: "battle_selfplay_appearance_dedup",
+    boardKey: "battle_single",
+    track: synthTrack,
+    racers: selfPlayRacers,
+    maxSteps: 48,
+    exportKsv: false,
+    exportKsvx: true,
+  });
+  assert.strictEqual(new Set(selfPlayRes.egress.ksvxDoc.cars.map((c) => c.driverId)).size, 8);
+  assert.strictEqual(new Set(selfPlayRes.egress.ksvxDoc.cars.map((c) => c.officialColorId)).size, 8);
+
+  // 3. readSubmissionManifestHints extracts optional driverId & officialColorId when present
+  const hintDir = fs.mkdtempSync(path.join(os.tmpdir(), "rk-app-hints-"));
+  try {
+    const zipPrefPath = path.join(hintDir, "pref.zip");
+    fs.writeFileSync(
+      zipPrefPath,
+      Buffer.from(
+        zipSync({
+          "manifest.json": new TextEncoder().encode(
+            JSON.stringify({
+              schema: "rekart-arena-submission/v2",
+              team: "pref-hint-team",
+              engineId: "rekart_phys",
+              kartId: "cotton_sr",
+              stepDtMs: 16,
+              speedTier: "official_default",
+              sampler: { path: "sampler.mjs", format: "mjs" },
+              model: { path: "model.onnx", opset: 17 },
+              obsBytes: 64,
+              hiddenStateBytes: 0,
+              dualBoostAuto: true,
+              preferredDriverId: "kephi",
+              preferredColorId: 11,
+            }),
+          ),
+        }),
+      ),
+    );
+    assert.deepStrictEqual(readSubmissionManifestHints(zipPrefPath), {
+      dualBoostAuto: true,
+      driverId: "kephi",
+      officialColorId: 11,
+    });
+  } finally {
+    fs.rmSync(hintDir, { recursive: true, force: true });
+  }
+  console.log(
+    "  [24/24] PASS Arena deterministic TT team-hash & 8-car Battle character/paint deduplication (.ksvx + .ksv + manifest hints)",
+  );
 }
 
 main().catch((err) => {

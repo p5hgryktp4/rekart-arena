@@ -1,0 +1,660 @@
+#!/usr/bin/env node
+/**
+ * Programmatic Full-Tournament Video Broadcast Pipeline (`render-p5-tournament.mjs` & `render-arena-tournament.mjs`).
+ *
+ * Merges an entire 2..32 entrant tournament into ONE broadcast-ready MP4 video:
+ *   - Automatically adapts video chapter structure by participant count (`2..8` -> direct 1-match Final;
+ *     `9..16` -> 2 Groups + Final; `17..24` -> 3 Groups + Final; `25..32` -> 4 Groups + Final),
+ *     strictly aligned with `planEliminationHeats` in `arena/judge/matchmaker.mjs` (`H7`).
+ *   - Supports two visual pipelines sharing 100% of the data & FFmpeg structure (`H7`):
+ *       * `--style p5`    : Persona 5 Acid-Jazz & Jagged Comic Style
+ *       * `--style arena` : Official ReKart Arena Website Style ("APEX Sunlit Ceramic Motorsport")
+ */
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { bundle } from "@remotion/bundler";
+import {
+  openBrowser,
+  renderMedia,
+  renderStill,
+  selectComposition,
+} from "@remotion/renderer";
+
+import { ensureArenaAudioAssets } from "./generate-arena-audio.mjs";
+import { ensureP5AudioAssets } from "./generate-p5-audio.mjs";
+import { ensureP5TrackMinimap } from "./generate-p5-track-minimaps.mjs";
+import {
+  buildP5TournamentPlan,
+  buildP5TournamentPlanFromDirectory,
+  buildP5TournamentPlanFromKsvxFiles,
+} from "./p5-tournament-data.mjs";
+import { probeVideoSpec } from "./render-p5-opener.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const VIDEO_ROOT = path.resolve(__dirname, "..");
+
+function resolveBin(name) {
+  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin"]) {
+    const cand = path.join(dir, name);
+    if (fs.existsSync(cand)) return cand;
+  }
+  return name;
+}
+
+export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
+  const args = {
+    style: defaultStyle === "arena" ? "arena" : "p5",
+    tournamentPath: "",
+    fromDir: "",
+    ksvxList: "",
+    preset: "32car",
+    count: 0,
+    sampleRaceVideo: "",
+    locale: "",
+    track: "",
+    title: "",
+    subtitle: "",
+    round: "",
+    date: "",
+    day: "",
+    time: "",
+    bgmSrc: "",
+    enableBgm: undefined,
+    enableSfx: undefined,
+    width: 0,
+    height: 0,
+    fps: 0,
+    crf: 19,
+    outPath: "",
+    posterOutPath: "",
+    posterOnly: false,
+    skipPoster: false,
+    chaptersOutPath: "",
+    emitPlanPath: "",
+    onlyCompositions: "",
+    keepSegments: true,
+    dryRun: false,
+    help: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--help" || a === "-h") args.help = true;
+    else if (a === "--style" && argv[i + 1]) {
+      args.style = String(argv[++i]).trim().toLowerCase() === "arena" ? "arena" : "p5";
+    } else if ((a === "--tournament" || a === "--props") && argv[i + 1]) {
+      args.tournamentPath = argv[++i];
+    } else if ((a === "--from-dir" || a === "--ksvx-dir") && argv[i + 1]) {
+      args.fromDir = argv[++i];
+    } else if (a === "--ksvx-list" && argv[i + 1]) {
+      args.ksvxList = argv[++i];
+    } else if (a === "--preset" && argv[i + 1]) {
+      args.preset = argv[++i];
+    } else if (a === "--count" && argv[i + 1]) {
+      args.count = Math.max(2, Math.min(32, Math.trunc(Number(argv[++i]) || 0)));
+    } else if (a === "--sample-race-video" && argv[i + 1]) {
+      args.sampleRaceVideo = argv[++i];
+    } else if (a === "--locale" && argv[i + 1]) args.locale = argv[++i];
+    else if (a === "--track" && argv[i + 1]) args.track = argv[++i];
+    else if (a === "--title" && argv[i + 1]) args.title = argv[++i];
+    else if (a === "--subtitle" && argv[i + 1]) args.subtitle = argv[++i];
+    else if (a === "--round" && argv[i + 1]) args.round = argv[++i];
+    else if (a === "--date" && argv[i + 1]) args.date = argv[++i];
+    else if (a === "--day" && argv[i + 1]) args.day = argv[++i];
+    else if (a === "--time" && argv[i + 1]) args.time = argv[++i];
+    else if (a === "--bgm" && argv[i + 1]) args.bgmSrc = argv[++i];
+    else if (a === "--no-bgm") args.enableBgm = false;
+    else if (a === "--no-sfx") args.enableSfx = false;
+    else if (a === "--width" && argv[i + 1]) args.width = Number(argv[++i]);
+    else if (a === "--height" && argv[i + 1]) args.height = Number(argv[++i]);
+    else if (a === "--fps" && argv[i + 1]) args.fps = Number(argv[++i]);
+    else if (a === "--crf" && argv[i + 1]) args.crf = Number(argv[++i]);
+    else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
+    else if (a === "--poster-out" && argv[i + 1]) args.posterOutPath = argv[++i];
+    else if (a === "--poster-only") args.posterOnly = true;
+    else if (a === "--no-poster") args.skipPoster = true;
+    else if (a === "--chapters-out" && argv[i + 1]) {
+      args.chaptersOutPath = argv[++i];
+    } else if (a === "--emit-plan" && argv[i + 1]) {
+      args.emitPlanPath = argv[++i];
+    } else if (a === "--only-comp" && argv[i + 1]) {
+      args.onlyCompositions = argv[++i];
+    } else if (a === "--clean-segments") {
+      args.keepSegments = false;
+    } else if (a === "--dry-run") {
+      args.dryRun = true;
+    } else {
+      throw new Error(`Unknown CLI flag: ${a}`);
+    }
+  }
+  return args;
+}
+
+function formatChapterTimestamp(totalSec) {
+  const sec = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const rem = sec % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  }
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+/**
+ * Stitch `segmentEntries` (`[{ videoPath, chapterTitle }]`) in ONE single FFmpeg filter_complex pass
+ * so there is zero multi-generation re-encode loss and full tolerance for mixed race-video specs.
+ */
+export function concatTournamentSegments({
+  segments,
+  outMp4Path,
+  width,
+  height,
+  fps,
+  crf = 19,
+}) {
+  if (!Array.isArray(segments) || segments.length === 0) {
+    throw new Error("concatTournamentSegments requires at least 1 segment");
+  }
+  const ffmpegBin = resolveBin("ffmpeg");
+  fs.mkdirSync(path.dirname(path.resolve(outMp4Path)), { recursive: true });
+
+  const specs = segments.map((seg) => ({
+    ...seg,
+    absPath: path.resolve(seg.videoPath),
+    spec: probeVideoSpec(seg.videoPath),
+  }));
+
+  if (specs.length === 1) {
+    fs.copyFileSync(specs[0].absPath, path.resolve(outMp4Path));
+    return [
+      {
+        startSec: 0,
+        timestamp: "00:00",
+        durationSec: specs[0].spec.durationSec,
+        chapterTitle: specs[0].chapterTitle,
+      },
+    ];
+  }
+
+  const inputArgs = [];
+  const vFilters = [];
+  const aFilters = [];
+  const concatPairs = [];
+
+  specs.forEach((item, idx) => {
+    inputArgs.push("-i", item.absPath);
+    vFilters.push(
+      `[${idx}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${idx}]`
+    );
+    if (item.spec.hasAudio) {
+      aFilters.push(
+        `[${idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${idx}]`
+      );
+    } else {
+      aFilters.push(
+        `anullsrc=channel_layout=stereo:sample_rate=48000:d=${Math.max(0.1, item.spec.durationSec).toFixed(3)}[a${idx}]`
+      );
+    }
+    concatPairs.push(`[v${idx}][a${idx}]`);
+  });
+
+  const filterComplex = [
+    ...vFilters,
+    ...aFilters,
+    `${concatPairs.join("")}concat=n=${specs.length}:v=1:a=1[vout][aout]`,
+  ].join(";");
+
+  execFileSync(
+    ffmpegBin,
+    [
+      "-y",
+      ...inputArgs,
+      "-filter_complex",
+      filterComplex,
+      "-map",
+      "[vout]",
+      "-map",
+      "[aout]",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "medium",
+      "-crf",
+      String(crf),
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "192k",
+      "-ar",
+      "48000",
+      "-movflags",
+      "+faststart",
+      path.resolve(outMp4Path),
+    ],
+    { stdio: "inherit" }
+  );
+
+  let cursorSec = 0;
+  return specs.map((item) => {
+    const row = {
+      startSec: Number(cursorSec.toFixed(2)),
+      timestamp: formatChapterTimestamp(cursorSec),
+      durationSec: Number(item.spec.durationSec.toFixed(2)),
+      chapterTitle: item.chapterTitle,
+    };
+    cursorSec += item.spec.durationSec;
+    return row;
+  });
+}
+
+async function openRemotionBrowserWithFallback(tag = "TOURNAMENT") {
+  try {
+    const browser = await openBrowser("chrome", { chromiumOptions: {} });
+    return { browser, chromiumOptions: {}, singleProcessFallback: false };
+  } catch {
+    console.log(
+      `[${tag}] Multi-process Chromium unavailable; falling back to single-process Chromium...`
+    );
+    const chromiumOptions = {
+      flags: {
+        "single-process": true,
+      },
+    };
+    const browser = await openBrowser("chrome", { chromiumOptions });
+    return { browser, chromiumOptions, singleProcessFallback: true };
+  }
+}
+
+function loadPresetConfig(presetName, explicitCount = 0) {
+  const base32Path = path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json");
+  const raw = JSON.parse(fs.readFileSync(base32Path, "utf8"));
+  const clean = String(presetName || "32car").trim().toLowerCase();
+  let targetCount = explicitCount;
+  if (!targetCount) {
+    const numMatch = clean.match(/(\d+)/);
+    if (numMatch) {
+      targetCount = Math.max(2, Math.min(32, Number(numMatch[1])));
+    } else {
+      targetCount = 32;
+    }
+  }
+  const slicedEntrants = raw.entrants.slice(0, targetCount);
+  const nextEvent = { ...raw.event };
+  if (targetCount !== 32) {
+    delete nextEvent.title;
+    delete nextEvent.roundLabel;
+  }
+  return {
+    ...raw,
+    event: nextEvent,
+    entrants: slicedEntrants,
+  };
+}
+
+export async function runTournamentCli(
+  argv = process.argv.slice(2),
+  { defaultStyle = "p5" } = {}
+) {
+  process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
+  const args = parseP5TournamentCliArgs(argv, { defaultStyle });
+  const isArena = args.style === "arena";
+  const tag = isArena ? "ARENA TOURNAMENT" : "P5 TOURNAMENT";
+  const scriptCmd = isArena
+    ? "node ./scripts/render-arena-tournament.mjs"
+    : "node ./scripts/render-p5-tournament.mjs";
+  const filePrefix = isArena ? "arena-tournament" : "p5-tournament";
+
+  if (args.help) {
+    console.log(
+      [
+        `Adaptive 2..32 Entrant Tournament Video Pipeline (${isArena ? "Official Arena Website Style" : "Persona 5 Style"})`,
+        "",
+        "Usage:",
+        `  ${scriptCmd} [options]`,
+        "",
+        "Input Modes:",
+        "  --style <p5|arena>             Visual pipeline: p5 (Persona 5) | arena (Official Website)",
+        "  --tournament <file.json>       Load tournament config JSON (entrants, heats, results & .mp4/.ksvx paths)",
+        "  --from-dir <replays-dir>       Scan directory for .ksvx[.gz] + matching .mp4 videos & auto-build bracket",
+        "  --ksvx-list <a.ksvx,b.ksvx>    Explicit comma-separated .ksvx replays (auto-pairs <stem>.mp4)",
+        "  --preset <32car|24car|16car|8car> Built-in adaptive tournament preset (or --count <2..32>)",
+        "  --sample-race-video <clip.mp4> Attach a sample race video to every match when previewing presets",
+        "",
+        "Overrides & Output:",
+        `  --out <tournament.mp4>         Final unified MP4 path (default: out/${filePrefix}-<N>car.mp4)`,
+        "  --poster-out <poster.png>      16:9 cover PNG path (or --poster-only / --no-poster)",
+        "  --chapters-out <chapters.txt>  Chapter timestamps output path",
+        "  --date <MM/DD|YYYY-MM-DD>      Override match date stamp (prominent on cover & headers)",
+        "  --day <DOW> --time <HH:MM>     Override day-of-week & broadcast time",
+        "  --track <trackId> --locale <zh|en|ko> --title <text> --round <text>",
+        "  --emit-plan <plan.json>        Export computed adaptive tournament structure JSON",
+        "  --dry-run                      Print resolved tournament chapter structure and exit",
+      ].join("\n")
+    );
+    return;
+  }
+
+  if (isArena) {
+    ensureArenaAudioAssets();
+  } else {
+    ensureP5AudioAssets();
+  }
+
+  const overrides = {
+    style: args.style,
+    ...(args.locale ? { locale: args.locale } : {}),
+    ...(args.track ? { track: args.track } : {}),
+    ...(args.title ? { title: args.title } : {}),
+    ...(args.subtitle ? { subtitle: args.subtitle } : {}),
+    ...(args.round ? { round: args.round } : {}),
+    ...(args.date ? { date: args.date } : {}),
+    ...(args.day ? { day: args.day } : {}),
+    ...(args.time ? { time: args.time } : {}),
+    ...(args.bgmSrc ? { bgmSrc: args.bgmSrc } : {}),
+    ...(args.enableBgm !== undefined ? { enableBgm: args.enableBgm } : {}),
+    ...(args.enableSfx !== undefined ? { enableSfx: args.enableSfx } : {}),
+    ...(args.width > 0 ? { width: args.width } : {}),
+    ...(args.height > 0 ? { height: args.height } : {}),
+    ...(args.fps > 0 ? { fps: args.fps } : {}),
+  };
+
+  let plan;
+  if (args.fromDir) {
+    plan = buildP5TournamentPlanFromDirectory(args.fromDir, overrides);
+  } else if (args.ksvxList) {
+    const files = args.ksvxList
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    plan = buildP5TournamentPlanFromKsvxFiles(files, overrides);
+  } else if (args.tournamentPath) {
+    const absJson = path.resolve(args.tournamentPath);
+    const rawJson = JSON.parse(fs.readFileSync(absJson, "utf8"));
+    plan = buildP5TournamentPlan(rawJson, {
+      ...overrides,
+      baseDir: path.dirname(absJson),
+    });
+  } else {
+    const presetRaw = loadPresetConfig(args.preset, args.count);
+    plan = buildP5TournamentPlan(presetRaw, {
+      ...overrides,
+      baseDir: VIDEO_ROOT,
+    });
+  }
+
+  // Optionally inject `--sample-race-video` after every heat/final intro if no external race video was wired
+  if (args.sampleRaceVideo) {
+    const sampleAbs = path.resolve(args.sampleRaceVideo);
+    if (!fs.existsSync(sampleAbs)) {
+      throw new Error(`--sample-race-video file not found: ${sampleAbs}`);
+    }
+    const expanded = [];
+    for (const ch of plan.chapters) {
+      expanded.push(ch);
+      const compId = String(ch.compositionId || "");
+      const isLaunchIntro =
+        ch.kind === "remotion" &&
+        (compId.endsWith("TournamentHeatIntro") || compId.endsWith("RaceOpener"));
+      if (isLaunchIntro) {
+        const nextIdx = plan.chapters.indexOf(ch) + 1;
+        const alreadyHasRace =
+          plan.chapters[nextIdx] && plan.chapters[nextIdx].kind === "race_video";
+        if (!alreadyHasRace) {
+          expanded.push({
+            id: `${ch.id}-sample-race`,
+            kind: "race_video",
+            chapterTitle: `${ch.chapterTitle.replace(/ · .*$/, "")} · 比赛实录`,
+            videoPath: sampleAbs,
+          });
+        }
+      }
+    }
+    plan.chapters = expanded;
+  }
+
+  // Auto-match video resolution/fps to first external race video unless explicitly specified
+  const firstRaceChapter = plan.chapters.find(
+    (c) => c.kind === "race_video" && c.videoPath && fs.existsSync(c.videoPath)
+  );
+  if (firstRaceChapter && (!args.width || !args.height || !args.fps)) {
+    const probed = probeVideoSpec(firstRaceChapter.videoPath);
+    const targetW = args.width > 0 ? args.width : probed.width;
+    const targetH = args.height > 0 ? args.height : probed.height;
+    const targetFps = args.fps > 0 ? args.fps : probed.fps;
+    plan.posterProps.video = {
+      ...plan.posterProps.video,
+      width: targetW,
+      height: targetH,
+      fps: targetFps,
+    };
+    plan.chapters.forEach((ch) => {
+      if (ch.kind === "remotion" && ch.props?.video) {
+        ch.props.video = {
+          ...ch.props.video,
+          width: targetW,
+          height: targetH,
+          fps: targetFps,
+        };
+      }
+    });
+  }
+
+  // Ensure 2D vector track minimap SVGs exist for EVERY track in the tournament BEFORE bundling!
+  for (const trackId of plan.trackIds) {
+    ensureP5TrackMinimap(trackId, { style: args.style });
+  }
+
+  if (args.emitPlanPath) {
+    const absPlan = path.resolve(args.emitPlanPath);
+    fs.mkdirSync(path.dirname(absPlan), { recursive: true });
+    fs.writeFileSync(absPlan, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
+    console.log(`[${tag}] Wrote resolved plan -> ${absPlan}`);
+  }
+
+  if (args.dryRun) {
+    console.log(
+      JSON.stringify(
+        {
+          style: plan.style,
+          posterCompositionId: plan.posterCompositionId,
+          structureMode: plan.structureMode,
+          totalEntrants: plan.totalEntrants,
+          groupCount: plan.groupCount,
+          finalistCount: plan.finalistCount,
+          totalMatches: plan.totalMatches,
+          chapters: plan.chapters.map((c) => ({
+            id: c.id,
+            kind: c.kind,
+            compositionId: c.compositionId || null,
+            videoPath: c.videoPath || null,
+            chapterTitle: c.chapterTitle,
+          })),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const outDir = path.join(VIDEO_ROOT, "out");
+  fs.mkdirSync(outDir, { recursive: true });
+  const finalMp4Out = path.resolve(
+    args.outPath ||
+      path.join(outDir, `${filePrefix}-${plan.totalEntrants}car.mp4`)
+  );
+  const posterOut = path.resolve(
+    args.posterOutPath || finalMp4Out.replace(/\.mp4$/i, "") + "-poster.png"
+  );
+  const chaptersTxtOut = path.resolve(
+    args.chaptersOutPath || finalMp4Out.replace(/\.mp4$/i, "") + "-chapters.txt"
+  );
+  const segmentsDir = path.join(
+    path.dirname(finalMp4Out),
+    path.basename(finalMp4Out, path.extname(finalMp4Out)) + "-segments"
+  );
+
+  const posterCompId =
+    plan.posterCompositionId || (isArena ? "ArenaRacePoster" : "P5RacePoster");
+
+  console.log(
+    `[${tag}] Structure: ${plan.structureMode} (${plan.totalEntrants} entrants -> ${plan.groupCount} group(s) -> ${plan.finalistCount} finalists, ${plan.totalMatches} match(es), ${plan.chapters.length} chapters)`
+  );
+  console.log(`[${tag}] Bundling Remotion entry once...`);
+  const serveUrl = await bundle({
+    entryPoint: path.join(VIDEO_ROOT, "src", "index.ts"),
+    publicDir: path.join(VIDEO_ROOT, "public"),
+  });
+
+  const { browser, chromiumOptions, singleProcessFallback } =
+    await openRemotionBrowserWithFallback(tag);
+
+  const stitchList = [];
+
+  try {
+    if (args.posterOnly || !args.skipPoster) {
+      fs.mkdirSync(path.dirname(posterOut), { recursive: true });
+      console.log(`[${tag}] Rendering 16:9 Tournament Cover (${posterCompId}) -> ${posterOut}`);
+      const posterComp = await selectComposition({
+        serveUrl,
+        id: posterCompId,
+        inputProps: plan.posterProps,
+        puppeteerInstance: browser,
+        chromiumOptions,
+      });
+      await renderStill({
+        composition: posterComp,
+        serveUrl,
+        output: posterOut,
+        inputProps: plan.posterProps,
+        imageFormat: "png",
+        puppeteerInstance: browser,
+        chromiumOptions,
+      });
+    }
+
+    if (!args.posterOnly) {
+      fs.mkdirSync(segmentsDir, { recursive: true });
+      const remotionChapters = plan.chapters.filter((c) => c.kind === "remotion");
+      let renderedIdx = 0;
+
+      for (const ch of plan.chapters) {
+        if (ch.kind === "race_video") {
+          if (!fs.existsSync(ch.videoPath)) {
+            throw new Error(`Missing race video file for chapter "${ch.id}": ${ch.videoPath}`);
+          }
+          stitchList.push({
+            videoPath: ch.videoPath,
+            chapterTitle: ch.chapterTitle,
+          });
+          continue;
+        }
+
+        renderedIdx += 1;
+        const segMp4 = path.join(segmentsDir, `${ch.id}.mp4`);
+        const filterSet = args.onlyCompositions
+          ? new Set(
+              args.onlyCompositions
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+            )
+          : null;
+        if (filterSet && !filterSet.has(ch.compositionId) && fs.existsSync(segMp4)) {
+          console.log(
+            `[${tag}] [${renderedIdx}/${remotionChapters.length}] Reusing cached ${ch.id} (${ch.compositionId})`
+          );
+          stitchList.push({
+            videoPath: segMp4,
+            chapterTitle: ch.chapterTitle,
+          });
+          continue;
+        }
+        const comp = await selectComposition({
+          serveUrl,
+          id: ch.compositionId,
+          inputProps: ch.props,
+          puppeteerInstance: browser,
+          chromiumOptions,
+        });
+        console.log(
+          `[${tag}] [${renderedIdx}/${remotionChapters.length}] Rendering ${ch.id} (${ch.compositionId}, ${(comp.durationInFrames / comp.fps).toFixed(2)}s) -> ${path.basename(segMp4)}`
+        );
+        await renderMedia({
+          composition: comp,
+          serveUrl,
+          outputLocation: segMp4,
+          inputProps: ch.props,
+          codec: "h264",
+          crf: args.crf,
+          pixelFormat: "yuv420p",
+          audioCodec: "aac",
+          audioBitrate: "192k",
+          imageFormat: "jpeg",
+          jpegQuality: 90,
+          overwrite: true,
+          ...(singleProcessFallback
+            ? { puppeteerInstance: browser, concurrency: 1 }
+            : { concurrency: "75%" }),
+          chromiumOptions,
+        });
+
+        stitchList.push({
+          videoPath: segMp4,
+          chapterTitle: ch.chapterTitle,
+        });
+      }
+    }
+  } finally {
+    await browser.close({ silent: true });
+  }
+
+  if (!args.posterOnly) {
+    const targetVideoCfg = plan.posterProps.video;
+    console.log(
+      `[${tag}] Stitching ${stitchList.length} segments into unified MP4 (${targetVideoCfg.width}x${targetVideoCfg.height} @ ${targetVideoCfg.fps}fps) -> ${finalMp4Out}`
+    );
+    const chapterMarkers = concatTournamentSegments({
+      segments: stitchList,
+      outMp4Path: finalMp4Out,
+      width: targetVideoCfg.width,
+      height: targetVideoCfg.height,
+      fps: targetVideoCfg.fps,
+      crf: args.crf,
+    });
+
+    const chaptersText =
+      chapterMarkers.map((m) => `${m.timestamp} ${m.chapterTitle}`).join("\n") +
+      "\n";
+    fs.writeFileSync(chaptersTxtOut, chaptersText, "utf8");
+
+    if (!args.keepSegments) {
+      fs.rmSync(segmentsDir, { recursive: true, force: true });
+    }
+
+    console.log(`\n[${tag} DONE]`);
+    console.log(`  Tournament MP4 : ${finalMp4Out}`);
+    if (!args.skipPoster) {
+      console.log(`  Cover Poster   : ${posterOut}`);
+    }
+    console.log(`  Chapters Index : ${chaptersTxtOut}`);
+  } else {
+    console.log(`\n[${tag} POSTER DONE]`);
+    console.log(`  Cover Poster   : ${posterOut}`);
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  runTournamentCli(process.argv.slice(2), { defaultStyle: "p5" }).catch((err) => {
+    console.error("[P5 TOURNAMENT ERROR]", err);
+    process.exit(1);
+  });
+}

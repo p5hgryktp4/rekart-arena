@@ -1,0 +1,674 @@
+import React from "react";
+import {
+  AbsoluteFill,
+  Audio,
+  Sequence,
+  interpolate,
+  spring,
+  useCurrentFrame,
+  useVideoConfig,
+} from "remotion";
+import { resolveAssetSrc } from "../p5/P5Primitives";
+import {
+  DEFAULT_TOURNAMENT_PODIUM_PROPS,
+  P5TournamentPodiumProps,
+} from "../p5/tournament-types";
+import { COLORS, FONTS, SPRING_POP, SPRING_SNAPPY } from "../theme";
+import {
+  ARENA_SHADOWS,
+  ArenaDriverBadge,
+  ArenaStudioBackground,
+  ArenaTopbar,
+  ArenaVermilionDot,
+  ensureHttpsUrl,
+} from "./ArenaPrimitives";
+
+function resolveArenaBgmSrc(rawBgm?: string): string {
+  if (!rawBgm || rawBgm === "audio/p5/p5-acid-jazz-bgm.wav") {
+    return "audio/arena/arena-telemetry-bgm.wav";
+  }
+  return rawBgm;
+}
+
+/**
+ * Official ReKart Arena Website Style Grand Champion Coronation & Final Standings (`ArenaTournamentPodium`).
+ */
+export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
+  rawProps
+) => {
+  const props: P5TournamentPodiumProps = {
+    ...DEFAULT_TOURNAMENT_PODIUM_PROPS,
+    ...rawProps,
+    event: {
+      ...DEFAULT_TOURNAMENT_PODIUM_PROPS.event,
+      ...(rawProps?.event || {}),
+    },
+    track: {
+      ...DEFAULT_TOURNAMENT_PODIUM_PROPS.track,
+      ...(rawProps?.track || {}),
+    },
+    standings:
+      Array.isArray(rawProps?.standings) && rawProps.standings.length > 0
+        ? rawProps.standings
+        : DEFAULT_TOURNAMENT_PODIUM_PROPS.standings,
+    progressNodes: Array.isArray(rawProps?.progressNodes)
+      ? rawProps.progressNodes
+      : DEFAULT_TOURNAMENT_PODIUM_PROPS.progressNodes,
+    audio: {
+      ...DEFAULT_TOURNAMENT_PODIUM_PROPS.audio,
+      ...(rawProps?.audio || {}),
+      bgmSrc: resolveArenaBgmSrc(rawProps?.audio?.bgmSrc),
+    },
+    video: {
+      ...DEFAULT_TOURNAMENT_PODIUM_PROPS.video,
+      ...(rawProps?.video || {}),
+    },
+  };
+
+  const frame = useCurrentFrame();
+  const { width, height, fps, durationInFrames } = useVideoConfig();
+
+  const scaleX = width / 1920;
+  const scaleY = height / 1080;
+
+  const champ = props.standings[0];
+  const second = props.standings[1] || null;
+  const third = props.standings[2] || null;
+  const siteUrl = ensureHttpsUrl(
+    props.event.siteUrl !== undefined
+      ? props.event.siteUrl
+      : "https://arena.rekart.racing"
+  );
+
+  const champIn = spring({
+    frame: frame - 3,
+    fps,
+    config: SPRING_POP,
+  });
+  const runnerIn = spring({
+    frame: frame - Math.round(fps * 0.22),
+    fps,
+    config: SPRING_SNAPPY,
+  });
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: COLORS.studio, overflow: "hidden" }}>
+      {props.audio.enableBgm && props.audio.bgmSrc ? (
+        <Audio
+          src={resolveAssetSrc(props.audio.bgmSrc)}
+          loop
+          volume={(f) => {
+            const fadeIn = interpolate(f, [0, Math.round(fps * 0.25)], [0, 1], {
+              extrapolateLeft: "clamp",
+              extrapolateRight: "clamp",
+            });
+            const fadeOut = interpolate(
+              f,
+              [durationInFrames - Math.round(fps * 0.55), durationInFrames],
+              [1, 0],
+              { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+            );
+            return props.audio.bgmVolume * fadeIn * fadeOut;
+          }}
+        />
+      ) : null}
+
+      {props.audio.enableSfx ? (
+        <>
+          <Sequence from={0} durationInFrames={Math.round(fps * 0.7)}>
+            <Audio
+              src={resolveAssetSrc("audio/arena/sfx-transition.wav")}
+              volume={props.audio.sfxVolume}
+            />
+          </Sequence>
+          <Sequence from={4} durationInFrames={Math.round(fps * 0.5)}>
+            <Audio
+              src={resolveAssetSrc("audio/arena/sfx-card.wav")}
+              volume={props.audio.sfxVolume * 0.92}
+            />
+          </Sequence>
+          <Sequence
+            from={Math.round(fps * 0.22)}
+            durationInFrames={Math.round(fps * 0.5)}
+          >
+            <Audio
+              src={resolveAssetSrc("audio/arena/sfx-card.wav")}
+              volume={props.audio.sfxVolume * 0.8}
+            />
+          </Sequence>
+        </>
+      ) : null}
+
+      <div
+        style={{
+          width: 1920,
+          height: 1080,
+          position: "absolute",
+          top: 0,
+          left: 0,
+          transform: `scale(${scaleX}, ${scaleY})`,
+          transformOrigin: "top left",
+          overflow: "hidden",
+        }}
+      >
+        <ArenaStudioBackground variant="ceramic" />
+        <ArenaTopbar
+          event={props.event}
+          stageBadge="总决赛终局战报 · FINAL RESULTS"
+          subBadge={`${props.totalEntrants} 强争霸 · 共 ${props.totalMatches} 局`}
+          progressNodes={props.progressNodes}
+        />
+
+        {/* Main 2-Column Podium Stage (`y = 116..1042`) */}
+        <div
+          style={{
+            position: "absolute",
+            top: 116,
+            bottom: 36,
+            left: 52,
+            right: 52,
+            display: "flex",
+            alignItems: "stretch",
+            gap: 28,
+            zIndex: 35,
+          }}
+        >
+          {/* Left Hero Column: Anodized Obsidian + Gold Champion Console + 2nd/3rd Ceramic Cards + Portal URL */}
+          <div
+            style={{
+              width: 912,
+              flexShrink: 0,
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              gap: 18,
+            }}
+          >
+            {champ ? (
+              <div
+                style={{
+                  backgroundColor: COLORS.obsidian,
+                  color: "#FFFFFF",
+                  borderTop: `6px solid ${COLORS.amber}`,
+                  boxShadow: ARENA_SHADOWS.obsidian,
+                  padding: "28px 34px",
+                  opacity: interpolate(champIn, [0, 1], [0, 1]),
+                  transform: `translateY(${interpolate(champIn, [0, 1], [28, 0]).toFixed(1)}px)`,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginBottom: 18,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <span
+                      style={{
+                        backgroundColor: COLORS.amber,
+                        color: COLORS.obsidian,
+                        fontFamily: FONTS.mono,
+                        fontWeight: 900,
+                        fontSize: 21,
+                        padding: "5px 16px",
+                        borderRadius: 999,
+                      }}
+                    >
+                      CHAMPION · #1
+                    </span>
+                    <span
+                      style={{
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 44,
+                        letterSpacing: "-0.02em",
+                        color: "#FFFFFF",
+                      }}
+                    >
+                      总冠军
+                      <ArenaVermilionDot size={14} />
+                    </span>
+                  </div>
+
+                  {champ.originBadge ? (
+                    <span
+                      style={{
+                        backgroundColor: "rgba(0, 196, 122, 0.18)",
+                        border: "1px solid rgba(52, 211, 153, 0.42)",
+                        color: "#6EE7B7",
+                        padding: "6px 16px",
+                        borderRadius: 999,
+                        fontFamily: FONTS.sans,
+                        fontWeight: 800,
+                        fontSize: 19,
+                      }}
+                    >
+                      ★ {champ.originBadge}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 26 }}>
+                  <ArenaDriverBadge
+                    seed={champ.name}
+                    slot={1}
+                    division={champ.division}
+                    avatarSrc={champ.avatarSrc}
+                    accentColor={COLORS.amber}
+                    size={168}
+                  />
+
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontFamily: FONTS.sans,
+                        fontWeight: 900,
+                        fontSize: 64,
+                        lineHeight: 1.05,
+                        letterSpacing: "-0.03em",
+                        color: "#FFFFFF",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {champ.name}
+                    </div>
+
+                    <div
+                      style={{
+                        marginTop: 10,
+                        display: "inline-block",
+                        backgroundColor: COLORS.obsidian2,
+                        border: `1px solid ${COLORS.ruleDarkStrong}`,
+                        borderLeft: `4px solid ${COLORS.cobalt}`,
+                        padding: "6px 16px",
+                        fontFamily: FONTS.sans,
+                        fontWeight: 800,
+                        fontSize: 23,
+                        color: "#E2E8F0",
+                      }}
+                    >
+                      {champ.kart}
+                    </div>
+
+                    <div
+                      style={{
+                        marginTop: 14,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 14,
+                      }}
+                    >
+                      <span
+                        style={{
+                          backgroundColor: COLORS.cobalt,
+                          color: "#FFFFFF",
+                          padding: "5px 16px",
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: 26,
+                        }}
+                      >
+                        FINISH // {champ.timeText}
+                      </span>
+
+                      <span
+                        style={{
+                          fontFamily: FONTS.mono,
+                          fontWeight: 800,
+                          fontSize: 19,
+                          color: "#93C5FD",
+                        }}
+                      >
+                        {champ.division} · {champ.stepLabel}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {/* 2ND & 3RD Runner-Up Ceramic Slabs */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 18,
+                opacity: interpolate(runnerIn, [0, 1], [0, 1]),
+                transform: `translateY(${interpolate(runnerIn, [0, 1], [24, 0]).toFixed(1)}px)`,
+              }}
+            >
+              {[
+                { item: second, label: "2ND · 亚军", accent: COLORS.cobalt },
+                { item: third, label: "3RD · 季军", accent: COLORS.emerald },
+              ].map(({ item, label, accent }) =>
+                item ? (
+                  <div
+                    key={label}
+                    style={{
+                      backgroundColor: COLORS.ceramic,
+                      border: `1px solid ${COLORS.ruleStrong}`,
+                      borderTop: `4px solid ${accent}`,
+                      boxShadow: ARENA_SHADOWS.card,
+                      padding: "18px 22px",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 16,
+                      minWidth: 0,
+                    }}
+                  >
+                    <ArenaDriverBadge
+                      seed={item.name}
+                      slot={item.rank}
+                      division={item.division}
+                      avatarSrc={item.avatarSrc}
+                      accentColor={accent}
+                      size={92}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          backgroundColor: COLORS.studio,
+                          border: `1px solid ${COLORS.ruleStrong}`,
+                          color: accent,
+                          padding: "2px 12px",
+                          borderRadius: 999,
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: 16,
+                        }}
+                      >
+                        {label}
+                      </span>
+                      <div
+                        style={{
+                          marginTop: 6,
+                          fontFamily: FONTS.sans,
+                          fontWeight: 900,
+                          fontSize: 30,
+                          color: COLORS.ink,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {item.name}
+                      </div>
+                      <div
+                        style={{
+                          fontFamily: FONTS.sans,
+                          fontWeight: 700,
+                          fontSize: 16,
+                          color: COLORS.inkBody,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {String(item.kart || "").replace(/\s*\([^)]*\)\s*$/, "")}
+                      </div>
+                      <div
+                        style={{
+                          marginTop: 4,
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: 20,
+                          color: COLORS.ink,
+                        }}
+                      >
+                        {item.timeText}
+                      </div>
+                    </div>
+                  </div>
+                ) : null
+              )}
+            </div>
+
+            {/* Official Portal Closing Plaque */}
+            {siteUrl ? (
+              <div
+                style={{
+                  backgroundColor: COLORS.ceramic,
+                  border: `1.5px solid ${COLORS.ruleStrong}`,
+                  borderLeft: `6px solid ${COLORS.cobalt}`,
+                  boxShadow: ARENA_SHADOWS.card,
+                  padding: "16px 26px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <span
+                  style={{
+                    fontFamily: FONTS.sans,
+                    fontWeight: 800,
+                    fontSize: 20,
+                    color: COLORS.inkBody,
+                  }}
+                >
+                  实时 AI 提交参赛 & 公开 .ksvx 遥测回放
+                </span>
+                <span
+                  style={{
+                    fontFamily: FONTS.mono,
+                    fontWeight: 900,
+                    fontSize: 28,
+                    color: COLORS.cobalt,
+                  }}
+                >
+                  {siteUrl}
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Right Column: Official Portal `.lb-stage` Grand Final Standings (`1..8`) */}
+          <div
+            style={{
+              flex: 1,
+              minWidth: 0,
+              backgroundColor: COLORS.ceramic,
+              border: `1px solid ${COLORS.ruleStrong}`,
+              borderTop: `5px solid ${COLORS.cobalt}`,
+              boxShadow: ARENA_SHADOWS.card,
+              padding: "20px 26px",
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 14,
+                paddingBottom: 12,
+                borderBottom: `1.5px solid ${COLORS.ruleStrong}`,
+              }}
+            >
+              <div>
+                <div
+                  style={{
+                    fontFamily: FONTS.mono,
+                    fontWeight: 800,
+                    fontSize: 14,
+                    letterSpacing: "0.08em",
+                    color: COLORS.cobalt,
+                  }}
+                >
+                  GRAND FINAL LEADERBOARD
+                </div>
+                <div
+                  style={{
+                    fontFamily: FONTS.sans,
+                    fontWeight: 900,
+                    fontSize: 28,
+                    color: COLORS.ink,
+                  }}
+                >
+                  总决赛完赛排行榜
+                </div>
+              </div>
+
+              <span
+                style={{
+                  backgroundColor: COLORS.obsidian,
+                  color: "#FFFFFF",
+                  padding: "6px 16px",
+                  fontFamily: FONTS.sans,
+                  fontWeight: 800,
+                  fontSize: 20,
+                }}
+              >
+                {props.track.name}
+              </span>
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              {props.standings.slice(0, 8).map((row, idx) => {
+                const rowIn = spring({
+                  frame: frame - Math.round(fps * (0.1 + idx * 0.05)),
+                  fps,
+                  config: SPRING_POP,
+                });
+                const shortKart = String(row.kart || "").replace(
+                  /\s*\([^)]*\)\s*$/,
+                  ""
+                );
+                const rankBg =
+                  idx === 0
+                    ? COLORS.amber
+                    : idx === 1
+                      ? COLORS.cobalt
+                      : idx === 2
+                        ? COLORS.emerald
+                        : COLORS.ceramic;
+                const rankFg =
+                  idx === 0
+                    ? COLORS.obsidian
+                    : idx < 3
+                      ? "#FFFFFF"
+                      : COLORS.inkBody;
+
+                return (
+                  <div
+                    key={`${row.rank}-${row.name}`}
+                    style={{
+                      flex: 1,
+                      backgroundColor:
+                        idx === 0
+                          ? "rgba(245, 158, 11, 0.10)"
+                          : idx < 3
+                            ? COLORS.cobaltSoft
+                            : COLORS.studio,
+                      border: `1px solid ${
+                        idx === 0
+                          ? "rgba(245, 158, 11, 0.45)"
+                          : idx < 3
+                            ? COLORS.cobaltBorder
+                            : COLORS.rule
+                      }`,
+                      borderLeft: `4px solid ${
+                        idx === 0
+                          ? COLORS.amber
+                          : idx === 1
+                            ? COLORS.cobalt
+                            : idx === 2
+                              ? COLORS.emerald
+                              : COLORS.inkMuted
+                      }`,
+                      padding: "0 18px",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 14,
+                      opacity: interpolate(rowIn, [0, 1], [0, 1]),
+                      transform: `translateX(${interpolate(
+                        rowIn,
+                        [0, 1],
+                        [48, 0]
+                      ).toFixed(1)}px)`,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 52,
+                        height: 38,
+                        borderRadius: 999,
+                        backgroundColor: rankBg,
+                        color: rankFg,
+                        border: idx >= 3 ? `1px solid ${COLORS.ruleStrong}` : "none",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontFamily: FONTS.mono,
+                        fontWeight: 900,
+                        fontSize: 21,
+                        flexShrink: 0,
+                      }}
+                    >
+                      #{row.rank}
+                    </span>
+
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontFamily: FONTS.sans,
+                          fontWeight: 900,
+                          fontSize: 26,
+                          color: COLORS.ink,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {row.name}
+                      </div>
+                      <div
+                        style={{
+                          fontFamily: FONTS.sans,
+                          fontWeight: 700,
+                          fontSize: 15,
+                          color: COLORS.inkMuted,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {shortKart}
+                        {row.originBadge ? ` · ${row.originBadge}` : ""}
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        fontFamily: FONTS.mono,
+                        fontWeight: 900,
+                        fontSize: 24,
+                        color: idx === 0 ? "#B45309" : COLORS.ink,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {row.timeText}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </AbsoluteFill>
+  );
+};

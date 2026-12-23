@@ -4218,6 +4218,22 @@ export class rekart_physBackend {
     return toU32(this._ex.rekart_phys_step_reset_lock()) !== 0;
   }
 
+  /**
+   * Course reset entry gauge settlement:
+   * - `manualReset === true`: clears wall-gauge arm/rate/pending without
+   *   settling drift pending.
+   * - `manualReset === false`: settles open drift session into committed gauge,
+   *   clears wall_arm_ms, stamps wall_last_ms = time_ms, and arms full wall
+   *   payout (1.01f) when committed != cap.
+   */
+  settleResetGauge(manualReset = false) {
+    if (this._disposed || !this._ex ||
+        typeof this._ex.rekart_phys_step_settle_reset_gauge !== "function") {
+      return false;
+    }
+    return toU32(this._ex.rekart_phys_step_settle_reset_gauge(manualReset ? 1 : 0)) === 0;
+  }
+
   /* ------------------------------- query ------------------------------- */
 
   _writeQuery() {

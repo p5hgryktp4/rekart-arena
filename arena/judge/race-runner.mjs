@@ -67,6 +67,13 @@ import {
   parseKsvFile,
 } from "../../WebClient/public/play/ksv-codec.js";
 import {
+  lookupLockedKartLinkedDriverId,
+  normalizeArenaColorPreference,
+  normalizeArenaDriverPreference,
+  resolveArenaMatchAppearances,
+  resolveArenaTeamAppearance,
+} from "../../WebClient/public/play/arena-appearance.js";
+import {
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
   validateKsvxDoc,
@@ -561,6 +568,23 @@ export function buildKsvxDocFromCarStates({
     }
   }
 
+  const resolvedAppearances = resolveArenaMatchAppearances(
+    playable.map((c, idx) => ({
+      team: c.teamId || c.team || c.racerId || `team_${idx}`,
+      label: c.racerId || c.label || c.teamId || `car_${idx}`,
+      kartId: c.kartId || "demo_kart",
+      driverId: c.driverId,
+      preferredDriverId: c.preferredDriverId,
+      officialColorId: c.officialColorId,
+      preferredColorId: c.preferredColorId,
+    })),
+    {
+      mode: mode === "battle" || playable.length > 1 ? "battle" : "tt",
+      seed: `${runId}:${trackId}`,
+      resolveLinkedDriver: resolveOptionalLinkedDriver,
+    }
+  );
+
   let durationMs = 0;
   const cars = playable.map((c, idx) => {
     const tuples = [];
@@ -638,11 +662,14 @@ export function buildKsvxDocFromCarStates({
       mode === "battle"
         ? (c.finished ? "finished" : (c.disqualified ? "retired" : "dnf"))
         : null;
+    const app = resolvedAppearances[idx];
     return {
       carIndex: idx,
       label: String(c.racerId || c.teamId || `car_${idx}`).slice(0, 64),
       team: String(c.teamId || c.racerId || `team_${idx}`).slice(0, 64),
       kartId: String(c.kartId || "demo_kart").slice(0, 80),
+      driverId: app.driverId,
+      officialColorId: app.officialColorId,
       color: KSVX_CAR_PALETTE[idx % KSVX_CAR_PALETTE.length],
       finished: Boolean(c.finished),
       finishMs,
@@ -1097,6 +1124,22 @@ function resolveRacerDeclaredTas(racer) {
   return Boolean(manifest && manifest.declaredTas === true);
 }
 
+let cachedOptionalKartLinks = undefined;
+function resolveOptionalLinkedDriver(kartId) {
+  if (!kartId) return null;
+  if (cachedOptionalKartLinks === undefined) {
+    try {
+      const linksPath = path.resolve(__dirname, "..", "..", "WebClient", "public", "assets", "kart-links.json");
+      cachedOptionalKartLinks = fs.existsSync(linksPath)
+        ? JSON.parse(fs.readFileSync(linksPath, "utf8"))
+        : null;
+    } catch {
+      cachedOptionalKartLinks = null;
+    }
+  }
+  return lookupLockedKartLinkedDriverId(cachedOptionalKartLinks, kartId);
+}
+
 function resolveRacerDualBoostAuto(racer) {
   if (!racer || typeof racer !== "object") return null;
   if (typeof racer.dualBoostAuto === "boolean") {
@@ -1106,6 +1149,27 @@ function resolveRacerDualBoostAuto(racer) {
   return manifest && typeof manifest.dualBoostAuto === "boolean"
     ? manifest.dualBoostAuto
     : null;
+}
+
+function resolveRacerPreferredAppearance(racer) {
+  if (!racer || typeof racer !== "object") {
+    return { driverId: null, officialColorId: null };
+  }
+  const directDriver = normalizeArenaDriverPreference(racer.preferredDriverId ?? racer.driverId);
+  const directColor = normalizeArenaColorPreference(racer.preferredColorId ?? racer.officialColorId);
+  if (directDriver && directColor !== null) {
+    return { driverId: directDriver, officialColorId: directColor };
+  }
+  const manifest = readRacerManifestObject(racer);
+  return {
+    driverId:
+      directDriver ||
+      (manifest ? normalizeArenaDriverPreference(manifest.preferredDriverId ?? manifest.driverId) : null),
+    officialColorId:
+      directColor !== null
+        ? directColor
+        : (manifest ? normalizeArenaColorPreference(manifest.preferredColorId ?? manifest.officialColorId) : null),
+  };
 }
 
 function resolveRacerDecisionStepDtMs(racer, physicsStepDtMs = ARENA_PHYSICS_STEP_DT_MS) {
@@ -1416,6 +1480,27 @@ export async function runBattleMatch({
   const activeTrack = track || buildSyntheticArenaTrack();
   const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
   const gridPoses = generateBattleStartGrid(activeTrack.startPose, racers.length);
+  const activeTrackIdStr = String(activeTrack.id || activeTrack.trackId || "arena_floor");
+  const matchAppearances = resolveArenaMatchAppearances(
+    racers.map((r, idx) => {
+      const prefs = resolveRacerPreferredAppearance(r);
+      const resolvedKartId = String(
+        r.kartId || (r.kart && r.kart.id) || (kart && kart.id) || "demo_kart"
+      );
+      return {
+        team: String(r.teamId || r.racerId || `team_${idx}`),
+        label: String(r.racerId || r.teamId || `car_${idx}`),
+        kartId: resolvedKartId,
+        driverId: prefs.driverId,
+        officialColorId: prefs.officialColorId,
+      };
+    }),
+    {
+      mode: racers.length > 1 ? "battle" : "tt",
+      seed: `${runId}:${activeTrackIdStr}`,
+      resolveLinkedDriver: resolveOptionalLinkedDriver,
+    }
+  );
 
   const carStates = [];
   let resolvedEngineSha256 = "";
@@ -1504,8 +1589,9 @@ export async function runBattleMatch({
         slotIndex,
         racerId: String(r.racerId || r.teamId || `car_${i}`),
         teamId: String(r.teamId || r.racerId || `team_${i}`),
-        kartId: String(r.kartId || "demo_kart"),
-        driverId: String(r.driverId || "demo_driver"),
+        kartId: String(r.kartId || (r.kart && r.kart.id) || (kart && kart.id) || "demo_kart"),
+        driverId: matchAppearances[i].driverId,
+        officialColorId: matchAppearances[i].officialColorId,
         decisionStepDtMs,
         decisionStride,
         lastActionMask: 0,
@@ -1831,6 +1917,7 @@ export async function runBattleMatch({
             trackId: activeTrack.id || activeTrack.trackId,
             kartId: c.kartId,
             driverId: c.driverId,
+            officialColorId: c.officialColorId,
             physicsBackend: engineId,
             frames: c.frames,
             masks: c.masks,
@@ -2108,11 +2195,25 @@ export async function runTasReplayTrack({
     let ksvBytes = null;
     const effectiveTasStandingStart =
       engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(track && track.fromByoaPack);
+    const resolvedTasKartId = String(racer.kartId || (kart && kart.id) || "demo_kart");
+    const tasAppearance = resolveArenaTeamAppearance(
+      {
+        team: String(racer.teamId || racer.racerId || "ReKart_TAS"),
+        label: String(racer.racerId || racer.teamId || "ReKart_TAS"),
+        kartId: resolvedTasKartId,
+        driverId: racer.preferredDriverId ?? racer.driverId,
+        officialColorId: racer.preferredColorId ?? racer.officialColorId,
+      },
+      {
+        resolveLinkedDriver: resolveOptionalLinkedDriver,
+      }
+    );
     if (exportKsv && frames && frames.length >= 2) {
       const ghost = buildGhostRecordFromFrames({
         trackId: track.trackId || track.id || "arena_floor",
-        kartId: String(racer.kartId || (kart && kart.id) || "demo_kart"),
-        driverId: String(racer.driverId || "demo_driver"),
+        kartId: resolvedTasKartId,
+        driverId: tasAppearance.driverId,
+        officialColorId: tasAppearance.officialColorId,
         physicsBackend: engineId,
         frames,
         masks,
@@ -2143,7 +2244,9 @@ export async function runTasReplayTrack({
           {
             racerId: String(racer.racerId || racer.teamId || "ReKart_TAS"),
             teamId: String(racer.teamId || racer.racerId || "ReKart_TAS"),
-            kartId: String(racer.kartId || (kart && kart.id) || "demo_kart"),
+            kartId: resolvedTasKartId,
+            driverId: tasAppearance.driverId,
+            officialColorId: tasAppearance.officialColorId,
             kartMeta: kart || null,
             finished,
             finishTimeMs,
@@ -2335,10 +2438,19 @@ export async function runTimeTrialEvent({
             }
           }
 
+          const tasRacerWithAppearance = {
+            ...racer,
+            driverId: racer.preferredDriverId ?? racer.driverId ?? (tasManifest && tasManifest.driverId) ?? null,
+            officialColorId:
+              racer.preferredColorId ??
+              racer.officialColorId ??
+              (tasManifest && tasManifest.officialColorId) ??
+              null,
+          };
           const res = await runTasReplayTrack({
             engineId,
             track,
-            racer,
+            racer: tasRacerWithAppearance,
             timeline: trackTimeline,
             dualBoostAuto: trackDualBoostAuto,
             kart,

@@ -2,10 +2,19 @@
   "schema": "rekart-engine-releases/v1",
   "current": {
     "releasedAt": "2026-12-23",
-    "wasmSha256": "3301ac6b158508fc8a21152522730e8a39ab5537bc0996b58538feb61a992396",
-    "bytes": 295963
+    "wasmSha256": "8e083e0729fc507bee3be4bcddf47b219013b3c0cf517094eb4031e97fe73860",
+    "bytes": 296532
   },
   "history": [
+    {
+      "version": "2026.12.5",
+      "date": "2026-12-23",
+      "summary": {
+        "zh": "物理核心（rekart_phys.wasm 8e083e07 / 296,532 B / 625 导出）与主机步进完整落地官方三阶段赛道重置状态机（触发后次帧盖戳、>500 ms 原地保留状态传送、>1000 ms 解冻、>2000 ms 幽灵结束）、重置集气结算（自动/掉落重置触发壁充结算与发氮，手动重置仅清壁充不补气）及重置锁定期全键位动作分发（油门释放取消非路面加速、CTRL 氮气/手动双喷、EXCEED、方向/漂移边沿与帧末双喷），在含重置面的复杂赛道（world_R06）实现全程 0-ULP 对齐；同步发布匹配 8e083e07 核心的 2026.12.5-gpu.1 预编译 GPU 加速包（Apple Silicon Metal 与 8 架构 NVIDIA CUDA sm_75..sm_120）；Arena 平台与回放新增 2–8 车对抗外观（角色/漆色）自动去重与参赛队伍/单次提交可选外观偏好（driverId / officialColorId）。",
+        "en": "Implemented the official 3-phase course respawn state machine (next-frame timestamp stamp, >500 ms state-preserving in-place warp, >1000 ms unfreeze, >2000 ms ghost end), auto vs. manual reset gauge settlement, and full reset-lock key action dispatch (UP-release non-surface boost cancel, CTRL nitro/manual dual, EXCEED, steer/drift edges, and post-step dual booster) in rekart_phys.wasm (8e083e07, 296,532 B, 625 exports) and host-step, achieving end-to-end 0-ULP parity on reset-surface tracks (world_R06); published the matching 2026.12.5-gpu.1 prebuilt GPU runtime (Apple Silicon Metal & 8-arch NVIDIA CUDA sm_75..sm_120); added automatic 2–8 car battle appearance (driver & paint) deduplication and optional team/submission driverId & officialColorId preferences across the Arena API, CLI, Judge, and replays.",
+        "ko": "공식 3단계 코스 리스폰 상태 머신(다음 프레임 타임스탬프 기록, >500 ms 상태 유지 제자리 워프, >1000 ms 잠금 해제, >2000 ms 고스트 종료), 자동/수동 리셋 게이지 정산, 리셋 잠금 구간 전체 키 입력 디스패치(UP 해제 시 비노면 부스터 취소, CTRL 부스터/수동 더블, 익시드, 조향·드리프트 엣지, 스텝 후 더블 부스터)를 rekart_phys.wasm(8e083e07, 296,532 B, 625 exports)과 호스트 스텝에 구현해 리셋 노면 트랙(world_R06) 전 구간 0-ULP 일치를 달성했습니다. 8e083e07 코어와 일치하는 2026.12.5-gpu.1 사전 빌드 GPU 런타임(Apple Silicon Metal 및 8-아키텍처 NVIDIA CUDA sm_75..sm_120)을 배포했으며, 2~8인 대결 리플레이 캐릭터·페인트 자동 중복 제거와 팀/제출별 선택 외형 선호(driverId / officialColorId) 설정을 Arena API·CLI·심사기 전반에 추가했습니다."
+      }
+    },
     {
       "version": "2026.12.4",
       "date": "2026-12-23",

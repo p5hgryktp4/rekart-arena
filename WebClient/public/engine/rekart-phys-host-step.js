@@ -184,6 +184,11 @@ export function createKartHostStepController({
   let stepFinishLocked = false;
   let respawnRestoreFailed = false;
   let fairyFovRamp = null;
+  let pendingReset = null;
+  let justTriggeredBeforeStep = false;
+  let pendingBeginEvents = [];
+  let pendingBeginPoseJumped = false;
+  let pendingBeginRestoreFailed = false;
 
   function setWorldCourseGraphInternal(graph) {
     worldCourseGraph =
@@ -247,6 +252,11 @@ export function createKartHostStepController({
     stepFinishLocked = false;
     respawnRestoreFailed = false;
     fairyFovRamp = null;
+    pendingReset = null;
+    justTriggeredBeforeStep = false;
+    pendingBeginEvents = [];
+    pendingBeginPoseJumped = false;
+    pendingBeginRestoreFailed = false;
     worldCourseGraph = null;
     hasWarpEdges = false;
     courseFloorZ = 0;
@@ -327,6 +337,11 @@ export function createKartHostStepController({
 
   function resetRespawn(backend = null) {
     respawnSeq.reset();
+    pendingReset = null;
+    justTriggeredBeforeStep = false;
+    pendingBeginEvents = [];
+    pendingBeginPoseJumped = false;
+    pendingBeginRestoreFailed = false;
     if (backend && typeof backend.setResetLock === "function") {
       backend.setResetLock(false);
     }
@@ -349,6 +364,11 @@ export function createKartHostStepController({
     stepFinishLocked = false;
     respawnRestoreFailed = false;
     fairyFovRamp = null;
+    pendingReset = null;
+    justTriggeredBeforeStep = false;
+    pendingBeginEvents = [];
+    pendingBeginPoseJumped = false;
+    pendingBeginRestoreFailed = false;
     if (backend) {
       if (typeof backend.setResetLock === "function") {
         backend.setResetLock(false);
@@ -392,22 +412,173 @@ export function createKartHostStepController({
     return data;
   }
 
+  function applyRespawnTeleportPose(backend, pose) {
+    if (!backend || !pose) return false;
+    const cloned = clonePoseForBackend(pose);
+    let applied = null;
+    let usedFallbackRespawn = false;
+    if (typeof backend.warpPose === "function") {
+      applied = backend.warpPose(cloned, { zeroVel: true });
+    } else if (typeof backend.respawn === "function") {
+      applied = backend.respawn(cloned);
+      usedFallbackRespawn = true;
+    }
+    if (applied && applied.ok === true) {
+      if (usedFallbackRespawn && typeof backend.setResetLock === "function") {
+        backend.setResetLock(true);
+      }
+      lastCourseResetPos = null;
+      return true;
+    }
+    return false;
+  }
+
   function beginStep(
     backend,
     {
+      dtMs = 0,
       activeRaceStage = true,
       finishLocked: finishLockedOpt = false,
       skipGrant = false,
+      released = true,
+      hasCoreState = true,
+      resolveElementId = null,
     } = {},
   ) {
+    const dt = Number.isFinite(Number(dtMs)) && Number(dtMs) > 0 ? Number(dtMs) : 0;
     const warpSnap = warpSeq.snapshot();
-    const respawnSnap = respawnSeq.snapshot();
     const warpBlocks = Boolean(warpSnap.blocksStageAction);
     const warpLock1C0 = Boolean(warpSnap.flag1C0);
-    const respawnLocked = Boolean(respawnSnap.locked);
     const finishLocked = Boolean(raceFinished || finishLockedOpt);
     stepFinishLocked = finishLocked;
+    const events = [];
+    let poseJumped = false;
+    pendingBeginEvents = [];
+    pendingBeginPoseJumped = false;
+    pendingBeginRestoreFailed = false;
+
+    const canRunRespawn = !requireGraphForRespawn || Boolean(worldCourseGraph);
+
+    // Cancel any active or queued respawn if stage is finished, pre-GO, warping,
+    // or lacks core state.
+    if (finishLocked || !released || warpBlocks || !hasCoreState) {
+      pendingReset = null;
+      justTriggeredBeforeStep = false;
+      if (respawnSeq.snapshot().active) {
+        respawnSeq.reset();
+        if (backend && typeof backend.setResetLock === "function") {
+          backend.setResetLock(false);
+        }
+        lastCourseResetPos = null;
+        events.push({
+          type: "respawn-cancelled",
+          reason: finishLocked
+            ? "finished"
+            : (!released ? "not-released" : (warpBlocks ? "warp" : "no-core")),
+        });
+      }
+    } else if (canRunRespawn && backend) {
+      // Slot 1: RespawnSM (stamp on frame after trigger, >500 teleport, >1000 unfreeze, >2000 ghost end).
+      if (justTriggeredBeforeStep) {
+        justTriggeredBeforeStep = false;
+      } else if (respawnSeq.snapshot().active && dt > 0) {
+        const prevReason = respawnSeq.snapshot().reason;
+        const rs = respawnSeq.advance(dt);
+        let teleportFailed = false;
+        if (rs.shouldTeleport) {
+          let el = resolveElement(backend, resolveElementId, true);
+          if (
+            el === null &&
+            fallbackToLastValidElement &&
+            Number.isInteger(lastValidCourseElement) &&
+            lastValidCourseElement >= 0
+          ) {
+            el = lastValidCourseElement;
+          }
+          const pose =
+            worldCourseGraph && Number.isInteger(el) && el >= 0
+              ? computeCourseRespawnPose(worldCourseGraph, el)
+              : null;
+          if (pose && applyRespawnTeleportPose(backend, pose)) {
+            lastValidCourseElement = el;
+            poseJumped = true;
+            events.push({
+              type: "respawn-teleported",
+              reason: prevReason || rs.reason || rs.completedReason,
+              elementId: el,
+              pose,
+              respawnSnapshot: respawnSeq.snapshot(),
+            });
+          } else {
+            teleportFailed = true;
+            pendingBeginRestoreFailed = true;
+            pendingReset = null;
+            lastCourseResetPos = null;
+            if (typeof backend.setResetLock === "function") {
+              backend.setResetLock(false);
+            }
+            if (policy === "fail-closed") {
+              respawnRestoreFailed = true;
+              respawnSeq.reset();
+            } else {
+              respawnSeq.completeLockToGhost();
+            }
+            events.push({
+              type: "respawn-restore-failed",
+              reason: prevReason || rs.reason || rs.completedReason,
+              elementId: el,
+            });
+          }
+        }
+        if (!teleportFailed && rs.shouldUnfreeze && (respawnSeq.snapshot().phase !== 0 || rs.ghostEnded)) {
+          if (typeof backend.setResetLock === "function") {
+            backend.setResetLock(false);
+          }
+          events.push({
+            type: "respawn-unfrozen",
+            reason: rs.completedReason || prevReason,
+            respawnSnapshot: respawnSeq.snapshot(),
+          });
+        }
+        if (!teleportFailed && rs.ghostEnded) {
+          events.push({
+            type: "respawn-ghost-ended",
+            reason: rs.completedReason || prevReason,
+            respawnSnapshot: respawnSeq.snapshot(),
+          });
+        }
+      }
+
+      // Slot 2: consume the course-reset trigger latched by the previous frame.
+      if (pendingReset !== null && !respawnRestoreFailed) {
+        const trig = pendingReset;
+        pendingReset = null;
+        // Course resets only settle the reset gauge when entering from phase 0.
+        // Fall-recovery re-entry from phase 3 is a host safety extension, so it
+        // suppresses duplicate gauge settlement when prevPhase !== 0.
+        const prevPhase = respawnSeq.snapshot().phase;
+        if (respawnSeq.trigger(trig.reason, { bypassCooldown: Boolean(trig.bypassCooldown) })) {
+          if (typeof backend.setResetLock === "function") {
+            backend.setResetLock(true);
+          }
+          if (prevPhase === 0 && typeof backend.settleResetGauge === "function") {
+            backend.settleResetGauge(false);
+          }
+          lastCourseResetPos = null;
+          events.push({
+            type: "respawn-triggered",
+            reason: trig.reason,
+            bypassCooldown: Boolean(trig.bypassCooldown),
+            respawnSnapshot: respawnSeq.snapshot(),
+          });
+        }
+      }
+    }
+
+    const respawnSnap = respawnSeq.snapshot();
+    const respawnLocked = Boolean(respawnSnap.locked);
     const lock1C0 = warpLock1C0 || (useFinishLock1C0 && finishLocked);
+    const inputBlocked = warpBlocks || finishLocked;
     const actionBlocked = warpBlocks || respawnLocked || finishLocked;
     const canUseFastPath = !lock1C0 && !lock1C0Written;
 
@@ -416,15 +587,22 @@ export function createKartHostStepController({
         backend.setAutoResetEnabled(Boolean(activeRaceStage) && !finishLocked);
       }
       if (respawnLocked && !finishLocked) {
-        if (typeof backend.setResetLock === "function") {
+        if (
+          typeof backend.setResetLock === "function" &&
+          (typeof backend.resetLock !== "function" || !backend.resetLock())
+        ) {
           backend.setResetLock(true);
         }
-      } else if (!actionBlocked && !skipGrant) {
+      }
+      if (!inputBlocked && !skipGrant) {
         if (typeof backend.grantGaugeItem === "function") {
           backend.grantGaugeItem();
         }
       }
     }
+
+    pendingBeginEvents = events;
+    pendingBeginPoseJumped = poseJumped;
 
     return {
       warpBlocks,
@@ -432,8 +610,12 @@ export function createKartHostStepController({
       respawnLocked,
       finishLocked,
       lock1C0,
+      inputBlocked,
       actionBlocked,
       canUseFastPath,
+      poseJumped,
+      events,
+      respawnSnapshot: respawnSnap,
     };
   }
 
@@ -463,11 +645,19 @@ export function createKartHostStepController({
       };
     }
     const rSnap = respawnSeq.snapshot();
-    if (!bypassCooldown && (rSnap.active || rSnap.cooldownRemainingMs > 0)) {
+    if (pendingReset !== null) {
       return {
         consumed: Boolean(consumeIfBlocked),
         triggered: false,
-        reason: rSnap.active ? "already-active" : "cooldown",
+        reason: "pending-reset",
+        respawnSnapshot: rSnap,
+      };
+    }
+    if (rSnap.locked || (!bypassCooldown && rSnap.active)) {
+      return {
+        consumed: Boolean(consumeIfBlocked),
+        triggered: false,
+        reason: rSnap.locked ? "already-active" : "cooldown",
         respawnSnapshot: rSnap,
       };
     }
@@ -498,8 +688,13 @@ export function createKartHostStepController({
         respawnSnapshot: respawnSeq.snapshot(),
       };
     }
+    pendingReset = null;
+    justTriggeredBeforeStep = true;
     if (typeof backend.setResetLock === "function") {
       backend.setResetLock(true);
+    }
+    if (typeof backend.settleResetGauge === "function") {
+      backend.settleResetGauge(true);
     }
     lastCourseResetPos = null;
     return {
@@ -528,11 +723,18 @@ export function createKartHostStepController({
     if (warpSeq.snapshot().blocksStageAction) {
       return { triggered: false, respawnSnapshot: respawnSeq.snapshot() };
     }
+    const prevPhase = respawnSeq.snapshot().phase;
     if (!respawnSeq.trigger(reason, { bypassCooldown: Boolean(bypassCooldown) })) {
       return { triggered: false, respawnSnapshot: respawnSeq.snapshot() };
     }
+    pendingReset = null;
+    justTriggeredBeforeStep = true;
     if (typeof backend.setResetLock === "function") {
       backend.setResetLock(true);
+    }
+    const isManualReset = reason === "manual-reset";
+    if (typeof backend.settleResetGauge === "function" && (isManualReset || prevPhase === 0)) {
+      backend.settleResetGauge(isManualReset);
     }
     lastCourseResetPos = null;
     return {
@@ -557,10 +759,15 @@ export function createKartHostStepController({
       hasCoreState = true,
     } = {},
   ) {
-    const events = [];
+    const events = pendingBeginEvents.length > 0 ? pendingBeginEvents.slice() : [];
+    const beginPoseJumped = pendingBeginPoseJumped;
+    const beginRestoreFailed = pendingBeginRestoreFailed;
+    pendingBeginEvents = [];
+    pendingBeginPoseJumped = false;
+    pendingBeginRestoreFailed = false;
     const dt = Number.isFinite(Number(dtMs)) && Number(dtMs) > 0 ? Number(dtMs) : 0;
     const makeResult = (poseJumped = false, zeroMotionSnapshot = false, finishTriggered = false) => ({
-      poseJumped,
+      poseJumped: Boolean(poseJumped || beginPoseJumped),
       zeroMotionSnapshot,
       finishTriggered,
       events,
@@ -574,7 +781,7 @@ export function createKartHostStepController({
     }
 
     // 1. Always drain core one-shot reset latches once per physics step so
-    // pre-GO / finish / warp / lock / cooldown never retain a stale trigger.
+    // pre-GO / finish / warp / lock / ghost never retain a stale trigger.
     const hitPressReset =
       Boolean(hasCoreState) &&
       typeof backend.consumePressReset === "function" &&
@@ -607,6 +814,8 @@ export function createKartHostStepController({
       const newlyFinished = !raceFinished;
       raceFinished = true;
       stepFinishLocked = true;
+      pendingReset = null;
+      justTriggeredBeforeStep = false;
       if (typeof backend.setAutoResetEnabled === "function") {
         backend.setAutoResetEnabled(false);
       }
@@ -636,6 +845,8 @@ export function createKartHostStepController({
     const finishLocked = Boolean(raceFinished || finishLockedOpt);
     if (finishLocked) {
       stepFinishLocked = true;
+      pendingReset = null;
+      justTriggeredBeforeStep = false;
       if (warpSeq.snapshot().active) {
         warpSeq.reset();
         fairyFovRamp = null;
@@ -736,14 +947,16 @@ export function createKartHostStepController({
     const warpBlocksPost = Boolean(warpSeq.snapshot().blocksStageAction);
     const warpBlockedNow = warpBlocksPre || warpBlocksPost;
 
-    // 5. Unified 1 s locked course respawn sequencer + reset triggers.
+    // 5. Course respawn cancellation & next-frame CheckKartReset trigger latch.
     const canRunRespawn = !requireGraphForRespawn || Boolean(worldCourseGraph);
     if (!canRunRespawn) {
       return makeResult(false, false, false);
     }
 
-    if (respawnSeq.snapshot().active) {
-      if (!released || warpBlockedNow || !hasCoreState) {
+    if (!released || warpBlockedNow || !hasCoreState) {
+      pendingReset = null;
+      justTriggeredBeforeStep = false;
+      if (respawnSeq.snapshot().active) {
         respawnSeq.reset();
         if (typeof backend.setResetLock === "function") {
           backend.setResetLock(false);
@@ -753,63 +966,21 @@ export function createKartHostStepController({
           type: "respawn-cancelled",
           reason: !released ? "not-released" : (warpBlockedNow ? "warp" : "no-core"),
         });
-      } else {
-        const rs = respawnSeq.advance(dt);
-        if (rs.readyToRestore) {
-          if (typeof backend.setResetLock === "function") {
-            backend.setResetLock(false);
-          }
-          let restored = false;
-          let el = resolveElement(backend, resolveElementId, true);
-          if (
-            el === null &&
-            fallbackToLastValidElement &&
-            Number.isInteger(lastValidCourseElement) &&
-            lastValidCourseElement >= 0
-          ) {
-            el = lastValidCourseElement;
-          }
-          const pose =
-            worldCourseGraph && Number.isInteger(el) && el >= 0
-              ? computeCourseRespawnPose(worldCourseGraph, el)
-              : null;
-          if (pose && typeof backend.respawn === "function") {
-            const res = backend.respawn(clonePoseForBackend(pose));
-            if (res && res.ok === true) {
-              lastCourseResetPos = null;
-              lastValidCourseElement = el;
-              restored = true;
-              events.push({
-                type: "respawn-restored",
-                reason: rs.completedReason,
-                elementId: el,
-                pose,
-              });
-            }
-          }
-          if (!restored) {
-            lastCourseResetPos = null;
-            if (policy === "fail-closed") {
-              respawnRestoreFailed = true;
-              respawnSeq.reset();
-            }
-            events.push({
-              type: "respawn-restore-failed",
-              reason: rs.completedReason,
-              elementId: el,
-            });
-            return makeResult(false, false, false);
-          }
-          return makeResult(true, false, false);
-        }
-        return makeResult(false, false, false);
       }
+      if (!warpBlockedNow && !warpSeq.snapshot().active) {
+        lastCourseResetPos = null;
+      }
+      return makeResult(false, false, false);
     }
 
-    // Advance cooldown when unlocked.
-    respawnSeq.advance(dt);
+    if (beginRestoreFailed) {
+      pendingReset = null;
+      lastCourseResetPos = null;
+      return makeResult(false, false, false);
+    }
 
-    if (!respawnRestoreFailed && released && !warpBlockedNow && hasCoreState) {
+    const rSnap = respawnSeq.snapshot();
+    if (!respawnRestoreFailed && !rSnap.locked) {
       const pos = frameView.position;
       const hasPos = Array.isArray(pos) && pos.length >= 3;
       const hitFall =
@@ -848,23 +1019,15 @@ export function createKartHostStepController({
 
       if (reason) {
         const bypassCooldown = reason === "fall";
-        if (respawnSeq.trigger(reason, { bypassCooldown })) {
-          if (typeof backend.setResetLock === "function") {
-            backend.setResetLock(true);
-          }
+        if (rSnap.phase === 0 || (rSnap.phase === 3 && bypassCooldown)) {
+          pendingReset = { reason, bypassCooldown };
           lastCourseResetPos = null;
-          events.push({
-            type: "respawn-triggered",
-            reason,
-            bypassCooldown,
-            respawnSnapshot: respawnSeq.snapshot(),
-          });
-          return makeResult(false, true, false);
+          return makeResult(false, false, false);
         }
       }
 
       lastCourseResetPos = hasPos ? pos.slice(0, 3) : null;
-    } else if (!warpBlockedNow && !warpSeq.snapshot().active) {
+    } else {
       lastCourseResetPos = null;
     }
 

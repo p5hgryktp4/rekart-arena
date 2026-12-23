@@ -3,6 +3,7 @@ node_modules/
 out/
 public/audio/
 public/footage/
+public/minimaps/
 src/generated/
 .remotion/
 .cache/

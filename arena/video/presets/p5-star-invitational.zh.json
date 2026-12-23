@@ -1,0 +1,75 @@
+{
+  "schema": "rekart-p5-race-opener/v1",
+  "locale": "zh",
+  "mode": "star_invitational",
+  "event": {
+    "brandName": "REKART ARENA",
+    "siteUrl": "https://arena.rekart.racing",
+    "eyebrow": "DAY 60 SPECIAL · HUMAN VS AI SHOWDOWN",
+    "title": "人机巅峰赛",
+    "titleSub": "REKART ARENA",
+    "roundLabel": "SPECIAL · 明星邀请赛正赛",
+    "dateStamp": "02/19",
+    "dayOfWeek": "FRI",
+    "timeOfDay": "20:00 UTC+8"
+  },
+  "track": {
+    "id": "forest_R02"
+  },
+  "racers": [
+    {
+      "slot": 1,
+      "name": "Driver_Kuro",
+      "codename": "HUMAN-ACE",
+      "division": "HUMAN",
+      "kartId": "cottonxun",
+      "stepLabel": "LIVE · 人类职业",
+      "tier": "challenger",
+      "statPrimary": "HUMAN PRO",
+      "statSecondary": "7-KEY KEYBOARD",
+      "archetype": "职业竞速车手",
+      "highlight": true
+    },
+    {
+      "slot": 2,
+      "name": "veloce_rl",
+      "codename": "SUPERHUMAN-8",
+      "division": "AI",
+      "kartId": "whiteknightxun",
+      "stepLabel": "8ms · 超人级",
+      "tier": "challenger",
+      "statPrimary": "1768 PTS",
+      "statSecondary": "8ms #1 SEED",
+      "archetype": "8ms 组榜首 AI"
+    },
+    {
+      "slot": 3,
+      "name": "ZeroBrake99",
+      "codename": "PRO-AI-16",
+      "division": "AI",
+      "kartId": "saberv1",
+      "stepLabel": "16ms · 职业级",
+      "tier": "challenger",
+      "statPrimary": "1715 PTS",
+      "statSecondary": "16ms #1 SEED",
+      "archetype": "16ms 组榜首 AI"
+    },
+    {
+      "slot": 4,
+      "name": "NitroValkyrie",
+      "codename": "HUMAN-AI-32",
+      "division": "AI",
+      "kartId": "plasmax_ext",
+      "stepLabel": "32ms · 人类级",
+      "tier": "diamond",
+      "statPrimary": "1640 PTS",
+      "statSecondary": "32ms #1 SEED",
+      "archetype": "32ms 组榜首 AI"
+    }
+  ],
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60
+  }
+}

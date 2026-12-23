@@ -25,6 +25,10 @@
  *      on Cloudflare Workers and Node.js 22+ tests).
  */
 
+import {
+  validateArenaColorPreferenceInput,
+  validateArenaDriverPreferenceInput,
+} from "../../WebClient/public/play/arena-appearance.js";
 import { assignLeaderboardTiers } from "../judge/tiers.mjs";
 import {
   HIGHLIGHTS_SCHEMA,
@@ -700,6 +704,12 @@ function sanitizePublicTeam(rec) {
   };
   if (entryType === "human" && rec && VALID_HUMAN_SKILL_SET.has(rec.skillLevel)) {
     out.skillLevel = rec.skillLevel;
+  }
+  if (rec && typeof rec.preferredDriverId === "string" && rec.preferredDriverId) {
+    out.preferredDriverId = rec.preferredDriverId;
+  }
+  if (rec && Number.isInteger(rec.preferredColorId) && rec.preferredColorId >= 1) {
+    out.preferredColorId = rec.preferredColorId;
   }
   return out;
 }
@@ -2240,21 +2250,28 @@ async function loadBattlePoolDoc(store, phase, board) {
   return { schema: BATTLE_POOL_SCHEMA, phase: String(phase || "phase0_prep").trim(), board, updatedAt: null, slots: {} };
 }
 
-async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, blobId, kartId, privacyMode, qualifierTimeMs, tasTag, decisionStepDtMs = null, activatedAt }, nowMs) {
+async function upsertBattlePoolSlot(store, { phase, board, team, submissionId, blobId, kartId, driverId = null, officialColorId = null, privacyMode, qualifierTimeMs, tasTag, decisionStepDtMs = null, activatedAt }, nowMs) {
   if (!store || !BATTLE_BOARD_IDS.has(board)) return null;
   const cleanPhase = String(phase || "phase0_prep").trim();
   const normTeam = String(team || "").toLowerCase();
-  const displayTeam = await resolveTeamDisplaySlug(store, normTeam, nowMs);
+  const teamProfile = await resolveTeamProfileSnapshot(store, normTeam, nowMs);
+  const displayTeam = teamProfile.teamDisplay;
   const doc = await loadBattlePoolDoc(store, cleanPhase, board);
   const prev = doc.slots[normTeam] || null;
   const replacedSubmissionId = prev && prev.submissionId !== submissionId ? prev.submissionId : null;
   const cleanDecisionDt = normalizeDecisionStepDtMs(decisionStepDtMs, 16);
+  const drvCheck = validateArenaDriverPreferenceInput(driverId);
+  const resolvedDriverId = (drvCheck.ok && drvCheck.value) ? drvCheck.value : teamProfile.preferredDriverId;
+  const colCheck = validateArenaColorPreferenceInput(officialColorId);
+  const resolvedColorId = (colCheck.ok && colCheck.value !== null) ? colCheck.value : teamProfile.preferredColorId;
   doc.slots[normTeam] = {
     teamKey: normTeam,
     team: displayTeam,
     submissionId,
     blobId: blobId || submissionId,
     kartId: kartId || null,
+    ...(resolvedDriverId ? { driverId: resolvedDriverId } : {}),
+    ...(resolvedColorId !== null ? { officialColorId: resolvedColorId } : {}),
     privacyMode: privacyMode || PRIVACY_MODE_STANDARD,
     qualifierTimeMs: Number.isFinite(Number(qualifierTimeMs)) ? Math.round(Number(qualifierTimeMs)) : null,
     tasTag: normalizeTasTag(tasTag),
@@ -3479,6 +3496,11 @@ async function handleJudgeReplayUpload({
       ? Math.round(Number(body.durationMs))
       : finishTimeMs;
 
+  const replayDrvCheck = validateArenaDriverPreferenceInput(body.driverId ?? meta.driverId);
+  const replayDriverId = replayDrvCheck.ok ? replayDrvCheck.value : null;
+  const replayColCheck = validateArenaColorPreferenceInput(body.officialColorId ?? meta.officialColorId);
+  const replayColorId = replayColCheck.ok ? replayColCheck.value : null;
+
   const replayMeta = {
     replayId,
     submissionId,
@@ -3488,6 +3510,8 @@ async function handleJudgeReplayUpload({
     trackId,
     team: meta.team,
     kartId: String(body.kartId || meta.kartId || "demo_kart").slice(0, 80),
+    ...(replayDriverId ? { driverId: replayDriverId } : {}),
+    ...(replayColorId !== null ? { officialColorId: replayColorId } : {}),
     engineId,
     engineSha256: HEX_64_RX.test(String(body.engineSha256 || "").trim().toLowerCase())
       ? String(body.engineSha256).trim().toLowerCase()
@@ -3978,15 +4002,60 @@ function sanitizeTrackResultsSummary(raw) {
   }));
 }
 
-async function resolveTeamDisplaySlug(store, teamLower, nowMs) {
+async function resolveTeamProfileSnapshot(store, teamLower, nowMs) {
+  const out = {
+    teamDisplay: teamLower,
+    preferredDriverId: null,
+    preferredColorId: null,
+  };
+  if (!store) return out;
   try {
     const reg = await loadTeamsRegistryKv(store, nowMs);
     const hit = reg.teams.find((t) => String((t && t.teamSlug) || "").toLowerCase() === teamLower);
-    if (hit && hit.teamSlug) return String(hit.teamSlug);
+    if (hit) {
+      if (hit.teamSlug) out.teamDisplay = String(hit.teamSlug);
+      const drv = validateArenaDriverPreferenceInput(hit.preferredDriverId);
+      if (drv.ok && drv.value) out.preferredDriverId = drv.value;
+      const col = validateArenaColorPreferenceInput(hit.preferredColorId);
+      if (col.ok && col.value !== null) out.preferredColorId = col.value;
+    }
   } catch {
-    // Fallback to lowercase team slug
+    // Fallback to lowercase team slug & null preferences
   }
-  return teamLower;
+  return out;
+}
+
+async function resolveTeamDisplaySlug(store, teamLower, nowMs) {
+  const snap = await resolveTeamProfileSnapshot(store, teamLower, nowMs);
+  return snap.teamDisplay;
+}
+
+function parseSubmissionAppearancePreferences(body) {
+  const hasDriver = Boolean(
+    body && (Object.prototype.hasOwnProperty.call(body, "driverId") || Object.prototype.hasOwnProperty.call(body, "preferredDriverId"))
+  );
+  let explicitDriverId = null;
+  if (hasDriver) {
+    const rawDrv = Object.prototype.hasOwnProperty.call(body, "driverId") ? body.driverId : body.preferredDriverId;
+    const drvCheck = validateArenaDriverPreferenceInput(rawDrv);
+    if (!drvCheck.ok) {
+      return { ok: false, code: "INVALID_DRIVER_ID", error: drvCheck.error };
+    }
+    explicitDriverId = drvCheck.value;
+  }
+  const hasColor = Boolean(
+    body && (Object.prototype.hasOwnProperty.call(body, "officialColorId") || Object.prototype.hasOwnProperty.call(body, "preferredColorId"))
+  );
+  let explicitColorId = null;
+  if (hasColor) {
+    const rawCol = Object.prototype.hasOwnProperty.call(body, "officialColorId") ? body.officialColorId : body.preferredColorId;
+    const colCheck = validateArenaColorPreferenceInput(rawCol);
+    if (!colCheck.ok) {
+      return { ok: false, code: "INVALID_OFFICIAL_COLOR_ID", error: colCheck.error };
+    }
+    explicitColorId = colCheck.value;
+  }
+  return { ok: true, hasDriver, explicitDriverId, hasColor, explicitColorId };
 }
 
 function sanitizeTasTiming(raw) {
@@ -5375,6 +5444,8 @@ async function finalizeJudgeSubmissionResult({
         submissionId,
         blobId: meta.blobId || submissionId,
         kartId: meta.kartId || null,
+        driverId: meta.driverId || null,
+        officialColorId: Number.isInteger(meta.officialColorId) ? meta.officialColorId : null,
         privacyMode: meta.privacyMode,
         qualifierTimeMs: finishTimeMs,
         tasTag,
@@ -6293,11 +6364,49 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       skillLevel = rawSkill;
     }
 
+    const hasExplicitDriverPref = Boolean(
+      body && (Object.prototype.hasOwnProperty.call(body, "preferredDriverId") || Object.prototype.hasOwnProperty.call(body, "driverId"))
+    );
+    let preferredDriverId =
+      isUpdate && prev && typeof prev.preferredDriverId === "string" && prev.preferredDriverId
+        ? prev.preferredDriverId
+        : null;
+    if (hasExplicitDriverPref) {
+      const rawDriverPref = Object.prototype.hasOwnProperty.call(body, "preferredDriverId")
+        ? body.preferredDriverId
+        : body.driverId;
+      const drvCheck = validateArenaDriverPreferenceInput(rawDriverPref);
+      if (!drvCheck.ok) {
+        return jsonResponse({ ok: false, code: "INVALID_DRIVER_ID", error: drvCheck.error }, 400);
+      }
+      preferredDriverId = drvCheck.value;
+    }
+
+    const hasExplicitColorPref = Boolean(
+      body && (Object.prototype.hasOwnProperty.call(body, "preferredColorId") || Object.prototype.hasOwnProperty.call(body, "officialColorId"))
+    );
+    let preferredColorId =
+      isUpdate && prev && Number.isInteger(prev.preferredColorId) && prev.preferredColorId >= 1
+        ? prev.preferredColorId
+        : null;
+    if (hasExplicitColorPref) {
+      const rawColorPref = Object.prototype.hasOwnProperty.call(body, "preferredColorId")
+        ? body.preferredColorId
+        : body.officialColorId;
+      const colCheck = validateArenaColorPreferenceInput(rawColorPref);
+      if (!colCheck.ok) {
+        return jsonResponse({ ok: false, code: "INVALID_OFFICIAL_COLOR_ID", error: colCheck.error }, 400);
+      }
+      preferredColorId = colCheck.value;
+    }
+
     const record = {
       teamSlug: isUpdate ? prev.teamSlug : teamSlug,
       ownerHash: sess.ownerHash,
       entryType,
       ...(entryType === "human" ? { skillLevel } : {}),
+      ...(preferredDriverId ? { preferredDriverId } : {}),
+      ...(preferredColorId !== null ? { preferredColorId } : {}),
       bio,
       status: "registered",
       registeredAt: prev && prev.registeredAt ? prev.registeredAt : nowIso,
@@ -6808,6 +6917,11 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    const appPref = parseSubmissionAppearancePreferences(body);
+    if (!appPref.ok) {
+      return jsonResponse({ ok: false, code: appPref.code, error: appPref.error }, 400);
+    }
+
     // Enforce UTC+8 daily 100 compute-point quota
     const costPoints = BOARD_COSTS[board];
     const utc8Day = getUtc8DateKey(nowMs);
@@ -6834,7 +6948,12 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const syncSingleTracks = resolveSyncSingleTracks(board, body.syncSingleTracks);
     const metaPutOpts = isBattleBoard ? undefined : { expirationTtl: RETENTION_TTL_SECONDS };
     const newUsed = prevUsed + costPoints;
-    const teamDisplay = store ? await resolveTeamDisplaySlug(store, team, nowMs) : team;
+    const teamProfile = store
+      ? await resolveTeamProfileSnapshot(store, team, nowMs)
+      : { teamDisplay: team, preferredDriverId: null, preferredColorId: null };
+    const teamDisplay = teamProfile.teamDisplay;
+    const resolvedDriverId = appPref.hasDriver ? appPref.explicitDriverId : teamProfile.preferredDriverId;
+    const resolvedColorId = appPref.hasColor ? appPref.explicitColorId : teamProfile.preferredColorId;
 
     let meta;
     if (isStandard) {
@@ -6862,6 +6981,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
+        ...(resolvedDriverId ? { driverId: resolvedDriverId } : {}),
+        ...(resolvedColorId !== null ? { officialColorId: resolvedColorId } : {}),
         packageBytes: payloadBytesBuf.byteLength,
         packageSha256: actualPayloadSha,
         storageBackend: "kv-binary",
@@ -6902,6 +7023,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         ...(submissionKind === "tas" ? { submissionKind: "tas" } : {}),
         engineId: String(body.engineId || "rekart_phys"),
         kartId: body.kartId ? String(body.kartId) : null,
+        ...(resolvedDriverId ? { driverId: resolvedDriverId } : {}),
+        ...(resolvedColorId !== null ? { officialColorId: resolvedColorId } : {}),
         envelopeSchema: envelope.schema,
         measurementSha256: String(hdr.envMeas256 || ""),
         ...(hdr.envMeas384 ? { launchMeasurementSha384: String(hdr.envMeas384) } : {}),
@@ -7196,6 +7319,11 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       );
     }
 
+    const appPref = parseSubmissionAppearancePreferences(body);
+    if (!appPref.ok) {
+      return jsonResponse({ ok: false, code: appPref.code, error: appPref.error }, 400);
+    }
+
     // Pre-check daily quota BEFORE accepting binary transfer (re-checked & deducted atomically on /complete)
     const costPoints = BOARD_COSTS[board];
     const utc8Day = getUtc8DateKey(nowMs);
@@ -7223,7 +7351,12 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
     const expiresAt = new Date(expiresAtMs).toISOString();
 
     const syncSingleTracks = resolveSyncSingleTracks(board, body.syncSingleTracks);
-    const teamDisplay = store ? await resolveTeamDisplaySlug(store, team, nowMs) : team;
+    const teamProfile = store
+      ? await resolveTeamProfileSnapshot(store, team, nowMs)
+      : { teamDisplay: team, preferredDriverId: null, preferredColorId: null };
+    const teamDisplay = teamProfile.teamDisplay;
+    const resolvedDriverId = appPref.hasDriver ? appPref.explicitDriverId : teamProfile.preferredDriverId;
+    const resolvedColorId = appPref.hasColor ? appPref.explicitColorId : teamProfile.preferredColorId;
     const baseSession = {
       uploadId,
       submissionId,
@@ -7239,6 +7372,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       ...(SINGLE_SYNC_ELIGIBLE_BOARDS.has(board) ? { syncSingleTracks } : {}),
       engineId: String(body.engineId || "rekart_phys"),
       kartId: body.kartId ? String(body.kartId) : null,
+      ...(resolvedDriverId ? { driverId: resolvedDriverId } : {}),
+      ...(resolvedColorId !== null ? { officialColorId: resolvedColorId } : {}),
       payloadBytes: declaredPayloadBytes,
       payloadSha256: declaredPayloadSha,
       ...(isStandard
@@ -7937,6 +8072,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           ...(session.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
           engineId: session.engineId,
           kartId: session.kartId,
+          ...(session.driverId ? { driverId: session.driverId } : {}),
+          ...(Number.isInteger(session.officialColorId) ? { officialColorId: session.officialColorId } : {}),
           packageBytes: declaredTotalBytes,
           packageSha256: declaredTotalSha,
           storageBackend,
@@ -7970,6 +8107,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           ...(session.submissionKind === "tas" ? { submissionKind: "tas" } : {}),
           engineId: session.engineId,
           kartId: session.kartId,
+          ...(session.driverId ? { driverId: session.driverId } : {}),
+          ...(Number.isInteger(session.officialColorId) ? { officialColorId: session.officialColorId } : {}),
           envelopeSchema: session.envelopeSchema,
           measurementSha256: String(session.measurementSha256 || ""),
           ...(session.launchMeasurementSha384 ? { launchMeasurementSha384: String(session.launchMeasurementSha384) } : {}),
@@ -8608,6 +8747,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         submissionId: targetMeta.submissionId,
         blobId: blobCheck.blobId,
         kartId: targetMeta.kartId || null,
+        driverId: targetMeta.driverId || null,
+        officialColorId: Number.isInteger(targetMeta.officialColorId) ? targetMeta.officialColorId : null,
         privacyMode: targetMeta.privacyMode,
         qualifierTimeMs: targetMeta.evaluation.finishTimeMs,
         tasTag: targetMeta.evaluation.tasTag,
@@ -8908,6 +9049,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
       const entry = {
         team: String(s.team || s.teamKey || ""),
         kartId: s.kartId || null,
+        ...(s.driverId ? { driverId: s.driverId } : {}),
+        ...(Number.isInteger(s.officialColorId) ? { officialColorId: s.officialColorId } : {}),
         privacyMode:
           s.privacyMode === PRIVACY_MODE_CONFIDENTIAL
             ? PRIVACY_MODE_CONFIDENTIAL
@@ -8964,6 +9107,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         const entry = {
           team: String(meta.teamDisplay || meta.team || ""),
           kartId: meta.kartId || null,
+          ...(meta.driverId ? { driverId: meta.driverId } : {}),
+          ...(Number.isInteger(meta.officialColorId) ? { officialColorId: meta.officialColorId } : {}),
           privacyMode:
             meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL
               ? PRIVACY_MODE_CONFIDENTIAL
@@ -9079,6 +9224,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         team: meta.team,
         phase: meta.phase || phase,
         kartId: meta.kartId || null,
+        ...(meta.driverId ? { driverId: meta.driverId } : {}),
+        ...(Number.isInteger(meta.officialColorId) ? { officialColorId: meta.officialColorId } : {}),
         engineId: meta.engineId || "rekart_phys",
         coordinateFrame: resolveSubmissionCoordinateFrame(meta),
         packageBytes: meta.packageBytes,
@@ -9423,6 +9570,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
         team: meta.team,
         phase: meta.phase || phase,
         kartId: meta.kartId || null,
+        ...(meta.driverId ? { driverId: meta.driverId } : {}),
+        ...(Number.isInteger(meta.officialColorId) ? { officialColorId: meta.officialColorId } : {}),
         engineId: meta.engineId || "rekart_phys",
         coordinateFrame: resolveSubmissionCoordinateFrame(meta),
         storageBackend: meta.storageBackend || "kv-json",
@@ -10464,6 +10613,8 @@ export async function handleArenaApiRequest(req, env = {}, nowMsOverride = null,
           trackId: rmeta.trackId,
           team: entry.team || rmeta.team,
           kartId: rmeta.kartId || "demo_kart",
+          ...(rmeta.driverId ? { driverId: rmeta.driverId } : {}),
+          ...(Number.isInteger(rmeta.officialColorId) ? { officialColorId: rmeta.officialColorId } : {}),
           engineId: rmeta.engineId || "rekart_phys",
           engineSha256: rmeta.engineSha256 || "",
           laps: rmeta.laps || 1,

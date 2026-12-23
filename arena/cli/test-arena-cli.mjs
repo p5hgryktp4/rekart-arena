@@ -1028,7 +1028,15 @@ export async function createSession() {
 
       // If mounted real assets exist, verify --pack + --track loads real village_R01 into ArenaVecEnv
       const mountedAssets = path.join(REPO_ROOT, "WebClient", "public", "assets");
-      if (fs.existsSync(path.join(mountedAssets, "tracks", "village_R01.ktkz"))) {
+      const mountedVillagePath = path.join(mountedAssets, "tracks", "village_R01.ktkz");
+      let canReadMountedTrack = false;
+      try {
+        fs.closeSync(fs.openSync(mountedVillagePath, "r"));
+        canReadMountedTrack = true;
+      } catch {
+        canReadMountedTrack = false;
+      }
+      if (canReadMountedTrack) {
         const realVec = await createArenaVecEnv({
           numEnvs: 1,
           packDir: mountedAssets,
@@ -2188,6 +2196,95 @@ export function sample(frameState, queries, _opponents, dynamicWorld) {
       const verLegacyOverride = await verifySubmission(legacyDir, { steps: 6, coordinateFrame: "web-mirrored" });
       assert.strictEqual(verLegacyOverride.ok, true, JSON.stringify(verLegacyOverride.errors));
       assert.strictEqual(verLegacyOverride.metrics.coordinateFrame, "web-mirrored");
+    });
+
+    // 42. Optional entrant character & official paint preference (`driverId`/`preferredDriverId`, `officialColorId`/`preferredColorId`)
+    await runTest("manifest & submit forward optional driverId and officialColorId preferences and reject invalid values", async () => {
+      const mDefault = validateManifest(VALID_MANIFEST_BASE);
+      assert.strictEqual(mDefault.ok, true);
+      assert.strictEqual(mDefault.normalized.driverId, null);
+      assert.strictEqual(mDefault.normalized.officialColorId, null);
+
+      const mExplicit = validateManifest({
+        ...VALID_MANIFEST_BASE,
+        driverId: "marid",
+        officialColorId: 19,
+      });
+      assert.strictEqual(mExplicit.ok, true, JSON.stringify(mExplicit.errors));
+      assert.strictEqual(mExplicit.normalized.driverId, "marid");
+      assert.strictEqual(mExplicit.normalized.officialColorId, 19);
+
+      const mAliases = validateManifest({
+        ...VALID_MANIFEST_BASE,
+        preferredDriverId: "tiera",
+        preferredColorId: 54,
+      });
+      assert.strictEqual(mAliases.ok, true, JSON.stringify(mAliases.errors));
+      assert.strictEqual(mAliases.normalized.driverId, "tiera");
+      assert.strictEqual(mAliases.normalized.officialColorId, 54);
+
+      const mPlaceholders = validateManifest({
+        ...VALID_MANIFEST_BASE,
+        driverId: "demo_driver",
+        officialColorId: 0,
+      });
+      assert.strictEqual(mPlaceholders.ok, true);
+      assert.strictEqual(mPlaceholders.normalized.driverId, null);
+      assert.strictEqual(mPlaceholders.normalized.officialColorId, null);
+
+      const mBadDrv = validateManifest({ ...VALID_MANIFEST_BASE, driverId: "../evil_driver" });
+      assert.strictEqual(mBadDrv.ok, false);
+      assert.ok(mBadDrv.errors.some((e) => e.code === "MANIFEST_INVALID_DRIVER_ID"));
+
+      const mBadCol = validateManifest({ ...VALID_MANIFEST_BASE, officialColorId: 1000 });
+      assert.strictEqual(mBadCol.ok, false);
+      assert.ok(mBadCol.errors.some((e) => e.code === "MANIFEST_INVALID_OFFICIAL_COLOR_ID"));
+
+      const mBadColStr = validateManifest({ ...VALID_MANIFEST_BASE, officialColorId: "19" });
+      assert.strictEqual(mBadColStr.ok, false);
+      assert.ok(mBadColStr.errors.some((e) => e.code === "MANIFEST_INVALID_OFFICIAL_COLOR_ID"));
+
+      // Packed .zip upload forwards driverId & officialColorId extracted from inner manifest.json
+      const prefDir = makeTempSubmission(tmpRoot, "pref_appearance_sub", {
+        manifest: {
+          ...VALID_MANIFEST_BASE,
+          team: "pref-team-01",
+          kartId: "practicev1",
+          driverId: "uni",
+          officialColorId: 7,
+        },
+        samplerCode: "export function sample() { return new Float32Array(16); }\n",
+        modelBytes: validLinearOnnx,
+      });
+      const prefZip = path.join(tmpRoot, "pref_appearance_sub.zip");
+      packSubmissionZip(prefDir, prefZip);
+
+      let uploadedBody = null;
+      const upRes = await submitSubmission({
+        inputPath: prefZip,
+        privacy: "standard",
+        endpoint: "https://api.arena.rekart.racing",
+        board: "single_tt",
+        trackId: "village_R01",
+        token: "test-token",
+        skipVerify: true,
+        fetchImpl: async (_url, init) => {
+          uploadedBody = JSON.parse(String(init.body || "{}"));
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              submissionId: "sub_20261222_pref0001",
+              status: "queued_standard_instant",
+              privacyMode: "standard",
+              queueTier: "standard_instant",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          );
+        },
+      });
+      assert.strictEqual(upRes.ok, true, JSON.stringify(upRes.errors));
+      assert.strictEqual(uploadedBody.driverId, "uni");
+      assert.strictEqual(uploadedBody.officialColorId, 7);
     });
 
     console.log(`\nPASS test-arena-cli (${passed}/${passed} suites passed)`);

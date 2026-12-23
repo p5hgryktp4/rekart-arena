@@ -847,10 +847,19 @@ export function isSingleLapFinishGateCourse(graph, officialLapCount = null, lapS
 }
 
 /**
- * Unified 1-second respawn lock & ghost countdown and post-restore cooldown.
+ * Official 3-phase course respawn timing thresholds (strict `>` comparison
+ * after the next-frame timestamp stamp):
+ *   - Phase 0: idle (`locked=false, ghosted=false, collidable=true`)
+ *   - Phase 1: pre-teleport lock (`elapsedMs <= 500` after stamp; `> 500` -> phase 2 + warpPose)
+ *   - Phase 2: post-teleport lock (`elapsedMs <= 1000`; `> 1000` -> phase 3 + unlock)
+ *   - Phase 3: post-unfreeze ghost (`elapsedMs <= 2000`; `> 2000` -> phase 0 + collidable)
  */
-export const COURSE_RESPAWN_COUNTDOWN_MS = 1000;
-export const COURSE_RESPAWN_COOLDOWN_MS = 540;
+export const COURSE_RESPAWN_TELEPORT_MS = 500;
+export const COURSE_RESPAWN_UNFREEZE_MS = 1000;
+export const COURSE_RESPAWN_GHOST_END_MS = 2000;
+export const COURSE_RESPAWN_COUNTDOWN_MS = COURSE_RESPAWN_UNFREEZE_MS;
+export const COURSE_RESPAWN_COOLDOWN_MS =
+  COURSE_RESPAWN_GHOST_END_MS - COURSE_RESPAWN_UNFREEZE_MS;
 
 export function evaluateCourseRespawnGhostOpacity(elapsedMs = 0) {
   const t = isFiniteNumber(elapsedMs) ? Math.max(0, elapsedMs) : 0;
@@ -858,83 +867,163 @@ export function evaluateCourseRespawnGhostOpacity(elapsedMs = 0) {
 }
 
 /**
- * Pure state machine for the unified 1 s locked + ghosted respawn countdown
- * shared across player and AI racers.
+ * Pure 3-phase course respawn state machine shared across player, AI, Arena,
+ * and replay hydration.
  */
 export function createCourseRespawnSequencer({
+  teleportMs = undefined,
+  unfreezeMs = undefined,
+  ghostEndMs = undefined,
   countdownMs = COURSE_RESPAWN_COUNTDOWN_MS,
   cooldownMs = COURSE_RESPAWN_COOLDOWN_MS,
 } = {}) {
-  const resolvedCountdownMs = isFiniteNumber(countdownMs) && countdownMs > 0
-    ? countdownMs
-    : COURSE_RESPAWN_COUNTDOWN_MS;
-  const resolvedCooldownMs = isFiniteNumber(cooldownMs) && cooldownMs >= 0
-    ? cooldownMs
-    : COURSE_RESPAWN_COOLDOWN_MS;
+  const resolvedUnfreezeMs = isFiniteNumber(unfreezeMs) && unfreezeMs > 0
+    ? unfreezeMs
+    : (isFiniteNumber(countdownMs) && countdownMs > 0
+        ? countdownMs
+        : COURSE_RESPAWN_UNFREEZE_MS);
+  const resolvedTeleportMs = isFiniteNumber(teleportMs) && teleportMs >= 0 && teleportMs <= resolvedUnfreezeMs
+    ? teleportMs
+    : Math.min(COURSE_RESPAWN_TELEPORT_MS, resolvedUnfreezeMs);
+  const resolvedGhostEndMs = isFiniteNumber(ghostEndMs) && ghostEndMs >= resolvedUnfreezeMs
+    ? ghostEndMs
+    : (isFiniteNumber(cooldownMs) && cooldownMs >= 0
+        ? resolvedUnfreezeMs + cooldownMs
+        : COURSE_RESPAWN_GHOST_END_MS);
 
-  let active = false;
+  let phase = 0;
+  let t894Stamped = false;
   let reason = null;
   let elapsedMs = 0;
-  let remainingMs = 0;
-  let cooldownRemainingMs = 0;
 
-  const snapshot = () => ({
-    active,
-    locked: active,
-    ghosted: active,
-    collidable: !active,
-    reason,
-    elapsedMs,
-    remainingMs,
-    countdownMs: resolvedCountdownMs,
-    cooldownRemainingMs,
-    opacity: active ? evaluateCourseRespawnGhostOpacity(elapsedMs) : 1,
-  });
+  const snapshot = () => {
+    const active = phase !== 0;
+    const locked = phase === 1 || phase === 2;
+    const ghosted = active;
+    const remainingMs = locked ? Math.max(0, resolvedUnfreezeMs - elapsedMs) : 0;
+    const cooldownRemainingMs = phase === 3
+      ? Math.max(0, resolvedGhostEndMs - elapsedMs)
+      : 0;
+    return {
+      phase,
+      t894Stamped,
+      active,
+      locked,
+      ghosted,
+      collidable: !ghosted,
+      reason,
+      elapsedMs,
+      remainingMs,
+      countdownMs: resolvedUnfreezeMs,
+      teleportMs: resolvedTeleportMs,
+      unfreezeMs: resolvedUnfreezeMs,
+      ghostEndMs: resolvedGhostEndMs,
+      cooldownRemainingMs,
+      opacity: ghosted ? evaluateCourseRespawnGhostOpacity(elapsedMs) : 1,
+    };
+  };
 
   const reset = () => {
-    active = false;
+    phase = 0;
+    t894Stamped = false;
     reason = null;
     elapsedMs = 0;
-    remainingMs = 0;
-    cooldownRemainingMs = 0;
   };
 
   const trigger = (nextReason = "manual-reset", { bypassCooldown = false } = {}) => {
-    if (active) return false;
-    if (!bypassCooldown && cooldownRemainingMs > 0) return false;
-    active = true;
+    if (phase === 1 || phase === 2) return false;
+    // Standard course reset gates all triggers on phase 0 (paired with a mid-air
+    // negative-Z clamp). Host fall recovery permits bypassCooldown during phase 3
+    // as a safety extension; the host caller suppresses duplicate reset-gauge
+    // settlement whenever prevPhase !== 0.
+    if (phase === 3 && !bypassCooldown) return false;
+    phase = 1;
+    t894Stamped = false;
     reason = typeof nextReason === "string" && nextReason ? nextReason : "manual-reset";
     elapsedMs = 0;
-    remainingMs = resolvedCountdownMs;
-    cooldownRemainingMs = 0;
     return true;
   };
 
-  const advance = (dtMs) => {
-    if (!isFiniteNumber(dtMs) || dtMs <= 0) {
-      return { ...snapshot(), readyToRestore: false, completedReason: null };
-    }
-    if (!active) {
-      if (cooldownRemainingMs > 0) {
-        cooldownRemainingMs = Math.max(0, cooldownRemainingMs - dtMs);
+  /* Delegate restore-failure fallback: release lock while preserving phase-3
+   * ghost/cooldown window until > ghostEndMs. */
+  const completeLockToGhost = () => {
+    if (phase === 1 || phase === 2) {
+      phase = 3;
+      t894Stamped = true;
+      elapsedMs = resolvedUnfreezeMs;
+      if (resolvedGhostEndMs <= resolvedUnfreezeMs) {
+        reset();
       }
-      return { ...snapshot(), readyToRestore: false, completedReason: null };
     }
-    elapsedMs += dtMs;
-    remainingMs = Math.max(0, remainingMs - dtMs);
-    if (remainingMs === 0) {
-      const completedReason = reason;
-      active = false;
-      reason = null;
-      elapsedMs = 0;
-      remainingMs = 0;
-      cooldownRemainingMs = resolvedCooldownMs;
-      return { ...snapshot(), readyToRestore: true, completedReason };
-    }
-    return { ...snapshot(), readyToRestore: false, completedReason: null };
   };
 
-  return { trigger, advance, reset, snapshot };
+  const advance = (dtMs) => {
+    const prevPhase = phase;
+    if (!isFiniteNumber(dtMs) || dtMs <= 0 || phase === 0) {
+      return {
+        ...snapshot(),
+        prevPhase,
+        stamped: false,
+        shouldTeleport: false,
+        shouldUnfreeze: false,
+        ghostEnded: false,
+        readyToRestore: false,
+        completedReason: null,
+      };
+    }
+
+    if (phase === 1 && !t894Stamped) {
+      t894Stamped = true;
+      elapsedMs = 0;
+      return {
+        ...snapshot(),
+        prevPhase,
+        stamped: true,
+        shouldTeleport: false,
+        shouldUnfreeze: false,
+        ghostEnded: false,
+        readyToRestore: false,
+        completedReason: null,
+      };
+    }
+
+    elapsedMs += dtMs;
+    let shouldTeleport = false;
+    let shouldUnfreeze = false;
+    let ghostEnded = false;
+    let completedReason = null;
+
+    if (phase === 1 && elapsedMs > resolvedTeleportMs) {
+      phase = 2;
+      shouldTeleport = true;
+    }
+    if (phase === 2 && elapsedMs > resolvedUnfreezeMs) {
+      phase = 3;
+      shouldUnfreeze = true;
+      completedReason = reason;
+    }
+    if (phase === 3 && elapsedMs > resolvedGhostEndMs) {
+      if (completedReason === null) completedReason = reason;
+      phase = 0;
+      t894Stamped = false;
+      reason = null;
+      elapsedMs = 0;
+      ghostEnded = true;
+    }
+
+    return {
+      ...snapshot(),
+      prevPhase,
+      stamped: false,
+      shouldTeleport,
+      shouldUnfreeze,
+      ghostEnded,
+      readyToRestore: shouldUnfreeze,
+      completedReason,
+    };
+  };
+
+  return { trigger, advance, reset, snapshot, completeLockToGhost };
 }
 
 /**

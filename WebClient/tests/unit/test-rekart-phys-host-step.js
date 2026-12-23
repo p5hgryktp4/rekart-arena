@@ -92,6 +92,7 @@ function makeMockBackend(overrides = {}) {
   const calls = {
     autoReset: [],
     resetLock: [],
+    settleResetGauge: [],
     grant: 0,
     itemCap: [],
     pressDrain: 0,
@@ -110,6 +111,7 @@ function makeMockBackend(overrides = {}) {
     warpOk: true,
     respawnOk: true,
     hasWarpPose: true,
+    resetLocked: false,
   };
   const backend = {
     _calls: calls,
@@ -118,7 +120,16 @@ function makeMockBackend(overrides = {}) {
       calls.autoReset.push(Boolean(v));
     },
     setResetLock(v) {
+      state.resetLocked = Boolean(v);
       calls.resetLock.push(Boolean(v));
+      return state.resetLocked;
+    },
+    resetLock() {
+      return state.resetLocked;
+    },
+    settleResetGauge(manual) {
+      calls.settleResetGauge.push(Boolean(manual));
+      return true;
     },
     grantGaugeItem() {
       calls.grant += 1;
@@ -707,27 +718,48 @@ async function main() {
     ctrl.configureCourse({ worldCourseGraph: makeSampleWorldGraph({ withWarp: false, withResetGate: true }) });
     const runTriggerAndRestore = (setup, frame, opts = {}) => {
       ctrl.reset(b);
+      b._calls.settleResetGauge.length = 0;
+      b._calls.warpPose.length = 0;
       setup();
-      const trig = ctrl.finishStep(b, frame, { dtMs: 32, ...opts });
-      assert.strictEqual(trig.zeroMotionSnapshot, true);
-      assert.strictEqual(ctrl.isRespawnLocked(), true);
-      // beginStep while locked calls setResetLock(true) and suppresses grant.
-      const grantsBefore = b._calls.grant;
-      const pre = ctrl.beginStep(b);
-      assert.strictEqual(pre.respawnLocked, true);
-      assert.strictEqual(b._calls.grant, grantsBefore);
-      assert.strictEqual(b._calls.resetLock[b._calls.resetLock.length - 1], true);
+      // Frame k: trigger detected in finishStep -> queues pendingReset WITHOUT zeroing frame k or locking yet!
+      const trigFinish = ctrl.finishStep(b, frame, { dtMs: 32, ...opts });
+      assert.strictEqual(trigFinish.zeroMotionSnapshot, false, "trigger frame keeps true post-step motion");
+      assert.strictEqual(ctrl.isRespawnLocked(), false, "lock enters on next frame CheckKartReset slot");
 
-      let restored = null;
-      for (let i = 0; i < 40; i += 1) {
+      // Frame k+1: beginStep consumes pendingReset -> phase 1, setResetLock(true), settleResetGauge(false),
+      // and grantGaugeItem still runs natively during reset_lock!
+      const grantsBefore = b._calls.grant;
+      const preEnter = ctrl.beginStep(b, { dtMs: 32, released: true });
+      assert.strictEqual(preEnter.respawnLocked, true);
+      assert.strictEqual(preEnter.inputBlocked, false, "respawnLocked does not mask CTRL/UP inputs");
+      assert.strictEqual(preEnter.events[0].type, "respawn-triggered");
+      assert.strictEqual(b._calls.grant, grantsBefore + 1, "grantGaugeItem continues during reset_lock");
+      assert.strictEqual(b._calls.resetLock[b._calls.resetLock.length - 1], true);
+      assert.strictEqual(b._calls.settleResetGauge[b._calls.settleResetGauge.length - 1], false);
+      const enterPost = ctrl.finishStep(b, frame, { dtMs: 32 });
+      assert.strictEqual(enterPost.events[0].type, "respawn-triggered");
+
+      let teleported = null;
+      let unfrozen = null;
+      for (let i = 0; i < 45; i += 1) {
+        const pre = ctrl.beginStep(b, { dtMs: 32, released: true });
         const r = ctrl.finishStep(b, frame, { dtMs: 32 });
-        if (r.poseJumped) {
-          restored = r;
+        if (r.poseJumped && !teleported) {
+          teleported = r;
+          assert.strictEqual(pre.respawnLocked, true, "phase 2 teleport keeps reset_lock=true");
+          assert.strictEqual(b._calls.warpPose[b._calls.warpPose.length - 1].opts.zeroVel, true);
+        }
+        if (r.events.some((e) => e.type === "respawn-unfrozen")) {
+          unfrozen = r;
+          assert.strictEqual(pre.respawnLocked, false, "phase 3 unfreeze releases reset_lock");
+          assert.strictEqual(ctrl.getRespawnSnapshot().phase, 3);
+          assert.strictEqual(ctrl.getRespawnSnapshot().ghosted, true);
           break;
         }
       }
-      assert.ok(restored, "respawn must restore after 1000 ms");
-      return { trig, restored };
+      assert.ok(teleported, "respawn must teleport via warpPose(zeroVel=true) after >500 ms");
+      assert.ok(unfrozen, "respawn must unfreeze after >1000 ms");
+      return { trig: enterPost, teleported, restored: unfrozen };
     };
 
     // 7a. reset-surface
@@ -736,7 +768,8 @@ async function main() {
       { position: [0, 10, 0], timeMs: 32, grounded: true, finished: false, released: true, courseElementId: 0 },
     );
     assert.strictEqual(r.trig.events[0].reason, "reset-surface");
-    assert.strictEqual(r.restored.events[0].type, "respawn-restored");
+    assert.strictEqual(r.teleported.events[0].type, "respawn-teleported");
+    assert.strictEqual(r.restored.events[0].type, "respawn-unfrozen");
 
     // 7b. reset-gate (crossing y=60)
     ctrl.reset(b);
@@ -746,13 +779,14 @@ async function main() {
       { dtMs: 32 },
     );
     assert.deepStrictEqual(ctrl.lastCourseResetPos, [0, 50, 0]);
-    const gateTrig = ctrl.finishStep(
+    ctrl.finishStep(
       b,
       { position: [0, 70, 0], timeMs: 64, grounded: true, finished: false, released: true, courseElementId: 1 },
       { dtMs: 32 },
     );
-    assert.strictEqual(gateTrig.events[0].reason, "reset-gate");
     assert.strictEqual(ctrl.lastCourseResetPos, null);
+    const gateEnter = ctrl.beginStep(b, { dtMs: 32, released: true });
+    assert.strictEqual(gateEnter.events[0].reason, "reset-gate");
 
     // 7c. off-track
     r = runTriggerAndRestore(
@@ -768,8 +802,8 @@ async function main() {
       { throttleDown: true, reverseDown: false },
     );
     assert.strictEqual(r.trig.events[0].reason, "auto-reset");
-    const lastPoll = b._calls.pollAutoReset[b._calls.pollAutoReset.length - 1];
-    assert.deepStrictEqual(lastPoll, { timeMs: 128, throttle: true, reverse: false, flag: true, airborne: true });
+    const poll128 = b._calls.pollAutoReset.find((entry) => entry.timeMs === 128);
+    assert.deepStrictEqual(poll128, { timeMs: 128, throttle: true, reverse: false, flag: true, airborne: true });
 
     // 7e. press-reset
     r = runTriggerAndRestore(
@@ -786,13 +820,15 @@ async function main() {
     );
     assert.strictEqual(r.trig.events[0].reason, "ai-stuck");
 
-    // 7g. fall bypasses cooldown right after restore!
+    // 7g. fall bypasses phase-3 ghost cooldown right after unfreeze!
+    assert.strictEqual(ctrl.getRespawnSnapshot().phase, 3);
     assert.ok(ctrl.getRespawnSnapshot().cooldownRemainingMs > 0);
-    const fallRes = ctrl.finishStep(
+    ctrl.finishStep(
       b,
       { position: [0, 10, -100], timeMs: 2000, grounded: false, finished: false, released: true, courseElementId: 0 },
       { dtMs: 32 },
     );
+    const fallRes = ctrl.beginStep(b, { dtMs: 32, released: true });
     assert.strictEqual(fallRes.events[0].reason, "fall");
     assert.strictEqual(fallRes.events[0].bypassCooldown, true);
 
@@ -802,8 +838,7 @@ async function main() {
       { position: [0, 10, -100], timeMs: 2032, grounded: false, finished: false, released: false, courseElementId: 0 },
       { dtMs: 32 },
     );
-    assert.strictEqual(cancelNotRel.events[0].type, "respawn-cancelled");
-    assert.strictEqual(cancelNotRel.events[0].reason, "not-released");
+    assert.strictEqual(cancelNotRel.events.some((e) => e.type === "respawn-cancelled" && e.reason === "not-released"), true);
 
     // `lastValidCourseElement` fallback when currentCourseElement returns -1.
     ctrl.reset(b);
@@ -814,24 +849,25 @@ async function main() {
       { position: [0, 10, -100], timeMs: 32, grounded: false, finished: false, released: true, courseElementId: -1 },
       { dtMs: 32 },
     );
-    let fallbackRestored = null;
+    let fallbackTeleported = null;
     for (let i = 0; i < 40; i += 1) {
+      ctrl.beginStep(b, { dtMs: 32, released: true });
       const stepRes = ctrl.finishStep(
         b,
         { position: [0, 10, -100], timeMs: 64 + i * 32, grounded: false, finished: false, released: true, courseElementId: -1 },
         { dtMs: 32 },
       );
       if (stepRes.poseJumped) {
-        fallbackRestored = stepRes;
+        fallbackTeleported = stepRes;
         break;
       }
     }
-    assert.strictEqual(fallbackRestored.events[0].elementId, 2);
+    assert.strictEqual(fallbackTeleported.events[0].elementId, 2);
 
     // `fail-closed` restore failure sets respawnRestoreFailed=true and halts re-trigger until reset().
     ctrl.reset(b);
     b._state.courseElement = 0;
-    b._state.respawnOk = false;
+    b._state.warpOk = false;
     ctrl.finishStep(
       b,
       { position: [0, 10, -100], timeMs: 32, grounded: false, finished: false, released: true, courseElementId: 0 },
@@ -839,6 +875,7 @@ async function main() {
     );
     let failEv = null;
     for (let i = 0; i < 40; i += 1) {
+      ctrl.beginStep(b, { dtMs: 32, released: true });
       const stepRes = ctrl.finishStep(
         b,
         { position: [0, 10, -100], timeMs: 64 + i * 32, grounded: false, finished: false, released: true, courseElementId: 0 },
@@ -852,33 +889,42 @@ async function main() {
     assert.ok(failEv);
     assert.strictEqual(ctrl.isRestoreFailed(), true);
     assert.strictEqual(ctrl.isRespawnLocked(), false);
+    ctrl.beginStep(b, { dtMs: 32, released: true });
     const afterFail = ctrl.finishStep(
       b,
       { position: [0, 10, -100], timeMs: 3000, grounded: false, finished: false, released: true, courseElementId: 0 },
       { dtMs: 32 },
     );
     assert.strictEqual(afterFail.events.length, 0, "fail-closed must not re-lock");
+    b._state.warpOk = true;
     ctrl.reset(b);
     assert.strictEqual(ctrl.isRestoreFailed(), false);
 
-    // `delegate` policy preserves cooldown (does NOT set respawnRestoreFailed) & allowFallWhenInactive works.
+    // `delegate` policy preserves phase-3 ghost cooldown (does NOT set respawnRestoreFailed) & allowFallWhenInactive works.
     const delCtrl = createKartHostStepController({
       restoreFailurePolicy: "delegate",
       allowFallWhenInactive: true,
       requireWorldGraphForRespawn: false,
     });
     delCtrl.configureCourse({ worldCourseGraph: null, trackMinZ: 0, groundZ: 0 });
-    const inactiveFall = delCtrl.finishStep(
+    delCtrl.finishStep(
       b,
       { position: [0, 10, -100], timeMs: 32, grounded: false, finished: false, released: true },
       { dtMs: 32, activeRaceStage: false },
     );
-    assert.strictEqual(inactiveFall.events[0].reason, "fall");
+    const inactiveEnter = delCtrl.beginStep(b, { dtMs: 32, activeRaceStage: false, released: true });
+    assert.strictEqual(inactiveEnter.events[0].reason, "fall");
+    delCtrl.finishStep(
+      b,
+      { position: [0, 10, -100], timeMs: 64, grounded: false, finished: false, released: true },
+      { dtMs: 32, activeRaceStage: false },
+    );
     let delFail = null;
     for (let i = 0; i < 40; i += 1) {
+      delCtrl.beginStep(b, { dtMs: 32, activeRaceStage: false, released: true });
       const stepRes = delCtrl.finishStep(
         b,
-        { position: [0, 10, -100], timeMs: 64 + i * 32, grounded: false, finished: false, released: true },
+        { position: [0, 10, -100], timeMs: 96 + i * 32, grounded: false, finished: false, released: true },
         { dtMs: 32, activeRaceStage: false },
       );
       if (stepRes.events.some((e) => e.type === "respawn-restore-failed")) {
@@ -888,7 +934,7 @@ async function main() {
     }
     assert.ok(delFail);
     assert.strictEqual(delCtrl.isRestoreFailed(), false);
-    assert.ok(delCtrl.getRespawnSnapshot().cooldownRemainingMs > 0, "delegate preserves cooldown for checkpoint fallback");
+    assert.ok(delCtrl.getRespawnSnapshot().cooldownRemainingMs > 0, "delegate preserves phase-3 cooldown for checkpoint fallback");
   }
 
   // 8. requestManualReset & triggerCourseReset
@@ -909,29 +955,32 @@ async function main() {
     assert.strictEqual(noPose.consumed, false);
     assert.strictEqual(noPose.reason, "no-pose");
 
-    // With fallback pose -> triggers cleanly!
+    // With fallback pose -> triggers cleanly and invokes settleResetGauge(true)!
+    b._calls.settleResetGauge.length = 0;
     const withFb = ctrl.requestManualReset(b, { released: true, hasFallbackPose: true });
     assert.strictEqual(withFb.consumed, true);
     assert.strictEqual(withFb.triggered, true);
     assert.strictEqual(withFb.zeroMotionSnapshot, true);
     assert.strictEqual(ctrl.isRespawnLocked(), true);
+    assert.strictEqual(b._calls.settleResetGauge[0], true, "manual reset calls settleResetGauge(true)");
 
-    // Already active -> consumed, not re-triggered
+    // Already active (locked) -> consumed, not re-triggered
     const dup = ctrl.requestManualReset(b, { released: true, hasFallbackPose: true });
     assert.strictEqual(dup.consumed, true);
     assert.strictEqual(dup.triggered, false);
     assert.strictEqual(dup.reason, "already-active");
 
-    // Advance past restore into cooldown -> cooldown blocks manual reset
+    // Advance past teleport (>500 ms) and unfreeze (>1000 ms) into phase-3 ghost -> blocks manual reset
     ctrl.worldCourseGraph = makeSampleWorldGraph({ withWarp: true });
-    b._state.respawnOk = true;
-    for (let i = 0; i < 40; i += 1) {
+    b._state.warpOk = true;
+    for (let i = 0; i < 45; i += 1) {
+      ctrl.beginStep(b, { dtMs: 32, released: true });
       const r = ctrl.finishStep(
         b,
         { position: [0, 10, 0], timeMs: i * 32, grounded: true, finished: false, released: true, courseElementId: 0 },
         { dtMs: 32 },
       );
-      if (r.poseJumped) break;
+      if (r.events.some((e) => e.type === "respawn-unfrozen")) break;
     }
     const cd = ctrl.requestManualReset(b, { released: true, resolveElementId: () => 0 });
     assert.strictEqual(cd.consumed, true);
@@ -1097,10 +1146,11 @@ async function main() {
     assert.strictEqual(validElManual.consumed, true);
     assert.strictEqual(validElManual.triggered, true);
 
-    // At restore time, if resolveElementId returns null, delegate must emit respawn-restore-failed
-    // (NOT teleport back to startElementId=0).
+    // At teleport time (>500 ms), if resolveElementId returns null, delegate must emit
+    // respawn-restore-failed (NOT teleport back to startElementId=0).
     let delegatedFail = null;
     for (let i = 0; i < 40; i += 1) {
+      delCtrl.beginStep(b, { dtMs: 32, released: true, resolveElementId: () => null });
       const r = delCtrl.finishStep(
         b,
         { position: [0, 50, 0], timeMs: i * 32, grounded: true, finished: false, released: true, courseElementId: null },
@@ -1112,7 +1162,8 @@ async function main() {
       }
     }
     assert.ok(delegatedFail, "delegate with null element must emit respawn-restore-failed for checkpoint fallback");
-    assert.strictEqual(b._calls.respawn.length, 0, "must not teleport to startElementId=0");
+    assert.strictEqual(b._calls.warpPose.length, 0, "must not teleport to startElementId=0");
+    assert.strictEqual(b._calls.respawn.length, 0, "must not respawn to startElementId=0");
 
     // P1 #3: hasCoreState=false must NOT trigger fall and must cancel active respawn with "no-core" without oscillation.
     const noCoreCtrl = createKartHostStepController({ restoreFailurePolicy: "delegate" });
@@ -1152,9 +1203,233 @@ async function main() {
     u32Ctrl.fallRespawnZ = false;
     u32Ctrl.fallRespawnZ = true;
     assert.strictEqual(u32Ctrl.fallRespawnZ, -42, "non-numeric fallRespawnZ writes must be ignored");
+
+    // Finding 1a: delegate restore-failure while still below fallRespawnZ must NOT latch
+    // pendingReset on the failure tick, so once caller executes checkpoint fallback the
+    // very next beginStep stays unlocked (resetLock=false, phase=3, no spurious re-lock).
+    {
+      const delFallCtrl = createKartHostStepController({ restoreFailurePolicy: "delegate" });
+      delFallCtrl.configureCourse(null); // no worldCourseGraph -> teleport resolves pose=null
+      const fb = makeMockBackend();
+      // Frame k: fall detected below fallRespawnZ (-30) -> queued in pendingReset
+      delFallCtrl.beginStep(fb, { dtMs: 16, released: true });
+      delFallCtrl.finishStep(
+        fb,
+        { position: [0, 0, -50], timeMs: 16, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      // Frame k+1: CheckKartReset enters phase 1 (locked)
+      delFallCtrl.beginStep(fb, { dtMs: 16, released: true });
+      delFallCtrl.finishStep(
+        fb,
+        { position: [0, 0, -50], timeMs: 32, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      // Frame k+2: stamps t894
+      delFallCtrl.beginStep(fb, { dtMs: 16, released: true });
+      delFallCtrl.finishStep(
+        fb,
+        { position: [0, 0, -50], timeMs: 48, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      // Frame k+3: dt=504 > 500 triggers teleport failure in beginStep while kart is STILL at z=-50!
+      const preFail = delFallCtrl.beginStep(fb, { dtMs: 504, released: true });
+      assert.deepStrictEqual(
+        preFail.events.map((e) => e.type),
+        ["respawn-restore-failed"],
+        "delegate teleport failure emits respawn-restore-failed",
+      );
+      assert.strictEqual(fb.resetLock(), false, "teleport failure clears core resetLock");
+      assert.strictEqual(delFallCtrl.getRespawnSnapshot().phase, 3, "delegate failure enters phase 3 ghost");
+      const postFail = delFallCtrl.finishStep(
+        fb,
+        { position: [0, 0, -50], timeMs: 552, grounded: false, finished: false, released: true },
+        { dtMs: 504 },
+      );
+      assert.deepStrictEqual(
+        postFail.events.map((e) => e.type),
+        ["respawn-restore-failed"],
+        "finishStep forwards respawn-restore-failed without latching new fall trigger",
+      );
+      // Caller handles respawn-restore-failed by restoring kart above ground (z=+2).
+      // Next frame MUST stay unlocked in phase 3 (no stale pendingReset re-lock!).
+      const preNext = delFallCtrl.beginStep(fb, { dtMs: 16, released: true });
+      assert.strictEqual(preNext.respawnLocked, false, "next frame after caller checkpoint restore stays unlocked");
+      assert.strictEqual(fb.resetLock(), false, "core resetLock remains false after caller restore");
+      assert.strictEqual(delFallCtrl.getRespawnSnapshot().phase, 3);
+      assert.strictEqual(
+        preNext.events.some((e) => e.type === "respawn-triggered"),
+        false,
+        "stale fall must not re-trigger respawn lock on next frame",
+      );
+    }
+
+    // Finding 1b: single large dt (1500 ms and 2500 ms) on restore-failure must emit ONLY
+    // respawn-restore-failed (no spurious respawn-unfrozen or respawn-ghost-ended).
+    for (const bigDt of [1500, 2500]) {
+      for (const policy of ["delegate", "fail-closed"]) {
+        const bigCtrl = createKartHostStepController({ restoreFailurePolicy: policy });
+        bigCtrl.configureCourse(null);
+        const bb = makeMockBackend();
+        bigCtrl.triggerCourseReset(bb, "fall", { released: true, bypassCooldown: true });
+        // Stamp t894 on frame after trigger (first beginStep skips advance due to justTriggeredBeforeStep)
+        bigCtrl.beginStep(bb, { dtMs: 16, released: true });
+        bigCtrl.beginStep(bb, { dtMs: 16, released: true });
+        assert.strictEqual(bigCtrl.getRespawnSnapshot().t894Stamped, true);
+        const preBig = bigCtrl.beginStep(bb, { dtMs: bigDt, released: true });
+        assert.deepStrictEqual(
+          preBig.events.map((e) => e.type),
+          ["respawn-restore-failed"],
+          `${policy} dt=${bigDt}ms restore-failure must emit ONLY respawn-restore-failed`,
+        );
+        const postBig = bigCtrl.finishStep(
+          bb,
+          { position: [0, 0, -50], timeMs: bigDt, grounded: false, finished: false, released: true },
+          { dtMs: bigDt },
+        );
+        assert.deepStrictEqual(
+          postBig.events.map((e) => e.type),
+          ["respawn-restore-failed"],
+          `${policy} dt=${bigDt}ms finishStep must emit ONLY respawn-restore-failed`,
+        );
+      }
+    }
   }
 
-  console.log("PASS test-rekart-phys-host-step: all 10 contract & live-WASM sections passed");
+  // 11. Phase-3 fall safety-net single gauge settlement, pendingReset priority over manual reset,
+  //     and large-dt teleport+unfreeze single-event dedup
+  {
+    // Case A: fall during phase 3 re-enters phase 1 without duplicate settleResetGauge(false)
+    {
+      const ctrl = createKartHostStepController({ restoreFailurePolicy: "fail-closed" });
+      ctrl.configureCourse({
+        courseGraph: makeSampleRawGraph({ withWarp: false, withResetGate: false, z: 0 }),
+      });
+      const b = makeMockBackend();
+
+      ctrl.finishStep(
+        b,
+        { position: [0, 0, -50], timeMs: 16, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      const first = ctrl.beginStep(b, { released: true, dtMs: 16 });
+      assert.strictEqual(first.respawnSnapshot.phase, 1);
+      assert.deepStrictEqual(b._calls.settleResetGauge, [false], "phase 0 -> 1 settles reset gauge once");
+
+      // Stamp t894 on next frame, then advance 1200 ms through teleport (>500) + unfreeze (>1000) into phase 3
+      ctrl.beginStep(b, { released: true, dtMs: 16 });
+      assert.strictEqual(ctrl.getRespawnSnapshot().t894Stamped, true);
+      const mid = ctrl.beginStep(b, { released: true, dtMs: 1200 });
+      assert.strictEqual(ctrl.getRespawnSnapshot().phase, 3);
+      assert.deepStrictEqual(
+        mid.events.map((e) => e.type),
+        ["respawn-teleported", "respawn-unfrozen"],
+        "large dt crossing 500ms and 1000ms emits teleported then unfrozen exactly once",
+      );
+
+      // Re-trigger fall during phase 3 ghost window
+      ctrl.finishStep(
+        b,
+        { position: [0, 0, -50], timeMs: 1248, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      const second = ctrl.beginStep(b, { released: true, dtMs: 16 });
+      assert.strictEqual(second.respawnSnapshot.phase, 1);
+      assert.deepStrictEqual(
+        b._calls.settleResetGauge,
+        [false],
+        "phase 3 fall safety-net re-entry must not double-settle reset gauge",
+      );
+
+      // Stamp t894, then advance 2100 ms past ghost end (>2000) back to phase 0
+      ctrl.beginStep(b, { released: true, dtMs: 16 });
+      const endStep = ctrl.beginStep(b, { released: true, dtMs: 2100 });
+      assert.strictEqual(ctrl.getRespawnSnapshot().phase, 0);
+      assert.deepStrictEqual(
+        endStep.events.map((e) => e.type),
+        ["respawn-teleported", "respawn-unfrozen", "respawn-ghost-ended"],
+        "large dt crossing 500ms, 1000ms, and 2000ms emits each transition once",
+      );
+
+      // Genuine phase 0 -> 1 fall settles reset gauge again
+      ctrl.finishStep(
+        b,
+        { position: [0, 0, -50], timeMs: 3380, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      ctrl.beginStep(b, { released: true, dtMs: 16 });
+      assert.strictEqual(ctrl.getRespawnSnapshot().phase, 1);
+      assert.deepStrictEqual(b._calls.settleResetGauge, [false, false]);
+    }
+
+    // Case B: triggerCourseReset fall during phase 3 suppresses duplicate settleResetGauge(false)
+    {
+      const ctrl = createKartHostStepController({ restoreFailurePolicy: "fail-closed" });
+      ctrl.configureCourse({
+        courseGraph: makeSampleRawGraph({ withWarp: false, withResetGate: false, z: 0 }),
+      });
+      const b = makeMockBackend();
+
+      const r1 = ctrl.triggerCourseReset(b, "fall", { released: true });
+      assert.strictEqual(r1.triggered, true);
+      assert.deepStrictEqual(b._calls.settleResetGauge, [false]);
+
+      // First beginStep consumes justTriggeredBeforeStep, second stamps t894, third advances into phase 3
+      ctrl.beginStep(b, { released: true, dtMs: 16 });
+      ctrl.beginStep(b, { released: true, dtMs: 16 });
+      ctrl.beginStep(b, { released: true, dtMs: 1200 });
+      assert.strictEqual(ctrl.getRespawnSnapshot().phase, 3);
+
+      const r2 = ctrl.triggerCourseReset(b, "fall", { released: true, bypassCooldown: true });
+      assert.strictEqual(r2.triggered, true);
+      assert.strictEqual(r2.respawnSnapshot.phase, 1);
+      assert.deepStrictEqual(
+        b._calls.settleResetGauge,
+        [false],
+        "triggerCourseReset fall during phase 3 must not double-settle",
+      );
+    }
+
+    // Case C: requestManualReset rejects when pendingReset is already latched (Slot 2 > Slot 3)
+    {
+      const ctrl = createKartHostStepController({ restoreFailurePolicy: "fail-closed" });
+      ctrl.configureCourse({
+        courseGraph: makeSampleRawGraph({ withWarp: false, withResetGate: false, z: 0 }),
+      });
+      const b = makeMockBackend();
+
+      ctrl.finishStep(
+        b,
+        { position: [0, 0, -50], timeMs: 16, grounded: false, finished: false, released: true },
+        { dtMs: 16 },
+      );
+      const mr = ctrl.requestManualReset(b, { released: true, hasFallbackPose: true });
+      assert.strictEqual(mr.triggered, false);
+      assert.strictEqual(mr.consumed, true);
+      assert.strictEqual(mr.reason, "pending-reset");
+      assert.deepStrictEqual(
+        b._calls.settleResetGauge,
+        [],
+        "blocked manual reset must not call settleResetGauge(true)",
+      );
+
+      const mrBypass = ctrl.requestManualReset(b, {
+        released: true,
+        hasFallbackPose: true,
+        bypassCooldown: true,
+        consumeIfBlocked: false,
+      });
+      assert.strictEqual(mrBypass.triggered, false);
+      assert.strictEqual(mrBypass.consumed, false);
+      assert.strictEqual(mrBypass.reason, "pending-reset");
+
+      const next = ctrl.beginStep(b, { released: true, dtMs: 16 });
+      assert.ok(next.events.some((e) => e.type === "respawn-triggered" && e.reason === "fall"));
+      assert.deepStrictEqual(b._calls.settleResetGauge, [false]);
+    }
+  }
+
+  console.log("PASS test-rekart-phys-host-step: all 11 contract & live-WASM sections passed");
 }
 
 main().catch((err) => {
