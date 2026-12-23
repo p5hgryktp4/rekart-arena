@@ -34,7 +34,7 @@ import {
   buildP5TournamentPlanFromDirectory,
   buildP5TournamentPlanFromKsvxFiles,
 } from "./p5-tournament-data.mjs";
-import { probeVideoSpec } from "./render-p5-opener.mjs";
+import { probeVideoSpec, resolveReusableOutroCachePath } from "./render-p5-opener.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,6 +84,7 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     posterOnly: false,
     skipPoster: false,
     includeOutro: true,
+    refreshOutro: false,
     chaptersOutPath: "",
     emitPlanPath: "",
     onlyCompositions: "",
@@ -146,6 +147,7 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if (a === "--poster-only") args.posterOnly = true;
     else if (a === "--no-poster") args.skipPoster = true;
     else if (a === "--no-outro") args.includeOutro = false;
+    else if (a === "--refresh-outro") args.refreshOutro = true;
     else if (a === "--chapters-out" && argv[i + 1]) {
       args.chaptersOutPath = argv[++i];
     } else if (a === "--emit-plan" && argv[i + 1]) {
@@ -537,9 +539,6 @@ export async function runTournamentCli(
       if (Array.isArray(ch.props?.topSeeds)) {
         allRigSpecs.push(...ch.props.topSeeds);
       }
-      if (ch.props?.heroRacer) {
-        allRigSpecs.push(ch.props.heroRacer);
-      }
     }
     await ensureKartDriverRenders(allRigSpecs);
   }
@@ -671,6 +670,20 @@ export async function runTournamentCli(
           });
           continue;
         }
+        const isEvergreenOutro = String(ch.compositionId || "").endsWith("BroadcastOutro");
+        const evergreenCachePath = isEvergreenOutro
+          ? resolveReusableOutroCachePath(ch.compositionId, ch.props)
+          : "";
+        if (isEvergreenOutro && !args.refreshOutro && fs.existsSync(evergreenCachePath)) {
+          console.log(
+            `[${tag}] [${renderedIdx}/${remotionChapters.length}] Reusing evergreen cached ${ch.compositionId} -> ${path.basename(evergreenCachePath)}`
+          );
+          stitchList.push({
+            videoPath: evergreenCachePath,
+            chapterTitle: ch.chapterTitle,
+          });
+          continue;
+        }
         const comp = await selectComposition({
           serveUrl,
           id: ch.compositionId,
@@ -699,6 +712,10 @@ export async function runTournamentCli(
             : { concurrency: "75%" }),
           chromiumOptions,
         });
+        if (isEvergreenOutro && evergreenCachePath) {
+          fs.mkdirSync(path.dirname(evergreenCachePath), { recursive: true });
+          fs.copyFileSync(segMp4, evergreenCachePath);
+        }
 
         stitchList.push({
           videoPath: segMp4,
@@ -791,7 +808,6 @@ export async function packageArenaBattleBroadcast({
     if (Array.isArray(ch.props?.racers)) allRigSpecs.push(...ch.props.racers);
     if (Array.isArray(ch.props?.standings)) allRigSpecs.push(...ch.props.standings);
     if (Array.isArray(ch.props?.topSeeds)) allRigSpecs.push(...ch.props.topSeeds);
-    if (ch.props?.heroRacer) allRigSpecs.push(ch.props.heroRacer);
   }
   await ensureKartDriverRenders(allRigSpecs);
 
@@ -830,6 +846,17 @@ export async function packageArenaBattleBroadcast({
 
       for (const ch of plan.chapters) {
         if (ch.kind !== "remotion") continue;
+        const isEvergreenOutro = String(ch.compositionId || "").endsWith("BroadcastOutro");
+        const evergreenCachePath = isEvergreenOutro
+          ? resolveReusableOutroCachePath(ch.compositionId, ch.props)
+          : "";
+        if (isEvergreenOutro && fs.existsSync(evergreenCachePath)) {
+          renderedRemotionById.set(ch.id, {
+            videoPath: evergreenCachePath,
+            chapterTitle: ch.chapterTitle,
+          });
+          continue;
+        }
         const segMp4 = path.join(workDir, `${ch.id}.mp4`);
         const comp = await selectComposition({
           serveUrl,
@@ -853,6 +880,10 @@ export async function packageArenaBattleBroadcast({
             : { concurrency: "75%" }),
           chromiumOptions,
         });
+        if (isEvergreenOutro && evergreenCachePath) {
+          fs.mkdirSync(path.dirname(evergreenCachePath), { recursive: true });
+          fs.copyFileSync(segMp4, evergreenCachePath);
+        }
         renderedRemotionById.set(ch.id, { videoPath: segMp4, chapterTitle: ch.chapterTitle });
       }
     } finally {
@@ -868,11 +899,23 @@ export async function packageArenaBattleBroadcast({
       }
       if (outPosterWebp) {
         fs.mkdirSync(path.dirname(path.resolve(outPosterWebp)), { recursive: true });
-        execFileSync(
-          ffmpegBin,
-          ["-y", "-i", posterPng, "-c:v", "libwebp", "-quality", "88", path.resolve(outPosterWebp)],
-          { stdio: "ignore" }
-        );
+        try {
+          execFileSync(
+            ffmpegBin,
+            ["-y", "-i", posterPng, "-c:v", "libwebp", "-quality", "88", path.resolve(outPosterWebp)],
+            { stdio: "ignore" }
+          );
+        } catch {
+          try {
+            const cwebpBin = resolveBin("cwebp");
+            execFileSync(cwebpBin, ["-q", "88", posterPng, "-o", path.resolve(outPosterWebp)], {
+              stdio: "ignore",
+            });
+          } catch {
+            // Optional webp poster: clean partial output and keep JPG poster
+            try { fs.rmSync(path.resolve(outPosterWebp), { force: true }); } catch {}
+          }
+        }
       }
     }
 
