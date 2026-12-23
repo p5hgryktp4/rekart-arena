@@ -27,6 +27,7 @@ import {
   resolveKsvxDocAppearances,
 } from "./generate-kart-driver-renders.mjs";
 import {
+  buildBroadcastOutroProps,
   buildDefaultFormatRules,
   buildP5OpenerProps,
   detectSelfPlayKsvxCars,
@@ -539,7 +540,32 @@ export function resolvePipelineCompositionIds(style = "p5") {
     heatIntro: `${prefix}TournamentHeatIntro`,
     advancement: `${prefix}TournamentAdvancement`,
     podium: `${prefix}TournamentPodium`,
+    outro: `${prefix}BroadcastOutro`,
   };
+}
+
+function pickChampionHeroRacer(standings, gridRacers) {
+  const topStanding = Array.isArray(standings) && standings.length > 0 ? standings[0] : null;
+  const racers = Array.isArray(gridRacers) ? gridRacers : [];
+  if (!topStanding) return racers[0] || undefined;
+  const matched =
+    racers.find((r) => r.name === topStanding.name) ||
+    racers.find((r) => r.slot === topStanding.slot) ||
+    racers[0];
+  if (!matched) return undefined;
+  return {
+    ...matched,
+    ...(topStanding.rigImageSrc ? { rigImageSrc: topStanding.rigImageSrc } : {}),
+    ...(topStanding.driverId ? { driverId: topStanding.driverId } : {}),
+    ...(topStanding.driverName ? { driverName: topStanding.driverName } : {}),
+    ...(topStanding.officialColorId ? { officialColorId: topStanding.officialColorId } : {}),
+  };
+}
+
+function outroChapterTitleForLocale(locale = "zh") {
+  if (locale === "en") return "Official Website & How to Join";
+  if (locale === "ko") return "공식 웹사이트 안내 및 참가 초대";
+  return "片尾 · 官网观赛与参赛邀请";
 }
 
 export function buildP5TournamentPlan(rawInput = {}, options = {}) {
@@ -550,6 +576,7 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
   const compIds = resolvePipelineCompositionIds(style);
   const baseDir = options.baseDir ? path.resolve(options.baseDir) : process.cwd();
   const locale = normalizeLocale(options.locale || rawInput.locale || "zh") || "zh";
+  const includeOutro = options.includeOutro !== false && rawInput.includeOutro !== false;
 
   const baseOpener = buildP5OpenerProps(
     {
@@ -809,6 +836,26 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
             : "总冠军加冕与完赛总榜",
       props: podiumProps,
     });
+    if (includeOutro) {
+      chapters.push({
+        id: "04-outro",
+        kind: "remotion",
+        compositionId: compIds.outro,
+        chapterTitle: outroChapterTitleForLocale(locale),
+        props: buildBroadcastOutroProps(
+          {
+            ...openerProps,
+            outro: rawInput.outro,
+          },
+          {
+            ...options,
+            style,
+            locale,
+            heroRacer: pickChampionHeroRacer(standings, gridRacers),
+          }
+        ),
+      });
+    }
 
     return {
       schema:
@@ -991,6 +1038,27 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         video: baseOpener.video,
       },
     });
+    if (includeOutro) {
+      chapters.push({
+        id: `${String(totalMatches).padStart(2, "0")}d-outro`,
+        kind: "remotion",
+        compositionId: compIds.outro,
+        chapterTitle: outroChapterTitleForLocale(locale),
+        props: buildBroadcastOutroProps(
+          {
+            ...openerProps,
+            track: lastTrack,
+            outro: rawInput.outro,
+          },
+          {
+            ...options,
+            style,
+            locale,
+            heroRacer: pickChampionHeroRacer(lastStandings, heroRacers),
+          }
+        ),
+      });
+    }
 
     return {
       schema:
@@ -1684,6 +1752,30 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         : "总冠军加冕与终局荣誉榜",
     props: podiumProps,
   });
+  if (includeOutro) {
+    chapters.push({
+      id: `${finalMatchTag}d-outro`,
+      kind: "remotion",
+      compositionId: compIds.outro,
+      chapterTitle: outroChapterTitleForLocale(locale),
+      props: buildBroadcastOutroProps(
+        {
+          ...baseOpener,
+          locale,
+          event: eventInfo,
+          track: finalTrack,
+          racers: finalGridRacers,
+          outro: rawInput.outro,
+        },
+        {
+          ...options,
+          style,
+          locale,
+          heroRacer: pickChampionHeroRacer(finalStandings, finalGridRacers),
+        }
+      ),
+    });
+  }
 
   return {
     schema:

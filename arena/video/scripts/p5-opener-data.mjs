@@ -24,6 +24,7 @@ import {
   ARENA_PHYSICS_STEP_HZ,
   ARENA_PHYSICS_STEP_MS,
   MAX_ACTIVE_BATTLE_POOL,
+  STAR_INVITATIONAL_DELAY_DAYS,
 } from "../../portal/portal-data.js";
 import { getLocaleBundle, normalizeLocale } from "../../portal/i18n.js";
 import {
@@ -1226,4 +1227,245 @@ export function buildP5OpenerPropsFromKsvx(ksvxPathOrBuffer, options = {}) {
     },
     options
   );
+}
+
+function ensureHttpsSiteUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "https://arena.rekart.racing";
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^http:\/\//i, "https://");
+  }
+  return `https://${trimmed.replace(/^\/+/, "")}`;
+}
+
+/**
+ * Build localized 5.5s Broadcast Outro props (`P5BroadcastOutroProps`) grounded in
+ * `arena/portal/portal-data.js` (`MAX_ACTIVE_BATTLE_POOL`, `STAR_INVITATIONAL_DELAY_DAYS`).
+ */
+export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
+  const isResolvedOpener =
+    Boolean(baseOpenerOrInput?.event) &&
+    Boolean(baseOpenerOrInput?.audio) &&
+    Boolean(baseOpenerOrInput?.video);
+  const base = isResolvedOpener
+    ? baseOpenerOrInput
+    : buildP5OpenerProps(baseOpenerOrInput, options);
+  const loc = normalizeLocale(options.locale || base.locale || "zh") || "zh";
+  const event = {
+    ...base.event,
+    siteUrl: ensureHttpsSiteUrl(options.siteUrl ?? base.event?.siteUrl),
+  };
+
+  const rawHero =
+    options.heroRacer ||
+    baseOpenerOrInput?.heroRacer ||
+    (Array.isArray(base.racers) && base.racers.length > 0 ? base.racers[0] : null) || {
+      slot: 1,
+      name: "veloce_rl",
+      division: "AI",
+      kartId: "whiteknightxun",
+      kart: formatKartDisplayName("whiteknightxun"),
+      stepLabel: "8ms",
+      tier: "challenger",
+      tierLabel: loc === "en" ? "Challenger" : loc === "ko" ? "챌린저" : "王者",
+      tierColor: "#f59e0b",
+      statPrimary: "1768 PTS",
+      highlight: true,
+    };
+
+  const enrichedHero = rawHero.rigImageSrc
+    ? rawHero
+    : enrichRacersWithArenaAppearances([rawHero], {
+        locale: loc,
+        trackId: base.track?.id || "village_R01",
+      })[0];
+
+  const rawOutro = baseOpenerOrInput?.outro || {};
+  const durationSec =
+    Number.isFinite(Number(options.outroDurationSec ?? rawOutro.durationSec)) &&
+    Number(options.outroDurationSec ?? rawOutro.durationSec) > 1.5
+      ? Number(options.outroDurationSec ?? rawOutro.durationSec)
+      : 5.5;
+
+  if (loc === "en") {
+    return {
+      locale: "en",
+      event,
+      seasonBadge: rawOutro.seasonBadge || "OPEN ONGOING SEASON LIVE",
+      cadenceBadge:
+        rawOutro.cadenceBadge || "MONTHLY STANDINGS ARCHIVE · 24:00 (UTC+8)",
+      eyebrow: rawOutro.eyebrow || "NEXT RACE · DAILY MATCHES & OPEN ENTRY",
+      headlineLine1: rawOutro.headlineLine1 || "New Battles Every Day,",
+      headlineLine2: rawOutro.headlineLine2 || "Your Grid Slot Awaits",
+      lead:
+        rawOutro.lead ||
+        "Watch daily 3D multi-angle replays on the official portal, register in 10 seconds for Human vs AI, or train your own racing AI for free.",
+      siteLabel: rawOutro.siteLabel || "OFFICIAL PORTAL",
+      siteStatusBadge: rawOutro.siteStatusBadge || "FREE ENTRY & 3D REPLAYS",
+      qrBadge: rawOutro.qrBadge || "SCAN TO VISIT",
+      qrTitle: rawOutro.qrTitle || "Open Official Portal",
+      qrPoints: Array.isArray(rawOutro.qrPoints) && rawOutro.qrPoints.length > 0
+        ? rawOutro.qrPoints
+        : [
+            "Watch live rankings & 3D replays",
+            "Copy AI prompt & race in 10 min",
+            "10s sign-up for Human vs AI",
+          ],
+      cards:
+        Array.isArray(rawOutro.cards) && rawOutro.cards.length === 3
+          ? rawOutro.cards
+          : [
+              {
+                code: "01",
+                badge: "DAILY 20:00 (UTC+8)",
+                title: "Daily Battles & 3D Replays",
+                detail: `Whenever new models enter the ${MAX_ACTIVE_BATTLE_POOL}-slot battle pool, four automated rounds run at 20:00 (UTC+8) with daily web 3D replays across 141 circuits.`,
+                footnote: "Auto-follow & champion chase cameras",
+                accent: "cobalt",
+              },
+              {
+                code: "02",
+                badge: "FREE ENTRY · LAPTOP READY",
+                title: "AI Model League · 10-Min Start",
+                detail:
+                  "Rule bots, imitation learning, and reinforcement learning are all welcome; copy the portal prompt into your local AI coding assistant to launch in ten minutes.",
+                footnote: "Instant scoring or encrypted upload",
+                accent: "emerald",
+              },
+              {
+                code: "03",
+                badge: "ZERO CODE · 10S SIGN-UP",
+                title: "Star Invitational · Human vs AI",
+                detail: `No coding required—join the live online Human vs AI showdown on Day ${STAR_INVITATIONAL_DELAY_DAYS} against top real-time AI models across every decision cadence.`,
+                footnote: "Race yourself or invite your favorite streamer",
+                accent: "vermilion",
+              },
+            ],
+      heroRacer: enrichedHero,
+      durationSec,
+      audio: base.audio,
+      video: base.video,
+    };
+  }
+
+  if (loc === "ko") {
+    return {
+      locale: "ko",
+      event,
+      seasonBadge: rawOutro.seasonBadge || "상시 오픈 시즌 진행 중",
+      cadenceBadge:
+        rawOutro.cadenceBadge || "매월 말일 24:00 (UTC+8) 순위 확정 및 아카이브",
+      eyebrow: rawOutro.eyebrow || "NEXT RACE · 매일 펼쳐지는 레이스",
+      headlineLine1: rawOutro.headlineLine1 || "매일 펼쳐지는 명승부,",
+      headlineLine2: rawOutro.headlineLine2 || "다음 그리드의 주인공은 당신",
+      lead:
+        rawOutro.lead ||
+        "공식 웹사이트에서 매일 업데이트되는 하이라이트와 웹 3D 리플레이를 무료로 감상하고 인간 대 AI 대결이나 AI 모델 리그에 바로 도전하세요.",
+      siteLabel: rawOutro.siteLabel || "공식 웹사이트",
+      siteStatusBadge: rawOutro.siteStatusBadge || "무료 참가 & 3D 리플레이",
+      qrBadge: rawOutro.qrBadge || "SCAN TO VISIT",
+      qrTitle: rawOutro.qrTitle || "QR 스캔으로 바로 이동",
+      qrPoints: Array.isArray(rawOutro.qrPoints) && rawOutro.qrPoints.length > 0
+        ? rawOutro.qrPoints
+        : [
+            "실시간 순위표 및 3D 리플레이",
+            "프롬프트 복사로 10분 만에 출전",
+            "10초 신청 인간 vs AI 대결",
+          ],
+      cards:
+        Array.isArray(rawOutro.cards) && rawOutro.cards.length === 3
+          ? rawOutro.cards
+          : [
+              {
+                code: "01",
+                badge: "매일 20:00 (UTC+8)",
+                title: "상시 대결 · 데일리 리플레이",
+                detail: `${MAX_ACTIVE_BATTLE_POOL}강 배틀 풀에 신규 모델이 합류하면 매일 20:00에 4라운드 대결이 자동 진행되며 141개 트랙 웹 3D 리플레이가 공개됩니다.`,
+                footnote: "자동 추적 및 챔피언 시점 자유 전환",
+                accent: "cobalt",
+              },
+              {
+                code: "02",
+                badge: "무료 참가 · 일반 PC 가능",
+                title: "AI 모델 리그 · 10분 첫 주행",
+                detail:
+                  "규칙 스크립트부터 모방학습과 강화학습까지 모두 허용되며 공식 프롬프트를 로컬 AI 코딩 도우미에 붙여넣어 10분 만에 첫 차량을 완주시킬 수 있습니다.",
+                footnote: "즉시 채점 또는 암호화 제출 지원",
+                accent: "emerald",
+              },
+              {
+                code: "03",
+                badge: "코딩 불필요 · 10초 신청",
+                title: "스타 인비테이셔널 · 인간 vs AI",
+                detail: `코딩 없이도 직접 출전할 수 있으며 개막 ${STAR_INVITATIONAL_DELAY_DAYS}일차에 각 결정 주기 최강 실시간 AI와 온라인 정면 승부를 펼칩니다.`,
+                footnote: "직접 출전하거나 좋아하는 스트리머에게 공유",
+                accent: "vermilion",
+              },
+            ],
+      heroRacer: enrichedHero,
+      durationSec,
+      audio: base.audio,
+      video: base.video,
+    };
+  }
+
+  return {
+    locale: "zh",
+    event,
+    seasonBadge: rawOutro.seasonBadge || "常驻开放赛季进行中",
+    cadenceBadge:
+      rawOutro.cadenceBadge || "每月末 24:00 (UTC+8) 定榜存档",
+    eyebrow: rawOutro.eyebrow || "NEXT RACE · 精彩对决持续上演",
+    headlineLine1: rawOutro.headlineLine1 || "好戏每日上演，",
+    headlineLine2: rawOutro.headlineLine2 || "下一席等你发车",
+    lead:
+      rawOutro.lead ||
+      "前往官网免费观看每日高光与网页 3D 回放，零代码报名人机大战，或用普通电脑训练专属 AI 上榜。",
+    siteLabel: rawOutro.siteLabel || "赛事官网",
+    siteStatusBadge: rawOutro.siteStatusBadge || "免费参赛 & 在线观赛",
+    qrBadge: rawOutro.qrBadge || "SCAN TO VISIT",
+    qrTitle: rawOutro.qrTitle || "扫码直达官网",
+    qrPoints:
+      Array.isArray(rawOutro.qrPoints) && rawOutro.qrPoints.length > 0
+        ? rawOutro.qrPoints
+        : [
+            "看实时榜单与 3D 回放",
+            "复制提示词 10 分钟训车",
+            "10 秒匿名报名人机大战",
+          ],
+    cards:
+      Array.isArray(rawOutro.cards) && rawOutro.cards.length === 3
+        ? rawOutro.cards
+        : [
+            {
+              code: "01",
+              badge: "每日 20:00 (UTC+8)",
+              title: "常驻开战 · 每日回放",
+              detail: `${MAX_ACTIVE_BATTLE_POOL} 强对抗席位有新模型入池即于每日 20:00 连打四轮，官网每日更新高光对局与 141 图网页 3D 多视角回放。`,
+              footnote: "追尾自动跟拍 & 冠军视角自由切换",
+              accent: "cobalt",
+            },
+            {
+              code: "02",
+              badge: "免费参赛 · 普通电脑可跑",
+              title: "AI 模型赛 · 10 分钟起步",
+              detail:
+                "规则脚本、模仿学习或强化学习均不限；复制官网现成提示词交给本地 AI 助手，十分钟跑通第一辆参赛车。",
+              footnote: "支持即时出分或硬件加密保护 · 随时销毁",
+              accent: "emerald",
+            },
+            {
+              code: "03",
+              badge: "无需编程 · 10 秒报名",
+              title: "明星邀请赛 · 人机大战",
+              detail: `不会写代码也能亲自上场，开赛第 ${STAR_INVITATIONAL_DELAY_DAYS} 天举办线上实时人机对决，与人类级至超人级最强 AI 同场较量。`,
+              footnote: "欢迎报名上阵，或分享给喜欢的主播踢馆",
+              accent: "vermilion",
+            },
+          ],
+    heroRacer: enrichedHero,
+    durationSec,
+    audio: base.audio,
+    video: base.video,
+  };
 }

@@ -21,8 +21,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  DEFAULT_BROADCAST_OUTRO_PROPS,
   DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS,
   computeHeatIntroTimeline,
+  computeOutroTimeline,
 } from "../src/p5/tournament-types.ts";
 import {
   DEFAULT_P5_OPENER_PROPS,
@@ -30,6 +32,10 @@ import {
   computeP5CountdownStepFrames,
   computeP5Timeline,
 } from "../src/p5/types.ts";
+import {
+  encodeQrMatrix,
+  verifyAndDecodeQrMatrix,
+} from "../src/utils/qrCode.ts";
 import {
   ensureArenaAudioAssets,
   synthesizeArenaCountdownSfx,
@@ -44,6 +50,7 @@ import {
   renderP5TrackMinimap,
 } from "./generate-p5-track-minimaps.mjs";
 import {
+  buildBroadcastOutroProps,
   buildP5OpenerProps,
   buildP5OpenerPropsFromKsvx,
   formatKartDisplayName,
@@ -474,10 +481,13 @@ function testAdaptiveTournamentPipeline() {
     const raceChapters = scannedPlan.chapters.filter((c) => c.kind === "race_video");
     assert.equal(raceChapters.length, 5);
     assert.ok(raceChapters.every((c) => c.ksvxPath && c.ksvxPath.endsWith(".ksvx")));
-    const podium = scannedPlan.chapters[scannedPlan.chapters.length - 1];
+    const podium = scannedPlan.chapters[scannedPlan.chapters.length - 2];
     assert.equal(podium.compositionId, "P5TournamentPodium");
     assert.equal(podium.props.standings[0].name, finalOrder[0].name);
     assert.equal(podium.props.standings[0].originBadge, "D组 #2");
+    const outro = scannedPlan.chapters[scannedPlan.chapters.length - 1];
+    assert.equal(outro.compositionId, "P5BroadcastOutro");
+    assert.equal(outro.props.heroRacer.name, finalOrder[0].name);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -635,8 +645,12 @@ function testArenaOfficialPipeline() {
     4
   );
   assert.equal(
-    arenaPlan32.chapters[arenaPlan32.chapters.length - 1].compositionId,
+    arenaPlan32.chapters[arenaPlan32.chapters.length - 2].compositionId,
     "ArenaTournamentPodium"
+  );
+  assert.equal(
+    arenaPlan32.chapters[arenaPlan32.chapters.length - 1].compositionId,
+    "ArenaBroadcastOutro"
   );
 
   const cliArenaDefault = parseP5CliArgs([], { defaultStyle: "arena" });
@@ -872,6 +886,88 @@ function testSoloEntrantPipeline() {
   );
 }
 
+function testBroadcastOutroAndQrCode() {
+  // 1. ISO/IEC 18004 QR Code Matrix Encoder + Reed-Solomon GF(256) syndrome & BCH verifier
+  const siteUrl = "https://arena.rekart.racing";
+  const qrMat = encodeQrMatrix(siteUrl);
+  assert.equal(qrMat.length, 29, "Expected Version 3 (29x29) QR matrix for official site URL");
+  const decoded = verifyAndDecodeQrMatrix(qrMat);
+  assert.equal(decoded.version, 3);
+  assert.equal(decoded.ecIndicator, 0); // Level M = 0b00
+  assert.equal(decoded.text, siteUrl);
+
+  const repoUrl = "https://github.com/p5hgryktp4/rekart-arena";
+  const decodedRepo = verifyAndDecodeQrMatrix(encodeQrMatrix(repoUrl));
+  assert.equal(decodedRepo.text, repoUrl);
+  assert.ok(decodedRepo.version >= 3);
+
+  // 2. Outro timeline & trilingual props verification
+  const outroTl = computeOutroTimeline(DEFAULT_BROADCAST_OUTRO_PROPS);
+  assert.equal(outroTl.fps, 60);
+  assert.equal(outroTl.totalFrames, 330);
+  assert.equal(outroTl.totalSec, 5.5);
+
+  const zhOutro = buildBroadcastOutroProps(
+    { event: { siteUrl: "arena.rekart.racing" } },
+    { locale: "zh", style: "arena" }
+  );
+  assert.equal(zhOutro.event.siteUrl, "https://arena.rekart.racing");
+  assert.equal(zhOutro.cards.length, 3);
+  assert.ok(zhOutro.lead.endsWith("。"));
+  for (const card of zhOutro.cards) {
+    assert.ok(
+      !card.detail.includes(" · "),
+      `Expected fluent Chinese sentence in outro card detail: ${card.detail}`
+    );
+    assert.ok(
+      card.detail.endsWith("。"),
+      `Expected Chinese period in outro card detail: ${card.detail}`
+    );
+  }
+  assert.ok(zhOutro.heroRacer?.rigImageSrc && zhOutro.heroRacer?.driverName);
+
+  const enOutro = buildBroadcastOutroProps({}, { locale: "en", style: "arena" });
+  assert.equal(enOutro.locale, "en");
+  assert.equal(enOutro.event.siteUrl, "https://arena.rekart.racing");
+  assert.equal(enOutro.cards.length, 3);
+
+  const koOutro = buildBroadcastOutroProps({}, { locale: "ko", style: "p5" });
+  assert.equal(koOutro.locale, "ko");
+  assert.equal(koOutro.cards.length, 3);
+
+  // 3. Tournament outro toggle (`includeOutro: false` / `--no-outro`) & opener `--outro-only`
+  const preset32 = JSON.parse(
+    fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
+  );
+  const noOutroPlan = buildP5TournamentPlan(
+    { ...preset32, entrants: preset32.entrants.slice(0, 6) },
+    { style: "arena", includeOutro: false }
+  );
+  assert.equal(
+    noOutroPlan.chapters[noOutroPlan.chapters.length - 1].compositionId,
+    "ArenaTournamentPodium"
+  );
+
+  const openerOutroCli = parseP5CliArgs([
+    "--outro-only",
+    "--out",
+    "./out/arena-outro.mp4",
+    "--poster-out",
+    "./out/arena-outro-preview.png",
+  ], { defaultStyle: "arena" });
+  assert.equal(openerOutroCli.outroOnly, true);
+  assert.equal(openerOutroCli.includeOutro, true);
+  assert.equal(openerOutroCli.outPath, "./out/arena-outro.mp4");
+  assert.equal(openerOutroCli.posterOutPath, "./out/arena-outro-preview.png");
+
+  const noOutroTourneyCli = parseP5TournamentCliArgs(["--no-outro", "--style", "arena"]);
+  assert.equal(noOutroTourneyCli.includeOutro, false);
+
+  console.log(
+    "  [PASS] 5.5s Broadcast Outro (Arena & P5), ISO/IEC 18004 QR Reed-Solomon round-trip decode & CLI outro flags"
+  );
+}
+
 function main() {
   console.log("Running Persona 5 & Official Arena Race Opener / Tournament test suite...");
   testWavSynthesis();
@@ -884,6 +980,7 @@ function main() {
   testAdaptiveTournamentPipeline();
   testArenaOfficialPipeline();
   testSoloEntrantPipeline();
+  testBroadcastOutroAndQrCode();
   console.log("PASS p5 + arena opener & tournament tests");
 }
 

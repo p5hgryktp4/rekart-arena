@@ -612,3 +612,113 @@ export const DEFAULT_TOURNAMENT_PODIUM_PROPS: P5TournamentPodiumProps = {
   audio: DEFAULT_P5_OPENER_PROPS.audio,
   video: DEFAULT_P5_OPENER_PROPS.video,
 };
+
+export interface P5BroadcastOutroCardItem {
+  code: string;
+  badge: string;
+  title: string;
+  detail: string;
+  footnote: string;
+  accent?: "cobalt" | "emerald" | "vermilion";
+}
+
+export interface P5BroadcastOutroProps {
+  locale: P5Locale;
+  event: P5EventInfo;
+  seasonBadge: string;
+  cadenceBadge: string;
+  eyebrow: string;
+  headlineLine1: string;
+  headlineLine2: string;
+  lead: string;
+  siteLabel: string;
+  siteStatusBadge: string;
+  qrBadge: string;
+  qrTitle: string;
+  qrPoints: string[];
+  cards: P5BroadcastOutroCardItem[];
+  heroRacer?: P5RacerItem;
+  durationSec?: number;
+  audio: P5AudioConfig;
+  video: P5VideoConfig;
+}
+
+export function computeOutroTimeline(props: P5BroadcastOutroProps) {
+  const video = props?.video || DEFAULT_P5_OPENER_PROPS.video;
+  const fps = Math.max(24, Math.min(120, Math.round(Number(video.fps) || 60)));
+  const width = Math.max(640, Math.round(Number(video.width) || 1920));
+  const height = Math.max(360, Math.round(Number(video.height) || 1080));
+  const sec =
+    Number.isFinite(Number(props?.durationSec)) && Number(props?.durationSec) > 1.5
+      ? Number(props.durationSec)
+      : 5.5;
+  const totalFrames = Math.round(sec * fps);
+
+  return {
+    fps,
+    width,
+    height,
+    totalFrames,
+    totalSec: Number((totalFrames / fps).toFixed(3)),
+  };
+}
+
+export const DEFAULT_BROADCAST_OUTRO_PROPS: P5BroadcastOutroProps = {
+  locale: "zh",
+  event: DEFAULT_P5_OPENER_PROPS.event,
+  seasonBadge: "常驻开放赛季进行中",
+  cadenceBadge: "每月末 24:00 (UTC+8) 定榜存档",
+  eyebrow: "NEXT RACE · 精彩对决持续上演",
+  headlineLine1: "好戏每日上演，",
+  headlineLine2: "下一席等你发车",
+  lead:
+    "前往官网免费观看每日高光与网页 3D 回放，零代码报名人机大战，或用普通电脑训练专属 AI 上榜。",
+  siteLabel: "赛事官网",
+  siteStatusBadge: "免费参赛 & 在线观赛",
+  qrBadge: "SCAN TO VISIT",
+  qrTitle: "扫码直达官网",
+  qrPoints: [
+    "看实时榜单与 3D 回放",
+    "复制提示词 10 分钟训车",
+    "10 秒匿名报名人机大战",
+  ],
+  cards: [
+    {
+      code: "01",
+      badge: "每日 20:00 (UTC+8)",
+      title: "常驻开战 · 每日回放",
+      detail:
+        "32 强对抗席位有新模型入池即于每日 20:00 连打四轮，官网每日更新高光对局与 141 图网页 3D 多视角回放。",
+      footnote: "追尾自动跟拍 & 冠军视角自由切换",
+      accent: "cobalt",
+    },
+    {
+      code: "02",
+      badge: "免费参赛 · 普通电脑可跑",
+      title: "AI 模型赛 · 10 分钟起步",
+      detail:
+        "规则脚本、模仿学习或强化学习均不限；复制官网现成提示词交给本地 AI 助手，十分钟跑通第一辆参赛车。",
+      footnote: "支持即时出分或硬件加密保护 · 随时销毁",
+      accent: "emerald",
+    },
+    {
+      code: "03",
+      badge: "无需编程 · 10 秒报名",
+      title: "明星邀请赛 · 人机大战",
+      detail:
+        "不会写代码也能亲自上场，开赛第 60 天举办线上实时人机对决，与人类级至超人级最强 AI 同场较量。",
+      footnote: "欢迎报名上阵，或分享给喜欢的主播踢馆",
+      accent: "vermilion",
+    },
+  ],
+  heroRacer: {
+    ...DEFAULT_P5_OPENER_PROPS.racers[0],
+    driverId: "uni",
+    driverName: "小乖",
+    officialColorId: 2,
+    rigImageSrc: "renders/rigs/whiteknightxun__uni__c2.png",
+  },
+  durationSec: 5.5,
+  audio: DEFAULT_P5_OPENER_PROPS.audio,
+  video: DEFAULT_P5_OPENER_PROPS.video,
+};
