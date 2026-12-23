@@ -13,14 +13,21 @@ import { P5EventInfo, P5_COLORS, P5_FONTS } from "../types";
  * used across per-heat intros, post-heat advancement boards, and the grand podium.
  */
 export const TournamentHeaderBar: React.FC<{
-  event: P5EventInfo;
+  event: Pick<P5EventInfo, "brandName"> & Partial<P5EventInfo>;
   stageBadge: string;
   subBadge?: string;
   progressNodes?: P5TournamentProgressNode[];
-}> = ({ event, stageBadge, subBadge, progressNodes = [] }) => {
+  hideDateChip?: boolean;
+}> = ({
+  event,
+  stageBadge,
+  subBadge,
+  progressNodes = [],
+  hideDateChip = false,
+}) => {
   const frame = useCurrentFrame();
   const brandName = event.brandName || "REKART ARENA";
-  const { month, day } = parseP5DateStamp(event.dateStamp);
+  const { month, day } = parseP5DateStamp(event.dateStamp || "01/01");
 
   return (
     <div
@@ -37,26 +44,28 @@ export const TournamentHeaderBar: React.FC<{
         pointerEvents: "none",
       }}
     >
-      {/* Left: REKART ARENA + Prominent Yellow Date Pill + Stage Ribbon */}
+      {/* Left: REKART ARENA + Optional Yellow Date Pill + Stage Ribbon */}
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
         <P5TournamentBrandPlaque brandName={brandName} size="sm" rotateDeg={-1.8} />
 
-        <div
-          style={{
-            backgroundColor: P5_COLORS.yellow,
-            color: P5_COLORS.ink,
-            border: `4px solid ${P5_COLORS.ink}`,
-            padding: "5px 16px",
-            fontFamily: P5_FONTS.display,
-            fontWeight: 900,
-            fontSize: 28,
-            lineHeight: 1,
-            transform: "skewX(-12deg)",
-            boxShadow: `6px 6px 0 ${P5_COLORS.crimsonBright}`,
-          }}
-        >
-          {month}/{day} · {event.dayOfWeek}
-        </div>
+        {!hideDateChip ? (
+          <div
+            style={{
+              backgroundColor: P5_COLORS.yellow,
+              color: P5_COLORS.ink,
+              border: `4px solid ${P5_COLORS.ink}`,
+              padding: "5px 16px",
+              fontFamily: P5_FONTS.display,
+              fontWeight: 900,
+              fontSize: 28,
+              lineHeight: 1,
+              transform: "skewX(-12deg)",
+              boxShadow: `6px 6px 0 ${P5_COLORS.crimsonBright}`,
+            }}
+          >
+            {month}/{day} · {event.dayOfWeek}
+          </div>
+        ) : null}
 
         <div
           style={{

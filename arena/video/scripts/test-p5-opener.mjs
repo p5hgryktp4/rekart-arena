@@ -60,7 +60,7 @@ import {
   buildP5TournamentPlan,
   buildP5TournamentPlanFromDirectory,
 } from "./p5-tournament-data.mjs";
-import { parseP5CliArgs } from "./render-p5-opener.mjs";
+import { parseP5CliArgs, resolveReusableOutroCachePath } from "./render-p5-opener.mjs";
 import { parseP5TournamentCliArgs } from "./render-p5-tournament.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -487,7 +487,8 @@ function testAdaptiveTournamentPipeline() {
     assert.equal(podium.props.standings[0].originBadge, "D组 #2");
     const outro = scannedPlan.chapters[scannedPlan.chapters.length - 1];
     assert.equal(outro.compositionId, "P5BroadcastOutro");
-    assert.equal(outro.props.heroRacer.name, finalOrder[0].name);
+    assert.equal("heroRacer" in outro.props, false);
+    assert.equal("event" in outro.props, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -901,17 +902,25 @@ function testBroadcastOutroAndQrCode() {
   assert.equal(decodedRepo.text, repoUrl);
   assert.ok(decodedRepo.version >= 3);
 
-  // 2. Outro timeline & trilingual props verification
+  // 2. Evergreen match-agnostic outro timeline, trilingual props & cross-match cache invariance
   const outroTl = computeOutroTimeline(DEFAULT_BROADCAST_OUTRO_PROPS);
   assert.equal(outroTl.fps, 60);
   assert.equal(outroTl.totalFrames, 330);
   assert.equal(outroTl.totalSec, 5.5);
 
   const zhOutro = buildBroadcastOutroProps(
-    { event: { siteUrl: "arena.rekart.racing" } },
+    {
+      event: { siteUrl: "arena.rekart.racing", dateStamp: "2026-12-23", dayOfWeek: "WED" },
+      track: { id: "village_R01" },
+      racers: [{ name: "veloce_rl", kartId: "whiteknightxun" }],
+    },
     { locale: "zh", style: "arena" }
   );
-  assert.equal(zhOutro.event.siteUrl, "https://arena.rekart.racing");
+  assert.equal(zhOutro.siteUrl, "https://arena.rekart.racing");
+  assert.equal(zhOutro.brandName, "REKART ARENA");
+  assert.equal("event" in zhOutro, false, "Evergreen outro props must not carry dynamic event dates");
+  assert.equal("heroRacer" in zhOutro, false, "Evergreen outro props must not carry dynamic character/kart rigs");
+  assert.equal("track" in zhOutro, false, "Evergreen outro props must not carry match track");
   assert.equal(zhOutro.cards.length, 3);
   assert.ok(zhOutro.lead.endsWith("。"));
   for (const card of zhOutro.cards) {
@@ -924,18 +933,40 @@ function testBroadcastOutroAndQrCode() {
       `Expected Chinese period in outro card detail: ${card.detail}`
     );
   }
-  assert.ok(zhOutro.heroRacer?.rigImageSrc && zhOutro.heroRacer?.driverName);
+
+  // Cross-match invariance: a different date, weekday, track, and roster produces identical outro props & cache path!
+  const zhOutroNextMonth = buildBroadcastOutroProps(
+    {
+      event: { siteUrl: "https://arena.rekart.racing", dateStamp: "2027-02-14", dayOfWeek: "SUN", timeOfDay: "21:30 UTC+8" },
+      track: { id: "northeu_R01" },
+      racers: [{ name: "OtherTeam", kartId: "plasmax_ext" }],
+    },
+    { locale: "zh", style: "arena" }
+  );
+  assert.deepEqual(zhOutro, zhOutroNextMonth);
+  assert.equal(
+    resolveReusableOutroCachePath("ArenaBroadcastOutro", zhOutro),
+    resolveReusableOutroCachePath("ArenaBroadcastOutro", zhOutroNextMonth)
+  );
+
+  // Verify ArenaBroadcastOutro.tsx & P5BroadcastOutro.tsx pass hideDateChip and omit heroRacer/rigImageSrc
+  const arenaOutroSrc = fs.readFileSync(path.join(VIDEO_ROOT, "src", "arena", "ArenaBroadcastOutro.tsx"), "utf8");
+  const p5OutroSrc = fs.readFileSync(path.join(VIDEO_ROOT, "src", "p5", "P5BroadcastOutro.tsx"), "utf8");
+  assert.ok(arenaOutroSrc.includes("hideDateChip"));
+  assert.ok(p5OutroSrc.includes("hideDateChip"));
+  assert.ok(!arenaOutroSrc.includes("heroRacer"));
+  assert.ok(!arenaOutroSrc.includes("rigImageSrc"));
 
   const enOutro = buildBroadcastOutroProps({}, { locale: "en", style: "arena" });
   assert.equal(enOutro.locale, "en");
-  assert.equal(enOutro.event.siteUrl, "https://arena.rekart.racing");
+  assert.equal(enOutro.siteUrl, "https://arena.rekart.racing");
   assert.equal(enOutro.cards.length, 3);
 
   const koOutro = buildBroadcastOutroProps({}, { locale: "ko", style: "p5" });
   assert.equal(koOutro.locale, "ko");
   assert.equal(koOutro.cards.length, 3);
 
-  // 3. Tournament outro toggle (`includeOutro: false` / `--no-outro`) & opener `--outro-only`
+  // 3. Tournament outro toggle (`includeOutro: false` / `--no-outro` / `--refresh-outro`) & opener `--outro-only`
   const preset32 = JSON.parse(
     fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
   );
@@ -950,21 +981,24 @@ function testBroadcastOutroAndQrCode() {
 
   const openerOutroCli = parseP5CliArgs([
     "--outro-only",
+    "--refresh-outro",
     "--out",
     "./out/arena-outro.mp4",
     "--poster-out",
     "./out/arena-outro-preview.png",
   ], { defaultStyle: "arena" });
   assert.equal(openerOutroCli.outroOnly, true);
+  assert.equal(openerOutroCli.refreshOutro, true);
   assert.equal(openerOutroCli.includeOutro, true);
   assert.equal(openerOutroCli.outPath, "./out/arena-outro.mp4");
   assert.equal(openerOutroCli.posterOutPath, "./out/arena-outro-preview.png");
 
-  const noOutroTourneyCli = parseP5TournamentCliArgs(["--no-outro", "--style", "arena"]);
+  const noOutroTourneyCli = parseP5TournamentCliArgs(["--no-outro", "--refresh-outro", "--style", "arena"]);
   assert.equal(noOutroTourneyCli.includeOutro, false);
+  assert.equal(noOutroTourneyCli.refreshOutro, true);
 
   console.log(
-    "  [PASS] 5.5s Broadcast Outro (Arena & P5), ISO/IEC 18004 QR Reed-Solomon round-trip decode & CLI outro flags"
+    "  [PASS] Evergreen reusable 5.5s Broadcast Outro (zero date/character fields, cross-match cache invariance) & ISO/IEC 18004 QR verification"
   );
 }
 

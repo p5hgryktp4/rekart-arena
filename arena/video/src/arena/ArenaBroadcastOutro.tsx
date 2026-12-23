@@ -2,7 +2,6 @@ import React from "react";
 import {
   AbsoluteFill,
   Audio,
-  Img,
   Sequence,
   interpolate,
   spring,
@@ -18,13 +17,11 @@ import { COLORS, FONTS, SPRING_POP, SPRING_SNAPPY } from "../theme";
 import { QrCodeSvg } from "../utils/qrCode";
 import {
   ARENA_SHADOWS,
-  ArenaDriverBadge,
   ArenaLaserWipeOverlay,
   ArenaStudioBackground,
   ArenaTopbar,
   ArenaVermilionDot,
   ensureHttpsUrl,
-  resolveArenaTierVisual,
 } from "./ArenaPrimitives";
 
 function resolveArenaBgmSrc(rawBgm?: string): string {
@@ -35,22 +32,26 @@ function resolveArenaBgmSrc(rawBgm?: string): string {
 }
 
 /**
- * Official ReKart Arena Website Style Broadcast Outro (`ArenaBroadcastOutro`, default `5.5s`).
+ * Evergreen Reusable Official ReKart Arena Website Style Broadcast Outro (`ArenaBroadcastOutro`, default `5.5s`).
  *
- * Promotes `https://arena.rekart.racing` with a genuine scannable ISO QR code, 3D seated-character
- * + painted-kart hero showcase, and 3 crisp spectator/competitor invitation cards grounded 100%
- * in `arena/portal/i18n.js` (`H7 Single truth`, `H9 Zero meaningless filler`).
+ * Intentionally omits match-specific dynamic fields (date, weekday, broadcast time, track, or character/kart rig)
+ * so the rendered 1080p60 MP4 can be reused identically across any match or tournament (`H7 Single truth`, `H9 Zero filler`).
  */
 export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
   rawProps
 ) => {
+  const legacyEvent = (rawProps as { event?: { brandName?: string; siteUrl?: string } })?.event;
   const props: P5BroadcastOutroProps = {
     ...DEFAULT_BROADCAST_OUTRO_PROPS,
     ...rawProps,
-    event: {
-      ...DEFAULT_BROADCAST_OUTRO_PROPS.event,
-      ...(rawProps?.event || {}),
-    },
+    brandName:
+      rawProps?.brandName ||
+      legacyEvent?.brandName ||
+      DEFAULT_BROADCAST_OUTRO_PROPS.brandName,
+    siteUrl:
+      rawProps?.siteUrl ||
+      legacyEvent?.siteUrl ||
+      DEFAULT_BROADCAST_OUTRO_PROPS.siteUrl,
     qrPoints:
       Array.isArray(rawProps?.qrPoints) && rawProps.qrPoints.length > 0
         ? rawProps.qrPoints
@@ -59,7 +60,6 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
       Array.isArray(rawProps?.cards) && rawProps.cards.length > 0
         ? rawProps.cards
         : DEFAULT_BROADCAST_OUTRO_PROPS.cards,
-    heroRacer: rawProps?.heroRacer || DEFAULT_BROADCAST_OUTRO_PROPS.heroRacer,
     audio: {
       ...DEFAULT_BROADCAST_OUTRO_PROPS.audio,
       ...(rawProps?.audio || {}),
@@ -78,9 +78,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
   const scaleY = height / 1080;
 
   const siteUrl = ensureHttpsUrl(
-    props.event.siteUrl !== undefined
-      ? props.event.siteUrl
-      : "https://arena.rekart.racing"
+    props.siteUrl || "https://arena.rekart.racing"
   );
 
   const heroIn = spring({
@@ -93,12 +91,6 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
     fps,
     config: SPRING_POP,
   });
-
-  const heroRacer = props.heroRacer;
-  const heroTierVis = resolveArenaTierVisual(
-    heroRacer?.tier,
-    heroRacer?.tierLabel
-  );
 
   const cardThemes = {
     cobalt: {
@@ -180,12 +172,13 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
       >
         <ArenaStudioBackground variant="ceramic" />
         <ArenaTopbar
-          event={props.event}
+          event={{ brandName: props.brandName, siteUrl }}
           stageBadge={props.seasonBadge}
           subBadge={props.cadenceBadge}
+          hideDateChip
         />
 
-        {/* Upper Band (`y = 108..524`, `height = 416px`): Left Hero + URL Console & Right Scannable QR Portal */}
+        {/* Upper Band (`y = 108..524`, `height = 416px`): Left Evergreen Hero + URL Console & Right Scannable QR Portal */}
         <div
           style={{
             position: "absolute",
@@ -208,7 +201,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
               border: `1.5px solid ${COLORS.ruleStrong}`,
               borderTop: `6px solid ${COLORS.cobalt}`,
               boxShadow: ARENA_SHADOWS.card,
-              padding: "26px 38px 26px 40px",
+              padding: "28px 42px",
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
@@ -220,131 +213,68 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
               ).toFixed(1)}px)`,
             }}
           >
-            {/* Upper Row: Headline & Lead on Left + 3D Seated-Character & Kart Studio Portrait on Right */}
-            <div
-              style={{
-                flex: 1,
-                minHeight: 0,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 22,
-              }}
-            >
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div
+            <div>
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: "6px 18px",
+                  backgroundColor: COLORS.cobaltSoft,
+                  border: `1.5px solid ${COLORS.cobaltBorder}`,
+                  color: COLORS.cobalt,
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 20,
+                  letterSpacing: "0.02em",
+                }}
+              >
+                <span
                   style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 10,
-                    padding: "6px 18px",
-                    backgroundColor: COLORS.cobaltSoft,
-                    border: `1.5px solid ${COLORS.cobaltBorder}`,
-                    color: COLORS.cobalt,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 900,
-                    fontSize: 20,
-                    letterSpacing: "0.02em",
+                    width: 9,
+                    height: 9,
+                    borderRadius: "50%",
+                    backgroundColor: COLORS.vermilion,
                   }}
-                >
-                  <span
-                    style={{
-                      width: 9,
-                      height: 9,
-                      borderRadius: "50%",
-                      backgroundColor: COLORS.vermilion,
-                    }}
-                  />
-                  {props.eyebrow}
-                </div>
+                />
+                {props.eyebrow}
+              </div>
 
-                <div
-                  style={{
-                    marginTop: 14,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 900,
-                    fontSize: 66,
-                    lineHeight: 1.08,
-                    letterSpacing: "-0.03em",
-                    color: COLORS.ink,
-                  }}
-                >
-                  <div>{props.headlineLine1}</div>
-                  <div>
-                    {props.headlineLine2}
-                    <ArenaVermilionDot size={20} />
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    marginTop: 14,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 700,
-                    fontSize: 23,
-                    lineHeight: 1.46,
-                    color: COLORS.inkBody,
-                  }}
-                >
-                  {props.lead}
+              <div
+                style={{
+                  marginTop: 14,
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 74,
+                  lineHeight: 1.07,
+                  letterSpacing: "-0.03em",
+                  color: COLORS.ink,
+                }}
+              >
+                <div>{props.headlineLine1}</div>
+                <div>
+                  {props.headlineLine2}
+                  <ArenaVermilionDot size={22} />
                 </div>
               </div>
 
-              {/* 3D Character + Painted-Kart Studio Render Accent (`width = 388px`) */}
-              {heroRacer ? (
-                <div
-                  style={{
-                    width: 388,
-                    height: 266,
-                    flexShrink: 0,
-                    position: "relative",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    background: `radial-gradient(ellipse 76% 68% at 52% 58%, ${heroTierVis.glow}, rgba(238, 243, 251, 0.65) 60%, rgba(255, 255, 255, 0) 100%)`,
-                  }}
-                >
-                  <div
-                    style={{
-                      position: "absolute",
-                      bottom: 10,
-                      left: "12%",
-                      right: "12%",
-                      height: 28,
-                      borderRadius: "50%",
-                      background:
-                        "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.25) 0%, rgba(5, 9, 20, 0.08) 54%, rgba(5, 9, 20, 0) 78%)",
-                    }}
-                  />
-                  {heroRacer.rigImageSrc ? (
-                    <Img
-                      src={resolveAssetSrc(heroRacer.rigImageSrc)}
-                      style={{
-                        width: "96%",
-                        height: "96%",
-                        objectFit: "contain",
-                        position: "relative",
-                        zIndex: 2,
-                        filter: "drop-shadow(0 14px 18px rgba(5, 9, 20, 0.20))",
-                      }}
-                    />
-                  ) : (
-                    <ArenaDriverBadge
-                      seed={heroRacer.name}
-                      slot={1}
-                      division={heroRacer.division}
-                      accentColor={heroTierVis.accent}
-                      size={168}
-                    />
-                  )}
-                </div>
-              ) : null}
+              <div
+                style={{
+                  marginTop: 14,
+                  fontFamily: FONTS.sans,
+                  fontWeight: 700,
+                  fontSize: 25,
+                  lineHeight: 1.44,
+                  color: COLORS.inkBody,
+                }}
+              >
+                {props.lead}
+              </div>
             </div>
 
             {/* Bottom Prominent Official Website URL Console Bar (`https://arena.rekart.racing`) */}
             <div
               style={{
-                marginTop: 14,
                 display: "flex",
                 alignItems: "stretch",
                 boxShadow: ARENA_SHADOWS.card,
@@ -356,10 +286,10 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                   alignItems: "center",
                   backgroundColor: COLORS.cobalt,
                   color: "#FFFFFF",
-                  padding: "14px 26px",
+                  padding: "15px 28px",
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 24,
+                  fontSize: 25,
                   letterSpacing: "0.02em",
                   flexShrink: 0,
                 }}
@@ -374,7 +304,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                   alignItems: "center",
                   justifyContent: "space-between",
                   backgroundColor: COLORS.obsidian,
-                  padding: "14px 28px",
+                  padding: "15px 30px",
                   gap: 18,
                 }}
               >
@@ -382,7 +312,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                   style={{
                     fontFamily: FONTS.mono,
                     fontWeight: 900,
-                    fontSize: 34,
+                    fontSize: 36,
                     color: "#FFFFFF",
                     letterSpacing: "0.01em",
                   }}
@@ -398,11 +328,11 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                     backgroundColor: "rgba(0, 196, 122, 0.16)",
                     border: "1.5px solid rgba(52, 211, 153, 0.44)",
                     color: "#6EE7B7",
-                    padding: "6px 18px",
+                    padding: "7px 20px",
                     borderRadius: 999,
                     fontFamily: FONTS.sans,
                     fontWeight: 900,
-                    fontSize: 19,
+                    fontSize: 20,
                     whiteSpace: "nowrap",
                     flexShrink: 0,
                   }}
@@ -421,15 +351,15 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
             </div>
           </div>
 
-          {/* Right Scannable ISO QR Portal Card (`width = 556px`) */}
+          {/* Right Scannable ISO QR Portal Card (`width = 588px`) */}
           <div
             style={{
-              width: 556,
+              width: 588,
               flexShrink: 0,
               backgroundColor: COLORS.obsidian,
               borderTop: `6px solid ${COLORS.emerald}`,
               boxShadow: ARENA_SHADOWS.obsidian,
-              padding: "28px 30px",
+              padding: "26px 30px",
               display: "flex",
               alignItems: "center",
               gap: 26,
@@ -453,7 +383,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
             >
               <QrCodeSvg
                 value={siteUrl || "https://arena.rekart.racing"}
-                size={224}
+                size={236}
                 fgColor="#050914"
                 bgColor="#FFFFFF"
                 quietZoneModules={2}
@@ -491,7 +421,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                   marginTop: 14,
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 38,
+                  fontSize: 40,
                   lineHeight: 1.12,
                   color: "#FFFFFF",
                 }}
@@ -516,7 +446,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                       gap: 10,
                       fontFamily: FONTS.sans,
                       fontWeight: 800,
-                      fontSize: 20.5,
+                      fontSize: 21.5,
                       lineHeight: 1.25,
                       color: "#E2E8F0",
                     }}

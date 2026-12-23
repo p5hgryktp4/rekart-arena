@@ -624,7 +624,8 @@ export interface P5BroadcastOutroCardItem {
 
 export interface P5BroadcastOutroProps {
   locale: P5Locale;
-  event: P5EventInfo;
+  brandName: string;
+  siteUrl: string;
   seasonBadge: string;
   cadenceBadge: string;
   eyebrow: string;
@@ -637,7 +638,6 @@ export interface P5BroadcastOutroProps {
   qrTitle: string;
   qrPoints: string[];
   cards: P5BroadcastOutroCardItem[];
-  heroRacer?: P5RacerItem;
   durationSec?: number;
   audio: P5AudioConfig;
   video: P5VideoConfig;
@@ -665,7 +665,8 @@ export function computeOutroTimeline(props: P5BroadcastOutroProps) {
 
 export const DEFAULT_BROADCAST_OUTRO_PROPS: P5BroadcastOutroProps = {
   locale: "zh",
-  event: DEFAULT_P5_OPENER_PROPS.event,
+  brandName: "REKART ARENA",
+  siteUrl: "https://arena.rekart.racing",
   seasonBadge: "常驻开放赛季进行中",
   cadenceBadge: "每月末 24:00 (UTC+8) 定榜存档",
   eyebrow: "NEXT RACE · 精彩对决持续上演",
@@ -711,13 +712,6 @@ export const DEFAULT_BROADCAST_OUTRO_PROPS: P5BroadcastOutroProps = {
       accent: "vermilion",
     },
   ],
-  heroRacer: {
-    ...DEFAULT_P5_OPENER_PROPS.racers[0],
-    driverId: "uni",
-    driverName: "小乖",
-    officialColorId: 2,
-    rigImageSrc: "renders/rigs/whiteknightxun__uni__c2.png",
-  },
   durationSec: 5.5,
   audio: DEFAULT_P5_OPENER_PROPS.audio,
   video: DEFAULT_P5_OPENER_PROPS.video,

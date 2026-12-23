@@ -544,23 +544,7 @@ export function resolvePipelineCompositionIds(style = "p5") {
   };
 }
 
-function pickChampionHeroRacer(standings, gridRacers) {
-  const topStanding = Array.isArray(standings) && standings.length > 0 ? standings[0] : null;
-  const racers = Array.isArray(gridRacers) ? gridRacers : [];
-  if (!topStanding) return racers[0] || undefined;
-  const matched =
-    racers.find((r) => r.name === topStanding.name) ||
-    racers.find((r) => r.slot === topStanding.slot) ||
-    racers[0];
-  if (!matched) return undefined;
-  return {
-    ...matched,
-    ...(topStanding.rigImageSrc ? { rigImageSrc: topStanding.rigImageSrc } : {}),
-    ...(topStanding.driverId ? { driverId: topStanding.driverId } : {}),
-    ...(topStanding.driverName ? { driverName: topStanding.driverName } : {}),
-    ...(topStanding.officialColorId ? { officialColorId: topStanding.officialColorId } : {}),
-  };
-}
+
 
 function outroChapterTitleForLocale(locale = "zh") {
   if (locale === "en") return "Official Website & How to Join";
@@ -844,14 +828,13 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         chapterTitle: outroChapterTitleForLocale(locale),
         props: buildBroadcastOutroProps(
           {
-            ...openerProps,
+            ...baseOpener,
             outro: rawInput.outro,
           },
           {
             ...options,
             style,
             locale,
-            heroRacer: pickChampionHeroRacer(standings, gridRacers),
           }
         ),
       });
@@ -1046,15 +1029,13 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         chapterTitle: outroChapterTitleForLocale(locale),
         props: buildBroadcastOutroProps(
           {
-            ...openerProps,
-            track: lastTrack,
+            ...baseOpener,
             outro: rawInput.outro,
           },
           {
             ...options,
             style,
             locale,
-            heroRacer: pickChampionHeroRacer(lastStandings, heroRacers),
           }
         ),
       });
@@ -1761,17 +1742,12 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
       props: buildBroadcastOutroProps(
         {
           ...baseOpener,
-          locale,
-          event: eventInfo,
-          track: finalTrack,
-          racers: finalGridRacers,
           outro: rawInput.outro,
         },
         {
           ...options,
           style,
           locale,
-          heroRacer: pickChampionHeroRacer(finalStandings, finalGridRacers),
         }
       ),
     });

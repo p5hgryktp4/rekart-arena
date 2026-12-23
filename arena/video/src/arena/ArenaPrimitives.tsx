@@ -319,13 +319,21 @@ export const ArenaVermilionDot: React.FC<{ size?: number }> = ({ size = 18 }) =>
  * on `https://arena.rekart.racing`. Preserves full `https://` prefix on top-right URL.
  */
 export const ArenaTopbar: React.FC<{
-  event: P5EventInfo;
+  event: Pick<P5EventInfo, "siteUrl"> & Partial<P5EventInfo>;
   stageBadge?: string;
   subBadge?: string;
   progressNodes?: P5TournamentProgressNode[];
   dark?: boolean;
-}> = ({ event, stageBadge, subBadge, progressNodes = [], dark = false }) => {
-  const { year, month, day } = parseP5DateStamp(event.dateStamp);
+  hideDateChip?: boolean;
+}> = ({
+  event,
+  stageBadge,
+  subBadge,
+  progressNodes = [],
+  dark = false,
+  hideDateChip = false,
+}) => {
+  const { year, month, day } = parseP5DateStamp(event.dateStamp || "01/01");
   const fullSiteUrl = ensureHttpsUrl(
     event.siteUrl !== undefined ? event.siteUrl : "https://arena.rekart.racing"
   );
@@ -351,7 +359,7 @@ export const ArenaTopbar: React.FC<{
         zIndex: 90,
       }}
     >
-      {/* Left: BrandMark + ReKart Arena + Prominent Date Chip + Active Stage */}
+      {/* Left: BrandMark + ReKart Arena + Optional Date Chip + Active Stage */}
       <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <BrandMark size={40} />
@@ -379,33 +387,35 @@ export const ArenaTopbar: React.FC<{
           }}
         />
 
-        {/* Prominent Match Date & Time Chip */}
-        <div
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 10,
-            backgroundColor: dark ? COLORS.obsidian3 : COLORS.obsidian,
-            color: "#FFFFFF",
-            borderLeft: `4px solid ${COLORS.cobalt}`,
-            padding: "6px 16px",
-            fontFamily: FONTS.mono,
-            fontWeight: 800,
-            fontSize: 20,
-            letterSpacing: "0.02em",
-          }}
-        >
-          <span style={{ color: COLORS.sky }}>
-            {year ? `${year}/` : ""}
-            {month}/{day}
-          </span>
-          <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
-          <span>{event.dayOfWeek}</span>
-          <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
-          <span style={{ color: "#93C5FD", fontSize: 17 }}>
-            {event.timeOfDay}
-          </span>
-        </div>
+        {/* Prominent Match Date & Time Chip (hidden on evergreen reusable scenes) */}
+        {!hideDateChip ? (
+          <div
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              backgroundColor: dark ? COLORS.obsidian3 : COLORS.obsidian,
+              color: "#FFFFFF",
+              borderLeft: `4px solid ${COLORS.cobalt}`,
+              padding: "6px 16px",
+              fontFamily: FONTS.mono,
+              fontWeight: 800,
+              fontSize: 20,
+              letterSpacing: "0.02em",
+            }}
+          >
+            <span style={{ color: COLORS.sky }}>
+              {year ? `${year}/` : ""}
+              {month}/{day}
+            </span>
+            <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
+            <span>{event.dayOfWeek}</span>
+            <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
+            <span style={{ color: "#93C5FD", fontSize: 17 }}>
+              {event.timeOfDay}
+            </span>
+          </div>
+        ) : null}
 
         {stageBadge ? (
           <div

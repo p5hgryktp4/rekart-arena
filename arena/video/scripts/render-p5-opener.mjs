@@ -12,6 +12,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +49,30 @@ function resolveBin(name) {
     if (fs.existsSync(cand)) return cand;
   }
   return name;
+}
+
+/**
+ * Resolve content-addressed reusable cache path for the evergreen match-agnostic Broadcast Outro MP4.
+ * Since `outroProps` excludes match date, track, entrant count, and character/kart rigs, every match
+ * with the same `(compositionId, locale, siteUrl, audio, video)` hits the exact same cached MP4!
+ */
+export function resolveReusableOutroCachePath(compositionId, outroProps) {
+  const comp = String(compositionId || "ArenaBroadcastOutro").trim();
+  const loc = String(outroProps?.locale || "zh").trim();
+  const w = Math.round(Number(outroProps?.video?.width) || 1920);
+  const h = Math.round(Number(outroProps?.video?.height) || 1080);
+  const fps = Math.round(Number(outroProps?.video?.fps) || 60);
+  const digest = crypto
+    .createHash("sha1")
+    .update(JSON.stringify({ comp, outroProps }))
+    .digest("hex")
+    .slice(0, 10);
+  return path.join(
+    VIDEO_ROOT,
+    "out",
+    "cache",
+    `${comp.toLowerCase()}-${loc}-${w}x${h}-${fps}fps-${digest}.mp4`
+  );
 }
 
 export function probeVideoSpec(videoPath) {
@@ -201,6 +226,7 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     skipPoster: false,
     outroOnly: false,
     includeOutro: true,
+    refreshOutro: false,
     outroOutPath: "",
     raceVideoPath: "",
     concatOutPath: "",
@@ -249,6 +275,7 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if (a === "--no-poster") args.skipPoster = true;
     else if (a === "--outro-only") args.outroOnly = true;
     else if (a === "--no-outro") args.includeOutro = false;
+    else if (a === "--refresh-outro") args.refreshOutro = true;
     else if (a === "--outro-out" && argv[i + 1]) args.outroOutPath = argv[++i];
     else if ((a === "--race-video" || a === "--concat-race") && argv[i + 1]) {
       args.raceVideoPath = argv[++i];
@@ -578,20 +605,13 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
     return;
   }
 
-  if (isArena && !args.posterOnly) {
-    const rigsNeeded = args.outroOnly
-      ? outroProps.heroRacer
-        ? [outroProps.heroRacer]
-        : resolvedProps.racers
-      : [
-          ...resolvedProps.racers,
-          ...(outroProps.heroRacer ? [outroProps.heroRacer] : []),
-        ];
-    await ensureKartDriverRenders(rigsNeeded);
+  if (isArena && !args.posterOnly && !args.outroOnly) {
+    await ensureKartDriverRenders(resolvedProps.racers);
   }
 
   const outDir = path.join(VIDEO_ROOT, "out");
   fs.mkdirSync(outDir, { recursive: true });
+  const reusableOutroCache = resolveReusableOutroCachePath(outroCompId, outroProps);
 
   if (args.outroOnly) {
     const outroMp4Out = path.resolve(
@@ -614,7 +634,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
         chromiumOptions,
       });
       console.log(
-        `[${tag}] Rendering ${outroCompId} (${outroComp.width}x${outroComp.height} @ ${outroComp.fps}fps, ${outroComp.durationInFrames} frames) -> ${outroMp4Out}`
+        `[${tag}] Rendering evergreen ${outroCompId} (${outroComp.width}x${outroComp.height} @ ${outroComp.fps}fps, ${outroComp.durationInFrames} frames) -> ${outroMp4Out}`
       );
       const frameRange = parseFrameRange(args.frames);
       await renderMedia({
@@ -636,6 +656,12 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
           : { concurrency: "75%" }),
         chromiumOptions,
       });
+      if (!frameRange) {
+        fs.mkdirSync(path.dirname(reusableOutroCache), { recursive: true });
+        if (path.resolve(outroMp4Out) !== path.resolve(reusableOutroCache)) {
+          fs.copyFileSync(outroMp4Out, reusableOutroCache);
+        }
+      }
       if (args.posterOutPath) {
         const outroStillOut = path.resolve(args.posterOutPath);
         fs.mkdirSync(path.dirname(outroStillOut), { recursive: true });
@@ -660,6 +686,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
     }
     console.log(`\n[${tag} OUTRO DONE]`);
     console.log(`  Outro MP4  : ${outroMp4Out}`);
+    console.log(`  Cache MP4  : ${reusableOutroCache}`);
     if (args.posterOutPath) {
       console.log(`  Preview PNG: ${path.resolve(args.posterOutPath)}`);
     }
@@ -670,11 +697,11 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
   const posterOut = path.resolve(
     args.posterOutPath || mp4Out.replace(/\.mp4$/i, "") + "-poster.png"
   );
-  const shouldRenderConcatOutro =
+  const shouldIncludeConcatOutro =
     !args.posterOnly &&
     Boolean((args.raceVideoPath && args.concatOutPath && args.includeOutro) || args.outroOutPath);
-  const outroMp4Out = shouldRenderConcatOutro
-    ? path.resolve(args.outroOutPath || path.join(outDir, defaultOutroName))
+  const outroMp4Out = shouldIncludeConcatOutro
+    ? path.resolve(args.outroOutPath || reusableOutroCache)
     : "";
   fs.mkdirSync(path.dirname(mp4Out), { recursive: true });
 
@@ -766,36 +793,48 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
         },
       });
 
-      if (shouldRenderConcatOutro && outroMp4Out) {
-        fs.mkdirSync(path.dirname(outroMp4Out), { recursive: true });
-        const outroComp = await selectComposition({
-          serveUrl,
-          id: outroCompId,
-          inputProps: outroProps,
-          puppeteerInstance: browser,
-          chromiumOptions,
-        });
-        console.log(
-          `[${tag}] Rendering ${outroCompId} (${outroComp.durationInFrames} frames) -> ${outroMp4Out}`
-        );
-        await renderMedia({
-          composition: outroComp,
-          serveUrl,
-          outputLocation: outroMp4Out,
-          inputProps: outroProps,
-          codec: "h264",
-          crf: args.crf,
-          pixelFormat: "yuv420p",
-          audioCodec: "aac",
-          audioBitrate: "192k",
-          imageFormat: "jpeg",
-          jpegQuality: 90,
-          overwrite: true,
-          ...(singleProcessFallback
-            ? { puppeteerInstance: browser, concurrency: 1 }
-            : { concurrency: "75%" }),
-          chromiumOptions,
-        });
+      if (shouldIncludeConcatOutro && outroMp4Out) {
+        if (!args.refreshOutro && fs.existsSync(reusableOutroCache)) {
+          if (path.resolve(outroMp4Out) !== path.resolve(reusableOutroCache)) {
+            fs.mkdirSync(path.dirname(outroMp4Out), { recursive: true });
+            fs.copyFileSync(reusableOutroCache, outroMp4Out);
+          }
+          console.log(`[${tag}] Reusing cached evergreen ${outroCompId} -> ${outroMp4Out}`);
+        } else {
+          fs.mkdirSync(path.dirname(outroMp4Out), { recursive: true });
+          const outroComp = await selectComposition({
+            serveUrl,
+            id: outroCompId,
+            inputProps: outroProps,
+            puppeteerInstance: browser,
+            chromiumOptions,
+          });
+          console.log(
+            `[${tag}] Rendering evergreen ${outroCompId} (${outroComp.durationInFrames} frames) -> ${outroMp4Out}`
+          );
+          await renderMedia({
+            composition: outroComp,
+            serveUrl,
+            outputLocation: outroMp4Out,
+            inputProps: outroProps,
+            codec: "h264",
+            crf: args.crf,
+            pixelFormat: "yuv420p",
+            audioCodec: "aac",
+            audioBitrate: "192k",
+            imageFormat: "jpeg",
+            jpegQuality: 90,
+            overwrite: true,
+            ...(singleProcessFallback
+              ? { puppeteerInstance: browser, concurrency: 1 }
+              : { concurrency: "75%" }),
+            chromiumOptions,
+          });
+          if (path.resolve(outroMp4Out) !== path.resolve(reusableOutroCache)) {
+            fs.mkdirSync(path.dirname(reusableOutroCache), { recursive: true });
+            fs.copyFileSync(outroMp4Out, reusableOutroCache);
+          }
+        }
       }
     }
   } finally {

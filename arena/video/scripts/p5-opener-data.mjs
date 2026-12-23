@@ -1239,8 +1239,11 @@ function ensureHttpsSiteUrl(rawUrl) {
 }
 
 /**
- * Build localized 5.5s Broadcast Outro props (`P5BroadcastOutroProps`) grounded in
+ * Build evergreen reusable 5.5s Broadcast Outro props (`P5BroadcastOutroProps`) grounded in
  * `arena/portal/portal-data.js` (`MAX_ACTIVE_BATTLE_POOL`, `STAR_INVITATIONAL_DELAY_DAYS`).
+ *
+ * Deliberately excludes match-specific dynamic fields (date, weekday, broadcast time, track,
+ * entrant count, or champion character/kart rig) so the rendered MP4 is 100% reusable across matches.
  */
 export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
   const isResolvedOpener =
@@ -1251,36 +1254,20 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
     ? baseOpenerOrInput
     : buildP5OpenerProps(baseOpenerOrInput, options);
   const loc = normalizeLocale(options.locale || base.locale || "zh") || "zh";
-  const event = {
-    ...base.event,
-    siteUrl: ensureHttpsSiteUrl(options.siteUrl ?? base.event?.siteUrl),
-  };
-
-  const rawHero =
-    options.heroRacer ||
-    baseOpenerOrInput?.heroRacer ||
-    (Array.isArray(base.racers) && base.racers.length > 0 ? base.racers[0] : null) || {
-      slot: 1,
-      name: "veloce_rl",
-      division: "AI",
-      kartId: "whiteknightxun",
-      kart: formatKartDisplayName("whiteknightxun"),
-      stepLabel: "8ms",
-      tier: "challenger",
-      tierLabel: loc === "en" ? "Challenger" : loc === "ko" ? "챌린저" : "王者",
-      tierColor: "#f59e0b",
-      statPrimary: "1768 PTS",
-      highlight: true,
-    };
-
-  const enrichedHero = rawHero.rigImageSrc
-    ? rawHero
-    : enrichRacersWithArenaAppearances([rawHero], {
-        locale: loc,
-        trackId: base.track?.id || "village_R01",
-      })[0];
-
   const rawOutro = baseOpenerOrInput?.outro || {};
+  const brandName =
+    String(
+      rawOutro.brandName ||
+        baseOpenerOrInput?.brandName ||
+        base.event?.brandName ||
+        "REKART ARENA"
+    ).trim() || "REKART ARENA";
+  const siteUrl = ensureHttpsSiteUrl(
+    options.siteUrl ??
+      rawOutro.siteUrl ??
+      baseOpenerOrInput?.siteUrl ??
+      base.event?.siteUrl
+  );
   const durationSec =
     Number.isFinite(Number(options.outroDurationSec ?? rawOutro.durationSec)) &&
     Number(options.outroDurationSec ?? rawOutro.durationSec) > 1.5
@@ -1290,7 +1277,8 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
   if (loc === "en") {
     return {
       locale: "en",
-      event,
+      brandName,
+      siteUrl,
       seasonBadge: rawOutro.seasonBadge || "OPEN ONGOING SEASON LIVE",
       cadenceBadge:
         rawOutro.cadenceBadge || "MONTHLY STANDINGS ARCHIVE · 24:00 (UTC+8)",
@@ -1341,7 +1329,6 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
                 accent: "vermilion",
               },
             ],
-      heroRacer: enrichedHero,
       durationSec,
       audio: base.audio,
       video: base.video,
@@ -1351,7 +1338,8 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
   if (loc === "ko") {
     return {
       locale: "ko",
-      event,
+      brandName,
+      siteUrl,
       seasonBadge: rawOutro.seasonBadge || "상시 오픈 시즌 진행 중",
       cadenceBadge:
         rawOutro.cadenceBadge || "매월 말일 24:00 (UTC+8) 순위 확정 및 아카이브",
@@ -1402,7 +1390,6 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
                 accent: "vermilion",
               },
             ],
-      heroRacer: enrichedHero,
       durationSec,
       audio: base.audio,
       video: base.video,
@@ -1411,7 +1398,8 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
 
   return {
     locale: "zh",
-    event,
+    brandName,
+    siteUrl,
     seasonBadge: rawOutro.seasonBadge || "常驻开放赛季进行中",
     cadenceBadge:
       rawOutro.cadenceBadge || "每月末 24:00 (UTC+8) 定榜存档",
@@ -1463,7 +1451,6 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
               accent: "vermilion",
             },
           ],
-    heroRacer: enrichedHero,
     durationSec,
     audio: base.audio,
     video: base.video,

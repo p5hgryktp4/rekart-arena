@@ -28,13 +28,18 @@ import { P5_COLORS, P5_FONTS } from "./types";
  * Shares 100% of `P5BroadcastOutroProps` with `ArenaBroadcastOutro` (`H7 Single truth`).
  */
 export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
+  const legacyEvent = (rawProps as { event?: { brandName?: string; siteUrl?: string } })?.event;
   const props: P5BroadcastOutroProps = {
     ...DEFAULT_BROADCAST_OUTRO_PROPS,
     ...rawProps,
-    event: {
-      ...DEFAULT_BROADCAST_OUTRO_PROPS.event,
-      ...(rawProps?.event || {}),
-    },
+    brandName:
+      rawProps?.brandName ||
+      legacyEvent?.brandName ||
+      DEFAULT_BROADCAST_OUTRO_PROPS.brandName,
+    siteUrl:
+      rawProps?.siteUrl ||
+      legacyEvent?.siteUrl ||
+      DEFAULT_BROADCAST_OUTRO_PROPS.siteUrl,
     qrPoints:
       Array.isArray(rawProps?.qrPoints) && rawProps.qrPoints.length > 0
         ? rawProps.qrPoints
@@ -59,10 +64,7 @@ export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
   const scaleX = width / 1920;
   const scaleY = height / 1080;
 
-  const rawSite =
-    props.event.siteUrl !== undefined
-      ? props.event.siteUrl
-      : "https://arena.rekart.racing";
+  const rawSite = props.siteUrl || "https://arena.rekart.racing";
   const siteUrl = /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`;
 
   const heroSlam = spring({
@@ -131,9 +133,10 @@ export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
         <P5HalftoneBackground variant="split" focalX={680} focalY={420} />
 
         <TournamentHeaderBar
-          event={props.event}
+          event={{ brandName: props.brandName, siteUrl }}
           stageBadge={props.seasonBadge}
           subBadge={props.cadenceBadge}
+          hideDateChip
         />
 
         {/* Upper Band: Left P5 Invitation Slab + Right QR Stamp */}
