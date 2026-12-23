@@ -930,7 +930,6 @@ const RKST_L_COURSE_FINISHED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_FINISH
 const RKST_L_COURSE_RELEASED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_RELEASED;
 const RKST_L_SURFACE_LAST_KIND = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_KIND;
 const RKST_L_SURFACE_LAST_CODE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_CODE;
-const RKST_L_BOOST_ACTION_STATE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTION_STATE;
 const RKST_L_BOOST_REMAINING_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTION_REMAINING_MS;
 const RKST_L_BOOST_ACTIVE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTIVE;
 const FAST_F32_3P6 = Math.fround(3.6);
@@ -4349,7 +4348,6 @@ export class rekart_physBackend {
           typeof ex.rekart_phys_step_push_action_event === "function",
         hasExceedInput: typeof ex.rekart_phys_step_set_exceed_input === "function",
         hasGaugeItems: typeof ex.rekart_phys_step_gauge_items === "function",
-        hasTransformState: typeof ex.rekart_phys_step_transform_state === "function",
         hasRailCurElem: typeof ex.rekart_phys_rail_current_element === "function",
         hasRailElemArc:
           typeof ex.rekart_phys_rail_element_path_length === "function" &&
@@ -4424,65 +4422,6 @@ export class rekart_physBackend {
       this._fail === null &&
       this._hasLiveRkstFrame
     );
-  }
-
-  /**
-   * Read-only fast extraction of authentic native visual-effect states
-   * (`actionState`, `transformState`, `chargerActive`, `transformActive`,
-   * `instantBoostActive`, `dualBurst`) directly from live WASM state without
-   * materializing a full RKST/legacy snapshot object.
-   */
-  readVisualState() {
-    if (this._disposed || !this._ex) return null;
-    const ex = this._ex;
-    this._ensureFastViews();
-    const ptrs = this._fastPtrs;
-    const f32 = this._cachedF32;
-    const u32 = this._cachedU32;
-    const wireW = ptrs.wireWord;
-    let actionState = 0;
-    if (
-      this._hasLiveRkstFrame &&
-      (u32[wireW + RKST_L_BOOST_ACTION_STATE.presenceHeaderWord] &
-        RKST_L_BOOST_ACTION_STATE.presenceMask) !== 0
-    ) {
-      const rawAct = f32[wireW + RKST_L_BOOST_ACTION_STATE.payloadWordOffset];
-      if (Number.isFinite(rawAct) && rawAct >= 0) {
-        actionState = Math.trunc(rawAct) >>> 0;
-      }
-    } else if (this._lastLegacy && Number.isInteger(this._lastLegacy.actionState)) {
-      actionState = this._lastLegacy.actionState >>> 0;
-    }
-    const transformState = ptrs.hasTransformState
-      ? (ex.rekart_phys_step_transform_state() >>> 0)
-      : (this._lastLegacy && Number.isInteger(this._lastLegacy.transformState)
-        ? (this._lastLegacy.transformState >>> 0)
-        : 0);
-    let chargerActive = false;
-    const scW = ptrs.hasSlotConsume ? ((ex.rekart_phys_step_slot_consume_ptr() >>> 0) >>> 2) : -1;
-    if (scW > 0) {
-      chargerActive = f32[scW] !== 0;
-    } else if (this._lastLegacy && typeof this._lastLegacy.chargerActive === "boolean") {
-      chargerActive = this._lastLegacy.chargerActive;
-    }
-    const pfxW = ptrs.hasPlayFx ? ((ex.rekart_phys_step_play_fx_ptr() >>> 0) >>> 2) : -1;
-    const instantBoostActive = pfxW > 0
-      ? f32[pfxW + 1] !== 0
-      : Boolean(this._lastLegacy && this._lastLegacy.instantBoostActive);
-    const transformActive = pfxW > 0
-      ? f32[pfxW + 6] !== 0
-      : Boolean(this._lastLegacy && this._lastLegacy.transformActive);
-    const dualBurst = pfxW > 0
-      ? f32[pfxW + 7] !== 0
-      : Boolean(this._lastLegacy && this._lastLegacy.dualBurst);
-    return {
-      actionState,
-      transformState,
-      chargerActive,
-      instantBoostActive,
-      transformActive,
-      dualBurst,
-    };
   }
 
   /**

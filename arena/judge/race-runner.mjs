@@ -526,6 +526,32 @@ function sanitizeKsvxSlug(raw, fallback = "arena-replay") {
   return cleaned;
 }
 
+function packCarVisualStateWord(rawSnapshot, frame, includeDraft = false) {
+  if (rawSnapshot && typeof rawSnapshot === "object") {
+    return packVisualState(
+      includeDraft
+        ? {
+            ...rawSnapshot,
+            draftActive: Boolean(frame && frame.draftActive),
+            draftCharging: Boolean(frame && frame.draftCharging),
+          }
+        : rawSnapshot
+    );
+  }
+  if (frame && typeof frame === "object") {
+    return packVisualState(
+      includeDraft
+        ? {
+            ...frame,
+            draftActive: Boolean(frame.draftActive),
+            draftCharging: Boolean(frame.draftCharging),
+          }
+        : frame
+    );
+  }
+  return 0;
+}
+
 /**
  * Build a validated, TEE-egress-sanitized canonical `ksvx/v1.0` document from
  * recorded judge car states (`PublicFrameState v2` + 7-bit control masks).
@@ -589,59 +615,29 @@ export function buildKsvxDocFromCarStates({
   let durationMs = 0;
   const cars = playable.map((c, idx) => {
     const tuples = [];
-    const webVisualStates = [];
-    const carVisualFrames =
-      Array.isArray(c.visualFrames) && c.visualFrames.length === c.frames.length
-        ? c.visualFrames
+    const prePackedVisualStates =
+      Array.isArray(c.webVisualStates) && c.webVisualStates.length === c.frames.length
+        ? c.webVisualStates
         : null;
-    let hasCoreVisual = false;
-    let hasDraftTelemetry = false;
+    const webVisualStates = prePackedVisualStates
+      ? prePackedVisualStates.map((w) => (Number(w) >>> 0) & 0xffff)
+      : [];
+    let hasAnyVisualState = prePackedVisualStates
+      ? webVisualStates.some((w) => w !== 0)
+      : false;
     let maxSpeedKmh = 0;
     let speedSum = 0;
     let prevT = -1;
     for (let i = 0; i < c.frames.length; i += 1) {
       const f = c.frames[i];
-      const vf = carVisualFrames ? carVisualFrames[i] : null;
-      const frameHasDraft =
-        mode === "battle" ||
-        typeof f?.draftActive === "boolean" ||
-        typeof f?.draftCharging === "boolean";
-      if (frameHasDraft) {
-        hasDraftTelemetry = true;
-      }
-      const frameHasCoreVisual = Boolean(
-        (vf && Number.isInteger(vf.actionState)) ||
-        Number.isInteger(f?.actionState) ||
-        Number.isInteger(f?.transformState)
-      );
-      if (frameHasCoreVisual) {
-        hasCoreVisual = true;
-      }
-      if (frameHasCoreVisual || frameHasDraft) {
-        const snapVisual = {};
-        if (frameHasCoreVisual) {
-          snapVisual.actionState = Number.isInteger(vf?.actionState)
-            ? vf.actionState
-            : (Number.isInteger(f?.actionState) ? f.actionState : 0);
-          snapVisual.transformState = Number.isInteger(vf?.transformState)
-            ? vf.transformState
-            : (Number.isInteger(f?.transformState) ? f.transformState : 0);
-          snapVisual.chargerActive = typeof vf?.chargerActive === "boolean"
-            ? vf.chargerActive
-            : Boolean(f?.chargerActive);
-          if (Number.isInteger(vf?.dualBoosterReady)) {
-            snapVisual.dualBoosterReady = vf.dualBoosterReady;
-          } else if (Number.isInteger(f?.dualBoosterReady)) {
-            snapVisual.dualBoosterReady = f.dualBoosterReady;
-          }
-        }
-        if (frameHasDraft) {
-          snapVisual.draftActive = Boolean(f?.draftActive);
-          snapVisual.draftCharging = Boolean(f?.draftCharging);
-        }
-        webVisualStates.push(packVisualState(snapVisual));
-      } else {
-        webVisualStates.push(0);
+      if (!prePackedVisualStates) {
+        const frameHasDraft =
+          mode === "battle" ||
+          typeof f?.draftActive === "boolean" ||
+          typeof f?.draftCharging === "boolean";
+        const w = packCarVisualStateWord(null, f, frameHasDraft);
+        if (w !== 0) hasAnyVisualState = true;
+        webVisualStates.push(w);
       }
       const m = Number((c.masks && c.masks[i]) || 0) & ARENA_CONTROL_BITS.MASK;
       let tMs =
@@ -717,7 +713,7 @@ export function buildKsvxDocFromCarStates({
     if (Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000) {
       carMeta.gaugeCap = roundNum(carGaugeCap, 3);
     }
-    if ((hasCoreVisual || hasDraftTelemetry) && webVisualStates.length === tuples.length) {
+    if (hasAnyVisualState && webVisualStates.length === tuples.length) {
       carMeta.webVisualStates = webVisualStates;
     }
     return {
@@ -1640,9 +1636,12 @@ export async function runBattleMatch({
 
       const decisionStepDtMs = resolveRacerDecisionStepDtMs(r, stepDtMs);
       const decisionStride = computeArenaDecisionStride(decisionStepDtMs, stepDtMs);
-
-      const initialVisualState =
-        typeof engine.getVisualState === "function" ? engine.getVisualState() : null;
+      const isMultiplayerBattle = Boolean(engineId === ARENA_ENGINE_IDS.PRIMARY && racers.length > 1);
+      const initialVisualWord = packCarVisualStateWord(
+        rawSnapshot,
+        initialNormalized,
+        isMultiplayerBattle
+      );
 
       carStates.push({
         index: i,
@@ -1675,7 +1674,7 @@ export async function runBattleMatch({
         sandbox,
         currentFrame: initialNormalized,
         frames: [initialNormalized],
-        visualFrames: [initialVisualState],
+        webVisualStates: [initialVisualWord],
         masks: [0],
         distanceMeters: 0,
         finished: false,
@@ -1794,8 +1793,6 @@ export async function runBattleMatch({
         }
 
         const nextFrame = c.engine.step(stepDtMs, mask);
-        const nextVisual =
-          typeof c.engine.getVisualState === "function" ? c.engine.getVisualState() : null;
         const stampedFrame = {
           ...nextFrame,
           timeMs: simTimeMs,
@@ -1810,7 +1807,6 @@ export async function runBattleMatch({
         c.lastPos = stampedFrame.position.slice();
         c.currentFrame = stampedFrame;
         c.frames.push(stampedFrame);
-        c.visualFrames.push(nextVisual);
         c.masks.push(mask);
         if (c.engine.backend && typeof c.engine.backend.snapshot === "function") {
           c.rawSnapshot = c.engine.backend.snapshot();
@@ -1849,6 +1845,13 @@ export async function runBattleMatch({
             c.windowDraftHit = true;
           }
         }
+      }
+
+      for (let k = 0; k < steppedThisTick.length; k += 1) {
+        const c = steppedThisTick[k];
+        c.webVisualStates.push(
+          packCarVisualStateWord(c.rawSnapshot, c.currentFrame, enableMultiplayerPhysics)
+        );
       }
 
       // 5. Official 10s `raceover` finish countdown gate after first finisher
@@ -2156,7 +2159,7 @@ export async function runTasReplayTrack({
     Number.isInteger(timeline.stepDtMs) && timeline.stepDtMs > 0
       ? timeline.stepDtMs
       : (Number.isInteger(timeline.minStepDtMs) && timeline.minStepDtMs > 0 ? timeline.minStepDtMs : ARENA_STEP_DT_MS);
-  const { engine, initialFrame, engineSha256 } = await createConfiguredCarEngine({
+  const { engine, initialFrame, rawSnapshot, engineSha256 } = await createConfiguredCarEngine({
     engineId,
     track,
     slotIndex: 0,
@@ -2175,8 +2178,8 @@ export async function runTasReplayTrack({
     const initialNormalized = { ...initialFrame, timeMs: 0 };
     const recordFrames = Boolean(exportKsv || exportKsvx);
     const frames = recordFrames ? [initialNormalized] : null;
-    const visualFrames = recordFrames
-      ? [typeof engine.getVisualState === "function" ? engine.getVisualState() : null]
+    const webVisualStates = exportKsvx
+      ? [packCarVisualStateWord(rawSnapshot, initialNormalized, false)]
       : null;
     const masks = recordFrames ? [0] : null;
     const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
@@ -2243,8 +2246,15 @@ export async function runTasReplayTrack({
       finalLap = Number(nextFrame.lap) || finalLap;
 
       if (recordFrames) {
-        frames.push({ ...nextFrame, timeMs: simTimeMs });
-        visualFrames.push(typeof engine.getVisualState === "function" ? engine.getVisualState() : null);
+        const stampedTasFrame = { ...nextFrame, timeMs: simTimeMs };
+        frames.push(stampedTasFrame);
+        if (webVisualStates) {
+          const snap =
+            engine.backend && typeof engine.backend.snapshot === "function"
+              ? engine.backend.snapshot()
+              : null;
+          webVisualStates.push(packCarVisualStateWord(snap, stampedTasFrame, false));
+        }
         masks.push(mask);
       }
 
@@ -2320,7 +2330,7 @@ export async function runTasReplayTrack({
             finishTimeMs,
             distanceMeters,
             frames,
-            visualFrames,
+            webVisualStates,
             masks,
           },
         ],
