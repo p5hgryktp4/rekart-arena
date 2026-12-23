@@ -10,45 +10,45 @@
       "version": "2026.12.5",
       "date": "2026-12-23",
       "summary": {
-        "zh": "物理核心（rekart_phys.wasm 8e083e07 / 296,532 B / 625 导出）与主机步进完整落地官方三阶段赛道重置状态机（触发后次帧盖戳、>500 ms 原地保留状态传送、>1000 ms 解冻、>2000 ms 幽灵结束）、重置集气结算（自动/掉落重置触发壁充结算与发氮，手动重置仅清壁充不补气）及重置锁定期全键位动作分发（油门释放取消非路面加速、CTRL 氮气/手动双喷、EXCEED、方向/漂移边沿与帧末双喷），在含重置面的复杂赛道（world_R06）实现全程 0-ULP 对齐；同步发布匹配 8e083e07 核心的 2026.12.5-gpu.1 预编译 GPU 加速包（Apple Silicon Metal 与 8 架构 NVIDIA CUDA sm_75..sm_120）；Arena 平台与回放新增 2–8 车对抗外观（角色/漆色）自动去重与参赛队伍/单次提交可选外观偏好（driverId / officialColorId）。",
-        "en": "Implemented the official 3-phase course respawn state machine (next-frame timestamp stamp, >500 ms state-preserving in-place warp, >1000 ms unfreeze, >2000 ms ghost end), auto vs. manual reset gauge settlement, and full reset-lock key action dispatch (UP-release non-surface boost cancel, CTRL nitro/manual dual, EXCEED, steer/drift edges, and post-step dual booster) in rekart_phys.wasm (8e083e07, 296,532 B, 625 exports) and host-step, achieving end-to-end 0-ULP parity on reset-surface tracks (world_R06); published the matching 2026.12.5-gpu.1 prebuilt GPU runtime (Apple Silicon Metal & 8-arch NVIDIA CUDA sm_75..sm_120); added automatic 2–8 car battle appearance (driver & paint) deduplication and optional team/submission driverId & officialColorId preferences across the Arena API, CLI, Judge, and replays.",
-        "ko": "공식 3단계 코스 리스폰 상태 머신(다음 프레임 타임스탬프 기록, >500 ms 상태 유지 제자리 워프, >1000 ms 잠금 해제, >2000 ms 고스트 종료), 자동/수동 리셋 게이지 정산, 리셋 잠금 구간 전체 키 입력 디스패치(UP 해제 시 비노면 부스터 취소, CTRL 부스터/수동 더블, 익시드, 조향·드리프트 엣지, 스텝 후 더블 부스터)를 rekart_phys.wasm(8e083e07, 296,532 B, 625 exports)과 호스트 스텝에 구현해 리셋 노면 트랙(world_R06) 전 구간 0-ULP 일치를 달성했습니다. 8e083e07 코어와 일치하는 2026.12.5-gpu.1 사전 빌드 GPU 런타임(Apple Silicon Metal 및 8-아키텍처 NVIDIA CUDA sm_75..sm_120)을 배포했으며, 2~8인 대결 리플레이 캐릭터·페인트 자동 중복 제거와 팀/제출별 선택 외형 선호(driverId / officialColorId) 설정을 Arena API·CLI·심사기 전반에 추가했습니다."
+        "zh": "对齐掉落或触发重置区时的赛道复位流程（短暂停顿 → 回到赛道 → 恢复操控 → 结束短暂无敌），修正自动与手动复位时的集气结算，并修复复位停顿期间的按键响应（松油门断喷、氮气、双喷与超载等）；未触发复位的正常跑法无变化。",
+        "en": "Aligned off-track and reset-zone respawn behavior with the official sequence (brief pause → return to track → regain control → brief ghost immunity), fixed boost-gauge settlement for auto vs. manual resets, and fixed key handling during the reset pause (releasing throttle to cancel boost, nitro, dual boost, and Exceed); normal runs without respawns are unchanged.",
+        "ko": "코스 이탈·리셋 구역 진입 시 리스폰 흐름(짧은 정지 → 트랙 복귀 → 조작 재개 → 짧은 무적 종료)을 공식 동작에 맞췄습니다. 자동·수동 리셋 시 부스터 게이지 정산과 리셋 정지 중 키 입력(가속 해제 시 부스터 중단, 부스터·더블·익시드 등)을 수정했으며, 리스폰이 없는 일반 주행에는 변화가 없습니다."
       }
     },
     {
       "version": "2026.12.4",
       "date": "2026-12-23",
       "summary": {
-        "zh": "全部 443 条竞速/道具赛道几何、起跑位与官方哈希表同步至最新官方数据源；新增发车倒计时期间速度钳位（消除坡道静止滑移），统一全路径为确定性 3000 ms 发车静置与 GO 时刻 3000 ms 动态障碍物基准相位（移除旧 4 ms 兼容分支），在 WASM / Native CPU / Metal / CUDA 四端实现 0-ULP 对齐；同步刷新全部 10 条官方黄金 .ksvx 录像；BYOA 转换器新增赛道传送门配置（warp-config.json）提取与严格接线诊断，并发布匹配 3301ac6b 核心的 2026.12.4-gpu.1 GPU 预编译加速包。",
-        "en": "Updated all 443 official playable track geometries, start poses, and canonical BYOA hashes to the latest official source; added pre-GO countdown velocity clamping to eliminate sloped-start creep, unified all paths onto a deterministic 3000 ms standing-start settle and 3000 ms GO dynamic-obstacle reference clock (removing the legacy 4 ms split) with 0-ULP parity across WASM, Native CPU, Metal, and CUDA; refreshed all 10 official golden .ksvx replays; added per-track warp-config.json extraction and strict track-wiring diagnostics to the BYOA toolchain, and published the matching 2026.12.4-gpu.1 prebuilt GPU runtime.",
-        "ko": "전체 443개 공식 트랙 지오메트리·출발 자세·BYOA 표준 해시를 최신 공식 소스로 동기화했습니다. 출발 카운트다운 속도 클램프를 추가해 경사로 미세 미끄러짐을 제거하고, 모든 경로를 결정론적 3000 ms 정지 출발 안정화 및 GO 시점 3000 ms 동적 장애물 기준 클럭으로 통일(기존 4 ms 분기 제거)해 WASM·Native CPU·Metal·CUDA 간 0-ULP 일치를 달성했습니다. 공식 골든 .ksvx 리플레이 10종을 갱신하고 BYOA 트랙 워프 설정(warp-config.json) 추출·와이어링 진단을 추가했으며, 3301ac6b 코어와 일치하는 2026.12.4-gpu.1 GPU 런타임을 배포했습니다."
+        "zh": "全部 443 条官方赛道地形与起跑位同步至最新官方版本；新增倒计时阶段静止防滑（修复坡道起跑溜车），统一 3 秒发车等待与发车瞬间动态障碍物位置，确保起跑状态稳定一致。",
+        "en": "Updated all 443 official track geometries and start poses to the latest official version; prevented sloped-start creep during the countdown and standardized the 3-second pre-start settle and starting dynamic-obstacle positions for consistent launches.",
+        "ko": "전체 443개 공식 트랙 지형과 출발 위치를 최신 공식 버전에 맞춰 갱신했습니다. 카운트다운 중 경사로 미끄러짐을 방지하고 3초 출발 대기 및 출발 시점 동적 장애물 위치를 통일해 매번 일관된 출발 상태를 보장합니다."
       }
     },
     {
       "version": "2026.12.3",
       "date": "2026-12-22",
       "summary": {
-        "zh": "默认切至官方原生坐标系与原始基向量；对齐 query.f220=1.0 与 0-ULP 起跑线贴齐；完善多人竞速顺序碰撞、尾流与进度锁步一致性，新增 RKEX 车型扩展块、RKOB v3 活动路面，并发布 8 车对抗 GPU 预编译加速包 2026.12.3-gpu.2（Apple Silicon Metal 与 8 架构 NVIDIA CUDA sm_75..sm_120），同时移除多余的 CTRL 剥离逻辑。",
-        "en": "Defaulted to official native coordinates and raw basis vectors; aligned query.f220=1.0 and 0-ULP start-line snap; aligned multiplayer sequential collisions, slipstream draft, and course-record lockstep; added RKEX kart-extension chunks, RKOB v3 animated movable surfaces, and published the 8-car multiplayer GPU runtime 2026.12.3-gpu.2 (Apple Silicon Metal & 8-arch NVIDIA CUDA sm_75..sm_120); removed the legacy CTRL-strip workaround.",
-        "ko": "공식 네이티브 좌표계와 원본 기저 벡터를 기본값으로 적용하고 query.f220=1.0 및 0-ULP 출발선 스냅을 정렬했습니다. 멀티플레이 순차 충돌·드래프트·코스 기록 록스텝을 보정하고 RKEX 카트 확장 청크·RKOB v3 이동 노면을 추가했으며, 8인 대결 GPU 사전 빌드 런타임 2026.12.3-gpu.2(Apple Silicon Metal 및 8-아키텍처 NVIDIA CUDA sm_75..sm_120)를 배포하고 기존 CTRL 제거 우회를 삭제했습니다."
+        "zh": "默认切换至官方原生坐标系与起跑线贴地校准；完善 8 车多人竞速的碰撞、尾流加速与名次进度计算，并支持动态活动路面与最新车型扩展物理参数。",
+        "en": "Switched to the official native coordinate system and exact start-line placement by default; aligned 8-car multiplayer collisions, slipstream drafting, and lap-progress ranking, and added support for moving track surfaces and extended kart physics.",
+        "ko": "기본 좌표계를 공식 네이티브 좌표계와 출발선 밀착 배치로 전환했습니다. 8인 멀티플레이 충돌·드래프트 가속·순위 진행도 계산을 보정하고 이동 노면과 확장 카트 물리 속성을 지원합니다."
       }
     },
     {
       "version": "2026.12.2",
       "date": "2026-12-19",
       "summary": {
-        "zh": "统一官方赛道静止起跑加速（startBoost）窗口与步进序列，使评测机、本地 verify、回放与向量化训练环境保持 0-ULP 一致；将起跑推力公式统一为官方客户端 IEEE-754 float32 解析式并修复变形加速缺省值、超载类型 11、63 辆车官方碰撞尺寸与 GPU 动障时钟对齐；新增闭环满气自动发氮、赛道传送门一致接线以及核心赛道进度记录与逆行判定。",
-        "en": "Unified standing-start launch boost (startBoost) and host-step sequencing across the Judge, local verify, replay, and vectorized training environments for 0-ULP parity; aligned launch-boost force to the official client IEEE-754 float32 formula and fixed transform-boost defaults, Exceed type 11, 63 calibrated kart collision bounds, and GPU dynamic-obstacle clock alignment; wired closed-loop gauge-to-nitro grants, portal warp parity, and core course-record / wrong-way tracking.",
-        "ko": "공식 트랙 정지 스타트 부스트(startBoost)와 호스트 스텝 시퀀스를 심사기·로컬 verify·리플레이·벡터화 학습 환경 전반에서 0-ULP로 통일했습니다. 스타트 추진력 공식을 공식 클라이언트 IEEE-754 float32 해석식으로 정렬하고 변신 가속 기본값, 익시드 타입 11, 63종 카트 충돌 크기 및 GPU 동적 장애물 클럭을 보정했으며, 폐루프 게이지-부스터 지급, 포털 워프 일치 및 코스 기록/역주행 판정을 추가했습니다."
+        "zh": "统一静止起跑喷窗口与起跑推力计算，修正变形加速、超载及 63 款车型的官方碰撞尺寸；完善满气自动发氮、赛道传送门与圈速/逆行判定。",
+        "en": "Unified standing-start launch boost timing and thrust, corrected transform boost, Exceed, and official collision bounds for 63 karts, and wired automatic nitro grants, track portals, and lap/wrong-way detection.",
+        "ko": "정지 스타트 부스터 타이밍과 추진력 계산을 통일하고 변신 가속·익시드·63종 카트의 공식 충돌 크기를 보정했습니다. 게이지 완충 시 부스터 지급, 트랙 포털, 랩 기록 및 역주행 판정을 정비했습니다."
       }
     },
     {
       "version": "2026.12.1",
       "date": "2026-12-11",
       "summary": {
-        "zh": "支持单帧内多次按键输入（用于高精度跨引擎回放对拍，参赛模型仍按 16 ms/步输出 7 键）；修正无氮气槽时的手动双喷触发条件并对齐起步阶段锁控表现；同步 62 辆车型的官方碰撞尺寸；扩展开放录像格式 .ksvx 以支持更高密度的按键序列回放对比。",
-        "en": "Added intra-frame multi-key input support (for high-density cross-engine replay comparison only; competition models still output 7 keys per 16 ms step); fixed manual dual-boost triggering with zero held nitro slots and aligned launch-lock behavior; aligned official collision bounds for 62 karts; extended the open .ksvx format backward-compatibly for high-density key-sequence replay comparison.",
-        "ko": "프레임 내 다중 키 입력을 지원합니다(고정밀 크로스 엔진 리플레이 비교 전용, 대회 모델은 기존과 동일하게 16 ms/스텝당 7키 출력). 부스터 미보유 시 수동 더블 부스터 발동 조건을 수정하고 스타트 제어 잠금 구간 동작을 정렬했으며, 62종 카트의 공식 충돌 크기를 동기화하고 고밀도 키 시퀀스 리플레이 비교가 가능하도록 개방형 .ksvx 규격을 하위 호환 확장했습니다."
+        "zh": "支持单帧内多次按键输入（用于高精度回放对比，参赛模型仍按 16 ms/步决策）；修正无氮气槽时的手动双喷触发条件，对齐起步锁控表现并同步 62 款车型的官方碰撞尺寸。",
+        "en": "Added intra-frame multi-key input support (for high-precision replay comparison; competition models still step at 16 ms); fixed manual dual-boost triggering with no held nitro, aligned launch-lock behavior, and calibrated official collision bounds for 62 karts.",
+        "ko": "프레임 내 다중 키 입력을 지원합니다(고정밀 리플레이 비교용, 대회 모델은 기존과 동일하게 16 ms 단위로 제어). 부스터 미보유 시 수동 더블 부스터 조건과 출발 잠금 구간 동작을 보정하고 62종 카트의 공식 충돌 크기를 반영했습니다."
       }
     },
     {
