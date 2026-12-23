@@ -114,7 +114,7 @@ jobs:
           JUDGE_RUNNER_SECRET: ${{ secrets.JUDGE_RUNNER_SECRET }}
           REKART_ARENA_ENDPOINT: https://api.arena.rekart.racing
           REKART_ARENA_PACK_DIR: /Users/agenx/arena-judge-pack
-          REKART_RENDER_REPO: /Users/agenx/workspace/rekart-render
+          REKART_RENDER_REPO: /Users/agenx/workspace/rekart
           JUDGE_DOCKER_IMAGE: rekart-arena-judge-standard:latest
           JUDGE_DOCKER_BIN: /usr/local/bin/docker
           BOARDS_TO_RUN: ${{ steps.preflight.outputs.boards_to_run }}

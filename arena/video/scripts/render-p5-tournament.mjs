@@ -83,6 +83,7 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     posterOutPath: "",
     posterOnly: false,
     skipPoster: false,
+    includeOutro: true,
     chaptersOutPath: "",
     emitPlanPath: "",
     onlyCompositions: "",
@@ -144,6 +145,7 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if (a === "--poster-out" && argv[i + 1]) args.posterOutPath = argv[++i];
     else if (a === "--poster-only") args.posterOnly = true;
     else if (a === "--no-poster") args.skipPoster = true;
+    else if (a === "--no-outro") args.includeOutro = false;
     else if (a === "--chapters-out" && argv[i + 1]) {
       args.chaptersOutPath = argv[++i];
     } else if (a === "--emit-plan" && argv[i + 1]) {
@@ -361,6 +363,7 @@ export async function runTournamentCli(
         "Overrides & Output:",
         `  --out <tournament.mp4>         Final unified MP4 path (default: out/${filePrefix}-<N>car.mp4)`,
         "  --poster-out <poster.png>      16:9 cover PNG path (or --poster-only / --no-poster)",
+        "  --no-outro                     Omit the closing 5.5s Official Website Broadcast Outro",
         "  --chapters-out <chapters.txt>  Chapter timestamps output path",
         "  --date <MM/DD|YYYY-MM-DD>      Override match date stamp (prominent on cover & headers)",
         "  --day <DOW> --time <HH:MM>     Override day-of-week & broadcast time",
@@ -381,6 +384,7 @@ export async function runTournamentCli(
   const overrides = {
     style: args.style,
     ...(args.recordReplay ? { recordReplay: true } : {}),
+    ...(args.includeOutro === false ? { includeOutro: false } : {}),
     ...(args.locale ? { locale: args.locale } : {}),
     ...(args.track ? { track: args.track } : {}),
     ...(args.title ? { title: args.title } : {}),
@@ -533,6 +537,9 @@ export async function runTournamentCli(
       if (Array.isArray(ch.props?.topSeeds)) {
         allRigSpecs.push(...ch.props.topSeeds);
       }
+      if (ch.props?.heroRacer) {
+        allRigSpecs.push(ch.props.heroRacer);
+      }
     }
     await ensureKartDriverRenders(allRigSpecs);
   }
@@ -562,7 +569,7 @@ export async function runTournamentCli(
   );
   console.log(`[${tag}] Bundling Remotion entry once...`);
   const serveUrl = await bundle({
-    entryPoint: path.join(VIDEO_ROOT, "src", "index.ts"),
+    entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
     publicDir: path.join(VIDEO_ROOT, "public"),
   });
 
@@ -784,6 +791,7 @@ export async function packageArenaBattleBroadcast({
     if (Array.isArray(ch.props?.racers)) allRigSpecs.push(...ch.props.racers);
     if (Array.isArray(ch.props?.standings)) allRigSpecs.push(...ch.props.standings);
     if (Array.isArray(ch.props?.topSeeds)) allRigSpecs.push(...ch.props.topSeeds);
+    if (ch.props?.heroRacer) allRigSpecs.push(ch.props.heroRacer);
   }
   await ensureKartDriverRenders(allRigSpecs);
 
@@ -791,7 +799,7 @@ export async function packageArenaBattleBroadcast({
   const ffmpegBin = resolveBin("ffmpeg");
   try {
     const serveUrl = await bundle({
-      entryPoint: path.join(VIDEO_ROOT, "src", "index.ts"),
+      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
       publicDir: path.join(VIDEO_ROOT, "public"),
     });
     const { browser, chromiumOptions, singleProcessFallback } =

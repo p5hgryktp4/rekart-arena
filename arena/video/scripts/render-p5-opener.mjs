@@ -33,6 +33,7 @@ import {
   generatePopular22Minimaps,
 } from "./generate-p5-track-minimaps.mjs";
 import {
+  buildBroadcastOutroProps,
   buildP5OpenerProps,
   buildP5OpenerPropsFromKsvx,
 } from "./p5-opener-data.mjs";
@@ -92,11 +93,13 @@ export function probeVideoSpec(videoPath) {
 }
 
 /**
- * Seamlessly concatenate [Opener MP4] + [Existing Race MP4] into a single broadcast-ready MP4.
+ * Seamlessly concatenate [Opener MP4] + [Existing Race MP4] (+ optional [Outro MP4])
+ * into a single broadcast-ready MP4 in one FFmpeg pass.
  */
 export function concatOpenerWithRaceVideo({
   openerMp4Path,
   raceMp4Path,
+  outroMp4Path = "",
   concatOutPath,
   width,
   height,
@@ -104,37 +107,43 @@ export function concatOpenerWithRaceVideo({
   crf = 19,
 }) {
   const ffmpegBin = resolveBin("ffmpeg");
-  const raceSpec = probeVideoSpec(raceMp4Path);
-  const openerSpec = probeVideoSpec(openerMp4Path);
+  const sources = [openerMp4Path, raceMp4Path, outroMp4Path]
+    .filter((p) => Boolean(p))
+    .map((p) => ({
+      absPath: path.resolve(p),
+      spec: probeVideoSpec(p),
+    }));
   fs.mkdirSync(path.dirname(path.resolve(concatOutPath)), { recursive: true });
 
-  const vFilter0 = `[0:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v0]`;
-  const vFilter1 = `[1:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v1]`;
+  const inputArgs = [];
+  const vFilters = [];
+  const aFilters = [];
+  const pairs = [];
 
-  const aFilter0 = openerSpec.hasAudio
-    ? `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a0]`
-    : `anullsrc=channel_layout=stereo:sample_rate=48000:d=${Math.max(0.1, openerSpec.durationSec).toFixed(3)}[a0]`;
-
-  const aFilter1 = raceSpec.hasAudio
-    ? `[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a1]`
-    : `anullsrc=channel_layout=stereo:sample_rate=48000:d=${Math.max(0.1, raceSpec.durationSec).toFixed(3)}[a1]`;
+  sources.forEach((src, idx) => {
+    inputArgs.push("-i", src.absPath);
+    vFilters.push(
+      `[${idx}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${idx}]`
+    );
+    aFilters.push(
+      src.spec.hasAudio
+        ? `[${idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${idx}]`
+        : `anullsrc=channel_layout=stereo:sample_rate=48000:d=${Math.max(0.1, src.spec.durationSec).toFixed(3)}[a${idx}]`
+    );
+    pairs.push(`[v${idx}][a${idx}]`);
+  });
 
   const filterComplex = [
-    vFilter0,
-    vFilter1,
-    aFilter0,
-    aFilter1,
-    `[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]`,
+    ...vFilters,
+    ...aFilters,
+    `${pairs.join("")}concat=n=${sources.length}:v=1:a=1[vout][aout]`,
   ].join(";");
 
   execFileSync(
     ffmpegBin,
     [
       "-y",
-      "-i",
-      path.resolve(openerMp4Path),
-      "-i",
-      path.resolve(raceMp4Path),
+      ...inputArgs,
       "-filter_complex",
       filterComplex,
       "-map",
@@ -190,6 +199,9 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     posterOutPath: "",
     posterOnly: false,
     skipPoster: false,
+    outroOnly: false,
+    includeOutro: true,
+    outroOutPath: "",
     raceVideoPath: "",
     concatOutPath: "",
     recordReplay: false,
@@ -235,6 +247,9 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if (a === "--poster-out" && argv[i + 1]) args.posterOutPath = argv[++i];
     else if (a === "--poster-only") args.posterOnly = true;
     else if (a === "--no-poster") args.skipPoster = true;
+    else if (a === "--outro-only") args.outroOnly = true;
+    else if (a === "--no-outro") args.includeOutro = false;
+    else if (a === "--outro-out" && argv[i + 1]) args.outroOutPath = argv[++i];
     else if ((a === "--race-video" || a === "--concat-race") && argv[i + 1]) {
       args.raceVideoPath = argv[++i];
     } else if (a === "--concat-out" && argv[i + 1]) args.concatOutPath = argv[++i];
@@ -360,8 +375,10 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
     ? "node ./scripts/render-arena-opener.mjs"
     : "node ./scripts/render-p5-opener.mjs";
   const defaultOutName = isArena ? "arena-race-opener.mp4" : "p5-race-opener.mp4";
+  const defaultOutroName = isArena ? "arena-outro.mp4" : "p5-outro.mp4";
   const openerCompId = isArena ? "ArenaRaceOpener" : "P5RaceOpener";
   const posterCompId = isArena ? "ArenaRacePoster" : "P5RacePoster";
+  const outroCompId = isArena ? "ArenaBroadcastOutro" : "P5BroadcastOutro";
 
   if (args.help) {
     console.log(
@@ -390,12 +407,15 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
         `  --out <opener.mp4>         Output opener MP4 path (default: out/${defaultOutName})`,
         "  --poster-out <poster.png>  Output 16:9 cover PNG path (or --no-poster to skip)",
         "  --poster-only              Only render the 16:9 cover poster PNG (skip MP4 video render)",
+        "  --outro-only               Only render the 5.5s Broadcast Outro MP4",
+        "  --no-outro                 Omit closing Broadcast Outro when stitching --concat-out",
+        "  --outro-out <outro.mp4>    Explicit output path for rendered Broadcast Outro MP4",
         "  --race-video <race.mp4>    Existing race video: auto-matches width/height/fps!",
         "  --record-replay            Directly record Replay Theater (with native 3-2-1-GO!) from --from-ksvx",
         "  --record-ksvx <file.ksvx>  Directly record Replay Theater from explicit .ksvx[.gz] & stitch",
         "  --replay-mode <chase_near|chase_far|smart> Replay Theater camera mode (default: chase_near + auto-follow)",
         "  --no-replay-auto-follow  Disable automatic leader switching during Replay Theater capture",
-        "  --concat-out <final.mp4>   Seamlessly stitch [Opener + Race Video] into one MP4",
+        "  --concat-out <final.mp4>   Seamlessly stitch [Opener + Race Video (+ Outro)] into one MP4",
         "  --bgm <audio.mp3|wav>      Use custom BGM track instead of procedural BGM",
         "  --no-bgm / --no-sfx        Disable background music or transition sound effects",
         "  --width <px> --height <px> --fps <n> --crf <n> --frames <start-end>",
@@ -408,7 +428,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
   if (args.popularSheetOnly) {
     const popularGen = generatePopular22Minimaps({ force: true });
     const serveUrl = await bundle({
-      entryPoint: path.join(VIDEO_ROOT, "src", "index.ts"),
+      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
       publicDir: path.join(VIDEO_ROOT, "public"),
     });
     const { browser, chromiumOptions } = await openRemotionBrowserWithFallback(tag);
@@ -540,28 +560,122 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
   });
   resolvedProps.track.minimapSrc = resolvedProps.track.minimapSrc || minimapRel;
 
+  const outroProps = buildBroadcastOutroProps(resolvedProps, overrides);
+
   if (args.emitPropsPath) {
     const emitAbs = path.resolve(args.emitPropsPath);
     fs.mkdirSync(path.dirname(emitAbs), { recursive: true });
-    fs.writeFileSync(emitAbs, `${JSON.stringify(resolvedProps, null, 2)}\n`, "utf8");
+    fs.writeFileSync(
+      emitAbs,
+      `${JSON.stringify(args.outroOnly ? outroProps : resolvedProps, null, 2)}\n`,
+      "utf8"
+    );
     console.log(`[${tag}] Wrote resolved props -> ${emitAbs}`);
   }
 
   if (args.dryRun) {
-    console.log(JSON.stringify(resolvedProps, null, 2));
+    console.log(JSON.stringify(args.outroOnly ? outroProps : resolvedProps, null, 2));
     return;
   }
 
   if (isArena && !args.posterOnly) {
-    await ensureKartDriverRenders(resolvedProps.racers);
+    const rigsNeeded = args.outroOnly
+      ? outroProps.heroRacer
+        ? [outroProps.heroRacer]
+        : resolvedProps.racers
+      : [
+          ...resolvedProps.racers,
+          ...(outroProps.heroRacer ? [outroProps.heroRacer] : []),
+        ];
+    await ensureKartDriverRenders(rigsNeeded);
   }
 
   const outDir = path.join(VIDEO_ROOT, "out");
   fs.mkdirSync(outDir, { recursive: true });
+
+  if (args.outroOnly) {
+    const outroMp4Out = path.resolve(
+      args.outPath || args.outroOutPath || path.join(outDir, defaultOutroName)
+    );
+    fs.mkdirSync(path.dirname(outroMp4Out), { recursive: true });
+    console.log(`[${tag}] Bundling Remotion entry once...`);
+    const serveUrl = await bundle({
+      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
+      publicDir: path.join(VIDEO_ROOT, "public"),
+    });
+    const { browser, chromiumOptions, singleProcessFallback } =
+      await openRemotionBrowserWithFallback(tag);
+    try {
+      const outroComp = await selectComposition({
+        serveUrl,
+        id: outroCompId,
+        inputProps: outroProps,
+        puppeteerInstance: browser,
+        chromiumOptions,
+      });
+      console.log(
+        `[${tag}] Rendering ${outroCompId} (${outroComp.width}x${outroComp.height} @ ${outroComp.fps}fps, ${outroComp.durationInFrames} frames) -> ${outroMp4Out}`
+      );
+      const frameRange = parseFrameRange(args.frames);
+      await renderMedia({
+        composition: outroComp,
+        serveUrl,
+        outputLocation: outroMp4Out,
+        inputProps: outroProps,
+        codec: "h264",
+        crf: args.crf,
+        pixelFormat: "yuv420p",
+        audioCodec: "aac",
+        audioBitrate: "192k",
+        imageFormat: "jpeg",
+        jpegQuality: 90,
+        overwrite: true,
+        ...(frameRange ? { frameRange } : {}),
+        ...(singleProcessFallback
+          ? { puppeteerInstance: browser, concurrency: 1 }
+          : { concurrency: "75%" }),
+        chromiumOptions,
+      });
+      if (args.posterOutPath) {
+        const outroStillOut = path.resolve(args.posterOutPath);
+        fs.mkdirSync(path.dirname(outroStillOut), { recursive: true });
+        const settleFrame = Math.min(
+          Math.max(0, outroComp.durationInFrames - 1),
+          Math.round(2.0 * outroComp.fps)
+        );
+        await renderStill({
+          composition: outroComp,
+          serveUrl,
+          output: outroStillOut,
+          frame: settleFrame,
+          inputProps: outroProps,
+          imageFormat: "png",
+          puppeteerInstance: browser,
+          chromiumOptions,
+        });
+        console.log(`[${tag}] Rendered Outro preview PNG -> ${outroStillOut}`);
+      }
+    } finally {
+      await browser.close({ silent: true });
+    }
+    console.log(`\n[${tag} OUTRO DONE]`);
+    console.log(`  Outro MP4  : ${outroMp4Out}`);
+    if (args.posterOutPath) {
+      console.log(`  Preview PNG: ${path.resolve(args.posterOutPath)}`);
+    }
+    return;
+  }
+
   const mp4Out = path.resolve(args.outPath || path.join(outDir, defaultOutName));
   const posterOut = path.resolve(
     args.posterOutPath || mp4Out.replace(/\.mp4$/i, "") + "-poster.png"
   );
+  const shouldRenderConcatOutro =
+    !args.posterOnly &&
+    Boolean((args.raceVideoPath && args.concatOutPath && args.includeOutro) || args.outroOutPath);
+  const outroMp4Out = shouldRenderConcatOutro
+    ? path.resolve(args.outroOutPath || path.join(outDir, defaultOutroName))
+    : "";
   fs.mkdirSync(path.dirname(mp4Out), { recursive: true });
 
   const popularGen = args.alsoPopularSheet
@@ -570,7 +684,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
 
   console.log(`[${tag}] Bundling Remotion entry once...`);
   const serveUrl = await bundle({
-    entryPoint: path.join(VIDEO_ROOT, "src", "index.ts"),
+    entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
     publicDir: path.join(VIDEO_ROOT, "public"),
   });
 
@@ -651,6 +765,38 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
           }
         },
       });
+
+      if (shouldRenderConcatOutro && outroMp4Out) {
+        fs.mkdirSync(path.dirname(outroMp4Out), { recursive: true });
+        const outroComp = await selectComposition({
+          serveUrl,
+          id: outroCompId,
+          inputProps: outroProps,
+          puppeteerInstance: browser,
+          chromiumOptions,
+        });
+        console.log(
+          `[${tag}] Rendering ${outroCompId} (${outroComp.durationInFrames} frames) -> ${outroMp4Out}`
+        );
+        await renderMedia({
+          composition: outroComp,
+          serveUrl,
+          outputLocation: outroMp4Out,
+          inputProps: outroProps,
+          codec: "h264",
+          crf: args.crf,
+          pixelFormat: "yuv420p",
+          audioCodec: "aac",
+          audioBitrate: "192k",
+          imageFormat: "jpeg",
+          jpegQuality: 90,
+          overwrite: true,
+          ...(singleProcessFallback
+            ? { puppeteerInstance: browser, concurrency: 1 }
+            : { concurrency: "75%" }),
+          chromiumOptions,
+        });
+      }
     }
   } finally {
     await browser.close({ silent: true });
@@ -658,11 +804,12 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
 
   if (!args.posterOnly && args.raceVideoPath && args.concatOutPath) {
     console.log(
-      `[${tag}] Stitching [Opener + Race Video] -> ${path.resolve(args.concatOutPath)}`
+      `[${tag}] Stitching [Opener + Race Video${args.includeOutro && outroMp4Out ? " + Outro" : ""}] -> ${path.resolve(args.concatOutPath)}`
     );
     concatOpenerWithRaceVideo({
       openerMp4Path: mp4Out,
       raceMp4Path: args.raceVideoPath,
+      outroMp4Path: args.includeOutro ? outroMp4Out : "",
       concatOutPath: args.concatOutPath,
       width: activeProps.video.width,
       height: activeProps.video.height,
@@ -674,6 +821,9 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
   console.log(`\n[${tag} DONE]`);
   if (!args.posterOnly) {
     console.log(`  Opener MP4 : ${mp4Out}`);
+  }
+  if (outroMp4Out) {
+    console.log(`  Outro MP4  : ${outroMp4Out}`);
   }
   if (args.posterOnly || (!args.skipPoster && !args.frames)) {
     console.log(`  Poster PNG : ${posterOut}`);
