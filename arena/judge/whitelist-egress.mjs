@@ -115,6 +115,7 @@ const ALLOWED_KSVX_CAR_KEYS = new Set([
 
 const ALLOWED_KSVX_CAR_META_KEYS = new Set([
   "gaugeCap",
+  "webVisualStates",
 ]);
 
 const ALLOWED_KSVX_META_KEYS = new Set([
@@ -520,9 +521,21 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
     if (Number.isInteger(car.officialColorId) && car.officialColorId >= 0 && car.officialColorId <= 999) {
       cleanCar.officialColorId = car.officialColorId;
     }
+    const cleanCarMeta = {};
     const carGaugeCap = Number(car.meta && car.meta.gaugeCap);
     if (Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000) {
-      cleanCar.meta = { gaugeCap: Math.round(carGaugeCap * 1000) / 1000 };
+      cleanCarMeta.gaugeCap = Math.round(carGaugeCap * 1000) / 1000;
+    }
+    if (
+      Array.isArray(car.meta && car.meta.webVisualStates) &&
+      car.meta.webVisualStates.length === car.frames.length
+    ) {
+      cleanCarMeta.webVisualStates = car.meta.webVisualStates.map(
+        (w) => (Number(w) >>> 0) & 0xffff,
+      );
+    }
+    if (Object.keys(cleanCarMeta).length > 0) {
+      cleanCar.meta = cleanCarMeta;
     }
     return cleanCar;
   });

@@ -61,6 +61,7 @@ import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-wor
 import {
   createGhostRecord,
   flagsFromSnapshot,
+  packVisualState,
 } from "../../WebClient/public/play/ghost-schema.js";
 import {
   encodeGhostTapesToKsv,
@@ -588,11 +589,26 @@ export function buildKsvxDocFromCarStates({
   let durationMs = 0;
   const cars = playable.map((c, idx) => {
     const tuples = [];
+    const webVisualStates = [];
+    let hasDraftTelemetry = false;
     let maxSpeedKmh = 0;
     let speedSum = 0;
     let prevT = -1;
     for (let i = 0; i < c.frames.length; i += 1) {
       const f = c.frames[i];
+      if (
+        mode === "battle" ||
+        typeof f?.draftActive === "boolean" ||
+        typeof f?.draftCharging === "boolean"
+      ) {
+        hasDraftTelemetry = true;
+      }
+      webVisualStates.push(
+        packVisualState({
+          draftActive: Boolean(f?.draftActive),
+          draftCharging: Boolean(f?.draftCharging),
+        })
+      );
       const m = Number((c.masks && c.masks[i]) || 0) & ARENA_CONTROL_BITS.MASK;
       let tMs =
         f && f.timeMs !== null && f.timeMs !== undefined && Number.isFinite(Number(f.timeMs))
@@ -663,6 +679,13 @@ export function buildKsvxDocFromCarStates({
         ? (c.finished ? "finished" : (c.disqualified ? "retired" : "dnf"))
         : null;
     const app = resolvedAppearances[idx];
+    const carMeta = {};
+    if (Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000) {
+      carMeta.gaugeCap = roundNum(carGaugeCap, 3);
+    }
+    if (hasDraftTelemetry && webVisualStates.length === tuples.length) {
+      carMeta.webVisualStates = webVisualStates;
+    }
     return {
       carIndex: idx,
       label: String(c.racerId || c.teamId || `car_${idx}`).slice(0, 64),
@@ -680,9 +703,7 @@ export function buildKsvxDocFromCarStates({
       totalDistance: roundNum(c.distanceMeters, 3),
       maxSpeedKmh: roundNum(maxSpeedKmh, 2),
       avgSpeedKmh: tuples.length > 0 ? roundNum(speedSum / tuples.length, 2) : 0,
-      ...(Number.isFinite(carGaugeCap) && carGaugeCap >= 100 && carGaugeCap <= 100_000
-        ? { meta: { gaugeCap: roundNum(carGaugeCap, 3) } }
-        : {}),
+      ...(Object.keys(carMeta).length > 0 ? { meta: carMeta } : {}),
       frames: tuples,
       debugPrimitives: [],
     };
@@ -1332,6 +1353,7 @@ export function stepArenaBattleMultiplayerTick({
         replaceLatestRecordedCarFrame(self, {
           ...self.currentFrame,
           draftActive: false,
+          draftCharging: false,
           draftChargeFrac: 0,
           draftHit: false,
         });
@@ -1386,6 +1408,7 @@ export function stepArenaBattleMultiplayerTick({
       replaceLatestRecordedCarFrame(self, {
         ...self.currentFrame,
         draftActive: Boolean(draftRes.active),
+        draftCharging: Boolean(draftRes.chargingVisual),
         draftChargeFrac,
         draftHit: Boolean(draftRes.hitThisFrame),
       });
@@ -1570,7 +1593,7 @@ export async function runBattleMatch({
         ...initialFrame,
         timeMs: 0,
         ...(engineId === ARENA_ENGINE_IDS.PRIMARY && racers.length > 1
-          ? { draftActive: false, draftChargeFrac: 0, draftHit: false }
+          ? { draftActive: false, draftCharging: false, draftChargeFrac: 0, draftHit: false }
           : {}),
       };
 
@@ -1737,7 +1760,7 @@ export async function runBattleMatch({
           ...nextFrame,
           timeMs: simTimeMs,
           ...(enableMultiplayerPhysics
-            ? { draftActive: false, draftChargeFrac: 0, draftHit: false }
+            ? { draftActive: false, draftCharging: false, draftChargeFrac: 0, draftHit: false }
             : {}),
         };
         const dx = stampedFrame.position[0] - c.lastPos[0];
