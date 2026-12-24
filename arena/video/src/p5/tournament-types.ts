@@ -379,7 +379,8 @@ export const DEFAULT_TOURNAMENT_MASTER_OPENER_PROPS: P5TournamentMasterOpenerPro
   event: {
     ...DEFAULT_P5_OPENER_PROPS.event,
     title: "32强淘汰赛",
-    roundLabel: "32 强集结 · 4 组初赛直通 8 人总决赛",
+    titleSub: "32 强满席集结 · 4 组初赛决出 8 强总决赛",
+    roundLabel: "CHAMPIONSHIP · 分组晋级淘汰赛",
   },
   track: DEFAULT_P5_OPENER_PROPS.track,
   format: {

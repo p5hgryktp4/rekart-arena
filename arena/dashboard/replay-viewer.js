@@ -946,6 +946,7 @@ export class ArenaReplayViewer {
     this._packDir = options.packDir || options.pack || "";
     this._onUpdate = typeof options.onUpdate === "function" ? options.onUpdate : null;
     this._loop = options.loop !== undefined ? Boolean(options.loop) : true;
+    this._startCountdownDefault = options.startCountdown !== undefined ? options.startCountdown : true;
 
     // Feature toggles
     this._toggles = {
@@ -967,6 +968,10 @@ export class ArenaReplayViewer {
     this._tMs = 0;
     this._exactFrameIndex = 0;
     this._playing = false;
+    this._activeCountdownDurationMs = 0;
+    this._countdownRemainingMs = 0;
+    this._countdownGoFlashMs = 0;
+    this._countdownOverlayEl = null;
     this._speed = finiteOr(options.speed, 1) > 0 ? finiteOr(options.speed, 1) : 1;
     this._focusedSlot = 0;
     this._loadToken = 0;
@@ -1068,6 +1073,26 @@ export class ArenaReplayViewer {
     canvas.style.display = "block";
     canvas.style.touchAction = "none";
     container.appendChild(canvas);
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+        try {
+          if (window.getComputedStyle(container).position === "static") {
+            container.style.position = "relative";
+          }
+        } catch {
+          // ignore non-DOM test container
+        }
+      }
+      const cdEl = document.createElement("div");
+      cdEl.className = "arena-replay-countdown-overlay";
+      cdEl.style.cssText =
+        "position:absolute;top:20%;left:50%;transform:translate(-50%,-50%);" +
+        "pointer-events:none;z-index:12;font:900 56px/1 system-ui,-apple-system,sans-serif;" +
+        "letter-spacing:0.06em;color:#fff;text-shadow:0 4px 18px rgba(0,0,0,0.65);" +
+        "padding:8px 20px;border-radius:14px;background:rgba(15,23,42,0.42);display:none;";
+      container.appendChild(cdEl);
+      this._countdownOverlayEl = cdEl;
+    }
 
     this._scene = new THREE.Scene();
     this._scene.background = new THREE.Color(DEFAULT_SKY_BG_HEX);
@@ -1735,6 +1760,15 @@ export class ArenaReplayViewer {
     this._tMs = 0;
     this._exactFrameIndex = 0;
     this._playing = loadOptions.autoplay !== undefined ? Boolean(loadOptions.autoplay) : true;
+    const cdOpt = loadOptions.startCountdown !== undefined ? loadOptions.startCountdown : this._startCountdownDefault;
+    const standingStart = !(replay.meta && replay.meta.standingStart === false);
+    this._activeCountdownDurationMs =
+      !standingStart || !cdOpt
+        ? 0
+        : (typeof cdOpt === "number" ? Math.max(0, Math.round(cdOpt)) : 3000);
+    this._countdownRemainingMs = this._playing ? this._activeCountdownDurationMs : 0;
+    this._countdownGoFlashMs = 0;
+    this._syncCountdownOverlay();
     this._snapCamera = true;
 
     this._artStatus = this._createEmptyArtStatus(trackId);
@@ -2010,6 +2044,7 @@ export class ArenaReplayViewer {
       finished: Boolean(carSpec.finished),
       finishTimeMs,
       maxSpeedKmh: finiteOr(carSpec.maxSpeedKmh, 0),
+      preGoKeys: Array.isArray(carSpec?.meta?.preGoKeys) ? carSpec.meta.preGoKeys : null,
       frames,
       debugFrames,
       palette,
@@ -3213,6 +3248,54 @@ export class ArenaReplayViewer {
       ? finiteOr(f0[F_LAP_PROGRESS], 0) + (finiteOr(f1[F_LAP_PROGRESS], 0) - finiteOr(f0[F_LAP_PROGRESS], 0)) * alpha
       : finiteOr(f0[F_LAP_PROGRESS], 0);
 
+    if (this._countdownRemainingMs > 0 && tMs <= 0 && exactIndex === null) {
+      const cdDur = this._activeCountdownDurationMs > 0 ? this._activeCountdownDurationMs : 3000;
+      const elapsedCdMs = Math.max(0, Math.min(cdDur, cdDur - this._countdownRemainingMs));
+      let preGoMask = 0;
+      if (Array.isArray(actor.preGoKeys)) {
+        for (let i = 0; i < actor.preGoKeys.length; i += 1) {
+          const ev = actor.preGoKeys[i];
+          if (!Array.isArray(ev) || ev.length < 2) continue;
+          const evT = Number(ev[0]);
+          if (!Number.isFinite(evT) || evT > elapsedCdMs) break;
+          preGoMask = Number(ev[1]) & 0x7f;
+        }
+      }
+      return {
+        slot: actor.slot,
+        label: actor.label,
+        team: actor.team,
+        kartId: actor.kartId,
+        finished: actor.finished,
+        finishTimeMs: actor.finishTimeMs,
+        maxSpeedKmh: actor.maxSpeedKmh,
+        tMs: 0,
+        x,
+        y,
+        z,
+        qw: this._tmpQuatOut.w,
+        qx: this._tmpQuatOut.x,
+        qy: this._tmpQuatOut.y,
+        qz: this._tmpQuatOut.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        speedKmh: 0,
+        mask: preGoMask,
+        driftGauge: 0,
+        nitroSlots: 0,
+        boostActive: false,
+        miniBoostReady: false,
+        dualBoostReady: false,
+        exceedGauge: 0,
+        exceedActive: false,
+        drifting: false,
+        grounded: f0[F_GROUNDED] !== 0 && f0[F_GROUNDED] !== false,
+        lap: lap0,
+        lapProgress,
+      };
+    }
+
     return {
       slot: actor.slot,
       label: actor.label,
@@ -3707,16 +3790,35 @@ export class ArenaReplayViewer {
         this._pendingAdvanceMs = 0;
         if (playing) {
           this._exactFrameIndex = null;
-          this._tMs += advanceMs * this._speed;
+          const scaledAdvance = advanceMs * this._speed;
+          if (this._countdownRemainingMs > 0) {
+            if (scaledAdvance < this._countdownRemainingMs) {
+              this._countdownRemainingMs -= scaledAdvance;
+              this._tMs = 0;
+            } else {
+              const overflow = scaledAdvance - this._countdownRemainingMs;
+              this._countdownRemainingMs = 0;
+              this._countdownGoFlashMs = 750;
+              this._tMs += overflow;
+            }
+          } else {
+            if (this._countdownGoFlashMs > 0) {
+              this._countdownGoFlashMs = Math.max(0, this._countdownGoFlashMs - scaledAdvance);
+            }
+            this._tMs += scaledAdvance;
+          }
           if (this._tMs >= this._durationMs) {
             if (this._loop) {
-              this._tMs = this._tMs % this._durationMs;
+              this._tMs = 0;
+              this._countdownRemainingMs = this._activeCountdownDurationMs;
+              this._countdownGoFlashMs = 0;
               this._snapCamera = true;
             } else {
               this._tMs = this._durationMs;
               this._playing = false;
             }
           }
+          this._syncCountdownOverlay();
           this._applyStateAtTime(this._tMs, null);
           this._emitUpdate({ markDirty: false });
         }
@@ -3764,20 +3866,46 @@ export class ArenaReplayViewer {
   // Public Playback, Camera, Overlay & Lifecycle API
   // ---------------------------------------------------------------------------
 
+  _computeCountdownStage() {
+    if (this._countdownRemainingMs > 2000) return 1;
+    if (this._countdownRemainingMs > 1000) return 2;
+    if (this._countdownRemainingMs > 0) return 3;
+    if (this._countdownGoFlashMs > 0 && this._playing) return 4;
+    return 0;
+  }
+
+  _syncCountdownOverlay() {
+    const el = this._countdownOverlayEl;
+    if (!el) return;
+    const stage = this._playing ? this._computeCountdownStage() : 0;
+    if (stage === 0) {
+      el.style.display = "none";
+      el.textContent = "";
+      return;
+    }
+    el.style.display = "block";
+    el.textContent = stage === 1 ? "3" : stage === 2 ? "2" : stage === 3 ? "1" : "GO!";
+    el.style.color = stage === 4 ? "#4ade80" : "#ffffff";
+  }
+
   play() {
     if (this._disposed) return;
     if (this._durationMs > 0 && this._tMs >= this._durationMs) {
       this._tMs = 0;
+      this._countdownRemainingMs = this._activeCountdownDurationMs;
+      this._countdownGoFlashMs = 0;
       this._snapCamera = true;
     }
     this._playing = true;
     this._exactFrameIndex = null;
+    this._syncCountdownOverlay();
     this._emitUpdate();
   }
 
   pause() {
     if (this._disposed) return;
     this._playing = false;
+    this._syncCountdownOverlay();
     this._emitUpdate();
   }
 
@@ -3801,6 +3929,9 @@ export class ArenaReplayViewer {
 
   seekTime(tMs) {
     if (this._disposed) return;
+    this._countdownRemainingMs = 0;
+    this._countdownGoFlashMs = 0;
+    this._syncCountdownOverlay();
     this._tMs = clamp(finiteOr(tMs, 0), 0, this._durationMs);
     this._exactFrameIndex = null;
     this._snapCamera = true;
@@ -3810,6 +3941,9 @@ export class ArenaReplayViewer {
 
   seekFrame(frameIndex) {
     if (this._disposed || this._totalFrames === 0) return;
+    this._countdownRemainingMs = 0;
+    this._countdownGoFlashMs = 0;
+    this._syncCountdownOverlay();
     const idx = clamp(Math.round(finiteOr(frameIndex, 0)), 0, this._totalFrames - 1);
     this._exactFrameIndex = idx;
     const focused = this._getFocusedActor();
@@ -3834,6 +3968,11 @@ export class ArenaReplayViewer {
 
   restart() {
     this.seekFrame(0);
+    if (this._playing && this._activeCountdownDurationMs > 0) {
+      this._countdownRemainingMs = this._activeCountdownDurationMs;
+      this._syncCountdownOverlay();
+      this._emitUpdate();
+    }
   }
 
   setCameraMode(mode) {
@@ -3997,6 +4136,8 @@ export class ArenaReplayViewer {
     return {
       tMs: this._tMs,
       durationMs: this._durationMs,
+      countdownRemainingMs: Math.max(0, Math.round(this._countdownRemainingMs)),
+      countdownStage: this._computeCountdownStage(),
       frameIndex: this._resolveCurrentFrameIndex(focused),
       totalFrames: this._totalFrames,
       stepDtMs: this._timingMode === "variable" ? null : this._stepDtMs,
@@ -4077,6 +4218,10 @@ export class ArenaReplayViewer {
         this._container.removeChild(canvas);
       }
     }
+    if (this._countdownOverlayEl && this._countdownOverlayEl.parentNode === this._container) {
+      this._container.removeChild(this._countdownOverlayEl);
+    }
+    this._countdownOverlayEl = null;
 
     this._clearLoadedScene();
     for (const tex of this._kartTextureCache.values()) {

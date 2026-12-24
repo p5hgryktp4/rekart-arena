@@ -383,10 +383,15 @@ export function buildGhostRecordFromFrames({
   riderName = "ReKart_AI",
   trackTransform = null,
   standingStart = true,
+  maxTimeMs = null,
 } = {}) {
   if (!Array.isArray(frames) || frames.length < 2) {
     throw new Error("race-runner: at least 2 recorded frames are required to build a ghost record");
   }
+  const cutoffMs =
+    maxTimeMs !== null && maxTimeMs !== undefined && Number.isFinite(Number(maxTimeMs)) && Number(maxTimeMs) > 0
+      ? Math.round(Number(maxTimeMs))
+      : null;
   const samples = [];
   let prevT = -1;
   for (let i = 0; i < frames.length; i += 1) {
@@ -397,6 +402,7 @@ export function buildGhostRecordFromFrames({
         ? Math.round(Number(f.timeMs))
         : i * stepDtMs;
     if (i === 0 && tMs < 0) tMs = 0;
+    if (cutoffMs !== null && i >= 2 && tMs > cutoffMs) break;
     if (tMs <= prevT && i > 0) tMs = prevT + Math.max(1, stepDtMs);
     prevT = tMs;
 
@@ -615,9 +621,15 @@ export function buildKsvxDocFromCarStates({
   let durationMs = 0;
   const cars = playable.map((c, idx) => {
     const tuples = [];
+    const hasCoast = Array.isArray(c.coastFrames) && c.coastFrames.length > 0;
+    const srcFrames = hasCoast ? c.frames.concat(c.coastFrames) : c.frames;
+    const srcMasks = hasCoast
+      ? (Array.isArray(c.masks) ? c.masks.concat(c.coastMasks || []) : [])
+      : c.masks;
     const prePackedVisualStates =
-      Array.isArray(c.webVisualStates) && c.webVisualStates.length === c.frames.length
-        ? c.webVisualStates
+      Array.isArray(c.webVisualStates) && c.webVisualStates.length === c.frames.length &&
+      (!hasCoast || (Array.isArray(c.coastWebVisualStates) && c.coastWebVisualStates.length === c.coastFrames.length))
+        ? (hasCoast ? c.webVisualStates.concat(c.coastWebVisualStates) : c.webVisualStates)
         : null;
     const webVisualStates = prePackedVisualStates
       ? prePackedVisualStates.map((w) => (Number(w) >>> 0) & 0xffff)
@@ -628,8 +640,8 @@ export function buildKsvxDocFromCarStates({
     let maxSpeedKmh = 0;
     let speedSum = 0;
     let prevT = -1;
-    for (let i = 0; i < c.frames.length; i += 1) {
-      const f = c.frames[i];
+    for (let i = 0; i < srcFrames.length; i += 1) {
+      const f = srcFrames[i];
       if (!prePackedVisualStates) {
         const frameHasDraft =
           mode === "battle" ||
@@ -639,7 +651,7 @@ export function buildKsvxDocFromCarStates({
         if (w !== 0) hasAnyVisualState = true;
         webVisualStates.push(w);
       }
-      const m = Number((c.masks && c.masks[i]) || 0) & ARENA_CONTROL_BITS.MASK;
+      const m = Number((srcMasks && srcMasks[i]) || 0) & ARENA_CONTROL_BITS.MASK;
       let tMs =
         f && f.timeMs !== null && f.timeMs !== undefined && Number.isFinite(Number(f.timeMs))
           ? Math.round(Number(f.timeMs))
@@ -784,6 +796,57 @@ function dot3(a, b) {
 }
 
 export const BATTLE_FINISH_COUNTDOWN_MS = 10_000;
+export const ARENA_POST_FINISH_COAST_MS = 3_000;
+export const ARENA_POST_FINISH_STOP_SPEED_KMH = 1.0;
+
+export function recordPostFinishCoastSteps({
+  engine,
+  startSimTimeMs,
+  stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
+  coastDurationMs = ARENA_POST_FINISH_COAST_MS,
+  includeMpFields = false,
+} = {}) {
+  const coastFrames = [];
+  const coastWebVisualStates = [];
+  const coastMasks = [];
+  if (!engine || typeof engine.step !== "function") {
+    return { coastFrames, coastWebVisualStates, coastMasks };
+  }
+  const cleanDt = Math.max(1, Math.trunc(Number(stepDtMs) || ARENA_PHYSICS_STEP_DT_MS));
+  const maxCoastMs = Math.max(0, Math.trunc(Number(coastDurationMs) ?? ARENA_POST_FINISH_COAST_MS));
+  if (maxCoastMs <= 0) {
+    return { coastFrames, coastWebVisualStates, coastMasks };
+  }
+  let simTimeMs = Math.max(0, Math.round(Number(startSimTimeMs) || 0));
+  const limitMs = simTimeMs + maxCoastMs;
+  while (simTimeMs < limitMs) {
+    const dt = Math.min(cleanDt, limitMs - simTimeMs);
+    if (dt <= 0) break;
+    const nextFrame = engine.step(dt, 0);
+    simTimeMs += dt;
+    const stamped = {
+      ...nextFrame,
+      timeMs: simTimeMs,
+      ...(includeMpFields
+        ? { draftActive: false, draftCharging: false, draftChargeFrac: 0, draftHit: false }
+        : {}),
+    };
+    const snap =
+      engine.backend && typeof engine.backend.snapshot === "function"
+        ? engine.backend.snapshot()
+        : null;
+    coastFrames.push(stamped);
+    coastWebVisualStates.push(packCarVisualStateWord(snap, stamped, includeMpFields));
+    coastMasks.push(0);
+    const speedKmh = Number.isFinite(Number(stamped.speedKmh))
+      ? Math.abs(Number(stamped.speedKmh))
+      : (snap && Number.isFinite(Number(snap.speed)) ? Math.abs(Number(snap.speed)) * 3.6 : 0);
+    if (speedKmh < ARENA_POST_FINISH_STOP_SPEED_KMH) {
+      break;
+    }
+  }
+  return { coastFrames, coastWebVisualStates, coastMasks };
+}
 
 function getCarSlotIndex(car, fallback = 0) {
   if (car && Number.isInteger(car.slotIndex)) return car.slotIndex;
@@ -1515,6 +1578,7 @@ export async function runBattleMatch({
   kart = null,
   exportKsv = true,
   exportKsvx = false,
+  postFinishCoastMs = ARENA_POST_FINISH_COAST_MS,
   ratingsByTeam = {},
   extraLeakedFieldsForTest = null,
   includeTraceDiagnostics = false,
@@ -2017,6 +2081,21 @@ export async function runBattleMatch({
 
     let ksvxDoc = null;
     if (exportKsvx) {
+      if (Number(postFinishCoastMs) > 0) {
+        for (const c of carStates) {
+          if (!c.finished || c.disqualified || !(Number(c.finishTimeMs) > 0)) continue;
+          const coast = recordPostFinishCoastSteps({
+            engine: c.engine,
+            startSimTimeMs: c.finishTimeMs,
+            stepDtMs,
+            coastDurationMs: postFinishCoastMs,
+            includeMpFields: enableMultiplayerPhysics,
+          });
+          c.coastFrames = coast.coastFrames;
+          c.coastWebVisualStates = coast.coastWebVisualStates;
+          c.coastMasks = coast.coastMasks;
+        }
+      }
       ksvxDoc = buildKsvxDocFromCarStates({
         runId,
         mode: carStates.length > 1 ? "battle" : "tt",
@@ -2129,6 +2208,7 @@ export async function runTasReplayTrack({
   kartsimModule = null,
   exportKsv = true,
   exportKsvx = false,
+  postFinishCoastMs = ARENA_POST_FINISH_COAST_MS,
   runId = "tas_run",
   boardKey = "single_tt",
   maxEvalWallMs = ARENA_LIMITS.TAS_MAX_EVAL_WALL_MS,
@@ -2312,6 +2392,15 @@ export async function runTasReplayTrack({
 
     let ksvxDoc = null;
     if (exportKsvx && frames && frames.length >= 2) {
+      const tasCoast = finished && Number(finishTimeMs) > 0 && Number(postFinishCoastMs) > 0
+        ? recordPostFinishCoastSteps({
+            engine,
+            startSimTimeMs: finishTimeMs,
+            stepDtMs: initStepDtMs,
+            coastDurationMs: postFinishCoastMs,
+            includeMpFields: false,
+          })
+        : { coastFrames: [], coastWebVisualStates: [], coastMasks: [] };
       ksvxDoc = buildKsvxDocFromCarStates({
         runId,
         mode: "tt",
@@ -2332,6 +2421,9 @@ export async function runTasReplayTrack({
             frames,
             webVisualStates,
             masks,
+            coastFrames: tasCoast.coastFrames,
+            coastWebVisualStates: tasCoast.coastWebVisualStates,
+            coastMasks: tasCoast.coastMasks,
           },
         ],
         stepDtMs: initStepDtMs,

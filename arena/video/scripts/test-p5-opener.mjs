@@ -11,7 +11,8 @@
  *   6. Timeline pacing: Act 3 wave hold duration (>= 4.5s/wave) & opener countdown removed by default (`countdownFrames === 0`)
  *      so broadcast cuts straight into WebClient Replay Theater's native `3 -> 2 -> 1 -> GO!` countdown
  *   7. CLI argument parser (including `--record-replay` / `--record-ksvx` / `--sample-ksvx`) & preset resolution
- *   8. Adaptive 2..32 tournament topology & Official Arena Website pipeline (`https://` URL prefix, zero filler in Act 1, no opener countdown)
+ *   8. Unified 1..32 Battle & Tournament pipeline (`32强淘汰赛` fixed main title + dynamic `event.titleSub`,
+ *      unified 4-card Battle rules, unified lineup/poster/podium UI without solo forks, `https://` URL prefix)
  */
 
 import assert from "node:assert/strict";
@@ -81,6 +82,24 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIDEO_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(VIDEO_ROOT, "..", "..");
 
+function assertFluentChineseFormatRules(format, label = "format") {
+  assert.ok(
+    typeof format.leadSummary === "string" && format.leadSummary.length >= 20,
+    `Expected non-empty leadSummary for ${label}`
+  );
+  assert.equal(format.rules.length, 4, `Expected 4 rules for ${label}`);
+  for (const r of format.rules) {
+    assert.ok(
+      !r.detail.includes(" · "),
+      `Expected fluent Chinese prose without choppy " · " fragments in ${label}, got: ${r.detail}`
+    );
+    assert.ok(
+      r.detail.endsWith("。"),
+      `Expected Chinese rule sentence ending with 。 in ${label}, got: ${r.detail}`
+    );
+  }
+}
+
 function testWavSynthesis() {
   const slashWav = synthesizeSlashSfx(48000);
   assert.equal(slashWav.subarray(0, 4).toString("ascii"), "RIFF");
@@ -131,7 +150,8 @@ function testKartNamesAndTournamentBrand() {
   const resolved = buildP5OpenerProps(presetJson);
   assert.equal(resolved.event.brandName, "REKART ARENA");
   assert.equal(resolved.event.siteUrl, "https://arena.rekart.racing");
-  assert.equal(resolved.event.titleSub, "REKART ARENA");
+  assert.equal(resolved.event.title, "32强淘汰赛");
+  assert.equal(resolved.event.titleSub, "本场 8 支车队同场竞速 · 单局决胜");
   assert.ok(!JSON.stringify(resolved).includes("PHANTOM GRAND PRIX"));
   assert.equal("racePreviewClipSrc" in resolved.video, false);
   assert.equal(resolved.track.minimapSrc, "minimaps/village_R01.svg");
@@ -141,7 +161,7 @@ function testKartNamesAndTournamentBrand() {
   assert.equal("gridHeading" in resolved.cta, false);
   assert.equal("launchTitle" in resolved.cta, false);
   assert.equal("launchSub" in resolved.cta, false);
-  console.log("  [PASS] REKART ARENA tournament branding & Chinese kart name (with raw ID) formatting");
+  console.log("  [PASS] REKART ARENA unified 32强淘汰赛 title + dynamic subtitle & Chinese kart name formatting");
 }
 
 function testTimelinePacing() {
@@ -207,6 +227,8 @@ function testTrackAndFormatEnrichment() {
     { locale: "ko", mode: "battle" }
   );
   assert.equal(koProps.locale, "ko");
+  assert.equal(koProps.event.title, "32강 토너먼트");
+  assert.equal(koProps.event.titleSub, "2개 팀 동시 출전 · 단판 승부");
   assert.equal(koProps.track.name, "노르테유 익스프레스");
   assert.equal(koProps.format.rules.length, 4);
   assert.equal(koProps.racers.length, 2);
@@ -226,6 +248,7 @@ function testKsvxExtraction() {
     const props = buildP5OpenerPropsFromKsvx(goldenPath, { locale: "zh" });
     assert.equal(props.track.id, "village_R01");
     assert.equal(props.track.name, "城镇 高速公路");
+    assert.equal(props.event.title, "极限计时赛");
     assert.ok(props.racers.length >= 1);
   }
 
@@ -254,6 +277,8 @@ function testKsvxExtraction() {
     Buffer.from(JSON.stringify(syntheticBattleDoc), "utf8"),
     { locale: "zh" }
   );
+  assert.equal(battleProps.event.title, "32强淘汰赛");
+  assert.equal(battleProps.event.titleSub, "本场 8 支车队同场竞速 · 单局决胜");
   assert.equal(battleProps.track.name, "海盗 绝壁海湾");
   assert.equal(battleProps.racers.length, 8);
   assert.equal(battleProps.racers[0].kart, "棉花糖 迅 (cottonxun)");
@@ -356,57 +381,70 @@ function testAdaptiveTournamentPipeline() {
     fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
   );
 
-  // 1. N = 6 (<= 8): auto-collapses into `single_final` (P5RaceOpener -> P5TournamentPodium, 0 qualifier advancement scenes)
+  // 1. N = 6 (<= 8): direct `single_final` while preserving fixed `32强淘汰赛` title + dynamic subtitle
   const plan6 = buildP5TournamentPlan({
     ...preset32,
-    event: { ...preset32.event, title: undefined, roundLabel: undefined },
     entrants: preset32.entrants.slice(0, 6),
   });
   assert.equal(plan6.structureMode, "single_final");
   assert.equal(plan6.totalEntrants, 6);
   assert.equal(plan6.groupCount, 1);
   assert.equal(plan6.totalMatches, 1);
+  assert.equal(plan6.posterProps.event.title, "32强淘汰赛");
+  assert.equal(plan6.posterProps.event.titleSub, "本场 6 支车队同场竞速 · 单局决胜");
   assert.equal(plan6.chapters[0].compositionId, "P5RaceOpener");
   assert.equal(plan6.chapters[1].compositionId, "P5TournamentPodium");
   assert.equal(
     plan6.chapters.filter((c) => c.compositionId === "P5TournamentAdvancement").length,
     0
   );
+  assertFluentChineseFormatRules(plan6.posterProps.format, "plan6");
 
-  // 2. N = 16: auto-adapts to `two_round_2group` (2 groups x top 4 -> 8-car Final = 3 matches, 2 advancement scenes)
+  // 2. N = 16: auto-adapts to `two_round_2group` with fixed `32强淘汰赛` title + dynamic subtitle
   const plan16 = buildP5TournamentPlan({
     ...preset32,
-    event: { ...preset32.event, title: undefined, roundLabel: undefined },
     entrants: preset32.entrants.slice(0, 16),
   });
   assert.equal(plan16.structureMode, "two_round_2group");
   assert.equal(plan16.groupCount, 2);
   assert.equal(plan16.finalistCount, 8);
   assert.equal(plan16.totalMatches, 3);
+  assert.equal(plan16.posterProps.event.title, "32强淘汰赛");
+  assert.equal(plan16.posterProps.event.titleSub, "当前 16 支车队集结 · 2 组初赛决出 8 强总决赛");
   assert.equal(
     plan16.chapters.filter((c) => c.compositionId === "P5TournamentAdvancement").length,
     2
   );
+  assertFluentChineseFormatRules(plan16.posterProps.format, "plan16");
 
-  // 3. N = 24: auto-adapts to `two_round_3group` (3 groups x top 3/3/2 -> 8-car Final = 4 matches, 3 advancement scenes)
+  // 3. N = 24: auto-adapts to `two_round_3group`
   const plan24 = buildP5TournamentPlan({
     ...preset32,
-    event: { ...preset32.event, title: undefined, roundLabel: undefined },
     entrants: preset32.entrants.slice(0, 24),
   });
   assert.equal(plan24.structureMode, "two_round_3group");
   assert.equal(plan24.groupCount, 3);
   assert.equal(plan24.finalistCount, 8);
   assert.equal(plan24.totalMatches, 4);
+  assert.equal(plan24.posterProps.event.title, "32强淘汰赛");
+  assert.equal(plan24.posterProps.event.titleSub, "当前 24 支车队集结 · 3 组初赛决出 8 强总决赛");
 
-  // 4. N = 32: `two_round_4group` (4 groups x top 2 -> 8-car Final = 5 matches, cumulative locked finalists 2->4->6->8)
+  // 4. N = 32: `two_round_4group`
   const plan32 = buildP5TournamentPlan(preset32);
   assert.equal(plan32.structureMode, "two_round_4group");
   assert.equal(plan32.totalEntrants, 32);
   assert.equal(plan32.groupCount, 4);
   assert.equal(plan32.finalistCount, 8);
   assert.equal(plan32.totalMatches, 5);
+  assert.equal(plan32.posterProps.event.title, "32强淘汰赛");
+  assert.equal(plan32.posterProps.event.titleSub, "32 强满席集结 · 4 组初赛决出 8 强总决赛");
   assert.equal(plan32.posterProps.tournamentGroups.length, 4);
+  assertFluentChineseFormatRules(plan32.posterProps.format, "plan32");
+  // Rules 02..04 remain 100% unified across 6-car and 32-car tournaments
+  assert.deepEqual(
+    plan6.posterProps.format.rules.slice(1),
+    plan32.posterProps.format.rules.slice(1)
+  );
   const adv32 = plan32.chapters.filter(
     (c) => c.compositionId === "P5TournamentAdvancement"
   );
@@ -492,6 +530,7 @@ function testAdaptiveTournamentPipeline() {
     assert.equal(scannedPlan.structureMode, "two_round_4group");
     assert.equal(scannedPlan.totalEntrants, 32);
     assert.equal(scannedPlan.totalMatches, 5);
+    assert.equal(scannedPlan.posterProps.event.title, "32强淘汰赛");
     const raceChapters = scannedPlan.chapters.filter((c) => c.kind === "race_video");
     assert.equal(raceChapters.length, 5);
     assert.ok(raceChapters.every((c) => c.ksvxPath && c.ksvxPath.endsWith(".ksvx")));
@@ -527,7 +566,7 @@ function testAdaptiveTournamentPipeline() {
   assert.equal(tCli.date, "2026-12-28");
   assert.equal(tCli.outPath, "./out/top32.mp4");
   console.log(
-    "  [PASS] Adaptive 2..32 tournament topology (6/16/24/32 entrants), advancement bracket state & direct .ksvx Replay Theater chapter wiring"
+    "  [PASS] Adaptive 2..32 tournament topology (6/16/24/32 entrants), unified 32强淘汰赛 title + dynamic subtitle & direct .ksvx chapter wiring"
   );
 }
 
@@ -560,22 +599,13 @@ function testArenaOfficialPipeline() {
   );
   const arenaOpener = buildP5OpenerProps(preset8, { style: "arena" });
   assert.equal(arenaOpener.schema, "rekart-arena-race-opener/v1");
+  assert.equal(arenaOpener.event.title, "32强淘汰赛");
+  assert.equal(arenaOpener.event.titleSub, "本场 8 支车队同场竞速 · 单局决胜");
   assert.equal(arenaOpener.track.minimapSrc, "minimaps/arena/village_R01.svg");
   assert.equal(arenaOpener.audio.bgmSrc, "audio/arena/arena-telemetry-bgm.wav");
 
   // Act 2 fluent Chinese prose & leadSummary verification
-  assert.ok(
-    typeof arenaOpener.format.leadSummary === "string" &&
-      arenaOpener.format.leadSummary.length >= 20
-  );
-  assert.equal(arenaOpener.format.rules.length, 4);
-  for (const r of arenaOpener.format.rules) {
-    assert.ok(
-      !r.detail.includes(" · "),
-      `Expected fluent Chinese prose without choppy " · " fragments, got: ${r.detail}`
-    );
-    assert.ok(r.detail.endsWith("。"), `Expected Chinese rule sentence ending with 。, got: ${r.detail}`);
-  }
+  assertFluentChineseFormatRules(arenaOpener.format, "arenaOpener");
 
   // Act 3 Arena single-page 8-contender merge (`waveCount === 1`, `waves[0].length === 8`)
   const arenaTl8 = computeP5Timeline(arenaOpener, { maxPerWave: 8 });
@@ -609,12 +639,16 @@ function testArenaOfficialPipeline() {
   );
   assert.equal(arenaPlan6.style, "arena");
   assert.equal(arenaPlan6.posterCompositionId, "ArenaRacePoster");
+  assert.equal(arenaPlan6.posterProps.event.title, "32强淘汰赛");
+  assert.equal(arenaPlan6.posterProps.event.titleSub, "本场 6 支车队同场竞速 · 单局决胜");
   assert.equal(arenaPlan6.chapters[0].compositionId, "ArenaRaceOpener");
   assert.equal(arenaPlan6.chapters[1].compositionId, "ArenaTournamentPodium");
 
   const arenaPlan32 = buildP5TournamentPlan(preset32, { style: "arena" });
   assert.equal(arenaPlan32.style, "arena");
   assert.equal(arenaPlan32.posterCompositionId, "ArenaRacePoster");
+  assert.equal(arenaPlan32.posterProps.event.title, "32强淘汰赛");
+  assert.equal(arenaPlan32.posterProps.event.titleSub, "32 强满席集结 · 4 组初赛决出 8 强总决赛");
   assert.equal(arenaPlan32.trackIds.length, 5);
   const masterCh = arenaPlan32.chapters[0];
   assert.equal(masterCh.compositionId, "ArenaTournamentMasterOpener");
@@ -673,7 +707,8 @@ function testArenaOfficialPipeline() {
   const tCliArenaDefault = parseP5TournamentCliArgs(["--style", "arena"]);
   assert.equal(tCliArenaDefault.style, "arena");
 
-  // Verify zero `https://` stripping, zero unrequested technical filler, and zero opener countdown across `src/arena/*.tsx`
+  // Verify zero `https://` stripping, zero unrequested technical filler, zero opener countdown,
+  // and zero bespoke `soloRacer` forks across `src/arena/*.tsx`
   const arenaDir = path.join(VIDEO_ROOT, "src", "arena");
   const arenaFiles = fs
     .readdirSync(arenaDir)
@@ -689,6 +724,7 @@ function testArenaOfficialPipeline() {
     "SPLINE ΔS",
     "1D-LiDAR",
     "ArenaCountdownScene",
+    "soloRacer",
   ];
   for (const fname of arenaFiles) {
     const src = fs.readFileSync(path.join(arenaDir, fname), "utf8");
@@ -699,7 +735,7 @@ function testArenaOfficialPipeline() {
     for (const token of forbiddenFillerTokens) {
       assert.ok(
         !src.includes(token),
-        `Forbidden filler or superseded opener countdown token "${token}" still present in ${fname}`
+        `Forbidden filler or superseded fork token "${token}" still present in ${fname}`
       );
     }
   }
@@ -720,11 +756,12 @@ function testArenaOfficialPipeline() {
     "utf8"
   );
   assert.ok(sharedActsSrc.includes("fontSize: 162"));
+  assert.ok(sharedActsSrc.includes("showTitleSub"));
   assert.ok(sharedActsSrc.includes("ensureHttpsUrl("));
   assert.ok(sharedActsSrc.includes("ArenaTierPill"));
   assert.ok(sharedActsSrc.includes("rigImageSrc"));
   console.log(
-    "  [PASS] Official ReKart Arena Website pipeline (audio WAVs, cobalt 2D track SVG, https:// URL prefix, fluent Act 2 prose, single-page 8-player 3D rig lineup & official 6-tier colors)"
+    "  [PASS] Official ReKart Arena Website pipeline (audio WAVs, cobalt 2D track SVG, https:// URL prefix, dynamic subtitle, zero soloRacer UI forks & official 6-tier colors)"
   );
 }
 
@@ -732,6 +769,10 @@ function testSoloEntrantPipeline() {
   const preset32 = JSON.parse(
     fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
   );
+  const preset8 = JSON.parse(
+    fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-battle-8car.zh.json"), "utf8")
+  );
+  const refBattleOpener = buildP5OpenerProps(preset8, { style: "arena" });
 
   // 1. 1-entrant 8-car self-play `.ksvx` (`battle-runner-cli.mjs` output when `activeTeamEntries.length === 1`)
   const selfPlayDoc = {
@@ -769,14 +810,18 @@ function testSoloEntrantPipeline() {
   assert.equal(selfPlayOpener.racers[7].slot, 8);
   assert.equal(selfPlayOpener.racers[7].name, "Apex_Omega (P8)");
   assert.equal(selfPlayOpener.racers[7].originBadge, "P8 发车位");
-  assert.equal(selfPlayOpener.event.title, "单人自博弈赛");
+  // Unified main title `32强淘汰赛` + dynamic subtitle (no bespoke `单人自博弈赛` main-title fork)
+  assert.equal(selfPlayOpener.event.title, "32强淘汰赛");
+  assert.equal(selfPlayOpener.event.titleSub, "当前 1 支车队在池 · P1–P8 八车克隆同场实战");
   for (const r of selfPlayOpener.racers) {
     assert.ok(r.rigImageSrc && r.driverName, `Expected rig & driver for slot ${r.slot}`);
   }
-  for (const r of selfPlayOpener.format.rules) {
-    assert.ok(!r.detail.includes(" · "), `Expected fluent Chinese prose in self-play rules: ${r.detail}`);
-    assert.ok(r.detail.endsWith("。"), `Expected Chinese period in self-play rules: ${r.detail}`);
-  }
+  assertFluentChineseFormatRules(selfPlayOpener.format, "selfPlayOpener");
+  assert.deepEqual(
+    selfPlayOpener.format.rules.slice(1),
+    refBattleOpener.format.rules.slice(1),
+    "Rules 02..04 must stay 100% unified between 1-entrant self-play and 8-team battle"
+  );
 
   // 2. Directory scan of 1-entrant 8-car self-play `.ksvx` (both single-track and 2-track board)
   const tmpSoloDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-solo-selfplay-"));
@@ -791,6 +836,11 @@ function testSoloEntrantPipeline() {
     assert.equal(singleTrackSoloPlan.structureMode, "single_final");
     assert.equal(singleTrackSoloPlan.totalEntrants, 1);
     assert.equal(singleTrackSoloPlan.totalMatches, 1);
+    assert.equal(singleTrackSoloPlan.posterProps.event.title, "32强淘汰赛");
+    assert.equal(
+      singleTrackSoloPlan.posterProps.event.titleSub,
+      "当前 1 支车队在池 · P1–P8 八车克隆同场实战"
+    );
     assert.equal(singleTrackSoloPlan.chapters[0].compositionId, "ArenaRaceOpener");
     assert.equal(singleTrackSoloPlan.chapters[0].props.racers.length, 8);
     assert.equal(singleTrackSoloPlan.chapters[0].props.racers[0].name, "Apex_Omega (P1)");
@@ -805,7 +855,7 @@ function testSoloEntrantPipeline() {
     assert.ok(soloPodium.props.standings[0].name.startsWith("Apex_Omega (P"));
     assert.ok(soloPodium.props.standings[0].originBadge?.endsWith("发车位"));
 
-    // Add a second track `.ksvx` for the same 1 entrant -> `solo_series` (zero crash in `planEliminationHeats`!)
+    // Add a second track `.ksvx` for the same 1 entrant -> unified `direct_series` (zero `solo_series` fork!)
     const f2 = path.join(tmpSoloDir, "02_forest_selfplay.ksvx");
     fs.writeFileSync(
       f2,
@@ -816,9 +866,10 @@ function testSoloEntrantPipeline() {
       style: "arena",
       recordReplay: true,
     });
-    assert.equal(multiTrackSoloPlan.structureMode, "solo_series");
+    assert.equal(multiTrackSoloPlan.structureMode, "direct_series");
     assert.equal(multiTrackSoloPlan.totalEntrants, 1);
     assert.equal(multiTrackSoloPlan.totalMatches, 2);
+    assert.equal(multiTrackSoloPlan.posterProps.event.title, "32强淘汰赛");
     assert.equal(multiTrackSoloPlan.chapters[0].props.racers.length, 8);
     assert.equal(
       multiTrackSoloPlan.chapters.filter((c) => c.kind === "race_video").length,
@@ -828,11 +879,10 @@ function testSoloEntrantPipeline() {
     fs.rmSync(tmpSoloDir, { recursive: true, force: true });
   }
 
-  // 3. Pure 1-car `--count 1` solo benchmark plan (both `arena` and `p5`)
+  // 3. Pure 1-car `--count 1` solo benchmark plan (unified `32强淘汰赛` + dynamic subtitle)
   const pureSoloArena = buildP5TournamentPlan(
     {
       ...preset32,
-      event: { ...preset32.event, title: undefined, roundLabel: undefined },
       entrants: preset32.entrants.slice(0, 1),
     },
     { style: "arena" }
@@ -840,7 +890,12 @@ function testSoloEntrantPipeline() {
   assert.equal(pureSoloArena.structureMode, "single_final");
   assert.equal(pureSoloArena.totalEntrants, 1);
   assert.equal(pureSoloArena.posterProps.racers.length, 1);
-  assert.equal(pureSoloArena.posterProps.event.title, "单人对抗首秀");
+  assert.equal(pureSoloArena.posterProps.event.title, "32强淘汰赛");
+  assert.equal(
+    pureSoloArena.posterProps.event.titleSub,
+    "当前 1 支车队在池 · 单车赛道基准实测"
+  );
+  assertFluentChineseFormatRules(pureSoloArena.posterProps.format, "pureSoloArena");
   assert.equal(pureSoloArena.chapters[0].props.racers.length, 1);
   assert.equal(pureSoloArena.chapters[1].props.standings.length, 1);
 
@@ -897,7 +952,7 @@ function testSoloEntrantPipeline() {
   );
 
   console.log(
-    "  [PASS] 1-Entrant Battle support (8-car self-play full P1..P8 slot previews + standings, multi-track solo_series, chase_near+autoFollow defaults, and --count 1 pure solo benchmark)"
+    "  [PASS] Unified 1-Entrant Battle support (fixed 32强淘汰赛 title + dynamic subtitle, unified 4-card rules, P1..P8 self-play grid & direct_series multi-track flow)"
   );
 }
 
@@ -963,13 +1018,27 @@ function testBroadcastOutroAndQrCode() {
     resolveReusableOutroCachePath("ArenaBroadcastOutro", zhOutroNextMonth)
   );
 
-  // Verify ArenaBroadcastOutro.tsx & P5BroadcastOutro.tsx pass hideDateChip and omit heroRacer/rigImageSrc
+  // Verify ArenaBroadcastOutro.tsx & P5BroadcastOutro.tsx pass hideDateChip, omit heroRacer/rigImageSrc,
+  // preserve original card outer widths (`588` / `548`) so Left Hero text never wraps,
+  // and shrink ONLY the QR code itself (`size={176}` / `size={162}`) + `whiteSpace: "nowrap"`
   const arenaOutroSrc = fs.readFileSync(path.join(VIDEO_ROOT, "src", "arena", "ArenaBroadcastOutro.tsx"), "utf8");
   const p5OutroSrc = fs.readFileSync(path.join(VIDEO_ROOT, "src", "p5", "P5BroadcastOutro.tsx"), "utf8");
   assert.ok(arenaOutroSrc.includes("hideDateChip"));
   assert.ok(p5OutroSrc.includes("hideDateChip"));
   assert.ok(!arenaOutroSrc.includes("heroRacer"));
   assert.ok(!arenaOutroSrc.includes("rigImageSrc"));
+  assert.ok(arenaOutroSrc.includes("width: 588"), "Must preserve original 588px QR card width so Left Hero block is never squeezed");
+  assert.ok(p5OutroSrc.includes("width: 548"), "Must preserve original 548px P5 QR card width so Left Hero block is never squeezed");
+  assert.ok(arenaOutroSrc.includes("size={176}"), "Expected compact 176px QR code in ArenaBroadcastOutro");
+  assert.ok(p5OutroSrc.includes("size={162}"), "Expected compact 162px QR code in P5BroadcastOutro");
+  assert.ok(
+    (arenaOutroSrc.match(/whiteSpace:\s*"nowrap"/g) || []).length >= 5,
+    "Expected nowrap protection on ArenaBroadcastOutro QR right-hand text lines"
+  );
+  assert.ok(
+    (p5OutroSrc.match(/whiteSpace:\s*"nowrap"/g) || []).length >= 3,
+    "Expected nowrap protection on P5BroadcastOutro QR right-hand text lines"
+  );
 
   const enOutro = buildBroadcastOutroProps({}, { locale: "en", style: "arena" });
   assert.equal(enOutro.locale, "en");
@@ -1046,6 +1115,8 @@ async function testAutomatedRenderWorkerPackagers() {
     },
     { style: "arena", width: 1280, height: 720, fps: 60 }
   );
+  assert.equal(battlePlan.posterProps.event.title, "32强淘汰赛");
+  assert.equal(battlePlan.posterProps.event.titleSub, "本场 2 支车队同场竞速 · 单局决胜");
   assert.deepEqual(
     battlePlan.chapters.map((c) => c.compositionId),
     ["ArenaRaceOpener", "ArenaTournamentPodium", "ArenaBroadcastOutro"]

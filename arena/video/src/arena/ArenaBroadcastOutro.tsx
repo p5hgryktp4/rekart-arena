@@ -376,14 +376,14 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
               style={{
                 backgroundColor: "#FFFFFF",
                 border: `3px solid ${COLORS.cobalt}`,
-                padding: 12,
+                padding: 10,
                 boxShadow: "0 14px 30px rgba(0, 0, 0, 0.36)",
                 flexShrink: 0,
               }}
             >
               <QrCodeSvg
                 value={siteUrl || "https://arena.rekart.racing"}
-                size={236}
+                size={176}
                 fgColor="#050914"
                 bgColor="#FFFFFF"
                 quietZoneModules={2}
@@ -411,6 +411,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                   fontWeight: 900,
                   fontSize: 16,
                   letterSpacing: "0.06em",
+                  whiteSpace: "nowrap",
                 }}
               >
                 {props.qrBadge}
@@ -421,9 +422,10 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                   marginTop: 14,
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 40,
+                  fontSize: props.locale === "zh" ? 40 : 27,
                   lineHeight: 1.12,
                   color: "#FFFFFF",
+                  whiteSpace: "nowrap",
                 }}
               >
                 {props.qrTitle}
@@ -446,9 +448,15 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                       gap: 10,
                       fontFamily: FONTS.sans,
                       fontWeight: 800,
-                      fontSize: 21.5,
+                      fontSize:
+                        props.locale === "zh"
+                          ? 21.5
+                          : props.locale === "ko"
+                            ? 18.5
+                            : 17.5,
                       lineHeight: 1.25,
                       color: "#E2E8F0",
+                      whiteSpace: "nowrap",
                     }}
                   >
                     <span
@@ -465,7 +473,7 @@ export const ArenaBroadcastOutro: React.FC<P5BroadcastOutroProps> = (
                         flexShrink: 0,
                       }}
                     />
-                    <span>{pt}</span>
+                    <span style={{ whiteSpace: "nowrap" }}>{pt}</span>
                   </div>
                 ))}
               </div>

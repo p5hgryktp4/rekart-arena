@@ -76,19 +76,14 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
   const second = props.standings[1] || null;
   const third = props.standings[2] || null;
   const isSoloEntrant = props.totalEntrants === 1;
-  const isSelfPlayStandings = isSoloEntrant && props.standings.length > 1;
-  const isSingleRow = props.standings.length === 1;
+  const hasRunnerUp = Boolean(second || third);
   const hasCompactStandings = props.standings.length <= 3;
-  const topStageBadge = isSelfPlayStandings
-    ? "单人 8 车自博弈战报 · SELF-PLAY RESULTS"
-    : isSoloEntrant
-      ? "单人守擂完赛战报 · SOLO BENCHMARK"
-      : "总决赛终局战报 · FINAL RESULTS";
-  const topSubBadge = isSelfPlayStandings
-    ? `单人 ${props.standings.length} 车同场 · 共 ${props.totalMatches} 局`
-    : isSoloEntrant
-      ? `单人基准实测 · 共 ${props.totalMatches} 局`
-      : `${props.totalEntrants} 强争霸 · 共 ${props.totalMatches} 局`;
+  const topStageBadge = "总决赛终局战报 · FINAL RESULTS";
+  const topSubBadge = isSoloEntrant
+    ? props.standings.length > 1
+      ? `单队 ${props.standings.length} 车克隆实战 · 原战力积分保持不变`
+      : "单车基准实测 · 原战力积分保持不变"
+    : `${props.totalEntrants} 支车队参赛 · 共 ${props.totalMatches} 局`;
   const siteUrl = ensureHttpsUrl(
     props.event.siteUrl !== undefined
       ? props.event.siteUrl
@@ -202,7 +197,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
             {champ ? (
               <div
                 style={{
-                  flex: isSingleRow ? 1 : 1.38,
+                  flex: hasRunnerUp ? 1.38 : 1,
                   minHeight: 0,
                   display: "flex",
                   flexDirection: "column",
@@ -211,7 +206,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                   color: "#FFFFFF",
                   borderTop: `6px solid ${COLORS.amber}`,
                   boxShadow: ARENA_SHADOWS.obsidian,
-                  padding: isSingleRow ? "42px 44px" : "20px 30px",
+                  padding: hasRunnerUp ? "20px 30px" : "42px 44px",
                   opacity: interpolate(champIn, [0, 1], [0, 1]),
                   transform: `translateY(${interpolate(champIn, [0, 1], [28, 0]).toFixed(1)}px)`,
                 }}
@@ -221,7 +216,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    marginBottom: isSingleRow ? 24 : 10,
+                    marginBottom: hasRunnerUp ? 10 : 24,
                   }}
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
@@ -236,11 +231,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                         borderRadius: 999,
                       }}
                     >
-                      {isSoloEntrant
-                        ? isSelfPlayStandings
-                          ? "BEST SLOT · #1"
-                          : "BENCHMARK · #1"
-                        : "CHAMPION · #1"}
+                      CHAMPION · #1
                     </span>
                     <span
                       style={{
@@ -251,11 +242,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                         color: "#FFFFFF",
                       }}
                     >
-                      {isSoloEntrant
-                        ? isSelfPlayStandings
-                          ? "最快发车位"
-                          : "完赛基准成绩"
-                        : "总冠军"}
+                      总冠军
                       <ArenaVermilionDot size={14} />
                     </span>
                   </div>
@@ -290,8 +277,8 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                   {champ.rigImageSrc ? (
                     <div
                       style={{
-                        width: isSingleRow ? 360 : 320,
-                        height: isSingleRow ? 340 : 285,
+                        width: hasRunnerUp ? 320 : 360,
+                        height: hasRunnerUp ? 285 : 340,
                         flexShrink: 0,
                         borderRadius: 14,
                         background:
@@ -394,159 +381,159 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
               </div>
             ) : null}
 
-            {/* 2ND & 3RD Runner-Up Ceramic Slabs (separate full-width rows) */}
-            {second || third ? (
-            <div
-              style={{
-                flex: 1.55,
-                minHeight: 0,
-                display: "flex",
-                flexDirection: "column",
-                gap: 12,
-                opacity: interpolate(runnerIn, [0, 1], [0, 1]),
-                transform: `translateY(${interpolate(runnerIn, [0, 1], [24, 0]).toFixed(1)}px)`,
-              }}
-            >
-              {[
-                {
-                  item: second,
-                  label: isSelfPlayStandings ? "2ND · 次席车位" : "2ND · 亚军",
-                  accent: COLORS.cobalt,
-                },
-                {
-                  item: third,
-                  label: isSelfPlayStandings ? "3RD · 第三车位" : "3RD · 季军",
-                  accent: COLORS.emerald,
-                },
-              ].map(({ item, label, accent }) =>
-                item ? (
-                  <div
-                    key={label}
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      backgroundColor: COLORS.ceramic,
-                      border: `1px solid ${COLORS.ruleStrong}`,
-                      borderLeft: `6px solid ${accent}`,
-                      boxShadow: ARENA_SHADOWS.card,
-                      padding: "8px 24px 8px 16px",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 20,
-                      minWidth: 0,
-                    }}
-                  >
-                    {item.rigImageSrc ? (
-                      <div
-                        style={{
-                          width: 220,
-                          height: "100%",
-                          flexShrink: 0,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          overflow: "visible",
-                        }}
-                      >
-                        <Img
-                          src={resolveAssetSrc(item.rigImageSrc)}
-                          style={{
-                            width: "100%",
-                            height: "104%",
-                            objectFit: "contain",
-                            filter: "drop-shadow(0 8px 12px rgba(5, 9, 20, 0.18))",
-                          }}
-                        />
-                      </div>
-                    ) : (
-                      <ArenaDriverBadge
-                        seed={item.name}
-                        slot={item.rank}
-                        division={item.division}
-                        avatarSrc={item.avatarSrc}
-                        accentColor={accent}
-                        size={128}
-                      />
-                    )}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <span
-                        style={{
-                          display: "inline-block",
-                          backgroundColor: COLORS.studio,
-                          border: `1px solid ${COLORS.ruleStrong}`,
-                          color: accent,
-                          padding: "2px 12px",
-                          borderRadius: 999,
-                          fontFamily: FONTS.mono,
-                          fontWeight: 900,
-                          fontSize: 16,
-                        }}
-                      >
-                        {label}
-                      </span>
-                      <div
-                        style={{
-                          marginTop: 4,
-                          fontFamily: FONTS.sans,
-                          fontWeight: 900,
-                          fontSize: 32,
-                          color: COLORS.ink,
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {item.name}
-                      </div>
-                      <div
-                        style={{
-                          fontFamily: FONTS.sans,
-                          fontWeight: 700,
-                          fontSize: 16,
-                          color: COLORS.inkBody,
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {String(item.kart || "").replace(/\s*\([^)]*\)\s*$/, "")}
-                        {item.driverName ? ` · ${item.driverName}` : ""}
-                      </div>
-                    </div>
+            {/* 2ND & 3RD Runner-Up Ceramic Slabs */}
+            {hasRunnerUp ? (
+              <div
+                style={{
+                  flex: 1.55,
+                  minHeight: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 12,
+                  opacity: interpolate(runnerIn, [0, 1], [0, 1]),
+                  transform: `translateY(${interpolate(runnerIn, [0, 1], [24, 0]).toFixed(1)}px)`,
+                }}
+              >
+                {[
+                  {
+                    item: second,
+                    label: "2ND · 亚军",
+                    accent: COLORS.cobalt,
+                  },
+                  {
+                    item: third,
+                    label: "3RD · 季军",
+                    accent: COLORS.emerald,
+                  },
+                ].map(({ item, label, accent }) =>
+                  item ? (
                     <div
+                      key={label}
                       style={{
-                        textAlign: "right",
-                        flexShrink: 0,
+                        flex: 1,
+                        minHeight: 0,
+                        backgroundColor: COLORS.ceramic,
+                        border: `1px solid ${COLORS.ruleStrong}`,
+                        borderLeft: `6px solid ${accent}`,
+                        boxShadow: ARENA_SHADOWS.card,
+                        padding: "8px 24px 8px 16px",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 20,
+                        minWidth: 0,
                       }}
                     >
-                      <div
-                        style={{
-                          fontFamily: FONTS.mono,
-                          fontWeight: 900,
-                          fontSize: 28,
-                          color: COLORS.ink,
-                        }}
-                      >
-                        {item.timeText}
-                      </div>
-                      {item.gapText ? (
+                      {item.rigImageSrc ? (
                         <div
                           style={{
-                            marginTop: 2,
-                            fontFamily: FONTS.mono,
-                            fontWeight: 800,
-                            fontSize: 15,
-                            color: accent,
+                            width: 220,
+                            height: "100%",
+                            flexShrink: 0,
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            overflow: "visible",
                           }}
                         >
-                          {item.gapText}
+                          <Img
+                            src={resolveAssetSrc(item.rigImageSrc)}
+                            style={{
+                              width: "100%",
+                              height: "104%",
+                              objectFit: "contain",
+                              filter: "drop-shadow(0 8px 12px rgba(5, 9, 20, 0.18))",
+                            }}
+                          />
                         </div>
-                      ) : null}
+                      ) : (
+                        <ArenaDriverBadge
+                          seed={item.name}
+                          slot={item.rank}
+                          division={item.division}
+                          avatarSrc={item.avatarSrc}
+                          accentColor={accent}
+                          size={128}
+                        />
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <span
+                          style={{
+                            display: "inline-block",
+                            backgroundColor: COLORS.studio,
+                            border: `1px solid ${COLORS.ruleStrong}`,
+                            color: accent,
+                            padding: "2px 12px",
+                            borderRadius: 999,
+                            fontFamily: FONTS.mono,
+                            fontWeight: 900,
+                            fontSize: 16,
+                          }}
+                        >
+                          {label}
+                        </span>
+                        <div
+                          style={{
+                            marginTop: 4,
+                            fontFamily: FONTS.sans,
+                            fontWeight: 900,
+                            fontSize: 32,
+                            color: COLORS.ink,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {item.name}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: FONTS.sans,
+                            fontWeight: 700,
+                            fontSize: 16,
+                            color: COLORS.inkBody,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {String(item.kart || "").replace(/\s*\([^)]*\)\s*$/, "")}
+                          {item.driverName ? ` · ${item.driverName}` : ""}
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          textAlign: "right",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontFamily: FONTS.mono,
+                            fontWeight: 900,
+                            fontSize: 28,
+                            color: COLORS.ink,
+                          }}
+                        >
+                          {item.timeText}
+                        </div>
+                        {item.gapText ? (
+                          <div
+                            style={{
+                              marginTop: 2,
+                              fontFamily: FONTS.mono,
+                              fontWeight: 800,
+                              fontSize: 15,
+                              color: accent,
+                            }}
+                          >
+                            {item.gapText}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                ) : null
-              )}
-            </div>
+                  ) : null
+                )}
+              </div>
             ) : null}
 
             {/* Official Portal Closing Plaque */}
@@ -587,7 +574,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
             ) : null}
           </div>
 
-          {/* Right Column: Official Portal `.lb-stage` Grand Final Standings (`1..8`) */}
+          {/* Right Column: Unified Finisher Standings (`1..8`) */}
           <div
             style={{
               flex: 1,
@@ -621,11 +608,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                     color: COLORS.cobalt,
                   }}
                 >
-                  {isSelfPlayStandings
-                    ? "SELF-PLAY SLOT LEADERBOARD"
-                    : isSingleRow
-                      ? "SOLO BENCHMARK TELEMETRY"
-                      : "GRAND FINAL LEADERBOARD"}
+                  GRAND FINAL LEADERBOARD
                 </div>
                 <div
                   style={{
@@ -635,11 +618,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                     color: COLORS.ink,
                   }}
                 >
-                  {isSelfPlayStandings
-                    ? "8 车克隆发车位完赛榜"
-                    : isSingleRow
-                      ? "单场完赛成绩单"
-                      : "总决赛完赛排行榜"}
+                  总决赛完赛排行榜
                 </div>
               </div>
 
@@ -696,7 +675,7 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                     key={`${row.rank}-${row.name}`}
                     style={{
                       ...(hasCompactStandings
-                        ? { height: 112, flexShrink: 0 }
+                        ? { height: 116, flexShrink: 0 }
                         : { flex: 1 }),
                       backgroundColor:
                         idx === 0
@@ -841,84 +820,6 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                   </div>
                 );
               })}
-
-              {isSingleRow && champ ? (
-                <div
-                  style={{
-                    flex: 1,
-                    marginTop: 8,
-                    display: "grid",
-                    gridTemplateColumns: "1fr 1fr",
-                    gridTemplateRows: "1fr 1fr",
-                    gap: 16,
-                  }}
-                >
-                  {[
-                    {
-                      label: "完赛总用时",
-                      value: champ.timeText,
-                      accent: COLORS.amber,
-                      mono: true,
-                    },
-                    {
-                      label: "实测赛道",
-                      value: props.track.name,
-                      accent: COLORS.cobalt,
-                      mono: false,
-                    },
-                    {
-                      label: "完赛圈数",
-                      value: `${props.track.laps} 圈`,
-                      accent: COLORS.emerald,
-                      mono: false,
-                    },
-                    {
-                      label: "控制与步长",
-                      value: `${champ.division} · ${champ.stepLabel}`,
-                      accent: COLORS.ink,
-                      mono: true,
-                    },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      style={{
-                        backgroundColor: COLORS.studio,
-                        border: `1.5px solid ${COLORS.ruleStrong}`,
-                        borderTop: `5px solid ${item.accent}`,
-                        padding: "24px 26px",
-                        display: "flex",
-                        flexDirection: "column",
-                        justifyContent: "space-between",
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontFamily: FONTS.sans,
-                          fontWeight: 800,
-                          fontSize: 22,
-                          color: COLORS.inkMuted,
-                        }}
-                      >
-                        {item.label}
-                      </span>
-                      <span
-                        style={{
-                          fontFamily: item.mono ? FONTS.mono : FONTS.sans,
-                          fontWeight: 900,
-                          fontSize: 40,
-                          lineHeight: 1.12,
-                          color: COLORS.ink,
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {item.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
             </div>
           </div>
         </div>

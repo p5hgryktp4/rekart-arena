@@ -334,3 +334,12 @@ node arena/cli/rekart-arena.mjs compare-ksvx \
    - **可选扩展**：`car.meta.webFrames`（`steerAngle` 6 位定点 2 阶差分、`flags`/`reserved` 经 24 列期望值异或后稀疏变点编码）、`ksvx/v1.1` `frameEvents`（稀疏非空步 + 1 字节事件包 + 64-bit 差分时间戳）、`inputLog`（与帧掩码一致时 1-bit 省略）。
 3. **残差流拆分 (`DeltaCls + SignXor + Top1 + Tail`)**：
    - 每个连续列的有符号有序整数 ULP 残差 `d` 拆为：`dCls[i] = zigzag(bitlen(|d[i]|) - prevCls)`（1 字节/帧，进 `structRaw`）、相邻异或符号位流 `signXor`（进 `structRaw`）、次高位 `top1` 比特流（进 `structRaw`），以及纯低位尾数 `cls - 2` 比特（`cls >= 3` 时按 LSB-first 紧密写入未压缩的 `tailBuf`）。
+
+## 9. V1 发车前预按键与冲线滑行无损扩展（及 V2 演进路线）
+
+- **V1（`ksvx/v1.0` / `KXB1`）零破坏扩展约定**：
+  - **时间锚点不变**：`tMs = 0` 严格保持锚定 `GO!` 释放瞬间，确保既有 V1 校验器、行为克隆数据集与物理回归测试保持 0-ULP 兼容。
+  - **发车前倒计时预按键（`cars[i].meta.preGoKeys`）**：静态发车（`meta.standingStart !== false`）在 `3000 ms` 倒计时期间采集的玩家 7 键稀疏边沿以 `[[offsetFromCountdownStartMs, mask7], ...]`（`0 <= offset <= 3000`、`0 <= mask7 <= 0x7f`）存入 `cars[i].meta.preGoKeys`（`KXB1` 元数据头自动零损保留），供回放剧场在倒计时阶段驱动前轮/车把转向、`Shift + Up` 原地轰油门尾焰（`actionState = 18`）、怠速氮气循环音效与 7 键遥测面板。
+  - **冲线后零输入滑行（`cars[i].finishMs` vs `durationMs`）**：完赛车辆在越过终点线瞬间将竞技成绩锁定于 `cars[i].finishMs`，随后以 `mask = 0`（`1C0` 锁控零输入）继续步进并录制最多 `+3000 ms`（或车速 `< 1.0 km/h` 提前停止）的自然减速滑行帧写入 `cars[i].frames`，顶层 `durationMs` 取含滑行尾帧的最大时长；单圈 PB 与 `.ksv` 导出（`bestTimeMs`）严格截断至 `0 .. finishMs`，零成绩污染。
+- **V2 演进待办（`ksvx/v2.0` / `rekart-race-replay v2`，对应 `X-128`）**：
+  - 在 V2 协议升级时淘汰 `cars[i].meta.preGoKeys` 元数据过渡扩展，将倒计时预发车帧（有符号 `tMs < 0` 或显式 `phase` 列）原生统合入统一的 `frames` 时间轴。

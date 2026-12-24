@@ -37,9 +37,9 @@ import {
  * Act 1 (Official Arena Portal Style): Bold, Spectator-First Hero & Target Track Map.
  *
  * Strictly zero meaningless technical/marketing filler: fills the 1920x1080 canvas
- * cleanly by scaling up ONLY essential spectator information (Round/Stage, huge Event
- * Title, Official Website URL with `https://`, Match Date & Broadcast Time, Contender
- * Scale & Laps, and Target Track Name + full-bleed 2D Track Map).
+ * cleanly by scaling up ONLY essential spectator information (Round/Stage, unified Event
+ * Title `32强淘汰赛` + Dynamic Field Subtitle `event.titleSub`, Official Website URL with
+ * `https://`, Match Date & Broadcast Time, Contender Scale & Laps, and Target Track Map).
  */
 export const ArenaAct1CallingCard: React.FC<{
   event: P5EventInfo;
@@ -75,6 +75,10 @@ export const ArenaAct1CallingCard: React.FC<{
     config: SPRING_SMOOTH,
   });
 
+  const brandName = String(event.brandName || "REKART ARENA").trim() || "REKART ARENA";
+  const rawSubtitle = String(event.titleSub || "").trim();
+  const showTitleSub =
+    Boolean(rawSubtitle) && rawSubtitle.toUpperCase() !== brandName.toUpperCase();
   const siteUrl = ensureHttpsUrl(
     event.siteUrl !== undefined ? event.siteUrl : "https://arena.rekart.racing"
   );
@@ -92,7 +96,7 @@ export const ArenaAct1CallingCard: React.FC<{
         ? `${selfPlayCars} 车克隆自博弈 · ${track.laps} 圈`
         : totalMatches > 1
           ? `共 ${totalMatches} 局赛道实测 · ${track.laps} 圈`
-          : `单人守擂实测 · ${track.laps} 圈`
+          : `单车守擂实测 · ${track.laps} 圈`
       : totalMatches > 1
         ? `共 ${totalMatches} 局淘汰决胜 · ${track.laps} 圈`
         : `单局决胜 · ${track.laps} 圈`;
@@ -128,7 +132,7 @@ export const ArenaAct1CallingCard: React.FC<{
             border: `1.5px solid ${COLORS.ruleStrong}`,
             borderTop: `6px solid ${COLORS.cobalt}`,
             boxShadow: ARENA_SHADOWS.card,
-            padding: "42px 48px",
+            padding: showTitleSub ? "36px 48px" : "42px 48px",
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
@@ -167,7 +171,7 @@ export const ArenaAct1CallingCard: React.FC<{
             {/* Monumental Event Title */}
             <div
               style={{
-                marginTop: 34,
+                marginTop: showTitleSub ? 24 : 34,
                 fontFamily: FONTS.sans,
                 fontWeight: 900,
                 fontSize: 162,
@@ -175,11 +179,36 @@ export const ArenaAct1CallingCard: React.FC<{
                 lineHeight: 1.02,
                 letterSpacing: "-0.04em",
                 color: COLORS.ink,
+                whiteSpace: "nowrap",
               }}
             >
               {event.title}
               <ArenaVermilionDot size={28} />
             </div>
+
+            {/* Dynamic Field & Match Structure Subtitle */}
+            {showTitleSub ? (
+              <div
+                style={{
+                  marginTop: 18,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 12,
+                  backgroundColor: COLORS.studio,
+                  border: `1.5px solid ${COLORS.ruleStrong}`,
+                  borderLeft: `5px solid ${COLORS.cobalt}`,
+                  padding: "11px 22px",
+                  fontFamily: FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 29,
+                  lineHeight: 1.2,
+                  color: COLORS.inkBody,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {rawSubtitle}
+              </div>
+            ) : null}
           </div>
 
           {/* Prominent Official Website Console Bar */}
@@ -1985,15 +2014,13 @@ export interface ArenaHeatMatchBannerInfo {
 }
 
 /**
- * Single-Page Contender Lineup Showcase (`1..8` contenders on ONE `1920x1080` page).
+ * Unified Single-Page Contender Lineup Showcase (`1..8` contenders on ONE `1920x1080` page).
  *
- * - Merges all 8 contenders into a balanced `4 columns x 2 rows` showcase card grid
- *   (adapts to `2x2` for 3..4 contenders and `2x1` for 1..2 contenders).
+ * - Renders `1..8` contenders through ONE standard showcase card grid (`4x2` for 5..8,
+ *   `2x2` for 3..4, `2x1` for 2, and a centered `720px` card for 1).
  * - When `matchBanner` is provided (Scheme C — `ArenaTournamentHeatIntro`), integrates a
  *   sleek `134px` Match + Advancement Rule + Obsidian 2D Track Map Header Strip right above
- *   the `4x2` 3D Character+Kart Showcase Grid so each heat intro completes in ONE rich page!
- * - Places a large 3D seated-Character + painted-Kart studio render in the center showcase
- *   stage of every card and colors every tier badge with official ReKart Arena palette colors.
+ *   the 3D Character+Kart Showcase Grid so each heat intro completes in ONE rich page!
  */
 export const ArenaContenderWaveScene: React.FC<{
   waveRacers: P5RacerItem[];
@@ -2019,23 +2046,16 @@ export const ArenaContenderWaveScene: React.FC<{
 
   const racers = waveRacers.slice(0, 8);
   const count = Math.max(1, racers.length);
-  const soloRacer = count === 1 ? racers[0] : null;
-  const cols = count <= 2 ? 2 : count <= 4 ? 2 : 4;
+  const cols = count === 1 ? 1 : count <= 4 ? 2 : 4;
   const rows = count <= 2 ? 1 : 2;
 
   const resolvedStageBadge =
     stageBadge ||
-    (soloRacer
-      ? "单人首发主角"
-      : totalWaves > 1
-        ? `参赛阵容 (${waveIndex + 1}/${totalWaves})`
-        : "参赛阵容");
+    (totalWaves > 1
+      ? `参赛阵容 (${waveIndex + 1}/${totalWaves})`
+      : "参赛阵容");
 
-  const resolvedSubBadge =
-    subBadge ||
-    (soloRacer
-      ? soloRacer.originBadge || "单人守擂实测"
-      : `${count} 名选手同场首发`);
+  const resolvedSubBadge = subBadge || `${count} 车同场首发`;
 
   const bannerIn = spring({
     frame,
@@ -2183,11 +2203,7 @@ export const ArenaContenderWaveScene: React.FC<{
                   whiteSpace: "nowrap",
                 }}
               >
-                {soloRacer
-                  ? soloRacer.originBadge
-                    ? "8 车克隆同场"
-                    : "单人基准首发"
-                  : `${count} 车同场首发`}
+                {`${count} 车同场首发`}
               </span>
             </div>
           </div>
@@ -2295,398 +2311,6 @@ export const ArenaContenderWaveScene: React.FC<{
         </div>
       ) : null}
 
-      {soloRacer ? (() => {
-        const soloPop = spring({
-          frame: frame - Math.round(fps * 0.04),
-          fps,
-          config: SPRING_POP,
-        });
-        const soloTierVis = resolveArenaTierVisual(
-          soloRacer.tier,
-          soloRacer.tierLabel
-        );
-        const soloDivBg =
-          soloRacer.division === "HUMAN"
-            ? COLORS.vermilionSoft
-            : soloRacer.division === "TAS"
-              ? "rgba(245, 158, 11, 0.14)"
-              : COLORS.cobaltSoft;
-        const soloDivBorder =
-          soloRacer.division === "HUMAN"
-            ? COLORS.vermilionBorder
-            : soloRacer.division === "TAS"
-              ? "rgba(245, 158, 11, 0.36)"
-              : COLORS.cobaltBorder;
-        const soloDivFg =
-          soloRacer.division === "HUMAN"
-            ? COLORS.vermilion
-            : soloRacer.division === "TAS"
-              ? "#B45309"
-              : COLORS.cobalt;
-
-        return (
-          <div
-            style={{
-              position: "absolute",
-              top: matchBanner ? 246 : 104,
-              bottom: matchBanner ? 20 : 24,
-              left: 40,
-              right: 40,
-              backgroundColor: COLORS.ceramic,
-              border: `1.5px solid ${COLORS.ruleStrong}`,
-              borderTop: `6px solid ${soloTierVis.accent}`,
-              boxShadow: ARENA_SHADOWS.card,
-              display: "flex",
-              alignItems: "stretch",
-              overflow: "hidden",
-              zIndex: 35,
-              opacity: interpolate(soloPop, [0, 1], [0, 1]),
-              transform: `translateY(${interpolate(
-                soloPop,
-                [0, 1],
-                [26, 0]
-              ).toFixed(1)}px)`,
-            }}
-          >
-            {/* Left 55% Full-Bleed 3D Seated-Character + Painted-Kart Studio Stage */}
-            <div
-              style={{
-                width: "55%",
-                flexShrink: 0,
-                position: "relative",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: `radial-gradient(ellipse 78% 68% at 50% 56%, ${soloTierVis.glow}, rgba(238, 243, 251, 0.76) 58%, rgba(255, 255, 255, 0.98) 100%)`,
-                borderRight: `1.5px solid ${COLORS.ruleStrong}`,
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  position: "absolute",
-                  top: 24,
-                  left: 28,
-                  right: 28,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  zIndex: 4,
-                }}
-              >
-                <span
-                  style={{
-                    backgroundColor: COLORS.cobalt,
-                    color: "#FFFFFF",
-                    padding: "8px 20px",
-                    fontFamily: FONTS.mono,
-                    fontWeight: 900,
-                    fontSize: 24,
-                    letterSpacing: "0.02em",
-                    boxShadow: ARENA_SHADOWS.cobalt,
-                  }}
-                >
-                  P{soloRacer.slot} · 首发主角
-                </span>
-
-                <ArenaTierPill
-                  tier={soloRacer.tier}
-                  tierLabel={soloRacer.tierLabel}
-                  fontSize={24}
-                />
-              </div>
-
-              <div
-                style={{
-                  position: "absolute",
-                  bottom: 34,
-                  left: "12%",
-                  right: "12%",
-                  height: 44,
-                  borderRadius: "50%",
-                  background:
-                    "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.26) 0%, rgba(5, 9, 20, 0.09) 54%, rgba(5, 9, 20, 0) 78%)",
-                  pointerEvents: "none",
-                }}
-              />
-
-              {soloRacer.rigImageSrc ? (
-                <Img
-                  src={resolveAssetSrc(soloRacer.rigImageSrc)}
-                  style={{
-                    width: "92%",
-                    height: "88%",
-                    objectFit: "contain",
-                    position: "relative",
-                    zIndex: 2,
-                    filter: "drop-shadow(0 18px 24px rgba(5, 9, 20, 0.22))",
-                  }}
-                />
-              ) : (
-                <ArenaDriverBadge
-                  seed={soloRacer.name}
-                  slot={soloRacer.slot}
-                  division={soloRacer.division}
-                  accentColor={soloTierVis.accent}
-                  avatarSrc={soloRacer.avatarSrc}
-                  size={236}
-                />
-              )}
-            </div>
-
-            {/* Right 45% Contender Profile & Equipment Console */}
-            <div
-              style={{
-                flex: 1,
-                minWidth: 0,
-                padding: matchBanner ? "26px 38px" : "38px 46px",
-                display: "flex",
-                flexDirection: "column",
-                justifyContent: "space-between",
-                backgroundColor: COLORS.ceramic,
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 12,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <span
-                    style={{
-                      backgroundColor: soloDivBg,
-                      border: `1.5px solid ${soloDivBorder}`,
-                      color: soloDivFg,
-                      padding: "6px 18px",
-                      borderRadius: 999,
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 20,
-                    }}
-                  >
-                    {soloRacer.division} · {soloRacer.stepLabel}
-                  </span>
-
-                  <span
-                    style={{
-                      backgroundColor: COLORS.emeraldSoft,
-                      border: `1.5px solid ${COLORS.emeraldBorder}`,
-                      color: COLORS.emeraldInk,
-                      padding: "6px 20px",
-                      borderRadius: 999,
-                      fontFamily: FONTS.sans,
-                      fontWeight: 900,
-                      fontSize: 20,
-                    }}
-                  >
-                    ★ {soloRacer.originBadge || "单人守擂实测"}
-                  </span>
-                </div>
-
-                <div
-                  style={{
-                    marginTop: matchBanner ? 18 : 26,
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 17,
-                    letterSpacing: "0.08em",
-                    color: COLORS.cobalt,
-                  }}
-                >
-                  CONTENDER HANDLE · 参赛选手
-                </div>
-
-                <div
-                  style={{
-                    marginTop: 8,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 900,
-                    fontSize: matchBanner ? 68 : 78,
-                    lineHeight: 1.04,
-                    letterSpacing: "-0.03em",
-                    color: COLORS.ink,
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {soloRacer.name}
-                  <ArenaVermilionDot size={18} />
-                </div>
-              </div>
-
-              {/* 2x2 Essential Contender Attribute Cards */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  gap: matchBanner ? 14 : 18,
-                }}
-              >
-                <div
-                  style={{
-                    backgroundColor: COLORS.studio,
-                    border: `1.5px solid ${COLORS.ruleStrong}`,
-                    borderLeft: `5px solid ${COLORS.cobalt}`,
-                    padding: matchBanner ? "14px 20px" : "18px 22px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 800,
-                      fontSize: 18,
-                      color: COLORS.inkMuted,
-                    }}
-                  >
-                    当前战力
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 6,
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: matchBanner ? 34 : 40,
-                      color: COLORS.cobalt,
-                    }}
-                  >
-                    {soloRacer.statPrimary}
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    backgroundColor: COLORS.studio,
-                    border: `1.5px solid ${COLORS.ruleStrong}`,
-                    borderLeft: `5px solid ${soloTierVis.accent}`,
-                    padding: matchBanner ? "14px 20px" : "18px 22px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 800,
-                      fontSize: 18,
-                      color: COLORS.inkMuted,
-                    }}
-                  >
-                    官方段位
-                  </div>
-                  <div style={{ marginTop: 8 }}>
-                    <ArenaTierPill
-                      tier={soloRacer.tier}
-                      tierLabel={soloRacer.tierLabel}
-                      fontSize={22}
-                    />
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    backgroundColor: COLORS.studio,
-                    border: `1.5px solid ${COLORS.ruleStrong}`,
-                    borderLeft: `5px solid ${COLORS.emerald}`,
-                    padding: matchBanner ? "14px 20px" : "18px 22px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 800,
-                      fontSize: 18,
-                      color: COLORS.inkMuted,
-                    }}
-                  >
-                    出战角色
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 6,
-                      fontFamily: FONTS.sans,
-                      fontWeight: 900,
-                      fontSize: matchBanner ? 30 : 34,
-                      color: COLORS.ink,
-                    }}
-                  >
-                    {soloRacer.driverName || "默认车手"}
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    backgroundColor: COLORS.studio,
-                    border: `1.5px solid ${COLORS.ruleStrong}`,
-                    borderLeft: `5px solid ${COLORS.ink}`,
-                    padding: matchBanner ? "14px 20px" : "18px 22px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 800,
-                      fontSize: 18,
-                      color: COLORS.inkMuted,
-                    }}
-                  >
-                    控制与步长
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 6,
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: matchBanner ? 28 : 32,
-                      color: COLORS.ink,
-                    }}
-                  >
-                    {soloRacer.division} · {soloRacer.stepLabel}
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Anodized Obsidian Racing Kart Plaque */}
-              <div
-                style={{
-                  backgroundColor: COLORS.obsidian,
-                  borderLeft: `6px solid ${soloTierVis.accent}`,
-                  boxShadow: ARENA_SHADOWS.obsidian,
-                  padding: matchBanner ? "16px 24px" : "22px 28px",
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: FONTS.mono,
-                    fontWeight: 800,
-                    fontSize: 16,
-                    letterSpacing: "0.06em",
-                    color: "#93C5FD",
-                  }}
-                >
-                  出战赛车 · RACING KART
-                </div>
-                <div
-                  style={{
-                    marginTop: 6,
-                    fontFamily: FONTS.sans,
-                    fontWeight: 900,
-                    fontSize: matchBanner ? 30 : 34,
-                    lineHeight: 1.15,
-                    color: "#FFFFFF",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {soloRacer.kart}
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })() : (
       <div
         style={{
           position: "absolute",
@@ -2695,8 +2319,12 @@ export const ArenaContenderWaveScene: React.FC<{
           left: 40,
           right: 40,
           display: "grid",
-          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+          gridTemplateColumns:
+            count === 1
+              ? "minmax(0, 720px)"
+              : `repeat(${cols}, minmax(0, 1fr))`,
           gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+          justifyContent: "center",
           gap: matchBanner ? 14 : 16,
           zIndex: 35,
         }}
@@ -2994,7 +2622,6 @@ export const ArenaContenderWaveScene: React.FC<{
           );
         })}
       </div>
-      )}
     </AbsoluteFill>
   );
 };

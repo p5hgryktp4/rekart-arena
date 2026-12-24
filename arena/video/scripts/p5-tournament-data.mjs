@@ -1,12 +1,12 @@
 /**
- * Adaptive Multi-Entrant Tournament Pipeline Data Builder (`2..32` Entrants).
+ * Unified Adaptive Multi-Entrant Tournament Pipeline Data Builder (`1..32` Entrants).
  *
  * Single-Source-of-Truth (`H7`) alignment:
- *   - Uses `planEliminationHeats` & `MAX_BATTLE_SLOTS` directly from `arena/judge/matchmaker.mjs`:
- *       * `2..8` entrants  -> `single_final` (1 Final race: `P5RaceOpener` -> `[Race MP4]` -> `P5TournamentPodium`)
- *       * `9..16` entrants -> `two_round_2group` (Groups A & B -> Grand Final = 3 races)
- *       * `17..24` entrants -> `two_round_3group` (Groups A, B, C -> Grand Final = 4 races)
- *       * `25..32` entrants -> `two_round_4group` (Groups A, B, C, D -> Grand Final = 5 races)
+ *   - Keeps main Battle event title unified as `32强淘汰赛` (`TOP 32 TOURNAMENT`) across `1..32`
+ *     entrants while adapting `event.titleSub` and Rule `01` concisely to actual field status.
+ *   - Collapses all non-elimination scales (`1..8` entrants, `1..M` heats, including 1-entrant
+ *     8-car self-play) into ONE direct series/final pipeline alongside `planEliminationHeats`
+ *     from `arena/judge/matchmaker.mjs` (`9..32` entrants -> 2/3/4 qualifier groups + Grand Final).
  */
 
 import fs from "node:fs";
@@ -28,7 +28,9 @@ import {
 } from "./generate-kart-driver-renders.mjs";
 import {
   buildBroadcastOutroProps,
+  buildDefaultBattleTitle,
   buildDefaultFormatRules,
+  buildDynamicBattleSubtitle,
   buildP5OpenerProps,
   detectSelfPlayKsvxCars,
   formatKartDisplayName,
@@ -72,126 +74,73 @@ function waitingSlotLabelForLocale(code, rank, locale = "zh") {
   return `等待 ${code}组 #${rank}`;
 }
 
-function defaultTournamentTitle(totalEntrants, locale = "zh", { selfPlayCars = 0 } = {}) {
-  if (totalEntrants === 1) {
-    if (selfPlayCars > 1) {
-      if (locale === "en") return "8-CAR SELF-PLAY";
-      if (locale === "ko") return "8대 자가 대결";
-      return "单人自博弈赛";
-    }
-    if (locale === "en") return "SOLO SHOWCASE";
-    if (locale === "ko") return "단독 쇼케이스";
-    return "单人对抗首秀";
-  }
-  if (totalEntrants <= MAX_BATTLE_SLOTS) {
-    if (locale === "en") return `${totalEntrants}-CAR FINAL`;
-    if (locale === "ko") return `${totalEntrants}인 결승전`;
-    return `${totalEntrants}车总决赛`;
-  }
-  if (locale === "en") return `TOP ${totalEntrants} TOURNAMENT`;
-  if (locale === "ko") return `${totalEntrants}강 토너먼트`;
-  return `${totalEntrants}强淘汰赛`;
-}
-
 function defaultRoundLabel(
   totalEntrants,
   groupCount,
-  finalistCount,
   locale = "zh",
-  { selfPlayCars = 0 } = {}
+  { totalMatches = 1 } = {}
 ) {
-  if (totalEntrants === 1) {
-    if (selfPlayCars > 1) {
-      return locale === "en"
-        ? `SOLO CONTENDER · P1–P${selfPlayCars} SELF-PLAY BATTLE`
-        : locale === "ko"
-          ? `단독 참가 · P1–P${selfPlayCars} 자가 대결`
-          : `单人守擂 · P1–P${selfPlayCars} 克隆同场实测`;
-    }
+  if (groupCount > 1 || totalEntrants > MAX_BATTLE_SLOTS) {
     return locale === "en"
-      ? "SOLO CONTENDER · OFFICIAL BENCHMARK RUN"
+      ? "CHAMPIONSHIP · GROUPSTAGE & FINAL"
       : locale === "ko"
-        ? "단독 참가 · 공식 기준 주행"
-        : "单人守擂 · 官方赛道基准实测";
+        ? "CHAMPIONSHIP · 조별 예선 & 결승"
+        : "CHAMPIONSHIP · 分组晋级淘汰赛";
   }
-  if (totalEntrants <= MAX_BATTLE_SLOTS) {
+  if (totalMatches > 1) {
     return locale === "en"
-      ? `DIRECT GRAND FINAL · ${totalEntrants} CONTENDERS`
+      ? "OFFICIAL SERIES · MULTI-MATCH"
       : locale === "ko"
-        ? `단판 결승전 · ${totalEntrants}인 출전`
-        : `单场决胜 · ${totalEntrants} 强巅峰对决`;
+        ? "OFFICIAL SERIES · 연속 매치"
+        : "OFFICIAL SERIES · 多局连战正赛";
   }
   return locale === "en"
-    ? `${totalEntrants} ENTRANTS · ${groupCount} GROUPS → TOP ${finalistCount} FINAL`
+    ? "OFFICIAL MATCH · LIVE BATTLE"
     : locale === "ko"
-      ? `${totalEntrants}강 · ${groupCount}개 조 예선 → ${finalistCount}인 결승`
-      : `${totalEntrants} 强集结 · ${groupCount} 组初赛直通 ${finalistCount} 人总决赛`;
+      ? "OFFICIAL MATCH · 공식 상시 매치"
+      : "OFFICIAL MATCH · 常驻席位正赛";
 }
 
-function buildAdaptiveTournamentRules({
-  baseFormat,
-  totalEntrants,
-  groupCount,
-  advanceCounts,
-  finalistCount,
-  totalMatches,
+function resolveBattleEventInfo({
+  baseEvent,
+  rawEvent = {},
+  options = {},
   locale = "zh",
+  totalEntrants = 8,
+  selfPlayCars = 0,
+  groupCount = 1,
+  finalistCount = 8,
+  totalMatches = 1,
 }) {
-  if (totalEntrants <= MAX_BATTLE_SLOTS) {
-    return baseFormat;
-  }
-  const uniqueAdv = Array.from(new Set(advanceCounts));
-  const advDescZh =
-    uniqueAdv.length === 1
-      ? `每组前 ${uniqueAdv[0]} 名直接晋级`
-      : `各组前 ${advanceCounts.join("/")} 名晋级`;
-  const advDescEn =
-    uniqueAdv.length === 1
-      ? `the top ${uniqueAdv[0]} per group advance`
-      : `the top ${advanceCounts.join("/")} per group advance`;
-
-  const rule01 =
-    locale === "en"
-      ? {
-          code: "01",
-          title: `${totalEntrants} Entrants · ${groupCount}-Group Knockout`,
-          badge: `${totalMatches} MATCHES`,
-          detail: `All contenders are snake-seeded evenly into ${groupCount} qualifier heats, and ${advDescEn} to the ${finalistCount}-car Grand Final.`,
-          accent: "red",
-        }
-      : locale === "ko"
-        ? {
-            code: "01",
-            title: `${totalEntrants}강 스네이크 ${groupCount}개 조 예선`,
-            badge: `총 ${totalMatches}경기`,
-            detail: `전체 참가자를 시드 순으로 ${groupCount}개 예선 조에 균등 배분하며, 상위 ${finalistCount}인이 결승전에 직행해 최종 우승자를 가립니다.`,
-            accent: "red",
-          }
-        : {
-            code: "01",
-            title: `${totalEntrants} 强蛇形分 ${groupCount} 组淘汰`,
-            badge: `共 ${totalMatches} 局决胜`,
-            detail: `全部参赛选手按战力种子蛇形均分为 ${groupCount} 个初赛小组，${advDescZh} ${finalistCount} 人总决赛，最终一局决出总冠军。`,
-            accent: "red",
-          };
-
-  const leadSummary =
-    locale === "en"
-      ? `${totalEntrants} contenders battle across ${groupCount} snake-seeded heats to claim ${finalistCount} Grand Final berths.`
-      : locale === "ko"
-        ? `${totalEntrants}명의 선수가 ${groupCount}개 조 예선을 거쳐 단 ${finalistCount}장의 결승 티켓을 놓고 승부를 펼칩니다.`
-        : `${totalEntrants} 名参赛选手蛇形均分为 ${groupCount} 个初赛组，优胜者会师 ${finalistCount} 人总决赛，最终一战决出总冠军。`;
+  const brandName = String(baseEvent?.brandName || rawEvent?.brandName || "REKART ARENA").trim();
+  const hasExplicitCustomSubtitle =
+    Boolean(rawEvent?.titleSub) &&
+    String(rawEvent.titleSub).trim().toUpperCase() !== brandName.toUpperCase();
 
   return {
-    ...baseFormat,
-    leadSummary,
-    boardBadge:
-      locale === "en"
-        ? `TOP ${totalEntrants} KNOCKOUT · ${groupCount} GROUPS → ${finalistCount} FINAL`
-        : locale === "ko"
-          ? `${totalEntrants}강 토너먼트 · ${groupCount}개 조 → ${finalistCount}인 결승`
-          : `${totalEntrants} 强淘汰赛 · ${groupCount} 组初赛 → ${finalistCount} 人总决赛`,
-    rules: [rule01, ...(baseFormat.rules || []).slice(1, 4)],
+    ...baseEvent,
+    title:
+      options.title ||
+      rawEvent?.title ||
+      buildDefaultBattleTitle(locale),
+    titleSub:
+      options.subtitle ||
+      (hasExplicitCustomSubtitle
+        ? String(rawEvent.titleSub).trim()
+        : buildDynamicBattleSubtitle(
+            {
+              totalEntrants,
+              selfPlayCars,
+              groupCount,
+              finalistCount,
+              totalMatches,
+            },
+            locale
+          )),
+    roundLabel:
+      options.round ||
+      rawEvent?.roundLabel ||
+      defaultRoundLabel(totalEntrants, groupCount, locale, { totalMatches }),
   };
 }
 
@@ -544,8 +493,6 @@ export function resolvePipelineCompositionIds(style = "p5") {
   };
 }
 
-
-
 function outroChapterTitleForLocale(locale = "zh") {
   if (locale === "en") return "Official Website & How to Join";
   if (locale === "ko") return "공식 웹사이트 안내 및 참가 초대";
@@ -638,146 +585,118 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
   const entrants = rawEntrants.map((e, i) => normalizeEntrantRecord(e, i, locale, style));
   const entrantByName = new Map(entrants.map((e) => [e.name, e]));
   const totalEntrants = entrants.length;
-
-  const isSingleFinal =
-    (totalEntrants === 1 && rawHeats.length <= 1) ||
-    (totalEntrants <= MAX_BATTLE_SLOTS &&
-      rawHeats.filter((h) => !h.isFinal).length <= 1 &&
-      rawHeats.length <= 1);
-
   const distinctTrackIds = new Set([baseOpener.track.id]);
+  const hasCustomFormat =
+    rawInput.format &&
+    Array.isArray(rawInput.format.rules) &&
+    rawInput.format.rules.length > 0;
 
-  if (isSingleFinal) {
-    const singleHeat = rawHeats[0] || {};
-    const ksvxData = preloadedKsvxByHeatIdx.get(0) || null;
-    const finalTrackId =
-      options.track ||
-      singleHeat.trackId ||
-      singleHeat.track?.id ||
-      ksvxData?.trackId ||
-      baseOpener.track.id;
-    const finalTrack = resolveTrackMetadata(finalTrackId, locale, style);
-    distinctTrackIds.add(finalTrack.id);
-
+  // Unified Direct Match / Multi-Track Series Branch (`1..8` entrants, `1..M` heats;
+  // seamlessly covers 1-entrant 8-car self-play, 1-entrant solo, and 2..8-team battles without forking)
+  if (totalEntrants <= MAX_BATTLE_SLOTS) {
+    const heatsToRun = rawHeats.length > 0 ? rawHeats : [{}];
+    const totalMatches = heatsToRun.length;
+    const firstKsvx = preloadedKsvxByHeatIdx.get(0) || null;
     const selfPlayCars =
       totalEntrants === 1
-        ? ksvxData?.isSelfPlay
-          ? ksvxData.selfPlayCars
+        ? firstKsvx?.isSelfPlay
+          ? firstKsvx.selfPlayCars
           : Number.isFinite(Number(options.selfPlayCars ?? rawInput.selfPlayCars)) &&
               Number(options.selfPlayCars ?? rawInput.selfPlayCars) > 1
             ? Math.trunc(Number(options.selfPlayCars ?? rawInput.selfPlayCars))
             : 0
         : 0;
 
-    const selfPlayBadge =
-      selfPlayCars > 1
-        ? locale === "en"
-          ? `P1–P${selfPlayCars} ${selfPlayCars}-CAR SELF-PLAY`
-          : locale === "ko"
-            ? `P1–P${selfPlayCars} ${selfPlayCars}대 자가 대결`
-            : `P1–P${selfPlayCars} 八车同场自博弈`
-        : undefined;
-
-    const gridSource =
-      selfPlayCars > 1 && ksvxData?.racers?.length > 1
-        ? ksvxData.racers
-            .slice()
-            .sort((a, b) => a.slot - b.slot)
-            .map((kr) => ({
-              ...entrants[0],
-              ...kr,
-              slot: kr.slot,
-              name: kr.name,
-              originBadge: kr.originBadge || `P${kr.slot} 发车位`,
-              tier: kr.tier || entrants[0].tier,
-              tierLabel: kr.tierLabel || entrants[0].tierLabel,
-              statPrimary:
-                entrants[0].statPrimary ||
-                (kr.rating ? `${kr.rating} PTS` : `GRID #0${kr.slot}`),
-              highlight: kr.slot === 1,
-            }))
-        : entrants.map((e, idx) => ({
-            ...e,
-            slot: idx + 1,
-            ...(selfPlayBadge ? { originBadge: selfPlayBadge } : {}),
-            highlight: idx === 0,
-          }));
-
-    const gridRacers = enrichRacersWithArenaAppearances(gridSource, {
-      locale,
-      trackId: finalTrack.id,
-      replayId: ksvxData?.replayId || rawInput.replayId || "",
+    const heatTracks = heatsToRun.map((h, hIdx) => {
+      const kd = preloadedKsvxByHeatIdx.get(hIdx) || null;
+      const tid =
+        options.track ||
+        h.trackId ||
+        h.track?.id ||
+        kd?.trackId ||
+        baseOpener.track.id;
+      const tr = resolveTrackMetadata(tid, locale, style);
+      distinctTrackIds.add(tr.id);
+      return tr;
     });
 
-    const finalResultsSource = ksvxData
-      ? ksvxData.racers
-      : Array.isArray(singleHeat.results)
-        ? singleHeat.results
-        : Array.isArray(rawInput.results)
-          ? rawInput.results
-          : null;
+    const buildDirectHeatRacers = (kd, trackObj, hIdx) => {
+      const rawGrid =
+        selfPlayCars > 1 && kd?.racers?.length > 1
+          ? kd.racers
+              .slice()
+              .sort((a, b) => a.slot - b.slot)
+              .map((kr) => ({
+                ...entrants[0],
+                ...kr,
+                slot: kr.slot,
+                name: kr.name,
+                originBadge: kr.originBadge || `P${kr.slot} 发车位`,
+                tier: kr.tier || entrants[0].tier,
+                tierLabel: kr.tierLabel || entrants[0].tierLabel,
+                statPrimary:
+                  entrants[0].statPrimary ||
+                  (kr.rating ? `${kr.rating} PTS` : `GRID #0${kr.slot}`),
+                highlight: kr.slot === 1,
+              }))
+          : kd?.racers?.length > 0 && totalEntrants > 1
+            ? kd.racers
+                .slice()
+                .sort((a, b) => a.slot - b.slot)
+                .map((kr, idx) => {
+                  const existing = entrantByName.get(kr.teamId || kr.name) || entrants[idx] || {};
+                  return {
+                    ...existing,
+                    ...kr,
+                    slot: kr.slot || idx + 1,
+                    highlight: (kr.slot || idx + 1) === 1,
+                  };
+                })
+            : entrants.map((e, idx) => ({
+                ...e,
+                slot: idx + 1,
+                highlight: idx === 0,
+              }));
 
-    const standings = buildFinisherRows(
-      gridRacers,
-      finalResultsSource,
-      selfPlayCars > 1 ? selfPlayCars : gridRacers.length,
-      baseDir
-    );
-
-    const hasCustomFormat =
-      rawInput.format &&
-      Array.isArray(rawInput.format.rules) &&
-      rawInput.format.rules.length > 0;
-    const singleFormat =
-      totalEntrants === 1 && !hasCustomFormat
-        ? buildDefaultFormatRules(
-            selfPlayCars > 1 ? "self_play_battle" : "solo_battle",
-            locale
-          )
-        : baseOpener.format;
-
-    const eventInfo = {
-      ...baseOpener.event,
-      title:
-        options.title ||
-        rawInput?.event?.title ||
-        defaultTournamentTitle(totalEntrants, locale, { selfPlayCars }),
-      roundLabel:
-        options.round ||
-        rawInput?.event?.roundLabel ||
-        defaultRoundLabel(totalEntrants, 1, totalEntrants, locale, { selfPlayCars }),
+      return enrichRacersWithArenaAppearances(rawGrid, {
+        locale,
+        trackId: trackObj.id,
+        replayId: kd?.replayId || rawInput.replayId || (totalMatches > 1 ? `match-${hIdx + 1}` : ""),
+      });
     };
 
+    const directFormat = hasCustomFormat
+      ? baseOpener.format
+      : buildDefaultFormatRules("battle", locale, {
+          totalEntrants,
+          selfPlayCars,
+          groupCount: 1,
+          finalistCount: totalEntrants,
+          totalMatches,
+        });
+
+    const eventInfo = resolveBattleEventInfo({
+      baseEvent: baseOpener.event,
+      rawEvent: rawInput.event,
+      options,
+      locale,
+      totalEntrants,
+      selfPlayCars,
+      groupCount: 1,
+      finalistCount: totalEntrants,
+      totalMatches,
+    });
+
+    const firstGridRacers = buildDirectHeatRacers(firstKsvx, heatTracks[0], 0);
     const openerProps = {
       ...baseOpener,
       locale,
       event: eventInfo,
-      track: finalTrack,
-      format: singleFormat,
-      racers: gridRacers,
+      track: heatTracks[0],
+      format: directFormat,
+      racers: firstGridRacers,
       totalEntrants,
       ...(selfPlayCars > 1 ? { selfPlayCars } : {}),
-    };
-
-    const raceVideoPath = resolveOptionalPath(
-      options.raceVideoPath || singleHeat.videoSrc || singleHeat.mp4Path || rawInput.videoSrc,
-      baseDir
-    );
-    const singleKsvxPath =
-      ksvxData?.filePath ||
-      resolveOptionalPath(singleHeat.ksvxPath || rawInput.ksvxPath, baseDir);
-
-    const podiumProps = {
-      locale,
-      event: eventInfo,
-      track: finalTrack,
-      totalEntrants,
-      totalMatches: 1,
-      ...(selfPlayCars > 1 ? { selfPlayCars } : {}),
-      standings: standings.map(({ _baseEntrant, _configDir, ...clean }) => clean),
-      progressNodes: [{ id: "FINAL", shortLabel: finalTitleForLocale(locale), status: "done" }],
-      audio: baseOpener.audio,
-      video: baseOpener.video,
     };
 
     const chapters = [
@@ -790,188 +709,39 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         props: openerProps,
       },
     ];
-    if (raceVideoPath || (options.recordReplay && singleKsvxPath)) {
-      chapters.push({
-        id: "02-final-race",
-        kind: "race_video",
-        chapterTitle:
-          locale === "en"
-            ? `${finalTrack.name} · Final Race`
-            : `正赛实录 · ${finalTrack.name}`,
-        videoPath: raceVideoPath || "",
-        ...(singleKsvxPath ? { ksvxPath: singleKsvxPath } : {}),
-      });
-    }
-    chapters.push({
-      id: "03-podium",
-      kind: "remotion",
-      compositionId: compIds.podium,
-      chapterTitle:
-        totalEntrants === 1
-          ? locale === "en"
-            ? selfPlayCars > 1
-              ? "8-Car Self-Play Results"
-              : "Solo Benchmark Results"
-            : selfPlayCars > 1
-              ? "单人 8 车自博弈完赛战报"
-              : "单人守擂完赛战报"
-          : locale === "en"
-            ? "Champion & Final Standings"
-            : "总冠军加冕与完赛总榜",
-      props: podiumProps,
-    });
-    if (includeOutro) {
-      chapters.push({
-        id: "04-outro",
-        kind: "remotion",
-        compositionId: compIds.outro,
-        chapterTitle: outroChapterTitleForLocale(locale),
-        props: buildBroadcastOutroProps(
-          {
-            ...baseOpener,
-            outro: rawInput.outro,
-          },
-          {
-            ...options,
-            style,
-            locale,
-          }
-        ),
-      });
-    }
-
-    return {
-      schema:
-        style === "arena"
-          ? "rekart-arena-tournament-plan/v1"
-          : "rekart-p5-tournament-plan/v1",
-      style,
-      posterCompositionId: compIds.poster,
-      structureMode: "single_final",
-      locale,
-      totalEntrants,
-      groupCount: 1,
-      finalistCount: totalEntrants,
-      totalMatches: 1,
-      trackIds: Array.from(distinctTrackIds),
-      posterProps: openerProps,
-      chapters,
-    };
-  }
-
-  // Multi-Track Solo / Self-Play Series (`totalEntrants === 1` across `rawHeats.length >= 2` tracks)
-  if (totalEntrants === 1 && rawHeats.length >= 2) {
-    const firstKsvx = preloadedKsvxByHeatIdx.get(0) || null;
-    const selfPlayCars = firstKsvx?.isSelfPlay ? firstKsvx.selfPlayCars : 0;
-    const soloFormat = buildDefaultFormatRules(
-      selfPlayCars > 1 ? "self_play_battle" : "solo_battle",
-      locale
-    );
-    const totalMatches = rawHeats.length;
-    const eventInfo = {
-      ...baseOpener.event,
-      title:
-        options.title ||
-        rawInput?.event?.title ||
-        defaultTournamentTitle(1, locale, { selfPlayCars }),
-      roundLabel:
-        options.round ||
-        rawInput?.event?.roundLabel ||
-        defaultRoundLabel(1, 1, 1, locale, { selfPlayCars }),
-    };
-    const selfPlayBadge =
-      selfPlayCars > 1
-        ? locale === "en"
-          ? `P1–P${selfPlayCars} ${selfPlayCars}-CAR SELF-PLAY`
-          : locale === "ko"
-            ? `P1–P${selfPlayCars} ${selfPlayCars}대 자가 대결`
-            : `P1–P${selfPlayCars} 八车同场自博弈`
-        : undefined;
-
-    const soloTracks = rawHeats.map((h, hIdx) => {
-      const kd = preloadedKsvxByHeatIdx.get(hIdx) || null;
-      const tid = options.track || h.trackId || h.track?.id || kd?.trackId || baseOpener.track.id;
-      const tr = resolveTrackMetadata(tid, locale, style);
-      distinctTrackIds.add(tr.id);
-      return tr;
-    });
-
-    const expandSoloHeatRacers = (kd) =>
-      kd?.isSelfPlay && Array.isArray(kd.racers) && kd.racers.length > 1
-        ? kd.racers
-            .slice()
-            .sort((a, b) => a.slot - b.slot)
-            .map((kr) => ({
-              ...entrants[0],
-              ...kr,
-              slot: kr.slot,
-              name: kr.name,
-              originBadge: kr.originBadge || `P${kr.slot} 发车位`,
-              tier: kr.tier || entrants[0].tier,
-              tierLabel: kr.tierLabel || entrants[0].tierLabel,
-              statPrimary:
-                entrants[0].statPrimary ||
-                (kr.rating ? `${kr.rating} PTS` : `GRID #0${kr.slot}`),
-              highlight: kr.slot === 1,
-            }))
-        : [{ ...entrants[0], slot: 1, ...(selfPlayBadge ? { originBadge: selfPlayBadge } : {}), highlight: true }];
-
-    const heroRacers = enrichRacersWithArenaAppearances(
-      expandSoloHeatRacers(firstKsvx),
-      { locale, trackId: soloTracks[0].id, replayId: firstKsvx?.replayId || "" }
-    );
-    const openerProps = {
-      ...baseOpener,
-      locale,
-      event: eventInfo,
-      track: soloTracks[0],
-      format: soloFormat,
-      racers: heroRacers,
-      totalEntrants: 1,
-      ...(selfPlayCars > 1 ? { selfPlayCars } : {}),
-    };
-
-    const chapters = [
-      {
-        id: "00-opener",
-        kind: "remotion",
-        compositionId: compIds.opener,
-        chapterTitle: locale === "en" ? "Solo Battle Opener" : "单人自博弈赛制与主角亮相",
-        props: openerProps,
-      },
-    ];
 
     let lastStandings = [];
-    rawHeats.forEach((h, hIdx) => {
+    heatsToRun.forEach((h, hIdx) => {
       const kd = preloadedKsvxByHeatIdx.get(hIdx) || null;
-      const tr = soloTracks[hIdx];
+      const tr = heatTracks[hIdx];
       const matchNo = hIdx + 1;
-      const heatRacers = enrichRacersWithArenaAppearances(
-        expandSoloHeatRacers(kd),
-        { locale, trackId: tr.id, replayId: kd?.replayId || `solo-${hIdx}` }
-      );
+      const heatRacers =
+        hIdx === 0 ? firstGridRacers : buildDirectHeatRacers(kd, tr, hIdx);
+
       if (hIdx > 0) {
         chapters.push({
-          id: `${String(matchNo).padStart(2, "0")}a-track-${hIdx + 1}-intro`,
+          id: `${String(matchNo).padStart(2, "0")}a-match-${matchNo}-intro`,
           kind: "remotion",
           compositionId: compIds.heatIntro,
-          chapterTitle: `第 ${matchNo} 局 · ${tr.name}`,
+          chapterTitle:
+            locale === "en"
+              ? `Match ${matchNo} · ${tr.name}`
+              : `第 ${matchNo} 局 · ${tr.name}`,
           props: {
             locale,
             event: eventInfo,
             track: tr,
-            stageCode: `MATCH ${matchNo}`,
-            stageTitle: `第 ${matchNo} 局`,
+            stageCode: `MATCH ${String(matchNo).padStart(2, "0")}`,
+            stageTitle: locale === "en" ? `MATCH ${matchNo}` : `第 ${matchNo} 局`,
             matchNumber: matchNo,
             totalMatches,
-            advanceRuleLabel:
-              selfPlayCars > 1 ? `P1–P${selfPlayCars} 八车同场自博弈` : "单人守擂基准实测",
-            isFinal: hIdx === rawHeats.length - 1,
+            advanceRuleLabel: eventInfo.titleSub,
+            isFinal: hIdx === totalMatches - 1,
             racers: heatRacers,
             cta: baseOpener.cta,
-            progressNodes: soloTracks.map((st, sIdx) => ({
+            progressNodes: heatTracks.map((_, sIdx) => ({
               id: `M${sIdx + 1}`,
-              shortLabel: `第${sIdx + 1}局`,
+              shortLabel: locale === "en" ? `M${sIdx + 1}` : `第${sIdx + 1}局`,
               status: sIdx < hIdx ? "done" : sIdx === hIdx ? "active" : "upcoming",
             })),
             audio: baseOpener.audio,
@@ -979,51 +749,94 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
           },
         });
       }
-      const vp = resolveOptionalPath(h.videoSrc || h.mp4Path, baseDir);
-      const kp = kd?.filePath || resolveOptionalPath(h.ksvxPath, baseDir);
-      if (vp || (options.recordReplay && kp)) {
+
+      const raceVideoPath = resolveOptionalPath(
+        (hIdx === 0 ? options.raceVideoPath : "") ||
+          h.videoSrc ||
+          h.mp4Path ||
+          (totalMatches === 1 ? rawInput.videoSrc : ""),
+        baseDir
+      );
+      const heatKsvxPath =
+        kd?.filePath ||
+        resolveOptionalPath(
+          h.ksvxPath || (totalMatches === 1 ? rawInput.ksvxPath : ""),
+          baseDir
+        );
+
+      if (raceVideoPath || (options.recordReplay && heatKsvxPath)) {
         chapters.push({
-          id: `${String(matchNo).padStart(2, "0")}b-track-${hIdx + 1}-race`,
+          id:
+            totalMatches === 1
+              ? "02-final-race"
+              : `${String(matchNo).padStart(2, "0")}b-match-${matchNo}-race`,
           kind: "race_video",
-          chapterTitle: `第 ${matchNo} 局实录 · ${tr.name}`,
-          videoPath: vp || "",
-          ...(kp ? { ksvxPath: kp } : {}),
+          chapterTitle:
+            locale === "en"
+              ? `${tr.name} · Race ${matchNo}`
+              : totalMatches === 1
+                ? `正赛实录 · ${tr.name}`
+                : `第 ${matchNo} 局实录 · ${tr.name}`,
+          videoPath: raceVideoPath || "",
+          ...(heatKsvxPath ? { ksvxPath: heatKsvxPath } : {}),
         });
       }
+
+      const resultsSource = kd
+        ? kd.racers
+        : Array.isArray(h.results)
+          ? h.results
+          : totalMatches === 1 && Array.isArray(rawInput.results)
+            ? rawInput.results
+            : null;
+
       lastStandings = buildFinisherRows(
         heatRacers,
-        kd ? kd.racers : Array.isArray(h.results) ? h.results : null,
-        selfPlayCars > 1 ? selfPlayCars : 1,
+        resultsSource,
+        heatRacers.length,
         baseDir
       );
     });
 
-    const lastTrack = soloTracks[soloTracks.length - 1];
+    const lastTrack = heatTracks[heatTracks.length - 1];
+    const progressNodes =
+      totalMatches === 1
+        ? [{ id: "FINAL", shortLabel: finalTitleForLocale(locale), status: "done" }]
+        : heatTracks.map((_, sIdx) => ({
+            id: `M${sIdx + 1}`,
+            shortLabel: locale === "en" ? `M${sIdx + 1}` : `第${sIdx + 1}局`,
+            status: "done",
+          }));
+
     chapters.push({
-      id: `${String(totalMatches).padStart(2, "0")}c-podium`,
+      id:
+        totalMatches === 1
+          ? "03-podium"
+          : `${String(totalMatches).padStart(2, "0")}c-podium`,
       kind: "remotion",
       compositionId: compIds.podium,
-      chapterTitle: locale === "en" ? "Final Standings" : "完赛战报与成绩总榜",
+      chapterTitle:
+        locale === "en" ? "Champion & Final Standings" : "总冠军加冕与完赛总榜",
       props: {
         locale,
         event: eventInfo,
         track: lastTrack,
-        totalEntrants: 1,
+        totalEntrants,
         totalMatches,
         ...(selfPlayCars > 1 ? { selfPlayCars } : {}),
         standings: lastStandings.map(({ _baseEntrant, _configDir, ...clean }) => clean),
-        progressNodes: soloTracks.map((_, sIdx) => ({
-          id: `M${sIdx + 1}`,
-          shortLabel: `第${sIdx + 1}局`,
-          status: "done",
-        })),
+        progressNodes,
         audio: baseOpener.audio,
         video: baseOpener.video,
       },
     });
+
     if (includeOutro) {
       chapters.push({
-        id: `${String(totalMatches).padStart(2, "0")}d-outro`,
+        id:
+          totalMatches === 1
+            ? "04-outro"
+            : `${String(totalMatches).padStart(2, "0")}d-outro`,
         kind: "remotion",
         compositionId: compIds.outro,
         chapterTitle: outroChapterTitleForLocale(locale),
@@ -1048,11 +861,11 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
           : "rekart-p5-tournament-plan/v1",
       style,
       posterCompositionId: compIds.poster,
-      structureMode: "solo_series",
+      structureMode: totalMatches > 1 ? "direct_series" : "single_final",
       locale,
-      totalEntrants: 1,
+      totalEntrants,
       groupCount: 1,
-      finalistCount: 1,
+      finalistCount: totalEntrants,
       totalMatches,
       trackIds: Array.from(distinctTrackIds),
       posterProps: openerProps,
@@ -1204,27 +1017,26 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         ? "two_round_3group"
         : `two_round_${groupCount}group`;
 
-  const eventInfo = {
-    ...baseOpener.event,
-    title:
-      options.title ||
-      rawInput?.event?.title ||
-      defaultTournamentTitle(totalEntrants, locale),
-    roundLabel:
-      options.round ||
-      rawInput?.event?.roundLabel ||
-      defaultRoundLabel(totalEntrants, groupCount, finalistCount, locale),
-  };
-
-  const adaptiveFormat = buildAdaptiveTournamentRules({
-    baseFormat: baseOpener.format,
+  const eventInfo = resolveBattleEventInfo({
+    baseEvent: baseOpener.event,
+    rawEvent: rawInput.event,
+    options,
+    locale,
     totalEntrants,
     groupCount,
-    advanceCounts,
     finalistCount,
     totalMatches,
-    locale,
   });
+
+  const adaptiveFormat = hasCustomFormat
+    ? baseOpener.format
+    : buildDefaultFormatRules("battle", locale, {
+        totalEntrants,
+        groupCount,
+        advanceCounts,
+        finalistCount,
+        totalMatches,
+      });
 
   const buildProgressNodes = (completedGroupCount, activeId = "") => {
     const nodes = qualGroups.map((g, idx) => ({
@@ -1580,7 +1392,6 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
   });
 
   // Grand Final Chapter (`[Final Intro] -> [Final Race Video] -> [Grand Podium]`)
-
   const qualifiedByOrigin = new Map();
   const qualifiedEntrantByName = new Map();
   const autoFinalists = [];
@@ -1819,56 +1630,41 @@ export function buildP5TournamentPlanFromKsvxFiles(items, options = {}) {
   const globalUniqueTeams = new Set();
   parsedItems.forEach((p) => p.teamSet.forEach((t) => globalUniqueTeams.add(t)));
 
-  if (parsedItems.length === 1) {
-    const single = parsedItems[0];
-    const singleEntrants = single.parsed.isSelfPlay
-      ? [
-          {
-            ...single.parsed.racers[0],
-            name: single.parsed.primaryTeam,
-            teamId: single.parsed.primaryTeam,
-            originBadge: undefined,
-          },
-        ]
-      : single.parsed.racers;
-    return buildP5TournamentPlan(
-      {
-        replayId: single.parsed.replayId,
-        track: { id: single.parsed.trackId },
-        ...(single.parsed.isSelfPlay
-          ? { selfPlayCars: single.parsed.selfPlayCars }
-          : {}),
-        entrants: singleEntrants,
-        heats: [
-          {
-            isFinal: true,
-            trackId: single.parsed.trackId,
-            ksvxPath: single.ksvxPath,
-            ...(single.videoSrc ? { videoSrc: single.videoSrc } : {}),
-          },
-        ],
-      },
-      options
-    );
-  }
+  // Unified direct path for <= 8 unique teams across 1..M `.ksvx` files (including 1-entrant 8-car self-play)
+  if (parsedItems.length === 1 || globalUniqueTeams.size <= MAX_BATTLE_SLOTS) {
+    let entrants;
+    if (globalUniqueTeams.size === 1) {
+      const soloTeam = Array.from(globalUniqueTeams)[0];
+      const firstRacer = parsedItems[0].parsed.racers[0] || { name: soloTeam };
+      entrants = [
+        {
+          ...firstRacer,
+          name: soloTeam,
+          teamId: soloTeam,
+          originBadge: undefined,
+        },
+      ];
+    } else {
+      const seen = new Set();
+      entrants = [];
+      parsedItems.forEach((p) => {
+        p.parsed.racers.forEach((r) => {
+          const team = r.teamId || r.name;
+          if (!team || seen.has(team)) return;
+          seen.add(team);
+          entrants.push({ ...r, name: team, teamId: team, originBadge: undefined });
+        });
+      });
+    }
 
-  if (globalUniqueTeams.size === 1) {
-    const soloTeam = Array.from(globalUniqueTeams)[0];
-    const firstRacer = parsedItems[0].parsed.racers[0] || { name: soloTeam };
     return buildP5TournamentPlan(
       {
+        replayId: parsedItems.length === 1 ? parsedItems[0].parsed.replayId : "",
         track: { id: parsedItems[0].parsed.trackId },
         ...(parsedItems[0].parsed.isSelfPlay
           ? { selfPlayCars: parsedItems[0].parsed.selfPlayCars }
           : {}),
-        entrants: [
-          {
-            ...firstRacer,
-            name: soloTeam,
-            teamId: soloTeam,
-            originBadge: undefined,
-          },
-        ],
+        entrants,
         heats: parsedItems.map((p, idx) => ({
           isFinal: idx === parsedItems.length - 1,
           trackId: p.parsed.trackId,

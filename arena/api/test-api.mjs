@@ -6346,7 +6346,11 @@ async function main() {
       const bPublicKeys = [...bMediaR2._objects.keys()];
       const bVideoKeys = bPublicKeys.filter((k) => k.endsWith(".mp4"));
       assert.equal(bVideoKeys.length, 2, "battle replay must upload TWO videos (chase_near auto-follow + champion chase_near)");
-      assert.equal(bPrivR2._objects.size, 0, "private ciphertext bucket must stay isolated from public replay media");
+      assert.deepEqual(
+        [...bPrivR2._objects.keys()],
+        [`standard/${bSub.receipt.submissionId}/package.zip`],
+        "private ciphertext/package bucket must hold only submission package and stay isolated from public replay media"
+      );
 
       const bList = await (await bFetch("https://api.arena.rekart.racing/v1/replays?board=battle_single")).json();
       assert.equal(bList.total, 1);
@@ -8414,7 +8418,15 @@ async function main() {
       assert.equal(processedBat.videoChaseBytes, packagedBattleChaseBytes.byteLength);
     }
 
-    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling + entrant appearance preferences + evergreen Broadcast Outro across TT & dual-pipeline Battle)");
+    // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)
+    const { runD1Phase1Tests } = await import("./test-d1-phase1.mjs");
+    await runD1Phase1Tests();
+    const { runD1Phase2Tests } = await import("./test-d1-phase2.mjs");
+    await runD1Phase2Tests();
+    const { runD1Phase3Tests } = await import("./test-d1-phase3.mjs");
+    await runD1Phase3Tests();
+
+    console.log("PASS arena/api (health + dual privacyModes & 24h batch schedule, Ed25519 attestation, 401/403 HMAC team auth, SHA-256 + SHA-384 CLI upload, dual-channel standard instant vs confidential 24h batch isolation + UTC+8 boundaries, 4 MiB JSON cap + 64 MiB binary/R2 presigned/R2 multipart/KV binary + TEE binary roundtrip, 10 boards + custom single_tt trackId + permanent battle retention, plaintext reject, 100-pt UTC+8 quota, purge, unified team slugs, Email OTP via Resend + Turnstile + anti-abuse + GitHub OAuth/Device Flow, confidential SEV-SNP judge channel & strict secret/queue/403 isolation across kv-json/kv-binary/r2 + attestation/publish + <50 KV ops + objective highlights outbox/Cron trilingual Discord & Warmup Strategy A + native unrestricted-frequency TAS rules + X-108 isolated media R2 replay queue/publish/Range 206 + per-interval 8ms/16ms/32ms AI ranking & battle pool decisionStepDtMs + portal session auth for My Submissions + public battle pool Stage 0 redaction + 8-car battle rating publish, highlights & no-new-model skip guard + legacy web-mirrored coordinateFrame compat + exact UTC+8 Cloudflare Cron daily repository_dispatch + zero-list idle replay queue polling + entrant appearance preferences + evergreen Broadcast Outro across TT & dual-pipeline Battle + Phase 1 D1 shadow dual-write & parity + Phase 2 D1_MODE primary cutover & KV fallback + Phase 3 R2 binary unification, D1 ephemeral_locks & legacy KV cleanup)");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

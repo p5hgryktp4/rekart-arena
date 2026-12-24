@@ -66,18 +66,13 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
   const second = props.standings[1] || null;
   const third = props.standings[2] || null;
   const isSoloEntrant = props.totalEntrants === 1;
-  const isSelfPlayStandings = isSoloEntrant && props.standings.length > 1;
   const hasCompactStandings = props.standings.length <= 3;
-  const topStageBadge = isSelfPlayStandings
-    ? "单人 8 车自博弈战报 · SELF-PLAY RESULTS"
-    : isSoloEntrant
-      ? "单人守擂完赛战报 · SOLO BENCHMARK"
-      : "总决赛终局战报 · FINAL RESULTS";
-  const topSubBadge = isSelfPlayStandings
-    ? `单人 ${props.standings.length} 车同场 · 共 ${props.totalMatches} 局`
-    : isSoloEntrant
-      ? `单人基准实测 · 共 ${props.totalMatches} 局`
-      : `${props.totalEntrants} 强争霸 · 共 ${props.totalMatches} 局`;
+  const topStageBadge = "总决赛终局战报 · FINAL RESULTS";
+  const topSubBadge = isSoloEntrant
+    ? props.standings.length > 1
+      ? `单队 ${props.standings.length} 车克隆实战 · 原战力积分保持不变`
+      : "单车基准实测 · 原战力积分保持不变"
+    : `${props.totalEntrants} 支车队参赛 · 共 ${props.totalMatches} 局`;
   const siteUrl =
     props.event.siteUrl !== undefined
       ? props.event.siteUrl
@@ -211,13 +206,7 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
                   }}
                 >
                   <P5RansomText
-                    text={
-                      isSoloEntrant
-                        ? isSelfPlayStandings
-                          ? "最快车位"
-                          : "完赛基准"
-                        : "总冠军"
-                    }
+                    text="总冠军"
                     fontSize={72}
                     startFrame={5}
                     noWrap
@@ -331,98 +320,98 @@ export const P5TournamentPodium: React.FC<P5TournamentPodiumProps> = (
 
             {/* 2ND & 3RD Runner-Up Blades */}
             {second || third ? (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: second && third ? "1fr 1fr" : "1fr",
-                gap: 20,
-                transform: `translateY(${interpolate(podiumSubPop, [0, 1], [160, 0]).toFixed(1)}px)`,
-              }}
-            >
-              {[
-                { item: second, label: "2ND · 亚军", accent: P5_COLORS.cyan },
-                { item: third, label: "3RD · 季军", accent: P5_COLORS.paper },
-              ].map(({ item, label, accent }, rIdx) =>
-                item ? (
-                  <div
-                    key={label}
-                    style={{
-                      backgroundColor: P5_COLORS.ink,
-                      color: P5_COLORS.paper,
-                      border: `5px solid ${accent}`,
-                      boxShadow: `11px 11px 0 ${P5_COLORS.ink}`,
-                      padding: "16px 20px",
-                      transform: `rotate(${rIdx === 0 ? -1.1 : 1.1}deg)`,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 16,
-                      minWidth: 0,
-                    }}
-                  >
-                    <P5PhantomEmblem
-                      seed={item.name}
-                      slot={item.rank}
-                      division={item.division}
-                      avatarSrc={item.avatarSrc}
-                      accentColor={accent}
-                      size={92}
-                    />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          display: "inline-block",
-                          backgroundColor: accent,
-                          color: P5_COLORS.ink,
-                          padding: "2px 12px",
-                          fontFamily: P5_FONTS.sans,
-                          fontWeight: 900,
-                          fontSize: 18,
-                          transform: "skewX(-10deg)",
-                        }}
-                      >
-                        {label}
-                      </div>
-                      <div
-                        style={{
-                          marginTop: 6,
-                          fontFamily: P5_FONTS.display,
-                          fontWeight: 900,
-                          fontSize: 32,
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {item.name}
-                      </div>
-                      <div
-                        style={{
-                          fontFamily: P5_FONTS.sans,
-                          fontWeight: 800,
-                          fontSize: 17,
-                          color: P5_COLORS.yellow,
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {String(item.kart || "").replace(/\s*\([^)]*\)\s*$/, "")}
-                      </div>
-                      <div
-                        style={{
-                          marginTop: 4,
-                          fontFamily: P5_FONTS.mono,
-                          fontWeight: 900,
-                          fontSize: 20,
-                        }}
-                      >
-                        {item.timeText}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: second && third ? "1fr 1fr" : "1fr",
+                  gap: 20,
+                  transform: `translateY(${interpolate(podiumSubPop, [0, 1], [160, 0]).toFixed(1)}px)`,
+                }}
+              >
+                {[
+                  { item: second, label: "2ND · 亚军", accent: P5_COLORS.cyan },
+                  { item: third, label: "3RD · 季军", accent: P5_COLORS.paper },
+                ].map(({ item, label, accent }, rIdx) =>
+                  item ? (
+                    <div
+                      key={label}
+                      style={{
+                        backgroundColor: P5_COLORS.ink,
+                        color: P5_COLORS.paper,
+                        border: `5px solid ${accent}`,
+                        boxShadow: `11px 11px 0 ${P5_COLORS.ink}`,
+                        padding: "16px 20px",
+                        transform: `rotate(${rIdx === 0 ? -1.1 : 1.1}deg)`,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 16,
+                        minWidth: 0,
+                      }}
+                    >
+                      <P5PhantomEmblem
+                        seed={item.name}
+                        slot={item.rank}
+                        division={item.division}
+                        avatarSrc={item.avatarSrc}
+                        accentColor={accent}
+                        size={92}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            display: "inline-block",
+                            backgroundColor: accent,
+                            color: P5_COLORS.ink,
+                            padding: "2px 12px",
+                            fontFamily: P5_FONTS.sans,
+                            fontWeight: 900,
+                            fontSize: 18,
+                            transform: "skewX(-10deg)",
+                          }}
+                        >
+                          {label}
+                        </div>
+                        <div
+                          style={{
+                            marginTop: 6,
+                            fontFamily: P5_FONTS.display,
+                            fontWeight: 900,
+                            fontSize: 32,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {item.name}
+                        </div>
+                        <div
+                          style={{
+                            fontFamily: P5_FONTS.sans,
+                            fontWeight: 800,
+                            fontSize: 17,
+                            color: P5_COLORS.yellow,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {String(item.kart || "").replace(/\s*\([^)]*\)\s*$/, "")}
+                        </div>
+                        <div
+                          style={{
+                            marginTop: 4,
+                            fontFamily: P5_FONTS.mono,
+                            fontWeight: 900,
+                            fontSize: 20,
+                          }}
+                        >
+                          {item.timeText}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ) : null
-              )}
-            </div>
+                  ) : null
+                )}
+              </div>
             ) : null}
 
             {/* Official Arena Website Closing Plaque */}

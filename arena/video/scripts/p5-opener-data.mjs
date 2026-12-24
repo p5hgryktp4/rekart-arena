@@ -262,204 +262,104 @@ export function detectSelfPlayKsvxCars(cars) {
   };
 }
 
+export function isBattleModeKind(mode = "battle") {
+  const kind = String(mode || "battle").trim().toLowerCase();
+  if (
+    kind === "tt" ||
+    kind === "time_trial" ||
+    kind.endsWith("_tt") ||
+    kind === "star_invitational" ||
+    kind === "human_vs_ai" ||
+    kind === "duel"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Build localized default format rules for Battle, 1-Entrant Self-Play Battle, Solo Battle,
- * Time Trial, or Human-vs-AI Star Invitational.
- * Chinese copy uses complete, natural, fluent prose sentences without choppy bullet fragments.
+ * Fixed canonical main headline for all Battle / Top-32 Tournament broadcasts (`H7`),
+ * regardless of how many teams (`1..32`) are currently active in the pool.
  */
-export function buildDefaultFormatRules(mode = "battle", locale = "zh") {
+export function buildDefaultBattleTitle(locale = "zh") {
+  const loc = normalizeLocale(locale) || "zh";
+  if (loc === "en") return `TOP ${MAX_ACTIVE_BATTLE_POOL} TOURNAMENT`;
+  if (loc === "ko") return `${MAX_ACTIVE_BATTLE_POOL}강 토너먼트`;
+  return `${MAX_ACTIVE_BATTLE_POOL}强淘汰赛`;
+}
+
+/**
+ * Concise dynamic subtitle (`event.titleSub`) rendered directly below `32强淘汰赛`
+ * to reflect the real-time participant count & match structure without forking the main title.
+ */
+export function buildDynamicBattleSubtitle(context = {}, locale = "zh") {
+  const loc = normalizeLocale(locale) || "zh";
+  const totalEntrants = Math.max(1, Math.trunc(Number(context.totalEntrants) || 8));
+  const selfPlayCars =
+    Number.isFinite(Number(context.selfPlayCars)) && Number(context.selfPlayCars) > 1
+      ? Math.trunc(Number(context.selfPlayCars))
+      : 0;
+  const groupCount = Math.max(1, Math.trunc(Number(context.groupCount) || 1));
+  const finalistCount = Math.max(
+    1,
+    Math.trunc(Number(context.finalistCount) || Math.min(8, totalEntrants))
+  );
+  const totalMatches = Math.max(1, Math.trunc(Number(context.totalMatches) || 1));
+
+  if (totalEntrants === 1) {
+    if (selfPlayCars > 1) {
+      if (loc === "en") {
+        return `1 Team in Pool · P1–P${selfPlayCars} ${selfPlayCars}-Car Self-Play`;
+      }
+      if (loc === "ko") {
+        return `현재 1개 팀 참가 · P1–P${selfPlayCars} ${selfPlayCars}대 복제 실전 주행`;
+      }
+      const carsWord = selfPlayCars === 8 ? "八" : String(selfPlayCars);
+      return `当前 1 支车队在池 · P1–P${selfPlayCars} ${carsWord}车克隆同场实战`;
+    }
+    if (loc === "en") return "1 Team in Pool · Solo Circuit Benchmark";
+    if (loc === "ko") return "현재 1개 팀 참가 · 단독 기준 주행";
+    return "当前 1 支车队在池 · 单车赛道基准实测";
+  }
+
+  if (groupCount <= 1) {
+    if (totalMatches > 1) {
+      if (loc === "en") return `${totalEntrants} Teams on Grid · ${totalMatches}-Match Series`;
+      if (loc === "ko") return `${totalEntrants}개 팀 동시 출전 · ${totalMatches}라운드 연속 대결`;
+      return `本场 ${totalEntrants} 支车队同场竞速 · 共 ${totalMatches} 局连战`;
+    }
+    if (loc === "en") return `${totalEntrants} Teams on Grid · Single-Match Decider`;
+    if (loc === "ko") return `${totalEntrants}개 팀 동시 출전 · 단판 승부`;
+    return `本场 ${totalEntrants} 支车队同场竞速 · 单局决胜`;
+  }
+
+  if (totalEntrants >= MAX_ACTIVE_BATTLE_POOL) {
+    if (loc === "en") {
+      return `Full ${totalEntrants}-Team Field · ${groupCount} Heats → ${finalistCount}-Car Grand Final`;
+    }
+    if (loc === "ko") {
+      return `${totalEntrants}강 풀 시드 집결 · ${groupCount}개 조 예선 → ${finalistCount}인 결승`;
+    }
+    return `${totalEntrants} 强满席集结 · ${groupCount} 组初赛决出 ${finalistCount} 强总决赛`;
+  }
+
+  if (loc === "en") {
+    return `${totalEntrants} Teams Entered · ${groupCount} Heats → ${finalistCount}-Car Grand Final`;
+  }
+  if (loc === "ko") {
+    return `${totalEntrants}개 팀 출전 · ${groupCount}개 조 예선 → ${finalistCount}인 결승`;
+  }
+  return `当前 ${totalEntrants} 支车队集结 · ${groupCount} 组初赛决出 ${finalistCount} 强总决赛`;
+}
+
+/**
+ * Build localized format rules for Battle / Top-32 Tournament (single unified 4-card template
+ * across `1..32` entrants), Time Trial, or Human-vs-AI Star Invitational.
+ * Chinese copy uses complete, natural, fluent prose sentences without choppy `" · "` fragments.
+ */
+export function buildDefaultFormatRules(mode = "battle", locale = "zh", context = {}) {
   const loc = normalizeLocale(locale) || "zh";
   const kind = String(mode || "battle").toLowerCase();
-
-  if (kind === "self_play_battle" || kind === "self_play") {
-    if (loc === "en") {
-      return {
-        heading: "BATTLE RULES",
-        subheading: "8-KART SELF-PLAY BATTLE",
-        leadSummary:
-          "With a single contender currently in the pool, eight clones of the same live AI race head-to-head under full collision and slipstream physics.",
-        boardBadge: "SOLO CONTENDER · 8-CAR SELF-PLAY",
-        footerTicker: `REKART ARENA ★ ${ARENA_PHYSICS_STEP_MS}MS UNIFIED PHYSICS ★ 8-SLOT SELF-PLAY CLONES ★ FULL COLLISION & DRAFT ★ RATING UNCHANGED`,
-        rules: [
-          {
-            code: "01",
-            title: "8-Slot Self-Play Collision Test",
-            badge: "P1–P8 CLONES",
-            detail:
-              "One active battle model drives all eight starting grid slots simultaneously with full body collision and slipstream drafting enabled.",
-            accent: "red",
-          },
-          {
-            code: "02",
-            title: "Unified 7-Key Fair Controls",
-            badge: `${ARENA_PHYSICS_STEP_MS}ms / ${ARENA_PHYSICS_STEP_HZ}Hz`,
-            detail:
-              "Every cloned kart operates the exact same seven driving keys as human racers on a deterministic 8ms physics clock.",
-            accent: "yellow",
-          },
-          {
-            code: "03",
-            title: "Multi-Lane Recovery Benchmark",
-            badge: "RATING HOLD",
-            detail:
-              "Finish times across all eight starting lanes benchmark traffic recovery stability while preserving the entrant's current rating.",
-            accent: "white",
-          },
-          {
-            code: "04",
-            title: "Isolated Sandbox & 5ms Budget",
-            badge: "STEP <= 5ms",
-            detail:
-              "All eight cloned karts execute in separate air-gapped sandbox processes within a strict 5ms per-step decision budget.",
-            accent: "cyan",
-          },
-        ],
-      };
-    }
-    return {
-      heading: loc === "ko" ? "자가 대결 규칙" : "赛制法则",
-      subheading: "8-KART SELF-PLAY BATTLE",
-      leadSummary:
-        loc === "ko"          ? "단독 참가 모델을 1번부터 8번 그리드까지 복제하여 실제 충돌과 슬립스트림 환경에서 다중 주행 안정성을 검증합니다."
-          : "当前赛池由单名参赛选手领衔，系统自动克隆八辆同款 AI 同场发车，在真实碰撞与尾流对抗中检验多车实战稳定性。",
-      boardBadge:
-        loc === "ko"          ? "단독 참가 · 8대 자가 대결"          : "单人 8 车自博弈 · 实战对抗测试",
-      footerTicker: `REKART ARENA ★ ${ARENA_PHYSICS_STEP_MS}MS UNIFIED PHYSICS ★ P1-P8 SELF-PLAY CLONES ★ FULL COLLISION & DRAFT ★ RATING UNCHANGED`,
-      rules: [
-        {
-          code: "01",
-          title: loc === "ko" ? "8그리드 복제 동시 출발" : "八车克隆同场自博弈",
-          badge: loc === "ko" ? "P1–P8 전원 복제" : "P1–P8 全发车位",
-          detail:
-            loc === "ko"              ? "단독 참가 모델이 1번부터 8번 출발 슬롯을 모두 맡아 실제 다중 차량 충돌과 슬립스트림 경합을 그대로 수행합니다."
-              : "单名参赛模型同时接管一号至八号全部发车位，在完整多车碰撞与尾流加速环境中展开同场自博弈对抗。",
-          accent: "red",
-        },
-        {
-          code: "02",
-          title: loc === "ko" ? "동일한 7키 공정 조작" : "统一七键公平操控",
-          badge: `${ARENA_PHYSICS_STEP_MS}ms / ${ARENA_PHYSICS_STEP_HZ}Hz`,
-          detail:
-            loc === "ko"              ? "인간 플레이어와 완전히 동일한 7개 조작 키를 사용하며 8ms 물리 엔진 위에서 정밀하게 주행합니다."
-              : "所有分身赛车均使用与人类玩家一致的七个操控按键，底层物理引擎以 8 毫秒步长精密推进，完整还原正赛路况。",
-          accent: "yellow",
-        },
-        {
-          code: "03",
-          title: loc === "ko" ? "차선별 회복력 검증" : "检验内外道抗干扰力",
-          badge: loc === "ko" ? "레이팅 유지" : "自博弈保持原分",
-          detail:
-            loc === "ko"              ? "8개 출발 위치의 완주 기록 분포를 통해 충돌 복원력을 검증하며, 단독 자가 대결에서는 기존 레이팅이 유지됩니다."
-              : "通过八个发车位的完赛时间分布直观检验模型在抢线碰撞下的恢复能力，单人自博弈对局保持原战力积分不变。",
-          accent: "white",
-        },
-        {
-          code: "04",
-          title: loc === "ko" ? "독립 샌드박스 5ms 제한" : "独立沙盒限时响应",
-          badge: loc === "ko" ? "단일 스텝 ≤ 5ms" : "单步 ≤ 5ms",
-          detail:
-            loc === "ko"              ? "8대의 복제 차량 모두 네트워크가 차단된 독립 샌드박스에서 5ms 이내에 실시간 응답해야 합니다."
-              : "八辆分身赛车各自在独立断网沙盒进程中隔离运行，单次决策耗时严格限制在 5 毫秒以内，全程公开回放录像。",
-          accent: "cyan",
-        },
-      ],
-    };
-  }
-
-  if (kind === "solo_battle" || kind === "solo_showcase") {
-    if (loc === "en") {
-      return {
-        heading: "BATTLE RULES",
-        subheading: "SOLO CONTENDER BENCHMARK",
-        leadSummary:
-          "The opening contender in the battle pool takes the circuit first to establish an official live-AI benchmark time.",
-        boardBadge: "SOLO DEFENDER · OFFICIAL BENCHMARK",
-        footerTicker: `REKART ARENA ★ ${ARENA_PHYSICS_STEP_MS}MS UNIFIED PHYSICS ★ LIVE CLOSED-LOOP AI ★ SOLO BENCHMARK RUN ★ 1-CAR-1-SANDBOX`,
-        rules: [
-          {
-            code: "01",
-            title: "Opening Contender Benchmark",
-            badge: "SOLO DEFENDER",
-            detail:
-              "The first active battle entrant runs the official circuit distance and upgrades automatically to multi-car heats once challengers join.",
-            accent: "red",
-          },
-          {
-            code: "02",
-            title: "Unified 7-Key Fair Controls",
-            badge: `${ARENA_PHYSICS_STEP_MS}ms / ${ARENA_PHYSICS_STEP_HZ}Hz`,
-            detail:
-              "The model operates the exact same seven driving keys as human racers on a deterministic 8ms physics step.",
-            accent: "yellow",
-          },
-          {
-            code: "03",
-            title: "Official Defending Time Record",
-            badge: "RATING HOLD",
-            detail:
-              "Finish time sets the public defending benchmark on this circuit while preserving the contender's initial battle rating.",
-            accent: "white",
-          },
-          {
-            code: "04",
-            title: "Isolated Sandbox & 5ms Budget",
-            badge: "STEP <= 5ms",
-            detail:
-              "The kart runs inside an air-gapped sandbox process within a strict 5ms per-step decision limit with full .ksvx telemetry.",
-            accent: "cyan",
-          },
-        ],
-      };
-    }
-    return {
-      heading: loc === "ko" ? "단독 출전 규칙" : "赛制法则",
-      subheading: "SOLO CONTENDER BENCHMARK",
-      leadSummary:
-        loc === "ko"          ? "배틀 풀의 첫 참가 선수가 공식 트랙과 동일한 물리 조건에서 단독 기준 기록 주행을 선보입니다."
-          : "当前赛池首名参赛选手率先亮相，在官方标准赛道与统一物理规则下完成单场守擂首秀并公开完赛成绩。",
-      boardBadge:
-        loc === "ko"          ? "단독 수성 주행 · 공식 기준 측정"          : "单人守擂首秀 · 官方物理实测",
-      footerTicker: `REKART ARENA ★ ${ARENA_PHYSICS_STEP_MS}MS UNIFIED PHYSICS ★ LIVE CLOSED-LOOP AI ★ SOLO DEFENDER BENCHMARK`,
-      rules: [
-        {
-          code: "01",
-          title: loc === "ko" ? "첫 참가자 단독 기준 주행" : "首名参赛者单场首秀",
-          badge: loc === "ko" ? "단독 수성" : "单车守擂实测",
-          detail:
-            loc === "ko"              ? "현재 배틀 풀의 첫 참가 모델이 표준 주행을 완수하며 추가 도전자 합류 시 즉시 다중 차량 대결로 전환됩니다."
-              : "当前赛池由首名参赛选手率先登场完成标准圈数实测，待更多挑战者入池后自动升级为多车同场对抗。",
-          accent: "red",
-        },
-        {
-          code: "02",
-          title: loc === "ko" ? "동일한 7키 공정 조작" : "统一七键公平操控",
-          badge: `${ARENA_PHYSICS_STEP_MS}ms / ${ARENA_PHYSICS_STEP_HZ}Hz`,
-          detail:
-            loc === "ko"              ? "인간 플레이어와 완전히 똑같은 7개 조작 키를 사용하며 8ms 물리 스텝 위에서 오차 없이 주행합니다."
-              : "参赛模型使用与人类玩家完全一致的七个操控按键，底层物理引擎以 8 毫秒步长精密推进，零随机干扰。",
-          accent: "yellow",
-        },
-        {
-          code: "03",
-          title: loc === "ko" ? "공식 수성 기준 기록 수립" : "完赛成绩基准记录",
-          badge: loc === "ko" ? "레이팅 유지" : "公开守擂标杆",
-          detail:
-            loc === "ko"              ? "완주 기록은 해당 트랙의 공식 수성 기준점으로 공개되며 단독 주행에서는 초기 레이팅이 그대로 유지됩니다."
-              : "本局完赛总用时将作为当前赛道的公开守擂基准成绩，单人首秀对局保持选手原有战力积分不变。",
-          accent: "white",
-        },
-        {
-          code: "04",
-          title: loc === "ko" ? "오프라인 격리 및 5ms 제한" : "独立沙盒限时响应",
-          badge: loc === "ko" ? "단일 스텝 ≤ 5ms" : "单步 ≤ 5ms",
-          detail:
-            loc === "ko"              ? "네트워크가 차단된 독립 샌드박스 프로세스에서 5ms 이내에 실시간 응답하며 전체 리플레이가 공개됩니다."
-              : "赛车在独立断网沙盒进程中隔离运行，单次决策耗时严格限制在 5 毫秒以内，并完整导出公开遥测回放。",
-          accent: "cyan",
-        },
-      ],
-    };
-  }
 
   if (kind === "star_invitational" || kind === "human_vs_ai" || kind === "duel") {
     if (loc === "en") {
@@ -659,24 +559,93 @@ export function buildDefaultFormatRules(mode = "battle", locale = "zh") {
     };
   }
 
-  // Default: 8-Car Battle
+  // Unified Battle / Top-32 Tournament 4-Card Rulebook (`1..32` entrants share Rules 02..04;
+  // only `leadSummary`, `boardBadge`, and Rule `01` adapt concisely to field size & stage).
+  const totalEntrants = Math.max(
+    1,
+    Math.trunc(
+      Number(context.totalEntrants) ||
+        (kind === "self_play_battle" || kind === "solo_battle" ? 1 : 8)
+    )
+  );
+  const selfPlayCars =
+    Number.isFinite(Number(context.selfPlayCars)) && Number(context.selfPlayCars) > 1
+      ? Math.trunc(Number(context.selfPlayCars))
+      : kind === "self_play_battle" || kind === "self_play"
+        ? 8
+        : 0;
+  const groupCount = Math.max(1, Math.trunc(Number(context.groupCount) || 1));
+  const advanceCounts = Array.isArray(context.advanceCounts) ? context.advanceCounts : [];
+  const finalistCount = Math.max(
+    1,
+    Math.trunc(Number(context.finalistCount) || Math.min(8, totalEntrants))
+  );
+  const totalMatches = Math.max(
+    1,
+    Math.trunc(Number(context.totalMatches) || (groupCount > 1 ? groupCount + 1 : 1))
+  );
+  const uniqueAdv = Array.from(new Set(advanceCounts));
+
   if (loc === "en") {
+    let leadSummary =
+      "Live closed-loop AI racers compete simultaneously under unified 8ms physics with instant zero-sum rating settlement.";
+    let boardBadge = `TOP ${MAX_ACTIVE_BATTLE_POOL} · ${totalEntrants}-TEAM DIRECT MATCH`;
+    let rule01 = {
+      code: "01",
+      title: "Multi-Kart Live Contact Race",
+      badge: "LIVE AI ONLY",
+      detail:
+        "Contending karts launch together with full collision and slipstream drafting; only live closed-loop AI is permitted.",
+      accent: "red",
+    };
+
+    if (totalEntrants === 1 && selfPlayCars > 1) {
+      leadSummary = `With one active team currently in the ${MAX_ACTIVE_BATTLE_POOL}-team pool, ${selfPlayCars} clones launch together under full collision and slipstream physics.`;
+      boardBadge = `TOP ${MAX_ACTIVE_BATTLE_POOL} · ${selfPlayCars}-CAR SELF-PLAY`;
+      rule01 = {
+        code: "01",
+        title: `${selfPlayCars}-Slot Self-Play Collision Run`,
+        badge: `P1–P${selfPlayCars} CLONES`,
+        detail: `The active contender drives slots P1 through P${selfPlayCars} simultaneously under full collision and slipstream physics until challengers join.`,
+        accent: "red",
+      };
+    } else if (totalEntrants === 1) {
+      leadSummary = `The opening contender in the ${MAX_ACTIVE_BATTLE_POOL}-team pool takes the circuit first to set an official live-AI benchmark.`;
+      boardBadge = `TOP ${MAX_ACTIVE_BATTLE_POOL} · SOLO BENCHMARK`;
+      rule01 = {
+        code: "01",
+        title: "Opening Contender Benchmark",
+        badge: "SOLO DEFENDER",
+        detail:
+          "The first entrant in the pool completes the official circuit distance and automatically enters multi-car heats once challengers join.",
+        accent: "red",
+      };
+    } else if (groupCount > 1) {
+      const advDescEn =
+        uniqueAdv.length === 1
+          ? `the top ${uniqueAdv[0]} per group advance`
+          : advanceCounts.length > 0
+            ? `the top ${advanceCounts.join("/")} per group advance`
+            : "group winners advance";
+      leadSummary = `${totalEntrants} teams battle across ${groupCount} snake-seeded heats to claim ${finalistCount} Grand Final berths.`;
+      boardBadge = `TOP ${MAX_ACTIVE_BATTLE_POOL} · ${groupCount} HEATS → ${finalistCount} FINAL`;
+      rule01 = {
+        code: "01",
+        title: `${groupCount}-Group Snake Elimination`,
+        badge: `${totalMatches} MATCHES`,
+        detail: `All ${totalEntrants} teams are snake-seeded evenly into ${groupCount} qualifier heats, and ${advDescEn} to the ${finalistCount}-car Grand Final.`,
+        accent: "red",
+      };
+    }
+
     return {
       heading: "BATTLE RULES",
-      subheading: "8-KART LIVE COLLISION",
-      leadSummary:
-        "Eight live closed-loop AI racers compete simultaneously under unified 8ms physics with instant zero-sum rating settlement.",
-      boardBadge: `8-CAR BATTLE · ${MAX_ACTIVE_BATTLE_POOL}-SLOT POOL`,
+      subheading: "RULES OF ENGAGEMENT",
+      leadSummary,
+      boardBadge,
       footerTicker: `REKART ARENA ★ ${ARENA_PHYSICS_STEP_MS}MS UNIFIED PHYSICS ★ LIVE AI ONLY (NO TAS) ★ 1500 ZERO-SUM RATING ★ 1-CAR-1-SANDBOX`,
       rules: [
-        {
-          code: "01",
-          title: "8-Kart Full-Contact Race",
-          badge: "LIVE AI ONLY",
-          detail:
-            "Eight karts launch together with full collision and slipstream drafting; only live closed-loop AI is permitted.",
-          accent: "red",
-        },
+        rule01,
         {
           code: "02",
           title: "Unified 7-Key Fair Controls",
@@ -690,7 +659,7 @@ export function buildDefaultFormatRules(mode = "battle", locale = "zh") {
           title: "Rotating Grid & Zero-Sum Rating",
           badge: "ZERO-SUM PTS",
           detail:
-            "Starting slots rotate across heats to cancel lane bias, and ratings settle immediately from 1st to 8th finish order.",
+            "Starting slots rotate across rounds to cancel lane bias; multi-team finishes settle zero-sum ratings while self-play holds rating steady.",
           accent: "white",
         },
         {
@@ -705,29 +674,98 @@ export function buildDefaultFormatRules(mode = "battle", locale = "zh") {
     };
   }
 
+  let leadSummary =
+    loc === "ko"
+      ? "실시간 AI 레이서들이 동일한 물리 규칙과 7키 조작으로 동시 출발하여 완주 순위에 따라 레이팅을 겨룹니다."
+      : "参赛赛车在统一物理与操控规则下同场实况竞速，全程开启真实碰撞与尾流对抗，按完赛名次即时结算战力积分。";
+  let boardBadge =
+    loc === "ko"
+      ? `${MAX_ACTIVE_BATTLE_POOL}강 토너먼트 · ${totalEntrants}개 팀 단판 승부`
+      : `${MAX_ACTIVE_BATTLE_POOL} 强淘汰赛 · 本场 ${totalEntrants} 队同场决胜`;
+  let rule01 = {
+    code: "01",
+    title: loc === "ko" ? "다중 차량 실시간 충돌 대결" : "多车同场实时对抗",
+    badge: loc === "ko" ? "실시간 AI 전용" : "实时闭环 AI",
+    detail:
+      loc === "ko"
+        ? "출전 레이싱카가 동시에 출발하여 실제 충돌과 슬립스트림 경합을 펼치며, 사전 암기형 TAS 스크립트는 엄격히 금지됩니다."
+        : "参赛赛车同场并排发车，全程开启真实碰撞与尾流加速；所有模型必须根据实时路况现场决策，严禁使用固定背板脚本。",
+    accent: "red",
+  };
+
+  if (totalEntrants === 1 && selfPlayCars > 1) {
+    leadSummary =
+      loc === "ko"
+        ? `현재 ${MAX_ACTIVE_BATTLE_POOL}강 풀의 단독 참가 팀을 1번부터 ${selfPlayCars}번 그리드까지 복제하여 실제 충돌과 슬립스트림 주행을 검증합니다.`
+        : `当前 ${MAX_ACTIVE_BATTLE_POOL} 强赛池由单支车队守擂，系统自动克隆八辆同款 AI 同场发车，在真实碰撞与尾流对抗中检验多车实战稳定性。`;
+    boardBadge =
+      loc === "ko"
+        ? `${MAX_ACTIVE_BATTLE_POOL}강 토너먼트 · ${selfPlayCars}대 복제 실전`
+        : `${MAX_ACTIVE_BATTLE_POOL} 强淘汰赛 · 单队 ${selfPlayCars} 车克隆实战`;
+    rule01 = {
+      code: "01",
+      title: loc === "ko" ? "8그리드 복제 동시 실전" : "八车克隆同场实战",
+      badge: loc === "ko" ? `P1–P${selfPlayCars} 전원 복제` : `P1–P${selfPlayCars} 全发车位`,
+      detail:
+        loc === "ko"
+          ? `단독 참가 모델이 1번부터 ${selfPlayCars}번 출발 슬롯을 모두 맡아 다중 차량 충돌 경합을 수행하며 신규 도전자 합류 시 즉시 다자 대결로 전환됩니다.`
+          : "当前赛池单支在池车队同时接管一号至八号发车位，在完整多车碰撞与尾流加速环境中展开实战对抗，新挑战者入池后自动切换多人对决。",
+      accent: "red",
+    };
+  } else if (totalEntrants === 1) {
+    leadSummary =
+      loc === "ko"
+        ? `현재 ${MAX_ACTIVE_BATTLE_POOL}강 풀의 첫 참가 팀이 공식 트랙과 동일한 물리 조건에서 단독 기준 주행을 선보입니다.`
+        : `当前 ${MAX_ACTIVE_BATTLE_POOL} 强赛池首支车队率先登场，在官方标准赛道与统一物理规则下完成守擂实测并公开基准成绩。`;
+    boardBadge =
+      loc === "ko"
+        ? `${MAX_ACTIVE_BATTLE_POOL}강 토너먼트 · 단독 기준 주행`
+        : `${MAX_ACTIVE_BATTLE_POOL} 强淘汰赛 · 单车守擂基准实测`;
+    rule01 = {
+      code: "01",
+      title: loc === "ko" ? "첫 참가 팀 단독 기준 주행" : "首支车队守擂实测",
+      badge: loc === "ko" ? "단독 수성" : "单车基准首秀",
+      detail:
+        loc === "ko"
+          ? "현재 배틀 풀의 첫 참가 팀이 표준 주행을 완수하며 추가 도전자 합류 시 즉시 다중 차량 대결로 전환됩니다."
+          : "当前赛池首支参赛车队率先完成标准圈数实测并建立赛道基准成绩，待新挑战者入池后自动升级为多车同场对抗。",
+      accent: "red",
+    };
+  } else if (groupCount > 1) {
+    const advDescZh =
+      uniqueAdv.length === 1
+        ? `每组前 ${uniqueAdv[0]} 名直接晋级`
+        : advanceCounts.length > 0
+          ? `各组前 ${advanceCounts.join("/")} 名晋级`
+          : "各组优胜车队晋级";
+    leadSummary =
+      loc === "ko"
+        ? `${totalEntrants}개 팀이 ${groupCount}개 조 예선을 거쳐 단 ${finalistCount}장의 결승 티켓을 놓고 승부를 펼칩니다.`
+        : `本场共 ${totalEntrants} 支参赛车队按战力种子蛇形均分为 ${groupCount} 个初赛组，优胜车队会师 ${finalistCount} 强总决赛，一战决出总冠军。`;
+    boardBadge =
+      loc === "ko"
+        ? `${MAX_ACTIVE_BATTLE_POOL}강 토너먼트 · ${groupCount}개 조 → ${finalistCount}인 결승`
+        : `${MAX_ACTIVE_BATTLE_POOL} 强淘汰赛 · ${groupCount} 组初赛 → ${finalistCount} 强总决赛`;
+    rule01 = {
+      code: "01",
+      title: loc === "ko" ? `스네이크 ${groupCount}개 조 예선 토너먼트` : "蛇形分组晋级淘汰",
+      badge: loc === "ko" ? `총 ${totalMatches}경기` : `共 ${totalMatches} 局决胜`,
+      detail:
+        loc === "ko"
+          ? `전체 ${totalEntrants}개 참가 팀을 시드 순으로 ${groupCount}개 예선 조에 균등 배분하며 상위 ${finalistCount}개 팀이 결승전에 직행해 최종 우승자를 가립니다.`
+          : `全部 ${totalEntrants} 支参赛车队按战力种子蛇形均分为 ${groupCount} 个初赛小组，${advDescZh} ${finalistCount} 强总决赛，最终一局决出总冠军。`,
+      accent: "red",
+    };
+  }
+
   return {
-    heading: loc === "ko" ? "8인 대결 규칙" : "赛制法则",
+    heading: loc === "ko" ? "토너먼트 규칙" : "赛制法则",
     subheading: "RULES OF ENGAGEMENT",
-    leadSummary:
-      loc === "ko"
-        ? "8대의 실시간 AI 레이서가 동일한 물리 규칙과 7키 조작으로 동시 출발하여 완주 순위에 따라 레이팅을 겨룹니다."
-        : "八辆 AI 赛车同场实况竞速，统一物理与操控标准，按完赛名次即时结算战力积分。",
-    boardBadge:
-      loc === "ko"
-        ? `8인 실시간 대결 · ${MAX_ACTIVE_BATTLE_POOL}강 시트`
-        : `8 车同场对抗 · ${MAX_ACTIVE_BATTLE_POOL} 强常驻席位`,
+    leadSummary,
+    boardBadge,
     footerTicker: `REKART ARENA ★ ${ARENA_PHYSICS_STEP_MS}MS UNIFIED PHYSICS STEP ★ LIVE CLOSED-LOOP AI ONLY ★ NO PRE-RECORDED TAS ★ 1500 ZERO-SUM RATING ★ 1-CAR-1-SANDBOX`,
     rules: [
-      {
-        code: "01",
-        title: loc === "ko" ? "8대 실시간 충돌 및 추격전" : "八车同场实时对抗",
-        badge: loc === "ko" ? "실시간 AI 전용" : "实时闭环 AI",
-        detail:
-          loc === "ko"
-            ? "8대의 레이싱카가 동시에 출발하여 실제 충돌과 슬립스트림 경합을 펼치며, 사전 암기형 TAS 스크립트는 엄격히 금지됩니다."
-            : "八辆赛车同场出发，全程开启真实碰撞与尾流加速；参赛模型必须根据实时路况现场决策，严禁使用固定背板脚本。",
-        accent: "red",
-      },
+      rule01,
       {
         code: "02",
         title: loc === "ko" ? "동일한 7키 공정 조작" : "统一七键公平操控",
@@ -744,8 +782,8 @@ export function buildDefaultFormatRules(mode = "battle", locale = "zh") {
         badge: loc === "ko" ? "제로섬 레이팅" : "零和战力积分",
         detail:
           loc === "ko"
-            ? "다회전 대결 시 출발 그리드를 순환해 코스 유불리를 없애고, 매 경기 1위부터 8위까지 완주 순서대로 레이팅을 즉시 정산합니다."
-            : "多轮对局自动轮换发车顺位以消除内外道差异，每局结束后按第一至第八名完赛次序即时结算零和战力积分。",
+            ? "다회전 대결 시 출발 그리드를 순환해 코스 유불리를 없애며, 다자 대결은 완주 순서대로 제로섬 정산하고 단독 자가 대결은 기존 레이팅을 유지합니다."
+            : "多轮对局自动轮换发车顺位以消除内外道差异，多人对抗按完赛次序即时结算零和积分，单人自博弈则保持原分不变。",
         accent: "white",
       },
       {
@@ -795,21 +833,21 @@ export function buildP5OpenerProps(input = {}, options = {}) {
       ? "arena"
       : "p5";
   const locale = normalizeLocale(options.locale || input.locale || "zh") || "zh";
-  const rawMode = String(options.mode || input.mode || input.board || "battle").toLowerCase();
+  const mode = String(options.mode || input.mode || input.board || "battle").toLowerCase();
   const rawRacersInput = Array.isArray(input.racers) ? input.racers : [];
   const selfPlayCars =
     Number.isFinite(Number(options.selfPlayCars ?? input.selfPlayCars)) &&
     Number(options.selfPlayCars ?? input.selfPlayCars) > 1
       ? Math.trunc(Number(options.selfPlayCars ?? input.selfPlayCars))
       : 0;
-  const isBattleLike =
-    rawMode === "battle" || rawMode.startsWith("battle_");
-  const mode =
-    !options.mode && rawRacersInput.length === 1 && isBattleLike
-      ? selfPlayCars > 1
-        ? "self_play_battle"
-        : "solo_battle"
-      : rawMode;
+  const totalEntrants =
+    Number(input.totalEntrants) > 0
+      ? Math.trunc(Number(input.totalEntrants))
+      : selfPlayCars > 1
+        ? 1
+        : Math.max(1, rawRacersInput.length || 8);
+  const isBattleLike = isBattleModeKind(mode);
+
   const now = options.now instanceof Date ? options.now : new Date();
   const mm = String(now.getMonth() + 1).padStart(2, "0");
   const dd = String(now.getDate()).padStart(2, "0");
@@ -821,7 +859,13 @@ export function buildP5OpenerProps(input = {}, options = {}) {
     style
   );
 
-  const defaultFormat = buildDefaultFormatRules(mode, locale);
+  const defaultFormat = buildDefaultFormatRules(mode, locale, {
+    totalEntrants,
+    selfPlayCars,
+    groupCount: 1,
+    finalistCount: Math.min(8, totalEntrants),
+    totalMatches: 1,
+  });
   const rawFormat = input.format || {};
   const format = {
     heading: rawFormat.heading || defaultFormat.heading,
@@ -836,35 +880,19 @@ export function buildP5OpenerProps(input = {}, options = {}) {
   };
 
   const defaultTitle =
-    mode === "self_play_battle" || mode === "self_play"
+    mode === "tt" || mode === "time_trial" || mode.endsWith("_tt")
       ? locale === "en"
-        ? "8-CAR SELF-PLAY"
+        ? "TIME TRIAL"
         : locale === "ko"
-          ? "8대 자가 대결"
-          : "单人自博弈赛"
-      : mode === "solo_battle" || mode === "solo_showcase"
+          ? "타임어택"
+          : "极限计时赛"
+      : mode === "star_invitational" || mode === "human_vs_ai" || mode === "duel"
         ? locale === "en"
-          ? "SOLO SHOWCASE"
+          ? "HUMAN VS AI"
           : locale === "ko"
-            ? "단독 쇼케이스"
-            : "单人对抗首秀"
-        : mode === "tt" || mode === "time_trial" || mode.endsWith("_tt")
-          ? locale === "en"
-            ? "TIME TRIAL"
-            : locale === "ko"
-              ? "타임어택"
-              : "极限计时赛"
-          : mode === "star_invitational" || mode === "human_vs_ai"
-            ? locale === "en"
-              ? "HUMAN VS AI"
-              : locale === "ko"
-                ? "스타 인비테이셔널"
-                : "明星邀请赛"
-            : locale === "en"
-              ? "8-CAR BATTLE"
-              : locale === "ko"
-                ? "8인 대결"
-                : "8车对抗赛";
+            ? "스타 인비테이셔널"
+            : "明星邀请赛"
+        : buildDefaultBattleTitle(locale);
 
   const rawEvent = input.event || {};
   const brandName = String(rawEvent.brandName || "REKART ARENA").trim() || "REKART ARENA";
@@ -887,20 +915,40 @@ export function buildP5OpenerProps(input = {}, options = {}) {
       }
     }
   }
+  const hasExplicitCustomSubtitle =
+    Boolean(rawEvent.titleSub) &&
+    String(rawEvent.titleSub).trim().toUpperCase() !== brandName.toUpperCase();
+  const resolvedTitleSub =
+    options.subtitle ||
+    (hasExplicitCustomSubtitle
+      ? String(rawEvent.titleSub).trim()
+      : isBattleLike
+        ? buildDynamicBattleSubtitle(
+            {
+              totalEntrants,
+              selfPlayCars,
+              groupCount: 1,
+              finalistCount: Math.min(8, totalEntrants),
+              totalMatches: 1,
+            },
+            locale
+          )
+        : rawEvent.titleSub || brandName);
+
   const event = {
     brandName,
     siteUrl,
     eyebrow: rawEvent.eyebrow || "OFFICIAL AI RACING LEAGUE · STAGE 01",
     title: options.title || rawEvent.title || defaultTitle,
-    titleSub: options.subtitle || rawEvent.titleSub || brandName,
+    titleSub: resolvedTitleSub,
     roundLabel:
       options.round ||
       rawEvent.roundLabel ||
       (locale === "en"
-        ? "OFFICIAL MATCH SHOWCASE"
+        ? "OFFICIAL MATCH · LIVE BATTLE"
         : locale === "ko"
-          ? "공식 매치 쇼케이스"
-          : "ROUND 01 · 官方正赛对局"),
+          ? "OFFICIAL MATCH · 공식 상시 매치"
+          : "OFFICIAL MATCH · 常驻席位正赛"),
     dateStamp: resolvedDateStamp,
     dayOfWeek: String(options.day || derivedDayFromDate || rawEvent.dayOfWeek || dow).trim(),
     timeOfDay: String(options.time || rawEvent.timeOfDay || "20:00 UTC+8").trim(),
@@ -1095,18 +1143,10 @@ export function buildP5OpenerPropsFromKsvx(ksvxPathOrBuffer, options = {}) {
   const docMode = String(doc.mode || "").toLowerCase();
   const isBattleBoard = /^battle_/i.test(String(doc.meta?.boardKey || options.board || ""));
   const isBattle =
-    cars.length >= 2 &&
-    docMode !== "ghost" &&
-    docMode !== "vs_ghost";
-  const inferredMode =
-    options.mode ||
-    (selfPlay.isSelfPlay
-      ? "self_play_battle"
-      : cars.length === 1 && (docMode === "battle" || isBattleBoard)
-        ? "solo_battle"
-        : isBattle
-          ? "battle"
-          : "tt");
+    selfPlay.isSelfPlay ||
+    (cars.length === 1 && (docMode === "battle" || isBattleBoard)) ||
+    (cars.length >= 2 && docMode !== "ghost" && docMode !== "vs_ghost");
+  const inferredMode = options.mode || (isBattle ? "battle" : "tt");
   const fields = Array.isArray(doc.frameFields) ? doc.frameFields : [];
   const vxIdx = fields.indexOf("vx");
   const vyIdx = fields.indexOf("vy");
@@ -1218,7 +1258,9 @@ export function buildP5OpenerPropsFromKsvx(ksvxPathOrBuffer, options = {}) {
       mode: inferredMode,
       ...(selfPlay.isSelfPlay
         ? { totalEntrants: 1, selfPlayCars: cars.length }
-        : {}),
+        : isBattle && cars.length === 1
+          ? { totalEntrants: 1 }
+          : {}),
       track: {
         id: doc.trackId || "village_R01",
         ...(Number(doc.laps) > 0 ? { laps: Number(doc.laps) } : {}),

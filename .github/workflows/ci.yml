@@ -37,7 +37,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Run competition runtime & WASM verification tests
         run: npm test
-      - name: Run full ReKart Arena M0-M3 & cross-module E2E suite
+      - name: Run full ReKart Arena M0-M6 (incl. Gateway D1/R2) & cross-module E2E suite
         working-directory: .
         env:
           # Shared multi-tenant CI VMs exhibit sub-ms hypervisor/GC jitter; median still enforces

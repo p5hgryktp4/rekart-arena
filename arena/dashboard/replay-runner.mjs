@@ -74,6 +74,8 @@ import {
 import { createWasiSamplerHandle } from "../cli/wasi-sampler-runtime.mjs";
 import { buildSyntheticArenaTrack } from "../cli/rekart-arena-verify.mjs";
 import {
+  ARENA_POST_FINISH_COAST_MS,
+  ARENA_POST_FINISH_STOP_SPEED_KMH,
   BATTLE_FINISH_COUNTDOWN_MS,
   buildGhostRecordFromFrames,
   checkCarFinished,
@@ -990,6 +992,7 @@ export async function recordReplay({
   packDir = null,
   maxSteps = null,
   maxDurationMs = null,
+  postFinishCoastMs = ARENA_POST_FINISH_COAST_MS,
   outDir = null,
   replayId = null,
   ksvxEncoding = "kxb1",
@@ -1123,6 +1126,25 @@ export async function recordReplay({
             if (checkCarFinished(stamped, car.distanceMeters, activeTrack)) {
               car.finished = true;
               car.finishTimeMs = simTimeMs;
+            }
+          }
+          if (car.finished && Number(car.finishTimeMs) > 0 && Number(postFinishCoastMs) > 0) {
+            const maxCoastMs = Math.max(0, Math.trunc(Number(postFinishCoastMs)));
+            let coastSimMs = car.finishTimeMs;
+            const coastLimitMs = car.finishTimeMs + maxCoastMs;
+            while (coastSimMs < coastLimitMs) {
+              const dt = Math.min(ARENA_PHYSICS_STEP_DT_MS, coastLimitMs - coastSimMs);
+              if (dt <= 0) break;
+              const coastFrame = inst.engine.step(dt, 0);
+              coastSimMs += dt;
+              const coastStamped = { ...coastFrame, timeMs: coastSimMs };
+              const snap = inst.backend && typeof inst.backend.snapshot === "function" ? inst.backend.snapshot() : null;
+              const telem = inst.backend && typeof inst.backend.aiTelemetry === "function" ? inst.backend.aiTelemetry() : null;
+              const packed = packFrameTuple(coastStamped, 0, snap, telem);
+              car.packedFrames.push(packed);
+              if (Math.abs(Number(packed[11]) || 0) < ARENA_POST_FINISH_STOP_SPEED_KMH) {
+                break;
+              }
             }
           }
         } finally {
@@ -1328,6 +1350,32 @@ export async function recordReplay({
         // Official 10s `raceover` finish countdown gate after first finisher
         if (isBattle && raceoverDeadlineMs !== null && simTimeMs >= raceoverDeadlineMs) {
           break;
+        }
+      }
+      if (Number(postFinishCoastMs) > 0) {
+        const maxCoastMs = Math.max(0, Math.trunc(Number(postFinishCoastMs)));
+        for (const c of carStates) {
+          if (!c.finished || c.disqualified || !(Number(c.finishTimeMs) > 0)) continue;
+          let coastSimMs = c.finishTimeMs;
+          const coastLimitMs = c.finishTimeMs + maxCoastMs;
+          while (coastSimMs < coastLimitMs) {
+            const dt = Math.min(ARENA_PHYSICS_STEP_DT_MS, coastLimitMs - coastSimMs);
+            if (dt <= 0) break;
+            const coastFrame = c.engine.step(dt, 0);
+            coastSimMs += dt;
+            const coastStamped = {
+              ...coastFrame,
+              timeMs: coastSimMs,
+              ...(enableMpPhysics ? { draftActive: false, draftChargeFrac: 0, draftHit: false } : {}),
+            };
+            const snap = c.backend && typeof c.backend.snapshot === "function" ? c.backend.snapshot() : null;
+            const telem = c.backend && typeof c.backend.aiTelemetry === "function" ? c.backend.aiTelemetry() : null;
+            const packed = packFrameTuple(coastStamped, 0, snap, telem);
+            c.packedFrames.push(packed);
+            if (Math.abs(Number(packed[11]) || 0) < ARENA_POST_FINISH_STOP_SPEED_KMH) {
+              break;
+            }
+          }
         }
       }
     }

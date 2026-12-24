@@ -278,13 +278,13 @@ export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
               style={{
                 backgroundColor: "#FFFFFF",
                 border: `5px solid ${P5_COLORS.ink}`,
-                padding: 10,
+                padding: 8,
                 flexShrink: 0,
               }}
             >
               <QrCodeSvg
                 value={siteUrl}
-                size={216}
+                size={162}
                 fgColor="#07070A"
                 bgColor="#FFFFFF"
                 quietZoneModules={2}
@@ -303,6 +303,7 @@ export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
                   fontWeight: 900,
                   fontSize: 17,
                   transform: "skewX(-10deg)",
+                  whiteSpace: "nowrap",
                 }}
               >
                 {props.qrBadge}
@@ -312,8 +313,9 @@ export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
                   marginTop: 12,
                   fontFamily: P5_FONTS.display,
                   fontWeight: 900,
-                  fontSize: 38,
+                  fontSize: props.locale === "zh" ? 38 : 25,
                   lineHeight: 1.1,
+                  whiteSpace: "nowrap",
                 }}
               >
                 {props.qrTitle}
@@ -332,7 +334,13 @@ export const P5BroadcastOutro: React.FC<P5BroadcastOutroProps> = (rawProps) => {
                     style={{
                       fontFamily: P5_FONTS.sans,
                       fontWeight: 900,
-                      fontSize: 20,
+                      fontSize:
+                        props.locale === "zh"
+                          ? 20
+                          : props.locale === "ko"
+                            ? 17.5
+                            : 16.5,
+                      whiteSpace: "nowrap",
                     }}
                   >
                     ★ {pt}

@@ -35,7 +35,11 @@ import {
   buildP5TournamentPlanFromDirectory,
   buildP5TournamentPlanFromKsvxFiles,
 } from "./p5-tournament-data.mjs";
-import { probeVideoSpec, resolveReusableOutroCachePath } from "./render-p5-opener.mjs";
+import {
+  probeVideoSpec,
+  resolveReusableOutroCachePath,
+  resolveVideoRemotionBrowserExecutable,
+} from "./render-p5-opener.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -304,9 +308,13 @@ export function concatTournamentSegments({
 }
 
 async function openRemotionBrowserWithFallback(tag = "TOURNAMENT") {
+  const browserExecutable = resolveVideoRemotionBrowserExecutable();
   try {
-    const browser = await openBrowser("chrome", { chromiumOptions: {} });
-    return { browser, chromiumOptions: {}, singleProcessFallback: false };
+    const browser = await openBrowser("chrome", {
+      ...(browserExecutable ? { browserExecutable } : {}),
+      chromiumOptions: {},
+    });
+    return { browser, browserExecutable, chromiumOptions: {}, singleProcessFallback: false };
   } catch {
     console.error(
       `[${tag}] Multi-process Chromium unavailable; falling back to single-process Chromium...`
@@ -316,8 +324,11 @@ async function openRemotionBrowserWithFallback(tag = "TOURNAMENT") {
         "single-process": true,
       },
     };
-    const browser = await openBrowser("chrome", { chromiumOptions });
-    return { browser, chromiumOptions, singleProcessFallback: true };
+    const browser = await openBrowser("chrome", {
+      ...(browserExecutable ? { browserExecutable } : {}),
+      chromiumOptions,
+    });
+    return { browser, browserExecutable, chromiumOptions, singleProcessFallback: true };
   }
 }
 
@@ -337,7 +348,7 @@ function loadPresetConfig(presetName, explicitCount = 0) {
   const slicedEntrants = raw.entrants.slice(0, targetCount);
   const nextEvent = { ...raw.event };
   if (targetCount !== 32) {
-    delete nextEvent.title;
+    delete nextEvent.titleSub;
     delete nextEvent.roundLabel;
   }
   return {
@@ -590,7 +601,7 @@ export async function runTournamentCli(
     publicDir: path.join(VIDEO_ROOT, "public"),
   });
 
-  const { browser, chromiumOptions, singleProcessFallback } =
+  const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
     await openRemotionBrowserWithFallback(tag);
 
   const stitchList = [];
@@ -725,6 +736,7 @@ export async function runTournamentCli(
           imageFormat: "jpeg",
           jpegQuality: 90,
           overwrite: true,
+          ...(browserExecutable ? { browserExecutable } : {}),
           ...(singleProcessFallback
             ? { puppeteerInstance: browser, concurrency: 1 }
             : { concurrency: "75%" }),
@@ -829,7 +841,7 @@ export async function ensureEvergreenBroadcastOutroMp4({
       entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
       publicDir: path.join(VIDEO_ROOT, "public"),
     });
-    const { browser, chromiumOptions, singleProcessFallback } =
+    const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
       await openRemotionBrowserWithFallback("ARENA OUTRO");
     try {
       const tmpOutMp4 = path.join(workDir, "outro.mp4");
@@ -850,6 +862,7 @@ export async function ensureEvergreenBroadcastOutroMp4({
         audioBitrate: "192k",
         outputLocation: tmpOutMp4,
         inputProps: outroProps,
+        ...(browserExecutable ? { browserExecutable } : {}),
         ...(singleProcessFallback
           ? { puppeteerInstance: browser, concurrency: 1 }
           : { concurrency: "75%" }),
@@ -1020,7 +1033,7 @@ export async function packageArenaBattleBroadcast({
       entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
       publicDir: path.join(VIDEO_ROOT, "public"),
     });
-    const { browser, chromiumOptions, singleProcessFallback } =
+    const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
       await openRemotionBrowserWithFallback("ARENA BROADCAST");
 
     const renderedRemotionById = new Map();
@@ -1077,6 +1090,7 @@ export async function packageArenaBattleBroadcast({
           audioBitrate: "192k",
           outputLocation: segMp4,
           inputProps: ch.props,
+          ...(browserExecutable ? { browserExecutable } : {}),
           ...(singleProcessFallback
             ? { puppeteerInstance: browser, concurrency: 1 }
             : { concurrency: "75%" }),

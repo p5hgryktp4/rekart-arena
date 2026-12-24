@@ -39,7 +39,10 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
   const { width, height } = useVideoConfig();
   const scaleX = width / 1920;
   const scaleY = height / 1080;
-  const brandName = props.event.brandName || "REKART ARENA";
+  const brandName = String(props.event.brandName || "REKART ARENA").trim() || "REKART ARENA";
+  const rawSubtitle = String(props.event.titleSub || "").trim();
+  const showTitleSub =
+    Boolean(rawSubtitle) && rawSubtitle.toUpperCase() !== brandName.toUpperCase();
   const siteUrl =
     props.event.siteUrl !== undefined
       ? props.event.siteUrl
@@ -58,6 +61,7 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
         : year
           ? `★ ${year} · 比赛日期`
           : "★ MATCH DATE · 比赛日期";
+  const posterRacers = props.racers.slice(0, 8);
 
   return (
     <AbsoluteFill style={{ backgroundColor: P5_COLORS.ink, overflow: "hidden" }}>
@@ -88,9 +92,7 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
             transformOrigin: "top left",
           }}
         >
-          {/* Unclipped outer wrapper so both crimson jagged shadow & top callout pill stay 100% visible */}
           <div style={{ position: "relative" }}>
-            {/* Razor-sharp crimson offset backing plate */}
             <div
               style={{
                 position: "absolute",
@@ -102,7 +104,6 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               }}
             />
 
-            {/* Top overlapping MATCH DATE / YEAR callout ribbon */}
             <div
               style={{
                 position: "absolute",
@@ -126,7 +127,6 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               {dateTagText}
             </div>
 
-            {/* Giant Electric-Yellow Month / Day Tear-Off Slab */}
             <div
               style={{
                 position: "relative",
@@ -184,7 +184,6 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
             </div>
           </div>
 
-          {/* Stacked Day-of-Week & Broadcast Time Badges */}
           <div
             style={{
               display: "flex",
@@ -270,38 +269,66 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           <P5Star size={54} fill={P5_COLORS.yellow} stroke={P5_COLORS.ink} rotateDeg={14} />
         </div>
 
-        {/* Left Hero Block: REKART ARENA Plaque + Giant Ransom Headline + Track & Official URL */}
+        {/* Left Hero Block: REKART ARENA Plaque + Giant Ransom Headline + Dynamic Subtitle + Track & Official URL */}
         <div
           style={{
             position: "absolute",
             left: 52,
-            top: 246,
+            top: showTitleSub ? 236 : 246,
             width: 1030,
             zIndex: 35,
           }}
         >
-          <div style={{ marginBottom: 18 }}>
+          <div style={{ marginBottom: showTitleSub ? 14 : 18 }}>
             <P5TournamentBrandPlaque brandName={brandName} size="md" rotateDeg={-2.2} />
           </div>
 
           <P5RansomText
             text={props.event.title}
-            fontSize={128}
+            fontSize={showTitleSub ? 116 : 128}
             startFrame={-30}
             noWrap
             highlightColor={P5_COLORS.crimsonBright}
           />
 
+          {showTitleSub ? (
+            <div
+              style={{
+                marginTop: 14,
+                display: "inline-flex",
+                alignItems: "center",
+                backgroundColor: P5_COLORS.paper,
+                color: P5_COLORS.ink,
+                border: `4.5px solid ${P5_COLORS.ink}`,
+                padding: "6px 22px",
+                transform: "rotate(-1.6deg)",
+                boxShadow: `8px 8px 0 ${P5_COLORS.crimsonBright}`,
+                whiteSpace: "nowrap",
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: P5_FONTS.sans,
+                  fontWeight: 900,
+                  fontSize: 27,
+                  letterSpacing: "0.02em",
+                }}
+              >
+                {rawSubtitle}
+              </span>
+            </div>
+          ) : null}
+
           <div
             style={{
-              marginTop: 22,
+              marginTop: showTitleSub ? 16 : 22,
               display: "inline-flex",
               alignItems: "center",
               gap: 18,
               backgroundColor: P5_COLORS.ink,
               color: P5_COLORS.paper,
               border: `5.5px solid ${P5_COLORS.paper}`,
-              padding: "11px 28px",
+              padding: "10px 26px",
               transform: "rotate(-1.8deg)",
               boxShadow: `11px 11px 0 ${P5_COLORS.yellow}`,
             }}
@@ -310,7 +337,7 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               style={{
                 fontFamily: P5_FONTS.sans,
                 fontWeight: 900,
-                fontSize: 42,
+                fontSize: showTitleSub ? 38 : 42,
               }}
             >
               {props.track.name}
@@ -321,7 +348,7 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 padding: "4px 14px",
                 fontFamily: P5_FONTS.mono,
                 fontWeight: 900,
-                fontSize: 23,
+                fontSize: 22,
               }}
             >
               {props.track.laps} LAPS · {props.track.physicsHz || 125}Hz
@@ -329,17 +356,17 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           </div>
 
           {siteUrl ? (
-            <div style={{ marginTop: 18 }}>
+            <div style={{ marginTop: showTitleSub ? 14 : 18 }}>
               <span
                 style={{
                   display: "inline-block",
                   backgroundColor: P5_COLORS.ink,
                   color: P5_COLORS.yellow,
                   border: `4.5px solid ${P5_COLORS.paper}`,
-                  padding: "8px 24px",
+                  padding: "7px 24px",
                   fontFamily: P5_FONTS.mono,
                   fontWeight: 900,
-                  fontSize: 28,
+                  fontSize: 27,
                   letterSpacing: "0.02em",
                   transform: "rotate(-1.4deg)",
                   boxShadow: `9px 9px 0 ${P5_COLORS.crimsonBright}`,
@@ -424,7 +451,7 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           </div>
         </div>
 
-        {/* Adaptive Bottom Strip: Multi-Group Tournament Bracket (9..32 entrants) OR 8-Contender Portrait Cards (2..8 entrants) */}
+        {/* Adaptive Bottom Strip: Multi-Group Tournament Bracket (9..32 entrants) OR Unified 1..8 Contender Cards */}
         {Array.isArray(props.tournamentGroups) &&
         props.tournamentGroups.length >= 2 ? (
           <div
@@ -565,104 +592,6 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               </div>
             ))}
           </div>
-        ) : props.racers.length === 1 ? (
-          (() => {
-            const r = props.racers[0];
-            return (
-              <div
-                style={{
-                  position: "absolute",
-                  left: 38,
-                  right: 38,
-                  bottom: 34,
-                  backgroundColor: P5_COLORS.yellow,
-                  color: P5_COLORS.ink,
-                  border: `6px solid ${P5_COLORS.ink}`,
-                  boxShadow: `14px 14px 0 ${P5_COLORS.crimsonBright}`,
-                  padding: "20px 36px",
-                  transform: "rotate(-1.1deg)",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 32,
-                  zIndex: 40,
-                }}
-              >
-                <P5PhantomEmblem
-                  seed={r.name}
-                  slot={r.slot}
-                  division={r.division}
-                  avatarSrc={r.avatarSrc}
-                  size={168}
-                />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                    <span
-                      style={{
-                        backgroundColor: P5_COLORS.ink,
-                        color: P5_COLORS.yellow,
-                        padding: "4px 16px",
-                        fontFamily: P5_FONTS.display,
-                        fontWeight: 900,
-                        fontSize: 28,
-                        transform: "skewX(-10deg)",
-                      }}
-                    >
-                      P{r.slot} · {r.division} · {r.stepLabel}
-                    </span>
-                    <span
-                      style={{
-                        backgroundColor: P5_COLORS.crimsonBright,
-                        color: P5_COLORS.paper,
-                        border: `3px solid ${P5_COLORS.ink}`,
-                        padding: "4px 16px",
-                        fontFamily: P5_FONTS.sans,
-                        fontWeight: 900,
-                        fontSize: 22,
-                        transform: "skewX(-10deg)",
-                      }}
-                    >
-                      ★ {r.originBadge || "单人守擂首发"}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 8,
-                      fontFamily: P5_FONTS.display,
-                      fontWeight: 900,
-                      fontSize: 64,
-                      lineHeight: 1.04,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {r.name}
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 8,
-                      fontFamily: P5_FONTS.sans,
-                      fontWeight: 900,
-                      fontSize: 26,
-                      color: P5_COLORS.crimson,
-                    }}
-                  >
-                    赛车 · {r.kart}
-                  </div>
-                </div>
-                <div
-                  style={{
-                    fontFamily: P5_FONTS.display,
-                    fontWeight: 900,
-                    fontSize: 58,
-                    flexShrink: 0,
-                  }}
-                >
-                  {r.statPrimary}
-                </div>
-              </div>
-            );
-          })()
         ) : (
           <div
             style={{
@@ -671,12 +600,16 @@ export const P5PosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               right: 38,
               bottom: 34,
               display: "grid",
-              gridTemplateColumns: `repeat(${Math.min(8, Math.max(2, props.racers.length))}, 1fr)`,
+              gridTemplateColumns:
+                posterRacers.length === 1
+                  ? "minmax(0, 420px)"
+                  : `repeat(${Math.min(8, posterRacers.length)}, 1fr)`,
+              justifyContent: "center",
               gap: 14,
               zIndex: 40,
             }}
           >
-            {props.racers.slice(0, 8).map((r, idx) => {
+            {posterRacers.map((r, idx) => {
               const shortKart = String(r.kart || "").replace(/\s*\([^)]*\)\s*$/, "");
               return (
                 <div

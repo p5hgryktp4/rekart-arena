@@ -51,10 +51,29 @@ function resolveBin(name) {
   return name;
 }
 
+function computeOutroComponentSourceSignature(compositionId) {
+  const isP5 = String(compositionId || "").trim() === "P5BroadcastOutro";
+  const compRel = isP5
+    ? path.join("src", "p5", "P5BroadcastOutro.tsx")
+    : path.join("src", "arena", "ArenaBroadcastOutro.tsx");
+  const qrRel = path.join("src", "utils", "qrCode.ts");
+  const hash = crypto.createHash("sha1");
+  for (const rel of [compRel, qrRel]) {
+    const abs = path.join(VIDEO_ROOT, rel);
+    if (fs.existsSync(abs)) {
+      hash.update(rel);
+      hash.update("\0");
+      hash.update(fs.readFileSync(abs));
+      hash.update("\0");
+    }
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
 /**
  * Resolve content-addressed reusable cache path for the evergreen match-agnostic Broadcast Outro MP4.
- * Since `outroProps` excludes match date, track, entrant count, and character/kart rigs, every match
- * with the same `(compositionId, locale, siteUrl, audio, video)` hits the exact same cached MP4!
+ * Includes the SHA-1 signature of the BroadcastOutro TSX + QR renderer source so layout updates
+ * automatically invalidate stale cached MP4s while cross-match runs hit the exact same cached MP4!
  */
 export function resolveReusableOutroCachePath(compositionId, outroProps) {
   const comp = String(compositionId || "ArenaBroadcastOutro").trim();
@@ -62,9 +81,10 @@ export function resolveReusableOutroCachePath(compositionId, outroProps) {
   const w = Math.round(Number(outroProps?.video?.width) || 1920);
   const h = Math.round(Number(outroProps?.video?.height) || 1080);
   const fps = Math.round(Number(outroProps?.video?.fps) || 60);
+  const srcSig = computeOutroComponentSourceSignature(comp);
   const digest = crypto
     .createHash("sha1")
-    .update(JSON.stringify({ comp, outroProps }))
+    .update(JSON.stringify({ comp, srcSig, outroProps }))
     .digest("hex")
     .slice(0, 10);
   return path.join(
@@ -347,10 +367,61 @@ function parseFrameRange(raw) {
   return Number.isFinite(single) ? [single, single] : undefined;
 }
 
+export function resolveVideoRemotionBrowserExecutable() {
+  const roots = [
+    path.join(VIDEO_ROOT, "node_modules", ".remotion", "chrome-headless-shell"),
+    path.join(VIDEO_ROOT, "node_modules", ".remotion", "chrome-for-testing"),
+  ];
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    let versions = [];
+    try {
+      versions = fs.readdirSync(root).sort().reverse();
+    } catch {
+      continue;
+    }
+    for (const ver of versions) {
+      const verDir = path.join(root, ver);
+      let plats = [];
+      try {
+        plats = fs.readdirSync(verDir);
+      } catch {
+        continue;
+      }
+      for (const plat of plats) {
+        const candidates = [
+          path.join(verDir, plat, `chrome-headless-shell-${plat}`, "headless_shell"),
+          path.join(verDir, plat, `chrome-headless-shell-${plat}`, "chrome-headless-shell"),
+          path.join(verDir, plat, `chrome-headless-shell-${plat}`, "chrome-headless-shell.exe"),
+          path.join(
+            verDir,
+            plat,
+            `chrome-${plat}`,
+            "Google Chrome for Testing.app",
+            "Contents",
+            "MacOS",
+            "Google Chrome for Testing"
+          ),
+          path.join(verDir, plat, `chrome-${plat}`, "chrome"),
+          path.join(verDir, plat, `chrome-${plat}`, "chrome.exe"),
+        ];
+        for (const cand of candidates) {
+          if (fs.existsSync(cand)) return cand;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 async function openRemotionBrowserWithFallback(tag = "OPENER") {
+  const browserExecutable = resolveVideoRemotionBrowserExecutable();
   try {
-    const browser = await openBrowser("chrome", { chromiumOptions: {} });
-    return { browser, chromiumOptions: {}, singleProcessFallback: false };
+    const browser = await openBrowser("chrome", {
+      ...(browserExecutable ? { browserExecutable } : {}),
+      chromiumOptions: {},
+    });
+    return { browser, browserExecutable, chromiumOptions: {}, singleProcessFallback: false };
   } catch {
     console.log(
       `[${tag}] Multi-process Chromium unavailable in current environment; falling back to single-process Chromium...`
@@ -360,8 +431,11 @@ async function openRemotionBrowserWithFallback(tag = "OPENER") {
         "single-process": true,
       },
     };
-    const browser = await openBrowser("chrome", { chromiumOptions });
-    return { browser, chromiumOptions, singleProcessFallback: true };
+    const browser = await openBrowser("chrome", {
+      ...(browserExecutable ? { browserExecutable } : {}),
+      chromiumOptions,
+    });
+    return { browser, browserExecutable, chromiumOptions, singleProcessFallback: true };
   }
 }
 
@@ -623,7 +697,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
       entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
       publicDir: path.join(VIDEO_ROOT, "public"),
     });
-    const { browser, chromiumOptions, singleProcessFallback } =
+    const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
       await openRemotionBrowserWithFallback(tag);
     try {
       const outroComp = await selectComposition({
@@ -651,6 +725,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
         jpegQuality: 90,
         overwrite: true,
         ...(frameRange ? { frameRange } : {}),
+        ...(browserExecutable ? { browserExecutable } : {}),
         ...(singleProcessFallback
           ? { puppeteerInstance: browser, concurrency: 1 }
           : { concurrency: "75%" }),
@@ -715,7 +790,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
     publicDir: path.join(VIDEO_ROOT, "public"),
   });
 
-  const { browser, chromiumOptions, singleProcessFallback } =
+  const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
     await openRemotionBrowserWithFallback(tag);
 
   const activeProps = resolvedProps;
@@ -780,6 +855,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
         jpegQuality: 90,
         overwrite: true,
         ...(frameRange ? { frameRange } : {}),
+        ...(browserExecutable ? { browserExecutable } : {}),
         ...(singleProcessFallback
           ? { puppeteerInstance: browser, concurrency: 1 }
           : { concurrency: "75%" }),
@@ -825,6 +901,7 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
             imageFormat: "jpeg",
             jpegQuality: 90,
             overwrite: true,
+            ...(browserExecutable ? { browserExecutable } : {}),
             ...(singleProcessFallback
               ? { puppeteerInstance: browser, concurrency: 1 }
               : { concurrency: "75%" }),

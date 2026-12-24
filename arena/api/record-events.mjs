@@ -1168,7 +1168,7 @@ export function buildHighlightsRssXml(payload, { portalBaseUrl = "https://arena.
   ].join("\n");
 }
 
-function resolveBackoffMs(attemptCount) {
+export function resolveBackoffMs(attemptCount) {
   const idx = Math.max(0, Math.min(BACKOFF_DELAYS_MS.length - 1, attemptCount - 1));
   return BACKOFF_DELAYS_MS[idx];
 }
@@ -1222,6 +1222,14 @@ const CHANNEL_ADAPTERS = Object.freeze([
 
 export function listConfiguredNotificationChannels(env = {}) {
   return CHANNEL_ADAPTERS.filter((ch) => ch.isConfigured(env)).map((ch) => ch.id);
+}
+
+export async function deliverHighlightNotification(channelId, event, env = {}, fetchImpl = fetch) {
+  const adapter = CHANNEL_ADAPTERS.find((ch) => ch.id === channelId && ch.isConfigured(env));
+  if (!adapter) {
+    return { ok: false, fatal: true, error: `Channel "${channelId}" is not configured` };
+  }
+  return adapter.deliver(event, env, fetchImpl);
 }
 
 /**
