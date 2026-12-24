@@ -71,9 +71,9 @@ crons = ["* * * * *"]
 #      - [vars]: R2_ACCOUNT_ID = "<cf-account-id>", R2_BUCKET_NAME = "rekart-arena-ciphertexts"
 #      - secrets: wrangler secret put R2_ACCESS_KEY_ID && wrangler secret put R2_SECRET_ACCESS_KEY
 #
-# [[r2_buckets]]
-# binding = "ARENA_R2"
-# bucket_name = "rekart-arena-ciphertexts"
+[[r2_buckets]]
+binding = "ARENA_R2"
+bucket_name = "rekart-arena-ciphertexts"
 
 # Dedicated PUBLIC Replay Media R2 bucket (`X-108` Route A).
 # STRICTLY ISOLATED from `ARENA_R2` (`rekart-arena-ciphertexts`): stores ONLY rendered MP4 videos,
