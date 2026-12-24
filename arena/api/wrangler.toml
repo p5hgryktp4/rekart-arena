@@ -29,7 +29,7 @@ migrations_dir = "migrations"
 #   - "d1_primary": Phase 2 cutover — D1 primary read/write (incl. ephemeral_locks & upload_sessions) + async KV fallback mirror
 #   - "d1_only":    Phase 3 pure D1 + R2 — zero KV reads/writes; run `scripts/kv-cleanup-cli.mjs --migrate-r2` then `--apply --confirm PURGE_LEGACY_KV`, after which `[[kv_namespaces]]` can be removed completely
 #   - "disabled":   instant emergency rollback to pure KV without removing [[d1_databases]]
-D1_MODE = "shadow_dual_write"
+D1_MODE = "d1_primary"
 SEASON_PHASE = "phase1_live"
 ENCLAVE_MODE = "sev_snp_live"
 ATTESTATION_KEY_ID = "rekart-arena-gateway-v1"
