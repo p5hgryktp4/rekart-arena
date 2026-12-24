@@ -930,8 +930,10 @@ const RKST_L_COURSE_FINISHED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_FINISH
 const RKST_L_COURSE_RELEASED = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.COURSE_RELEASED;
 const RKST_L_SURFACE_LAST_KIND = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_KIND;
 const RKST_L_SURFACE_LAST_CODE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.SURFACE_LAST_CODE;
+const RKST_L_BOOST_ACTION_STATE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTION_STATE;
 const RKST_L_BOOST_REMAINING_MS = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTION_REMAINING_MS;
 const RKST_L_BOOST_ACTIVE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_ACTIVE;
+const RKST_L_BOOST_TRANSFORM_ACTIVE = REKART_PHYS_STEP_SNAPSHOT_V3_LAYOUT.BOOST_TRANSFORM_ACTIVE;
 const FAST_F32_3P6 = Math.fround(3.6);
 
 function inputFieldId(name) {
@@ -4348,6 +4350,7 @@ export class rekart_physBackend {
           typeof ex.rekart_phys_step_push_action_event === "function",
         hasExceedInput: typeof ex.rekart_phys_step_set_exceed_input === "function",
         hasGaugeItems: typeof ex.rekart_phys_step_gauge_items === "function",
+        hasTransformState: typeof ex.rekart_phys_step_transform_state === "function",
         hasRailCurElem: typeof ex.rekart_phys_rail_current_element === "function",
         hasRailElemArc:
           typeof ex.rekart_phys_rail_element_path_length === "function" &&
@@ -4651,24 +4654,38 @@ export class rekart_physBackend {
 
       const nitroSlots = ptrs.hasGaugeItems ? (ex.rekart_phys_step_gauge_items() >>> 0) : 0;
 
+      const pActState = (u32[wireW + RKST_L_BOOST_ACTION_STATE.presenceHeaderWord] & RKST_L_BOOST_ACTION_STATE.presenceMask) !== 0;
+      const actionState = pActState ? (f32[wireW + RKST_L_BOOST_ACTION_STATE.payloadWordOffset] >>> 0) : 0;
       const pBoostActive = (u32[wireW + RKST_L_BOOST_ACTIVE.presenceHeaderWord] & RKST_L_BOOST_ACTIVE.presenceMask) !== 0;
       const boostActive = pBoostActive && f32[wireW + RKST_L_BOOST_ACTIVE.payloadWordOffset] !== 0;
       const pBoostRem = (u32[wireW + RKST_L_BOOST_REMAINING_MS.presenceHeaderWord] & RKST_L_BOOST_REMAINING_MS.presenceMask) !== 0;
       const boostRemainingMs = pBoostRem ? f32[wireW + RKST_L_BOOST_REMAINING_MS.payloadWordOffset] : 0;
+      const transformState = ptrs.hasTransformState ? (ex.rekart_phys_step_transform_state() >>> 0) : 0;
 
       const pfxW = ptrs.hasPlayFx ? ((ex.rekart_phys_step_play_fx_ptr() >>> 0) >>> 2) : -1;
       let drifting = false;
       let miniBoostWindowS = 0;
       let miniBoostActiveS = 0;
       let dualBoostActive = false;
+      let transformActive = false;
       if (pfxW > 0) {
         drifting = f32[pfxW] !== 0;
         miniBoostActiveS = f32[pfxW + 2] || 0;
         miniBoostWindowS = f32[pfxW + 3] || 0;
+        transformActive = f32[pfxW + 6] !== 0;
         dualBoostActive = f32[pfxW + 7] !== 0;
-      } else if ((u32[wireW + RKST_L_DRIFT_STATE.presenceHeaderWord] & RKST_L_DRIFT_STATE.presenceMask) !== 0) {
-        const ds = f32[wireW + RKST_L_DRIFT_STATE.payloadWordOffset];
-        drifting = ds === 2 || ds === 3;
+      } else {
+        if ((u32[wireW + RKST_L_DRIFT_STATE.presenceHeaderWord] & RKST_L_DRIFT_STATE.presenceMask) !== 0) {
+          const ds = f32[wireW + RKST_L_DRIFT_STATE.payloadWordOffset];
+          drifting = ds === 2 || ds === 3;
+        }
+        if ((u32[wireW + RKST_L_BOOST_TRANSFORM_ACTIVE.presenceHeaderWord] & RKST_L_BOOST_TRANSFORM_ACTIVE.presenceMask) !== 0) {
+          transformActive =
+            f32[wireW + RKST_L_BOOST_TRANSFORM_ACTIVE.payloadWordOffset] !== 0 &&
+            actionState >= 1 &&
+            actionState <= 11 &&
+            actionState !== 2;
+        }
       }
 
       const pWallCnt = (u32[wireW + RKST_L_WALL_CONTACTS.presenceHeaderWord] & RKST_L_WALL_CONTACTS.presenceMask) !== 0;
@@ -4771,8 +4788,11 @@ export class rekart_physBackend {
         driftGaugeCommitted: driftGaugeCommitted || 0,
         driftGaugePending: driftGaugePending || 0,
         nitroSlots,
+        actionState,
         boostActive,
         boostRemainingMs: boostRemainingMs || 0,
+        transformActive,
+        transformState,
         miniBoostReady: miniBoostWindowS > 0,
         miniBoostWindowMs: miniBoostWindowS > 0 ? miniBoostWindowS * 1000 : 0,
         miniBoostActiveMs: miniBoostActiveS > 0 ? miniBoostActiveS * 1000 : 0,

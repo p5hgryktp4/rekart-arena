@@ -361,7 +361,7 @@ export function flagsToSnapshot(flags = 0) {
     inputBoost: !!(flags & GHOST_FLAGS.inputBoost),
     padBoost,
   };
-  if (padBoost && !boostActive && !instantBoostActive && !dualBurst) {
+  if (padBoost && !boostActive && !dualBurst) {
     out.actionState = 13;
   }
   return out;
