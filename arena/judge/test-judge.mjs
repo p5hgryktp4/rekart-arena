@@ -651,13 +651,14 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
     }
 
     // Hostile worker isolation tests inside a live match (must kill ONLY hostile car; healthy car finishes!)
+    const nonTimeoutIpcLimitMs = process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 250 : 50;
     const hostileAttacks = [
       { attack: "infinite_loop", expectedCode: "STEP_TIMEOUT", stepTimeoutMs: 8, firstStepTimeoutMs: 12 },
-      { attack: "oversized_ipc", expectedCode: "OVERSIZED_IPC", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
-      { attack: "malformed_ipc", expectedCode: "MALFORMED_IPC", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
-      { attack: "invalid_mask", expectedCode: "INVALID_ACTION_MASK", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
-      { attack: "extra_action_fields", expectedCode: "INVALID_ACTION_PAYLOAD", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
-      { attack: "forbidden_query", expectedCode: "FORBIDDEN_QUERY", stepTimeoutMs: 50, firstStepTimeoutMs: 50 },
+      { attack: "oversized_ipc", expectedCode: "OVERSIZED_IPC", stepTimeoutMs: nonTimeoutIpcLimitMs, firstStepTimeoutMs: nonTimeoutIpcLimitMs },
+      { attack: "malformed_ipc", expectedCode: "MALFORMED_IPC", stepTimeoutMs: nonTimeoutIpcLimitMs, firstStepTimeoutMs: nonTimeoutIpcLimitMs },
+      { attack: "invalid_mask", expectedCode: "INVALID_ACTION_MASK", stepTimeoutMs: nonTimeoutIpcLimitMs, firstStepTimeoutMs: nonTimeoutIpcLimitMs },
+      { attack: "extra_action_fields", expectedCode: "INVALID_ACTION_PAYLOAD", stepTimeoutMs: nonTimeoutIpcLimitMs, firstStepTimeoutMs: nonTimeoutIpcLimitMs },
+      { attack: "forbidden_query", expectedCode: "FORBIDDEN_QUERY", stepTimeoutMs: nonTimeoutIpcLimitMs, firstStepTimeoutMs: nonTimeoutIpcLimitMs },
     ];
 
     for (const h of hostileAttacks) {

@@ -16,6 +16,7 @@ on:
       - "arena/judge/Dockerfile.judge"
       - "arena/judge/sev-snp-report.c"
       - "arena/judge/*.mjs"
+      - "!arena/judge/test-*.mjs"
       - "arena/cli/*.mjs"
       - "arena/byoa/**"
       - "arena/registry/weekly-tracks.json"
