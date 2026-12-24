@@ -7,9 +7,11 @@ workers_dev = true
 pattern = "api.arena.rekart.racing"
 custom_domain = true
 
-[[kv_namespaces]]
-binding = "ARENA_STORE"
-id = "ec718919c84b4dc19fbda47348d1de8b"
+# Legacy Cloudflare KV namespace (`ARENA_STORE`) — retired in Phase 3 (`D1_MODE = "d1_only"` + `ARENA_R2` + `ARENA_MEDIA_R2`;
+# all 85 legacy KV keys migrated & purged via `d1-migration-ops.yml`). Uncomment only for emergency `D1_MODE` rollback:
+# [[kv_namespaces]]
+# binding = "ARENA_STORE"
+# id = "ec718919c84b4dc19fbda47348d1de8b"
 
 # Phase 1 Cloudflare D1 ACID relational database (`migrations/0001_arena_core.sql`):
 #   1. npx wrangler d1 create rekart-arena-db
