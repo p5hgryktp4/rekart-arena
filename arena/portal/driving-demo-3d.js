@@ -351,50 +351,69 @@ export function createDrivingDemo3DRenderer() {
   let camYawSmooth = 0;
   let fovSmooth = 58;
 
+  const HIGHWAY_STEP = 2.0; // 2-meter spatial precision
+  const HIGHWAY_MIN_IDX = -6;
+  const HIGHWAY_MAX_IDX = 66;
+  const highwayPool = Array.from({ length: HIGHWAY_MAX_IDX - HIGHWAY_MIN_IDX + 1 }, (_, k) => ({
+    s: (k + HIGHWAY_MIN_IDX) * HIGHWAY_STEP,
+    worldS: 0,
+    pos: [0, 0, 0],
+    heading: 0,
+    right: [1, 0, 0],
+    fwd: [0, 0, 1],
+    curvature: 0,
+  }));
+  const highwayFramesAccessor = {
+    get(i) {
+      return highwayPool[i - HIGHWAY_MIN_IDX];
+    },
+  };
+  const highwayHandle = {
+    frames: highwayFramesAccessor,
+    step: HIGHWAY_STEP,
+    minIdx: HIGHWAY_MIN_IDX,
+    maxIdx: HIGHWAY_MAX_IDX,
+  };
+
+  function writeHighwaySlot(i, worldS, px, py, pz, heading, rx, rz, fx, fz, curvature) {
+    const slot = highwayPool[i - HIGHWAY_MIN_IDX];
+    slot.worldS = worldS;
+    slot.pos[0] = px;
+    slot.pos[1] = py;
+    slot.pos[2] = pz;
+    slot.heading = heading;
+    slot.right[0] = rx;
+    slot.right[1] = 0;
+    slot.right[2] = rz;
+    slot.fwd[0] = fx;
+    slot.fwd[1] = 0;
+    slot.fwd[2] = fz;
+    slot.curvature = curvature;
+  }
+
   /**
    * Integrate the true 3D elevated highway frame around `baseWorldS`
-   * from `s = -12m` behind the kart to `s = +130m` ahead.
+   * from `s = -12m` behind the kart to `s = +130m` ahead (zero per-frame allocations).
    */
   function buildHighwayFrames(baseWorldS) {
-    const frames = new Map();
-    const step = 2.0; // 2-meter spatial precision
-    const minIdx = -6;
-    const maxIdx = 66;
-
     // Anchor s = 0 at world origin (0, 0, 0) facing +Z
-    frames.set(0, {
-      s: 0,
-      worldS: baseWorldS,
-      pos: [0, 0, 0],
-      heading: 0,
-      right: [1, 0, 0],
-      fwd: [0, 0, 1],
-      curvature: sampleTrackSpline(baseWorldS).curvature,
-    });
+    writeHighwaySlot(0, baseWorldS, 0, 0, 0, 0, 1, 0, 0, 1, sampleTrackSpline(baseWorldS).curvature);
 
     // Integrate forward (s > 0)
     let x = 0;
     let y = 0;
     let z = 0;
     let heading = 0;
-    for (let i = 1; i <= maxIdx; i += 1) {
-      const ws = baseWorldS + (i - 0.5) * step;
+    for (let i = 1; i <= HIGHWAY_MAX_IDX; i += 1) {
+      const ws = baseWorldS + (i - 0.5) * HIGHWAY_STEP;
       const sp = sampleTrackSpline(ws);
-      heading += sp.curvature * step;
+      heading += sp.curvature * HIGHWAY_STEP;
       const fx = Math.sin(heading);
       const fz = Math.cos(heading);
-      x += fx * step;
-      y += sp.slope * step;
-      z += fz * step;
-      frames.set(i, {
-        s: i * step,
-        worldS: baseWorldS + i * step,
-        pos: [x, y, z],
-        heading,
-        right: [Math.cos(heading), 0, -Math.sin(heading)],
-        fwd: [fx, 0, fz],
-        curvature: sp.curvature,
-      });
+      x += fx * HIGHWAY_STEP;
+      y += sp.slope * HIGHWAY_STEP;
+      z += fz * HIGHWAY_STEP;
+      writeHighwaySlot(i, baseWorldS + i * HIGHWAY_STEP, x, y, z, heading, Math.cos(heading), -Math.sin(heading), fx, fz, sp.curvature);
     }
 
     // Integrate backward (s < 0)
@@ -402,27 +421,19 @@ export function createDrivingDemo3DRenderer() {
     y = 0;
     z = 0;
     heading = 0;
-    for (let i = -1; i >= minIdx; i -= 1) {
-      const ws = baseWorldS + (i + 0.5) * step;
+    for (let i = -1; i >= HIGHWAY_MIN_IDX; i -= 1) {
+      const ws = baseWorldS + (i + 0.5) * HIGHWAY_STEP;
       const sp = sampleTrackSpline(ws);
-      heading -= sp.curvature * step;
+      heading -= sp.curvature * HIGHWAY_STEP;
       const fx = Math.sin(heading);
       const fz = Math.cos(heading);
-      x -= fx * step;
-      y -= sp.slope * step;
-      z -= fz * step;
-      frames.set(i, {
-        s: i * step,
-        worldS: baseWorldS + i * step,
-        pos: [x, y, z],
-        heading,
-        right: [Math.cos(heading), 0, -Math.sin(heading)],
-        fwd: [fx, 0, fz],
-        curvature: sp.curvature,
-      });
+      x -= fx * HIGHWAY_STEP;
+      y -= sp.slope * HIGHWAY_STEP;
+      z -= fz * HIGHWAY_STEP;
+      writeHighwaySlot(i, baseWorldS + i * HIGHWAY_STEP, x, y, z, heading, Math.cos(heading), -Math.sin(heading), fx, fz, sp.curvature);
     }
 
-    return { frames, step, minIdx, maxIdx };
+    return highwayHandle;
   }
 
   function sampleRelativeRoad(highway, sRel) {
@@ -536,6 +547,67 @@ export function createDrivingDemo3DRenderer() {
     }
   }
 
+  // Pre-built static local-space kart & driver meshes (built once per renderer, zero per-frame mesh allocation)
+  const KART_PALETTE = {
+    clayLit: [252, 254, 255],
+    clayDark: [208, 220, 238],
+    cobaltLit: [20, 96, 255],
+    cobaltDark: [0, 48, 178],
+    vermilLit: [255, 58, 36],
+    vermilDark: [196, 24, 12],
+    darkTrimLit: [51, 65, 85],
+    darkTrimDark: [18, 26, 42],
+    exceedLit: [0, 214, 134],
+    exceedDark: [0, 140, 88],
+  };
+  const SHADOW_LOCAL_RING = Array.from({ length: 12 }, (_, i) => {
+    const a = (i / 12) * Math.PI * 2;
+    return [Math.cos(a) * 1.18, 0.03, Math.sin(a) * 1.62];
+  });
+  const STATIC_CHASSIS_FACES = [
+    ...makeBoxFaces(0, 0.32, 0.02, 1.48, 0.24, 2.38, KART_PALETTE.darkTrimLit, KART_PALETTE.darkTrimDark, 0.78),
+    ...makeBoxFaces(-0.74, 0.46, 0.0, 0.42, 0.30, 1.42, KART_PALETTE.clayLit, KART_PALETTE.clayDark, 0.85),
+    ...makeBoxFaces(0.74, 0.46, 0.0, 0.42, 0.30, 1.42, KART_PALETTE.clayLit, KART_PALETTE.clayDark, 0.85),
+    ...makeBoxFaces(-0.76, 0.52, -0.04, 0.44, 0.14, 1.12, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 0.9),
+    ...makeBoxFaces(0.76, 0.52, -0.04, 0.44, 0.14, 1.12, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 0.9),
+    ...makeBoxFaces(0, 0.48, 0.92, 0.72, 0.28, 1.10, KART_PALETTE.clayLit, KART_PALETTE.clayDark, 0.52),
+    ...makeBoxFaces(0, 0.63, 0.86, 0.22, 0.05, 0.98, KART_PALETTE.vermilLit, KART_PALETTE.vermilDark, 0.58),
+    ...makeBoxFaces(0, 0.28, 1.48, 1.46, 0.10, 0.22, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 0.92),
+    ...makeBoxFaces(0, 0.62, -0.84, 1.06, 0.44, 0.88, KART_PALETTE.clayLit, KART_PALETTE.clayDark, 0.86),
+    ...makeBoxFaces(0, 0.86, -0.84, 0.36, 0.08, 0.78, KART_PALETTE.vermilLit, KART_PALETTE.vermilDark, 0.82),
+  ];
+  const FLAP_FACES_COBALT = makeBoxFaces(0, 0, 0, 0.16, 0.28, 0.56, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 0.9);
+  const FLAP_FACES_EXCEED = makeBoxFaces(0, 0, 0, 0.16, 0.28, 0.56, KART_PALETTE.exceedLit, KART_PALETTE.exceedDark, 0.9);
+  const STATIC_REAR_MOUNT_FACES = [
+    ...makeBoxFaces(-0.34, 0.56, -1.32, 0.24, 0.22, 0.34, KART_PALETTE.darkTrimLit, KART_PALETTE.darkTrimDark, 1.0),
+    ...makeBoxFaces(0.34, 0.56, -1.32, 0.24, 0.22, 0.34, KART_PALETTE.darkTrimLit, KART_PALETTE.darkTrimDark, 1.0),
+    ...makeBoxFaces(-0.46, 0.94, -1.04, 0.08, 0.32, 0.24, KART_PALETTE.darkTrimLit, KART_PALETTE.darkTrimDark, 1.0),
+    ...makeBoxFaces(0.46, 0.94, -1.04, 0.08, 0.32, 0.24, KART_PALETTE.darkTrimLit, KART_PALETTE.darkTrimDark, 1.0),
+  ];
+  const WING_DECK_CLAY = makeBoxFaces(0, 1.10, -1.08, 1.52, 0.09, 0.34, KART_PALETTE.clayLit, KART_PALETTE.clayDark, 1.0);
+  const WING_DECK_EXCEED = makeBoxFaces(0, 1.10, -1.08, 1.52, 0.09, 0.34, KART_PALETTE.exceedLit, KART_PALETTE.exceedDark, 1.0);
+  const WING_ENDPLATES_HUMAN = [
+    ...makeBoxFaces(-0.78, 1.10, -1.08, 0.06, 0.22, 0.42, KART_PALETTE.vermilLit, KART_PALETTE.vermilDark, 1.0),
+    ...makeBoxFaces(0.78, 1.10, -1.08, 0.06, 0.22, 0.42, KART_PALETTE.vermilLit, KART_PALETTE.vermilDark, 1.0),
+  ];
+  const WING_ENDPLATES_AI = [
+    ...makeBoxFaces(-0.78, 1.10, -1.08, 0.06, 0.22, 0.42, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 1.0),
+    ...makeBoxFaces(0.78, 1.10, -1.08, 0.06, 0.22, 0.42, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 1.0),
+  ];
+  const DRIVER_BASE_FACES = [
+    ...makeBoxFaces(0, 0.86, -0.10, 0.56, 0.50, 0.40, KART_PALETTE.cobaltLit, KART_PALETTE.cobaltDark, 0.88),
+    ...makeBoxFaces(0, 1.32, -0.06, 0.46, 0.44, 0.48, KART_PALETTE.clayLit, KART_PALETTE.clayDark, 0.92),
+  ];
+  const DRIVER_CREST_HUMAN = makeBoxFaces(0, 1.56, -0.08, 0.12, 0.05, 0.42, KART_PALETTE.vermilLit, KART_PALETTE.vermilDark, 0.9);
+  const DRIVER_CREST_AI = makeBoxFaces(0, 1.56, -0.08, 0.12, 0.05, 0.42, KART_PALETTE.exceedLit, KART_PALETTE.exceedDark, 0.9);
+  const DRIVER_VISOR_FACES = makeBoxFaces(0, 1.33, 0.16, 0.48, 0.16, 0.12, KART_PALETTE.darkTrimLit, KART_PALETTE.darkTrimDark, 0.95);
+
+  let cachedGradCtx = null;
+  let cachedGradH = -1;
+  let cachedHorizonKey = -1;
+  let cachedSkyGrad = null;
+  let cachedGroundGrad = null;
+
   /**
    * Build and render the 100% original procedural 3D Clay-Contour Racing Kart & Driver.
    */
@@ -571,23 +643,8 @@ export function createDrivingDemo3DRenderer() {
       }
     };
 
-    const clayLit = [252, 254, 255];
-    const clayDark = [208, 220, 238];
-    const cobaltLit = [20, 96, 255];
-    const cobaltDark = [0, 48, 178];
-    const vermilLit = [255, 58, 36];
-    const vermilDark = [196, 24, 12];
-    const darkTrimLit = [51, 65, 85];
-    const darkTrimDark = [18, 26, 42];
-    const exceedLit = [0, 214, 134];
-    const exceedDark = [0, 140, 88];
-
     // Soft 3D ground contact shadow projected directly onto highway deck
-    const shadowPts = [];
-    for (let i = 0; i < 12; i += 1) {
-      const a = (i / 12) * Math.PI * 2;
-      shadowPts.push(toWorld([Math.cos(a) * 1.18, 0.03, Math.sin(a) * 1.62]));
-    }
+    const shadowPts = SHADOW_LOCAL_RING.map(toWorld);
     drawProjectedPoly(ctx, cam.clipAndProjectPoly(shadowPts), "rgba(15, 23, 42, 0.34)");
 
     // 1. Four Chunky Open-Wheel 3D Racing Tires (front visibly steer!)
@@ -596,66 +653,32 @@ export function createDrivingDemo3DRenderer() {
     addGroup(makeWheelFaces(-1.05, 0.40, -0.92, 0.40, 0.36, 0, wheelSpin));
     addGroup(makeWheelFaces(1.05, 0.40, -0.92, 0.40, 0.36, 0, wheelSpin));
 
-    // 2. Sculpted Open-Wheel Racing Kart Bodywork (100% original procedural proportions)
-    // Lower chassis tray & rear diffuser
-    addGroup(makeBoxFaces(0, 0.32, 0.02, 1.48, 0.24, 2.38, darkTrimLit, darkTrimDark, 0.78));
-    // Sculpted ceramic white sidepods + cobalt aero accent panels
-    addGroup(makeBoxFaces(-0.74, 0.46, 0.0, 0.42, 0.30, 1.42, clayLit, clayDark, 0.85));
-    addGroup(makeBoxFaces(0.74, 0.46, 0.0, 0.42, 0.30, 1.42, clayLit, clayDark, 0.85));
-    addGroup(makeBoxFaces(-0.76, 0.52, -0.04, 0.44, 0.14, 1.12, cobaltLit, cobaltDark, 0.9));
-    addGroup(makeBoxFaces(0.76, 0.52, -0.04, 0.44, 0.14, 1.12, cobaltLit, cobaltDark, 0.9));
-    // Tapered front nose cone + crisp vermilion stripe
-    addGroup(makeBoxFaces(0, 0.48, 0.92, 0.72, 0.28, 1.10, clayLit, clayDark, 0.52));
-    addGroup(makeBoxFaces(0, 0.63, 0.86, 0.22, 0.05, 0.98, vermilLit, vermilDark, 0.58));
-    // Front protective aero wing bar
-    addGroup(makeBoxFaces(0, 0.28, 1.48, 1.46, 0.10, 0.22, cobaltLit, cobaltDark, 0.92));
-
-    // Rear engine cowling & sculpted booster pods
-    addGroup(makeBoxFaces(0, 0.62, -0.84, 1.06, 0.44, 0.88, clayLit, clayDark, 0.86));
-    addGroup(makeBoxFaces(0, 0.86, -0.84, 0.36, 0.08, 0.78, vermilLit, vermilDark, 0.82));
+    // 2. Sculpted Open-Wheel Racing Kart Bodywork (pre-built local geometry)
+    addGroup(STATIC_CHASSIS_FACES);
 
     // Articulated Nitro Booster Flaps (visibly pop outward when boosting!)
     const flapShift = boostOpen * 0.16;
     const flapTilt = boostOpen * 0.38;
-    const flapColorLit = frame.exceed > 0.05 ? exceedLit : cobaltLit;
-    const flapColorDark = frame.exceed > 0.05 ? exceedDark : cobaltDark;
+    const isExceed = frame.exceed > 0.05;
+    const flapFaces = isExceed ? FLAP_FACES_EXCEED : FLAP_FACES_COBALT;
     addGroup(
-      makeBoxFaces(0, 0, 0, 0.16, 0.28, 0.56, flapColorLit, flapColorDark, 0.9),
+      flapFaces,
       (pt) => {
         const p = rotZ(pt, flapTilt);
         return [p[0] - 0.58 - flapShift, p[1] + 0.70 + flapShift * 0.4, p[2] - 0.92];
       }
     );
     addGroup(
-      makeBoxFaces(0, 0, 0, 0.16, 0.28, 0.56, flapColorLit, flapColorDark, 0.9),
+      flapFaces,
       (pt) => {
         const p = rotZ(pt, -flapTilt);
         return [p[0] + 0.58 + flapShift, p[1] + 0.70 + flapShift * 0.4, p[2] - 0.92];
       }
     );
 
-    // Twin metallic rear exhaust housings
-    addGroup(makeBoxFaces(-0.34, 0.56, -1.32, 0.24, 0.22, 0.34, darkTrimLit, darkTrimDark, 1.0));
-    addGroup(makeBoxFaces(0.34, 0.56, -1.32, 0.24, 0.22, 0.34, darkTrimLit, darkTrimDark, 1.0));
-
-    // Elevated Twin-Pylon Rear Aero Wing Spoiler
-    addGroup(makeBoxFaces(-0.46, 0.94, -1.04, 0.08, 0.32, 0.24, darkTrimLit, darkTrimDark, 1.0));
-    addGroup(makeBoxFaces(0.46, 0.94, -1.04, 0.08, 0.32, 0.24, darkTrimLit, darkTrimDark, 1.0));
-    addGroup(
-      makeBoxFaces(
-        0,
-        1.10,
-        -1.08,
-        1.52,
-        0.09,
-        0.34,
-        frame.exceed > 0.05 ? exceedLit : clayLit,
-        frame.exceed > 0.05 ? exceedDark : clayDark,
-        1.0
-      )
-    );
-    addGroup(makeBoxFaces(-0.78, 1.10, -1.08, 0.06, 0.22, 0.42, isAi ? cobaltLit : vermilLit, isAi ? cobaltDark : vermilDark, 1.0));
-    addGroup(makeBoxFaces(0.78, 1.10, -1.08, 0.06, 0.22, 0.42, isAi ? cobaltLit : vermilLit, isAi ? cobaltDark : vermilDark, 1.0));
+    addGroup(STATIC_REAR_MOUNT_FACES);
+    addGroup(isExceed ? WING_DECK_EXCEED : WING_DECK_CLAY);
+    addGroup(isAi ? WING_ENDPLATES_AI : WING_ENDPLATES_HUMAN);
 
     // 3. Generic Minimalist Seated Helmeted Driver (leans dynamically into turns & tucks on nitro!)
     const driverLean = -frame.steer * 0.14 - frame.yaw * 0.22;
@@ -666,14 +689,9 @@ export function createDrivingDemo3DRenderer() {
       p = rotZ(p, driverLean);
       return [p[0], p[1] + 0.62, p[2] - 0.08];
     };
-    // Suit torso & shoulders
-    addGroup(makeBoxFaces(0, 0.86, -0.10, 0.56, 0.50, 0.40, cobaltLit, cobaltDark, 0.88), driverXform);
-    // Racing helmet (clean architectural rounded-box helmet + glossy dark visor)
-    addGroup(makeBoxFaces(0, 1.32, -0.06, 0.46, 0.44, 0.48, clayLit, clayDark, 0.92), driverXform);
-    // Helmet top crest stripe
-    addGroup(makeBoxFaces(0, 1.56, -0.08, 0.12, 0.05, 0.42, isAi ? exceedLit : vermilLit, isAi ? exceedDark : vermilDark, 0.9), driverXform);
-    // Helmet visor wrap
-    addGroup(makeBoxFaces(0, 1.33, 0.16, 0.48, 0.16, 0.12, darkTrimLit, darkTrimDark, 0.95), driverXform);
+    addGroup(DRIVER_BASE_FACES, driverXform);
+    addGroup(isAi ? DRIVER_CREST_AI : DRIVER_CREST_HUMAN, driverXform);
+    addGroup(DRIVER_VISOR_FACES, driverXform);
 
     // Depth-sort all kart polygons far-to-near (Painter's algorithm)
     kartFaces.sort((a, b) => b.avgZ - a.avgZ);
@@ -825,12 +843,23 @@ export function createDrivingDemo3DRenderer() {
     // 1. SUNLIT CERAMIC DAYTIME SKY + ARCHITECTURAL HORIZON
     const horizonPt = cam.projectPoint(roadPoint(highway.frames.get(highway.maxIdx), 0, 0));
     const horizonY = Math.max(h * 0.24, Math.min(h * 0.44, horizonPt ? horizonPt.y : h * 0.34));
+    const horizonKey = Math.round(horizonY * 8);
+    if (ctx !== cachedGradCtx || h !== cachedGradH || horizonKey !== cachedHorizonKey) {
+      const qHorizonY = horizonKey * 0.125;
+      cachedSkyGrad = ctx.createLinearGradient(0, 0, 0, qHorizonY + 12);
+      cachedSkyGrad.addColorStop(0, "#bcd8fb");
+      cachedSkyGrad.addColorStop(0.52, "#e0eeff");
+      cachedSkyGrad.addColorStop(1, "#f7faff");
+      cachedGroundGrad = ctx.createLinearGradient(0, qHorizonY, 0, h);
+      cachedGroundGrad.addColorStop(0, "#dbe7f7");
+      cachedGroundGrad.addColorStop(0.45, "#e8eff9");
+      cachedGroundGrad.addColorStop(1, "#cbd8ea");
+      cachedGradCtx = ctx;
+      cachedGradH = h;
+      cachedHorizonKey = horizonKey;
+    }
 
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY + 12);
-    skyGrad.addColorStop(0, "#bcd8fb");
-    skyGrad.addColorStop(0.52, "#e0eeff");
-    skyGrad.addColorStop(1, "#f7faff");
-    ctx.fillStyle = skyGrad;
+    ctx.fillStyle = cachedSkyGrad;
     ctx.fillRect(0, 0, w, horizonY + 14);
 
     // Soft sunlit clouds & distant architectural city silhouette (parallax-coupled to track curve)
@@ -852,11 +881,7 @@ export function createDrivingDemo3DRenderer() {
     }
 
     // Crisp sunlit valley backdrop below elevated highway
-    const groundGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-    groundGrad.addColorStop(0, "#dbe7f7");
-    groundGrad.addColorStop(0.45, "#e8eff9");
-    groundGrad.addColorStop(1, "#cbd8ea");
-    ctx.fillStyle = groundGrad;
+    ctx.fillStyle = cachedGroundGrad;
     ctx.fillRect(0, horizonY, w, h - horizonY);
 
     // 2. TRUE 3D ELEVATED HIGHWAY TRACK (Drawn Back-to-Front!)

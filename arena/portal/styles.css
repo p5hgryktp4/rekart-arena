@@ -137,15 +137,17 @@ a:hover code {
   z-index: 2;
 }
 
-/* Top Scroll Progress Laser */
+/* Top Scroll Progress Laser (compositor-only scaleX, zero layout/paint on scroll) */
 .scroll-laser {
   position: fixed;
   top: 0;
   left: 0;
   height: 2px;
-  width: 0%;
+  width: 100%;
   z-index: 120;
   background: linear-gradient(90deg, var(--cobalt) 0%, var(--cobalt) 78%, var(--vermilion) 100%);
+  transform-origin: left center;
+  transform: scaleX(0);
   pointer-events: none;
 }
 
@@ -366,6 +368,17 @@ a:hover code {
   z-index: 0;
 }
 
+.hero-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--hero-grain-image, none);
+  background-repeat: repeat;
+  background-size: 128px 128px;
+  pointer-events: none;
+  z-index: 1;
+}
+
 .hero-split {
   display: grid;
   grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.14fr);
@@ -463,6 +476,7 @@ a:hover code {
   border: 1.5px solid var(--rule-strong);
   background: rgba(255, 255, 255, 0.86);
   backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: var(--ink);
   font-size: 0.94rem;
   font-weight: 700;
@@ -470,8 +484,11 @@ a:hover code {
   letter-spacing: -0.01em;
   cursor: pointer;
   white-space: nowrap;
-  will-change: transform;
   transition: background-color 0.2s var(--ease-expo), border-color 0.2s, color 0.2s, box-shadow 0.24s var(--ease-expo), transform 0.22s var(--ease-expo);
+}
+
+[data-magnetic]:hover {
+  will-change: transform;
 }
 
 .btn:hover {
@@ -486,6 +503,8 @@ a:hover code {
   border-color: var(--ink);
   color: #ffffff;
   padding: 0 26px;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 14px 30px -10px rgba(5, 9, 20, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
@@ -522,6 +541,7 @@ a:hover code {
   border-color: var(--rule-strong);
   background: var(--ceramic);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   color: var(--ink-body);
 }
 
@@ -5465,6 +5485,8 @@ button.card-link {
   background: var(--vermilion);
   color: #ffffff;
   border-color: var(--vermilion);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: 0 14px 28px -10px rgba(255, 38, 18, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
@@ -6006,7 +6028,6 @@ button.card-link {
   stroke-linecap: round;
   opacity: 0;
   transition: opacity 0.28s ease;
-  animation: yforkPulse 1.05s linear infinite;
 }
 
 .yfork-flow.arm-human {
@@ -6036,6 +6057,7 @@ button.card-link {
 
 .driving-stage[data-driver="human"] .yfork-flow.arm-human {
   opacity: 1;
+  animation: yforkPulse 1.05s linear infinite;
 }
 
 .driving-stage[data-driver="human"] .yfork-head.arm-human,
@@ -6049,6 +6071,7 @@ button.card-link {
 
 .driving-stage[data-driver="ai"] .yfork-flow.arm-ai {
   opacity: 1;
+  animation: yforkPulse 1.05s linear infinite;
 }
 
 .driving-stage[data-driver="ai"] .yfork-head.arm-ai,
@@ -6060,7 +6083,8 @@ button.card-link {
   fill: var(--cobalt);
 }
 
-.driving-demo-shell.is-paused .yfork-flow {
+.driving-demo-shell.is-paused .yfork-flow,
+.driving-demo-shell.is-offscreen .yfork-flow {
   animation-play-state: paused;
 }
 

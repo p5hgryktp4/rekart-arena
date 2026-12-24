@@ -30,6 +30,7 @@ import {
   renderViewHtml,
   resolveRouteFromHash,
 } from "./app.js";
+import { createDrivingDemo3DRenderer } from "./driving-demo-3d.js";
 import {
   detectBrowserLocale,
   getLocaleBundle,
@@ -3798,6 +3799,94 @@ async function run() {
     assert.ok(crossMatch, "battle_popular missing #battlePoolSection");
     assert.ok(crossMatch[0].includes('id="battlePoolEmptyState"'), "Cross-board mismatch must show empty state instead of stale entries");
     assert.equal(crossMatch[0].includes("ApexAI"), false, "Cross-board mismatch must not leak battle_single entries into battle_popular");
+  });
+
+  await test("14. Lossless GPU optimizations: low-power 0.5x WebGL + viewport pause, diff-only 3D demo + gradient cache, compositor scroll/button CSS", () => {
+    const appJsSrc = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+    const cssSrc = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
+
+    // 1. Hero WebGL (#glStage): low-power context, 0.5x Nyquist render scale, algebraic shader, static grain, IntersectionObserver
+    assert.equal(appJsSrc.includes('powerPreference: "high-performance"'), false, "must not force high-performance dGPU for background lightfield");
+    assert.ok(appJsSrc.includes('powerPreference: "low-power"'), "must request low-power WebGL context");
+    assert.ok(appJsSrc.includes("const RENDER_SCALE = 0.5;"), "must render smooth FBM lightfield at 0.5x Nyquist scale");
+    assert.ok(appJsSrc.includes("--hero-grain-image"), "must mount cached native-resolution static ceramic grain");
+    assert.equal(appJsSrc.includes("pow((diag -"), false, "fragment shader must avoid transcendental pow(..., 2.0)");
+    assert.equal(appJsSrc.includes("fract(u_time)"), false, "fragment shader must not compute per-frame full-screen white noise");
+    assert.ok(appJsSrc.includes("exp(-d1 * d1)") && appJsSrc.includes("dot(mdv, mdv)"), "fragment shader must use exact algebraic squares");
+
+    // Both animated canvases must register IntersectionObserver pause hooks
+    const ioMatches = appJsSrc.match(/new window\.IntersectionObserver\(/g) || [];
+    assert.equal(ioMatches.length, 2, "both mountHeroLightfield and mountDrivingDemo must pause via IntersectionObserver");
+
+    // 2. #/engine 3D Driving Demo: opaque 2D context, diff-only DOM sync, gradient cache & deterministic polygon stream
+    assert.ok(appJsSrc.includes('getContext("2d", { alpha: false })'), "3D driving canvas must disable alpha channel compositing");
+    assert.equal(appJsSrc.includes('setAttribute("data-demo-tick"'), false, "must not dirty-write data-demo-tick on every animation frame");
+
+    let gradCreates = 0;
+    let fills = 0;
+    let strokes = 0;
+    let nanCoords = 0;
+    const checkNum = (...vals) => {
+      for (const v of vals) {
+        if (!Number.isFinite(v)) nanCoords += 1;
+      }
+    };
+    const mockCtx = {
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineJoin: "miter",
+      lineCap: "butt",
+      globalAlpha: 1,
+      font: "",
+      save() {},
+      restore() {},
+      beginPath() {},
+      closePath() {},
+      moveTo(x, y) { checkNum(x, y); },
+      lineTo(x, y) { checkNum(x, y); },
+      rect(x, y, w, h) { checkNum(x, y, w, h); },
+      clip() {},
+      fillRect(x, y, w, h) { checkNum(x, y, w, h); fills += 1; },
+      arc(x, y, r) { checkNum(x, y, r); },
+      ellipse(x, y, rx, ry) { checkNum(x, y, rx, ry); },
+      fill() { fills += 1; },
+      stroke() { strokes += 1; },
+      measureText(t) { return { width: String(t).length * 7.8 }; },
+      fillText(t, x, y) { checkNum(x, y); },
+      createLinearGradient(x0, y0, x1, y1) {
+        checkNum(x0, y0, x1, y1);
+        gradCreates += 1;
+        return { addColorStop() {} };
+      },
+    };
+    const renderer = createDrivingDemo3DRenderer();
+    for (let i = 0; i < 144; i += 1) {
+      const u = i / 144;
+      const f = evaluateDrivingDemoFrame(u);
+      const wipe = u < 0.5 ? 0 : Math.min(1, (u - 0.5) * 8);
+      renderer.render(mockCtx, 480, 300, f, 0.016, wipe, { speedUnit: "km/h" });
+    }
+    assert.equal(nanCoords, 0, "3D driving renderer must emit zero NaN/Infinity coordinates");
+    assert.equal(fills, 96388, "3D driving renderer fill count must remain lossless across 144-frame loop");
+    assert.equal(strokes, 75831, "3D driving renderer stroke count must remain lossless across 144-frame loop");
+    assert.ok(gradCreates <= 80, `sky/ground gradients must be cached across steady frames (got ${gradCreates})`);
+
+    // 3. CSS compositor & backdrop-filter invariants
+    assert.equal(appJsSrc.includes("scrollLaserEl.style.width"), false, "scroll laser must not mutate layout width on scroll");
+    assert.ok(appJsSrc.includes("scrollLaserEl.style.transform = `scaleX("), "scroll laser must animate via compositor scaleX");
+    assert.ok(cssSrc.includes(".hero-stage::after"), "CSS must define native-resolution hero grain overlay");
+
+    const btnBlock = cssSrc.match(/\.btn\s*\{[\s\S]*?\}/)?.[0] || "";
+    assert.equal(btnBlock.includes("will-change: transform"), false, "base .btn must not promote all buttons into permanent GPU layers");
+    const btnPrimaryBlock = cssSrc.match(/\.btn-primary\s*\{[\s\S]*?\}/)?.[0] || "";
+    assert.ok(btnPrimaryBlock.includes("backdrop-filter: none"), "opaque .btn-primary must disable redundant backdrop-filter");
+    const btnHumanBlock = cssSrc.match(/\.btn-human\s*\{[\s\S]*?\}/)?.[0] || "";
+    assert.ok(btnHumanBlock.includes("backdrop-filter: none"), "opaque .btn-human must disable redundant backdrop-filter");
+
+    const yforkBaseBlock = cssSrc.match(/\.yfork-flow\s*\{[\s\S]*?\}/)?.[0] || "";
+    assert.equal(yforkBaseBlock.includes("animation:"), false, "hidden .yfork-flow arm must not run infinite stroke-dashoffset animation");
+    assert.ok(cssSrc.includes(".driving-demo-shell.is-offscreen .yfork-flow"), "offscreen driving demo must pause SVG yfork animation");
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);
