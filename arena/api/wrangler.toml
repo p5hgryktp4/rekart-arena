@@ -17,11 +17,11 @@ id = "ec718919c84b4dc19fbda47348d1de8b"
 #   3. npx wrangler d1 migrations apply rekart-arena-db --remote
 #   4. Deploy gateway (activates Phase 1 shadow dual-write + `/v1/admin/d1/backfill` & `/v1/admin/d1/parity`)
 #
-# [[d1_databases]]
-# binding = "ARENA_DB"
-# database_name = "rekart-arena-db"
-# database_id = "<replace-with-wrangler-d1-create-uuid>"
-# migrations_dir = "migrations"
+[[d1_databases]]
+binding = "ARENA_DB"
+database_name = "rekart-arena-db"
+database_id = "4323609b-9b92-44b6-9412-29b48862ee7c"
+migrations_dir = "migrations"
 
 [vars]
 # Phase 1 / Phase 2 / Phase 3 D1 + R2 rollout & emergency KV fallback switch (`ARENA_DB` must be bound for non-disabled modes):
@@ -29,7 +29,7 @@ id = "ec718919c84b4dc19fbda47348d1de8b"
 #   - "d1_primary": Phase 2 cutover — D1 primary read/write (incl. ephemeral_locks & upload_sessions) + async KV fallback mirror
 #   - "d1_only":    Phase 3 pure D1 + R2 — zero KV reads/writes; run `scripts/kv-cleanup-cli.mjs --migrate-r2` then `--apply --confirm PURGE_LEGACY_KV`, after which `[[kv_namespaces]]` can be removed completely
 #   - "disabled":   instant emergency rollback to pure KV without removing [[d1_databases]]
-# D1_MODE = "shadow_dual_write"
+D1_MODE = "shadow_dual_write"
 SEASON_PHASE = "phase1_live"
 ENCLAVE_MODE = "sev_snp_live"
 ATTESTATION_KEY_ID = "rekart-arena-gateway-v1"
