@@ -213,6 +213,22 @@ function createMultipartMemoryR2() {
     async delete(key) {
       objects.delete(key);
     },
+    async list({ prefix = "", limit = 1000 } = {}) {
+      const pfx = String(prefix || "");
+      const cap = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 1000)));
+      const matched = [];
+      for (const [k, rec] of objects.entries()) {
+        if (!pfx || k.startsWith(pfx)) {
+          matched.push({ key: k, size: rec.bytes.byteLength });
+        }
+      }
+      matched.sort((a, b) => a.key.localeCompare(b.key));
+      return {
+        objects: matched.slice(0, cap),
+        truncated: matched.length > cap,
+        cursor: null,
+      };
+    },
     async createMultipartUpload(key, opts = {}) {
       const uploadId = `r2p3_mpu_${++seq}`;
       multiparts.set(uploadId, { key, parts: new Map(), httpMetadata: opts?.httpMetadata || null });
@@ -1395,6 +1411,27 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
       });
       assert.equal(migKsvxRes.status, 200);
       assert.equal(Buffer.compare(Buffer.from(await migKsvxRes.arrayBuffer()), legKsvxGz), 0);
+
+      // Zero-KV D1 `includeBattleStorage=1` audit + `DELETE /v1/replays/:id` R2 & D1 cleanup
+      const batStatRes = await api("/v1/replays/queue/status?includeBattleStorage=1", {
+        headers: { Authorization: `Bearer ${env.REPLAY_PUBLISHER_SECRET}` },
+      });
+      assert.equal(batStatRes.status, 200);
+      const batStatDoc = await batStatRes.json();
+      assert.ok(batStatDoc.battleStorage && Array.isArray(batStatDoc.battleStorage.d1BattleReplays));
+      assert.ok(Array.isArray(batStatDoc.battleStorage.r2BattleObjects));
+
+      const delZeroKvRes = await api(`/v1/replays/${encodeURIComponent(legRplId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${env.REPLAY_PUBLISHER_SECRET}` },
+      });
+      assert.equal(delZeroKvRes.status, 200);
+      const delZeroKvDoc = await delZeroKvRes.json();
+      assert.equal(delZeroKvDoc.ok, true);
+      assert.equal(delZeroKvDoc.deletedD1, true);
+      assert.ok(delZeroKvDoc.deletedR2Count >= 2);
+      const getAfterDel = await api(`/v1/replays/${encodeURIComponent(legRplId)}`);
+      assert.equal(getAfterDel.status, 404);
     } finally {
       await db.close();
     }

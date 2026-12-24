@@ -16,6 +16,7 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import {
   analyzeKsvxReplayForRender,
+  deletePublishedReplay,
   fetchReplayQueueStatus,
   renderAndPublishLocalKsvx,
   retryFailedReplays,
@@ -227,6 +228,22 @@ function createMemoryR2() {
     },
     async delete(key) {
       objects.delete(key);
+    },
+    async list({ prefix = "", limit = 1000 } = {}) {
+      const pfx = String(prefix || "");
+      const cap = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 1000)));
+      const matched = [];
+      for (const [k, rec] of objects.entries()) {
+        if (!pfx || k.startsWith(pfx)) {
+          matched.push({ key: k, size: rec.bytes.byteLength });
+        }
+      }
+      matched.sort((a, b) => a.key.localeCompare(b.key));
+      return {
+        objects: matched.slice(0, cap),
+        truncated: matched.length > cap,
+        cursor: null,
+      };
     },
     async createMultipartUpload(key) {
       const uploadId = `r2mpu_${++seq}`;
@@ -8416,6 +8433,39 @@ async function main() {
       assert.equal(processedTt.videoBytes, packagedTtBytes.byteLength);
       assert.equal(processedBat.videoBytes, packagedBattlePrimaryBytes.byteLength);
       assert.equal(processedBat.videoChaseBytes, packagedBattleChaseBytes.byteLength);
+
+      // Verify DELETE /v1/replays/:id auth enforcement + R2 prefix sweep + index removal
+      const unauthDelRes = await outroApi(`/v1/replays/${encodeURIComponent(stagedBatDoc.replayId)}`, {
+        method: "DELETE",
+      });
+      assert.equal(unauthDelRes.status, 401);
+      outroMediaR2.putDirect(
+        `public/replays/${stagedBatDoc.replayId}/orphan_old_video.mp4`,
+        Buffer.from("orphan_old_mp4_bytes")
+      );
+      const delBatRes = await deletePublishedReplay({
+        endpoint: apiBase,
+        secret: outroPubSec,
+        replayId: stagedBatDoc.replayId,
+        fetchImpl: outroFetch,
+      });
+      assert.equal(delBatRes.ok, true);
+      assert.equal(delBatRes.deleted, true);
+      assert.ok(delBatRes.deletedR2Count >= 5, "Must sweep both primary/chase MP4s, poster, ksvx.gz & orphaned R2 objects");
+      const afterDelList = await outroMediaR2.list({ prefix: `public/replays/${stagedBatDoc.replayId}/` });
+      assert.equal(afterDelList.objects.length, 0);
+      const afterDelGet = await outroApi(`/v1/replays/${encodeURIComponent(stagedBatDoc.replayId)}`);
+      assert.equal(afterDelGet.status, 404);
+      const remainingReplays = await (await outroApi("/v1/replays")).json();
+      assert.equal(
+        remainingReplays.items.some((it) => it.replayId === stagedBatDoc.replayId),
+        false
+      );
+      assert.equal(
+        remainingReplays.items.some((it) => it.replayId === stageTt.replayId),
+        true,
+        "Deleting target battle replay must preserve unrelated Time Trial replays"
+      );
     }
 
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)

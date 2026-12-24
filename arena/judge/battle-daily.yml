@@ -125,6 +125,10 @@ jobs:
           if [ -d "${REKART_RENDER_REPO}/.git" ]; then
             git -C "${REKART_RENDER_REPO}" pull --ff-only || echo "WARN: git pull skipped (offline/local), using current checkout"
           fi
+          if ! "${JUDGE_DOCKER_BIN}" info >/dev/null 2>&1 && command -v orb >/dev/null 2>&1; then
+            echo "[docker] Daemon not running; starting OrbStack..."
+            orb start
+          fi
           FORCE_FLAG=""
           if [ "${INPUT_FORCE}" = "true" ]; then
             FORCE_FLAG="--force"

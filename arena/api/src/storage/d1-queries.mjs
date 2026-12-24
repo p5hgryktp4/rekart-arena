@@ -1148,6 +1148,39 @@ export async function publishReplayD1(
   return { totalPublished };
 }
 
+export async function deleteReplayD1(
+  db,
+  replayId,
+  { nowMs = Date.now() } = {}
+) {
+  if (!db || !replayId) {
+    return { deleted: false, replay: null, totalPublished: 0 };
+  }
+  const cleanId = String(replayId);
+  const existing = await loadReplayMetaD1(db, cleanId);
+  if (existing) {
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE leaderboard_entries
+           SET replay_id = NULL,
+               has_ksv = 0,
+               updated_at_ms = ?1
+           WHERE replay_id = ?2;`
+        )
+        .bind(Math.trunc(nowMs), cleanId),
+      db.prepare("DELETE FROM replays WHERE replay_id = ?1;").bind(cleanId),
+    ]);
+  }
+  const totalPublished =
+    Number(await db.prepare("SELECT COUNT(*) AS cnt FROM replays WHERE status = 'ready';").first("cnt")) || 0;
+  return {
+    deleted: Boolean(existing),
+    replay: existing || null,
+    totalPublished,
+  };
+}
+
 export async function queryPublicReplaysD1(
   db,
   { board = null, track = "", engine = "", tag = "", team = "", sort = "newest", limit = 24, offset = 0 } = {}

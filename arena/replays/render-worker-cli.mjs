@@ -1061,13 +1061,15 @@ export async function renderAndPublishLocalKsvx({
 export async function fetchReplayQueueStatus({
   endpoint,
   secret,
+  includeBattleStorage = false,
   fetchImpl = globalThis.fetch,
 } = {}) {
   const base = validateRenderEndpointUrl(endpoint);
   if (!secret || String(secret).trim().length < 16) {
     throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
   }
-  const res = await fetchImpl(`${base}/v1/replays/queue/status`, {
+  const qs = includeBattleStorage ? "?includeBattleStorage=1" : "";
+  const res = await fetchImpl(`${base}/v1/replays/queue/status${qs}`, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${String(secret).trim()}`,
@@ -1077,6 +1079,37 @@ export async function fetchReplayQueueStatus({
   const body = await res.json().catch(() => null);
   if (!res.ok || !body || !body.ok) {
     throw new Error(`Replay queue status failed (HTTP ${res.status}): ${JSON.stringify(body)}`);
+  }
+  return body;
+}
+
+/**
+ * Delete an obsolete replay and all its `ARENA_MEDIA_R2` artifacts (`DELETE /v1/replays/:id`).
+ */
+export async function deletePublishedReplay({
+  endpoint,
+  secret,
+  replayId,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = validateRenderEndpointUrl(endpoint);
+  if (!secret || String(secret).trim().length < 16) {
+    throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
+  }
+  const cleanId = String(replayId || "").trim();
+  if (!cleanId || cleanId.includes("..") || !VALID_REPLAY_ID_RX.test(cleanId)) {
+    throw new Error(`render-worker: invalid replayId "${cleanId}"`);
+  }
+  const res = await fetchImpl(`${base}/v1/replays/${encodeURIComponent(cleanId)}`, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${String(secret).trim()}`,
+      Accept: "application/json",
+    },
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || !body.ok) {
+    throw new Error(`Delete replay failed for ${cleanId} (HTTP ${res.status}): ${JSON.stringify(body)}`);
   }
   return body;
 }
@@ -1145,6 +1178,7 @@ function parseCliArgs(argv) {
     kart: "",
     engineId: "rekart_phys",
     tasTag: "AI",
+    includeBattleStorage: false,
     json: false,
     help: false,
   };
@@ -1154,8 +1188,12 @@ function parseCliArgs(argv) {
     else if (a === "--once") args.mode = "once";
     else if (a === "--loop") args.mode = "loop";
     else if (a === "--status") args.mode = "status";
+    else if (a === "--include-battle-storage") args.includeBattleStorage = true;
     else if (a === "--retry-failed") args.mode = "retry-failed";
-    else if (a === "--publish-local" && argv[i + 1]) {
+    else if (a === "--delete" && argv[i + 1]) {
+      args.mode = "delete";
+      args.replayId = argv[++i];
+    } else if (a === "--publish-local" && argv[i + 1]) {
       args.mode = "publish-local";
       args.publishLocal = argv[++i];
     } else if (a === "--endpoint" && argv[i + 1]) args.endpoint = argv[++i];
@@ -1206,7 +1244,7 @@ if (isMain) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status | --retry-failed | --publish-local <file.ksvx>] --endpoint <url> [--width 1280] [--height 720] [--fps 60] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near.",
+      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status [--include-battle-storage] | --retry-failed | --delete <replayId> | --publish-local <file.ksvx>] --endpoint <url> [--width 1280] [--height 720] [--fps 60] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near.",
     );
     process.exit(0);
   }
@@ -1214,8 +1252,16 @@ if (isMain) {
     const status = await fetchReplayQueueStatus({
       endpoint: args.endpoint,
       secret: args.secret,
+      includeBattleStorage: args.includeBattleStorage,
     });
     console.log(JSON.stringify(status, null, 2));
+  } else if (args.mode === "delete") {
+    const deleted = await deletePublishedReplay({
+      endpoint: args.endpoint,
+      secret: args.secret,
+      replayId: args.replayId,
+    });
+    console.log(JSON.stringify(deleted, null, 2));
   } else if (args.mode === "retry-failed") {
     const retried = await retryFailedReplays({
       endpoint: args.endpoint,

@@ -25,7 +25,10 @@ import {
   VALID_SUB_ID_RX,
   normalizeBoardId,
 } from "../config/constants.mjs";
-import { authenticateReplayPublisherRequest } from "../domain/auth-teams.mjs";
+import {
+  authenticateAdminOrJudgeRequest,
+  authenticateReplayPublisherRequest,
+} from "../domain/auth-teams.mjs";
 import { leaderboardStorageKey } from "../domain/leaderboards.mjs";
 import {
   buildPublicReplayView,
@@ -59,6 +62,7 @@ import {
 import {
   countReplayRenderQueueRemainingD1,
   deleteEphemeralLockD1,
+  deleteReplayD1,
   enqueueReplayRenderJobsD1,
   ensureReplaySkeletonRowD1,
   getEphemeralLockD1,
@@ -187,10 +191,39 @@ export async function handleReplayRoutes(reqCtx) {
     }
     if (primaryDb) {
       const statusDoc = await getReplayQueueStatusD1(primaryDb, nowMs);
+      let battleStorage = undefined;
+      if (url.searchParams.get("includeBattleStorage") === "1") {
+        const batRows = await primaryDb
+          .prepare(
+            "SELECT replay_id, board, status, render_queue_state, recorded_at, updated_at_ms FROM replays WHERE board LIKE 'battle_%' OR replay_id LIKE 'rpl_btl_%' ORDER BY updated_at_ms DESC;"
+          )
+          .all();
+        const r2BattleKeys = [];
+        if (mediaR2 && typeof mediaR2.list === "function") {
+          let cursor = undefined;
+          for (let page = 0; page < 10; page += 1) {
+            const listed = await mediaR2.list({
+              prefix: "public/replays/rpl_btl_",
+              limit: 500,
+              ...(cursor ? { cursor } : {}),
+            });
+            for (const obj of (listed && listed.objects) || []) {
+              if (obj && obj.key) r2BattleKeys.push({ key: obj.key, size: Number(obj.size) || 0 });
+            }
+            if (!listed || !listed.truncated || !listed.cursor) break;
+            cursor = listed.cursor;
+          }
+        }
+        battleStorage = {
+          d1BattleReplays: batRows.results,
+          r2BattleObjects: r2BattleKeys,
+        };
+      }
       return jsonResponse({
         ok: true,
         mediaR2Connected: Boolean(mediaR2),
         ...statusDoc,
+        ...(battleStorage ? { battleStorage } : {}),
       });
     }
     const [queue, failed, indexDoc, dirtyMarker] = await Promise.all([
@@ -1636,6 +1669,128 @@ export async function handleReplayRoutes(reqCtx) {
       });
     }
     return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
+  }
+
+  // 14d. Replay Publisher / Admin — Delete obsolete replay metadata & R2 media artifacts
+  if (req.method === "DELETE" && replayDetailMatch) {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store && !primaryDb) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayDetailMatch[1]));
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+
+    const existing = primaryDb
+      ? await loadReplayMetaD1(primaryDb, replayId)
+      : await kvReadJson(store, `replay_meta:${replayId}`);
+
+    const r2KeysToDelete = new Set();
+    const kvKeysToDelete = new Set();
+    if (existing) {
+      for (const assetField of [
+        "videoAsset",
+        "videoChaseAsset",
+        "posterAsset",
+        "posterWebpAsset",
+        "ksvxAsset",
+        "ksvAsset",
+      ]) {
+        const asset = existing[assetField];
+        if (!asset || typeof asset !== "object") continue;
+        if (asset.r2Key) r2KeysToDelete.add(String(asset.r2Key));
+        if (asset.kvKey) kvKeysToDelete.add(String(asset.kvKey));
+      }
+    }
+    if (mediaR2 && typeof mediaR2.list === "function") {
+      const r2Prefix = `public/replays/${replayId}/`;
+      let cursor = undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const listed = await mediaR2.list({
+          prefix: r2Prefix,
+          limit: 500,
+          ...(cursor ? { cursor } : {}),
+        });
+        for (const obj of (listed && listed.objects) || []) {
+          if (obj && obj.key && String(obj.key).startsWith(r2Prefix)) {
+            r2KeysToDelete.add(String(obj.key));
+          }
+        }
+        if (!listed || !listed.truncated || !listed.cursor) break;
+        cursor = listed.cursor;
+      }
+    }
+
+    if (!existing && r2KeysToDelete.size === 0) {
+      return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Replay not found" }, 404);
+    }
+
+    const deletedR2Keys = [];
+    if (mediaR2 && typeof mediaR2.delete === "function" && r2KeysToDelete.size > 0) {
+      for (const key of r2KeysToDelete) {
+        await mediaR2.delete(key);
+        deletedR2Keys.push(key);
+      }
+    }
+
+    const cleanKvMirror = async (kv) => {
+      await kv.delete(`replay_meta:${replayId}`);
+      for (const k of [
+        ...kvKeysToDelete,
+        `replay_blob:${replayId}:video`,
+        `replay_blob:${replayId}:video_chase`,
+        `replay_blob:${replayId}:poster`,
+        `replay_blob:${replayId}:poster_webp`,
+        `replay_blob:${replayId}:ksvx`,
+        `replay_blob:${replayId}:ksvx_gz`,
+        `replay_blob:${replayId}:ksv`,
+      ]) {
+        await kv.delete(k);
+      }
+      await removeReplayFromRenderQueue(kv, replayId);
+      await clearReplayRenderFailure(kv, replayId);
+      const indexDoc = await loadReplayIndex(kv);
+      const filtered = indexDoc.items.filter((it) => it && it.replayId !== replayId);
+      if (filtered.length !== indexDoc.items.length) {
+        await kv.put(
+          REPLAY_INDEX_KV_KEY,
+          JSON.stringify({
+            schema: REPLAYS_SCHEMA,
+            updatedAt: new Date(nowMs).toISOString(),
+            items: filtered,
+          })
+        );
+      }
+    };
+
+    let deletedD1 = false;
+    let totalPublished = 0;
+    if (primaryDb) {
+      const d1Res = await deleteReplayD1(primaryDb, replayId, { nowMs });
+      deletedD1 = d1Res.deleted;
+      totalPublished = d1Res.totalPublished;
+      await scheduleKvFallbackMirror(env, ctx, cleanKvMirror);
+    } else if (store) {
+      await cleanKvMirror(store);
+      const indexAfter = await loadReplayIndex(store);
+      totalPublished = Array.isArray(indexAfter.items) ? indexAfter.items.length : 0;
+      await scheduleD1ShadowSync(env, ctx, (db) => deleteReplayD1(db, replayId, { nowMs }));
+    }
+
+    return jsonResponse({
+      ok: true,
+      replayId,
+      deleted: true,
+      deletedD1,
+      deletedR2Count: deletedR2Keys.length,
+      deletedR2Keys,
+      totalPublished,
+    });
   }
 
   return null;
