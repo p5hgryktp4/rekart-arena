@@ -162,6 +162,8 @@ import { packSubmissionZip } from "../cli/rekart-arena-verify.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOCKERFILE_PATH = path.join(__dirname, "Dockerfile.judge");
 const RULE_BOT_DIR = path.resolve(__dirname, "..", "starter-kit", "01_rule_bot");
+const CI_STEP_TIMEOUT_MS = process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 500 : 120;
+const CI_FIRST_STEP_TIMEOUT_MS = process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 1000 : 300;
 
 function sha256Hex(str) {
   return crypto.createHash("sha256").update(str).digest("hex");
@@ -571,8 +573,8 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
       track,
       maxSteps: 140,
       stepDtMs: 16,
-      stepTimeoutMs: 120,
-      firstStepTimeoutMs: 300,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
       exportKsv: true,
       racers: [
         { racerId: "bot_follower", teamId: "team_a", botSpec: { kind: "builtin", policy: "course_follower" } },
@@ -669,8 +671,8 @@ async function testLiveMultiCarSandboxesHostileIsolationAndKsv() {
         track: buildSyntheticArenaTrack({ trackId: `sec_${h.attack}`, targetDistanceMeters: 15 }),
         maxSteps: 100,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 300,
+        stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
         exportKsv: true,
         racers: [
           { racerId: "healthy_car", teamId: "team_good", botSpec: { kind: "builtin", policy: "straight" } },
@@ -777,8 +779,8 @@ async function testHardestFirstFailFastTimeTrial() {
     boardKey: "classic_tt",
     tracks,
     maxSteps: 30,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
   });
 
@@ -803,8 +805,8 @@ async function testHardestFirstFailFastTimeTrial() {
     boardKey: "classic_tt",
     tracks: passTracks,
     maxSteps: 220,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     racer: { racerId: "tt_bot", teamId: "team_tt", botSpec: { kind: "builtin", policy: "straight" } },
   });
 
@@ -1150,8 +1152,8 @@ async function testQuotaGovernanceRotationAndEngineIsolation() {
     boardKey: "single_tt_highway",
     track: buildSyntheticArenaTrack({ trackId: "highway_demo", targetDistanceMeters: 10 }),
     maxSteps: 40,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     kartsimModule: mockKartSimModule,
     racers: [
       { racerId: "ks_bot_1", teamId: "team_ks_1", engineId: "kartsim", botSpec: { kind: "builtin", policy: "straight" } },
@@ -1305,8 +1307,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     track: collideTrack,
     maxSteps: 72,
     stepDtMs: 16,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racers: [
       {
@@ -1325,8 +1327,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     track: collideTrack,
     maxSteps: 72,
     stepDtMs: 16,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: true,
     racers: [
       {
@@ -1395,8 +1397,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     track: draftTrack,
     maxSteps: 330,
     stepDtMs: 16,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racers: [
       {
@@ -1416,8 +1418,8 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
     track: draftTrack,
     maxSteps: 330,
     stepDtMs: 16,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racers: [
       {
@@ -1476,8 +1478,8 @@ async function testRealDualComponentSubmissionBattle() {
     track,
     maxSteps: 150,
     stepDtMs: 16,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     initTimeoutMs: 8000,
     exportKsv: true,
     racers: [
@@ -1558,8 +1560,8 @@ async function testRealDualComponentSubmissionBattle() {
         track,
         maxSteps: 150,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 300,
+        stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
         initTimeoutMs: 8000,
         exportKsv: true,
         racers: [
@@ -1628,8 +1630,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
     boardKey: "classic_tt",
     tracks: [track],
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racer: {
       racerId: "memorized_tape_bot",
@@ -1679,8 +1681,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
     boardKey: "classic_tt",
     tracks: [track],
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racer: {
       racerId: "rapid_rl_bot",
@@ -1796,8 +1798,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
     boardKey: "classic_tt",
     tracks: [track],
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racer: {
       racerId: "reactive_ai_follower",
@@ -1827,8 +1829,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
     boardKey: "classic_tt",
     tracks: [track],
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racer: {
       racerId: "honest_tas_bot",
@@ -1866,8 +1868,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
       boardKey: "classic_tt",
       tracks: [track],
       maxSteps: 260,
-      stepTimeoutMs: 120,
-      firstStepTimeoutMs: 300,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
       initTimeoutMs: 8000,
       exportKsv: false,
       racer: {
@@ -1895,8 +1897,8 @@ async function testTasAutoTaggingAndEgressSanitization() {
       boardKey: "classic_tt",
       tracks: [track],
       maxSteps: 260,
-      stepTimeoutMs: 120,
-      firstStepTimeoutMs: 300,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
       initTimeoutMs: 8000,
       exportKsv: false,
       racer: {
@@ -2519,8 +2521,8 @@ async function testDeterministicTimeTrialAndEliminationBrackets() {
     boardKey: "single_tt",
     tracks: [track],
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: true,
     racer: { racerId: "bot_fast", teamId: "team_fast", botSpec: { kind: "builtin", policy: "straight" } },
   });
@@ -2539,8 +2541,8 @@ async function testDeterministicTimeTrialAndEliminationBrackets() {
     boardKey: "single_tt",
     tracks: [dnfTrack],
     maxSteps: 8,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racer: { racerId: "bot_dnf", teamId: "team_dnf", botSpec: { kind: "builtin", policy: "straight" } },
   });
@@ -2557,8 +2559,8 @@ async function testDeterministicTimeTrialAndEliminationBrackets() {
     boardKey: "single_tt",
     tracks: [track],
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racer: { racerId: "bot_fast", teamId: "team_fast", botSpec: { kind: "builtin", policy: "straight" } },
     runMatchImpl: async (opts) => {
@@ -2637,8 +2639,8 @@ async function testDeterministicTimeTrialAndEliminationBrackets() {
     tracks: [track],
     attemptsPerTrack: 3,
     maxSteps: 240,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: true,
     racer: { racerId: "bot_fast", teamId: "team_fast", botSpec: { kind: "builtin", policy: "straight" } },
   });
@@ -4142,8 +4144,8 @@ async function testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride() {
     boardKey: "battle_single",
     track,
     maxSteps: 32, // 32 physics ticks @ 8 ms = 256 ms
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     exportKsvx: true,
     includeTraceDiagnostics: true,
@@ -4226,8 +4228,8 @@ async function testUnifiedEightMsPhysicsAndMixedFrequencyDecisionStride() {
       boardKey: "single_tt",
       tracks: [shortTrack],
       maxSteps: 260,
-      stepTimeoutMs: 120,
-      firstStepTimeoutMs: 300,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
       initTimeoutMs: 8000,
       exportKsv: false,
       exportKsvx: true,
@@ -4272,8 +4274,8 @@ async function testClosedLoopNitroGrantAndConsumeInBattleMatch() {
     boardKey: "single_tt",
     track,
     maxSteps: 2800,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     initTimeoutMs: 8000,
     exportKsv: false,
     exportKsvx: true,
@@ -4370,8 +4372,8 @@ async function testLocalEvaluatorVsJudgeClosedLoopTraceParity() {
     track,
     stepDtMs: physicsStepDtMs,
     maxSteps,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     initTimeoutMs: 8000,
     exportKsv: false,
     exportKsvx: true,
@@ -4559,8 +4561,8 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
     ],
     maxSteps,
     stepDtMs: 8,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     exportKsvx: true,
   });
@@ -4638,8 +4640,8 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
     racers: battleRacers,
     maxSteps: 176,
     stepDtMs: 8,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     exportKsvx: true,
   });
@@ -4677,8 +4679,8 @@ async function testStandingStartBoostParityAcrossAiTasAndEightCarBattle() {
     ],
     maxSteps: 176,
     stepDtMs: 8,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     exportKsvx: true,
   });
@@ -4767,8 +4769,8 @@ async function testBattleJudgeVsReplayStudioZeroUlpParity() {
     racers,
     maxSteps,
     stepDtMs: 8,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: true,
     exportKsvx: true,
   });
@@ -4852,8 +4854,8 @@ async function testBattleJudgeVsReplayStudioZeroUlpParity() {
     track: battleTrack,
     maxSteps,
     stepDtMs: 8,
-    stepTimeoutMs: 120,
-    firstStepTimeoutMs: 300,
+    stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+    firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
     exportKsv: false,
     racers: [
       {
@@ -4964,8 +4966,8 @@ export function sample(frame) {
       track: battleTrack,
       maxSteps,
       stepDtMs: 8,
-      stepTimeoutMs: 120,
-      firstStepTimeoutMs: 300,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
       exportKsv: true,
       racers: latchJudgeRacers,
     });
