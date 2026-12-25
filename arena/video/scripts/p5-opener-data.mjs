@@ -918,6 +918,8 @@ export function buildP5OpenerProps(input = {}, options = {}) {
   const hasExplicitCustomSubtitle =
     Boolean(rawEvent.titleSub) &&
     String(rawEvent.titleSub).trim().toUpperCase() !== brandName.toUpperCase();
+  const isTimeTrialMode =
+    mode === "tt" || mode === "time_trial" || mode.endsWith("_tt");
   const resolvedTitleSub =
     options.subtitle ||
     (hasExplicitCustomSubtitle
@@ -933,25 +935,47 @@ export function buildP5OpenerProps(input = {}, options = {}) {
             },
             locale
           )
-        : rawEvent.titleSub || brandName);
+        : isTimeTrialMode
+          ? buildDynamicTimeTrialSubtitle(
+              {
+                board: options.board || input.board || "single_tt",
+                division: String(options.tasTag || input.tasTag || rawRacersInput[0]?.division || "AI").toUpperCase(),
+                stepDtMs: Number(options.stepDtMs || rawRacersInput[0]?.stepDtMs) || 16,
+              },
+              locale
+            )
+          : rawEvent.titleSub || brandName);
 
   const event = {
     brandName,
     siteUrl,
-    eyebrow: rawEvent.eyebrow || "OFFICIAL AI RACING LEAGUE · STAGE 01",
+    eyebrow:
+      rawEvent.eyebrow ||
+      (isTimeTrialMode
+        ? "OFFICIAL TIME TRIAL · DETERMINISTIC LOCKSTEP"
+        : "OFFICIAL AI RACING LEAGUE · STAGE 01"),
     title: options.title || rawEvent.title || defaultTitle,
     titleSub: resolvedTitleSub,
     roundLabel:
       options.round ||
       rawEvent.roundLabel ||
-      (locale === "en"
-        ? "OFFICIAL MATCH · LIVE BATTLE"
-        : locale === "ko"
-          ? "OFFICIAL MATCH · 공식 상시 매치"
-          : "OFFICIAL MATCH · 常驻席位正赛"),
+      (isTimeTrialMode
+        ? resolveTimeTrialRoundLabel(options.board || input.board || "single_tt", locale)
+        : locale === "en"
+          ? "OFFICIAL MATCH · LIVE BATTLE"
+          : locale === "ko"
+            ? "OFFICIAL MATCH · 공식 상시 매치"
+            : "OFFICIAL MATCH · 常驻席位正赛"),
     dateStamp: resolvedDateStamp,
     dayOfWeek: String(options.day || derivedDayFromDate || rawEvent.dayOfWeek || dow).trim(),
-    timeOfDay: String(options.time || rawEvent.timeOfDay || "20:00 UTC+8").trim(),
+    timeOfDay:
+      options.time !== undefined
+        ? String(options.time).trim()
+        : rawEvent.timeOfDay !== undefined
+          ? String(rawEvent.timeOfDay).trim()
+          : isTimeTrialMode
+            ? ""
+            : "20:00 UTC+8",
   };
 
   const rawRacers = Array.isArray(input.racers) && input.racers.length > 0 ? input.racers : [];
@@ -1089,7 +1113,7 @@ export function resolveCarDecisionStepDtMs(car, doc) {
     let prevMask = null;
     let prevChangeT = null;
     let g = 0;
-    let transitionCount = 0;
+    const dts = [];
     for (let i = 0; i < frames.length; i += 1) {
       const f = frames[i];
       const m = f?.[maskIdx];
@@ -1099,14 +1123,25 @@ export function resolveCarDecisionStepDtMs(car, doc) {
         if (prevChangeT !== null && t > prevChangeT) {
           const dt = Math.round(t - prevChangeT);
           g = g === 0 ? dt : gcdInt(g, dt);
-          transitionCount += 1;
+          dts.push(dt);
         }
         prevChangeT = t;
       }
       prevMask = m;
     }
     const baseStep = Math.max(1, Math.round(Number(doc?.stepDtMs) || 8));
-    if (transitionCount >= 2 && g >= baseStep && g <= 64 && g % baseStep === 0) {
+    if (dts.length >= 6) {
+      // Guard against a single end-of-race control-lock transition falling on an odd
+      // physics tick (e.g. 199 transitions at 16ms + 1 raceover lock at +24ms -> gcd=8).
+      for (const cand of [32, 24, 16]) {
+        if (cand <= baseStep || cand % baseStep !== 0) continue;
+        const hits = dts.filter((dt) => dt % cand === 0).length;
+        if (hits / dts.length >= 0.85) {
+          return cand;
+        }
+      }
+    }
+    if (dts.length >= 2 && g >= baseStep && g <= 64 && g % baseStep === 0) {
       return g;
     }
   }
@@ -1278,6 +1313,517 @@ function ensureHttpsSiteUrl(rawUrl) {
     return trimmed.replace(/^http:\/\//i, "https://");
   }
   return `https://${trimmed.replace(/^\/+/, "")}`;
+}
+
+export function resolveTimeTrialBoardLabel(board = "single_tt", locale = "zh") {
+  const loc = normalizeLocale(locale) || "zh";
+  const key = String(board || "single_tt").trim().toLowerCase() || "single_tt";
+  const bundle = getLocaleBundle(loc);
+  const fromGallery = bundle?.replays?.gallery?.boardLabels?.[key];
+  if (typeof fromGallery === "string" && fromGallery.trim()) {
+    return fromGallery.trim();
+  }
+  const fromFeed = bundle?.recordFeed?.boards?.[key];
+  if (typeof fromFeed === "string" && fromFeed.trim()) {
+    return fromFeed.trim();
+  }
+  if (loc === "en") return "Single Track";
+  if (loc === "ko") return "단일 트랙";
+  return "单图计时";
+}
+
+export function resolveTimeTrialRoundLabel(board = "single_tt", locale = "zh") {
+  const label = resolveTimeTrialBoardLabel(board, locale);
+  return `TIME TRIAL · ${label}`;
+}
+
+export function buildDynamicTimeTrialSubtitle(context = {}, locale = "zh") {
+  const loc = normalizeLocale(locale) || "zh";
+  const boardLabel = resolveTimeTrialBoardLabel(context.board || "single_tt", loc);
+  const divRaw = String(context.division || context.tasTag || "AI").trim().toUpperCase();
+  const division = divRaw === "TAS" ? "TAS" : divRaw === "HUMAN" ? "HUMAN" : "AI";
+  const stepDtMs = Math.max(1, Math.round(Number(context.stepDtMs) || 16));
+  const stepStr = division === "HUMAN" ? "LIVE INPUT" : `${stepDtMs}ms`;
+
+  if (loc === "en") {
+    const divDesc =
+      division === "TAS"
+        ? "TAS Open-Loop Run"
+        : division === "HUMAN"
+          ? "Human Driver"
+          : "Live Closed-Loop AI";
+    return `${boardLabel} · ${divDesc} · ${stepStr}`;
+  }
+  if (loc === "ko") {
+    const divDesc =
+      division === "TAS"
+        ? "TAS 오픈루프 기록"
+        : division === "HUMAN"
+          ? "인간 드라이버"
+          : "실시간 폐루프 AI";
+    return `${boardLabel} · ${divDesc} · ${stepStr}`;
+  }
+  const divDesc =
+    division === "TAS"
+      ? "TAS 开环记录"
+      : division === "HUMAN"
+        ? "人类车手实跑"
+        : "AI 实时闭环";
+  return `${boardLabel} · ${divDesc} · ${stepStr} 决策`;
+}
+
+function formatUtc8DateParts(rawDateInput, fallbackDate = new Date()) {
+  if (typeof rawDateInput === "string" && rawDateInput.trim()) {
+    const trimmed = rawDateInput.trim();
+    const ymdMatch = trimmed.match(/^(\d{4})[/. -](\d{1,2})[/. -](\d{1,2})$/);
+    if (ymdMatch) {
+      const y = Number(ymdMatch[1]);
+      const m = Number(ymdMatch[2]);
+      const d = Number(ymdMatch[3]);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      if (!Number.isNaN(dt.getTime())) {
+        return {
+          dateStamp: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+          dayOfWeek: WEEKDAYS_EN[dt.getUTCDay()] || "FRI",
+        };
+      }
+    }
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      const utc8 = new Date(parsed.getTime() + 8 * 3600 * 1000);
+      return {
+        dateStamp: `${utc8.getUTCFullYear()}-${String(utc8.getUTCMonth() + 1).padStart(2, "0")}-${String(utc8.getUTCDate()).padStart(2, "0")}`,
+        dayOfWeek: WEEKDAYS_EN[utc8.getUTCDay()] || "FRI",
+      };
+    }
+    const mdMatch = trimmed.match(/^(\d{1,2})[/. -](\d{1,2})$/);
+    if (mdMatch) {
+      return {
+        dateStamp: `${String(Number(mdMatch[1])).padStart(2, "0")}/${String(Number(mdMatch[2])).padStart(2, "0")}`,
+        dayOfWeek: WEEKDAYS_EN[fallbackDate.getDay()] || "FRI",
+      };
+    }
+  }
+  const base = fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime()) ? fallbackDate : new Date();
+  const utc8 = new Date(base.getTime() + 8 * 3600 * 1000);
+  return {
+    dateStamp: `${utc8.getUTCFullYear()}-${String(utc8.getUTCMonth() + 1).padStart(2, "0")}-${String(utc8.getUTCDate()).padStart(2, "0")}`,
+    dayOfWeek: WEEKDAYS_EN[utc8.getUTCDay()] || "FRI",
+  };
+}
+
+/**
+ * Extract exact Time Trial telemetry (finish time, DNF flag, per-lap splits, peak/average speeds,
+ * decision step cadence) strictly from a parsed `.ksvx` document (`H1` zero guessing).
+ */
+export function extractTimeTrialTelemetryFromKsvx(doc, options = {}) {
+  const cars = Array.isArray(doc?.cars) ? doc.cars : [];
+  const car0 = cars[0] || {};
+  const frames = Array.isArray(car0.frames) ? car0.frames : [];
+  const fields = Array.isArray(doc?.frameFields) ? doc.frameFields : [];
+  const tIdx = fields.indexOf("tMs");
+  const lapIdx = fields.indexOf("lap");
+  const speedKmhIdx = fields.indexOf("speedKmh");
+  const speedIdx = fields.indexOf("speed");
+  const vxIdx = fields.indexOf("vx");
+  const vyIdx = fields.indexOf("vy");
+  const vzIdx = fields.indexOf("vz");
+
+  const laps = Math.max(
+    1,
+    Math.round(Number(options.laps || doc?.laps) || 1)
+  );
+  const overrideFinishMs = Number(options.finishTimeMs);
+  const rawCarFinishMs = Number(car0.finishMs ?? car0.finishTimeMs);
+  const docDurationMs = Number(doc?.durationMs);
+  const explicitNotFinished =
+    car0.finished === false ||
+    Boolean(car0.dnf) ||
+    String(car0.status || "").toLowerCase() === "dnf" ||
+    String(car0.status || "").toLowerCase() === "retired";
+
+  let finishTimeMs = null;
+  if (Number.isFinite(overrideFinishMs) && overrideFinishMs > 0) {
+    finishTimeMs = Math.round(overrideFinishMs);
+  } else if (!explicitNotFinished && Number.isFinite(rawCarFinishMs) && rawCarFinishMs > 0) {
+    finishTimeMs = Math.round(rawCarFinishMs);
+  } else if (!explicitNotFinished && car0.finished === true && Number.isFinite(docDurationMs) && docDurationMs > 0) {
+    finishTimeMs = Math.round(docDurationMs);
+  }
+
+  const dnf = explicitNotFinished || !(Number.isFinite(finishTimeMs) && finishTimeMs > 0);
+  const finishTimeText = dnf ? "DNF" : formatStopwatchMs(finishTimeMs);
+
+  // Compute exact per-lap boundary timestamps from `lap` transitions in `frames`
+  const lapStartByLap = new Map([[1, 0]]);
+  if (tIdx >= 0 && lapIdx >= 0 && frames.length > 0) {
+    for (let i = 0; i < frames.length; i += 1) {
+      const f = frames[i];
+      if (!Array.isArray(f)) continue;
+      const tMs = Number(f[tIdx]);
+      const lapVal = Math.floor(Number(f[lapIdx]));
+      if (!Number.isFinite(tMs) || !Number.isFinite(lapVal) || lapVal < 1) continue;
+      if (!lapStartByLap.has(lapVal)) {
+        lapStartByLap.set(lapVal, Math.max(0, Math.round(tMs)));
+      }
+    }
+  }
+
+  const lapSplits = [];
+  for (let k = 1; k <= laps; k += 1) {
+    const startMs = lapStartByLap.get(k);
+    if (startMs === undefined) break;
+    let endMs;
+    if (k === laps && !dnf && finishTimeMs !== null) {
+      endMs = finishTimeMs;
+    } else if (lapStartByLap.has(k + 1)) {
+      endMs = lapStartByLap.get(k + 1);
+    } else if (laps === 1 && !dnf && finishTimeMs !== null) {
+      endMs = finishTimeMs;
+    }
+    if (Number.isFinite(endMs) && endMs > startMs) {
+      const durationMs = Math.round(endMs - startMs);
+      lapSplits.push({
+        lap: k,
+        durationMs,
+        timeText: formatStopwatchMs(durationMs),
+        deltaToFastestMs: 0,
+        isFastest: false,
+      });
+    }
+  }
+
+  if (lapSplits.length === 1 && !dnf) {
+    lapSplits[0].isFastest = true;
+    lapSplits[0].deltaToFastestMs = 0;
+  } else if (lapSplits.length >= 2) {
+    const minDur = Math.min(...lapSplits.map((s) => s.durationMs));
+    let markedFastest = false;
+    for (const sp of lapSplits) {
+      sp.deltaToFastestMs = Math.max(0, sp.durationMs - minDur);
+      if (!markedFastest && sp.durationMs === minDur) {
+        sp.isFastest = true;
+        markedFastest = true;
+      }
+    }
+  }
+
+  // Exact peak & average speed from car metadata or `.ksvx` frames (null if absent, never guessed)
+  let maxSpeedKmh =
+    Number.isFinite(Number(car0.maxSpeedKmh)) && Number(car0.maxSpeedKmh) > 0
+      ? Number(Number(car0.maxSpeedKmh).toFixed(2))
+      : null;
+  let avgSpeedKmh =
+    Number.isFinite(Number(car0.avgSpeedKmh)) && Number(car0.avgSpeedKmh) > 0
+      ? Number(Number(car0.avgSpeedKmh).toFixed(2))
+      : null;
+
+  if ((maxSpeedKmh === null || avgSpeedKmh === null) && frames.length > 0) {
+    let maxVal = 0;
+    let sumVal = 0;
+    let cnt = 0;
+    for (let i = 0; i < frames.length; i += 1) {
+      const row = frames[i];
+      if (!Array.isArray(row)) continue;
+      if (!dnf && finishTimeMs !== null && tIdx >= 0 && Number(row[tIdx]) > finishTimeMs) {
+        break;
+      }
+      let kmh = NaN;
+      if (speedKmhIdx >= 0 && Number.isFinite(Number(row[speedKmhIdx]))) {
+        kmh = Number(row[speedKmhIdx]);
+      } else if (speedIdx >= 0 && Number.isFinite(Number(row[speedIdx]))) {
+        kmh = Number(row[speedIdx]) * 3.6;
+      } else if (vxIdx >= 0 && vyIdx >= 0 && vzIdx >= 0) {
+        const vx = Number(row[vxIdx]);
+        const vy = Number(row[vyIdx]);
+        const vz = Number(row[vzIdx]);
+        if (Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz)) {
+          kmh = Math.hypot(vx, vy, vz) * 3.6;
+        }
+      }
+      if (Number.isFinite(kmh) && kmh >= 0) {
+        if (kmh > maxVal) maxVal = kmh;
+        sumVal += kmh;
+        cnt += 1;
+      }
+    }
+    if (cnt > 0 && maxVal > 1) {
+      if (maxSpeedKmh === null) maxSpeedKmh = Number(maxVal.toFixed(2));
+      if (avgSpeedKmh === null) avgSpeedKmh = Number((sumVal / cnt).toFixed(2));
+    }
+  }
+
+  const decisionStepDtMs =
+    Number.isFinite(Number(options.decisionStepDtMs)) && Number(options.decisionStepDtMs) > 0
+      ? Math.round(Number(options.decisionStepDtMs))
+      : resolveCarDecisionStepDtMs(car0, doc);
+
+  return {
+    finishTimeMs,
+    finishTimeText,
+    dnf,
+    maxSpeedKmh,
+    avgSpeedKmh,
+    lapSplits,
+    decisionStepDtMs,
+    stepLabel: `${decisionStepDtMs}ms`,
+    engineId: String(options.engineId || doc?.engineId || "rekart_phys"),
+  };
+}
+
+/**
+ * Single-Truth Time Trial Broadcast Props Builder from a `.ksvx`/`.ksvx.gz` file, Buffer, or parsed doc.
+ *
+ * Strictly aligns appearance (`kartId`, `driverId`, `officialColorId`, `rigImageSrc`) with WebClient
+ * Replay Theater (`renderResult.loadInfo` + `applyArenaAppearancesToKsvxDoc`) and never invents
+ * unverified fields such as fake rank tiers (`H1` / `H7` / `H9`).
+ */
+export function buildTimeTrialBroadcastPropsFromKsvx(ksvxPathOrDoc, options = {}) {
+  let doc;
+  if (
+    ksvxPathOrDoc &&
+    typeof ksvxPathOrDoc === "object" &&
+    !Buffer.isBuffer(ksvxPathOrDoc) &&
+    !(ksvxPathOrDoc instanceof Uint8Array)
+  ) {
+    doc = ksvxPathOrDoc;
+  } else {
+    const rawBuf = Buffer.isBuffer(ksvxPathOrDoc)
+      ? ksvxPathOrDoc
+      : ksvxPathOrDoc instanceof Uint8Array
+        ? Buffer.from(ksvxPathOrDoc)
+        : fs.readFileSync(path.resolve(String(ksvxPathOrDoc)));
+    const unpacked =
+      rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
+        ? zlib.gunzipSync(rawBuf)
+        : rawBuf;
+    if (isKsvxBinary(unpacked)) {
+      const parsed = parseKsvxBytes(unpacked);
+      if (!parsed.ok || !parsed.doc) {
+        throw new Error(`Invalid binary .ksvx: ${(parsed.errors || []).join("; ")}`);
+      }
+      doc = parsed.doc;
+    } else {
+      doc = JSON.parse(unpacked.toString("utf8"));
+    }
+  }
+
+  const loc = normalizeLocale(options.locale || "zh") || "zh";
+  const style = "arena";
+  const rawCar0 = Array.isArray(doc?.cars) && doc.cars[0] ? { ...doc.cars[0] } : {};
+
+  // Apply explicit caller appearance overrides (e.g. `renderResult.loadInfo` + `job`)
+  // BEFORE running `resolveKsvxDocAppearances` so 3D rig matches recorded Replay Theater 1:1.
+  const explicitKart = String(options.kartId || options.kart || "").trim();
+  if (explicitKart && !explicitKart.startsWith("sha256:") && explicitKart.toLowerCase() !== "demo_kart") {
+    rawCar0.kartId = explicitKart;
+  }
+  const explicitDriver = String(options.driverId || options.driver || "").trim();
+  if (explicitDriver && explicitDriver.toLowerCase() !== "demo_driver") {
+    rawCar0.driverId = explicitDriver;
+  } else if (options.preferredDriver && (!rawCar0.driverId || rawCar0.driverId === "demo_driver")) {
+    rawCar0.preferredDriverId = String(options.preferredDriver).trim();
+  }
+  const explicitColor = Number(options.officialColorId ?? options.paint);
+  if (Number.isInteger(explicitColor) && explicitColor >= 1) {
+    rawCar0.officialColorId = explicitColor;
+  } else if (
+    Number.isInteger(Number(options.preferredPaint)) &&
+    Number(options.preferredPaint) >= 1 &&
+    !(Number.isInteger(Number(rawCar0.officialColorId)) && Number(rawCar0.officialColorId) >= 1)
+  ) {
+    rawCar0.preferredColorId = Math.trunc(Number(options.preferredPaint));
+  }
+  const explicitTeam = String(options.team || "").trim();
+  if (explicitTeam) {
+    rawCar0.team = explicitTeam;
+  }
+
+  const workingDoc = {
+    ...doc,
+    mode: "tt",
+    cars: [rawCar0],
+  };
+  const stampedDoc = resolveKsvxDocAppearances(workingDoc);
+  const car0 = (Array.isArray(stampedDoc?.cars) && stampedDoc.cars[0]) || rawCar0;
+
+  const board = String(options.board || doc?.meta?.boardKey || "single_tt")
+    .trim()
+    .toLowerCase() || "single_tt";
+  const boardLabel = resolveTimeTrialBoardLabel(board, loc);
+
+  const rawTas = String(
+    options.tasTag || options.tag || car0.tasTag || doc?.meta?.tasTag || doc?.tasTag || "AI"
+  )
+    .trim()
+    .toUpperCase();
+  const division = rawTas === "TAS" ? "TAS" : rawTas === "HUMAN" ? "HUMAN" : "AI";
+
+  const telemetry = extractTimeTrialTelemetryFromKsvx(doc, {
+    finishTimeMs: options.finishTimeMs,
+    laps: options.laps,
+    decisionStepDtMs: options.decisionStepDtMs,
+    engineId: options.engineId,
+  });
+
+  const resolvedTrackId = String(options.track || doc?.trackId || "village_R01").trim() || "village_R01";
+  const track = resolveTrackMetadata(
+    {
+      id: resolvedTrackId,
+      ...(Number(options.laps || doc?.laps) > 0 ? { laps: Math.round(Number(options.laps || doc?.laps)) } : {}),
+    },
+    loc,
+    style
+  );
+
+  const teamName = String(
+    explicitTeam || resolveCanonicalCarTeamName(car0, 1) || "ReKart AI"
+  )
+    .trim()
+    .slice(0, 44);
+
+  const rawKart = String(car0.kartId || "demo_kart").trim();
+  const isShaPrefixed = /^sha256:/i.test(rawKart);
+  const shaHex = isShaPrefixed ? rawKart.slice(7) : rawKart;
+  const isHashedKart = isShaPrefixed || (rawKart.length > 24 && /^[0-9a-f]{32,}$/i.test(rawKart));
+  const canonicalKartId = isHashedKart ? "demo_kart" : resolveCanonicalKartId(rawKart) || "demo_kart";
+  const kartDisplay = isHashedKart
+    ? `VERIFIED #${shaHex.slice(0, 6).toUpperCase()}`
+    : formatKartDisplayName(canonicalKartId);
+
+  const rawTier = String(options.tier || car0.tier || "").trim().toLowerCase();
+  const verifiedTierVis = rawTier ? resolveTierVisual(rawTier, loc, style) : null;
+
+  const baseRacer = {
+    slot: 1,
+    name: teamName,
+    division,
+    kartId: canonicalKartId,
+    ...(car0.driverId && car0.driverId !== "demo_driver"
+      ? { driverId: String(car0.driverId).trim() }
+      : {}),
+    ...(Number.isInteger(Number(car0.officialColorId)) && Number(car0.officialColorId) >= 1
+      ? { officialColorId: Math.trunc(Number(car0.officialColorId)) }
+      : {}),
+    kart: kartDisplay,
+    stepLabel: division === "HUMAN" ? "LIVE INPUT" : telemetry.stepLabel,
+    ...(verifiedTierVis
+      ? {
+          tier: verifiedTierVis.tier,
+          tierLabel: verifiedTierVis.tierLabel,
+          tierColor: verifiedTierVis.tierColor,
+        }
+      : {}),
+    statPrimary: telemetry.finishTimeText,
+    ...(telemetry.maxSpeedKmh ? { statSecondary: `PEAK ${Math.round(telemetry.maxSpeedKmh)} KM/H` } : {}),
+    highlight: true,
+  };
+
+  const [enrichedRacer] = enrichRacersWithArenaAppearances([baseRacer], {
+    locale: loc,
+    trackId: track.id,
+    replayId: String(options.replayId || doc?.replayId || ""),
+    seed: String(options.seed || doc?.replayId || ""),
+  });
+
+  const dateInfo = formatUtc8DateParts(
+    options.date || doc?.createdAt || "",
+    options.now instanceof Date ? options.now : new Date()
+  );
+  const defaultTitle =
+    loc === "en" ? "TIME TRIAL" : loc === "ko" ? "타임어택" : "极限计时赛";
+  const siteUrl = ensureHttpsSiteUrl(options.siteUrl);
+
+  const width = Math.max(640, Math.round(Number(options.width) || 1920));
+  const height = Math.max(360, Math.round(Number(options.height) || 1080));
+  const fps = Math.max(24, Math.min(120, Math.round(Number(options.fps) || 60)));
+
+  return {
+    schema: "rekart-arena-time-trial/v1",
+    locale: loc,
+    board,
+    boardLabel,
+    division,
+    event: {
+      brandName: "REKART ARENA",
+      siteUrl,
+      eyebrow: "OFFICIAL TIME TRIAL · DETERMINISTIC LOCKSTEP",
+      title: options.title || defaultTitle,
+      titleSub:
+        options.subtitle ||
+        buildDynamicTimeTrialSubtitle(
+          {
+            board,
+            division,
+            stepDtMs: telemetry.decisionStepDtMs,
+          },
+          loc
+        ),
+      roundLabel: options.round || resolveTimeTrialRoundLabel(board, loc),
+      dateStamp: dateInfo.dateStamp,
+      dayOfWeek: String(options.day || dateInfo.dayOfWeek).trim(),
+      timeOfDay: options.time !== undefined ? String(options.time).trim() : "",
+    },
+    track,
+    racer: enrichedRacer,
+    telemetry,
+    ...(Number.isFinite(Number(options.coverIntroDurationSec)) &&
+    Number(options.coverIntroDurationSec) >= 1.0
+      ? { coverIntroDurationSec: Number(options.coverIntroDurationSec) }
+      : { coverIntroDurationSec: 2.0 }),
+    audio: {
+      enableBgm: options.enableBgm !== false,
+      bgmSrc: options.bgmSrc || "audio/arena/arena-telemetry-bgm.wav",
+      bgmVolume: 0.56,
+      enableSfx: options.enableSfx !== false,
+      sfxVolume: 0.72,
+    },
+    video: {
+      width,
+      height,
+      fps,
+    },
+  };
+}
+
+/**
+ * Build evergreen reusable 4.8s Time Trial Rules Opener props (`ArenaTimeTrialRulesOpenerProps`).
+ *
+ * Deliberately excludes match-specific dynamic fields (date, track, team, kart) so ONE rendered
+ * canonical MP4 is disk-cached per `(locale, width, height, fps)` and stream-copied identically
+ * before every Time Trial video (`H7 Single truth`).
+ */
+export function buildTimeTrialRulesOpenerProps(options = {}) {
+  const loc = normalizeLocale(options.locale || "zh") || "zh";
+  const format = buildDefaultFormatRules("tt", loc);
+  const siteUrl = ensureHttpsSiteUrl(options.siteUrl);
+  const width = Math.max(640, Math.round(Number(options.width) || 1920));
+  const height = Math.max(360, Math.round(Number(options.height) || 1080));
+  const fps = Math.max(24, Math.min(120, Math.round(Number(options.fps) || 60)));
+  const durationSec =
+    Number.isFinite(Number(options.durationSec)) && Number(options.durationSec) >= 2.0
+      ? Number(options.durationSec)
+      : 4.8;
+
+  return {
+    locale: loc,
+    brandName: "REKART ARENA",
+    siteUrl,
+    format,
+    durationSec,
+    audio: {
+      enableBgm: options.enableBgm !== false,
+      bgmSrc: options.bgmSrc || "audio/arena/arena-telemetry-bgm.wav",
+      bgmVolume: 0.56,
+      enableSfx: options.enableSfx !== false,
+      sfxVolume: 0.72,
+    },
+    video: {
+      width,
+      height,
+      fps,
+    },
+  };
 }
 
 /**

@@ -211,6 +211,10 @@ function createMultipartMemoryR2() {
       };
     },
     async delete(key) {
+      if (Array.isArray(key)) {
+        for (const k of key) objects.delete(k);
+        return;
+      }
       objects.delete(key);
     },
     async list({ prefix = "", limit = 1000 } = {}) {

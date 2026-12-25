@@ -227,6 +227,10 @@ function createMemoryR2() {
       };
     },
     async delete(key) {
+      if (Array.isArray(key)) {
+        for (const k of key) objects.delete(k);
+        return;
+      }
       objects.delete(key);
     },
     async list({ prefix = "", limit = 1000 } = {}) {
@@ -8172,22 +8176,40 @@ async function main() {
         secret: outroPubSec,
         fetchImpl: outroFetch,
         renderImpl: async (opts) => {
-          assert.equal(opts.noPoster, false, "TT Replay Theater capture must retain native 3D action poster");
-          assert.ok(opts.out.endsWith(".raw_tt.mp4"), "TT raw capture must stage to .raw_tt.mp4 before outro stitch");
+          assert.equal(opts.noPoster, true, "TT raw capture delegates 16:9 poster to Arena Time Trial broadcast packager");
+          assert.equal(opts.preRollSec, 0.15, "TT broadcast launch uses tight 0.15s pre-roll before native 3-2-1-GO!");
+          assert.equal(opts.countdown, true, "TT broadcast launch enables native Replay Theater 3-2-1-GO! countdown");
+          assert.ok(opts.out.endsWith(".raw_tt.mp4"), "TT raw capture must stage to .raw_tt.mp4 before broadcast splice");
           fs.writeFileSync(opts.out, rawTtBytes);
-          fs.writeFileSync(opts.poster, sampleJpg);
-          if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, sampleWebp);
-          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+          return {
+            ok: true,
+            loadInfo: {
+              kartId: "whiteknightxun",
+              driverId: "uni",
+              racerDriverIds: ["uni"],
+              racerColorIds: [2],
+            },
+          };
         },
         packageTimeTrialBroadcastImpl: async (pkgOpts) => {
           ttPackagerCalls.push(pkgOpts);
+          assert.ok(fs.existsSync(pkgOpts.ksvxPath), "TT packager must receive ksvxPath for cover poster");
           assert.ok(fs.existsSync(pkgOpts.raceMp4Path));
+          assert.equal(pkgOpts.kartId, "whiteknightxun");
+          assert.equal(pkgOpts.driverId, "uni");
+          assert.equal(pkgOpts.officialColorId, 2);
+          assert.equal(pkgOpts.board, "single_tt");
+          assert.equal(pkgOpts.includeOpener, true);
+          assert.equal(pkgOpts.includeOutro, true);
           fs.writeFileSync(pkgOpts.outMp4Path, packagedTtBytes);
-          return { ok: true, includeOutro: true, outMp4Path: pkgOpts.outMp4Path };
+          if (pkgOpts.outPosterJpg) fs.writeFileSync(pkgOpts.outPosterJpg, sampleJpg);
+          if (pkgOpts.outPosterWebp) fs.writeFileSync(pkgOpts.outPosterWebp, sampleWebp);
+          return { ok: true, includeOpener: true, includeOutro: true, outMp4Path: pkgOpts.outMp4Path };
         },
       });
       assert.equal(ttLocalRes.ok, true);
       assert.equal(ttPackagerCalls.length, 1);
+      assert.equal(ttPackagerCalls[0].includeOpener, true);
       assert.equal(ttPackagerCalls[0].includeOutro, true);
       assert.equal(ttPackagerCalls[0].width, 1280);
       assert.equal(ttPackagerCalls[0].height, 720);
@@ -8399,21 +8421,34 @@ async function main() {
         workerId: "mac-outro-queue-worker",
         fetchImpl: outroFetch,
         renderImpl: async (opts) => {
+          assert.equal(opts.noPoster, true, "Queue worker delegates both TT & Battle 16:9 posters to Arena broadcast packagers");
           if (opts.out.endsWith(".raw_tt.mp4")) {
             fs.writeFileSync(opts.out, rawTtBytes);
-            fs.writeFileSync(opts.poster, sampleJpg);
-            if (opts.posterWebp) fs.writeFileSync(opts.posterWebp, sampleWebp);
           } else if (opts.out.endsWith(".raw_champion_chase.mp4")) {
             fs.writeFileSync(opts.out, rawBattleChaseBytes);
           } else {
             fs.writeFileSync(opts.out, rawBattlePrimaryBytes);
           }
-          return { ok: true, loadInfo: { kartId: "whiteknightxun" } };
+          return {
+            ok: true,
+            loadInfo: {
+              kartId: "whiteknightxun",
+              driverId: "uni",
+              racerDriverIds: ["uni"],
+              racerColorIds: [2],
+            },
+          };
         },
         packageTimeTrialBroadcastImpl: async (pkgOpts) => {
           queueTtCalls += 1;
+          assert.equal(pkgOpts.includeOpener, true);
           assert.equal(pkgOpts.includeOutro, true);
+          assert.ok(fs.existsSync(pkgOpts.ksvxPath));
+          assert.equal(pkgOpts.driverId, "uni");
+          assert.equal(pkgOpts.officialColorId, 2);
           fs.writeFileSync(pkgOpts.outMp4Path, packagedTtBytes);
+          if (pkgOpts.outPosterJpg) fs.writeFileSync(pkgOpts.outPosterJpg, sampleJpg);
+          if (pkgOpts.outPosterWebp) fs.writeFileSync(pkgOpts.outPosterWebp, sampleWebp);
           return { ok: true };
         },
         packageBattleBroadcastImpl: async (pkgOpts) => {
@@ -8466,6 +8501,204 @@ async function main() {
         true,
         "Deleting target battle replay must preserve unrelated Time Trial replays"
       );
+    }
+
+    // 32. Static 2-tier CMAF HLS upload, D1 column isolation, fallback Range 206 streaming, batch R2 delete & backfill CLI
+    {
+      const { createNodeSqliteD1Database } = await import("./src/storage/node-sqlite-d1.mjs");
+      const { uploadHlsBundle } = await import("../replays/render-worker-cli.mjs");
+      const { runReplayHlsBackfill } = await import("../replays/backfill-hls-cli.mjs");
+
+      const hlsDb = await createNodeSqliteD1Database();
+      const hlsMediaR2 = createMemoryR2();
+      const hlsPubSec = "hls_pub_secret_1234567890_abcdef";
+      const hlsEnvWithCdn = {
+        ARENA_DB: hlsDb,
+        D1_MODE: "d1_only",
+        ARENA_MEDIA_R2: hlsMediaR2,
+        MEDIA_PUBLIC_BASE_URL: "https://media.arena.rekart.racing",
+        REPLAY_PUBLISHER_SECRET: hlsPubSec,
+        JUDGE_SECRET: "judge_sec_hls_test_1234567890",
+      };
+      const hlsEnvFallback = {
+        ...hlsEnvWithCdn,
+        MEDIA_PUBLIC_BASE_URL: "",
+      };
+      const hlsApi = (p, init = {}, envObj = hlsEnvWithCdn) =>
+        handleArenaApiRequest(new Request(`https://api.arena.rekart.racing${p}`, init), envObj, {});
+      const hlsFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), hlsEnvWithCdn, {});
+
+      const hlsDir = fs.mkdtempSync(path.join(tmpDir, "hls-api-"));
+      const writeFakeBundle = (subDir, tag) => {
+        const root = path.join(hlsDir, subDir);
+        for (const d of ["v720p60", "v720p30", "audio"]) {
+          fs.mkdirSync(path.join(root, d), { recursive: true });
+        }
+        const entries = [
+          ["v720p60/init.mp4", Buffer.from(`INIT60_${tag}`), "video/mp4"],
+          ["v720p60/seg_0000.m4s", Buffer.from(`SEG60_0_${tag}_PAYLOAD_BYTES`), "video/iso.segment"],
+          ["v720p60/index.m3u8", Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:4.0,\nseg_0000.m4s\n#EXT-X-ENDLIST\n"), "application/vnd.apple.mpegurl"],
+          ["v720p30/init.mp4", Buffer.from(`INIT30_${tag}`), "video/mp4"],
+          ["v720p30/seg_0000.m4s", Buffer.from(`SEG30_0_${tag}_PAYLOAD`), "video/iso.segment"],
+          ["v720p30/index.m3u8", Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:4.0,\nseg_0000.m4s\n#EXT-X-ENDLIST\n"), "application/vnd.apple.mpegurl"],
+          ["audio/init.mp4", Buffer.from(`INITA_${tag}`), "audio/mp4"],
+          ["audio/seg_0000.m4s", Buffer.from(`SEGA_0_${tag}`), "audio/mp4"],
+          ["audio/index.m3u8", Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:4.0,\nseg_0000.m4s\n#EXT-X-ENDLIST\n"), "application/vnd.apple.mpegurl"],
+          ["master.m3u8", Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"), "application/vnd.apple.mpegurl"],
+        ];
+        const files = entries.map(([relPath, buf, contentType]) => {
+          const absPath = path.join(root, relPath);
+          fs.writeFileSync(absPath, buf);
+          return {
+            relPath,
+            absPath,
+            bytes: buf.byteLength,
+            sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+            contentType,
+          };
+        });
+        const bundleId = crypto.createHash("sha256").update(tag).digest("hex").slice(0, 16);
+        return {
+          bundleId,
+          totalBytes: files.reduce((s, f) => s + f.bytes, 0),
+          fileCount: files.length,
+          variants: [
+            { id: "v720p60", label: "720p60", width: 1280, height: 720, fps: 60, bandwidthBps: 4800000, averageBandwidthBps: 4200000 },
+            { id: "v720p30", label: "720p30", width: 1280, height: 720, fps: 30, bandwidthBps: 2100000, averageBandwidthBps: 1900000 },
+          ],
+          files,
+        };
+      };
+
+      const rid = "rpl_btl_hls_test_2026_village_R01";
+      const authH = { Authorization: `Bearer ${hlsPubSec}` };
+
+      // Upload primary & chase MP4s first
+      const mp4Pri = Buffer.from("PRIMARY_MP4_BYTES_HLS_TEST");
+      const mp4Cha = Buffer.from("CHASE_MP4_BYTES_HLS_TEST");
+      const upPri = await hlsApi(`/v1/replays/${rid}/media/video`, {
+        method: "POST",
+        headers: { ...authH, "Content-Type": "video/mp4", "X-Content-Sha256": crypto.createHash("sha256").update(mp4Pri).digest("hex") },
+        body: mp4Pri,
+      });
+      assert.equal(upPri.status, 200);
+      const upCha = await hlsApi(`/v1/replays/${rid}/media/video_chase`, {
+        method: "POST",
+        headers: { ...authH, "Content-Type": "video/mp4", "X-Content-Sha256": crypto.createHash("sha256").update(mp4Cha).digest("hex") },
+        body: mp4Cha,
+      });
+      assert.equal(upCha.status, 200);
+
+      // Strict path whitelist & bundleId & SHA-256 rejection checks
+      const badPathRes = await hlsApi(`/v1/replays/${rid}/media/hls/primary/v480p/index.m3u8`, {
+        method: "POST",
+        headers: { ...authH, "X-Hls-Bundle-Id": "0123456789abcdef" },
+        body: Buffer.from("bad"),
+      });
+      assert.equal(badPathRes.status, 400);
+      const travRes = await hlsApi(`/v1/replays/${rid}/media/hls/primary/..%2Fevil.m4s`, {
+        method: "POST",
+        headers: { ...authH, "X-Hls-Bundle-Id": "0123456789abcdef" },
+        body: Buffer.from("bad"),
+      });
+      assert.equal(travRes.status, 400);
+      const badBundleRes = await hlsApi(`/v1/replays/${rid}/media/hls/primary/master.m3u8`, {
+        method: "POST",
+        headers: { ...authH, "X-Hls-Bundle-Id": "not-hex!" },
+        body: Buffer.from("#EXTM3U\n"),
+      });
+      assert.equal(badBundleRes.status, 400);
+      const badShaRes = await hlsApi(`/v1/replays/${rid}/media/hls/primary/master.m3u8`, {
+        method: "POST",
+        headers: { ...authH, "X-Hls-Bundle-Id": "0123456789abcdef", "X-Content-Sha256": "f".repeat(64) },
+        body: Buffer.from("#EXTM3U\n"),
+      });
+      assert.equal(badShaRes.status, 400);
+
+      // Publish BEFORE HLS so we also verify backfill CLI end-to-end
+      const origRecordedAt = "2026-12-24T12:00:00.000Z";
+      const pubNoHls = await hlsApi("/v1/replays/publish", {
+        method: "POST",
+        headers: { ...authH, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          replayId: rid,
+          board: "battle_single",
+          trackId: "village_R01",
+          team: "HlsBot",
+          videoBytes: mp4Pri.byteLength,
+          videoChaseBytes: mp4Cha.byteLength,
+          recordedAt: origRecordedAt,
+        }),
+      });
+      assert.equal(pubNoHls.status, 200);
+      const pubNoHlsDoc = await pubNoHls.json();
+      assert.equal(pubNoHlsDoc.replay.hlsUrl, null);
+      assert.equal(pubNoHlsDoc.replay.hlsChaseUrl, null);
+
+      // Run backfill CLI against live Worker (downloading MP4 via fallback URL -> slicing -> uploading HLS -> republishing)
+      const backfillFetch = (u, init = {}) => {
+        if (String(u).startsWith("https://media.arena.rekart.racing/")) {
+          const key = String(u).slice("https://media.arena.rekart.racing/".length);
+          return hlsMediaR2.get(key).then((obj) => new Response(obj ? obj.body : null, { status: obj ? 200 : 404 }));
+        }
+        return hlsFetch(u, init);
+      };
+      let sliceCalls = 0;
+      const bfRes = await runReplayHlsBackfill({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: hlsPubSec,
+        fetchImpl: backfillFetch,
+        packageHlsImpl: async ({ inputMp4Path, outDir }) => {
+          sliceCalls += 1;
+          const isChase = inputMp4Path.includes("chase");
+          return writeFakeBundle(path.basename(outDir) + "_" + sliceCalls, isChase ? "chase" : "primary");
+        },
+      });
+      assert.equal(bfRes.ok, true);
+      assert.equal(bfRes.processedCount, 1);
+      assert.equal(sliceCalls, 2, "Battle backfill must slice both primary and champion chase MP4s");
+      assert.match(bfRes.results[0].hlsUrl, /^https:\/\/media\.arena\.rekart\.racing\/public\/replays\/.+\/hls\/primary\/[0-9a-f]{16}\/master\.m3u8$/);
+      assert.match(bfRes.results[0].hlsChaseUrl, /^https:\/\/media\.arena\.rekart\.racing\/public\/replays\/.+\/hls\/chase\/[0-9a-f]{16}\/master\.m3u8$/);
+
+      // Verify recordedAt preserved & idempotent second backfill skips replay
+      const detailAfterBf = await (await hlsApi(`/v1/replays/${rid}`)).json();
+      assert.equal(detailAfterBf.replay.recordedAt, origRecordedAt, "Backfill must preserve original recordedAt ordering");
+      assert.equal(detailAfterBf.replay.hlsVariants.length, 2);
+      const bfRes2 = await runReplayHlsBackfill({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: hlsPubSec,
+        fetchImpl: backfillFetch,
+        packageHlsImpl: async () => { throw new Error("must not re-slice already backfilled replay"); },
+      });
+      assert.equal(bfRes2.matchedCount, 0, "Second backfill pass must skip already-backfilled replay");
+
+      // Verify fallback streaming route when MEDIA_PUBLIC_BASE_URL is unset (m3u8 + m4s Range 206 + immutable headers)
+      const fbDetail = await (await hlsApi(`/v1/replays/${rid}`, {}, hlsEnvFallback)).json();
+      assert.match(fbDetail.replay.hlsUrl, /^\/v1\/replays\/.+\/hls\/primary\/[0-9a-f]{16}\/master\.m3u8$/);
+      const m3u8Res = await hlsApi(fbDetail.replay.hlsUrl, {}, hlsEnvFallback);
+      assert.equal(m3u8Res.status, 200);
+      assert.equal(m3u8Res.headers.get("Content-Type"), "application/vnd.apple.mpegurl");
+      assert.equal(m3u8Res.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+      const segPath = fbDetail.replay.hlsUrl.replace(/master\.m3u8$/, "v720p60/seg_0000.m4s");
+      const segRangeRes = await hlsApi(segPath, { headers: { Range: "bytes=0-7" } }, hlsEnvFallback);
+      assert.equal(segRangeRes.status, 206);
+      assert.equal(segRangeRes.headers.get("Content-Type"), "video/iso.segment");
+      assert.equal((await segRangeRes.arrayBuffer()).byteLength, 8);
+      const audioSegPath = fbDetail.replay.hlsUrl.replace(/master\.m3u8$/, "audio/seg_0000.m4s");
+      const audioHeadRes = await hlsApi(audioSegPath, { method: "HEAD" }, hlsEnvFallback);
+      assert.equal(audioHeadRes.status, 200);
+      assert.equal(audioHeadRes.headers.get("Content-Type"), "audio/mp4");
+
+      // Verify DELETE sweeps ALL MP4 + primary/chase HLS R2 objects in batch
+      const preList = await hlsMediaR2.list({ prefix: `public/replays/${rid}/` });
+      assert.ok(preList.objects.length >= 22, `Expected >=22 R2 objects (2 MP4 + 20 HLS), got ${preList.objects.length}`);
+      const delRes = await hlsApi(`/v1/replays/${rid}`, { method: "DELETE", headers: authH });
+      assert.equal(delRes.status, 200);
+      const delDoc = await delRes.json();
+      assert.equal(delDoc.deletedR2Count, preList.objects.length);
+      const postList = await hlsMediaR2.list({ prefix: `public/replays/${rid}/` });
+      assert.equal(postList.objects.length, 0, "DELETE must remove every HLS segment & playlist from R2");
+      hlsDb.close();
     }
 
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)

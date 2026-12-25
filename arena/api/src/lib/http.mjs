@@ -2,9 +2,9 @@ export function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Arena-Nonce, X-Chunk-Sha256",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Range, X-Arena-Nonce, X-Chunk-Sha256",
     "Access-Control-Expose-Headers":
-      "X-Package-Sha256, X-Envelope-Header-Base64, X-Ciphertext-Sha256, X-Storage-Backend, X-Submission-Id, X-Blob-Id",
+      "Content-Range, Accept-Ranges, X-Package-Sha256, X-Envelope-Header-Base64, X-Ciphertext-Sha256, X-Storage-Backend, X-Submission-Id, X-Blob-Id",
     "Cache-Control": "no-store",
     ...extra,
   };

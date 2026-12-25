@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import {
   AbsoluteFill,
   Audio,
+  Img,
   Sequence,
   interpolate,
   spring,
@@ -194,30 +195,53 @@ const ArenaHeatLeaderboardScene: React.FC<{
                     </span>
                   </div>
 
-                  <ArenaDriverBadge
-                    seed={row.name}
-                    slot={row.slot || row.rank}
-                    division={row.division}
-                    avatarSrc={row.avatarSrc}
-                    accentColor={isQual ? COLORS.emerald : COLORS.inkMuted}
-                    size={58}
-                  />
+                  {row.rigImageSrc ? (
+                    <div
+                      style={{
+                        width: 112,
+                        height: 68,
+                        flexShrink: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Img
+                        src={resolveAssetSrc(row.rigImageSrc)}
+                        style={{
+                          maxWidth: "100%",
+                          maxHeight: "100%",
+                          objectFit: "contain",
+                          filter: "drop-shadow(0 6px 10px rgba(15, 23, 42, 0.22))",
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <ArenaDriverBadge
+                      seed={row.name}
+                      slot={row.slot || row.rank}
+                      division={row.division}
+                      avatarSrc={row.avatarSrc}
+                      accentColor={isQual ? COLORS.emerald : COLORS.inkMuted}
+                      size={58}
+                    />
+                  )}
 
-                  {/* Name + Kart + Cadence */}
+                  {/* Name + Driver + Kart + Cadence */}
                   <div
                     style={{
                       flex: 1,
                       minWidth: 0,
                       display: "flex",
                       alignItems: "center",
-                      gap: 14,
+                      gap: 12,
                     }}
                   >
                     <span
                       style={{
                         fontFamily: FONTS.sans,
                         fontWeight: 900,
-                        fontSize: 32,
+                        fontSize: 30,
                         color: COLORS.ink,
                         whiteSpace: "nowrap",
                         overflow: "hidden",
@@ -226,6 +250,24 @@ const ArenaHeatLeaderboardScene: React.FC<{
                     >
                       {row.name}
                     </span>
+
+                    {row.driverName ? (
+                      <span
+                        style={{
+                          backgroundColor: COLORS.obsidian,
+                          color: "#FFFFFF",
+                          padding: "3px 10px",
+                          borderRadius: 999,
+                          fontFamily: FONTS.sans,
+                          fontWeight: 800,
+                          fontSize: 16,
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {row.driverName}
+                      </span>
+                    ) : null}
 
                     <span
                       style={{
@@ -241,7 +283,7 @@ const ArenaHeatLeaderboardScene: React.FC<{
                         textOverflow: "ellipsis",
                       }}
                     >
-                      {row.kart}
+                      {String(row.kart || "").replace(/\s*\([^)]*\)\s*$/, "")}
                     </span>
 
                     <span
@@ -820,14 +862,37 @@ const ArenaLiveBracketScene: React.FC<{
                     P{slot.finalSlot}
                   </span>
 
-                  <ArenaDriverBadge
-                    seed={slot.name || `Slot${slot.finalSlot}`}
-                    slot={slot.finalSlot}
-                    division={slot.division || "AI"}
-                    avatarSrc={slot.avatarSrc}
-                    accentColor={isNew ? COLORS.emerald : COLORS.cobalt}
-                    size={50}
-                  />
+                  {slot.rigImageSrc ? (
+                    <div
+                      style={{
+                        width: 88,
+                        height: 54,
+                        flexShrink: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <Img
+                        src={resolveAssetSrc(slot.rigImageSrc)}
+                        style={{
+                          maxWidth: "100%",
+                          maxHeight: "100%",
+                          objectFit: "contain",
+                          filter: "drop-shadow(0 4px 8px rgba(0, 0, 0, 0.35))",
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <ArenaDriverBadge
+                      seed={slot.name || `Slot${slot.finalSlot}`}
+                      slot={slot.finalSlot}
+                      division={slot.division || "AI"}
+                      avatarSrc={slot.avatarSrc}
+                      accentColor={isNew ? COLORS.emerald : COLORS.cobalt}
+                      size={50}
+                    />
+                  )}
 
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div
@@ -854,7 +919,7 @@ const ArenaLiveBracketScene: React.FC<{
                         textOverflow: "ellipsis",
                       }}
                     >
-                      {shortKart} · {slot.sourceLabel}
+                      {slot.driverName ? `${slot.driverName} · ` : ""}{shortKart} · {slot.sourceLabel}
                     </div>
                   </div>
 

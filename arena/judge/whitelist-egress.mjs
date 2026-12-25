@@ -97,6 +97,7 @@ const ALLOWED_KSVX_CAR_KEYS = new Set([
   "team",
   "kartId",
   "driverId",
+  "driverSource",
   "officialColorId",
   "color",
   "finished",
@@ -517,6 +518,14 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
     }
     if (typeof car.driverId === "string" && car.driverId.trim()) {
       cleanCar.driverId = assertSafeIdentifier(car.driverId, `ksvxDoc.cars[${idx}].driverId`, SAFE_ASSET_ID_RE, 64);
+    }
+    if (
+      car.driverSource === "kart-link" ||
+      car.driverSource === "preference" ||
+      car.driverSource === "team-hash" ||
+      car.driverSource === "match-dedup"
+    ) {
+      cleanCar.driverSource = car.driverSource;
     }
     if (Number.isInteger(car.officialColorId) && car.officialColorId >= 0 && car.officialColorId <= 999) {
       cleanCar.officialColorId = car.officialColorId;

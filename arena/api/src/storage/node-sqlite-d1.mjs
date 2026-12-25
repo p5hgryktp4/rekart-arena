@@ -19,6 +19,11 @@ export const DEFAULT_MIGRATION_PATH = path.resolve(
   "0001_arena_core.sql"
 );
 
+export const DEFAULT_MIGRATION_PATHS = Object.freeze([
+  DEFAULT_MIGRATION_PATH,
+  path.resolve(__dirname, "..", "..", "migrations", "0002_replays_hls.sql"),
+]);
+
 function toPlainRow(row) {
   if (!row || typeof row !== "object") return null;
   const out = {};
@@ -45,7 +50,7 @@ function validateAndNormalizeBindParams(params) {
 export async function createNodeSqliteD1Database({
   dbPath = ":memory:",
   applyMigrations = true,
-  migrationPaths = [DEFAULT_MIGRATION_PATH],
+  migrationPaths = DEFAULT_MIGRATION_PATHS,
 } = {}) {
   const sqliteMod = await import("node:sqlite");
   const { DatabaseSync } = sqliteMod;

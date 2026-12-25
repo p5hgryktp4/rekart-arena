@@ -15,6 +15,13 @@ export interface P5TournamentGroupMemberChip {
   seed: number;
   name: string;
   kart: string;
+  kartId?: string;
+  driverId?: string;
+  driverName?: string;
+  officialColorId?: number;
+  rigImageSrc?: string;
+  tier?: "challenger" | "diamond" | "platinum" | "gold" | "silver" | "bronze";
+  tierLabel?: string;
   stepLabel?: string;
   statPrimary?: string;
   qualified?: boolean;
@@ -130,6 +137,13 @@ export interface P5TournamentFinalistSlot {
   sourceLabel: string; // e.g. "A组 #1" or "等待 C 组 #1"
   name?: string;
   kart?: string;
+  kartId?: string;
+  driverId?: string;
+  driverName?: string;
+  officialColorId?: number;
+  rigImageSrc?: string;
+  tier?: "challenger" | "diamond" | "platinum" | "gold" | "silver" | "bronze";
+  tierLabel?: string;
   division?: "AI" | "HUMAN" | "TAS";
   stepLabel?: string;
   timeText?: string;
@@ -541,6 +555,13 @@ export const DEFAULT_TOURNAMENT_ADVANCEMENT_PROPS: P5TournamentAdvancementProps 
     name: r.name,
     division: r.division,
     kart: r.kart,
+    kartId: r.kartId,
+    driverId: r.driverId,
+    driverName: r.driverName,
+    officialColorId: r.officialColorId,
+    rigImageSrc: r.rigImageSrc,
+    tier: r.tier as P5TournamentFinisherRow["tier"],
+    tierLabel: r.tierLabel,
     stepLabel: r.stepLabel,
     timeText: `01:${51 + Math.floor(idx * 0.65)}.${String(120 + idx * 108).slice(0, 3)}`,
     gapText: idx === 0 ? "WINNER" : `+${(idx * 0.42).toFixed(2)}s`,
@@ -557,6 +578,13 @@ export const DEFAULT_TOURNAMENT_ADVANCEMENT_PROPS: P5TournamentAdvancementProps 
         sourceLabel: `A组 #${idx + 1}`,
         name: r.name,
         kart: r.kart,
+        kartId: r.kartId,
+        driverId: r.driverId,
+        driverName: r.driverName,
+        officialColorId: r.officialColorId,
+        rigImageSrc: r.rigImageSrc,
+        tier: r.tier as P5TournamentFinalistSlot["tier"],
+        tierLabel: r.tierLabel,
         division: r.division,
         stepLabel: r.stepLabel,
         timeText: idx === 0 ? "01:51.120" : "01:51.540",
@@ -597,6 +625,13 @@ export const DEFAULT_TOURNAMENT_PODIUM_PROPS: P5TournamentPodiumProps = {
     name: r.name,
     division: r.division,
     kart: r.kart,
+    kartId: r.kartId,
+    driverId: r.driverId,
+    driverName: r.driverName,
+    officialColorId: r.officialColorId,
+    rigImageSrc: r.rigImageSrc,
+    tier: r.tier as P5TournamentFinisherRow["tier"],
+    tierLabel: r.tierLabel,
     stepLabel: r.stepLabel,
     timeText: `01:${50 + Math.floor(idx * 0.55)}.${String(840 - idx * 73).padStart(3, "0")}`,
     gapText: idx === 0 ? "CHAMPION" : `+${(idx * 0.37).toFixed(2)}s`,

@@ -569,12 +569,15 @@ export async function cleanupLegacyKvKeys({
     db
       .prepare(
         `SELECT replay_id, ksvx_asset_json, ksv_asset_json, video_asset_json,
-                video_chase_asset_json, poster_asset_json, poster_webp_asset_json
+                video_chase_asset_json, hls_asset_json, hls_chase_asset_json,
+                poster_asset_json, poster_webp_asset_json
          FROM replays
          WHERE ksvx_asset_json LIKE '%"kv_replay"%'
             OR ksv_asset_json LIKE '%"kv_replay"%'
             OR video_asset_json LIKE '%"kv_replay"%'
             OR video_chase_asset_json LIKE '%"kv_replay"%'
+            OR hls_asset_json LIKE '%"kv_replay"%'
+            OR hls_chase_asset_json LIKE '%"kv_replay"%'
             OR poster_asset_json LIKE '%"kv_replay"%'
             OR poster_webp_asset_json LIKE '%"kv_replay"%';`
       )
@@ -584,11 +587,22 @@ export async function cleanupLegacyKvKeys({
 
   const protectedBlobIds = new Set(unmigratedBlobsRes.results.map((r) => String(r.blob_id)));
   const protectedReplayKvKeys = new Set();
+  const protectedReplayHlsPrefixes = [];
   for (const rRow of kvReplayRowsRes.results) {
     for (const spec of REPLAY_ASSET_COLUMNS) {
       const asset = safeJsonParse(rRow[spec.col], null);
       if (asset && asset.storageBackend === "kv_replay" && asset.kvKey) {
         protectedReplayKvKeys.add(String(asset.kvKey));
+      }
+    }
+    for (const hlsCol of ["hls_asset_json", "hls_chase_asset_json"]) {
+      const hlsAsset = safeJsonParse(rRow[hlsCol], null);
+      if (hlsAsset && hlsAsset.storageBackend === "kv_replay") {
+        if (hlsAsset.kvKey) protectedReplayKvKeys.add(String(hlsAsset.kvKey));
+        if (hlsAsset.bundleId && rRow.replay_id) {
+          const variant = hlsCol === "hls_chase_asset_json" ? "chase" : "primary";
+          protectedReplayHlsPrefixes.push(`replay_blob:${rRow.replay_id}:hls:${variant}:${hlsAsset.bundleId}:`);
+        }
       }
     }
   }
@@ -623,7 +637,11 @@ export async function cleanupLegacyKvKeys({
         protectedKeys.push({ key: keyName, reason: "blob_not_migrated_to_r2", blobId: info.blobId });
         continue;
       }
-      if (info.kvKey && protectedReplayKvKeys.has(info.kvKey)) {
+      if (
+        info.kvKey &&
+        (protectedReplayKvKeys.has(info.kvKey) ||
+          protectedReplayHlsPrefixes.some((pfx) => info.kvKey.startsWith(pfx)))
+      ) {
         protectedKeys.push({ key: keyName, reason: "replay_asset_not_migrated_to_media_r2", replayId: info.replayId });
         continue;
       }

@@ -1175,6 +1175,8 @@ const REPLAY_MEDIA_COLUMN_BY_KIND = Object.freeze({
   ksv: "ksv_asset_json",
   video: "video_asset_json",
   video_chase: "video_chase_asset_json",
+  hls: "hls_asset_json",
+  hls_chase: "hls_chase_asset_json",
   poster: "poster_asset_json",
   poster_webp: "poster_webp_asset_json",
 });
@@ -1200,7 +1202,8 @@ export async function upsertReplayMetaD1(db, rmeta, { renderQueueState = null, n
          render_queue_state, render_error, enqueued_at_ms, recorded_at,
          published_at_ms, updated_at_ms,
          ksvx_asset_json, ksv_asset_json, video_asset_json,
-         video_chase_asset_json, poster_asset_json, poster_webp_asset_json,
+         video_chase_asset_json, hls_asset_json, hls_chase_asset_json,
+         poster_asset_json, poster_webp_asset_json,
          meta_json
        ) VALUES (
          ?1, ?2, ?3, ?4, ?5, ?6,
@@ -1210,7 +1213,8 @@ export async function upsertReplayMetaD1(db, rmeta, { renderQueueState = null, n
          ?21, ?22,
          ?23, ?24, ?25,
          ?26, ?27, ?28,
-         ?29
+         ?29, ?30,
+         ?31
        )
        ON CONFLICT(replay_id) DO UPDATE SET
          submission_id = COALESCE(excluded.submission_id, replays.submission_id),
@@ -1237,6 +1241,8 @@ export async function upsertReplayMetaD1(db, rmeta, { renderQueueState = null, n
          ksv_asset_json = COALESCE(excluded.ksv_asset_json, replays.ksv_asset_json),
          video_asset_json = COALESCE(excluded.video_asset_json, replays.video_asset_json),
          video_chase_asset_json = COALESCE(excluded.video_chase_asset_json, replays.video_chase_asset_json),
+         hls_asset_json = COALESCE(excluded.hls_asset_json, replays.hls_asset_json),
+         hls_chase_asset_json = COALESCE(excluded.hls_chase_asset_json, replays.hls_chase_asset_json),
          poster_asset_json = COALESCE(excluded.poster_asset_json, replays.poster_asset_json),
          poster_webp_asset_json = COALESCE(excluded.poster_webp_asset_json, replays.poster_webp_asset_json),
          meta_json = excluded.meta_json;`
@@ -1268,6 +1274,8 @@ export async function upsertReplayMetaD1(db, rmeta, { renderQueueState = null, n
       rmeta.ksvAsset ? JSON.stringify(rmeta.ksvAsset) : null,
       rmeta.videoAsset ? JSON.stringify(rmeta.videoAsset) : null,
       rmeta.videoChaseAsset ? JSON.stringify(rmeta.videoChaseAsset) : null,
+      rmeta.hlsAsset ? JSON.stringify(rmeta.hlsAsset) : null,
+      rmeta.hlsChaseAsset ? JSON.stringify(rmeta.hlsChaseAsset) : null,
       rmeta.posterAsset ? JSON.stringify(rmeta.posterAsset) : null,
       rmeta.posterWebpAsset ? JSON.stringify(rmeta.posterWebpAsset) : null,
       JSON.stringify(rmeta)

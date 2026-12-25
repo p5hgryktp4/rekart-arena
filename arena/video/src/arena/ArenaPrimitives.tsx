@@ -410,10 +410,14 @@ export const ArenaTopbar: React.FC<{
             </span>
             <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
             <span>{event.dayOfWeek}</span>
-            <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
-            <span style={{ color: "#93C5FD", fontSize: 17 }}>
-              {event.timeOfDay}
-            </span>
+            {event.timeOfDay ? (
+              <>
+                <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
+                <span style={{ color: "#93C5FD", fontSize: 17 }}>
+                  {event.timeOfDay}
+                </span>
+              </>
+            ) : null}
           </div>
         ) : null}
 

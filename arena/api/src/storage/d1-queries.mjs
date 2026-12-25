@@ -867,8 +867,18 @@ export function hydrateReplayMetaRowD1(row) {
   if (row.ksv_asset_json) out.ksvAsset = safeJsonParse(row.ksv_asset_json, out.ksvAsset || null);
   if (row.video_asset_json) out.videoAsset = safeJsonParse(row.video_asset_json, out.videoAsset || null);
   if (row.video_chase_asset_json) out.videoChaseAsset = safeJsonParse(row.video_chase_asset_json, out.videoChaseAsset || null);
+  if (row.hls_asset_json) out.hlsAsset = safeJsonParse(row.hls_asset_json, out.hlsAsset || null);
+  if (row.hls_chase_asset_json) out.hlsChaseAsset = safeJsonParse(row.hls_chase_asset_json, out.hlsChaseAsset || null);
   if (row.poster_asset_json) out.posterAsset = safeJsonParse(row.poster_asset_json, out.posterAsset || null);
   if (row.poster_webp_asset_json) out.posterWebpAsset = safeJsonParse(row.poster_webp_asset_json, out.posterWebpAsset || null);
+  if (out.hlsAsset && typeof out.hlsAsset === "object") {
+    if (Number(out.hlsAsset.bytes) > 0) out.hlsBytes = Number(out.hlsAsset.bytes);
+  }
+  if (out.hlsChaseAsset && typeof out.hlsChaseAsset === "object") {
+    if (Number(out.hlsChaseAsset.bytes) > 0) {
+      out.hlsChaseBytes = Number(out.hlsChaseAsset.bytes);
+    }
+  }
   if (out.videoAsset && typeof out.videoAsset === "object") {
     if (out.videoAsset.sha256 && !out.videoSha256) out.videoSha256 = String(out.videoAsset.sha256);
     if (Number(out.videoAsset.bytes) > 0 && !out.videoBytes) out.videoBytes = Number(out.videoAsset.bytes);

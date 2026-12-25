@@ -33,6 +33,10 @@ import {
   createDrivingDemo3DRenderer,
   evaluateDrivingDemoFrame,
 } from "./driving-demo-3d.js";
+import {
+  createArenaVideoController,
+  formatAutoQualityLabel,
+} from "./hls-player.js";
 
 export { evaluateDrivingDemoFrame };
 
@@ -1990,24 +1994,65 @@ function renderHomeVideoShowcaseSection(siteConfig, t, options = null) {
   const inHero = Boolean(options && options.inHero);
   const vs = t.home && t.home.videoShowcase;
   if (!vs) return "";
+  const g = (t.replays && t.replays.gallery) || {};
   const rawWatchUrl = siteConfig && siteConfig.videoWatchUrl ? String(siteConfig.videoWatchUrl).trim() : "";
   const watchUrl = isSafeExternalHttpUrl(rawWatchUrl) ? rawWatchUrl : "";
   const videoLocale = t && (t.locale === "en" || t.locale === "ko") ? t.locale : "zh";
-  const videoSrc = `./media/arena-intro-${videoLocale}.mp4`;
-  const posterSrc = `./media/arena-intro-${videoLocale}-poster.jpg`;
+  const rawIntroBase =
+    siteConfig && siteConfig.introMediaBaseUrl
+      ? String(siteConfig.introMediaBaseUrl).trim().replace(/\/+$/, "")
+      : "";
+  const introBase = (() => {
+    if (!rawIntroBase || /[\u0000-\u001f\u007f\s]/.test(rawIntroBase) || rawIntroBase.includes("..")) return "";
+    try {
+      const parsed = new URL(rawIntroBase);
+      if (parsed.username || parsed.password) return "";
+      const host = parsed.hostname.toLowerCase();
+      const isLoopback = host === "127.0.0.1" || host === "localhost";
+      if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopback)) {
+        return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  })();
+  const videoSrc = introBase
+    ? `${introBase}/arena-intro-${videoLocale}.mp4`
+    : `./media/arena-intro-${videoLocale}.mp4`;
+  const posterSrc = introBase
+    ? `${introBase}/arena-intro-${videoLocale}-poster.jpg`
+    : `./media/arena-intro-${videoLocale}-poster.jpg`;
+  const hlsSrc = introBase
+    ? `${introBase}/arena-intro-${videoLocale}/master.m3u8`
+    : "";
 
   const innerHtml = `
         <div class="video-showcase-head">
           <span class="video-showcase-eyebrow">${esc(vs.title)}</span>
-          ${watchUrl ? extLink(watchUrl, `${esc(vs.watchFullBtn)} <span aria-hidden="true">↗</span>`, "card-link video-watch-link") : ""}
+          ${(hlsSrc || watchUrl) ? `
+            <div class="video-showcase-tools">
+              ${hlsSrc ? `
+                <select
+                  class="replay-modal-select replay-quality-select"
+                  id="homeQualitySwitch"
+                  aria-label="${esc(g.ariaQualitySwitch || "Video quality")}"
+                  hidden
+                >
+                  <option value="auto" selected>${esc(g.qualityAuto || "Auto")}</option>
+                </select>
+              ` : ""}
+              ${watchUrl ? extLink(watchUrl, `${esc(vs.watchFullBtn)} <span aria-hidden="true">↗</span>`, "card-link video-watch-link") : ""}
+            </div>
+          ` : ""}
         </div>
 
         <div class="video-showcase-frame" id="homeShowcaseFrame">
           <video
             id="homeShowcaseVideo"
             class="video-showcase-player"
-            src="${videoSrc}"
-            poster="${posterSrc}"
+            ${hlsSrc ? `data-hls-src="${esc(hlsSrc)}" data-mp4-src="${esc(videoSrc)}"` : `src="${esc(videoSrc)}"`}
+            poster="${esc(posterSrc)}"
             controls
             playsinline
             preload="metadata"
@@ -3449,7 +3494,7 @@ function renderReplaysKsvxWorkbench(state, siteConfig, t) {
 }
 
 const SAFE_PORTAL_REPLAY_REL_RX =
-  /^\/v1\/replays\/[A-Za-z0-9][A-Za-z0-9._-]{3,119}\/(video|video_chase|poster|poster\.webp|ksvx|ksv)$/;
+  /^\/v1\/replays\/[A-Za-z0-9][A-Za-z0-9._-]{3,119}\/(?:video|video_chase|poster|poster\.webp|ksvx|ksv|hls\/(?:primary|chase)\/[0-9a-f]{16}\/master\.m3u8)$/;
 
 function resolveReplayAssetHref(rawUrl, siteConfig) {
   const s = String(rawUrl || "").trim();
@@ -3587,8 +3632,12 @@ function renderReplayVideoModal(state, siteConfig, t) {
 
   const activeVideoHref = active ? resolveReplayAssetHref(active.videoUrl, siteConfig) : "";
   const activeChaseVideoHref = active ? resolveReplayAssetHref(active.videoChaseUrl, siteConfig) : "";
+  const activeHlsHref = active ? resolveReplayAssetHref(active.hlsUrl, siteConfig) : "";
+  const activeChaseHlsHref = active ? resolveReplayAssetHref(active.hlsChaseUrl, siteConfig) : "";
   const hasChaseVariant = Boolean(activeChaseVideoHref);
   const defaultVideoHref = hasChaseVariant ? activeChaseVideoHref : activeVideoHref;
+  const defaultHlsHref = hasChaseVariant ? activeChaseHlsHref : activeHlsHref;
+  const hasAnyHls = Boolean(activeHlsHref || activeChaseHlsHref);
   const activePosterHref = active ? resolveReplayAssetHref(active.posterUrl, siteConfig) : "";
   const activeKsvxHref = active ? resolveReplayAssetHref(active.ksvxUrl, siteConfig) : "";
   const activeKsvHref = active ? resolveReplayAssetHref(active.ksvUrl, siteConfig) : "";
@@ -3601,7 +3650,7 @@ function renderReplayVideoModal(state, siteConfig, t) {
   const isActiveRendering = Boolean(active && !defaultVideoHref);
   const isLoading = Boolean(state && state.replayModalLoading && !active);
   const showItemSelector = modalBoard !== "all" && boardItems.length > 0;
-  const showToolbar = Boolean(active && (showItemSelector || hasChaseVariant));
+  const showToolbar = Boolean(active && (showItemSelector || hasChaseVariant || hasAnyHls));
 
   return `
       <div class="replay-modal-backdrop" id="replayVideoModal" role="dialog" aria-modal="true" aria-labelledby="replaysPlayerTitle">
@@ -3647,10 +3696,24 @@ function renderReplayVideoModal(state, siteConfig, t) {
                         }).join("")}
                       </select>
                     ` : ""}
-                    ${hasChaseVariant ? `
-                      <div class="segmented" id="replayVideoVariantSwitch" role="group" aria-label="${esc(g.ariaVideoVariants)}">
-                        <button type="button" class="seg-btn" data-replay-video-variant="smart" data-replay-video-label="smart" data-replay-video-src="${esc(activeVideoHref)}" aria-pressed="false">${esc(g.videoSmart)}</button>
-                        <button type="button" class="seg-btn is-active" data-replay-video-variant="chase_far" data-replay-video-label="chase_far" data-replay-video-src="${esc(activeChaseVideoHref)}" aria-pressed="true">${esc(g.videoChampionChase)}</button>
+                    ${(hasChaseVariant || hasAnyHls) ? `
+                      <div class="replay-toolbar-controls">
+                        ${hasChaseVariant ? `
+                          <div class="segmented" id="replayVideoVariantSwitch" role="group" aria-label="${esc(g.ariaVideoVariants)}">
+                            <button type="button" class="seg-btn" data-replay-video-variant="smart" data-replay-video-label="smart" data-replay-video-src="${esc(activeVideoHref)}"${activeHlsHref ? ` data-replay-hls-src="${esc(activeHlsHref)}"` : ""} aria-pressed="false">${esc(g.videoSmart)}</button>
+                            <button type="button" class="seg-btn is-active" data-replay-video-variant="chase_far" data-replay-video-label="chase_far" data-replay-video-src="${esc(activeChaseVideoHref)}"${activeChaseHlsHref ? ` data-replay-hls-src="${esc(activeChaseHlsHref)}"` : ""} aria-pressed="true">${esc(g.videoChampionChase)}</button>
+                          </div>
+                        ` : ""}
+                        ${hasAnyHls ? `
+                          <select
+                            class="replay-modal-select replay-quality-select"
+                            id="replayQualitySwitch"
+                            aria-label="${esc(g.ariaQualitySwitch || "Video quality")}"
+                            hidden
+                          >
+                            <option value="auto" selected>${esc(g.qualityAuto || "Auto")}</option>
+                          </select>
+                        ` : ""}
                       </div>
                     ` : ""}
                   </div>
@@ -3670,7 +3733,8 @@ function renderReplayVideoModal(state, siteConfig, t) {
                       preload="metadata"
                       aria-label="${esc(g.ariaPlayer)}"
                       ${activePosterHref ? `poster="${esc(activePosterHref)}"` : ""}
-                      ${defaultVideoHref ? `src="${esc(defaultVideoHref)}"` : ""}
+                      ${defaultVideoHref ? `data-mp4-src="${esc(defaultVideoHref)}"` : ""}
+                      ${defaultHlsHref ? `data-hls-src="${esc(defaultHlsHref)}"` : (defaultVideoHref ? `src="${esc(defaultVideoHref)}"` : "")}
                     ></video>
                   `}
                 </div>
@@ -4091,7 +4155,78 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const footerCommunity = document.getElementById("footerCommunity");
   let stopLightfield = null;
   let stopDrivingDemo = null;
+  let activeReplayVideoCtrl = null;
+  let activeHomeVideoCtrl = null;
   let darkSectionEls = [];
+
+  function destroyReplayVideoController() {
+    if (activeReplayVideoCtrl) {
+      activeReplayVideoCtrl.destroy();
+      activeReplayVideoCtrl = null;
+    }
+  }
+
+  function destroyHomeVideoController() {
+    if (activeHomeVideoCtrl) {
+      activeHomeVideoCtrl.destroy();
+      activeHomeVideoCtrl = null;
+    }
+  }
+
+  function syncQualitySwitchDom(switchEl, ctrl) {
+    if (!switchEl) return;
+    if (!ctrl) {
+      switchEl.hidden = true;
+      return;
+    }
+    const st = ctrl.getState();
+    if (st.mode !== "hls" || !Array.isArray(st.levels) || st.levels.length < 2) {
+      switchEl.hidden = true;
+      return;
+    }
+    const t = getLocaleBundle(state.locale);
+    const g = (t && t.replays && t.replays.gallery) || {};
+    const autoBase = g.qualityAuto || "Auto";
+    const autoText = formatAutoQualityLabel(autoBase, st.activeLevelLabel);
+    const isAuto = st.selectedMode === "auto";
+
+    const expectedKeys = ["auto", ...st.levels.map((l) => String(l.index))].join(",");
+    const selectedValue = isAuto ? "auto" : String(st.selectedMode);
+    if (switchEl.getAttribute("data-quality-keys") !== expectedKeys) {
+      switchEl.setAttribute("data-quality-keys", expectedKeys);
+      switchEl.innerHTML = [
+        `<option value="auto"${isAuto ? " selected" : ""}>${esc(autoText)}</option>`,
+        ...st.levels.map((lvl) => {
+          const active = !isAuto && Number(st.selectedMode) === lvl.index;
+          return `<option value="${esc(String(lvl.index))}"${active ? " selected" : ""}>${esc(lvl.label)}</option>`;
+        }),
+      ].join("");
+    } else {
+      const autoOpt = switchEl.querySelector('option[value="auto"]');
+      if (autoOpt && autoOpt.textContent !== autoText) {
+        autoOpt.textContent = autoText;
+      }
+    }
+    if (switchEl.value !== selectedValue) {
+      switchEl.value = selectedValue;
+    }
+    switchEl.hidden = false;
+  }
+
+  function bindQualitySwitchChange(switchEl, getCtrl) {
+    if (!switchEl || switchEl.getAttribute("data-quality-bound") === "1") return;
+    switchEl.setAttribute("data-quality-bound", "1");
+    switchEl.addEventListener("change", () => {
+      const ctrl = getCtrl();
+      if (!ctrl) return;
+      const raw = String(switchEl.value || "auto");
+      if (raw === "auto") {
+        ctrl.setQuality("auto");
+      } else {
+        ctrl.setQuality(Number(raw));
+      }
+    });
+  }
   let scrollChromeRafId = 0;
   let cachedCeramicGrainDataUrl = null;
 
@@ -5568,6 +5703,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const showcaseVideo = rootEl.querySelector("#homeShowcaseVideo");
     const showcaseFrame = rootEl.querySelector("#homeShowcaseFrame");
     const showcaseFallback = rootEl.querySelector("#homeShowcaseFallback");
+    const showcaseQualitySwitch = rootEl.querySelector("#homeQualitySwitch");
     if (showcaseVideo && showcaseFrame && showcaseFallback) {
       const showFallback = () => {
         showcaseFrame.classList.add("is-fallback");
@@ -5579,10 +5715,28 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         showcaseVideo.hidden = false;
         showcaseFallback.hidden = true;
       };
-      showcaseVideo.addEventListener("error", showFallback);
+      const homeHlsSrc = showcaseVideo.getAttribute("data-hls-src") || "";
+      const homeMp4Src = showcaseVideo.getAttribute("data-mp4-src") || showcaseVideo.getAttribute("src") || "";
+      if (homeHlsSrc) {
+        destroyHomeVideoController();
+        activeHomeVideoCtrl = createArenaVideoController({
+          videoEl: showcaseVideo,
+          lazyLoad: true,
+          onLevels: () => syncQualitySwitchDom(showcaseQualitySwitch, activeHomeVideoCtrl),
+          onLevelSwitched: () => syncQualitySwitchDom(showcaseQualitySwitch, activeHomeVideoCtrl),
+          onFallbackMp4: () => syncQualitySwitchDom(showcaseQualitySwitch, activeHomeVideoCtrl),
+          onError: () => showFallback(),
+        });
+        bindQualitySwitchChange(showcaseQualitySwitch, () => activeHomeVideoCtrl);
+        activeHomeVideoCtrl.attachSource({ hlsUrl: homeHlsSrc, mp4Url: homeMp4Src });
+      }
+      showcaseVideo.addEventListener("error", () => {
+        if (activeHomeVideoCtrl && activeHomeVideoCtrl.getState().mode === "hls") return;
+        showFallback();
+      });
       showcaseVideo.addEventListener("loadedmetadata", hideFallback);
       showcaseVideo.addEventListener("canplay", hideFallback);
-      if (showcaseVideo.error || showcaseVideo.networkState === 3) showFallback();
+      if (!homeHlsSrc && (showcaseVideo.error || showcaseVideo.networkState === 3)) showFallback();
     }
 
     for (const ksvxSampleBtn of rootEl.querySelectorAll("[data-export-sample-ksvx]")) {
@@ -5662,21 +5816,51 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
+    const replayVideoEl = rootEl.querySelector("#replaysVideoPlayer");
+    const replayQualitySwitch = rootEl.querySelector("#replayQualitySwitch");
+    if (replayVideoEl) {
+      destroyReplayVideoController();
+      const initialHlsSrc = replayVideoEl.getAttribute("data-hls-src") || "";
+      const initialMp4Src =
+        replayVideoEl.getAttribute("data-mp4-src") || replayVideoEl.getAttribute("src") || "";
+      activeReplayVideoCtrl = createArenaVideoController({
+        videoEl: replayVideoEl,
+        onLevels: () => syncQualitySwitchDom(replayQualitySwitch, activeReplayVideoCtrl),
+        onLevelSwitched: () => syncQualitySwitchDom(replayQualitySwitch, activeReplayVideoCtrl),
+        onFallbackMp4: () => syncQualitySwitchDom(replayQualitySwitch, activeReplayVideoCtrl),
+      });
+      bindQualitySwitchChange(replayQualitySwitch, () => activeReplayVideoCtrl);
+      activeReplayVideoCtrl.attachSource({ hlsUrl: initialHlsSrc, mp4Url: initialMp4Src });
+    }
+
     for (const variantBtn of rootEl.querySelectorAll("[data-replay-video-variant]")) {
       variantBtn.addEventListener("click", () => {
-        const src = variantBtn.getAttribute("data-replay-video-src") || "";
+        const mp4Src = variantBtn.getAttribute("data-replay-video-src") || "";
+        const hlsSrc = variantBtn.getAttribute("data-replay-hls-src") || "";
         const videoEl = document.getElementById("replaysVideoPlayer");
-        if (!videoEl || !src) return;
+        const qualitySwitch = document.getElementById("replayQualitySwitch");
+        if (!videoEl || (!mp4Src && !hlsSrc)) return;
         const group = variantBtn.closest("#replayVideoVariantSwitch") || rootEl;
         for (const btn of group.querySelectorAll("[data-replay-video-variant]")) {
           const on = btn === variantBtn;
           btn.classList.toggle("is-active", on);
           btn.setAttribute("aria-pressed", on ? "true" : "false");
         }
-        if (videoEl.getAttribute("src") !== src) {
-          videoEl.pause();
-          videoEl.setAttribute("src", src);
-          videoEl.load();
+        videoEl.setAttribute("data-mp4-src", mp4Src);
+        if (hlsSrc) videoEl.setAttribute("data-hls-src", hlsSrc);
+        else videoEl.removeAttribute("data-hls-src");
+        if (!activeReplayVideoCtrl) {
+          activeReplayVideoCtrl = createArenaVideoController({
+            videoEl,
+            onLevels: () => syncQualitySwitchDom(qualitySwitch, activeReplayVideoCtrl),
+            onLevelSwitched: () => syncQualitySwitchDom(qualitySwitch, activeReplayVideoCtrl),
+            onFallbackMp4: () => syncQualitySwitchDom(qualitySwitch, activeReplayVideoCtrl),
+          });
+          bindQualitySwitchChange(qualitySwitch, () => activeReplayVideoCtrl);
+        }
+        const curState = activeReplayVideoCtrl.getState();
+        if (curState.hlsUrl !== hlsSrc || curState.mp4Url !== mp4Src) {
+          activeReplayVideoCtrl.attachSource({ hlsUrl: hlsSrc, mp4Url: mp4Src });
         }
       });
     }
@@ -5709,8 +5893,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const slot = document.getElementById("replayModalSlot");
     if (!slot || !state.replayModalOpen) return;
     const videoEl = slot.querySelector("#replaysVideoPlayer");
-    if (videoEl && !videoEl.paused && videoEl.currentTime > 0) {
-      // Video is playing: patch text labels in place without resetting playback
+    if (videoEl) {
+      // Video player already mounted: patch text labels in place without resetting HLS/MP4 buffer or playback
       const t = getLocaleBundle(state.locale);
       const locale = t.locale || DEFAULT_LOCALE;
       const stageEl = slot.querySelector("#replaysPlayerStage");
@@ -5737,12 +5921,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           if (it) opt.textContent = formatReplaySelectOptionText(it, state, t);
         }
       }
+      syncQualitySwitchDom(slot.querySelector("#replayQualitySwitch"), activeReplayVideoCtrl);
       return;
     }
     rerenderReplayModal();
   }
 
   function rerenderReplayModal() {
+    destroyReplayVideoController();
     const slot = document.getElementById("replayModalSlot");
     if (!slot) return;
     const t = getLocaleBundle(state.locale);
@@ -5751,6 +5937,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function closeReplayModal() {
+    destroyReplayVideoController();
     const videoEl = document.getElementById("replaysVideoPlayer");
     if (videoEl && typeof videoEl.pause === "function") {
       try {
@@ -6583,6 +6770,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function renderCurrentRoute({ scrollTop = true } = {}) {
     if (!appEl) return;
+    destroyReplayVideoController();
+    destroyHomeVideoController();
     const rawHash = window.location.hash || "#/";
     let routeId = resolveRouteFromHash(rawHash);
     const hashQueryIdx = rawHash.indexOf("?");

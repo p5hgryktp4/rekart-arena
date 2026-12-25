@@ -64,11 +64,28 @@ Each multi-car match exports `.ksvx` (`mode: "battle"`, authoritative `rank` per
   REPLAY_PUBLISHER_SECRET=<pub_secret> node arena/replays/render-worker-cli.mjs \
     --retry-failed --limit 20 --endpoint https://api.arena.rekart.racing
   ```
-- **Local direct render & publish** (720p60: TT → `chase_near`; multi-car battle → `chase_near` + auto-follow, and champion fixed `chase_near`):
+- **Local direct render & publish** (720p60: TT → `chase_near` packaged with 16:9 `ArenaTimeTrialPoster` + 2.0s `ArenaTimeTrialCoverIntro` + evergreen 4.8s `ArenaTimeTrialRulesOpener` + evergreen 5.5s `ArenaBroadcastOutro`; multi-car battle → `chase_near` + auto-follow, and champion fixed `chase_near` with full Battle broadcast packaging):
   ```sh
   REPLAY_PUBLISHER_SECRET=<pub_secret> node arena/replays/render-worker-cli.mjs \
     --publish-local <file.ksvx> --endpoint https://api.arena.rekart.racing --team <team>
   ```
+- **Local one-shot broadcast recording** (add `--broadcast` to `record-replay-video.mjs` for standalone Time Trial Cover + Rules Opener + Race + Evergreen Outro packaging without publishing):
+  ```sh
+  node WebClient/scripts/record-replay-video.mjs \
+    --ksvx <file.ksvx> --out <out-tt-broadcast.mp4> \
+    --mode chase_near --broadcast --board single_tt
+  ```
+- **High-bitrate 4K60 export & external scratch disk** (online worker defaults stay `1280x720@60` / `5 Mbps`; passing `--width 3840 --height 2160` auto-scales bitrate to `80 Mbps`, overridable via `--bitrate <Mbps>`):
+  ```sh
+  # Optional: point large temp captures & concat intermediates to external SSD
+  # (on macOS, grant Removable Volumes / Full Disk Access if targeting /Volumes/<SSD>;
+  #  unwritable paths automatically warn and fall back to os.tmpdir()).
+  REKART_RENDER_TMP_DIR=/Volumes/SD512GSSD/rekart-render-tmp \
+    node WebClient/scripts/record-replay-video.mjs \
+      --ksvx <file.ksvx> --out <out-4k60.mp4> \
+      --width 3840 --height 2160 --fps 60 --bitrate 80 --mode chase_near
+  ```
+  Encoding auto-selects hardware `h264_videotoolbox` (`-hwaccel videotoolbox`) on macOS with automatic `libx264` fallback (`--encoder auto|videotoolbox|libx264` or `REKART_VIDEO_ENCODER`), and broadcast packaging splices canonical segments via lossless `-c:v copy`.
 
 ## 5. Daemon Supervision Templates
 

@@ -32,12 +32,17 @@ export const ARENA_MIN_OFFICIAL_COLOR_ID = 1;
 export const ARENA_MAX_OFFICIAL_COLOR_ID = 999;
 
 /**
- * 16 distinct root/standalone official drivers verified against the 418-driver
- * official catalog (`characters.json` / `driver-taxonomy.ts`).
- * Ordered with the 8 classic protagonists first, followed by 8 iconic distinct characters.
+ * Public-safe official main-character pool (7 of the 8 classic protagonists from
+ * `catalog-metadata.json` `classicDriverIds` / `exhibit.js` `MAIN_CHARACTERS`).
+ *
+ * When local game assets (`WebClient/public/assets/catalog-metadata.json`) are
+ * available on the recording/judge host, callers pass all 8 `classicDriverIds` via
+ * `options.driverPool` so 8-car battles assign all 8 distinct main characters with
+ * zero duplicates. Without local metadata (e.g. air-gapped/public builds), auto-fill
+ * stays strictly within these 7 main characters and balances repeats minimally
+ * (`maxCount - minCount <= 1`), never spilling into secondary characters.
  */
 export const ARENA_OFFICIAL_DRIVER_POOL = Object.freeze([
-  "tutu",     // 嘟嘟
   "dao",      // 皮蛋
   "dizni",    // 黑妞
   "marid",    // 蓝蓝
@@ -45,15 +50,21 @@ export const ARENA_OFFICIAL_DRIVER_POOL = Object.freeze([
   "ethi",     // 葱头
   "mos",      // 小强
   "uni",      // 小乖
-  "tiera",    // 茜茜
-  "neo",      // 尼欧
-  "wonwon",   // 雯雯
-  "kwanwoo",  // 关羽
-  "mobi",     // 吉米
-  "taki",     // 奇奇
-  "erini",    // 艾丽妮
-  "brodi",    // 神秘工头
 ]);
+
+export const ARENA_DRIVER_SOURCE_VALUES = Object.freeze([
+  "kart-link",
+  "preference",
+  "team-hash",
+  "match-dedup",
+]);
+
+const AUTO_DRIVER_SOURCE_SET = new Set(["team-hash", "match-dedup", "auto"]);
+
+/** Returns true when `driverSource` marks an auto-filled (non-explicit) character assignment. */
+export function isArenaAutoDriverSource(source) {
+  return typeof source === "string" && AUTO_DRIVER_SOURCE_SET.has(source.trim().toLowerCase());
+}
 
 /**
  * 16 distinct non-zero official paint IDs (`#1..#97` in `kart-colors.json` &
@@ -246,19 +257,19 @@ function buildSeededPermutation(pool, seedStr) {
 }
 
 function resolveEffectiveDriverPool({ driverPool = null, allowedDriverIds = null } = {}) {
-  const base = Array.isArray(driverPool) && driverPool.length > 0
+  const rawBase = Array.isArray(driverPool) && driverPool.length > 0
     ? driverPool.filter((id) => typeof id === "string" && !isArenaPlaceholderDriverId(id) && ARENA_SAFE_ASSET_ID_RE.test(id.trim()))
     : [...ARENA_OFFICIAL_DRIVER_POOL];
+  const base = [...new Set(rawBase.map((id) => id.trim()))];
+  const activeBase = base.length > 0 ? base : [...ARENA_OFFICIAL_DRIVER_POOL];
   const allowed = toValidAllowedDriverSet(allowedDriverIds);
-  if (!allowed) return base.length > 0 ? base : [...ARENA_OFFICIAL_DRIVER_POOL];
-  const filtered = base.filter((id) => allowed.has(id));
-  if (filtered.length >= 8) return filtered;
-  // Supplement from allowed catalog in deterministic sorted order if custom pool had < 8 hits
-  const seen = new Set(filtered);
-  const extras = [...allowed]
-    .filter((id) => typeof id === "string" && !isArenaPlaceholderDriverId(id) && ARENA_SAFE_ASSET_ID_RE.test(id) && !seen.has(id))
+  if (!allowed) return activeBase;
+  const filtered = activeBase.filter((id) => allowed.has(id));
+  // Never spill into non-main secondary characters when at least one main character exists in the catalog.
+  if (filtered.length > 0) return filtered;
+  return [...allowed]
+    .filter((id) => typeof id === "string" && !isArenaPlaceholderDriverId(id) && ARENA_SAFE_ASSET_ID_RE.test(id))
     .sort();
-  return [...filtered, ...extras];
 }
 
 function resolveEffectiveColorPool({ colorPool = null, allowedColorIds = null } = {}) {
@@ -365,8 +376,11 @@ export function resolveArenaTeamAppearance(entry = {}, options = {}) {
     options.resolveLinkedDriver,
     options.allowedDriverIds,
   );
+  const rawExplicitDriver = entry
+    ? (entry.preferredDriverId ?? (isArenaAutoDriverSource(entry.driverSource) ? null : entry.driverId))
+    : null;
   const explicitDriverId = normalizeArenaDriverPreference(
-    entry && (entry.preferredDriverId ?? entry.driverId),
+    rawExplicitDriver,
     { allowedDriverIds: options.allowedDriverIds },
   );
   const explicitColorId = normalizeArenaColorPreference(
@@ -445,8 +459,12 @@ export function resolveArenaMatchAppearances(entries = [], options = {}) {
   const driverSources = new Array(count).fill("match-dedup");
   const colorSources = new Array(count).fill("match-dedup");
 
-  const usedDrivers = new Set();
-  const usedColors = new Set();
+  const driverCounts = new Map();
+  const colorCounts = new Map();
+  const getCount = (map, key) => map.get(key) || 0;
+  const incCount = (map, key) => {
+    map.set(key, (map.get(key) || 0) + 1);
+  };
 
   // Pass 1: Lock linked-character karts (`alwaysLinkCharacter === true`) first so no
   // other car is randomly assigned that character.
@@ -460,13 +478,15 @@ export function resolveArenaMatchAppearances(entries = [], options = {}) {
     if (linkedDriver) {
       assignedDrivers[i] = linkedDriver;
       driverSources[i] = "kart-link";
-      usedDrivers.add(linkedDriver);
+      incCount(driverCounts, linkedDriver);
     }
   }
 
   // Pass 2: Honor explicit entrant preferences (`preferredDriverId ?? driverId` and
   // `preferredColorId ?? officialColorId`), breaking duplicate preference collisions
-  // deterministically via matchSeed without slot-0 bias.
+  // deterministically via matchSeed without slot-0 bias. Entries tagged with an auto-fill
+  // `driverSource` (`team-hash` / `match-dedup`) are re-resolved in Pass 3 so upgrading
+  // the main-character pool stays deterministic and never locks old auto-fills.
   const prefOrder = Array.from({ length: count }, (_, idx) => idx).sort((a, b) => {
     const ha = hashArenaKey32(`arena-pref-tie:${matchSeed}:${a}:${teamKeys[a]}`);
     const hb = hashArenaKey32(`arena-pref-tie:${matchSeed}:${b}:${teamKeys[b]}`);
@@ -476,14 +496,17 @@ export function resolveArenaMatchAppearances(entries = [], options = {}) {
   for (const idx of prefOrder) {
     const entry = entries[idx];
     if (!assignedDrivers[idx]) {
+      const rawPrefDriver = entry
+        ? (entry.preferredDriverId ?? (isArenaAutoDriverSource(entry.driverSource) ? null : entry.driverId))
+        : null;
       const prefDriver = normalizeArenaDriverPreference(
-        entry && (entry.preferredDriverId ?? entry.driverId),
+        rawPrefDriver,
         { allowedDriverIds: options.allowedDriverIds },
       );
-      if (prefDriver && !usedDrivers.has(prefDriver)) {
+      if (prefDriver && getCount(driverCounts, prefDriver) === 0) {
         assignedDrivers[idx] = prefDriver;
         driverSources[idx] = "preference";
-        usedDrivers.add(prefDriver);
+        incCount(driverCounts, prefDriver);
       }
     }
     if (assignedColors[idx] === null) {
@@ -491,16 +514,19 @@ export function resolveArenaMatchAppearances(entries = [], options = {}) {
         entry && (entry.preferredColorId ?? entry.officialColorId),
         { allowedColorIds: options.allowedColorIds },
       );
-      if (prefColor !== null && !usedColors.has(prefColor)) {
+      if (prefColor !== null && getCount(colorCounts, prefColor) === 0) {
         assignedColors[idx] = prefColor;
         colorSources[idx] = "preference";
-        usedColors.add(prefColor);
+        incCount(colorCounts, prefColor);
       }
     }
   }
 
-  // Pass 3: Assign remaining cars starting from each team's TT signature `(driver, color)`
-  // when still unused, else next unused entry from the match-seeded permutation.
+  // Pass 3: Assign remaining cars strictly from `effectiveDrivers` (main characters) and
+  // `effectiveColors`, preferring each team's TT signature when tied for the lowest usage
+  // count, and otherwise picking the least-used entry in `permDrivers`/`permColors`
+  // (0 duplicates whenever `count <= pool.length`, and balanced `maxCount - minCount <= 1`
+  // whenever `count > pool.length`).
   for (let i = 0; i < count; i += 1) {
     const sig = resolveArenaTeamAppearance(
       { team: teamKeys[i], kartId: entries[i] && entries[i].kartId },
@@ -513,30 +539,42 @@ export function resolveArenaMatchAppearances(entries = [], options = {}) {
     );
 
     if (!assignedDrivers[i]) {
-      if (!usedDrivers.has(sig.driverId)) {
+      let minDriverCount = Infinity;
+      for (const d of permDrivers) {
+        const c = getCount(driverCounts, d);
+        if (c < minDriverCount) minDriverCount = c;
+      }
+      if (getCount(driverCounts, sig.driverId) === minDriverCount) {
         assignedDrivers[i] = sig.driverId;
-        driverSources[i] = "team-hash";
-        usedDrivers.add(sig.driverId);
+        driverSources[i] = minDriverCount === 0 ? "team-hash" : "match-dedup";
+        incCount(driverCounts, sig.driverId);
       } else {
-        const fallbackDriver = permDrivers.find((d) => !usedDrivers.has(d))
+        const fallbackDriver =
+          permDrivers.find((d) => getCount(driverCounts, d) === minDriverCount)
           || permDrivers[i % permDrivers.length];
         assignedDrivers[i] = fallbackDriver;
         driverSources[i] = "match-dedup";
-        usedDrivers.add(fallbackDriver);
+        incCount(driverCounts, fallbackDriver);
       }
     }
 
     if (assignedColors[i] === null) {
-      if (!usedColors.has(sig.officialColorId)) {
+      let minColorCount = Infinity;
+      for (const c of permColors) {
+        const cnt = getCount(colorCounts, c);
+        if (cnt < minColorCount) minColorCount = cnt;
+      }
+      if (getCount(colorCounts, sig.officialColorId) === minColorCount) {
         assignedColors[i] = sig.officialColorId;
-        colorSources[i] = "team-hash";
-        usedColors.add(sig.officialColorId);
+        colorSources[i] = minColorCount === 0 ? "team-hash" : "match-dedup";
+        incCount(colorCounts, sig.officialColorId);
       } else {
-        const fallbackColor = permColors.find((c) => !usedColors.has(c))
+        const fallbackColor =
+          permColors.find((c) => getCount(colorCounts, c) === minColorCount)
           || permColors[i % permColors.length];
         assignedColors[i] = fallbackColor;
         colorSources[i] = "match-dedup";
-        usedColors.add(fallbackColor);
+        incCount(colorCounts, fallbackColor);
       }
     }
   }
@@ -579,6 +617,7 @@ export function applyArenaAppearancesToKsvxDoc(ksvxDoc, options = {}) {
     return {
       ...car,
       driverId: app.driverId,
+      driverSource: app.driverSource,
       officialColorId: app.officialColorId,
     };
   });

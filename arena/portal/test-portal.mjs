@@ -3889,6 +3889,266 @@ async function run() {
     assert.ok(cssSrc.includes(".driving-demo-shell.is-offscreen .yfork-flow"), "offscreen driving demo must pause SVG yfork animation");
   });
 
+  await test("15. Adaptive CMAF HLS player controller, live level monitor, manual switcher & R2 intro video support", async () => {
+    const {
+      createArenaVideoController,
+      formatAutoQualityLabel,
+      formatHlsLevelLabel,
+      normalizeHlsLevels,
+    } = await import("./hls-player.js");
+
+    // 1. Level label & sorting helpers
+    assert.equal(formatHlsLevelLabel({ height: 720, frameRate: 60 }), "720p60");
+    assert.equal(formatHlsLevelLabel({ height: 720, attrs: { "FRAME-RATE": "30.000" } }), "720p30");
+    assert.equal(formatHlsLevelLabel({ height: 1080, frameRate: 30 }), "1080p30");
+    assert.equal(formatAutoQualityLabel("自动", "720p60"), "自动 · 720p60");
+    assert.equal(formatAutoQualityLabel("Auto", "720p30"), "Auto · 720p30");
+    assert.equal(formatAutoQualityLabel("자동", ""), "자동");
+
+    const sorted = normalizeHlsLevels([
+      { height: 720, width: 1280, frameRate: 30, bitrate: 2000000 },
+      { height: 720, width: 1280, frameRate: 60, bitrate: 4800000 },
+    ]);
+    assert.deepEqual(sorted.map((l) => [l.label, l.index]), [["720p60", 1], ["720p30", 0]]);
+
+    // 2. Controller lifecycle with mock Hls: MANIFEST_PARSED -> LEVEL_SWITCHED -> manual nextLevel -> auto -> camera switch zero-leak -> fatal fallback
+    const instances = [];
+    class MockHls {
+      static Events = {
+        MANIFEST_PARSED: "hlsManifestParsed",
+        LEVEL_SWITCHED: "hlsLevelSwitched",
+        ERROR: "hlsError",
+      };
+      static ErrorTypes = {
+        NETWORK_ERROR: "networkError",
+        MEDIA_ERROR: "mediaError",
+      };
+      static isSupported() {
+        return true;
+      }
+      constructor(cfg) {
+        this.cfg = cfg;
+        this.handlers = new Map();
+        this.levels = [
+          { height: 720, width: 1280, frameRate: 60, bitrate: 4800000 },
+          { height: 720, width: 1280, frameRate: 30, bitrate: 2000000 },
+        ];
+        this.currentLevel = 0;
+        this.nextLevel = -1;
+        this.loadedSrc = "";
+        this.detached = false;
+        this.destroyed = false;
+        this.startLoadCalls = 0;
+        instances.push(this);
+      }
+      on(ev, fn) {
+        this.handlers.set(ev, fn);
+      }
+      emit(ev, data) {
+        const fn = this.handlers.get(ev);
+        if (fn) fn(ev, data);
+      }
+      loadSource(url) {
+        this.loadedSrc = url;
+      }
+      attachMedia(el) {
+        this.media = el;
+      }
+      startLoad() {
+        this.startLoadCalls += 1;
+      }
+      recoverMediaError() {}
+      detachMedia() {
+        this.detached = true;
+      }
+      destroy() {
+        this.destroyed = true;
+      }
+    }
+
+    const makeMockVideo = () => {
+      const attrs = new Map();
+      return {
+        attrs,
+        pausedCount: 0,
+        loadCount: 0,
+        pause() { this.pausedCount += 1; },
+        load() { this.loadCount += 1; },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        removeAttribute(k) { attrs.delete(k); },
+      };
+    };
+
+    const mockVideo = makeMockVideo();
+    let lastSwitched = null;
+    let fallbackReason = "";
+    const ctrl = createArenaVideoController({
+      videoEl: mockVideo,
+      HlsCtor: MockHls,
+      onLevelSwitched: (ev) => { lastSwitched = ev; },
+      onFallbackMp4: (ev) => { fallbackReason = ev.reason; },
+    });
+
+    const r1 = ctrl.attachSource({
+      hlsUrl: "https://media.arena.rekart.racing/public/replays/r1/hls/primary/0123456789abcdef/master.m3u8",
+      mp4Url: "https://media.arena.rekart.racing/public/replays/r1/v1.mp4",
+    });
+    assert.equal(r1.mode, "hls");
+    assert.equal(instances.length, 1);
+    assert.equal(instances[0].cfg.capLevelToPlayerSize, false, "must allow 720p60 even inside narrower modal width");
+    instances[0].emit(MockHls.Events.MANIFEST_PARSED, {});
+    instances[0].emit(MockHls.Events.LEVEL_SWITCHED, { level: 0 });
+    assert.equal(ctrl.getState().activeLevelLabel, "720p60");
+    assert.equal(mockVideo.getAttribute("data-hls-active-level"), "720p60");
+
+    // Manual switch to 720p30 (index 1) -> uses smooth hls.nextLevel = 1
+    assert.equal(ctrl.setQuality(1), true);
+    assert.equal(instances[0].nextLevel, 1);
+    instances[0].emit(MockHls.Events.LEVEL_SWITCHED, { level: 1 });
+    assert.equal(lastSwitched.levelLabel, "720p30");
+    assert.equal(lastSwitched.isAuto, false);
+
+    // Back to Auto -> hls.nextLevel = -1
+    assert.equal(ctrl.setQuality("auto"), true);
+    assert.equal(instances[0].nextLevel, -1);
+    assert.equal(lastSwitched.isAuto, true);
+
+    // Battle camera switch -> strictly detaches & destroys old Hls instance before mounting chase angle
+    ctrl.attachSource({
+      hlsUrl: "https://media.arena.rekart.racing/public/replays/r1/hls/chase/fedcba9876543210/master.m3u8",
+      mp4Url: "https://media.arena.rekart.racing/public/replays/r1/v1_chase.mp4",
+    });
+    assert.equal(instances[0].detached, true);
+    assert.equal(instances[0].destroyed, true);
+    assert.equal(instances.length, 2);
+
+    // Fatal network error: 1 retry then smooth MP4 fallback
+    instances[1].emit(MockHls.Events.ERROR, { fatal: true, type: MockHls.ErrorTypes.NETWORK_ERROR, details: "fragLoadError" });
+    assert.equal(instances[1].startLoadCalls, 1);
+    assert.equal(ctrl.getState().mode, "hls");
+    instances[1].emit(MockHls.Events.ERROR, { fatal: true, type: MockHls.ErrorTypes.NETWORK_ERROR, details: "manifestLoadError" });
+    assert.equal(ctrl.getState().mode, "mp4");
+    assert.equal(fallbackReason, "manifestLoadError");
+    assert.equal(mockVideo.getAttribute("src"), "https://media.arena.rekart.racing/public/replays/r1/v1_chase.mp4");
+    assert.equal(instances[1].destroyed, true);
+
+    // Legacy replay without hlsUrl -> direct MP4 mode without creating Hls instance
+    const prevCount = instances.length;
+    const rLegacy = ctrl.attachSource({
+      hlsUrl: "",
+      mp4Url: "https://media.arena.rekart.racing/public/replays/old/old.mp4",
+    });
+    assert.equal(rLegacy.mode, "mp4");
+    assert.equal(instances.length, prevCount);
+    ctrl.destroy();
+
+    // 3. Portal HTML rendering with HLS + Battle dual-camera + R2 introMediaBaseUrl across zh/en/ko
+    for (const [locale, autoLabel] of [["zh", "自动"], ["en", "Auto"], ["ko", "자동"]]) {
+      const battleHlsHtml = renderViewHtml("replays", {
+        locale,
+        replayModalOpen: true,
+        replayModalBoard: "battle_single",
+        selectedReplayId: "rpl_btl_hls_demo",
+        replaysItems: [
+          {
+            replayId: "rpl_btl_hls_demo",
+            board: "battle_single",
+            trackId: "village_R01",
+            team: "DemoAI",
+            finishTimeMs: 95120,
+            videoUrl: "https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/primary.mp4",
+            videoChaseUrl: "https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/chase.mp4",
+            hlsUrl: "https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/hls/primary/0123456789abcdef/master.m3u8",
+            hlsChaseUrl: "https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/hls/chase/fedcba9876543210/master.m3u8",
+            posterUrl: "https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/poster.jpg",
+          },
+        ],
+      });
+      assert.ok(battleHlsHtml.includes('<select') && battleHlsHtml.includes('id="replayQualitySwitch"'), `${locale}: HLS modal must render compact <select id="replayQualitySwitch">`);
+      assert.ok(battleHlsHtml.includes(`value="auto" selected>${autoLabel}</option>`), `${locale}: quality selector must render localized auto option`);
+      assert.ok(battleHlsHtml.includes('data-hls-src="https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/hls/chase/fedcba9876543210/master.m3u8"'));
+      assert.ok(battleHlsHtml.includes('data-replay-hls-src="https://media.arena.rekart.racing/public/replays/rpl_btl_hls_demo/hls/primary/0123456789abcdef/master.m3u8"'));
+
+      // Legacy replay without hlsUrl must NOT render #replayQualitySwitch
+      const legacyHtml = renderViewHtml("replays", {
+        locale,
+        replayModalOpen: true,
+        selectedReplayId: "rpl_legacy_only",
+        replaysItems: [
+          {
+            replayId: "rpl_legacy_only",
+            board: "single_tt",
+            trackId: "village_R01",
+            team: "LegacyBot",
+            finishTimeMs: 99000,
+            videoUrl: "https://media.arena.rekart.racing/public/replays/rpl_legacy_only/v.mp4",
+          },
+        ],
+      });
+      assert.equal(legacyHtml.includes('id="replayQualitySwitch"'), false, `${locale}: non-HLS replay must hide quality switcher`);
+      assert.ok(legacyHtml.includes('src="https://media.arena.rekart.racing/public/replays/rpl_legacy_only/v.mp4"'));
+
+      // Homepage intro with R2 introMediaBaseUrl uses HLS + R2 MP4 fallback + R2 poster
+      const introCfg = resolveSiteConfig({
+        REKART_ARENA_INTRO_MEDIA_BASE_URL: "https://media.arena.rekart.racing/public/intro/0123456789abcdef",
+      });
+      const homeR2Html = renderViewHtml("overview", { locale, siteConfig: introCfg });
+      assert.ok(homeR2Html.includes(`data-hls-src="https://media.arena.rekart.racing/public/intro/0123456789abcdef/arena-intro-${locale}/master.m3u8"`));
+      assert.ok(homeR2Html.includes(`data-mp4-src="https://media.arena.rekart.racing/public/intro/0123456789abcdef/arena-intro-${locale}.mp4"`));
+      assert.ok(homeR2Html.includes(`poster="https://media.arena.rekart.racing/public/intro/0123456789abcdef/arena-intro-${locale}-poster.jpg"`));
+      assert.ok(homeR2Html.includes('id="homeQualitySwitch"'));
+    }
+
+    // 4. Static bundle includes full hls.min.js (with AudioStreamController/AudioTrackController for demuxed EXT-X-MEDIA audio!) & hls-player.js
+    assert.ok(PORTAL_STATIC_FILES.includes("hls.min.js"));
+    assert.ok(PORTAL_STATIC_FILES.includes("hls-player.js"));
+    const indexSrc = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+    assert.ok(indexSrc.includes('<script src="./hls.min.js" defer></script>'));
+
+    const vm = await import("node:vm");
+    const hlsBundleCode = fs.readFileSync(path.join(__dirname, "hls.min.js"), "utf8");
+    const hlsSandbox = { window: {}, self: {}, navigator: { userAgent: "" }, console };
+    hlsSandbox.window = hlsSandbox;
+    hlsSandbox.self = hlsSandbox;
+    hlsSandbox.globalThis = hlsSandbox;
+    vm.runInNewContext(hlsBundleCode, hlsSandbox);
+    assert.equal(
+      typeof hlsSandbox.Hls?.DefaultConfig?.audioStreamController,
+      "function",
+      "vendored hls.min.js must include AudioStreamController for shared EXT-X-MEDIA AAC audio",
+    );
+    assert.equal(
+      typeof hlsSandbox.Hls?.DefaultConfig?.audioTrackController,
+      "function",
+      "vendored hls.min.js must include AudioTrackController for shared EXT-X-MEDIA AAC audio",
+    );
+
+    // 5. lazyLoad: true (homepage preload="metadata") uses autoStartLoad: false until play event
+    const listeners = new Map();
+    const lazyVideo = {
+      ...makeMockVideo(),
+      addEventListener(ev, fn) { listeners.set(ev, fn); },
+      removeEventListener(ev) { listeners.delete(ev); },
+    };
+    const lazyCtrl = createArenaVideoController({
+      videoEl: lazyVideo,
+      HlsCtor: MockHls,
+      lazyLoad: true,
+    });
+    lazyCtrl.attachSource({
+      hlsUrl: "https://media.arena.rekart.racing/public/intro/0123456789abcdef/arena-intro-zh/master.m3u8",
+      mp4Url: "https://media.arena.rekart.racing/public/intro/0123456789abcdef/arena-intro-zh.mp4",
+    });
+    const lazyInst = instances[instances.length - 1];
+    assert.equal(lazyInst.cfg.autoStartLoad, false, "lazyLoad controller must disable eager segment fetching");
+    assert.equal(lazyInst.startLoadCalls, 0);
+    assert.equal(typeof listeners.get("play"), "function");
+    listeners.get("play")();
+    assert.equal(lazyInst.startLoadCalls, 1, "play event must trigger lazy startLoad() once");
+    lazyCtrl.destroy();
+  });
+
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);
 }
 

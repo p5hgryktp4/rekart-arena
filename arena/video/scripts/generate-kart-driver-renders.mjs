@@ -10,8 +10,8 @@
  *   - Resolves deterministic per-entrant `(driverId, officialColorId)` via
  *     `applyArenaAppearancesToKsvxDoc` (`WebClient/public/play/arena-appearance.js`) so the
  *     rendered lineup cards match the recorded WebClient Replay Theater cars 1:1.
- *   - Renders transparent-background showroom PNG portraits (`760x460`) with exact alpha-bbox
- *     auto-framing so both the seated character and full kart body fill the showcase stage cleanly.
+ *   - Renders transparent-background showroom PNG portraits (`600x600`) with tight alpha-bbox
+ *     auto-framing so both the seated character and full kart body fill portrait & square poster cards cleanly.
  */
 
 import { spawn } from "node:child_process";
@@ -35,8 +35,8 @@ const REPO_ROOT = path.resolve(VIDEO_ROOT, "..", "..");
 const WEBCLIENT_DIR = path.join(REPO_ROOT, "WebClient");
 const DEFAULT_RENDERS_DIR = path.join(VIDEO_ROOT, "public", "renders", "rigs");
 
-export const RIG_RENDER_WIDTH = 760;
-export const RIG_RENDER_HEIGHT = 460;
+export const RIG_RENDER_WIDTH = 600;
+export const RIG_RENDER_HEIGHT = 600;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -224,6 +224,41 @@ export function resolveArenaNameplateColors({ driverId, officialColorId }) {
   return { nameColorHex: hex, nameStrokeHex: strokeHex };
 }
 
+let cachedClassicDriverIds = undefined;
+function loadCasOrLocalClassicDriverIds() {
+  if (cachedClassicDriverIds !== undefined) return cachedClassicDriverIds;
+  const candidates = [
+    path.join(WEBCLIENT_DIR, "public", "assets", "catalog-metadata.json"),
+  ];
+  const store = resolveAssetStoreEnv();
+  if (store) {
+    const packRoot = path.join(store, "packs", "assets-data-json");
+    if (fs.existsSync(packRoot)) {
+      for (const sub of fs.readdirSync(packRoot)) {
+        const p = path.join(packRoot, sub, "catalog-metadata.json");
+        if (fs.existsSync(p)) candidates.push(p);
+      }
+    }
+  }
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (Array.isArray(raw?.classicDriverIds) && raw.classicDriverIds.length > 0) {
+        const clean = [...new Set(raw.classicDriverIds.map((id) => String(id || "").trim()).filter(Boolean))];
+        if (clean.length > 0) {
+          cachedClassicDriverIds = clean;
+          return cachedClassicDriverIds;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  cachedClassicDriverIds = null;
+  return null;
+}
+
 /**
  * Stamp authoritative `(driverId, officialColorId)` onto a real parsed `.ksvx` doc
  * using the exact same `applyArenaAppearancesToKsvxDoc` + local catalog path as
@@ -241,8 +276,10 @@ export function resolveKsvxDocAppearances(doc) {
       resolveLinkedDriver = (kartId) => lookupLockedKartLinkedDriverId(linksDoc, kartId);
     }
   }
+  const driverPool = catalog.mainDriverPool || loadCasOrLocalClassicDriverIds();
   return applyArenaAppearancesToKsvxDoc(doc, {
     seed: String(doc.replayId || ""),
+    driverPool,
     resolveLinkedDriver,
     allowedDriverIds: catalog.allowedDriverIds,
     allowedColorIds: catalog.allowedColorIds,
@@ -267,6 +304,7 @@ export function enrichRacersWithArenaAppearances(
       resolveLinkedDriver = (kartId) => lookupLockedKartLinkedDriverId(linksDoc, kartId);
     }
   }
+  const driverPool = catalog.mainDriverPool || loadCasOrLocalClassicDriverIds();
 
   const syntheticDoc = {
     trackId: trackId || "village_R01",
@@ -284,6 +322,7 @@ export function enrichRacersWithArenaAppearances(
 
   const stampedDoc = applyArenaAppearancesToKsvxDoc(syntheticDoc, {
     ...(seed ? { seed } : {}),
+    driverPool,
     resolveLinkedDriver,
     allowedDriverIds: catalog.allowedDriverIds,
     allowedColorIds: catalog.allowedColorIds,
@@ -478,7 +517,7 @@ async function launchHeadlessWebGlBrowser() {
         "--no-default-browser-check",
         "--disable-extensions",
         "--disable-background-timer-throttling",
-        "--window-size=1024,720",
+        "--window-size=1024,1024",
         "--force-device-scale-factor=1",
         "--hide-scrollbars",
       ];
@@ -620,7 +659,7 @@ const STUDIO_HTML = `<!doctype html>
   </script>
 </head>
 <body style="margin:0;background:transparent;overflow:hidden;">
-  <div id="stageHost" style="width:960px;height:640px;"></div>
+  <div id="stageHost" style="width:900px;height:900px;"></div>
   <script type="module">
     import * as THREE from "three";
     import * as assetsMod from "./engine/assets.js";
@@ -635,8 +674,8 @@ const STUDIO_HTML = `<!doctype html>
         mirrorProjection: true,
       });
       stage.mount(host, {
-        width: 960,
-        height: 640,
+        width: 900,
+        height: 900,
         pixelRatio: 1,
         antialias: true,
       });
@@ -909,8 +948,8 @@ export async function ensureKartDriverRenders(
 
           // Classic 3/4 front-quarter studio portrait angle (shows kart body/wheels + seated character face)
           const cam = stage.camera;
-          const W = 960;
-          const H = 640;
+          const W = 900;
+          const H = 900;
           const fovDeg = 29;
           const yaw = 0.56;
           const pitch = 0.22;
@@ -918,7 +957,7 @@ export async function ensureKartDriverRenders(
           const halfV = ((fovDeg * Math.PI) / 180) * 0.5;
           const minHalfFov = Math.min(halfV, Math.atan(Math.tan(halfV) * aspect));
           const radius = Math.max(0.9, sphere.radius || 1.35);
-          const dist = Math.max(2.6, radius / (Math.sin(minHalfFov) * 0.78));
+          const dist = Math.max(2.4, radius / (Math.sin(minHalfFov) * 0.76));
 
           cam.fov = fovDeg;
           cam.aspect = aspect;
@@ -943,7 +982,7 @@ export async function ensureKartDriverRenders(
           stage.renderer.clear(true, true, true);
           stage.renderer.render(stage.scene, cam);
 
-          // Extract exact non-transparent pixel bbox & normalize onto 760x460 output PNG
+          // Extract exact non-transparent pixel bbox & normalize onto tight 600x600 output PNG
           const rawCanvas = document.createElement("canvas");
           rawCanvas.width = W;
           rawCanvas.height = H;
@@ -974,11 +1013,11 @@ export async function ensureKartDriverRenders(
             throw new Error("Expected transparent corners (alpha=0), got " + img[3]);
           }
 
-          // Expand crop slightly by 8px to preserve soft contact shadow edge
-          const cropX0 = Math.max(0, minX - 10);
-          const cropY0 = Math.max(0, minY - 8);
-          const cropX1 = Math.min(W - 1, maxX + 10);
-          const cropY1 = Math.min(H - 1, maxY + 10);
+          // Keep tight 4px anti-aliasing bleed margin around solid subject bbox (eliminates horizontal void)
+          const cropX0 = Math.max(0, minX - 4);
+          const cropY0 = Math.max(0, minY - 4);
+          const cropX1 = Math.min(W - 1, maxX + 4);
+          const cropY1 = Math.min(H - 1, maxY + 4);
           const cropW = cropX1 - cropX0 + 1;
           const cropH = cropY1 - cropY0 + 1;
 
@@ -989,9 +1028,9 @@ export async function ensureKartDriverRenders(
           outCtx.imageSmoothingEnabled = true;
           outCtx.imageSmoothingQuality = "high";
 
-          const padX = Math.round(spec.outW * 0.035);
-          const padTop = Math.round(spec.outH * 0.03);
-          const padBottom = Math.round(spec.outH * 0.035);
+          const padX = Math.round(spec.outW * 0.015);
+          const padTop = Math.round(spec.outH * 0.015);
+          const padBottom = Math.round(spec.outH * 0.02);
           const availW = spec.outW - padX * 2;
           const availH = spec.outH - padTop - padBottom;
           const scale = Math.min(availW / cropW, availH / cropH);
@@ -1059,6 +1098,117 @@ export async function ensureKartDriverRenders(
   }));
 }
 
+function pushRigCandidate(out, item) {
+  if (!item || typeof item !== "object") return;
+  if (item.kartId || item.driverId || item.rigImageSrc) {
+    out.push(item);
+  }
+}
+
+/**
+ * Collect every 3D rig specification referenced by single-match opener / poster props
+ * (`racers` + optional `tournamentGroups[].members`).
+ */
+export function collectRigSpecsFromOpenerProps(openerProps) {
+  const out = [];
+  if (!openerProps || typeof openerProps !== "object") return out;
+  if (openerProps.racer && typeof openerProps.racer === "object") {
+    pushRigCandidate(out, openerProps.racer);
+  }
+  if (Array.isArray(openerProps.racers)) {
+    for (const r of openerProps.racers) pushRigCandidate(out, r);
+  }
+  if (Array.isArray(openerProps.tournamentGroups)) {
+    for (const grp of openerProps.tournamentGroups) {
+      if (Array.isArray(grp?.members)) {
+        for (const m of grp.members) pushRigCandidate(out, m);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Collect every 3D rig specification referenced anywhere in a tournament plan
+ * (`posterProps` + every chapter's `racers`, `standings`, `topSeeds`, `groups[].members`, `finalistSlots`).
+ */
+export function collectRigSpecsFromTournamentPlan(plan) {
+  const out = [];
+  if (!plan || typeof plan !== "object") return out;
+  out.push(...collectRigSpecsFromOpenerProps(plan.posterProps));
+  if (Array.isArray(plan.chapters)) {
+    for (const ch of plan.chapters) {
+      const p = ch?.props;
+      if (!p || typeof p !== "object") continue;
+      if (Array.isArray(p.racers)) {
+        for (const r of p.racers) pushRigCandidate(out, r);
+      }
+      if (Array.isArray(p.standings)) {
+        for (const s of p.standings) pushRigCandidate(out, s);
+      }
+      if (Array.isArray(p.topSeeds)) {
+        for (const s of p.topSeeds) pushRigCandidate(out, s);
+      }
+      if (Array.isArray(p.groups)) {
+        for (const grp of p.groups) {
+          if (Array.isArray(grp?.members)) {
+            for (const m of grp.members) pushRigCandidate(out, m);
+          }
+        }
+      }
+      if (Array.isArray(p.finalistSlots)) {
+        for (const slot of p.finalistSlots) {
+          if (slot?.locked) pushRigCandidate(out, slot);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Pre-bundle fail-closed verification gate: asserts every item's `rigImageSrc`
+ * resolves to a valid `600x600` PNG (`>= 8000` bytes) inside `arena/video/public/`.
+ */
+export function assertRigRenderAssetsReady(
+  rigItems = [],
+  { publicDir = path.join(VIDEO_ROOT, "public"), requireNonEmpty = true } = {}
+) {
+  const items = Array.isArray(rigItems) ? rigItems.filter(Boolean) : [];
+  if (requireNonEmpty && items.length === 0) {
+    throw new Error("assertRigRenderAssetsReady: expected at least 1 3D rig item, got 0");
+  }
+  const verified = new Set();
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    const rel = String(item.rigImageSrc || "").trim().replace(/^\/+/, "");
+    if (!rel) {
+      const fallbackRel = rigRenderRelPath({
+        kartId: item.kartId || "demo_kart",
+        driverId: item.driverId || "dao",
+        officialColorId: item.officialColorId || 1,
+      });
+      throw new Error(
+        `assertRigRenderAssetsReady: item[${idx}] (${item.name || item.kartId || "unknown"}) is missing rigImageSrc (expected e.g. ${fallbackRel})`
+      );
+    }
+    if (verified.has(rel)) continue;
+    const absPath = path.join(publicDir, rel);
+    if (!fs.existsSync(absPath)) {
+      throw new Error(`assertRigRenderAssetsReady: missing 3D rig PNG on disk: ${absPath}`);
+    }
+    if (!isValidCachedRender(absPath)) {
+      const dims = readPngDimensions(absPath);
+      const sz = fs.statSync(absPath).size;
+      throw new Error(
+        `assertRigRenderAssetsReady: invalid 3D rig PNG ${absPath} (size=${sz}B, dims=${dims ? `${dims.width}x${dims.height}` : "invalid"}, expected ${RIG_RENDER_WIDTH}x${RIG_RENDER_HEIGHT} >= 8000B)`
+      );
+    }
+    verified.add(rel);
+  }
+  return Array.from(verified);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const args = process.argv.slice(2);
   const force = args.includes("--force");
@@ -1084,11 +1234,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
         )
       );
       const plan = buildP5TournamentPlan(preset32, { style: "arena" });
-      for (const ch of plan.chapters) {
-        if (ch.kind === "remotion" && Array.isArray(ch.props?.racers)) {
-          specs.push(...ch.props.racers);
-        }
-      }
+      specs.push(...collectRigSpecsFromTournamentPlan(plan));
       return ensureKartDriverRenders(specs, { force });
     }).then((res) => {
       console.log(`[RIG STUDIO DONE] ${res.length} portrait(s) ready.`);

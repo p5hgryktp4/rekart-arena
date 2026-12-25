@@ -233,7 +233,49 @@ export const KSVX_LIMITS = Object.freeze({
   validTimingModes: Object.freeze(["fixed", "variable"]),
   validCoordinateSpaces: Object.freeze(["web-track", "raw-ksv", "native"]),
   validCoordinateFrames: Object.freeze(["native", "web-mirrored"]),
+  validTransformGateModes: Object.freeze(["default", "legacy_4state"]),
 });
+
+/**
+ * Resolve optional deterministic transform gating rule stored in `.ksvx`
+ * header metadata (`doc.transformGateMode`, `doc.meta.transformGateMode`, or
+ * `doc.meta.rules.transformGateMode`). Returns `"default"` when omitted,
+ * `"legacy_4state"` when selected, or `null` when invalid/conflicting.
+ */
+export function resolveKsvxTransformGateMode(doc, { strict = false } = {}) {
+  if (!doc || typeof doc !== "object") {
+    return strict ? null : "default";
+  }
+  const candidates = [];
+  if (doc.transformGateMode !== undefined && doc.transformGateMode !== null) {
+    candidates.push(doc.transformGateMode);
+  }
+  if (doc.meta && typeof doc.meta === "object" && !Array.isArray(doc.meta)) {
+    if (doc.meta.transformGateMode !== undefined && doc.meta.transformGateMode !== null) {
+      candidates.push(doc.meta.transformGateMode);
+    }
+    if (
+      doc.meta.rules &&
+      typeof doc.meta.rules === "object" &&
+      !Array.isArray(doc.meta.rules) &&
+      doc.meta.rules.transformGateMode !== undefined &&
+      doc.meta.rules.transformGateMode !== null
+    ) {
+      candidates.push(doc.meta.rules.transformGateMode);
+    }
+  }
+  if (candidates.length === 0) return "default";
+  let resolved = null;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const raw = candidates[i];
+    if (typeof raw !== "string") return null;
+    const clean = raw.trim().toLowerCase();
+    if (!KSVX_LIMITS.validTransformGateModes.includes(clean)) return null;
+    if (resolved !== null && resolved !== clean) return null;
+    resolved = clean;
+  }
+  return resolved || "default";
+}
 
 const KSVX_CAR_PALETTE = Object.freeze([
   "#3b82f6",
@@ -661,6 +703,14 @@ export function validateKsvxDoc(raw) {
       if (typeof car.driverId === "string" && car.driverId.trim()) {
         normCar.driverId = car.driverId.trim().slice(0, 80);
       }
+      if (
+        car.driverSource === "kart-link" ||
+        car.driverSource === "preference" ||
+        car.driverSource === "team-hash" ||
+        car.driverSource === "match-dedup"
+      ) {
+        normCar.driverSource = car.driverSource;
+      }
       if (Number.isInteger(car.officialColorId) && car.officialColorId >= 0) {
         normCar.officialColorId = car.officialColorId;
       }
@@ -811,6 +861,33 @@ export function validateKsvxDoc(raw) {
     sampleRateHz = null;
   }
 
+  const normalizedMeta =
+    raw.meta && typeof raw.meta === "object" && !Array.isArray(raw.meta)
+      ? { ...raw.meta }
+      : {};
+  const hasExplicitTransformGate =
+    (raw.transformGateMode !== undefined && raw.transformGateMode !== null) ||
+    (normalizedMeta.transformGateMode !== undefined && normalizedMeta.transformGateMode !== null) ||
+    (normalizedMeta.rules &&
+      typeof normalizedMeta.rules === "object" &&
+      !Array.isArray(normalizedMeta.rules) &&
+      normalizedMeta.rules.transformGateMode !== undefined &&
+      normalizedMeta.rules.transformGateMode !== null);
+  if (hasExplicitTransformGate) {
+    const resolvedGate = resolveKsvxTransformGateMode(raw, { strict: true });
+    if (!resolvedGate) {
+      return {
+        ok: false,
+        errors: [
+          `Invalid or conflicting transformGateMode (expected one of: ${KSVX_LIMITS.validTransformGateModes.join(", ")})`,
+        ],
+        warnings,
+        normalized: null,
+      };
+    }
+    normalizedMeta.transformGateMode = resolvedGate;
+  }
+
   const normalized = {
     schema: normalizedSchema,
     replayId:
@@ -839,10 +916,7 @@ export function validateKsvxDoc(raw) {
     transform: normalizedTransform,
     frameFields: [...KSVX_FRAME_FIELDS],
     cars: normalizedCars,
-    meta:
-      raw.meta && typeof raw.meta === "object" && !Array.isArray(raw.meta)
-        ? { ...raw.meta }
-        : {},
+    meta: normalizedMeta,
   };
 
   return { ok: true, errors: [], warnings, normalized };

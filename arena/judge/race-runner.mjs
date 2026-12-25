@@ -607,6 +607,7 @@ export function buildKsvxDocFromCarStates({
       label: c.racerId || c.label || c.teamId || `car_${idx}`,
       kartId: c.kartId || "demo_kart",
       driverId: c.driverId,
+      driverSource: c.driverSource,
       preferredDriverId: c.preferredDriverId,
       officialColorId: c.officialColorId,
       preferredColorId: c.preferredColorId,
@@ -614,6 +615,7 @@ export function buildKsvxDocFromCarStates({
     {
       mode: mode === "battle" || playable.length > 1 ? "battle" : "tt",
       seed: `${runId}:${trackId}`,
+      driverPool: resolveOptionalMainDriverPool(),
       resolveLinkedDriver: resolveOptionalLinkedDriver,
     }
   );
@@ -734,6 +736,7 @@ export function buildKsvxDocFromCarStates({
       team: String(c.teamId || c.racerId || `team_${idx}`).slice(0, 64),
       kartId: String(c.kartId || "demo_kart").slice(0, 80),
       driverId: app.driverId,
+      driverSource: app.driverSource,
       officialColorId: app.officialColorId,
       color: KSVX_CAR_PALETTE[idx % KSVX_CAR_PALETTE.length],
       finished: Boolean(c.finished),
@@ -1254,6 +1257,28 @@ function resolveOptionalLinkedDriver(kartId) {
   return lookupLockedKartLinkedDriverId(cachedOptionalKartLinks, kartId);
 }
 
+let cachedOptionalMainDriverPool = undefined;
+function resolveOptionalMainDriverPool() {
+  if (cachedOptionalMainDriverPool !== undefined) return cachedOptionalMainDriverPool;
+  try {
+    const metaPath = path.resolve(__dirname, "..", "..", "WebClient", "public", "assets", "catalog-metadata.json");
+    if (fs.existsSync(metaPath)) {
+      const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      if (Array.isArray(raw?.classicDriverIds)) {
+        const clean = [...new Set(raw.classicDriverIds.map((id) => String(id || "").trim()).filter(Boolean))];
+        if (clean.length > 0) {
+          cachedOptionalMainDriverPool = clean;
+          return cachedOptionalMainDriverPool;
+        }
+      }
+    }
+  } catch {
+    // Optional local catalog metadata; falls back to ARENA_OFFICIAL_DRIVER_POOL.
+  }
+  cachedOptionalMainDriverPool = null;
+  return null;
+}
+
 function resolveRacerDualBoostAuto(racer) {
   if (!racer || typeof racer !== "object") return null;
   if (typeof racer.dualBoostAuto === "boolean") {
@@ -1615,6 +1640,7 @@ export async function runBattleMatch({
     {
       mode: racers.length > 1 ? "battle" : "tt",
       seed: `${runId}:${activeTrackIdStr}`,
+      driverPool: resolveOptionalMainDriverPool(),
       resolveLinkedDriver: resolveOptionalLinkedDriver,
     }
   );
@@ -1714,6 +1740,7 @@ export async function runBattleMatch({
         teamId: String(r.teamId || r.racerId || `team_${i}`),
         kartId: String(r.kartId || (r.kart && r.kart.id) || (kart && kart.id) || "demo_kart"),
         driverId: matchAppearances[i].driverId,
+        driverSource: matchAppearances[i].driverSource,
         officialColorId: matchAppearances[i].officialColorId,
         decisionStepDtMs,
         decisionStride,
@@ -2363,6 +2390,7 @@ export async function runTasReplayTrack({
         officialColorId: racer.preferredColorId ?? racer.officialColorId,
       },
       {
+        driverPool: resolveOptionalMainDriverPool(),
         resolveLinkedDriver: resolveOptionalLinkedDriver,
       }
     );
@@ -2413,6 +2441,7 @@ export async function runTasReplayTrack({
             teamId: String(racer.teamId || racer.racerId || "ReKart_TAS"),
             kartId: resolvedTasKartId,
             driverId: tasAppearance.driverId,
+            driverSource: tasAppearance.driverSource,
             officialColorId: tasAppearance.officialColorId,
             kartMeta: kart || null,
             finished,

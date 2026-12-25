@@ -571,7 +571,15 @@ export const ArenaAct2FormatRules: React.FC<{
   format: P5FormatInfo;
   event: P5EventInfo;
   progressNodes?: P5TournamentProgressNode[];
-}> = ({ format, event, progressNodes }) => {
+  hideDateChip?: boolean;
+  sectionCode?: string;
+}> = ({
+  format,
+  event,
+  progressNodes,
+  hideDateChip = false,
+  sectionCode = "02",
+}) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -624,6 +632,7 @@ export const ArenaAct2FormatRules: React.FC<{
         event={event}
         stageBadge={format.boardBadge}
         progressNodes={progressNodes}
+        hideDateChip={hideDateChip}
       />
 
       {/* Left Full-Height Intro Card (`x = 52..526`, `width = 474`, `y = 112..1044`) */}
@@ -663,7 +672,7 @@ export const ArenaAct2FormatRules: React.FC<{
               marginBottom: 24,
             }}
           >
-            02 // {format.subheading}
+            {sectionCode} // {format.subheading}
           </div>
 
           {/* Neat 2x2 Layout for 4-char Chinese Heading ("赛制" / "法则") */}

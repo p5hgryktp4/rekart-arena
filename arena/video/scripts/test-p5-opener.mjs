@@ -21,6 +21,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { ARENA_OFFICIAL_DRIVER_POOL } from "../../../WebClient/public/play/arena-appearance.js";
+
+import {
+  DEFAULT_TIME_TRIAL_BROADCAST_PROPS,
+  DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS,
+  computeTimeTrialCoverIntroTimeline,
+  computeTimeTrialRulesOpenerTimeline,
+} from "../src/arena/time-trial-types.ts";
 import {
   DEFAULT_BROADCAST_OUTRO_PROPS,
   DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS,
@@ -42,6 +50,13 @@ import {
   synthesizeArenaCountdownSfx,
 } from "./generate-arena-audio.mjs";
 import {
+  RIG_RENDER_HEIGHT,
+  RIG_RENDER_WIDTH,
+  assertRigRenderAssetsReady,
+  collectRigSpecsFromOpenerProps,
+  collectRigSpecsFromTournamentPlan,
+} from "./generate-kart-driver-renders.mjs";
+import {
   ensureP5AudioAssets,
   synthesizeSlashSfx,
 } from "./generate-p5-audio.mjs";
@@ -54,7 +69,11 @@ import {
   buildBroadcastOutroProps,
   buildP5OpenerProps,
   buildP5OpenerPropsFromKsvx,
+  buildTimeTrialBroadcastPropsFromKsvx,
+  buildTimeTrialRulesOpenerProps,
+  extractTimeTrialTelemetryFromKsvx,
   formatKartDisplayName,
+  resolveTimeTrialBoardLabel,
   resolveTrackMetadata,
 } from "./p5-opener-data.mjs";
 import {
@@ -65,10 +84,13 @@ import {
   parseP5CliArgs,
   probeVideoSpec,
   resolveReusableOutroCachePath,
+  resolveReusableTimeTrialRulesOpenerCachePath,
 } from "./render-p5-opener.mjs";
 import {
   concatTournamentSegments,
+  ensureCachedBroadcastBundle,
   ensureEvergreenBroadcastOutroMp4,
+  ensureEvergreenTimeTrialRulesOpenerMp4,
   packageArenaBattleBroadcast,
   packageArenaTimeTrialBroadcast,
   parseP5TournamentCliArgs,
@@ -77,6 +99,14 @@ import {
   resolveDefaultBattleBroadcastPackager,
   resolveDefaultTimeTrialBroadcastPackager,
 } from "../../replays/render-worker-cli.mjs";
+import {
+  concatVideoSegmentsCanonical,
+  encodeSegmentToCanonicalMp4,
+  isSegmentStreamCopyCompatible,
+  probeVideoStreamSpec,
+  resolveMediaBin,
+} from "../../replays/video-pipeline.mjs";
+import { spawnSync } from "node:child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIDEO_ROOT = path.resolve(__dirname, "..");
@@ -1100,6 +1130,8 @@ async function testAutomatedRenderWorkerPackagers() {
   assert.equal(battlePackager, packageArenaBattleBroadcast);
   assert.equal(ttPackager, packageArenaTimeTrialBroadcast);
   assert.equal(typeof ensureEvergreenBroadcastOutroMp4, "function");
+  assert.equal(typeof ensureEvergreenTimeTrialRulesOpenerMp4, "function");
+  assert.equal(typeof ensureCachedBroadcastBundle, "function");
   assert.equal(typeof concatTournamentSegments, "function");
   assert.equal(typeof probeVideoSpec, "function");
 
@@ -1132,6 +1164,472 @@ async function testAutomatedRenderWorkerPackagers() {
   );
 }
 
+function testPosterAndAdvancement3DRigCompleteness() {
+  // 1. Static source verification: Poster & Advancement components MUST wire 3D `rigImageSrc` + `driverName`
+  const posterSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "src", "arena", "ArenaPosterStill.tsx"),
+    "utf8"
+  );
+  assert.ok(
+    posterSrc.includes("resolveAssetSrc(r.rigImageSrc)") &&
+      posterSrc.includes("resolveAssetSrc(m.rigImageSrc)"),
+    "ArenaPosterStill.tsx must render 3D rigImageSrc in both 1..8 cards and 9..32 group cells"
+  );
+  assert.ok(
+    posterSrc.includes("r.driverName") && posterSrc.includes("ArenaTierPill"),
+    "ArenaPosterStill.tsx must render driverName pills and official ArenaTierPill"
+  );
+
+  const advSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "src", "arena", "ArenaTournamentAdvancement.tsx"),
+    "utf8"
+  );
+  assert.ok(
+    advSrc.includes("resolveAssetSrc(row.rigImageSrc)") &&
+      advSrc.includes("resolveAssetSrc(slot.rigImageSrc)") &&
+      advSrc.includes("row.driverName"),
+    "ArenaTournamentAdvancement.tsx must render 3D rigImageSrc and driverName in standings & finalist slots"
+  );
+
+  // 2. CLI/packager verification: `--poster-only` must NEVER skip `ensureKartDriverRenders` or `assertRigRenderAssetsReady`
+  const openerCliSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "scripts", "render-p5-opener.mjs"),
+    "utf8"
+  );
+  const tourneyCliSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "scripts", "render-p5-tournament.mjs"),
+    "utf8"
+  );
+  assert.ok(
+    !openerCliSrc.includes("isArena && !args.posterOnly"),
+    "render-p5-opener.mjs must not skip ensureKartDriverRenders when --poster-only is set"
+  );
+  assert.ok(
+    !tourneyCliSrc.includes("isArena && !args.posterOnly"),
+    "render-p5-tournament.mjs must not skip ensureKartDriverRenders when --poster-only is set"
+  );
+  assert.ok(
+    openerCliSrc.includes("assertRigRenderAssetsReady") &&
+      tourneyCliSrc.includes("assertRigRenderAssetsReady"),
+    "Both opener and tournament renderers must enforce assertRigRenderAssetsReady before bundle()"
+  );
+
+  // 3. Data propagation & rig spec collector verification across 8-car and 32-car presets
+  const preset8 = JSON.parse(
+    fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-battle-8car.zh.json"), "utf8")
+  );
+  const opener8 = buildP5OpenerProps(preset8, { style: "arena" });
+  const specs8 = collectRigSpecsFromOpenerProps(opener8);
+  assert.equal(specs8.length, 8);
+  assert.ok(specs8.every((s) => s.rigImageSrc && s.driverId && s.driverName));
+  const catalogMetaPath = path.resolve(VIDEO_ROOT, "..", "..", "WebClient", "public", "assets", "catalog-metadata.json");
+  const allowedMainDrivers = new Set(
+    fs.existsSync(catalogMetaPath)
+      ? (JSON.parse(fs.readFileSync(catalogMetaPath, "utf8")).classicDriverIds || ARENA_OFFICIAL_DRIVER_POOL)
+      : ARENA_OFFICIAL_DRIVER_POOL
+  );
+  assert.ok(
+    specs8.every((s) => allowedMainDrivers.has(s.driverId)),
+    `Expected all 8 auto-filled battle opener racers to use official main characters, got ${specs8.map((s) => s.driverId).join(",")}`
+  );
+  assert.equal(
+    new Set(specs8.map((s) => s.driverId)).size,
+    Math.min(8, allowedMainDrivers.size),
+    "Expected 8-car battle opener racers to maximize distinct main characters"
+  );
+
+  const preset32 = JSON.parse(
+    fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-tournament-32car.zh.json"), "utf8")
+  );
+  const plan32 = buildP5TournamentPlan(preset32, { style: "arena" });
+  assert.equal(plan32.posterProps.tournamentGroups.length, 4);
+  for (const grp of plan32.posterProps.tournamentGroups) {
+    assert.equal(grp.members.length, 8);
+    assert.ok(
+      grp.members.every((m) => m.rigImageSrc && m.driverId && m.driverName),
+      `Expected 3D rigImageSrc on every member of ${grp.groupTitle}`
+    );
+  }
+  const specs32 = collectRigSpecsFromTournamentPlan(plan32);
+  assert.ok(specs32.length >= 32 && specs32.every((s) => s.rigImageSrc && s.driverName));
+  const uniqueNames32 = new Set(specs32.map((s) => s.name));
+  assert.equal(uniqueNames32.size, 32, "Expected all 32 entrants covered in 32-car tournament rig collector");
+  const posterMemberRigByName = new Map(
+    plan32.posterProps.tournamentGroups.flatMap((g) => g.members.map((m) => [m.name, m.rigImageSrc]))
+  );
+  for (const r of plan32.posterProps.racers) {
+    assert.equal(
+      r.rigImageSrc,
+      posterMemberRigByName.get(r.name),
+      `Expected posterProps.racers[${r.name}] rigImageSrc to match its qualifier group rigImageSrc`
+    );
+  }
+
+  // 4. `assertRigRenderAssetsReady` fail-closed PNG header & dimension validation + tight square portrait ratio
+  assert.equal(RIG_RENDER_WIDTH, 600, "3D rig PNG width must match tight 1:1 studio framing (no horizontal transparent waste)");
+  assert.equal(RIG_RENDER_HEIGHT, 600, "3D rig PNG height must match tight 1:1 studio framing");
+  const tmpPublic = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-rig-gate-test-"));
+  try {
+    const relPath = "renders/rigs/test_kart__dao__c1.png";
+    const absPath = path.join(tmpPublic, relPath);
+    assert.throws(
+      () => assertRigRenderAssetsReady([{ name: "MissingRig", rigImageSrc: relPath }], { publicDir: tmpPublic }),
+      /missing 3D rig PNG on disk/
+    );
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    const validPngHdr = Buffer.alloc(9000);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(validPngHdr, 0);
+    validPngHdr.writeUInt32BE(13, 8);
+    Buffer.from("IHDR").copy(validPngHdr, 12);
+    validPngHdr.writeUInt32BE(RIG_RENDER_WIDTH, 16);
+    validPngHdr.writeUInt32BE(RIG_RENDER_HEIGHT, 20);
+    fs.writeFileSync(absPath, validPngHdr);
+    const checked = assertRigRenderAssetsReady([{ name: "ValidRig", rigImageSrc: relPath }], {
+      publicDir: tmpPublic,
+    });
+    assert.deepEqual(checked, [relPath]);
+
+    validPngHdr.writeUInt32BE(320, 16);
+    fs.writeFileSync(absPath, validPngHdr);
+    assert.throws(
+      () => assertRigRenderAssetsReady([{ name: "WrongSizeRig", rigImageSrc: relPath }], { publicDir: tmpPublic }),
+      /invalid 3D rig PNG/
+    );
+  } finally {
+    fs.rmSync(tmpPublic, { recursive: true, force: true });
+  }
+
+  // 5. End-of-race single odd 8ms `raceover` lock transition must NOT skew a 16ms car to 8ms
+  const framesWithOutlier = [];
+  let mask = 0;
+  for (let i = 0; i < 40; i += 1) {
+    const tMs = i * 8;
+    if (i > 0 && i % 2 === 0) mask = (mask + 1) % 7 + 1;
+    framesWithOutlier.push([tMs, 0, i, 0, mask]);
+  }
+  // Inject 1 single odd-8ms end-of-race lock transition at t=328ms (i=41)
+  framesWithOutlier.push([328, 0, 41, 0, 0]);
+  const outlierDoc = {
+    schema: "ksvx/v1.0",
+    replayId: "cadence_outlier_16ms",
+    mode: "battle",
+    trackId: "village_R01",
+    laps: 2,
+    stepDtMs: 8,
+    frameFields: ["tMs", "x", "y", "z", "mask"],
+    cars: [
+      {
+        carIndex: 0,
+        team: "apenix",
+        label: "apenix_c1",
+        kartId: "whiteknightxun",
+        finished: true,
+        finishMs: 95952,
+        frames: framesWithOutlier,
+      },
+    ],
+  };
+  const outlierOpener = buildP5OpenerPropsFromKsvx(
+    Buffer.from(JSON.stringify(outlierDoc), "utf8"),
+    { locale: "zh", style: "arena" }
+  );
+  assert.equal(
+    outlierOpener.racers[0].stepLabel,
+    "16ms",
+    "Single end-of-race odd 8ms transition must not skew 16ms decision cadence to 8ms"
+  );
+
+  console.log(
+    "  [PASS] Poster & Advancement 3D character+kart preview completeness, --poster-only gate & 16ms outlier resilience"
+  );
+}
+
+function testCanonicalHardwareEncodeAndStreamCopyConcat() {
+  const openerFlags = parseP5CliArgs(["--bitrate", "90", "--encoder", "libx264", "--tmp-dir", "/tmp/rk-test"], { defaultStyle: "arena" });
+  assert.equal(openerFlags.bitrateMbps, 90);
+  assert.equal(openerFlags.encoder, "libx264");
+  assert.equal(openerFlags.tmpDir, path.resolve("/tmp/rk-test"));
+
+  const tourneyFlags = parseP5TournamentCliArgs(["--bitrate", "100", "--encoder", "auto", "--tmp-dir", "/tmp/rk-test2"], { defaultStyle: "arena" });
+  assert.equal(tourneyFlags.bitrateMbps, 100);
+  assert.equal(tourneyFlags.encoder, "auto");
+  assert.equal(tourneyFlags.tmpDir, path.resolve("/tmp/rk-test2"));
+
+  const ffmpegBin = resolveMediaBin("ffmpeg");
+  const ver = spawnSync(ffmpegBin, ["-version"], { encoding: "utf8", timeout: 5000 });
+  if (ver.status !== 0) {
+    console.log("  [SKIP] ffmpeg unavailable; skipping canonical stream-copy concat E2E");
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-concat-e2e-"));
+  try {
+    const rawA = path.join(tmpDir, "raw_a.mp4");
+    const rawB = path.join(tmpDir, "raw_b.mp4");
+    const makeRaw = (out, color, freq) => {
+      const r = spawnSync(
+        ffmpegBin,
+        [
+          "-y", "-hide_banner", "-loglevel", "error",
+          "-f", "lavfi", "-i", `color=c=${color}:s=640x360:r=60:d=0.5`,
+          "-f", "lavfi", "-i", `sine=frequency=${freq}:sample_rate=48000:duration=0.5`,
+          "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-ar", "48000", "-ac", "2",
+          out,
+        ],
+        { encoding: "utf8", timeout: 30_000 },
+      );
+      assert.equal(r.status, 0, `synthetic clip failed: ${r.stderr}`);
+    };
+    makeRaw(rawA, "blue", 440);
+    makeRaw(rawB, "red", 660);
+
+    const canA = path.join(tmpDir, "can_a.mp4");
+    const canB = path.join(tmpDir, "can_b.mp4");
+    const encA = encodeSegmentToCanonicalMp4({
+      inputPath: rawA,
+      outPath: canA,
+      width: 640,
+      height: 360,
+      fps: 60,
+      bitrateMbps: 5,
+      encoder: "auto",
+    });
+    const encB = encodeSegmentToCanonicalMp4({
+      inputPath: rawB,
+      outPath: canB,
+      width: 640,
+      height: 360,
+      fps: 60,
+      bitrateMbps: 5,
+      encoder: encA.encoder,
+    });
+    assert.equal(encA.encoder, encB.encoder);
+
+    const specA = probeVideoStreamSpec(canA);
+    assert.equal(
+      isSegmentStreamCopyCompatible(specA, { width: 640, height: 360, fps: 60, encoder: encA.encoder }),
+      true,
+      `canonical clip must satisfy stream-copy compatibility: ${JSON.stringify(specA)}`,
+    );
+
+    // 1) Two canonical clips -> pure stream-copy with 0 re-encodes
+    const mergedZero = path.join(tmpDir, "merged_zero.mp4");
+    const resZero = concatVideoSegmentsCanonical({
+      segments: [
+        { videoPath: canA, chapterTitle: "Race" },
+        { videoPath: canB, chapterTitle: "Outro" },
+      ],
+      outMp4Path: mergedZero,
+      width: 640,
+      height: 360,
+      fps: 60,
+      bitrateMbps: 5,
+      encoder: "auto",
+      tmpDir,
+    });
+    assert.equal(resZero.mode, "stream-copy");
+    assert.equal(resZero.normalizedCount, 0);
+    const dec0 = spawnSync(ffmpegBin, ["-v", "error", "-i", mergedZero, "-f", "null", "-"], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(dec0.status, 0, `stream-copy merged video decode failed: ${dec0.stderr}`);
+    assert.equal(dec0.stderr.trim(), "", `stream-copy merged video emitted decode errors: ${dec0.stderr}`);
+    const mergedSpec = probeVideoSpec(mergedZero);
+    assert.equal(mergedSpec.width, 640);
+    assert.equal(mergedSpec.height, 360);
+    assert.equal(mergedSpec.fps, 60);
+    assert.equal(mergedSpec.timeBase, "1/15360");
+    assert.ok(mergedSpec.durationSec >= 0.9 && mergedSpec.durationSec <= 1.2, `unexpected duration ${mergedSpec.durationSec}`);
+
+    // 2) One canonical clip + one non-canonical clip -> only the mismatched clip is normalized
+    const mergedMixed = path.join(tmpDir, "merged_mixed.mp4");
+    const resMixed = concatVideoSegmentsCanonical({
+      segments: [
+        { videoPath: canA, chapterTitle: "Race" },
+        { videoPath: rawB, chapterTitle: "RawOutro" },
+      ],
+      outMp4Path: mergedMixed,
+      width: 640,
+      height: 360,
+      fps: 60,
+      bitrateMbps: 5,
+      encoder: "auto",
+      tmpDir,
+    });
+    assert.equal(resMixed.mode, "stream-copy");
+    assert.equal(resMixed.normalizedCount, 1);
+    const dec1 = spawnSync(ffmpegBin, ["-v", "error", "-i", mergedMixed, "-f", "null", "-"], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(dec1.status, 0, `mixed stream-copy merged video decode failed: ${dec1.stderr}`);
+    assert.equal(dec1.stderr.trim(), "", `mixed stream-copy merged video emitted decode errors: ${dec1.stderr}`);
+
+    console.log(
+      `  [PASS] Canonical encode (${encA.encoder}) & lossless stream-copy concat E2E (0 re-encodes when matched, 1 when mixed, 0 decode errors)`
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function testTimeTrialBroadcastPipeline() {
+  // 1. Official board labels resolved from arena/portal/i18n.js across zh/en/ko
+  assert.equal(resolveTimeTrialBoardLabel("single_tt", "zh"), "单图计时");
+  assert.equal(resolveTimeTrialBoardLabel("hard_tt", "zh"), "困难 19 图");
+  assert.equal(resolveTimeTrialBoardLabel("all_tt", "zh"), "全图 141 图");
+  assert.equal(resolveTimeTrialBoardLabel("hard_tt", "en"), "Hard 19");
+  assert.equal(resolveTimeTrialBoardLabel("hard_tt", "ko"), "고난도 19");
+
+  // 2. Exact 2-lap telemetry + lap splits + appearance sync + zero fake tier
+  const twoLapDoc = {
+    schema: "ksvx/v1.0",
+    replayId: "rpl_tt_test_2lap",
+    mode: "tt",
+    createdAt: "2026-12-25T11:30:00+08:00",
+    trackId: "village_R01",
+    laps: 2,
+    stepDtMs: 16,
+    durationMs: 104824,
+    frameFields: ["tMs", "speedKmh", "lap", "lapProgress"],
+    cars: [
+      {
+        carIndex: 0,
+        team: "veloce_rl",
+        kartId: "demo_kart",
+        finished: true,
+        finishMs: 104824,
+        frames: [
+          [0, 0, 1, 0],
+          [53412, 240, 2, 0],
+          [104824, 265, 3, 1],
+        ],
+      },
+    ],
+  };
+
+  const ttProps = buildTimeTrialBroadcastPropsFromKsvx(twoLapDoc, {
+    board: "classic_tt",
+    kartId: "whiteknightxun",
+    driverId: "uni",
+    officialColorId: 2,
+    tasTag: "AI",
+    locale: "zh",
+    width: 1280,
+    height: 720,
+    fps: 60,
+  });
+  assert.equal(ttProps.schema, "rekart-arena-time-trial/v1");
+  assert.equal(ttProps.board, "classic_tt");
+  assert.equal(ttProps.boardLabel, "经典 12 图");
+  assert.equal(ttProps.division, "AI");
+  assert.equal(ttProps.event.title, "极限计时赛");
+  assert.equal(ttProps.event.titleSub, "经典 12 图 · AI 实时闭环 · 16ms 决策");
+  assert.equal(ttProps.event.timeOfDay, "");
+  assert.equal(ttProps.racer.kartId, "whiteknightxun");
+  assert.equal(ttProps.racer.kart, "光明骑士 迅 (whiteknightxun)");
+  assert.equal(ttProps.racer.driverId, "uni");
+  assert.equal(ttProps.racer.officialColorId, 2);
+  assert.equal(ttProps.racer.rigImageSrc, "renders/rigs/whiteknightxun__uni__c2.png");
+  assert.equal(ttProps.racer.tier, undefined, "Must not invent a fake tier badge when real tier is absent");
+  assert.equal(ttProps.telemetry.finishTimeText, "01:44.824");
+  assert.equal(ttProps.telemetry.dnf, false);
+  assert.equal(ttProps.telemetry.lapSplits.length, 2);
+  assert.equal(
+    ttProps.telemetry.lapSplits[0].durationMs + ttProps.telemetry.lapSplits[1].durationMs,
+    104824
+  );
+  assert.equal(ttProps.telemetry.lapSplits[1].isFastest, true);
+  assert.equal(ttProps.telemetry.lapSplits[0].deltaToFastestMs, 2000);
+  const ttRigSpecs = collectRigSpecsFromOpenerProps(ttProps);
+  assert.equal(ttRigSpecs.length, 1);
+  assert.equal(ttRigSpecs[0].rigImageSrc, "renders/rigs/whiteknightxun__uni__c2.png");
+
+  // 3. Real golden hashed-kart TT .ksvx preserves desensitization & falls back cleanly to demo_kart rig
+  const goldenPath = path.join(REPO_ROOT, "arena", "verify-physics", "golden", "village_R01.ksvx");
+  if (fs.existsSync(goldenPath)) {
+    const goldenProps = buildTimeTrialBroadcastPropsFromKsvx(goldenPath, { board: "single_tt", locale: "zh" });
+    assert.equal(goldenProps.racer.kartId, "demo_kart");
+    assert.ok(goldenProps.racer.kart.startsWith("VERIFIED #"));
+    assert.equal(goldenProps.telemetry.finishTimeMs, 63520);
+    assert.equal(goldenProps.telemetry.lapSplits.length, 1);
+  }
+
+  // 4. DNF telemetry handling
+  const dnfTel = extractTimeTrialTelemetryFromKsvx({
+    laps: 2,
+    durationMs: 30000,
+    stepDtMs: 16,
+    frameFields: ["tMs", "lap"],
+    cars: [{ finished: false, status: "retired", frames: [[0, 1], [30000, 1]] }],
+  });
+  assert.equal(dnfTel.dnf, true);
+  assert.equal(dnfTel.finishTimeText, "DNF");
+  assert.equal(dnfTel.lapSplits.length, 0);
+
+  // 5. Short 2.0s Cover Splash Intro + Evergreen reusable 4.8s Time Trial Rules Opener props & cache invariance (B+C)
+  const coverIntroTl = computeTimeTrialCoverIntroTimeline(DEFAULT_TIME_TRIAL_BROADCAST_PROPS);
+  assert.equal(coverIntroTl.fps, 60);
+  assert.equal(coverIntroTl.totalFrames, 120);
+  assert.equal(coverIntroTl.totalSec, 2.0);
+
+  const rulesTl = computeTimeTrialRulesOpenerTimeline(DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS);
+  assert.equal(rulesTl.fps, 60);
+  assert.equal(rulesTl.totalFrames, 288);
+  assert.equal(rulesTl.totalSec, 4.8);
+
+  const rules720A = buildTimeTrialRulesOpenerProps({ locale: "zh", width: 1280, height: 720, fps: 60 });
+  const rules720B = buildTimeTrialRulesOpenerProps({ locale: "zh", width: 1280, height: 720, fps: 60 });
+  const rules1080 = buildTimeTrialRulesOpenerProps({ locale: "zh", width: 1920, height: 1080, fps: 60 });
+  assert.equal("event" in rules720A, false, "Evergreen TT rules opener must not carry dynamic event dates");
+  assert.equal("track" in rules720A, false, "Evergreen TT rules opener must not carry match track");
+  assert.equal("racer" in rules720A, false, "Evergreen TT rules opener must not carry dynamic racer");
+  assertFluentChineseFormatRules(rules720A.format, "ttRulesOpener");
+  const cache720A = resolveReusableTimeTrialRulesOpenerCachePath(rules720A);
+  const cache720B = resolveReusableTimeTrialRulesOpenerCachePath(rules720B);
+  const cache1080 = resolveReusableTimeTrialRulesOpenerCachePath(rules1080);
+  assert.equal(cache720A, cache720B);
+  assert.notEqual(cache720A, cache1080);
+  assert.ok(cache720A.includes("arenatimetrialrulesopener-zh-1280x720-60fps-"));
+
+  // 6. Static layout guards on ArenaTimeTrialPoster & ArenaTimeTrialRulesOpener (user-approved design)
+  const ttPosterSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "src", "arena", "ArenaTimeTrialPoster.tsx"),
+    "utf8"
+  );
+  assert.ok(ttPosterSrc.includes("width: 1016"), "Top-left track console must be strictly bounded to left column (1016px)");
+  assert.ok(ttPosterSrc.includes('textOverflow: "ellipsis"'), "Long track names must truncate cleanly with ellipsis");
+  assert.ok(!ttPosterSrc.includes("LOCKSTEP"), "Time Trial poster must omit 125Hz LOCKSTEP clutter");
+  assert.ok(!ttPosterSrc.includes("AVG"), "Time Trial poster must omit average speed clutter");
+  assert.ok(!ttPosterSrc.includes("PEAK"), "Time Trial poster must omit peak speed next to finish time");
+
+  const ttCoverIntroSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "src", "arena", "ArenaTimeTrialCoverIntro.tsx"),
+    "utf8"
+  );
+  assert.ok(
+    ttCoverIntroSrc.includes("<ArenaTimeTrialPoster") &&
+      ttCoverIntroSrc.includes("ArenaLaserWipeOverlay"),
+    "ArenaTimeTrialCoverIntro must wrap ArenaTimeTrialPoster directly (H7 Single truth) with optical laser wipe"
+  );
+
+  const ttRulesSrc = fs.readFileSync(
+    path.join(VIDEO_ROOT, "src", "arena", "ArenaTimeTrialRulesOpener.tsx"),
+    "utf8"
+  );
+  assert.ok(ttRulesSrc.includes("hideDateChip") && ttRulesSrc.includes('sectionCode="02"'));
+  assert.equal(
+    fs.existsSync(path.join(VIDEO_ROOT, "src", "arena", "ArenaTimeTrialOpener.tsx")),
+    false,
+    "Superseded redundant ArenaTimeTrialOpener.tsx must stay deleted"
+  );
+  assert.equal(
+    fs.existsSync(path.join(VIDEO_ROOT, "src", "arena", "ArenaTimeTrialSummary.tsx")),
+    false,
+    "Superseded redundant ArenaTimeTrialSummary.tsx must stay deleted"
+  );
+
+  console.log(
+    "  [PASS] Time Trial broadcast pipeline (16:9 Cover Poster, 4.8s Evergreen Rules Opener cache, exact lap splits & zero fake tiers)"
+  );
+}
+
 async function main() {
   console.log("Running Persona 5 & Official Arena Race Opener / Tournament test suite...");
   testWavSynthesis();
@@ -1145,6 +1643,9 @@ async function main() {
   testArenaOfficialPipeline();
   testSoloEntrantPipeline();
   testBroadcastOutroAndQrCode();
+  testTimeTrialBroadcastPipeline();
+  testPosterAndAdvancement3DRigCompleteness();
+  testCanonicalHardwareEncodeAndStreamCopyConcat();
   await testAutomatedRenderWorkerPackagers();
   console.log("PASS p5 + arena opener & tournament tests");
 }

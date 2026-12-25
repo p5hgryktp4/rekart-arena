@@ -25,11 +25,29 @@ import {
 } from "@remotion/renderer";
 
 import { recordReplayVideo } from "../../../WebClient/scripts/record-replay-video.mjs";
+import {
+  concatVideoSegmentsCanonical,
+  encodeSegmentToCanonicalMp4,
+  isSegmentStreamCopyCompatible,
+  normalizeVideoEncoderPreference,
+  probeVideoStreamSpec,
+  resolveRenderTempRoot,
+  resolveVideoEncoderCandidates,
+} from "../../replays/video-pipeline.mjs";
 import { ensureArenaAudioAssets } from "./generate-arena-audio.mjs";
-import { ensureKartDriverRenders } from "./generate-kart-driver-renders.mjs";
+import {
+  assertRigRenderAssetsReady,
+  collectRigSpecsFromOpenerProps,
+  collectRigSpecsFromTournamentPlan,
+  ensureKartDriverRenders,
+} from "./generate-kart-driver-renders.mjs";
 import { ensureP5AudioAssets } from "./generate-p5-audio.mjs";
 import { ensureP5TrackMinimap } from "./generate-p5-track-minimaps.mjs";
-import { buildBroadcastOutroProps } from "./p5-opener-data.mjs";
+import {
+  buildBroadcastOutroProps,
+  buildTimeTrialBroadcastPropsFromKsvx,
+  buildTimeTrialRulesOpenerProps,
+} from "./p5-opener-data.mjs";
 import {
   buildP5TournamentPlan,
   buildP5TournamentPlanFromDirectory,
@@ -38,12 +56,72 @@ import {
 import {
   probeVideoSpec,
   resolveReusableOutroCachePath,
+  resolveReusableTimeTrialRulesOpenerCachePath,
   resolveVideoRemotionBrowserExecutable,
 } from "./render-p5-opener.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const VIDEO_ROOT = path.resolve(__dirname, "..");
+
+let cachedBroadcastServeUrl = "";
+
+/**
+ * Reuse one Remotion Webpack bundle per process (`symlinkPublicDir: true` on macOS/Linux)
+ * so batch Time Trial / Battle worker loops (`12` / `19` / `141` tracks) avoid re-bundling
+ * Webpack on every job while picking up newly generated minimap SVGs and 3D rig PNGs live (`A4`).
+ */
+export async function ensureCachedBroadcastBundle({ requiredPublicRelPaths = [] } = {}) {
+  const publicDir = path.join(VIDEO_ROOT, "public");
+  if (!cachedBroadcastServeUrl || !fs.existsSync(cachedBroadcastServeUrl)) {
+    cachedBroadcastServeUrl = await bundle({
+      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
+      publicDir,
+      symlinkPublicDir: process.platform !== "win32",
+    });
+  } else if (process.platform === "win32") {
+    for (const rel of requiredPublicRelPaths) {
+      const cleanRel = String(rel || "").trim().replace(/^\/+/, "");
+      if (!cleanRel) continue;
+      const src = path.join(publicDir, cleanRel);
+      const dst = path.join(cachedBroadcastServeUrl, "public", cleanRel);
+      if (fs.existsSync(src) && !fs.existsSync(dst)) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+    }
+  }
+  return cachedBroadcastServeUrl;
+}
+
+function convertPosterPngToOutputs(posterPng, outPosterJpg, outPosterWebp, ffmpegBin = resolveBin("ffmpeg")) {
+  if (!posterPng || !fs.existsSync(posterPng)) return;
+  if (outPosterJpg) {
+    fs.mkdirSync(path.dirname(path.resolve(outPosterJpg)), { recursive: true });
+    execFileSync(ffmpegBin, ["-y", "-i", posterPng, "-q:v", "2", path.resolve(outPosterJpg)], {
+      stdio: "ignore",
+    });
+  }
+  if (outPosterWebp) {
+    fs.mkdirSync(path.dirname(path.resolve(outPosterWebp)), { recursive: true });
+    try {
+      execFileSync(
+        ffmpegBin,
+        ["-y", "-i", posterPng, "-c:v", "libwebp", "-quality", "88", path.resolve(outPosterWebp)],
+        { stdio: "ignore" }
+      );
+    } catch {
+      try {
+        const cwebpBin = resolveBin("cwebp");
+        execFileSync(cwebpBin, ["-q", "88", posterPng, "-o", path.resolve(outPosterWebp)], {
+          stdio: "ignore",
+        });
+      } catch {
+        try { fs.rmSync(path.resolve(outPosterWebp), { force: true }); } catch {}
+      }
+    }
+  }
+}
 
 function resolveBin(name) {
   for (const dir of ["/opt/homebrew/bin", "/usr/local/bin"]) {
@@ -100,6 +178,9 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     width: 0,
     height: 0,
     fps: 0,
+    bitrateMbps: null,
+    encoder: "auto",
+    tmpDir: "",
     crf: 19,
     outPath: "",
     posterOutPath: "",
@@ -163,6 +244,9 @@ export function parseP5TournamentCliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if (a === "--width" && argv[i + 1]) args.width = Number(argv[++i]);
     else if (a === "--height" && argv[i + 1]) args.height = Number(argv[++i]);
     else if (a === "--fps" && argv[i + 1]) args.fps = Number(argv[++i]);
+    else if (a === "--bitrate" && argv[i + 1]) args.bitrateMbps = Math.max(1, Number(argv[++i]) || 10);
+    else if (a === "--encoder" && argv[i + 1]) args.encoder = normalizeVideoEncoderPreference(argv[++i]);
+    else if (a === "--tmp-dir" && argv[i + 1]) args.tmpDir = path.resolve(argv[++i]);
     else if (a === "--crf" && argv[i + 1]) args.crf = Number(argv[++i]);
     else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
     else if (a === "--poster-out" && argv[i + 1]) args.posterOutPath = argv[++i];
@@ -199,8 +283,12 @@ function formatChapterTimestamp(totalSec) {
 }
 
 /**
- * Stitch `segmentEntries` (`[{ videoPath, chapterTitle }]`) in ONE single FFmpeg filter_complex pass
- * so there is zero multi-generation re-encode loss and full tolerance for mixed race-video specs.
+ * Stitch `segmentEntries` (`[{ videoPath, chapterTitle }]`) via single-truth
+ * canonical lossless stream-copy concat (`H7`): long recorded race segments
+ * already encoded in the canonical H.264/AAC spec are copied directly without
+ * re-encoding (`~0.3s`, zero generation loss), while only mismatched short
+ * graphics segments are normalized once using hardware VideoToolbox on macOS
+ * (`libx264` fallback).
  */
 export function concatTournamentSegments({
   segments,
@@ -209,93 +297,27 @@ export function concatTournamentSegments({
   height,
   fps,
   crf = 19,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
 }) {
   if (!Array.isArray(segments) || segments.length === 0) {
     throw new Error("concatTournamentSegments requires at least 1 segment");
   }
-  const ffmpegBin = resolveBin("ffmpeg");
-  fs.mkdirSync(path.dirname(path.resolve(outMp4Path)), { recursive: true });
-
-  const specs = segments.map((seg) => ({
-    ...seg,
-    absPath: path.resolve(seg.videoPath),
-    spec: probeVideoSpec(seg.videoPath),
-  }));
-
-  if (specs.length === 1) {
-    fs.copyFileSync(specs[0].absPath, path.resolve(outMp4Path));
-    return [
-      {
-        startSec: 0,
-        timestamp: "00:00",
-        durationSec: specs[0].spec.durationSec,
-        chapterTitle: specs[0].chapterTitle,
-      },
-    ];
-  }
-
-  const inputArgs = [];
-  const vFilters = [];
-  const aFilters = [];
-  const concatPairs = [];
-
-  specs.forEach((item, idx) => {
-    inputArgs.push("-i", item.absPath);
-    vFilters.push(
-      `[${idx}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${idx}]`
-    );
-    if (item.spec.hasAudio) {
-      aFilters.push(
-        `[${idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${idx}]`
-      );
-    } else {
-      aFilters.push(
-        `anullsrc=channel_layout=stereo:sample_rate=48000:d=${Math.max(0.1, item.spec.durationSec).toFixed(3)}[a${idx}]`
-      );
-    }
-    concatPairs.push(`[v${idx}][a${idx}]`);
+  const result = concatVideoSegmentsCanonical({
+    segments,
+    outMp4Path,
+    width,
+    height,
+    fps,
+    crf,
+    bitrateMbps,
+    encoder,
+    tmpDir,
   });
 
-  const filterComplex = [
-    ...vFilters,
-    ...aFilters,
-    `${concatPairs.join("")}concat=n=${specs.length}:v=1:a=1[vout][aout]`,
-  ].join(";");
-
-  execFileSync(
-    ffmpegBin,
-    [
-      "-y",
-      ...inputArgs,
-      "-filter_complex",
-      filterComplex,
-      "-map",
-      "[vout]",
-      "-map",
-      "[aout]",
-      "-c:v",
-      "libx264",
-      "-preset",
-      "medium",
-      "-crf",
-      String(crf),
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-b:a",
-      "192k",
-      "-ar",
-      "48000",
-      "-movflags",
-      "+faststart",
-      path.resolve(outMp4Path),
-    ],
-    { stdio: "inherit" }
-  );
-
   let cursorSec = 0;
-  return specs.map((item) => {
+  return result.specs.map((item) => {
     const row = {
       startSec: Number(cursorSec.toFixed(2)),
       timestamp: formatChapterTimestamp(cursorSec),
@@ -556,20 +578,10 @@ export async function runTournamentCli(
     return;
   }
 
-  if (isArena && !args.posterOnly) {
-    const allRigSpecs = [...(plan.posterProps?.racers || [])];
-    for (const ch of plan.chapters) {
-      if (Array.isArray(ch.props?.racers)) {
-        allRigSpecs.push(...ch.props.racers);
-      }
-      if (Array.isArray(ch.props?.standings)) {
-        allRigSpecs.push(...ch.props.standings);
-      }
-      if (Array.isArray(ch.props?.topSeeds)) {
-        allRigSpecs.push(...ch.props.topSeeds);
-      }
-    }
+  if (isArena) {
+    const allRigSpecs = collectRigSpecsFromTournamentPlan(plan);
     await ensureKartDriverRenders(allRigSpecs);
+    assertRigRenderAssetsReady(allRigSpecs);
   }
 
   const outDir = path.join(VIDEO_ROOT, "out");
@@ -659,6 +671,9 @@ export async function runTournamentCli(
                 width: targetVideoCfg.width || 1920,
                 height: targetVideoCfg.height || 1080,
                 fps: targetVideoCfg.fps || 60,
+                bitrateMbps: args.bitrateMbps,
+                encoder: args.encoder,
+                tmpDir: args.tmpDir,
                 crf: args.crf,
                 preRollSec: args.replayPreRollSec,
                 postHoldSec: args.replayPostHoldSec,
@@ -768,6 +783,9 @@ export async function runTournamentCli(
       height: targetVideoCfg.height,
       fps: targetVideoCfg.fps,
       crf: args.crf,
+      bitrateMbps: args.bitrateMbps,
+      encoder: args.encoder,
+      tmpDir: args.tmpDir,
     });
 
     const chaptersText =
@@ -796,6 +814,39 @@ export async function runTournamentCli(
  * `P5BroadcastOutro`) exists in content-addressed disk cache for `(style, locale, width, height, fps)`.
  * On cache hit, returns immediately in 0ms without bundling Remotion or launching Chromium.
  */
+function ensureCanonicalCachedOutroMp4(cachePath, { width, height, fps, crf = 21, bitrateMbps = null, encoder = "auto", tmpDir = "" }) {
+  const candidates = resolveVideoEncoderCandidates({ forceEncoder: encoder });
+  try {
+    const spec = probeVideoStreamSpec(cachePath);
+    if (candidates.some((cand) => isSegmentStreamCopyCompatible(spec, { width, height, fps, encoder: cand }))) {
+      return;
+    }
+  } catch {
+    // Normalize if probe failed or metadata missing
+  }
+  const tempRoot = resolveRenderTempRoot(tmpDir);
+  const normDir = fs.mkdtempSync(path.join(tempRoot, "rekart-outro-norm-"));
+  try {
+    const normOut = path.join(normDir, "outro-canonical.mp4");
+    encodeSegmentToCanonicalMp4({
+      inputPath: cachePath,
+      outPath: normOut,
+      width,
+      height,
+      fps,
+      bitrateMbps,
+      crf,
+      encoder,
+      hasAudio: true,
+      preserveAspectPad: true,
+      audioBitrate: "192k",
+    });
+    writeVideoAtomically(normOut, cachePath);
+  } finally {
+    fs.rmSync(normDir, { recursive: true, force: true });
+  }
+}
+
 export async function ensureEvergreenBroadcastOutroMp4({
   style = "arena",
   locale = "zh",
@@ -803,6 +854,9 @@ export async function ensureEvergreenBroadcastOutroMp4({
   height = 1080,
   fps = 60,
   crf = 21,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
   refreshOutro = false,
 } = {}) {
   process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
@@ -820,6 +874,7 @@ export async function ensureEvergreenBroadcastOutroMp4({
   );
   const cachePath = resolveReusableOutroCachePath(compositionId, outroProps);
   if (!refreshOutro && hasValidCachedVideo(cachePath)) {
+    ensureCanonicalCachedOutroMp4(cachePath, { width, height, fps, crf, bitrateMbps, encoder, tmpDir });
     return {
       cachePath,
       compositionId,
@@ -835,12 +890,10 @@ export async function ensureEvergreenBroadcastOutroMp4({
   }
 
   fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-  const workDir = fs.mkdtempSync(path.join(path.dirname(cachePath), "outro-render-"));
+  const tempRoot = resolveRenderTempRoot(tmpDir);
+  const workDir = fs.mkdtempSync(path.join(tempRoot, "outro-render-"));
   try {
-    const serveUrl = await bundle({
-      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
-      publicDir: path.join(VIDEO_ROOT, "public"),
-    });
+    const serveUrl = await ensureCachedBroadcastBundle();
     const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
       await openRemotionBrowserWithFallback("ARENA OUTRO");
     try {
@@ -868,7 +921,21 @@ export async function ensureEvergreenBroadcastOutroMp4({
           : { concurrency: "75%" }),
         chromiumOptions,
       });
-      writeVideoAtomically(tmpOutMp4, cachePath);
+      const canonicalOutMp4 = path.join(workDir, "outro-canonical.mp4");
+      encodeSegmentToCanonicalMp4({
+        inputPath: tmpOutMp4,
+        outPath: canonicalOutMp4,
+        width,
+        height,
+        fps,
+        bitrateMbps,
+        crf,
+        encoder,
+        hasAudio: true,
+        preserveAspectPad: true,
+        audioBitrate: "192k",
+      });
+      writeVideoAtomically(canonicalOutMp4, cachePath);
     } finally {
       await browser.close({ silent: true });
     }
@@ -885,21 +952,159 @@ export async function ensureEvergreenBroadcastOutroMp4({
 }
 
 /**
- * Package a recorded Time Trial replay MP4 with the evergreen reusable 5.5s Official Website
- * Broadcast Outro (`[Time Trial Race + 02-outro]`) in a single FFmpeg pass.
- * Once the evergreen outro is cached for `(width, height, fps, locale)`, this runs in pure FFmpeg
- * without launching Remotion or Chromium.
+ * Ensure the evergreen reusable 4.8s Time Trial Rules Opener MP4 (`ArenaTimeTrialRulesOpener`)
+ * exists in content-addressed disk cache for `(locale, width, height, fps)`.
+ * On cache hit, returns immediately in ~0ms without launching Remotion/Chromium (`H7` / `A4`).
  */
-export async function packageArenaTimeTrialBroadcast({
-  raceMp4Path,
-  outMp4Path,
+export async function ensureEvergreenTimeTrialRulesOpenerMp4({
+  locale = "zh",
   width = 1280,
   height = 720,
   fps = 60,
   crf = 21,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
+  refreshOpener = false,
+} = {}) {
+  process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
+  const compositionId = "ArenaTimeTrialRulesOpener";
+  const rulesProps = buildTimeTrialRulesOpenerProps({
+    locale,
+    width,
+    height,
+    fps,
+  });
+  const cachePath = resolveReusableTimeTrialRulesOpenerCachePath(rulesProps);
+  if (!refreshOpener && hasValidCachedVideo(cachePath)) {
+    ensureCanonicalCachedOutroMp4(cachePath, {
+      width,
+      height,
+      fps,
+      crf,
+      bitrateMbps,
+      encoder,
+      tmpDir,
+    });
+    return {
+      cachePath,
+      compositionId,
+      rulesProps,
+      fromCache: true,
+    };
+  }
+
+  ensureArenaAudioAssets();
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+  const tempRoot = resolveRenderTempRoot(tmpDir);
+  const workDir = fs.mkdtempSync(path.join(tempRoot, "tt-opener-render-"));
+  try {
+    const serveUrl = await ensureCachedBroadcastBundle();
+    const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
+      await openRemotionBrowserWithFallback("ARENA TT OPENER");
+    try {
+      const tmpOutMp4 = path.join(workDir, "tt-opener.mp4");
+      const comp = await selectComposition({
+        serveUrl,
+        id: compositionId,
+        inputProps: rulesProps,
+        puppeteerInstance: browser,
+        chromiumOptions,
+      });
+      await renderMedia({
+        composition: comp,
+        serveUrl,
+        codec: "h264",
+        crf,
+        pixelFormat: "yuv420p",
+        audioCodec: "aac",
+        audioBitrate: "192k",
+        outputLocation: tmpOutMp4,
+        inputProps: rulesProps,
+        ...(browserExecutable ? { browserExecutable } : {}),
+        ...(singleProcessFallback
+          ? { puppeteerInstance: browser, concurrency: 1 }
+          : { concurrency: "75%" }),
+        chromiumOptions,
+      });
+      const canonicalOutMp4 = path.join(workDir, "tt-opener-canonical.mp4");
+      encodeSegmentToCanonicalMp4({
+        inputPath: tmpOutMp4,
+        outPath: canonicalOutMp4,
+        width,
+        height,
+        fps,
+        bitrateMbps,
+        crf,
+        encoder,
+        hasAudio: true,
+        preserveAspectPad: true,
+        audioBitrate: "192k",
+      });
+      writeVideoAtomically(canonicalOutMp4, cachePath);
+    } finally {
+      await browser.close({ silent: true });
+    }
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+
+  return {
+    cachePath,
+    compositionId,
+    rulesProps,
+    fromCache: false,
+  };
+}
+
+/**
+ * Package a recorded Time Trial replay MP4 with the B+C broadcast sequence:
+ *   - 16:9 Official Arena Time Trial Cover Poster (`ArenaTimeTrialPoster` -> `.jpg` + optional `.webp`)
+ *   - 2.0s Animated Cover Splash Intro (`ArenaTimeTrialCoverIntro`, matching the cover 1:1)
+ *   - Evergreen 4.8s Time Trial Rules Opener (`ArenaTimeTrialRulesOpener`, disk-cached)
+ *   - Lossless stream-copy spliced Time Trial Race (`-c:v copy`, 0 re-encoding of gameplay)
+ *   - Evergreen 5.5s Official Website Broadcast Outro (`ArenaBroadcastOutro`, disk-cached)
+ *
+ * Once both evergreen segments are cached for `(width, height, fps, locale)`, packaging renders
+ * the cover Still + 2.0s Cover Intro inside ONE shared Chromium session (reusing the cached
+ * Remotion bundle & 3D rig PNGs) and splices all 4 chapters via `-c:v copy` (`H7` / `A4`).
+ */
+export async function packageArenaTimeTrialBroadcast({
+  ksvxPath = "",
+  ksvxDoc = null,
+  raceMp4Path,
+  outMp4Path,
+  outPosterJpg = "",
+  outPosterWebp = "",
+  board = "single_tt",
+  team = "",
+  kartId = "",
+  driverId = "",
+  officialColorId = null,
+  preferredDriver = "",
+  preferredPaint = null,
+  tasTag = "",
+  finishTimeMs = null,
+  laps = null,
+  decisionStepDtMs = null,
+  engineId = "",
+  tier = "",
+  date = "",
+  width = 1280,
+  height = 720,
+  fps = 60,
+  crf = 21,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
   locale = "zh",
   style = "arena",
+  coverIntroDurationSec = 2.0,
+  includeOpener = true,
+  includeCoverIntro = undefined,
+  includeRulesOpener = undefined,
   includeOutro = true,
+  refreshOpener = false,
   refreshOutro = false,
 } = {}) {
   process.env.PATH = `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ""}`;
@@ -910,6 +1115,18 @@ export async function packageArenaTimeTrialBroadcast({
     throw new Error("packageArenaTimeTrialBroadcast: missing outMp4Path");
   }
 
+  const coverChapterTitle =
+    locale === "en"
+      ? "Time Trial Cover"
+      : locale === "ko"
+        ? "타임어택 오프닝 커버"
+        : "片头 · 计时赛封面";
+  const openerChapterTitle =
+    locale === "en"
+      ? "Time Trial Rules"
+      : locale === "ko"
+        ? "타임어택 규칙 안내"
+        : "片头 · 计时赛制说明";
   const raceChapterTitle =
     locale === "en"
       ? "Time Trial Run"
@@ -923,53 +1140,218 @@ export async function packageArenaTimeTrialBroadcast({
         ? "공식 웹사이트 안내 및 참가 초대"
         : "片尾 · 官网观赛与参赛邀请";
 
-  if (!includeOutro) {
+  const resolvedIncludeCoverIntro =
+    includeCoverIntro !== undefined ? Boolean(includeCoverIntro) : Boolean(includeOpener);
+  const resolvedIncludeRulesOpener =
+    includeRulesOpener !== undefined ? Boolean(includeRulesOpener) : Boolean(includeOpener);
+
+  const wantsPoster = Boolean(outPosterJpg || outPosterWebp);
+  const ksvxSource = ksvxDoc || (ksvxPath && fs.existsSync(ksvxPath) ? ksvxPath : null);
+  const wantsCoverIntro = Boolean(resolvedIncludeCoverIntro && ksvxSource);
+  let posterProps = null;
+  let coverIntroMp4Path = "";
+  let workDir = "";
+
+  try {
+    if ((wantsPoster || wantsCoverIntro) && ksvxSource) {
+      if (wantsCoverIntro) {
+        ensureArenaAudioAssets();
+      }
+      posterProps = buildTimeTrialBroadcastPropsFromKsvx(ksvxSource, {
+        board,
+        team,
+        kartId,
+        driverId,
+        officialColorId,
+        preferredDriver,
+        preferredPaint,
+        tasTag,
+        finishTimeMs,
+        laps,
+        decisionStepDtMs,
+        engineId,
+        tier,
+        date,
+        coverIntroDurationSec,
+        locale,
+        width,
+        height,
+        fps,
+      });
+      const minimapRel = ensureP5TrackMinimap(posterProps.track.id, { style: "arena" });
+      posterProps.track.minimapSrc = posterProps.track.minimapSrc || minimapRel;
+      const rigSpecs = collectRigSpecsFromOpenerProps(posterProps);
+      await ensureKartDriverRenders(rigSpecs);
+      assertRigRenderAssetsReady(rigSpecs);
+
+      const serveUrl = await ensureCachedBroadcastBundle({
+        requiredPublicRelPaths: [
+          posterProps.track.minimapSrc,
+          posterProps.racer?.rigImageSrc,
+        ],
+      });
+      const tempRoot = resolveRenderTempRoot(tmpDir, {
+        fallbackDir: path.dirname(path.resolve(outMp4Path)),
+      });
+      workDir = fs.mkdtempSync(path.join(tempRoot, "arena-tt-bcast-"));
+      const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
+        await openRemotionBrowserWithFallback("ARENA TT COVER");
+      const posterPng = path.join(workDir, "poster.png");
+      const coverRawMp4 = path.join(workDir, "cover-intro.raw.mp4");
+      const coverCanonicalMp4 = path.join(workDir, "cover-intro.mp4");
+      try {
+        if (wantsPoster) {
+          const posterComp = await selectComposition({
+            serveUrl,
+            id: "ArenaTimeTrialPoster",
+            inputProps: posterProps,
+            puppeteerInstance: browser,
+            chromiumOptions,
+          });
+          await renderStill({
+            composition: posterComp,
+            serveUrl,
+            output: posterPng,
+            inputProps: posterProps,
+            imageFormat: "png",
+            puppeteerInstance: browser,
+            chromiumOptions,
+          });
+        }
+
+        if (wantsCoverIntro) {
+          const coverComp = await selectComposition({
+            serveUrl,
+            id: "ArenaTimeTrialCoverIntro",
+            inputProps: posterProps,
+            puppeteerInstance: browser,
+            chromiumOptions,
+          });
+          await renderMedia({
+            composition: coverComp,
+            serveUrl,
+            codec: "h264",
+            crf,
+            pixelFormat: "yuv420p",
+            audioCodec: "aac",
+            audioBitrate: "192k",
+            imageFormat: "jpeg",
+            jpegQuality: 90,
+            outputLocation: coverRawMp4,
+            inputProps: posterProps,
+            ...(browserExecutable ? { browserExecutable } : {}),
+            ...(singleProcessFallback
+              ? { puppeteerInstance: browser, concurrency: 1 }
+              : { concurrency: "75%" }),
+            chromiumOptions,
+          });
+        }
+      } finally {
+        await browser.close({ silent: true });
+      }
+
+      if (wantsPoster) {
+        convertPosterPngToOutputs(posterPng, outPosterJpg, outPosterWebp, resolveBin("ffmpeg"));
+      }
+      if (wantsCoverIntro) {
+        encodeSegmentToCanonicalMp4({
+          inputPath: coverRawMp4,
+          outPath: coverCanonicalMp4,
+          width,
+          height,
+          fps,
+          bitrateMbps,
+          crf,
+          encoder,
+          hasAudio: true,
+          preserveAspectPad: true,
+          audioBitrate: "192k",
+        });
+        coverIntroMp4Path = coverCanonicalMp4;
+      }
+    }
+
+    let opener = null;
+    if (resolvedIncludeRulesOpener) {
+      opener = await ensureEvergreenTimeTrialRulesOpenerMp4({
+        locale,
+        width,
+        height,
+        fps,
+        crf,
+        bitrateMbps,
+        encoder,
+        tmpDir,
+        refreshOpener,
+      });
+    }
+
+    let outro = null;
+    if (includeOutro) {
+      outro = await ensureEvergreenBroadcastOutroMp4({
+        style,
+        locale,
+        width,
+        height,
+        fps,
+        crf,
+        bitrateMbps,
+        encoder,
+        tmpDir,
+        refreshOutro,
+      });
+    }
+
+    const segments = [];
+    if (coverIntroMp4Path) {
+      segments.push({ videoPath: coverIntroMp4Path, chapterTitle: coverChapterTitle });
+    }
+    if (opener) {
+      segments.push({ videoPath: opener.cachePath, chapterTitle: openerChapterTitle });
+    }
+    segments.push({ videoPath: raceMp4Path, chapterTitle: raceChapterTitle });
+    if (outro) {
+      segments.push({ videoPath: outro.cachePath, chapterTitle: outroChapterTitle });
+    }
+
     const chapters = concatTournamentSegments({
-      segments: [{ videoPath: raceMp4Path, chapterTitle: raceChapterTitle }],
+      segments,
       outMp4Path,
       width,
       height,
       fps,
       crf,
+      bitrateMbps,
+      encoder,
+      tmpDir,
     });
+
     return {
       ok: true,
       outMp4Path: path.resolve(outMp4Path),
-      outroMp4Path: "",
-      fromOutroCache: false,
-      includeOutro: false,
+      outPosterJpg: outPosterJpg && fs.existsSync(outPosterJpg) ? path.resolve(outPosterJpg) : "",
+      outPosterWebp: outPosterWebp && fs.existsSync(outPosterWebp) ? path.resolve(outPosterWebp) : "",
+      coverIntroIncluded: Boolean(coverIntroMp4Path),
+      openerMp4Path: opener ? opener.cachePath : "",
+      outroMp4Path: outro ? outro.cachePath : "",
+      fromOpenerCache: Boolean(opener && opener.fromCache),
+      fromOutroCache: Boolean(outro && outro.fromCache),
+      includeOpener: Boolean(includeOpener),
+      includeCoverIntro: Boolean(coverIntroMp4Path),
+      includeRulesOpener: Boolean(opener),
+      includeOutro: Boolean(includeOutro),
+      posterProps,
       chapters,
     };
+  } finally {
+    if (workDir) {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
   }
-
-  const outro = await ensureEvergreenBroadcastOutroMp4({
-    style,
-    locale,
-    width,
-    height,
-    fps,
-    crf,
-    refreshOutro,
-  });
-  const chapters = concatTournamentSegments({
-    segments: [
-      { videoPath: raceMp4Path, chapterTitle: raceChapterTitle },
-      { videoPath: outro.cachePath, chapterTitle: outroChapterTitle },
-    ],
-    outMp4Path,
-    width,
-    height,
-    fps,
-    crf,
-  });
-  return {
-    ok: true,
-    outMp4Path: path.resolve(outMp4Path),
-    outroMp4Path: outro.cachePath,
-    fromOutroCache: outro.fromCache,
-    includeOutro: true,
-    chapters,
-  };
 }
 
 /**
@@ -990,6 +1372,9 @@ export async function packageArenaBattleBroadcast({
   height = 1080,
   fps = 60,
   crf = 21,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
   date = "",
   locale = "zh",
   includeOutro = true,
@@ -1018,20 +1403,21 @@ export async function packageArenaBattleBroadcast({
     ensureP5TrackMinimap(trackId, { style: "arena" });
   }
 
-  const allRigSpecs = [...(plan.posterProps?.racers || [])];
-  for (const ch of plan.chapters) {
-    if (Array.isArray(ch.props?.racers)) allRigSpecs.push(...ch.props.racers);
-    if (Array.isArray(ch.props?.standings)) allRigSpecs.push(...ch.props.standings);
-    if (Array.isArray(ch.props?.topSeeds)) allRigSpecs.push(...ch.props.topSeeds);
-  }
+  const allRigSpecs = collectRigSpecsFromTournamentPlan(plan);
   await ensureKartDriverRenders(allRigSpecs);
+  assertRigRenderAssetsReady(allRigSpecs);
 
-  const workDir = fs.mkdtempSync(path.join(path.dirname(path.resolve(outPrimaryMp4)), "arena-bcast-"));
+  const workParent = resolveRenderTempRoot(tmpDir, {
+    fallbackDir: path.dirname(path.resolve(outPrimaryMp4)),
+  });
+  const workDir = fs.mkdtempSync(path.join(workParent, "arena-bcast-"));
   const ffmpegBin = resolveBin("ffmpeg");
   try {
-    const serveUrl = await bundle({
-      entryPoint: path.join(VIDEO_ROOT, "src", "broadcast-entry.ts"),
-      publicDir: path.join(VIDEO_ROOT, "public"),
+    const serveUrl = await ensureCachedBroadcastBundle({
+      requiredPublicRelPaths: [
+        ...plan.trackIds.map((tid) => `minimaps/arena/${tid}.svg`),
+        ...allRigSpecs.map((s) => s.rigImageSrc),
+      ],
     });
     const { browser, browserExecutable, chromiumOptions, singleProcessFallback } =
       await openRemotionBrowserWithFallback("ARENA BROADCAST");
@@ -1066,12 +1452,22 @@ export async function packageArenaBattleBroadcast({
           ? resolveReusableOutroCachePath(ch.compositionId, ch.props)
           : "";
         if (isEvergreenOutro && !refreshOutro && hasValidCachedVideo(evergreenCachePath)) {
+          ensureCanonicalCachedOutroMp4(evergreenCachePath, {
+            width,
+            height,
+            fps,
+            crf,
+            bitrateMbps,
+            encoder,
+            tmpDir,
+          });
           renderedRemotionById.set(ch.id, {
             videoPath: evergreenCachePath,
             chapterTitle: ch.chapterTitle,
           });
           continue;
         }
+        const segRawMp4 = path.join(workDir, `${ch.id}.raw.mp4`);
         const segMp4 = path.join(workDir, `${ch.id}.mp4`);
         const comp = await selectComposition({
           serveUrl,
@@ -1088,13 +1484,26 @@ export async function packageArenaBattleBroadcast({
           pixelFormat: "yuv420p",
           audioCodec: "aac",
           audioBitrate: "192k",
-          outputLocation: segMp4,
+          outputLocation: segRawMp4,
           inputProps: ch.props,
           ...(browserExecutable ? { browserExecutable } : {}),
           ...(singleProcessFallback
             ? { puppeteerInstance: browser, concurrency: 1 }
             : { concurrency: "75%" }),
           chromiumOptions,
+        });
+        encodeSegmentToCanonicalMp4({
+          inputPath: segRawMp4,
+          outPath: segMp4,
+          width,
+          height,
+          fps,
+          bitrateMbps,
+          crf,
+          encoder,
+          hasAudio: true,
+          preserveAspectPad: true,
+          audioBitrate: "192k",
         });
         if (isEvergreenOutro && evergreenCachePath) {
           writeVideoAtomically(segMp4, evergreenCachePath);
@@ -1105,34 +1514,7 @@ export async function packageArenaBattleBroadcast({
       await browser.close({ silent: true });
     }
 
-    if (fs.existsSync(posterPng)) {
-      if (outPosterJpg) {
-        fs.mkdirSync(path.dirname(path.resolve(outPosterJpg)), { recursive: true });
-        execFileSync(ffmpegBin, ["-y", "-i", posterPng, "-q:v", "2", path.resolve(outPosterJpg)], {
-          stdio: "ignore",
-        });
-      }
-      if (outPosterWebp) {
-        fs.mkdirSync(path.dirname(path.resolve(outPosterWebp)), { recursive: true });
-        try {
-          execFileSync(
-            ffmpegBin,
-            ["-y", "-i", posterPng, "-c:v", "libwebp", "-quality", "88", path.resolve(outPosterWebp)],
-            { stdio: "ignore" }
-          );
-        } catch {
-          try {
-            const cwebpBin = resolveBin("cwebp");
-            execFileSync(cwebpBin, ["-q", "88", posterPng, "-o", path.resolve(outPosterWebp)], {
-              stdio: "ignore",
-            });
-          } catch {
-            // Optional webp poster: clean partial output and keep JPG poster
-            try { fs.rmSync(path.resolve(outPosterWebp), { force: true }); } catch {}
-          }
-        }
-      }
-    }
+    convertPosterPngToOutputs(posterPng, outPosterJpg, outPosterWebp, ffmpegBin);
 
     const buildSegmentsForRace = (raceMp4Path) => {
       const segs = [];
@@ -1166,6 +1548,9 @@ export async function packageArenaBattleBroadcast({
       height,
       fps,
       crf,
+      bitrateMbps,
+      encoder,
+      tmpDir,
     });
 
     let chaptersChampion = [];
@@ -1177,6 +1562,9 @@ export async function packageArenaBattleBroadcast({
         height,
         fps,
         crf,
+        bitrateMbps,
+        encoder,
+        tmpDir,
       });
     }
 

@@ -77,6 +77,17 @@ export function resolvePublicReplayAssetUrl(env, replayId, kind, r2Key, storageB
   return `/v1/replays/${encodeURIComponent(replayId)}/${kind}`;
 }
 
+export function resolvePublicReplayHlsAssetUrl(env, replayId, variant, bundleId, relPath, r2Key, storageBackend) {
+  const mediaPublicBase = String(env && env.MEDIA_PUBLIC_BASE_URL ? env.MEDIA_PUBLIC_BASE_URL : "")
+    .trim()
+    .replace(/\/+$/, "");
+  if (mediaPublicBase && storageBackend === "media_r2" && r2Key) {
+    return `${mediaPublicBase}/${String(r2Key).replace(/^\/+/, "")}`;
+  }
+  const cleanRel = String(relPath || "master.m3u8").replace(/^\/+/, "");
+  return `/v1/replays/${encodeURIComponent(replayId)}/hls/${encodeURIComponent(variant)}/${encodeURIComponent(bundleId)}/${cleanRel}`;
+}
+
 export async function putPublicReplayBlob(
   mediaR2,
   store,
@@ -351,6 +362,32 @@ export function buildPublicReplayView(rec, env) {
           rec.videoChaseAsset.storageBackend,
         )
       : null);
+  const hlsUrl =
+    rec.externalHlsUrl ||
+    (rec.hlsAsset && rec.hlsAsset.bundleId
+      ? resolvePublicReplayHlsAssetUrl(
+          env,
+          rec.replayId,
+          "primary",
+          rec.hlsAsset.bundleId,
+          "master.m3u8",
+          rec.hlsAsset.r2Key,
+          rec.hlsAsset.storageBackend,
+        )
+      : null);
+  const hlsChaseUrl =
+    rec.externalHlsChaseUrl ||
+    (rec.hlsChaseAsset && rec.hlsChaseAsset.bundleId
+      ? resolvePublicReplayHlsAssetUrl(
+          env,
+          rec.replayId,
+          "chase",
+          rec.hlsChaseAsset.bundleId,
+          "master.m3u8",
+          rec.hlsChaseAsset.r2Key,
+          rec.hlsChaseAsset.storageBackend,
+        )
+      : null);
 
   return {
     replayId: rec.replayId,
@@ -376,6 +413,11 @@ export function buildPublicReplayView(rec, env) {
     videoChaseUrl,
     videoChaseBytes: Number(rec.videoChaseBytes) || 0,
     videoChaseSha256: rec.videoChaseSha256 || null,
+    hlsUrl,
+    hlsBytes: Number(rec.hlsBytes) || (rec.hlsAsset && Number(rec.hlsAsset.bytes)) || 0,
+    hlsChaseUrl,
+    hlsChaseBytes: Number(rec.hlsChaseBytes) || (rec.hlsChaseAsset && Number(rec.hlsChaseAsset.bytes)) || 0,
+    hlsVariants: Array.isArray(rec.hlsVariants) && rec.hlsVariants.length > 0 ? rec.hlsVariants : null,
     chaseCameraMode: rec.chaseCameraMode || null,
     champion: rec.champion && typeof rec.champion === "object" ? rec.champion : null,
     ksvxBytes: Number(rec.ksvxBytes) || 0,
@@ -548,6 +590,8 @@ export async function handleJudgeReplayUpload({
     ksvBytes: ksvBytesLen,
     ksvAsset,
     videoAsset: null,
+    hlsAsset: null,
+    hlsChaseAsset: null,
     posterAsset: null,
     posterWebpAsset: null,
     stagedAt: new Date(nowMs).toISOString(),
@@ -771,6 +815,8 @@ export async function handleJudgeBattleReplayUpload({
     ksvAsset,
     videoAsset: null,
     videoChaseAsset: null,
+    hlsAsset: null,
+    hlsChaseAsset: null,
     posterAsset: null,
     posterWebpAsset: null,
     stagedAt: new Date(nowMs).toISOString(),

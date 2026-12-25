@@ -2,6 +2,10 @@ import {
   BATTLE_BOARD_IDS,
   DEFAULT_REPLAY_LEASE_MS,
   HEX_64_RX,
+  HLS_BUNDLE_ID_RX,
+  HLS_REL_PATH_RX,
+  HLS_VARIANT_NAMES,
+  MAX_REPLAY_HLS_FILE_BYTES,
   MAX_REPLAY_INDEX_ENTRIES,
   MAX_REPLAY_KSVX_GZIP_BYTES,
   MAX_REPLAY_KSV_BYTES,
@@ -43,6 +47,7 @@ import {
   recordReplayRenderFailure,
   removeReplayFromRenderQueue,
   resolvePublicReplayAssetUrl,
+  resolvePublicReplayHlsAssetUrl,
   sanitizeReplayId,
   saveReplayRenderQueue,
 } from "../domain/replays.mjs";
@@ -53,6 +58,7 @@ import {
   corsHeaders,
   jsonResponse,
   kvReadJson,
+  readBoundedBinaryBody,
   readBoundedTextBody,
   safeDecodePathParam,
 } from "../lib/http.mjs";
@@ -84,6 +90,44 @@ import {
   updateReplayMediaColumnD1,
   upsertReplayMetaD1,
 } from "../storage/d1-repository.mjs";
+
+function resolveHlsMimeType(relPath) {
+  const clean = String(relPath || "").toLowerCase();
+  if (clean.endsWith(".m3u8")) return "application/vnd.apple.mpegurl";
+  if (clean.endsWith(".m4s")) {
+    return clean.startsWith("audio/") ? "audio/mp4" : "video/iso.segment";
+  }
+  if (clean.endsWith(".mp4")) {
+    return clean.startsWith("audio/") ? "audio/mp4" : "video/mp4";
+  }
+  return "application/octet-stream";
+}
+
+function sanitizeHlsVariants(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out = [];
+  for (const item of raw.slice(0, 4)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = String(item.id || "").trim().slice(0, 24);
+    const label = String(item.label || id).trim().slice(0, 24);
+    if (!/^[a-z0-9_-]{2,24}$/i.test(id)) continue;
+    const width = Math.max(320, Math.min(7680, Math.trunc(Number(item.width) || 1280)));
+    const height = Math.max(180, Math.min(4320, Math.trunc(Number(item.height) || 720)));
+    const fps = Math.max(15, Math.min(120, Math.round(Number(item.fps) || 60)));
+    const bandwidthBps = Math.max(0, Math.trunc(Number(item.bandwidthBps) || 0));
+    const averageBandwidthBps = Math.max(0, Math.trunc(Number(item.averageBandwidthBps) || 0));
+    out.push({
+      id,
+      label,
+      width,
+      height,
+      fps,
+      ...(bandwidthBps > 0 ? { bandwidthBps } : {}),
+      ...(averageBandwidthBps > 0 ? { averageBandwidthBps } : {}),
+    });
+  }
+  return out.length > 0 ? out : null;
+}
 
 export async function handleReplayRoutes(reqCtx) {
   const { req, env, ctx, nowMs, url, pathname, store, mediaR2, seasonPhase } = reqCtx;
@@ -414,6 +458,8 @@ export async function handleReplayRoutes(reqCtx) {
         sourceUrl: `/v1/replays/queue/${encodeURIComponent(rmeta.replayId)}/source`,
         videoUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/video`,
         videoChaseUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/video_chase`,
+        hlsUploadBaseUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/hls/primary`,
+        hlsChaseUploadBaseUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/hls/chase`,
         posterUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/poster`,
         posterWebpUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/poster_webp`,
         publishUrl: "/v1/replays/publish",
@@ -521,6 +567,8 @@ export async function handleReplayRoutes(reqCtx) {
           sourceUrl: `/v1/replays/queue/${encodeURIComponent(rmeta.replayId)}/source`,
           videoUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/video`,
           videoChaseUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/video_chase`,
+          hlsUploadBaseUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/hls/primary`,
+          hlsChaseUploadBaseUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/hls/chase`,
           posterUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/poster`,
           posterWebpUploadUrl: `/v1/replays/${encodeURIComponent(rmeta.replayId)}/media/poster_webp`,
           publishUrl: "/v1/replays/publish",
@@ -961,6 +1009,137 @@ export async function handleReplayRoutes(reqCtx) {
     return jsonResponse({ ok: true, aborted: true });
   }
 
+  // 13e-hls. Replay Render Worker — Upload CMAF HLS bundle files (`master.m3u8`, sub-playlists, `init.mp4`, `seg_*.m4s`)
+  const replayHlsUpMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/hls\/(primary|chase)\/(.+)$/);
+  if (req.method === "POST" && replayHlsUpMatch) {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    if (!pAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store && (!primaryDb || !mediaR2)) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayHlsUpMatch[1]));
+    const variant = replayHlsUpMatch[2];
+    const relPath = safeDecodePathParam(replayHlsUpMatch[3]);
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    if (!HLS_VARIANT_NAMES.has(variant) || !relPath || relPath.includes("..") || relPath.includes("\\") || !HLS_REL_PATH_RX.test(relPath)) {
+      return jsonResponse({ ok: false, code: "INVALID_HLS_PATH", error: "Unsupported or unsafe HLS asset path" }, 400);
+    }
+    const bundleId = String(req.headers.get("X-Hls-Bundle-Id") || "").trim().toLowerCase();
+    if (!HLS_BUNDLE_ID_RX.test(bundleId)) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_HLS_BUNDLE_ID", error: "Valid 16-hex X-Hls-Bundle-Id header is required" },
+        400,
+      );
+    }
+    const expectedSha = String(req.headers.get("X-Content-Sha256") || "").trim().toLowerCase();
+    if (expectedSha && !HEX_64_RX.test(expectedSha)) {
+      return jsonResponse({ ok: false, code: "INVALID_CONTENT_SHA256", error: "Invalid X-Content-Sha256 header" }, 400);
+    }
+    const clHeader = Number(req.headers.get("Content-Length"));
+    if (Number.isFinite(clHeader) && clHeader > MAX_REPLAY_HLS_FILE_BYTES) {
+      return jsonResponse(
+        { ok: false, code: "MEDIA_TOO_LARGE", error: `HLS object exceeds ${MAX_REPLAY_HLS_FILE_BYTES} bytes limit` },
+        413,
+      );
+    }
+
+    const boundedBin = await readBoundedBinaryBody(req, MAX_REPLAY_HLS_FILE_BYTES);
+    if (!boundedBin.ok) {
+      return jsonResponse(
+        { ok: false, code: "MEDIA_TOO_LARGE", error: `HLS object exceeds ${MAX_REPLAY_HLS_FILE_BYTES} bytes limit` },
+        413,
+      );
+    }
+    const bytes = boundedBin.bytes;
+    if (!bytes || bytes.byteLength === 0) {
+      return jsonResponse({ ok: false, code: "EMPTY_MEDIA_BODY", error: "Non-empty HLS asset body required" }, 400);
+    }
+    const actualSha = await sha256Hex(bytes);
+    if (expectedSha && expectedSha !== actualSha) {
+      return jsonResponse({ ok: false, code: "MEDIA_SHA_MISMATCH", error: "X-Content-Sha256 mismatch" }, 400);
+    }
+    const contentType = resolveHlsMimeType(relPath);
+    const r2Key = `public/replays/${replayId}/hls/${variant}/${bundleId}/${relPath}`;
+    const kvKey = `replay_blob:${replayId}:hls:${variant}:${bundleId}:${relPath}`;
+    const asset = await putPublicReplayBlob(mediaR2, store, {
+      r2Key,
+      kvKey,
+      bytes,
+      contentType,
+      cacheControl: "public, max-age=31536000, immutable",
+    });
+
+    const isMasterCommit = relPath === "master.m3u8";
+    if (isMasterCommit) {
+      const declaredTotalBytes = Math.trunc(Number(req.headers.get("X-Hls-Total-Bytes")) || 0);
+      const declaredFileCount = Math.trunc(Number(req.headers.get("X-Hls-File-Count")) || 0);
+      const totalBytes = declaredTotalBytes > 0 ? declaredTotalBytes : bytes.byteLength;
+      const committedAsset = {
+        ...asset,
+        bundleId,
+        sha256: actualSha,
+        bytes: totalBytes,
+        ...(declaredFileCount > 0 ? { fileCount: declaredFileCount } : {}),
+      };
+      const kind = variant === "chase" ? "hls_chase" : "hls";
+      if (primaryDb) {
+        await ensureReplaySkeletonRowD1(primaryDb, replayId, nowMs);
+        await updateReplayMediaColumnD1(primaryDb, replayId, kind, committedAsset, nowMs);
+        const refreshed = await loadReplayMetaD1(primaryDb, replayId);
+        if (refreshed) {
+          await scheduleKvFallbackMirror(env, ctx, (kv) =>
+            kv.put(`replay_meta:${replayId}`, JSON.stringify(refreshed))
+          );
+        }
+      } else {
+        const existing = (await kvReadJson(store, `replay_meta:${replayId}`)) || {
+          replayId,
+          status: "staged",
+          stagedAt: new Date(nowMs).toISOString(),
+        };
+        if (variant === "chase") {
+          existing.hlsChaseAsset = committedAsset;
+          existing.hlsChaseBytes = totalBytes;
+        } else {
+          existing.hlsAsset = committedAsset;
+          existing.hlsBytes = totalBytes;
+        }
+        existing.updatedAt = new Date(nowMs).toISOString();
+        await store.put(`replay_meta:${replayId}`, JSON.stringify(existing));
+        await scheduleD1ShadowSync(env, ctx, async (db) => {
+          await upsertReplayMetaD1(db, existing, { nowMs });
+          await updateReplayMediaColumnD1(db, replayId, kind, committedAsset, nowMs);
+        });
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      replayId,
+      variant,
+      bundleId,
+      relPath,
+      committed: isMasterCommit,
+      sha256: actualSha,
+      bytes: bytes.byteLength,
+      storageBackend: asset.storageBackend,
+      r2Key: asset.r2Key,
+      url: resolvePublicReplayHlsAssetUrl(
+        env,
+        replayId,
+        variant,
+        bundleId,
+        relPath,
+        asset.r2Key,
+        asset.storageBackend,
+      ),
+    });
+  }
+
   // 13e. Replay Render Worker — Upload rendered public media artifact into isolated `ARENA_MEDIA_R2`
   const replayMediaUpMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|poster|poster_webp|ksvx|ksv)$/);
   if (req.method === "POST" && replayMediaUpMatch) {
@@ -1192,7 +1371,7 @@ export async function handleReplayRoutes(reqCtx) {
     }
 
     const SAFE_REL_REPLAY_ASSET_RX =
-      /^\/v1\/replays\/[A-Za-z0-9][A-Za-z0-9._-]{3,119}\/(video|video_chase|poster|poster\.webp|ksvx|ksv)$/;
+      /^\/v1\/replays\/[A-Za-z0-9][A-Za-z0-9._-]{3,119}\/(?:video|video_chase|poster|poster\.webp|ksvx|ksv|hls\/(?:primary|chase)\/[0-9a-f]{16}\/master\.m3u8)$/;
     const hasSafeExternalUrl = (u) => {
       if (typeof u !== "string" || !u.trim()) return null;
       const clean = u.trim();
@@ -1228,10 +1407,13 @@ export async function handleReplayRoutes(reqCtx) {
         400,
       );
     }
+    const externalHlsUrl = hasSafeExternalUrl(body.hlsUrl);
+    const externalHlsChaseUrl = hasSafeExternalUrl(body.hlsChaseUrl);
     const externalPosterUrl = hasSafeExternalUrl(body.posterUrl);
     const externalPosterWebpUrl = hasSafeExternalUrl(body.posterWebpUrl);
     const externalKsvxUrl = hasSafeExternalUrl(body.ksvxUrl);
     const externalKsvUrl = hasSafeExternalUrl(body.ksvUrl);
+    const sanitizedHlsVariants = sanitizeHlsVariants(body.hlsVariants) || existing.hlsVariants || null;
 
     const finishTimeMs = Number.isFinite(Number(body.finishTimeMs))
       ? Math.round(Number(body.finishTimeMs))
@@ -1284,6 +1466,10 @@ export async function handleReplayRoutes(reqCtx) {
       videoChaseSha256: HEX_64_RX.test(String(body.videoChaseSha256 || existing.videoChaseSha256 || "").toLowerCase())
         ? String(body.videoChaseSha256 || existing.videoChaseSha256).toLowerCase()
         : null,
+      hlsBytes: Number(body.hlsBytes || (existing.hlsAsset && existing.hlsAsset.bytes) || existing.hlsBytes) || 0,
+      hlsChaseBytes:
+        Number(body.hlsChaseBytes || (existing.hlsChaseAsset && existing.hlsChaseAsset.bytes) || existing.hlsChaseBytes) || 0,
+      ...(sanitizedHlsVariants ? { hlsVariants: sanitizedHlsVariants } : {}),
       chaseCameraMode: ["chase_far", "chase_near"].includes(String(body.chaseCameraMode || "").toLowerCase())
         ? String(body.chaseCameraMode).toLowerCase()
         : existing.chaseCameraMode || null,
@@ -1305,6 +1491,8 @@ export async function handleReplayRoutes(reqCtx) {
           : existing.champion || null,
       ...(externalVideoUrl ? { externalVideoUrl } : {}),
       ...(externalVideoChaseUrl ? { externalVideoChaseUrl } : {}),
+      ...(externalHlsUrl ? { externalHlsUrl } : {}),
+      ...(externalHlsChaseUrl ? { externalHlsChaseUrl } : {}),
       ...(externalPosterUrl ? { externalPosterUrl } : {}),
       ...(externalPosterWebpUrl ? { externalPosterWebpUrl } : {}),
       ...(externalKsvxUrl ? { externalKsvxUrl } : {}),
@@ -1318,12 +1506,16 @@ export async function handleReplayRoutes(reqCtx) {
       ...publicView,
       ...(publishedMeta.videoAsset ? { videoAsset: publishedMeta.videoAsset } : {}),
       ...(publishedMeta.videoChaseAsset ? { videoChaseAsset: publishedMeta.videoChaseAsset } : {}),
+      ...(publishedMeta.hlsAsset ? { hlsAsset: publishedMeta.hlsAsset } : {}),
+      ...(publishedMeta.hlsChaseAsset ? { hlsChaseAsset: publishedMeta.hlsChaseAsset } : {}),
       ...(publishedMeta.posterAsset ? { posterAsset: publishedMeta.posterAsset } : {}),
       ...(publishedMeta.posterWebpAsset ? { posterWebpAsset: publishedMeta.posterWebpAsset } : {}),
       ...(publishedMeta.ksvxAsset ? { ksvxAsset: publishedMeta.ksvxAsset } : {}),
       ...(publishedMeta.ksvAsset ? { ksvAsset: publishedMeta.ksvAsset } : {}),
       ...(publishedMeta.externalVideoUrl ? { externalVideoUrl: publishedMeta.externalVideoUrl } : {}),
       ...(publishedMeta.externalVideoChaseUrl ? { externalVideoChaseUrl: publishedMeta.externalVideoChaseUrl } : {}),
+      ...(publishedMeta.externalHlsUrl ? { externalHlsUrl: publishedMeta.externalHlsUrl } : {}),
+      ...(publishedMeta.externalHlsChaseUrl ? { externalHlsChaseUrl: publishedMeta.externalHlsChaseUrl } : {}),
       ...(publishedMeta.externalPosterUrl ? { externalPosterUrl: publishedMeta.externalPosterUrl } : {}),
       ...(publishedMeta.externalPosterWebpUrl ? { externalPosterWebpUrl: publishedMeta.externalPosterWebpUrl } : {}),
       ...(publishedMeta.externalKsvxUrl ? { externalKsvxUrl: publishedMeta.externalKsvxUrl } : {}),
@@ -1343,6 +1535,7 @@ export async function handleReplayRoutes(reqCtx) {
         const indexDoc = await loadReplayIndex(kv);
         const filtered = indexDoc.items.filter((it) => it && it.replayId !== replayId);
         filtered.unshift(indexRecord);
+        filtered.sort((a, b) => String(b?.recordedAt || "").localeCompare(String(a?.recordedAt || "")));
         await kv.put(
           REPLAY_INDEX_KV_KEY,
           JSON.stringify({
@@ -1385,6 +1578,7 @@ export async function handleReplayRoutes(reqCtx) {
     const indexDoc = await loadReplayIndex(store);
     const filtered = indexDoc.items.filter((it) => it && it.replayId !== replayId);
     filtered.unshift(indexRecord);
+    filtered.sort((a, b) => String(b?.recordedAt || "").localeCompare(String(a?.recordedAt || "")));
     const nextIndex = {
       schema: REPLAYS_SCHEMA,
       updatedAt: new Date(nowMs).toISOString(),
@@ -1516,6 +1710,80 @@ export async function handleReplayRoutes(reqCtx) {
       offset,
       items: matched.slice(offset, offset + limit).map((it) => buildPublicReplayView(it, env)),
       facets,
+    });
+  }
+
+  // 14b-hls. Public Read-Only — Fallback HLS streaming route when `MEDIA_PUBLIC_BASE_URL` is unset
+  const replayHlsGetMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/hls\/(primary|chase)\/([0-9a-f]{16})\/(.+)$/);
+  if ((req.method === "GET" || req.method === "HEAD") && replayHlsGetMatch) {
+    if (!store && !primaryDb) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(replayHlsGetMatch[1]));
+    const variant = replayHlsGetMatch[2];
+    const bundleId = replayHlsGetMatch[3];
+    const relPath = safeDecodePathParam(replayHlsGetMatch[4]);
+    if (
+      !replayId ||
+      !HLS_VARIANT_NAMES.has(variant) ||
+      !HLS_BUNDLE_ID_RX.test(bundleId) ||
+      !relPath ||
+      relPath.includes("..") ||
+      relPath.includes("\\") ||
+      !HLS_REL_PATH_RX.test(relPath)
+    ) {
+      return jsonResponse({ ok: false, code: "INVALID_HLS_PATH", error: "Invalid HLS asset path" }, 400);
+    }
+    const rmeta = primaryDb
+      ? await loadReplayMetaD1(primaryDb, replayId)
+      : await kvReadJson(store, `replay_meta:${replayId}`);
+    if (!rmeta || rmeta.status !== "ready") {
+      return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
+    }
+    const hlsAsset = variant === "chase" ? rmeta.hlsChaseAsset : rmeta.hlsAsset;
+    if (!hlsAsset || hlsAsset.bundleId !== bundleId) {
+      return jsonResponse({ ok: false, code: "REPLAY_ASSET_NOT_FOUND", error: "HLS bundle not available" }, 404);
+    }
+    const headers = {
+      "Content-Type": resolveHlsMimeType(relPath),
+      "Cache-Control": "public, max-age=31536000, immutable",
+    };
+    const isRanged = !relPath.endsWith(".m3u8");
+    const r2Key = `public/replays/${replayId}/hls/${variant}/${bundleId}/${relPath}`;
+    const kvKey = `replay_blob:${replayId}:hls:${variant}:${bundleId}:${relPath}`;
+    if (hlsAsset.storageBackend === "media_r2") {
+      const streamed = await buildStreamingR2MediaResponse(req, mediaR2, r2Key, headers, { ranged: isRanged });
+      if (!streamed) {
+        return jsonResponse({ ok: false, code: "REPLAY_BLOB_MISSING", error: "HLS object missing" }, 404);
+      }
+      return streamed;
+    }
+    const bytes = await getPublicReplayBlob(mediaR2, store, {
+      storageBackend: hlsAsset.storageBackend,
+      r2Key,
+      kvKey,
+    });
+    if (!bytes) {
+      return jsonResponse({ ok: false, code: "REPLAY_BLOB_MISSING", error: "HLS object missing" }, 404);
+    }
+    if (isRanged) {
+      return buildRangedBinaryResponse(req, bytes, headers);
+    }
+    if (req.method === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: corsHeaders({
+          ...headers,
+          "Content-Length": String(bytes.byteLength),
+        }),
+      });
+    }
+    return new Response(bytes, {
+      status: 200,
+      headers: corsHeaders({
+        ...headers,
+        "Content-Length": String(bytes.byteLength),
+      }),
     });
   }
 
@@ -1696,6 +1964,8 @@ export async function handleReplayRoutes(reqCtx) {
       for (const assetField of [
         "videoAsset",
         "videoChaseAsset",
+        "hlsAsset",
+        "hlsChaseAsset",
         "posterAsset",
         "posterWebpAsset",
         "ksvxAsset",
@@ -1710,7 +1980,7 @@ export async function handleReplayRoutes(reqCtx) {
     if (mediaR2 && typeof mediaR2.list === "function") {
       const r2Prefix = `public/replays/${replayId}/`;
       let cursor = undefined;
-      for (let page = 0; page < 10; page += 1) {
+      for (let page = 0; page < 50; page += 1) {
         const listed = await mediaR2.list({
           prefix: r2Prefix,
           limit: 500,
@@ -1732,14 +2002,29 @@ export async function handleReplayRoutes(reqCtx) {
 
     const deletedR2Keys = [];
     if (mediaR2 && typeof mediaR2.delete === "function" && r2KeysToDelete.size > 0) {
-      for (const key of r2KeysToDelete) {
-        await mediaR2.delete(key);
-        deletedR2Keys.push(key);
+      const allKeys = [...r2KeysToDelete];
+      for (let i = 0; i < allKeys.length; i += 500) {
+        const chunk = allKeys.slice(i, i + 500);
+        await mediaR2.delete(chunk.length === 1 ? chunk[0] : chunk);
+        deletedR2Keys.push(...chunk);
       }
     }
 
     const cleanKvMirror = async (kv) => {
       await kv.delete(`replay_meta:${replayId}`);
+      if (typeof kv.list === "function") {
+        const hlsPrefix = `replay_blob:${replayId}:hls:`;
+        let cursor = undefined;
+        for (let page = 0; page < 20; page += 1) {
+          const listed = await kv.list({ prefix: hlsPrefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+          for (const k of (listed && listed.keys) || []) {
+            const name = typeof k === "string" ? k : (k && k.name);
+            if (name && name.startsWith(hlsPrefix)) kvKeysToDelete.add(name);
+          }
+          if (!listed || listed.list_complete !== false || !listed.cursor) break;
+          cursor = listed.cursor;
+        }
+      }
       for (const k of [
         ...kvKeysToDelete,
         `replay_blob:${replayId}:video`,

@@ -11,19 +11,22 @@ import {
   ARENA_SHADOWS,
   ArenaDriverBadge,
   ArenaStudioBackground,
+  ArenaTierPill,
   ArenaVermilionDot,
   ensureHttpsUrl,
+  resolveArenaTierVisual,
 } from "./ArenaPrimitives";
 
 /**
  * Official ReKart Arena Website Style 16:9 Cover Poster (`Still` id: `ArenaRacePoster`).
  *
  * Pure spectator essentials at monumental scale:
- *   - Top-Left Prominent Match Date & Broadcast Time (`12/22 TUE 20:00 UTC+8`)
+ *   - Top-Left Prominent Match Date & Broadcast Time (`12/24 THU 20:00 UTC+8`)
  *   - Top-Right Stage Badge & `https://arena.rekart.racing`
  *   - Monumental Event Title (`32强淘汰赛`) + Dynamic Subtitle (`event.titleSub`) + Official Website Bar
  *   - Right Target Track Name + Laps + Full-Height 2D Track Map
- *   - Bottom Adaptive 1–8 Contender Cards OR 2–4 Group Bracket (kart omitted for large entrant names)
+ *   - Bottom Adaptive 1–8 Contender 3D Seated-Character + Painted-Kart Showroom Cards
+ *     OR 2–4 Group Seeding Bracket with 3D Racer Thumbnails
  */
 export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
   const props: P5RaceOpenerProps = {
@@ -72,6 +75,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
   const hasMultiGroups =
     Array.isArray(props.tournamentGroups) && props.tournamentGroups.length >= 2;
   const posterRacers = props.racers.slice(0, 8);
+  const isWideCards = posterRacers.length <= 4;
 
   return (
     <AbsoluteFill style={{ backgroundColor: COLORS.studio, overflow: "hidden" }}>
@@ -92,7 +96,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
         <div
           style={{
             position: "absolute",
-            top: 28,
+            top: 26,
             left: 56,
             zIndex: 60,
             display: "flex",
@@ -105,7 +109,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               backgroundColor: COLORS.obsidian,
               borderTop: `5px solid ${COLORS.cobalt}`,
               boxShadow: ARENA_SHADOWS.obsidian,
-              padding: "12px 30px 14px",
+              padding: "11px 28px 13px",
               display: "flex",
               flexDirection: "column",
               justifyContent: "space-between",
@@ -140,7 +144,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 style={{
                   fontFamily: FONTS.mono,
                   fontWeight: 900,
-                  fontSize: 108,
+                  fontSize: 104,
                   lineHeight: 0.9,
                   letterSpacing: "-0.04em",
                   color: "#FFFFFF",
@@ -152,7 +156,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 style={{
                   fontFamily: FONTS.mono,
                   fontWeight: 900,
-                  fontSize: 92,
+                  fontSize: 88,
                   lineHeight: 0.9,
                   color: COLORS.sky,
                   margin: "0 4px",
@@ -164,7 +168,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 style={{
                   fontFamily: FONTS.mono,
                   fontWeight: 900,
-                  fontSize: 120,
+                  fontSize: 114,
                   lineHeight: 0.88,
                   letterSpacing: "-0.04em",
                   color: "#FFFFFF",
@@ -194,7 +198,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 justifyContent: "center",
                 fontFamily: FONTS.mono,
                 fontWeight: 900,
-                fontSize: 42,
+                fontSize: 40,
                 letterSpacing: "0.06em",
                 boxShadow: ARENA_SHADOWS.cobalt,
               }}
@@ -208,10 +212,10 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 color: COLORS.ink,
                 border: `1.5px solid ${COLORS.ruleStrong}`,
                 borderLeft: `4px solid ${COLORS.emerald}`,
-                padding: "10px 22px",
+                padding: "9px 22px",
                 fontFamily: FONTS.mono,
                 fontWeight: 800,
-                fontSize: 24,
+                fontSize: 23,
                 letterSpacing: "0.02em",
                 boxShadow: ARENA_SHADOWS.card,
               }}
@@ -225,7 +229,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
         <div
           style={{
             position: "absolute",
-            top: 30,
+            top: 28,
             right: 56,
             zIndex: 45,
             display: "flex",
@@ -278,19 +282,19 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           ) : null}
         </div>
 
-        {/* Left Monumental Hero Title, Dynamic Subtitle & Official URL Block (`y = 224..704`) */}
+        {/* Left Monumental Hero Title, Dynamic Subtitle & Official URL Block (`y = 216..678`) */}
         <div
           style={{
             position: "absolute",
             left: 56,
-            top: 224,
+            top: 216,
             width: 1016,
-            height: 480,
-            backgroundColor: "rgba(255, 255, 255, 0.90)",
+            height: 462,
+            backgroundColor: "rgba(255, 255, 255, 0.92)",
             border: `1.5px solid ${COLORS.ruleStrong}`,
             borderTop: `6px solid ${COLORS.cobalt}`,
             boxShadow: ARENA_SHADOWS.card,
-            padding: showTitleSub ? "28px 44px 30px" : "34px 44px",
+            padding: showTitleSub ? "26px 42px 26px" : "32px 42px",
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
@@ -303,15 +307,15 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 display: "flex",
                 alignItems: "center",
                 gap: 14,
-                marginBottom: showTitleSub ? 12 : 18,
+                marginBottom: showTitleSub ? 10 : 16,
               }}
             >
-              <BrandMark size={46} />
+              <BrandMark size={44} />
               <span
                 style={{
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 42,
+                  fontSize: 40,
                   letterSpacing: "-0.03em",
                   color: COLORS.ink,
                 }}
@@ -325,9 +329,9 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               style={{
                 fontFamily: FONTS.sans,
                 fontWeight: 900,
-                fontSize: showTitleSub ? 138 : 152,
+                fontSize: showTitleSub ? 136 : 148,
                 ...(titleVisualEms > 5.4
-                  ? { fontSize: showTitleSub ? 122 : 132 }
+                  ? { fontSize: showTitleSub ? 120 : 130 }
                   : {}),
                 lineHeight: 1.02,
                 letterSpacing: "-0.04em",
@@ -343,17 +347,17 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
             {showTitleSub ? (
               <div
                 style={{
-                  marginTop: 14,
+                  marginTop: 12,
                   display: "inline-flex",
                   alignItems: "center",
                   gap: 12,
                   backgroundColor: COLORS.studio,
                   border: `1.5px solid ${COLORS.ruleStrong}`,
                   borderLeft: `5px solid ${COLORS.cobalt}`,
-                  padding: "9px 22px",
+                  padding: "8px 22px",
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 28,
+                  fontSize: 27,
                   lineHeight: 1.2,
                   color: COLORS.inkBody,
                   whiteSpace: "nowrap",
@@ -380,14 +384,14 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 backgroundColor: COLORS.studio,
                 border: `1.5px solid ${COLORS.ruleStrong}`,
                 borderLeft: `6px solid ${COLORS.cobalt}`,
-                padding: "14px 26px",
+                padding: "13px 26px",
               }}
             >
               <span
                 style={{
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 36,
+                  fontSize: 35,
                   color: COLORS.ink,
                 }}
               >
@@ -417,7 +421,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                   backgroundColor: COLORS.obsidian,
                   color: "#FFFFFF",
                   borderLeft: `6px solid ${COLORS.emerald}`,
-                  padding: "14px 24px",
+                  padding: "13px 24px",
                   fontFamily: FONTS.mono,
                   fontWeight: 900,
                   fontSize: 27,
@@ -429,14 +433,14 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           </div>
         </div>
 
-        {/* Right Top-Down Track Console (`y = 108..704`) */}
+        {/* Right Top-Down Track Console (`y = 104..678`) */}
         <div
           style={{
             position: "absolute",
             right: 56,
-            top: 108,
+            top: 104,
             width: 726,
-            height: 596,
+            height: 574,
             backgroundColor: COLORS.obsidian,
             border: "1px solid rgba(5, 9, 20, 0.28)",
             borderTop: `5px solid ${COLORS.cobalt}`,
@@ -448,7 +452,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
         >
           <div
             style={{
-              padding: "18px 26px",
+              padding: "16px 26px",
               backgroundColor: COLORS.obsidian2,
               borderBottom: `1px solid ${COLORS.ruleDarkStrong}`,
               display: "flex",
@@ -487,7 +491,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              padding: 20,
+              padding: 18,
               overflow: "hidden",
             }}
           >
@@ -502,18 +506,19 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
           </div>
         </div>
 
-        {/* Bottom Adaptive Roster Strip: Multi-Group Bracket (9..32 entrants) OR Unified 1..8 Contender Cards */}
+        {/* Bottom Adaptive Roster Strip (`y = 698..1056`, `height = 358px`):
+            Multi-Group Bracket (`9..32` entrants) OR Unified `1..8` 3D Showroom Contender Cards */}
         {hasMultiGroups ? (
           <div
             style={{
               position: "absolute",
               left: 56,
               right: 56,
-              bottom: 28,
-              height: 318,
+              top: 698,
+              bottom: 24,
               display: "grid",
               gridTemplateColumns: `repeat(${props.tournamentGroups!.length}, 1fr)`,
-              gap: 16,
+              gap: 14,
               zIndex: 40,
             }}
           >
@@ -522,8 +527,8 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                 key={`arena-poster-grp-${grp.groupCode}`}
                 style={{
                   backgroundColor: COLORS.ceramic,
-                  border: `1px solid ${COLORS.ruleStrong}`,
-                  borderTop: `3.5px solid ${
+                  border: `1.5px solid ${COLORS.ruleStrong}`,
+                  borderTop: `4px solid ${
                     gIdx === 0 ? COLORS.cobalt : COLORS.ink
                   }`,
                   boxShadow: ARENA_SHADOWS.card,
@@ -547,7 +552,7 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                     style={{
                       fontFamily: FONTS.sans,
                       fontWeight: 900,
-                      fontSize: 19,
+                      fontSize: 20,
                       color: COLORS.ink,
                     }}
                   >
@@ -560,8 +565,8 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                       color: COLORS.emeraldInk,
                       fontFamily: FONTS.sans,
                       fontWeight: 800,
-                      fontSize: 14,
-                      padding: "2px 9px",
+                      fontSize: 14.5,
+                      padding: "2px 10px",
                       borderRadius: 999,
                     }}
                   >
@@ -590,10 +595,10 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                           border: `1px solid ${
                             topSeed ? COLORS.cobaltBorder : COLORS.rule
                           }`,
-                          padding: "7px 9px",
+                          padding: "4px 8px",
                           display: "flex",
                           alignItems: "center",
-                          gap: 7,
+                          gap: 6,
                           minWidth: 0,
                         }}
                       >
@@ -608,13 +613,35 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                         >
                           #{m.seed}
                         </span>
+                        {m.rigImageSrc ? (
+                          <div
+                            style={{
+                              width: 52,
+                              height: 36,
+                              flexShrink: 0,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            <Img
+                              src={resolveAssetSrc(m.rigImageSrc)}
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "contain",
+                                filter: "drop-shadow(0 3px 5px rgba(5, 9, 20, 0.22))",
+                              }}
+                            />
+                          </div>
+                        ) : null}
                         <div
                           style={{
                             flex: 1,
                             minWidth: 0,
                             fontFamily: FONTS.sans,
                             fontWeight: 800,
-                            fontSize: 18,
+                            fontSize: 17.5,
                             color: COLORS.ink,
                             whiteSpace: "nowrap",
                             overflow: "hidden",
@@ -636,94 +663,243 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               position: "absolute",
               left: 56,
               right: 56,
-              bottom: 32,
+              top: 698,
+              bottom: 24,
               display: "grid",
               gridTemplateColumns:
                 posterRacers.length === 1
-                  ? "minmax(0, 420px)"
-                  : `repeat(${Math.min(8, posterRacers.length)}, 1fr)`,
+                  ? "minmax(0, 480px)"
+                  : `repeat(${Math.min(8, posterRacers.length)}, minmax(0, 1fr))`,
               justifyContent: "center",
-              gap: 14,
+              gap: 12,
               zIndex: 40,
             }}
           >
-            {posterRacers.map((r, idx) => {
+            {posterRacers.map((r) => {
+              const tierVisual = resolveArenaTierVisual(r.tier, r.tierLabel);
               const shortKart = String(r.kart || "").replace(
                 /\s*\([^)]*\)\s*$/,
                 ""
               );
+              const shortStep = String(r.stepLabel || "16ms").split(" ")[0];
+
               return (
                 <div
                   key={`${r.slot}-${r.name}`}
                   style={{
                     backgroundColor: COLORS.ceramic,
-                    border: `1px solid ${COLORS.ruleStrong}`,
-                    borderTop: `3.5px solid ${
-                      idx === 0 ? COLORS.cobalt : COLORS.ink
-                    }`,
+                    border: `1.5px solid ${COLORS.ruleStrong}`,
+                    borderTop: `4.5px solid ${tierVisual.accent}`,
                     boxShadow: ARENA_SHADOWS.card,
-                    padding: "12px 10px",
                     display: "flex",
                     flexDirection: "column",
-                    alignItems: "center",
-                    gap: 7,
+                    minWidth: 0,
+                    minHeight: 0,
+                    overflow: "hidden",
                   }}
                 >
+                  {/* Card Header: Grid Slot + Step Cadence + Official Colored Tier Pill */}
                   <div
                     style={{
-                      fontFamily: FONTS.mono,
-                      fontWeight: 800,
-                      fontSize: 17,
-                      color: idx === 0 ? COLORS.cobalt : COLORS.inkBody,
+                      padding: "7px 10px 6px",
+                      backgroundColor: "rgba(255, 255, 255, 0.96)",
+                      borderBottom: `1px solid ${COLORS.rule}`,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 5,
+                      flexShrink: 0,
                     }}
                   >
-                    P{r.slot} · {r.stepLabel.split(" ")[0]}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 5,
+                        minWidth: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          backgroundColor:
+                            r.slot === 1 ? COLORS.cobalt : COLORS.obsidian,
+                          color: "#FFFFFF",
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: 16,
+                          lineHeight: 1.05,
+                          padding: "3px 8px",
+                          letterSpacing: "-0.02em",
+                          flexShrink: 0,
+                        }}
+                      >
+                        P{r.slot}
+                      </span>
+                      <span
+                        style={{
+                          backgroundColor: COLORS.cobaltSoft,
+                          border: `1px solid ${COLORS.cobaltBorder}`,
+                          color: COLORS.cobalt,
+                          padding: "2px 7px",
+                          borderRadius: 999,
+                          fontFamily: FONTS.mono,
+                          fontWeight: 800,
+                          fontSize: 13.5,
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {shortStep}
+                      </span>
+                    </div>
+
+                    <ArenaTierPill
+                      tier={r.tier}
+                      tierLabel={r.tierLabel}
+                      fontSize={14}
+                    />
                   </div>
-                  <ArenaDriverBadge
-                    seed={r.name}
-                    slot={r.slot}
-                    division={r.division}
-                    accentColor={idx === 0 ? COLORS.cobalt : COLORS.emerald}
-                    avatarSrc={r.avatarSrc}
-                    size={96}
-                  />
+
+                  {/* Central 3D Seated-Character + Painted-Kart Studio Showroom Stage */}
                   <div
                     style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 900,
-                      fontSize: 21,
-                      color: COLORS.ink,
-                      maxWidth: "100%",
-                      whiteSpace: "nowrap",
+                      flex: 1,
+                      minHeight: 0,
+                      position: "relative",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background: `radial-gradient(ellipse 80% 68% at 50% 56%, ${tierVisual.glow}, rgba(238, 243, 251, 0.74) 58%, rgba(255, 255, 255, 0.98) 100%)`,
                       overflow: "hidden",
-                      textOverflow: "ellipsis",
                     }}
                   >
-                    {r.name}
+                    <div
+                      style={{
+                        position: "absolute",
+                        bottom: 8,
+                        left: "12%",
+                        right: "12%",
+                        height: 20,
+                        borderRadius: "50%",
+                        background:
+                          "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.24) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
+                        pointerEvents: "none",
+                      }}
+                    />
+
+                    {r.rigImageSrc ? (
+                      <Img
+                        src={resolveAssetSrc(r.rigImageSrc)}
+                        style={{
+                          width: "96%",
+                          height: "94%",
+                          objectFit: "contain",
+                          position: "relative",
+                          zIndex: 2,
+                          filter: "drop-shadow(0 10px 14px rgba(5, 9, 20, 0.20))",
+                        }}
+                      />
+                    ) : (
+                      <ArenaDriverBadge
+                        seed={r.name}
+                        slot={r.slot}
+                        division={r.division}
+                        accentColor={tierVisual.accent}
+                        avatarSrc={r.avatarSrc}
+                        size={108}
+                      />
+                    )}
                   </div>
+
+                  {/* Card Identity Footer: Team/Slot Name + Rating + Character Pill + Chinese Kart */}
                   <div
                     style={{
-                      fontFamily: FONTS.sans,
-                      fontWeight: 700,
-                      fontSize: 15,
-                      color: COLORS.cobalt,
-                      maxWidth: "100%",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
+                      padding: "8px 10px 9px",
+                      backgroundColor: COLORS.ceramic,
+                      borderTop: `1px solid ${COLORS.ruleStrong}`,
+                      flexShrink: 0,
                     }}
                   >
-                    {shortKart}
-                  </div>
-                  <div
-                    style={{
-                      fontFamily: FONTS.mono,
-                      fontWeight: 800,
-                      fontSize: 16,
-                      color: COLORS.inkMuted,
-                    }}
-                  >
-                    {r.statPrimary}
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "baseline",
+                        justifyContent: "space-between",
+                        gap: 6,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontFamily: FONTS.sans,
+                          fontWeight: 900,
+                          fontSize: isWideCards ? 24 : 19.5,
+                          lineHeight: 1.12,
+                          letterSpacing: "-0.025em",
+                          color: COLORS.ink,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {r.name}
+                      </span>
+
+                      <span
+                        style={{
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: isWideCards ? 18 : 14.5,
+                          letterSpacing: "-0.02em",
+                          color: r.slot === 1 ? COLORS.cobalt : COLORS.inkMuted,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {r.statPrimary}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        marginTop: 5,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        minWidth: 0,
+                      }}
+                    >
+                      {r.driverName ? (
+                        <span
+                          style={{
+                            backgroundColor: COLORS.obsidian,
+                            color: "#FFFFFF",
+                            borderLeft: `3px solid ${tierVisual.accent}`,
+                            padding: "1px 7px",
+                            fontFamily: FONTS.sans,
+                            fontWeight: 800,
+                            fontSize: isWideCards ? 16 : 14,
+                            lineHeight: 1.25,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {r.driverName}
+                        </span>
+                      ) : null}
+
+                      <span
+                        style={{
+                          fontFamily: FONTS.sans,
+                          fontWeight: 800,
+                          fontSize: isWideCards ? 17 : 14.5,
+                          lineHeight: 1.25,
+                          color: COLORS.cobalt,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {shortKart}
+                      </span>
+                    </div>
                   </div>
                 </div>
               );

@@ -41,6 +41,29 @@ import {
   asBytes,
   fail,
 } from "./physics-gate.js";
+
+export const TRANSFORM_GATE_MODES = Object.freeze({
+  DEFAULT: "default",
+  LEGACY_4STATE: "legacy_4state",
+});
+
+export function normalizeTransformGateMode(raw, { strict = false } = {}) {
+  if (raw === undefined || raw === null || raw === "") {
+    return TRANSFORM_GATE_MODES.DEFAULT;
+  }
+  if (typeof raw === "string") {
+    const clean = raw.trim().toLowerCase();
+    if (clean === TRANSFORM_GATE_MODES.DEFAULT) return TRANSFORM_GATE_MODES.DEFAULT;
+    if (clean === TRANSFORM_GATE_MODES.LEGACY_4STATE) return TRANSFORM_GATE_MODES.LEGACY_4STATE;
+  }
+  if (strict) {
+    fail(
+      "transform-gate-mode-invalid",
+      `transformGateMode must be "${TRANSFORM_GATE_MODES.DEFAULT}" or "${TRANSFORM_GATE_MODES.LEGACY_4STATE}"`,
+    );
+  }
+  return null;
+}
 import {
   COORDINATE_FRAME_NATIVE,
   COORDINATE_FRAME_WEB_MIRRORED,
@@ -1560,6 +1583,7 @@ export class rekart_physBackend {
     this._railGraphCountCached = 0;
     this._disposed = false;
     this._chargerDurationScale = 1.0;
+    this._transformGateMode = TRANSFORM_GATE_MODES.DEFAULT;
     this._health = rekartPhysHealth(this._ctx);
     this._fail = typeof this._ctx.fail === "string" ? this._ctx.fail : null;
   }
@@ -1680,6 +1704,25 @@ export class rekart_physBackend {
         (!Number.isInteger(ctx.respawnCount) || ctx.respawnCount < 0)) {
       fail("respawn-invalid", "ctx.respawnCount must be a non-negative integer");
     }
+    const providedGates = [
+      ctx.transformGateMode,
+      isPlainObject(ctx.rules) ? ctx.rules.transformGateMode : undefined,
+      isPlainObject(ctx.race) ? ctx.race.transformGateMode : undefined,
+    ].filter((v) => v !== undefined && v !== null);
+    const normalizedGates = providedGates.map((v) =>
+      normalizeTransformGateMode(v, { strict: true }),
+    );
+    for (let i = 1; i < normalizedGates.length; i += 1) {
+      if (normalizedGates[i] !== normalizedGates[0]) {
+        fail(
+          "transform-gate-mode-conflict",
+          "conflicting transformGateMode across ctx/rules/race",
+        );
+      }
+    }
+    this._transformGateMode = normalizedGates.length > 0
+      ? normalizedGates[0]
+      : TRANSFORM_GATE_MODES.DEFAULT;
   }
 
   _readQueryContext() {
@@ -3679,7 +3722,9 @@ export class rekart_physBackend {
       return;
     }
     const kart = this._kart;
-    const useTransform = kart && kart.useTransformBooster === true ? 1 : 0;
+    const hasTransform = Boolean(kart && kart.useTransformBooster === true);
+    const legacyGate = this._transformGateMode === TRANSFORM_GATE_MODES.LEGACY_4STATE;
+    const useTransform = hasTransform ? (legacyGate ? 2 : 1) : 0;
     const dualLowSpeedKmh = kart && kart.dualTransLowSpeedKmh !== null
       ? kart.dualTransLowSpeedKmh
       : (kart && kart.dualTransLowSpeed !== null ? kart.dualTransLowSpeed * 3.6 : null);
@@ -3696,6 +3741,9 @@ export class rekart_physBackend {
       dualLowSpeedKmh !== null &&
       dualLowSpeedKmh >= 0
     ) ? 1 : 0;
+    const autoCharge = legacyGate
+      ? 0
+      : (kart && kart.isTransformAutoCharge === false ? 0 : 1);
     const status = typeof ex.rekart_phys_step_set_boost_features_ex === "function"
       ? toU32(ex.rekart_phys_step_set_boost_features_ex(
         useTransform,
@@ -3703,7 +3751,7 @@ export class rekart_physBackend {
         dualEnabled ? kart.dualTickMin : 0,
         dualEnabled ? kart.dualTickMax : 0,
         dualEnabled ? dualLowSpeedKmh : 0,
-        kart && kart.isTransformAutoCharge === false ? 0 : 1,
+        autoCharge,
         kart ? (kart.dualAuto ? 1 : 0) : 1,
       ))
       : toU32(ex.rekart_phys_step_set_boost_features(
@@ -3745,7 +3793,7 @@ export class rekart_physBackend {
     }
     if (typeof ex.rekart_phys_step_set_transform_time_ms === "function") {
       const transformTimeMs = (
-        useTransform === 1 &&
+        useTransform !== 0 &&
         kart.transformTimeMs !== null &&
         kart.transformTimeMs > 0
       ) ? kart.transformTimeMs : 0;
@@ -3756,7 +3804,7 @@ export class rekart_physBackend {
     }
     if (typeof ex.rekart_phys_step_set_untransform_time_ms === "function") {
       const untransformTimeMs = (
-        useTransform === 1 &&
+        useTransform !== 0 &&
         kart.untransformTimeMs !== null &&
         kart.untransformTimeMs > 0
       ) ? kart.untransformTimeMs : 0;
@@ -6590,6 +6638,22 @@ export class rekart_physBackend {
   }
 
   /**
+   * Deterministic transform gating mode ("default" | "legacy_4state").
+   */
+  transformGateMode() {
+    return this._transformGateMode;
+  }
+
+  setTransformGateMode(mode) {
+    const next = normalizeTransformGateMode(mode, { strict: true });
+    this._transformGateMode = next;
+    if (!this._disposed && this._ex && this._kart) {
+      this._applyBoostFeatures();
+    }
+    return this._transformGateMode;
+  }
+
+  /**
    * Update ChargerSystem catchup duration scale.
    */
   setChargerDurationScale(durationScale) {
@@ -7181,6 +7245,7 @@ export class rekart_physBackend {
       rail: health.rail,
       wireBytes: this._lastWire ? this._lastWire.length : null,
       trackId: this._track ? this._track.id : null,
+      transformGateMode: this._transformGateMode,
       driftAttachDistance: this._driftAttachDistance(),
       /* X-119-D3-I bridge/lifecycle diagnostic (fail-closed sentinel when the
        * optional C bridge exports are absent). */

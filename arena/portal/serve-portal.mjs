@@ -34,6 +34,8 @@ export const PORTAL_STATIC_FILES = Object.freeze([
   "driving-demo-3d.js",
   "engine-releases.json",
   "gpu-releases.json",
+  "hls-player.js",
+  "hls.min.js",
   "i18n.js",
   "kart-names.json",
   "ksvx-codec.js",
@@ -54,6 +56,8 @@ const MIME_TYPES = Object.freeze({
   ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".m3u8": "application/vnd.apple.mpegurl",
+  ".m4s": "video/iso.segment",
   ".mp4": "video/mp4",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -160,6 +164,9 @@ function resolvePortalConfig(options = {}) {
   if (options.videoWatchUrl !== undefined && options.videoWatchUrl !== "") {
     merged.REKART_ARENA_VIDEO_URL = options.videoWatchUrl;
   }
+  if (options.introMediaBaseUrl !== undefined && options.introMediaBaseUrl !== "") {
+    merged.REKART_ARENA_INTRO_MEDIA_BASE_URL = options.introMediaBaseUrl;
+  }
   return resolveSiteConfig(merged);
 }
 
@@ -193,12 +200,13 @@ export function renderSiteConfigModule(siteConfig) {
   const clientArchiveLiteral = JSON.stringify(siteConfig.clientArchiveUrl);
   const turnstileLiteral = JSON.stringify(siteConfig.turnstileSiteKey || "");
   const videoLiteral = JSON.stringify(siteConfig.videoWatchUrl || "");
+  const introMediaBaseLiteral = JSON.stringify(siteConfig.introMediaBaseUrl || "");
   return `/**
  * ReKart Arena Portal — Runtime Site, API & Repository URL Configuration.
  *
  * Pure ES module (works in Browser and Node with zero dependencies).
- * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_QQ_GROUP\`, \`REKART_ARENA_QQ_GROUP_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`, \`REKART_ARENA_TURNSTILE_SITE_KEY\`, \`REKART_ARENA_VIDEO_URL\`)
- * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--qq-group\`, \`--qq-group-url\`, \`--api-url\`, \`--official-game-url\`, \`--turnstile-site-key\`, \`--video-url\`).
+ * Overridable via env (\`REKART_ARENA_GITHUB_URL\`, \`REKART_ARENA_SITE_URL\`, \`REKART_ARENA_DISCORD_URL\`, \`REKART_ARENA_QQ_GROUP\`, \`REKART_ARENA_QQ_GROUP_URL\`, \`REKART_ARENA_API_URL\`, \`REKART_ARENA_OFFICIAL_GAME_URL\`, \`REKART_ARENA_TURNSTILE_SITE_KEY\`, \`REKART_ARENA_VIDEO_URL\`, \`REKART_ARENA_INTRO_MEDIA_BASE_URL\`)
+ * or \`serve-portal.mjs\` CLI flags (\`--github-url\`, \`--site-url\`, \`--discord-url\`, \`--qq-group\`, \`--qq-group-url\`, \`--api-url\`, \`--official-game-url\`, \`--turnstile-site-key\`, \`--video-url\`, \`--intro-media-base-url\`).
  */
 
 export const DEFAULT_GITHUB_URL = ${githubLiteral};
@@ -212,10 +220,28 @@ export const DEFAULT_OFFICIAL_GAME_URL = ${officialGameLiteral};
 export const DEFAULT_CLIENT_ARCHIVE_URL = ${clientArchiveLiteral};
 export const DEFAULT_TURNSTILE_SITE_KEY = ${turnstileLiteral};
 export const DEFAULT_VIDEO_URL = ${videoLiteral};
+export const DEFAULT_INTRO_MEDIA_BASE_URL = ${introMediaBaseLiteral};
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\\/+$/, "");
   return cleaned || fallback;
+}
+
+function normalizeSafeMediaBaseUrl(raw, fallback) {
+  const cleaned = String(raw ?? fallback ?? "").trim().replace(/\\/+$/, "");
+  if (!cleaned) return "";
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.username || parsed.password) return "";
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost";
+    if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopback)) {
+      return \`\${parsed.origin}\${parsed.pathname}\`.replace(/\\/+$/, "");
+    }
+  } catch {
+    return "";
+  }
+  return "";
 }
 
 function normalizeQqGroup(raw, fallback) {
@@ -284,6 +310,10 @@ export function resolveSiteConfig(env) {
   const videoWatchUrl = String(
     source.REKART_ARENA_VIDEO_URL ?? source.videoWatchUrl ?? DEFAULT_VIDEO_URL
   ).trim();
+  const introMediaBaseUrl = normalizeSafeMediaBaseUrl(
+    source.REKART_ARENA_INTRO_MEDIA_BASE_URL ?? source.introMediaBaseUrl,
+    DEFAULT_INTRO_MEDIA_BASE_URL
+  );
 
   return Object.freeze({
     githubUrl,
@@ -297,6 +327,7 @@ export function resolveSiteConfig(env) {
     clientArchiveUrl,
     turnstileSiteKey,
     videoWatchUrl,
+    introMediaBaseUrl,
     issuesUrl: \`\${githubUrl}/issues\`,
     newIssueUrl: \`\${githubUrl}/issues/new\`,
     discussionsUrl: \`\${githubUrl}/discussions\`,
@@ -646,6 +677,7 @@ function parseCliArgs(argv) {
     clientArchiveUrl: "",
     turnstileSiteKey: "",
     videoWatchUrl: "",
+    introMediaBaseUrl: "",
     mediaDir: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -675,6 +707,8 @@ function parseCliArgs(argv) {
     else if (a.startsWith("--turnstile-site-key=")) opts.turnstileSiteKey = a.slice("--turnstile-site-key=".length);
     else if (a === "--video-url" && argv[i + 1]) opts.videoWatchUrl = String(argv[++i]);
     else if (a.startsWith("--video-url=")) opts.videoWatchUrl = a.slice("--video-url=".length);
+    else if (a === "--intro-media-base-url" && argv[i + 1]) opts.introMediaBaseUrl = String(argv[++i]);
+    else if (a.startsWith("--intro-media-base-url=")) opts.introMediaBaseUrl = a.slice("--intro-media-base-url=".length);
     else if (a === "--media-dir" && argv[i + 1]) opts.mediaDir = String(argv[++i]);
     else if (a.startsWith("--media-dir=")) opts.mediaDir = a.slice("--media-dir=".length);
   }
@@ -695,6 +729,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     clientArchiveUrl: opts.clientArchiveUrl,
     turnstileSiteKey: opts.turnstileSiteKey,
     videoWatchUrl: opts.videoWatchUrl,
+    introMediaBaseUrl: opts.introMediaBaseUrl,
     mediaDir: opts.mediaDir,
   };
   if (opts.exportStatic) {

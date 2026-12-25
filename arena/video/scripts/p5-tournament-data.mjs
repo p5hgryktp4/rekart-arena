@@ -1092,6 +1092,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
       seed: e.seed,
       name: e.name,
       kart: e.kart,
+      ...(e.kartId ? { kartId: e.kartId } : {}),
+      ...(e.driverId ? { driverId: e.driverId } : {}),
+      ...(e.driverName ? { driverName: e.driverName } : {}),
+      ...(Number.isInteger(e.officialColorId) && e.officialColorId > 0
+        ? { officialColorId: e.officialColorId }
+        : {}),
+      ...(e.rigImageSrc ? { rigImageSrc: e.rigImageSrc } : {}),
+      ...(e.tier ? { tier: e.tier } : {}),
+      ...(e.tierLabel ? { tierLabel: e.tierLabel } : {}),
       stepLabel: e.stepLabel,
       statPrimary: e.statPrimary,
     })),
@@ -1193,6 +1202,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
     track: baseOpener.track,
     format: adaptiveFormat,
     totalEntrants,
+    racers: qualGroups
+      .flatMap((g) => g.entries)
+      .sort((a, b) => (a.seed || 999) - (b.seed || 999))
+      .slice(0, 8)
+      .map((e, idx) => ({
+        ...e,
+        slot: idx + 1,
+        highlight: idx === 0,
+      })),
     tournamentGroups: initialGroupsSummary.map((g) => ({
       groupCode: g.groupCode,
       groupTitle: g.groupTitle,
@@ -1201,6 +1219,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         seed: m.seed,
         name: m.name,
         kart: m.kart,
+        ...(m.kartId ? { kartId: m.kartId } : {}),
+        ...(m.driverId ? { driverId: m.driverId } : {}),
+        ...(m.driverName ? { driverName: m.driverName } : {}),
+        ...(Number.isInteger(m.officialColorId) && m.officialColorId > 0
+          ? { officialColorId: m.officialColorId }
+          : {}),
+        ...(m.rigImageSrc ? { rigImageSrc: m.rigImageSrc } : {}),
+        ...(m.tier ? { tier: m.tier } : {}),
+        ...(m.tierLabel ? { tierLabel: m.tierLabel } : {}),
       })),
     })),
   };
@@ -1312,6 +1339,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
             seed: e.seed,
             name: e.name,
             kart: e.kart,
+            ...(e.kartId ? { kartId: e.kartId } : {}),
+            ...(e.driverId ? { driverId: e.driverId } : {}),
+            ...(e.driverName ? { driverName: e.driverName } : {}),
+            ...(Number.isInteger(e.officialColorId) && e.officialColorId > 0
+              ? { officialColorId: e.officialColorId }
+              : {}),
+            ...(e.rigImageSrc ? { rigImageSrc: e.rigImageSrc } : {}),
+            ...(e.tier ? { tier: e.tier } : {}),
+            ...(e.tierLabel ? { tierLabel: e.tierLabel } : {}),
             stepLabel: e.stepLabel,
             statPrimary: e.statPrimary,
           })),
@@ -1329,6 +1365,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
           rank: st.rank,
           name: st.name,
           kart: st.kart,
+          ...(st.kartId ? { kartId: st.kartId } : {}),
+          ...(st.driverId ? { driverId: st.driverId } : {}),
+          ...(st.driverName ? { driverName: st.driverName } : {}),
+          ...(Number.isInteger(st.officialColorId) && st.officialColorId > 0
+            ? { officialColorId: st.officialColorId }
+            : {}),
+          ...(st.rigImageSrc ? { rigImageSrc: st.rigImageSrc } : {}),
+          ...(st.tier ? { tier: st.tier } : {}),
+          ...(st.tierLabel ? { tierLabel: st.tierLabel } : {}),
           stepLabel: st.stepLabel,
           qualified: st.qualified,
           eliminated: !st.qualified,
@@ -1354,6 +1399,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         sourceLabel: bp.originLabel,
         name: winnerRow?.name || "TBD",
         kart: winnerRow?.kart || "",
+        ...(winnerRow?.kartId ? { kartId: winnerRow.kartId } : {}),
+        ...(winnerRow?.driverId ? { driverId: winnerRow.driverId } : {}),
+        ...(winnerRow?.driverName ? { driverName: winnerRow.driverName } : {}),
+        ...(Number.isInteger(winnerRow?.officialColorId) && winnerRow.officialColorId > 0
+          ? { officialColorId: winnerRow.officialColorId }
+          : {}),
+        ...(winnerRow?.rigImageSrc ? { rigImageSrc: winnerRow.rigImageSrc } : {}),
+        ...(winnerRow?.tier ? { tier: winnerRow.tier } : {}),
+        ...(winnerRow?.tierLabel ? { tierLabel: winnerRow.tierLabel } : {}),
         division: winnerRow?.division || "AI",
         stepLabel: winnerRow?.stepLabel || "16ms",
         timeText: winnerRow?.timeText || "",

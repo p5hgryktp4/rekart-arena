@@ -15,6 +15,18 @@ import { ArenaTournamentHeatIntro } from "./arena/ArenaTournamentHeatIntro";
 import { ArenaTournamentAdvancement } from "./arena/ArenaTournamentAdvancement";
 import { ArenaTournamentPodium } from "./arena/ArenaTournamentPodium";
 import { ArenaBroadcastOutro } from "./arena/ArenaBroadcastOutro";
+import { ArenaTimeTrialPoster } from "./arena/ArenaTimeTrialPoster";
+import { ArenaTimeTrialCoverIntro } from "./arena/ArenaTimeTrialCoverIntro";
+import { ArenaTimeTrialRulesOpener } from "./arena/ArenaTimeTrialRulesOpener";
+import {
+  ArenaTimeTrialBroadcastProps,
+  ArenaTimeTrialRulesOpenerProps,
+  DEFAULT_TIME_TRIAL_BROADCAST_PROPS,
+  DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS,
+  computeTimeTrialCoverIntroTimeline,
+  computeTimeTrialPosterSpec,
+  computeTimeTrialRulesOpenerTimeline,
+} from "./arena/time-trial-types";
 import {
   DEFAULT_P5_OPENER_PROPS,
   P5RaceOpenerProps,
@@ -70,6 +82,15 @@ export const BroadcastCompositions: React.FC = () => {
   const arenaHeatDefaultTl = computeHeatIntroTimeline(
     DEFAULT_TOURNAMENT_HEAT_INTRO_PROPS,
     { maxPerWave: 8, singlePage: true }
+  );
+  const arenaTtPosterSpec = computeTimeTrialPosterSpec(
+    DEFAULT_TIME_TRIAL_BROADCAST_PROPS
+  );
+  const arenaTtCoverIntroDefaultTl = computeTimeTrialCoverIntroTimeline(
+    DEFAULT_TIME_TRIAL_BROADCAST_PROPS
+  );
+  const arenaTtRulesDefaultTl = computeTimeTrialRulesOpenerTimeline(
+    DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS
   );
 
   return (
@@ -428,6 +449,94 @@ export const BroadcastCompositions: React.FC = () => {
             (props as unknown as P5BroadcastOutroProps) ||
             DEFAULT_BROADCAST_OUTRO_PROPS;
           const tl = computeOutroTimeline(typed);
+          return {
+            durationInFrames: tl.totalFrames,
+            fps: tl.fps,
+            width: tl.width,
+            height: tl.height,
+          };
+        }}
+      />
+
+      {/* Pipeline 2b: Official ReKart Arena Time Trial Broadcast (16:9 Cover Poster, 2.0s Cover Intro & 4.8s Evergreen Rules Opener) */}
+      <Still
+        id="ArenaTimeTrialPoster"
+        component={
+          ArenaTimeTrialPoster as unknown as React.FC<Record<string, unknown>>
+        }
+        width={arenaTtPosterSpec.width}
+        height={arenaTtPosterSpec.height}
+        defaultProps={
+          DEFAULT_TIME_TRIAL_BROADCAST_PROPS as unknown as Record<
+            string,
+            unknown
+          >
+        }
+        calculateMetadata={({ props }) => {
+          const typed =
+            (props as unknown as ArenaTimeTrialBroadcastProps) ||
+            DEFAULT_TIME_TRIAL_BROADCAST_PROPS;
+          const spec = computeTimeTrialPosterSpec(typed);
+          return {
+            width: spec.width,
+            height: spec.height,
+          };
+        }}
+      />
+
+      <Composition
+        id="ArenaTimeTrialCoverIntro"
+        component={
+          ArenaTimeTrialCoverIntro as unknown as React.FC<
+            Record<string, unknown>
+          >
+        }
+        durationInFrames={arenaTtCoverIntroDefaultTl.totalFrames}
+        fps={arenaTtCoverIntroDefaultTl.fps}
+        width={arenaTtCoverIntroDefaultTl.width}
+        height={arenaTtCoverIntroDefaultTl.height}
+        defaultProps={
+          DEFAULT_TIME_TRIAL_BROADCAST_PROPS as unknown as Record<
+            string,
+            unknown
+          >
+        }
+        calculateMetadata={({ props }) => {
+          const typed =
+            (props as unknown as ArenaTimeTrialBroadcastProps) ||
+            DEFAULT_TIME_TRIAL_BROADCAST_PROPS;
+          const tl = computeTimeTrialCoverIntroTimeline(typed);
+          return {
+            durationInFrames: tl.totalFrames,
+            fps: tl.fps,
+            width: tl.width,
+            height: tl.height,
+          };
+        }}
+      />
+
+      <Composition
+        id="ArenaTimeTrialRulesOpener"
+        component={
+          ArenaTimeTrialRulesOpener as unknown as React.FC<
+            Record<string, unknown>
+          >
+        }
+        durationInFrames={arenaTtRulesDefaultTl.totalFrames}
+        fps={arenaTtRulesDefaultTl.fps}
+        width={arenaTtRulesDefaultTl.width}
+        height={arenaTtRulesDefaultTl.height}
+        defaultProps={
+          DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS as unknown as Record<
+            string,
+            unknown
+          >
+        }
+        calculateMetadata={({ props }) => {
+          const typed =
+            (props as unknown as ArenaTimeTrialRulesOpenerProps) ||
+            DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS;
+          const tl = computeTimeTrialRulesOpenerTimeline(typed);
           return {
             durationInFrames: tl.totalFrames,
             fps: tl.fps,

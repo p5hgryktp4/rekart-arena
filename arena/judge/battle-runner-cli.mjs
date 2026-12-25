@@ -21,6 +21,12 @@ import zlib from "node:zlib";
 
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
 import {
+  ARENA_SAFE_ASSET_ID_RE,
+  applyArenaAppearancesToKsvxDoc,
+  isArenaPlaceholderDriverId,
+  lookupLockedKartLinkedDriverId,
+} from "../../WebClient/public/play/arena-appearance.js";
+import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
   normalizeArenaModelStepDtMs,
@@ -37,7 +43,11 @@ import {
   MAX_BATTLE_SLOTS,
   planDailyBattleSchedule,
 } from "./matchmaker.mjs";
-import { runBattleMatch } from "./race-runner.mjs";
+import {
+  buildGhostRecordFromFrames,
+  exportRaceToKsv,
+  runBattleMatch,
+} from "./race-runner.mjs";
 import {
   MAX_CUMULATIVE_KSVX_JSON_BYTES,
   MAX_REPLAY_FRAME_BYTES,
@@ -70,6 +80,222 @@ function buildBattleMatchFrameMarkers(nonce = "") {
         start: "___REKART_BATTLE_MATCH_START___",
         end: "___REKART_BATTLE_MATCH_END___",
       };
+}
+
+let cachedHostBattleAppearanceCatalog = null;
+
+function loadHostBattleAppearanceCatalog(
+  assetsDir = path.join(REPO_ROOT, "WebClient", "public", "assets")
+) {
+  const defaultDir = path.join(REPO_ROOT, "WebClient", "public", "assets");
+  if (cachedHostBattleAppearanceCatalog && assetsDir === defaultDir) {
+    return cachedHostBattleAppearanceCatalog;
+  }
+  let allowedDriverIds = null;
+  let allowedColorIds = null;
+  let kartLinksDoc = null;
+  let mainDriverPool = null;
+
+  try {
+    const charsPath = path.join(assetsDir, "characters.json");
+    if (fs.existsSync(charsPath)) {
+      const rawChars = JSON.parse(fs.readFileSync(charsPath, "utf8"));
+      const table = rawChars && typeof rawChars === "object" && rawChars.characters
+        ? rawChars.characters
+        : rawChars;
+      const ids = Array.isArray(table)
+        ? table.map((c) => (typeof c?.id === "string" ? c.id.trim() : "")).filter(Boolean)
+        : (table && typeof table === "object" ? Object.keys(table).map((k) => k.trim()).filter(Boolean) : []);
+      if (ids.length > 0) allowedDriverIds = new Set(ids);
+    }
+  } catch {
+    // Optional local catalog
+  }
+
+  try {
+    const colorsPath = path.join(assetsDir, "kart-colors.json");
+    if (fs.existsSync(colorsPath)) {
+      const rawColors = JSON.parse(fs.readFileSync(colorsPath, "utf8"));
+      const arr = Array.isArray(rawColors)
+        ? rawColors
+        : (Array.isArray(rawColors?.list)
+            ? rawColors.list
+            : (Array.isArray(rawColors?.colors) ? rawColors.colors : null));
+      let ids = [];
+      if (arr) {
+        ids = arr
+          .map((c) => {
+            const cid = Number(c?.colorId ?? c?.id);
+            return Number.isInteger(cid) && cid >= 1 ? cid : null;
+          })
+          .filter((id) => id !== null);
+      } else if (rawColors && typeof rawColors === "object") {
+        const colorMap = rawColors.colors && typeof rawColors.colors === "object"
+          ? rawColors.colors
+          : rawColors;
+        ids = Object.keys(colorMap)
+          .map((k) => Number(k))
+          .filter((cid) => Number.isInteger(cid) && cid >= 1);
+      }
+      if (ids.length > 0) allowedColorIds = new Set(ids);
+    }
+  } catch {
+    // Optional local paint table
+  }
+
+  try {
+    const linksPath = path.join(assetsDir, "kart-links.json");
+    if (fs.existsSync(linksPath)) {
+      kartLinksDoc = JSON.parse(fs.readFileSync(linksPath, "utf8"));
+    }
+  } catch {
+    // Optional linked-kart table
+  }
+
+  try {
+    const metaPath = path.join(assetsDir, "catalog-metadata.json");
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      if (Array.isArray(meta?.classicDriverIds)) {
+        const clean = [...new Set(
+          meta.classicDriverIds
+            .map((id) => (typeof id === "string" ? id.trim() : ""))
+            .filter((id) => id && !isArenaPlaceholderDriverId(id) && ARENA_SAFE_ASSET_ID_RE.test(id))
+            .filter((id) => !allowedDriverIds || allowedDriverIds.has(id))
+        )];
+        if (clean.length > 0) mainDriverPool = clean;
+      }
+    }
+  } catch {
+    // Optional classic main-character metadata
+  }
+
+  const catalog = {
+    allowedDriverIds,
+    allowedColorIds,
+    mainDriverPool,
+    resolveLinkedDriver: kartLinksDoc
+      ? (kartId) => lookupLockedKartLinkedDriverId(kartLinksDoc, kartId)
+      : null,
+  };
+  if (assetsDir === defaultDir) {
+    cachedHostBattleAppearanceCatalog = catalog;
+  }
+  return catalog;
+}
+
+/**
+ * Host-side appearance normalization for multi-car battle `.ksvx` documents returned by
+ * air-gapped Docker Judge containers (which do not mount `catalog-metadata.json`).
+ * Honors explicit entrant `preferredDriverId` / `preferredColorId` and locked linked-character
+ * karts, while re-filling all auto-filled slots strictly from the host's official main-character
+ * pool (`catalog-metadata.json` `classicDriverIds`) with minimum repeats (`H7 Single truth`).
+ */
+export function restampBattleKsvxAppearancesOnHost(ksvxDoc, slotPrefs = [], catalog = null) {
+  if (!ksvxDoc || typeof ksvxDoc !== "object" || !Array.isArray(ksvxDoc.cars) || ksvxDoc.cars.length === 0) {
+    return { ksvxDoc, changed: false };
+  }
+  const activeCatalog = catalog || loadHostBattleAppearanceCatalog();
+  const prefsByLabel = new Map();
+  if (Array.isArray(slotPrefs)) {
+    for (const row of slotPrefs) {
+      if (row && typeof row.label === "string" && row.label.trim()) {
+        prefsByLabel.set(row.label.trim(), row);
+      }
+    }
+  }
+
+  const workingCars = ksvxDoc.cars.map((car, idx) => {
+    if (!car || typeof car !== "object") return car;
+    const pref =
+      (typeof car.label === "string" && prefsByLabel.get(car.label.trim())) ||
+      (Array.isArray(slotPrefs) ? slotPrefs[idx] : null) ||
+      null;
+    const nextCar = { ...car };
+    if (pref && typeof pref.driverId === "string" && pref.driverId.trim()) {
+      nextCar.preferredDriverId = pref.driverId.trim();
+      nextCar.driverId = pref.driverId.trim();
+      nextCar.driverSource = "preference";
+    } else {
+      delete nextCar.driverId;
+      delete nextCar.preferredDriverId;
+      nextCar.driverSource = "match-dedup";
+    }
+    if (pref && Number.isInteger(pref.officialColorId) && pref.officialColorId >= 1) {
+      nextCar.preferredColorId = pref.officialColorId;
+    }
+    return nextCar;
+  });
+
+  const restamped = applyArenaAppearancesToKsvxDoc(
+    { ...ksvxDoc, cars: workingCars },
+    {
+      seed: String(ksvxDoc.replayId || ""),
+      driverPool: activeCatalog.mainDriverPool,
+      resolveLinkedDriver: activeCatalog.resolveLinkedDriver,
+      allowedDriverIds: activeCatalog.allowedDriverIds,
+      allowedColorIds: activeCatalog.allowedColorIds,
+    }
+  );
+  const changed = restamped.cars.some((car, idx) => {
+    const prev = ksvxDoc.cars[idx] || {};
+    return (
+      car?.driverId !== prev.driverId ||
+      car?.driverSource !== prev.driverSource ||
+      car?.officialColorId !== prev.officialColorId
+    );
+  });
+  return { ksvxDoc: restamped, changed };
+}
+
+function rebuildBattleKsvBytesFromKsvxDoc(cleanDoc) {
+  try {
+    const cars = Array.isArray(cleanDoc?.cars) ? cleanDoc.cars : [];
+    const playable = cars.filter((c) => c && Array.isArray(c.frames) && c.frames.length >= 2);
+    if (playable.length === 0) return null;
+    const ghostRecords = playable.map((car) => {
+      const frames = [];
+      const masks = [];
+      for (const row of car.frames) {
+        frames.push({
+          timeMs: row[0],
+          position: [row[1], row[2], row[3]],
+          orientation: [row[4], row[5], row[6], row[7]],
+          velocity: [row[8], row[9], row[10]],
+          speedKmh: row[11],
+          boostActive: Boolean(row[15]),
+          miniBoostReady: Boolean(row[16]),
+          exceedActive: Boolean(row[19]),
+          drifting: Boolean(row[20]),
+          grounded: Boolean(row[21]),
+        });
+        masks.push(row[12] | 0);
+      }
+      return buildGhostRecordFromFrames({
+        trackId: cleanDoc.trackId,
+        kartId: car.kartId || "demo_kart",
+        driverId: car.driverId || "dao",
+        officialColorId: Number.isInteger(car.officialColorId) ? car.officialColorId : 0,
+        physicsBackend: cleanDoc.engineId || "rekart_phys",
+        frames,
+        masks,
+        stepDtMs: Number(cleanDoc.stepDtMs) || 16,
+        riderName: car.label || car.team || "ReKart_AI",
+        trackTransform: cleanDoc.transform || null,
+        standingStart: typeof cleanDoc.meta?.standingStart === "boolean" ? cleanDoc.meta.standingStart : true,
+      });
+    });
+    const encoded = exportRaceToKsv(ghostRecords, {
+      trackId: cleanDoc.trackId,
+      trackTransform: cleanDoc.transform || null,
+      title: `ReKart Arena ${cleanDoc.replayId || "battle"}`,
+      description: `engine=${cleanDoc.engineId || "rekart_phys"}`,
+      playerNames: playable.map((c) => c.label || c.team || "ReKart_AI"),
+    });
+    return encoded && encoded.bytes ? encoded.bytes : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -746,13 +972,32 @@ export async function runDailyBattleBoardBatch({
         }
 
         if (exportReplays && egress && egress.ksvxDoc) {
+          let finalKsvxDoc = egress.ksvxDoc;
+          let finalKsvBytes = egress.ksvBytes || null;
+          if (!runMatchImpl) {
+            const slotPrefs = match.slots.map((slot) => {
+              const info = teamStats.get(slot.teamId) || {};
+              const hints = manifestHintsByTeam.get(slot.teamId) || {};
+              return {
+                label: slot.racerId || slot.teamId,
+                driverId: info.driverId || hints.driverId || null,
+                officialColorId: info.officialColorId ?? hints.officialColorId ?? null,
+              };
+            });
+            const restamped = restampBattleKsvxAppearancesOnHost(egress.ksvxDoc, slotPrefs);
+            finalKsvxDoc = restamped.ksvxDoc;
+            if (restamped.changed && finalKsvBytes) {
+              const rebuilt = rebuildBattleKsvBytesFromKsvxDoc(finalKsvxDoc);
+              if (rebuilt) finalKsvBytes = rebuilt;
+            }
+          }
           const winner = standings.find((s) => s && s.rank === 1) || standings[0] || null;
           rawReplayMatches.push({
             matchId,
             roundNumber: round.roundNumber,
-            trackId: (track && (track.id || track.trackId)) || egress.ksvxDoc.trackId,
-            ksvxDoc: egress.ksvxDoc,
-            ksvBytes: egress.ksvBytes || null,
+            trackId: (track && (track.id || track.trackId)) || finalKsvxDoc.trackId,
+            ksvxDoc: finalKsvxDoc,
+            ksvBytes: finalKsvBytes,
             finishTimeMs: winner && Number.isFinite(Number(winner.finishTimeMs)) ? winner.finishTimeMs : null,
             championTeam: winner ? winner.teamId : null,
             participants: match.slots.map((s) => s.racerId || s.teamId),

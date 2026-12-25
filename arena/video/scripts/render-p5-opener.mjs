@@ -26,8 +26,17 @@ import {
 } from "@remotion/renderer";
 
 import { recordReplayVideo } from "../../../WebClient/scripts/record-replay-video.mjs";
+import {
+  concatVideoSegmentsCanonical,
+  normalizeVideoEncoderPreference,
+  probeVideoStreamSpec,
+} from "../../replays/video-pipeline.mjs";
 import { ensureArenaAudioAssets } from "./generate-arena-audio.mjs";
-import { ensureKartDriverRenders } from "./generate-kart-driver-renders.mjs";
+import {
+  assertRigRenderAssetsReady,
+  collectRigSpecsFromOpenerProps,
+  ensureKartDriverRenders,
+} from "./generate-kart-driver-renders.mjs";
 import { ensureP5AudioAssets } from "./generate-p5-audio.mjs";
 import {
   ensureP5TrackMinimap,
@@ -95,51 +104,63 @@ export function resolveReusableOutroCachePath(compositionId, outroProps) {
   );
 }
 
-export function probeVideoSpec(videoPath) {
-  const ffprobeBin = resolveBin("ffprobe");
-  const raw = execFileSync(
-    ffprobeBin,
-    [
-      "-v",
-      "error",
-      "-show_entries",
-      "stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
-      "-show_entries",
-      "format=duration",
-      "-of",
-      "json",
-      path.resolve(videoPath),
-    ],
-    { encoding: "utf8" }
-  );
-  const parsed = JSON.parse(raw);
-  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
-  const vStream = streams.find((s) => s.codec_type === "video") || {};
-  const aStream = streams.find((s) => s.codec_type === "audio") || null;
-
-  let fps = 60;
-  if (typeof vStream.r_frame_rate === "string" && vStream.r_frame_rate.includes("/")) {
-    const [num, den] = vStream.r_frame_rate.split("/").map(Number);
-    if (num > 0 && den > 0) {
-      fps = Math.round(num / den);
+function computeTimeTrialRulesOpenerSourceSignature() {
+  const hash = crypto.createHash("sha1");
+  for (const rel of [
+    path.join("src", "arena", "ArenaTimeTrialRulesOpener.tsx"),
+    path.join("src", "arena", "ArenaSharedActs.tsx"),
+    path.join("src", "arena", "ArenaPrimitives.tsx"),
+    path.join("src", "arena", "time-trial-types.ts"),
+  ]) {
+    const abs = path.join(VIDEO_ROOT, rel);
+    if (fs.existsSync(abs)) {
+      hash.update(rel);
+      hash.update("\0");
+      hash.update(fs.readFileSync(abs));
+      hash.update("\0");
     }
-  } else if (Number(vStream.r_frame_rate) > 0) {
-    fps = Math.round(Number(vStream.r_frame_rate));
   }
+  return hash.digest("hex").slice(0, 12);
+}
 
+/**
+ * Resolve content-addressed reusable cache path for the evergreen match-agnostic
+ * Time Trial 4-Card Rules Opener MP4 (`ArenaTimeTrialRulesOpener`).
+ */
+export function resolveReusableTimeTrialRulesOpenerCachePath(rulesProps) {
+  const comp = "ArenaTimeTrialRulesOpener";
+  const loc = String(rulesProps?.locale || "zh").trim();
+  const w = Math.round(Number(rulesProps?.video?.width) || 1920);
+  const h = Math.round(Number(rulesProps?.video?.height) || 1080);
+  const fps = Math.round(Number(rulesProps?.video?.fps) || 60);
+  const srcSig = computeTimeTrialRulesOpenerSourceSignature();
+  const digest = crypto
+    .createHash("sha1")
+    .update(JSON.stringify({ comp, srcSig, rulesProps }))
+    .digest("hex")
+    .slice(0, 10);
+  return path.join(
+    VIDEO_ROOT,
+    "out",
+    "cache",
+    `${comp.toLowerCase()}-${loc}-${w}x${h}-${fps}fps-${digest}.mp4`
+  );
+}
+
+export function probeVideoSpec(videoPath) {
+  const spec = probeVideoStreamSpec(videoPath);
   return {
-    width: Number(vStream.width) || 1920,
-    height: Number(vStream.height) || 1080,
-    fps: Math.max(24, Math.min(120, fps)),
-    hasAudio: Boolean(aStream),
-    sampleRate: Number(aStream?.sample_rate) || 48000,
-    durationSec: Number(parsed.format?.duration) || 0,
+    ...spec,
+    width: spec.width || 1920,
+    height: spec.height || 1080,
+    fps: Math.max(24, Math.min(120, spec.fps || 60)),
   };
 }
 
 /**
  * Seamlessly concatenate [Opener MP4] + [Existing Race MP4] (+ optional [Outro MP4])
- * into a single broadcast-ready MP4 in one FFmpeg pass.
+ * into a single broadcast-ready MP4 using single-truth canonical stream-copy concat
+ * (`H7`: avoids re-encoding the long recorded race video).
  */
 export function concatOpenerWithRaceVideo({
   openerMp4Path,
@@ -150,71 +171,26 @@ export function concatOpenerWithRaceVideo({
   height,
   fps,
   crf = 19,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
 }) {
-  const ffmpegBin = resolveBin("ffmpeg");
-  const sources = [openerMp4Path, raceMp4Path, outroMp4Path]
-    .filter((p) => Boolean(p))
-    .map((p) => ({
-      absPath: path.resolve(p),
-      spec: probeVideoSpec(p),
-    }));
-  fs.mkdirSync(path.dirname(path.resolve(concatOutPath)), { recursive: true });
-
-  const inputArgs = [];
-  const vFilters = [];
-  const aFilters = [];
-  const pairs = [];
-
-  sources.forEach((src, idx) => {
-    inputArgs.push("-i", src.absPath);
-    vFilters.push(
-      `[${idx}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${idx}]`
-    );
-    aFilters.push(
-      src.spec.hasAudio
-        ? `[${idx}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${idx}]`
-        : `anullsrc=channel_layout=stereo:sample_rate=48000:d=${Math.max(0.1, src.spec.durationSec).toFixed(3)}[a${idx}]`
-    );
-    pairs.push(`[v${idx}][a${idx}]`);
+  const segments = [
+    openerMp4Path ? { videoPath: openerMp4Path, chapterTitle: "Opener" } : null,
+    raceMp4Path ? { videoPath: raceMp4Path, chapterTitle: "Race" } : null,
+    outroMp4Path ? { videoPath: outroMp4Path, chapterTitle: "Outro" } : null,
+  ].filter(Boolean);
+  return concatVideoSegmentsCanonical({
+    segments,
+    outMp4Path: concatOutPath,
+    width,
+    height,
+    fps,
+    crf,
+    bitrateMbps,
+    encoder,
+    tmpDir,
   });
-
-  const filterComplex = [
-    ...vFilters,
-    ...aFilters,
-    `${pairs.join("")}concat=n=${sources.length}:v=1:a=1[vout][aout]`,
-  ].join(";");
-
-  execFileSync(
-    ffmpegBin,
-    [
-      "-y",
-      ...inputArgs,
-      "-filter_complex",
-      filterComplex,
-      "-map",
-      "[vout]",
-      "-map",
-      "[aout]",
-      "-c:v",
-      "libx264",
-      "-preset",
-      "medium",
-      "-crf",
-      String(crf),
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-b:a",
-      "192k",
-      "-ar",
-      "48000",
-      "-movflags",
-      "+faststart",
-      path.resolve(concatOutPath),
-    ],
-    { stdio: "inherit" }
-  );
 }
 
 export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
@@ -238,6 +214,9 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     width: 0,
     height: 0,
     fps: 0,
+    bitrateMbps: null,
+    encoder: "auto",
+    tmpDir: "",
     crf: 18,
     frames: "",
     outPath: "",
@@ -287,6 +266,9 @@ export function parseP5CliArgs(argv, { defaultStyle = "p5" } = {}) {
     else if (a === "--width" && argv[i + 1]) args.width = Number(argv[++i]);
     else if (a === "--height" && argv[i + 1]) args.height = Number(argv[++i]);
     else if (a === "--fps" && argv[i + 1]) args.fps = Number(argv[++i]);
+    else if (a === "--bitrate" && argv[i + 1]) args.bitrateMbps = Math.max(1, Number(argv[++i]) || 10);
+    else if (a === "--encoder" && argv[i + 1]) args.encoder = normalizeVideoEncoderPreference(argv[++i]);
+    else if (a === "--tmp-dir" && argv[i + 1]) args.tmpDir = path.resolve(argv[++i]);
     else if (a === "--crf" && argv[i + 1]) args.crf = Number(argv[++i]);
     else if (a === "--frames" && argv[i + 1]) args.frames = argv[++i];
     else if (a === "--out" && argv[i + 1]) args.outPath = argv[++i];
@@ -581,6 +563,9 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
       width: args.width > 0 ? args.width : 1920,
       height: args.height > 0 ? args.height : 1080,
       fps: args.fps > 0 ? args.fps : 60,
+      bitrateMbps: args.bitrateMbps,
+      encoder: args.encoder,
+      tmpDir: args.tmpDir,
       crf: args.crf,
       preRollSec: args.replayPreRollSec,
       postHoldSec: args.replayPostHoldSec,
@@ -679,8 +664,10 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
     return;
   }
 
-  if (isArena && !args.posterOnly && !args.outroOnly) {
-    await ensureKartDriverRenders(resolvedProps.racers);
+  if (isArena && !args.outroOnly) {
+    const rigSpecs = collectRigSpecsFromOpenerProps(resolvedProps);
+    await ensureKartDriverRenders(rigSpecs);
+    assertRigRenderAssetsReady(rigSpecs);
   }
 
   const outDir = path.join(VIDEO_ROOT, "out");
@@ -931,6 +918,9 @@ export async function runOpenerCli(argv = process.argv.slice(2), { defaultStyle 
       height: activeProps.video.height,
       fps: activeProps.video.fps,
       crf: args.crf,
+      bitrateMbps: args.bitrateMbps,
+      encoder: args.encoder,
+      tmpDir: args.tmpDir,
     });
   }
 

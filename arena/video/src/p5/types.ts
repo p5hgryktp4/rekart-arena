@@ -113,7 +113,18 @@ export interface P5PosterGroupPreview {
   groupCode: string;
   groupTitle: string;
   advanceCount: number;
-  members: Array<{ seed: number; name: string; kart: string }>;
+  members: Array<{
+    seed: number;
+    name: string;
+    kart: string;
+    kartId?: string;
+    driverId?: string;
+    driverName?: string;
+    officialColorId?: number;
+    rigImageSrc?: string;
+    tier?: string;
+    tierLabel?: string;
+  }>;
 }
 
 export interface P5RaceOpenerProps {
@@ -355,10 +366,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "saberv1",
       kart: "尖锋 V1 (saberv1)",
-      driverId: "neo",
-      driverName: "尼欧",
+      driverId: "dao",
+      driverName: "皮蛋",
       officialColorId: 19,
-      rigImageSrc: "renders/rigs/saberv1__neo__c19.png",
+      rigImageSrc: "renders/rigs/saberv1__dao__c19.png",
       stepLabel: "8ms · 超人级",
       tier: "diamond",
       tierLabel: "钻石",
@@ -374,10 +385,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "plasmax_ext",
       kart: "等离子 X EXT (plasmax_ext)",
-      driverId: "brodi",
-      driverName: "神秘工头",
+      driverId: "kephi",
+      driverName: "胖墩",
       officialColorId: 8,
-      rigImageSrc: "renders/rigs/plasmax_ext__brodi__c8.png",
+      rigImageSrc: "renders/rigs/plasmax_ext__kephi__c8.png",
       stepLabel: "16ms · 职业级",
       tier: "diamond",
       tierLabel: "钻石",
@@ -393,10 +404,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "burstxun",
       kart: "爆烈 迅 (burstxun)",
-      driverId: "erini",
-      driverName: "妮妮",
+      driverId: "mos",
+      driverName: "小强",
       officialColorId: 1,
-      rigImageSrc: "renders/rigs/burstxun__erini__c1.png",
+      rigImageSrc: "renders/rigs/burstxun__mos__c1.png",
       stepLabel: "16ms · 职业级",
       tier: "platinum",
       tierLabel: "铂金",
@@ -412,10 +423,10 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
       division: "AI",
       kartId: "marathonxun",
       kart: "马拉松 迅 (marathonxun)",
-      driverId: "mobi",
-      driverName: "吉米",
+      driverId: "dao",
+      driverName: "皮蛋",
       officialColorId: 11,
-      rigImageSrc: "renders/rigs/marathonxun__mobi__c11.png",
+      rigImageSrc: "renders/rigs/marathonxun__dao__c11.png",
       stepLabel: "24ms · 高手级",
       tier: "platinum",
       tierLabel: "铂金",

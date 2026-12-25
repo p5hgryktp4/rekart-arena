@@ -20,10 +20,28 @@ export const DEFAULT_OFFICIAL_GAME_URL = "https://popkart.tiancity.com";
 export const DEFAULT_CLIENT_ARCHIVE_URL = "https://github.com/brownsugar/popkart-client-archive";
 export const DEFAULT_TURNSTILE_SITE_KEY = "";
 export const DEFAULT_VIDEO_URL = "";
+export const DEFAULT_INTRO_MEDIA_BASE_URL = "";
 
 function normalizeBaseUrl(raw, fallback) {
   const cleaned = String(raw || "").trim().replace(/\/+$/, "");
   return cleaned || fallback;
+}
+
+function normalizeSafeMediaBaseUrl(raw, fallback) {
+  const cleaned = String(raw ?? fallback ?? "").trim().replace(/\/+$/, "");
+  if (!cleaned) return "";
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.username || parsed.password) return "";
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost";
+    if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopback)) {
+      return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+    }
+  } catch {
+    return "";
+  }
+  return "";
 }
 
 function normalizeQqGroup(raw, fallback) {
@@ -92,6 +110,10 @@ export function resolveSiteConfig(env) {
   const videoWatchUrl = String(
     source.REKART_ARENA_VIDEO_URL ?? source.videoWatchUrl ?? DEFAULT_VIDEO_URL
   ).trim();
+  const introMediaBaseUrl = normalizeSafeMediaBaseUrl(
+    source.REKART_ARENA_INTRO_MEDIA_BASE_URL ?? source.introMediaBaseUrl,
+    DEFAULT_INTRO_MEDIA_BASE_URL
+  );
 
   return Object.freeze({
     githubUrl,
@@ -105,6 +127,7 @@ export function resolveSiteConfig(env) {
     clientArchiveUrl,
     turnstileSiteKey,
     videoWatchUrl,
+    introMediaBaseUrl,
     issuesUrl: `${githubUrl}/issues`,
     newIssueUrl: `${githubUrl}/issues/new`,
     discussionsUrl: `${githubUrl}/discussions`,

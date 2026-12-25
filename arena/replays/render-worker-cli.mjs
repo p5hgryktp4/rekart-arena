@@ -33,6 +33,14 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { isKsvxBinary, parseKsvxBytes } from "../../WebClient/public/play/ksvx-bin.js";
+import {
+  normalizeVideoEncoderPreference,
+  packageMp4ToCmafHls,
+  resolveRenderTempRoot,
+  resolveWorkerBitrateMbps,
+} from "./video-pipeline.mjs";
+
+export { resolveRenderTempRoot, resolveWorkerBitrateMbps };
 
 const __filename = fileURLToPath(import.meta.url);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -105,6 +113,8 @@ function assertSafeReplayJob(job) {
   const expectedSource = `/v1/replays/queue/${enc}/source`;
   const expectedVideo = `/v1/replays/${enc}/media/video`;
   const expectedChaseVideo = `/v1/replays/${enc}/media/video_chase`;
+  const expectedHlsBase = `/v1/replays/${enc}/media/hls/primary`;
+  const expectedHlsChaseBase = `/v1/replays/${enc}/media/hls/chase`;
   const expectedPoster = `/v1/replays/${enc}/media/poster`;
   const expectedPosterWebp = `/v1/replays/${enc}/media/poster_webp`;
   const expectedFail = `/v1/replays/queue/${enc}/fail`;
@@ -113,6 +123,8 @@ function assertSafeReplayJob(job) {
     String(job.videoUploadUrl || "") !== expectedVideo ||
     (job.videoChaseUploadUrl && String(job.videoChaseUploadUrl) !== expectedChaseVideo) ||
     (job.chaseVideoUploadUrl && String(job.chaseVideoUploadUrl) !== expectedChaseVideo) ||
+    (job.hlsUploadBaseUrl && String(job.hlsUploadBaseUrl) !== expectedHlsBase) ||
+    (job.hlsChaseUploadBaseUrl && String(job.hlsChaseUploadBaseUrl) !== expectedHlsChaseBase) ||
     String(job.posterUploadUrl || "") !== expectedPoster ||
     (job.posterWebpUploadUrl && String(job.posterWebpUploadUrl) !== expectedPosterWebp) ||
     (job.failUrl && String(job.failUrl) !== expectedFail) ||
@@ -128,6 +140,7 @@ export const DEFAULT_REPLAY_MULTIPART_PART_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_RENDER_WIDTH = 1280;
 export const DEFAULT_RENDER_HEIGHT = 720;
 export const DEFAULT_RENDER_FPS = 60;
+export const DEFAULT_RENDER_BITRATE_MBPS = 5;
 export const DEFAULT_RENDER_POST_HOLD_SEC = 3.0;
 
 function normalizePostHoldSec(raw) {
@@ -275,6 +288,103 @@ export async function uploadMediaBinary({
     throw new Error(`Media upload failed (${uploadPath}, HTTP ${res.status}): ${JSON.stringify(body)}`);
   }
   return { ...body, sha256: sha, bytes: bytes.byteLength };
+}
+
+export const DEFAULT_HLS_UPLOAD_CONCURRENCY = 6;
+
+/**
+ * Upload a packaged CMAF HLS VOD directory (`init.mp4`, `seg_*.m4s`, sub-playlists,
+ * and finally `master.m3u8` as atomic commit) to `/v1/replays/:id/media/hls/:variant/:relPath`.
+ */
+export async function uploadHlsBundle({
+  baseUrl,
+  uploadBasePath,
+  authHeaders,
+  hlsBundle,
+  fetchImpl = globalThis.fetch,
+  concurrency = DEFAULT_HLS_UPLOAD_CONCURRENCY,
+}) {
+  if (!hlsBundle || !hlsBundle.bundleId || !Array.isArray(hlsBundle.files) || hlsBundle.files.length === 0) {
+    throw new Error("uploadHlsBundle: valid packaged HLS bundle is required");
+  }
+  const cleanBasePath = String(uploadBasePath || "").replace(/\/+$/, "");
+  const nonMaster = [];
+  let masterFile = null;
+  for (const f of hlsBundle.files) {
+    if (f.relPath === "master.m3u8") masterFile = f;
+    else nonMaster.push(f);
+  }
+  if (!masterFile) {
+    throw new Error("uploadHlsBundle: HLS bundle missing master.m3u8");
+  }
+
+  const uploadOne = async (fileRec, extraHeaders = {}) => {
+    const bytes = fs.readFileSync(fileRec.absPath);
+    const sha = fileRec.sha256 || sha256Hex(bytes);
+    const url = `${baseUrl}${cleanBasePath}/${fileRec.relPath}`;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const res = await fetchImpl(url, {
+          method: "POST",
+          headers: {
+            ...authHeaders,
+            "Content-Type": fileRec.contentType || "application/octet-stream",
+            "X-Content-Sha256": sha,
+            "X-Hls-Bundle-Id": hlsBundle.bundleId,
+            ...extraHeaders,
+          },
+          body: bytes,
+        });
+        const body = await res.json().catch(() => null);
+        if (res.ok && body && body.ok) {
+          return body;
+        }
+        const retryable = res.status >= 500 || res.status === 429;
+        lastErr = new Error(
+          `HLS upload failed (${cleanBasePath}/${fileRec.relPath}, HTTP ${res.status}): ${JSON.stringify(body)}`,
+        );
+        if (!retryable) {
+          lastErr.nonRetryable = true;
+          throw lastErr;
+        }
+        if (attempt >= 2) throw lastErr;
+      } catch (err) {
+        lastErr = err;
+        if (err && err.nonRetryable) throw err;
+        if (attempt >= 2) throw err;
+      }
+      await sleep(250 * attempt);
+    }
+    throw lastErr;
+  };
+
+  const workers = Math.max(1, Math.min(12, Math.trunc(Number(concurrency) || DEFAULT_HLS_UPLOAD_CONCURRENCY)));
+  let nextIdx = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(workers, Math.max(1, nonMaster.length)) }, async () => {
+      while (nextIdx < nonMaster.length) {
+        const cur = nonMaster[nextIdx];
+        nextIdx += 1;
+        await uploadOne(cur);
+      }
+    }),
+  );
+
+  // Commit master.m3u8 strictly AFTER every segment & sub-playlist has landed in R2
+  const masterBody = await uploadOne(masterFile, {
+    "X-Hls-Total-Bytes": String(hlsBundle.totalBytes || 0),
+    "X-Hls-File-Count": String(hlsBundle.fileCount || hlsBundle.files.length),
+  });
+
+  return {
+    url: masterBody.url,
+    r2Key: masterBody.r2Key || null,
+    bundleId: hlsBundle.bundleId,
+    totalBytes: Number(hlsBundle.totalBytes) || 0,
+    fileCount: Number(hlsBundle.fileCount) || hlsBundle.files.length,
+    variants: Array.isArray(hlsBundle.variants) ? hlsBundle.variants : [],
+  };
 }
 
 /**
@@ -457,10 +567,14 @@ export async function runReplayRenderWorkerCycle({
   width = DEFAULT_RENDER_WIDTH,
   height = DEFAULT_RENDER_HEIGHT,
   fps = DEFAULT_RENDER_FPS,
-  bitrateMbps = 5,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
   postHoldSec = DEFAULT_RENDER_POST_HOLD_SEC,
   includeBgm = true,
+  includeOpener = true,
   includeOutro = true,
+  includeHls = true,
   defaultKart = "",
   driver = "",
   paint = null,
@@ -474,6 +588,7 @@ export async function runReplayRenderWorkerCycle({
   renderImpl = null,
   packageBattleBroadcastImpl = undefined,
   packageTimeTrialBroadcastImpl = undefined,
+  packageHlsImpl = undefined,
 } = {}) {
   const base = validateRenderEndpointUrl(endpoint);
   if (!secret || String(secret).trim().length < 16) {
@@ -490,9 +605,15 @@ export async function runReplayRenderWorkerCycle({
   const activeTimeTrialPackager =
     typeof packageTimeTrialBroadcastImpl === "function"
       ? packageTimeTrialBroadcastImpl
-      : packageTimeTrialBroadcastImpl === null || !includeOutro || !usingDefaultRenderer
+      : packageTimeTrialBroadcastImpl === null || !usingDefaultRenderer
         ? null
         : await resolveDefaultTimeTrialBroadcastPackager();
+  const activeHlsPackager =
+    typeof packageHlsImpl === "function"
+      ? packageHlsImpl
+      : packageHlsImpl === null || !includeHls || !usingDefaultRenderer
+        ? null
+        : packageMp4ToCmafHls;
 
   const authHeaders = {
     Authorization: `Bearer ${String(secret).trim()}`,
@@ -521,8 +642,14 @@ export async function runReplayRenderWorkerCycle({
 
     const job = claimDoc.job;
     const safeReplayId = assertSafeReplayJob(job);
-
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-render-job-"));
+    const effectiveBitrateMbps = resolveWorkerBitrateMbps({
+      width,
+      height,
+      bitrateMbps,
+      default720pMbps: DEFAULT_RENDER_BITRATE_MBPS,
+    });
+    const tempRoot = resolveRenderTempRoot(tmpDir);
+    const workDir = fs.mkdtempSync(path.join(tempRoot, "rekart-render-job-"));
     try {
       const srcRes = await fetchImpl(`${base}${job.sourceUrl}`, {
         method: "GET",
@@ -573,7 +700,7 @@ export async function runReplayRenderWorkerCycle({
       const outMp4Path = path.join(workDir, `${safeReplayId}.mp4`);
       const outChaseMp4Path = path.join(workDir, `${safeReplayId}.champion_chase.mp4`);
       const useBattleBroadcast = Boolean(isBattleReplay && activeBattlePackager);
-      const useTimeTrialBroadcast = Boolean(!isBattleReplay && includeOutro && activeTimeTrialPackager);
+      const useTimeTrialBroadcast = Boolean(!isBattleReplay && activeTimeTrialPackager);
       const rawPrimaryMp4Path = useBattleBroadcast
         ? path.join(workDir, `${safeReplayId}.raw_primary.mp4`)
         : useTimeTrialBroadcast
@@ -590,12 +717,14 @@ export async function runReplayRenderWorkerCycle({
       try {
         for (const variant of replayAnalysis.renderModes) {
           const isChase = variant.role === "champion_chase";
+          const delegatePoster = isChase || useBattleBroadcast || useTimeTrialBroadcast;
+          const useBroadcastLaunch = useBattleBroadcast || useTimeTrialBroadcast;
           const opts = {
             ksvx: ksvxPath,
             out: isChase ? rawChaseMp4Path : rawPrimaryMp4Path,
-            poster: isChase || useBattleBroadcast ? "" : outPosterJpg,
-            posterWebp: isChase || useBattleBroadcast ? "" : outPosterWebp,
-            noPoster: isChase || useBattleBroadcast,
+            poster: delegatePoster ? "" : outPosterJpg,
+            posterWebp: delegatePoster ? "" : outPosterWebp,
+            noPoster: delegatePoster,
             overlay,
             mode: variant.mode,
             autoFollow: Boolean(variant.autoFollow),
@@ -617,11 +746,13 @@ export async function runReplayRenderWorkerCycle({
             width,
             height,
             fps,
-            bitrateMbps,
+            bitrateMbps: effectiveBitrateMbps,
+            encoder,
+            tmpDir,
             crf: 23,
-            preRollSec: useBattleBroadcast ? 0.15 : 0.5,
+            preRollSec: useBroadcastLaunch ? 0.15 : 0.5,
             postHoldSec: useBattleBroadcast ? 1.5 : normalizePostHoldSec(postHoldSec),
-            ...(useBattleBroadcast ? { countdown: true, countdownMs: 3000 } : {}),
+            ...(useBroadcastLaunch ? { countdown: true, countdownMs: 3000 } : {}),
             includeBgm,
             url: webClientUrl,
             browserPath,
@@ -644,18 +775,54 @@ export async function runReplayRenderWorkerCycle({
             width,
             height,
             fps,
+            bitrateMbps: effectiveBitrateMbps,
+            encoder,
+            tmpDir,
             crf: 21,
             includeOutro: Boolean(includeOutro),
           });
         } else if (useTimeTrialBroadcast) {
+          const resolvedKartId = normalizeReplayKartId(
+            renderResult?.loadInfo?.kartId || job.kartId || defaultKart
+          );
+          const resolvedDriverId = String(
+            renderResult?.loadInfo?.driverId ||
+              renderResult?.loadInfo?.racerDriverIds?.[0] ||
+              job.driverId ||
+              driver ||
+              ""
+          ).trim();
+          const resolvedColorId = Number.isInteger(renderResult?.loadInfo?.racerColorIds?.[0])
+            ? renderResult.loadInfo.racerColorIds[0]
+            : Number.isInteger(job.officialColorId)
+              ? job.officialColorId
+              : paint;
           await activeTimeTrialPackager({
+            ksvxPath,
             raceMp4Path: rawPrimaryMp4Path,
             outMp4Path,
+            outPosterJpg,
+            outPosterWebp,
+            board: job.board || "single_tt",
+            team: job.team || "",
+            kartId: resolvedKartId,
+            driverId: resolvedDriverId,
+            officialColorId: resolvedColorId,
+            preferredDriver: job.driverId || "",
+            preferredPaint: Number.isInteger(job.officialColorId) ? job.officialColorId : null,
+            tasTag: job.tasTag || "AI",
+            finishTimeMs: job.finishTimeMs ?? null,
+            laps: job.laps || null,
+            engineId: job.engineId || "rekart_phys",
             width,
             height,
             fps,
+            bitrateMbps: effectiveBitrateMbps,
+            encoder,
+            tmpDir,
             crf: 21,
-            includeOutro: true,
+            includeOpener: Boolean(includeOpener),
+            includeOutro: Boolean(includeOutro),
           });
         }
       } catch (renderErr) {
@@ -724,6 +891,42 @@ export async function runReplayRenderWorkerCycle({
         });
       }
 
+      let hlsPrimaryUp = null;
+      let hlsChaseUp = null;
+      if (activeHlsPackager) {
+        const encRid = encodeURIComponent(safeReplayId);
+        const hlsPrimaryBundle = await activeHlsPackager({
+          inputMp4Path: outMp4Path,
+          outDir: path.join(workDir, "hls_primary"),
+          ladder: "replay_720p",
+          segmentDurationSec: 4,
+          encoder,
+        });
+        hlsPrimaryUp = await uploadHlsBundle({
+          baseUrl: base,
+          uploadBasePath: job.hlsUploadBaseUrl || `/v1/replays/${encRid}/media/hls/primary`,
+          authHeaders,
+          hlsBundle: hlsPrimaryBundle,
+          fetchImpl,
+        });
+        if (isBattleReplay && fs.existsSync(outChaseMp4Path)) {
+          const hlsChaseBundle = await activeHlsPackager({
+            inputMp4Path: outChaseMp4Path,
+            outDir: path.join(workDir, "hls_chase"),
+            ladder: "replay_720p",
+            segmentDurationSec: 4,
+            encoder,
+          });
+          hlsChaseUp = await uploadHlsBundle({
+            baseUrl: base,
+            uploadBasePath: job.hlsChaseUploadBaseUrl || `/v1/replays/${encRid}/media/hls/chase`,
+            authHeaders,
+            hlsBundle: hlsChaseBundle,
+            fetchImpl,
+          });
+        }
+      }
+
       const publishRes = await fetchImpl(`${base}/v1/replays/publish`, {
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -747,6 +950,12 @@ export async function runReplayRenderWorkerCycle({
           fps,
           videoBytes: videoUp.bytes,
           videoSha256: videoUp.sha256,
+          ...(hlsPrimaryUp
+            ? {
+                hlsBytes: hlsPrimaryUp.totalBytes,
+                hlsVariants: hlsPrimaryUp.variants,
+              }
+            : {}),
           cameraMode:
             (replayAnalysis.renderModes[0] && replayAnalysis.renderModes[0].cameraMode) ||
             "chase_near",
@@ -756,6 +965,7 @@ export async function runReplayRenderWorkerCycle({
                 champion: replayAnalysis.champion,
                 videoChaseBytes: chaseVideoUp.bytes,
                 videoChaseSha256: chaseVideoUp.sha256,
+                ...(hlsChaseUp ? { hlsChaseBytes: hlsChaseUp.totalBytes } : {}),
               }
             : {}),
           recordedAt: new Date().toISOString(),
@@ -773,6 +983,8 @@ export async function runReplayRenderWorkerCycle({
         status: "ready",
         videoBytes: videoUp.bytes,
         videoChaseBytes: chaseVideoUp ? chaseVideoUp.bytes : 0,
+        hlsBytes: hlsPrimaryUp ? hlsPrimaryUp.totalBytes : 0,
+        hlsChaseBytes: hlsChaseUp ? hlsChaseUp.totalBytes : 0,
         modes: replayAnalysis.renderModes.map((m) => ({
           key: m.key,
           role: m.role,
@@ -813,10 +1025,14 @@ export async function renderAndPublishLocalKsvx({
   width = DEFAULT_RENDER_WIDTH,
   height = DEFAULT_RENDER_HEIGHT,
   fps = DEFAULT_RENDER_FPS,
-  bitrateMbps = 5,
+  bitrateMbps = null,
+  encoder = "auto",
+  tmpDir = "",
   postHoldSec = DEFAULT_RENDER_POST_HOLD_SEC,
   includeBgm = true,
+  includeOpener = true,
   includeOutro = true,
+  includeHls = true,
   endpoint,
   secret,
   webClientUrl = "",
@@ -826,6 +1042,7 @@ export async function renderAndPublishLocalKsvx({
   renderImpl = null,
   packageBattleBroadcastImpl = undefined,
   packageTimeTrialBroadcastImpl = undefined,
+  packageHlsImpl = undefined,
 } = {}) {
   const base = validateRenderEndpointUrl(endpoint);
   if (!secret || String(secret).trim().length < 16) {
@@ -842,9 +1059,15 @@ export async function renderAndPublishLocalKsvx({
   const activeTimeTrialPackager =
     typeof packageTimeTrialBroadcastImpl === "function"
       ? packageTimeTrialBroadcastImpl
-      : packageTimeTrialBroadcastImpl === null || !includeOutro || !usingDefaultRenderer
+      : packageTimeTrialBroadcastImpl === null || !usingDefaultRenderer
         ? null
         : await resolveDefaultTimeTrialBroadcastPackager();
+  const activeHlsPackager =
+    typeof packageHlsImpl === "function"
+      ? packageHlsImpl
+      : packageHlsImpl === null || !includeHls || !usingDefaultRenderer
+        ? null
+        : packageMp4ToCmafHls;
   const authHeaders = {
     Authorization: `Bearer ${String(secret).trim()}`,
     Accept: "application/json",
@@ -860,12 +1083,19 @@ export async function renderAndPublishLocalKsvx({
   const resolvedBoard = rawBoard || (isBattleReplay ? "battle_single" : "single_tt");
   const resolvedReplayId = String(replayId || doc.replayId || `rpl_${trackId}_${Date.now()}`).replace(/[^A-Za-z0-9._-]+/g, "_");
 
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-pub-local-"));
+  const effectiveBitrateMbps = resolveWorkerBitrateMbps({
+    width,
+    height,
+    bitrateMbps,
+    default720pMbps: DEFAULT_RENDER_BITRATE_MBPS,
+  });
+  const tempRoot = resolveRenderTempRoot(tmpDir);
+  const workDir = fs.mkdtempSync(path.join(tempRoot, "rekart-pub-local-"));
   try {
     const outMp4Path = path.join(workDir, `${resolvedReplayId}.mp4`);
     const outChaseMp4Path = path.join(workDir, `${resolvedReplayId}.champion_chase.mp4`);
     const useBattleBroadcast = Boolean(isBattleReplay && activeBattlePackager);
-    const useTimeTrialBroadcast = Boolean(!isBattleReplay && includeOutro && activeTimeTrialPackager);
+    const useTimeTrialBroadcast = Boolean(!isBattleReplay && activeTimeTrialPackager);
     const rawPrimaryMp4Path = useBattleBroadcast
       ? path.join(workDir, `${resolvedReplayId}.raw_primary.mp4`)
       : useTimeTrialBroadcast
@@ -883,12 +1113,14 @@ export async function renderAndPublishLocalKsvx({
     let chaseRenderResult = null;
     for (const variant of replayAnalysis.renderModes) {
       const isChase = variant.role === "champion_chase";
+      const delegatePoster = isChase || useBattleBroadcast || useTimeTrialBroadcast;
+      const useBroadcastLaunch = useBattleBroadcast || useTimeTrialBroadcast;
       const result = await activeRenderImpl({
         ksvx: path.resolve(ksvxPath),
         out: isChase ? rawChaseMp4Path : rawPrimaryMp4Path,
-        poster: isChase || useBattleBroadcast ? "" : outPosterJpg,
-        posterWebp: isChase || useBattleBroadcast ? "" : outPosterWebp,
-        noPoster: isChase || useBattleBroadcast,
+        poster: delegatePoster ? "" : outPosterJpg,
+        posterWebp: delegatePoster ? "" : outPosterWebp,
+        noPoster: delegatePoster,
         overlay,
         mode: variant.mode,
         autoFollow: Boolean(variant.autoFollow),
@@ -904,11 +1136,13 @@ export async function renderAndPublishLocalKsvx({
         width,
         height,
         fps,
-        bitrateMbps,
+        bitrateMbps: effectiveBitrateMbps,
+        encoder,
+        tmpDir,
         crf: 23,
-        preRollSec: useBattleBroadcast ? 0.15 : 0.5,
+        preRollSec: useBroadcastLaunch ? 0.15 : 0.5,
         postHoldSec: useBattleBroadcast ? 1.5 : normalizePostHoldSec(postHoldSec),
-        ...(useBattleBroadcast ? { countdown: true, countdownMs: 3000 } : {}),
+        ...(useBroadcastLaunch ? { countdown: true, countdownMs: 3000 } : {}),
         includeBgm,
         url: webClientUrl,
         browserPath,
@@ -930,18 +1164,49 @@ export async function renderAndPublishLocalKsvx({
         width,
         height,
         fps,
+        bitrateMbps: effectiveBitrateMbps,
+        encoder,
+        tmpDir,
         crf: 21,
         includeOutro: Boolean(includeOutro),
       });
     } else if (useTimeTrialBroadcast) {
+      const resolvedKartId = normalizeReplayKartId(
+        renderResult?.loadInfo?.kartId || kart || car0.kartId
+      );
+      const resolvedDriverId = String(
+        renderResult?.loadInfo?.driverId ||
+          renderResult?.loadInfo?.racerDriverIds?.[0] ||
+          driver ||
+          ""
+      ).trim();
+      const resolvedColorId = Number.isInteger(renderResult?.loadInfo?.racerColorIds?.[0])
+        ? renderResult.loadInfo.racerColorIds[0]
+        : paint;
       await activeTimeTrialPackager({
+        ksvxPath: path.resolve(ksvxPath),
         raceMp4Path: rawPrimaryMp4Path,
         outMp4Path,
+        outPosterJpg,
+        outPosterWebp,
+        board: resolvedBoard,
+        team,
+        kartId: resolvedKartId,
+        driverId: resolvedDriverId,
+        officialColorId: resolvedColorId,
+        tasTag,
+        finishTimeMs: Number(car0.finishMs || doc.durationMs) || null,
+        laps: Number(doc.laps) || null,
+        engineId,
         width,
         height,
         fps,
+        bitrateMbps: effectiveBitrateMbps,
+        encoder,
+        tmpDir,
         crf: 21,
-        includeOutro: true,
+        includeOpener: Boolean(includeOpener),
+        includeOutro: Boolean(includeOutro),
       });
     }
 
@@ -998,6 +1263,41 @@ export async function renderAndPublishLocalKsvx({
       });
     }
 
+    let hlsPrimaryUp = null;
+    let hlsChaseUp = null;
+    if (activeHlsPackager) {
+      const hlsPrimaryBundle = await activeHlsPackager({
+        inputMp4Path: outMp4Path,
+        outDir: path.join(workDir, "hls_primary"),
+        ladder: "replay_720p",
+        segmentDurationSec: 4,
+        encoder,
+      });
+      hlsPrimaryUp = await uploadHlsBundle({
+        baseUrl: base,
+        uploadBasePath: `/v1/replays/${encId}/media/hls/primary`,
+        authHeaders,
+        hlsBundle: hlsPrimaryBundle,
+        fetchImpl,
+      });
+      if (isBattleReplay && fs.existsSync(outChaseMp4Path)) {
+        const hlsChaseBundle = await activeHlsPackager({
+          inputMp4Path: outChaseMp4Path,
+          outDir: path.join(workDir, "hls_chase"),
+          ladder: "replay_720p",
+          segmentDurationSec: 4,
+          encoder,
+        });
+        hlsChaseUp = await uploadHlsBundle({
+          baseUrl: base,
+          uploadBasePath: `/v1/replays/${encId}/media/hls/chase`,
+          authHeaders,
+          hlsBundle: hlsChaseBundle,
+          fetchImpl,
+        });
+      }
+    }
+
     const pubRes = await fetchImpl(`${base}/v1/replays/publish`, {
       method: "POST",
       headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -1026,6 +1326,12 @@ export async function renderAndPublishLocalKsvx({
         fps,
         videoBytes: videoUp.bytes,
         videoSha256: videoUp.sha256,
+        ...(hlsPrimaryUp
+          ? {
+              hlsBytes: hlsPrimaryUp.totalBytes,
+              hlsVariants: hlsPrimaryUp.variants,
+            }
+          : {}),
         cameraMode:
           (replayAnalysis.renderModes[0] && replayAnalysis.renderModes[0].cameraMode) ||
           "chase_near",
@@ -1035,6 +1341,7 @@ export async function renderAndPublishLocalKsvx({
               champion: replayAnalysis.champion,
               videoChaseBytes: chaseVideoUp.bytes,
               videoChaseSha256: chaseVideoUp.sha256,
+              ...(hlsChaseUp ? { hlsChaseBytes: hlsChaseUp.totalBytes } : {}),
             }
           : {}),
         ksvxBytes: ksvxUp.bytes,
@@ -1157,10 +1464,14 @@ function parseCliArgs(argv) {
     width: DEFAULT_RENDER_WIDTH,
     height: DEFAULT_RENDER_HEIGHT,
     fps: DEFAULT_RENDER_FPS,
-    bitrateMbps: 5,
+    bitrateMbps: null,
+    encoder: normalizeVideoEncoderPreference(process.env.REKART_VIDEO_ENCODER || "auto"),
+    tmpDir: process.env.REKART_RENDER_TMP_DIR || "",
     postHoldSec: DEFAULT_RENDER_POST_HOLD_SEC,
     includeBgm: true,
+    includeOpener: true,
     includeOutro: true,
+    includeHls: true,
     defaultKart: "",
     driver: "",
     paint: null,
@@ -1204,6 +1515,8 @@ function parseCliArgs(argv) {
     else if (a === "--height" && argv[i + 1]) args.height = Number(argv[++i]);
     else if (a === "--fps" && argv[i + 1]) args.fps = Number(argv[++i]);
     else if (a === "--bitrate" && argv[i + 1]) args.bitrateMbps = Number(argv[++i]);
+    else if (a === "--encoder" && argv[i + 1]) args.encoder = normalizeVideoEncoderPreference(argv[++i]);
+    else if (a === "--tmp-dir" && argv[i + 1]) args.tmpDir = path.resolve(argv[++i]);
     else if (a === "--post-hold" && i + 1 < argv.length) {
       const raw = argv[++i];
       const parsed = Number(raw);
@@ -1213,7 +1526,9 @@ function parseCliArgs(argv) {
       args.postHoldSec = parsed;
     }
     else if (a === "--no-bgm") args.includeBgm = false;
+    else if (a === "--no-opener") args.includeOpener = false;
     else if (a === "--no-outro") args.includeOutro = false;
+    else if (a === "--no-hls") args.includeHls = false;
     else if (a === "--default-kart" && argv[i + 1]) args.defaultKart = normalizeReplayKartId(argv[++i]);
     else if (a === "--kart" && argv[i + 1]) args.kart = normalizeReplayKartId(argv[++i]);
     else if (a === "--driver" && argv[i + 1]) args.driver = argv[++i];
@@ -1286,9 +1601,13 @@ if (isMain) {
       height: args.height,
       fps: args.fps,
       bitrateMbps: args.bitrateMbps,
+      encoder: args.encoder,
+      tmpDir: args.tmpDir,
       postHoldSec: args.postHoldSec,
       includeBgm: args.includeBgm,
+      includeOpener: args.includeOpener,
       includeOutro: args.includeOutro,
+      includeHls: args.includeHls,
       endpoint: args.endpoint,
       secret: args.secret,
       webClientUrl: args.webClientUrl,

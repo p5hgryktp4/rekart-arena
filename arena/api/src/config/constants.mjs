@@ -19,12 +19,17 @@ export const MAX_REPLAY_KSVX_GZIP_BYTES = 4 * 1024 * 1024;
 export const MAX_BATTLE_REPLAY_KSVX_GZIP_BYTES = 16 * 1024 * 1024;
 export const MAX_REPLAY_KSV_BYTES = 1 * 1024 * 1024;
 export const MAX_REPLAY_POSTER_BYTES = 4 * 1024 * 1024;
+export const MAX_REPLAY_HLS_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_REPLAY_VIDEO_R2_BYTES = 1024 * 1024 * 1024;
 export const MAX_REPLAY_VIDEO_KV_BYTES = 20 * 1024 * 1024;
 export const REPLAY_VIDEO_MULTIPART_MIN_PART_BYTES = 5 * 1024 * 1024;
 export const REPLAY_VIDEO_MULTIPART_DEFAULT_PART_BYTES = 16 * 1024 * 1024;
 export const REPLAY_VIDEO_MULTIPART_MAX_PART_BYTES = 64 * 1024 * 1024;
 export const VALID_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
+export const HLS_BUNDLE_ID_RX = /^[0-9a-f]{16}$/;
+export const HLS_REL_PATH_RX =
+  /^(?:master\.m3u8|(?:v720p60|v720p30|v1080p30|audio)\/(?:index\.m3u8|init\.mp4|seg_\d{4}\.m4s))$/;
+export const HLS_VARIANT_NAMES = new Set(["primary", "chase"]);
 export const MAX_BLOB_REFS = 32;
 export const SINGLE_SYNC_ELIGIBLE_BOARDS = new Set(["weekly_tt", "classic_tt", "hard_tt"]);
 export const D1_SINGLE_SYNC_ELIGIBLE_BOARDS = new Set([

@@ -5615,11 +5615,28 @@ async function main() {
 }
 
 async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
-  const { resolveArenaTeamAppearance } = await import("../../WebClient/public/play/arena-appearance.js");
-  const { readSubmissionManifestHints } = await import("./battle-runner-cli.mjs");
+  const {
+    ARENA_OFFICIAL_DRIVER_POOL,
+    resolveArenaTeamAppearance,
+  } = await import("../../WebClient/public/play/arena-appearance.js");
+  const {
+    readSubmissionManifestHints,
+    restampBattleKsvxAppearancesOnHost,
+  } = await import("./battle-runner-cli.mjs");
   const synthTrack = buildSyntheticArenaTrack({ trackId: "arena_appearance_track", targetDistanceMeters: 8 });
+  const testRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const localMetaPath = path.resolve(testRepoRoot, "WebClient", "public", "assets", "catalog-metadata.json");
+  let expectedMainPool = [...ARENA_OFFICIAL_DRIVER_POOL];
+  if (fs.existsSync(localMetaPath)) {
+    const meta = JSON.parse(fs.readFileSync(localMetaPath, "utf8"));
+    if (Array.isArray(meta?.classicDriverIds) && meta.classicDriverIds.length > 0) {
+      expectedMainPool = [...new Set(meta.classicDriverIds.map((id) => String(id || "").trim()).filter(Boolean))];
+    }
+  }
+  const expectedMainSet = new Set(expectedMainPool);
+  const expectedDistinctIn8 = Math.min(8, expectedMainPool.length);
 
-  // 1. Single-car Time Trial stamps deterministic team-hashed driverId & non-zero officialColorId into .ksvx & .ksv
+  // 1. Single-car Time Trial stamps deterministic team-hashed main-character driverId & non-zero officialColorId into .ksvx & .ksv
   const ttHashRes = await runTimeTrialEvent({
     runId: "tt_hash_appearance_01",
     boardKey: "single_tt",
@@ -5634,9 +5651,14 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
     exportKsv: true,
     exportKsvx: true,
   });
-  const expectedTeamSig = resolveArenaTeamAppearance({ team: "Nebula-Team" });
+  const expectedTeamSig = resolveArenaTeamAppearance(
+    { team: "Nebula-Team" },
+    { driverPool: expectedMainPool },
+  );
   assert.ok(ttHashRes.egress.ksvxDoc && ttHashRes.egress.ksvxDoc.cars.length === 1);
   assert.strictEqual(ttHashRes.egress.ksvxDoc.cars[0].driverId, expectedTeamSig.driverId);
+  assert.strictEqual(ttHashRes.egress.ksvxDoc.cars[0].driverSource, "team-hash");
+  assert.ok(expectedMainSet.has(ttHashRes.egress.ksvxDoc.cars[0].driverId), "auto-filled TT driver must be an official main character");
   assert.strictEqual(ttHashRes.egress.ksvxDoc.cars[0].officialColorId, expectedTeamSig.officialColorId);
   assert.notStrictEqual(ttHashRes.egress.ksvxDoc.cars[0].driverId, "demo_driver");
   assert.ok(ttHashRes.egress.ksvxDoc.cars[0].officialColorId >= 1);
@@ -5659,9 +5681,10 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
     exportKsvx: true,
   });
   assert.strictEqual(ttPrefRes.egress.ksvxDoc.cars[0].driverId, "tiera");
+  assert.strictEqual(ttPrefRes.egress.ksvxDoc.cars[0].driverSource, "preference");
   assert.strictEqual(ttPrefRes.egress.ksvxDoc.cars[0].officialColorId, 54);
 
-  // 2. 8-Car Battle (with colliding preferences AND 1-team 8-car self-play) stamps 8 distinct drivers & 8 distinct non-zero paints
+  // 2. 8-Car Battle (with colliding preferences AND 1-team 8-car self-play) restricts auto-fills strictly to official main characters with minimal repeats
   const collidingRacers = Array.from({ length: 8 }, (_, idx) => ({
     racerId: `entrant-${idx + 1}`,
     teamId: `entrant-${idx + 1}`,
@@ -5680,7 +5703,15 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
   });
   const battleCars = battleRes.egress.ksvxDoc.cars;
   assert.strictEqual(battleCars.length, 8);
-  assert.strictEqual(new Set(battleCars.map((c) => c.driverId)).size, 8, "8-car battle .ksvx must assign 8 distinct driverIds");
+  assert.strictEqual(
+    new Set(battleCars.map((c) => c.driverId)).size,
+    expectedDistinctIn8,
+    `8-car battle .ksvx must assign ${expectedDistinctIn8} distinct main driverIds`,
+  );
+  assert.ok(
+    battleCars.every((c) => expectedMainSet.has(c.driverId)),
+    `all 8 battle cars must use main characters, got ${battleCars.map((c) => c.driverId).join(",")}`,
+  );
   assert.strictEqual(new Set(battleCars.map((c) => c.officialColorId)).size, 8, "8-car battle .ksvx must assign 8 distinct officialColorIds");
   assert.ok(battleCars.every((c) => c.driverId !== "demo_driver" && c.officialColorId >= 1));
   const { unpackVisualState } = await import("../../WebClient/public/play/ghost-schema.js");
@@ -5713,7 +5744,7 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
   const parsedKsv = parseKsvFile(battleRes.egress.ksvBytes);
   assert.strictEqual(parsedKsv.players.length, 8);
 
-  // Self-play (same teamId across all 8 cars) also produces 8 distinct drivers & 8 distinct paints
+  // Self-play (same teamId across all 8 cars) uses only main characters with minimum repeats (8/8 when catalog-metadata.json present)
   const selfPlayRacers = Array.from({ length: 8 }, (_, idx) => ({
     racerId: `solo-bot_c${idx + 1}`,
     teamId: "solo-bot",
@@ -5729,8 +5760,36 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
     exportKsv: false,
     exportKsvx: true,
   });
-  assert.strictEqual(new Set(selfPlayRes.egress.ksvxDoc.cars.map((c) => c.driverId)).size, 8);
+  assert.strictEqual(new Set(selfPlayRes.egress.ksvxDoc.cars.map((c) => c.driverId)).size, expectedDistinctIn8);
+  assert.ok(selfPlayRes.egress.ksvxDoc.cars.every((c) => expectedMainSet.has(c.driverId)));
   assert.strictEqual(new Set(selfPlayRes.egress.ksvxDoc.cars.map((c) => c.officialColorId)).size, 8);
+
+  // 2b. Host-side restamp replaces legacy/Docker secondary auto-fills with main characters while preserving explicit preferences
+  const legacyDockerDoc = {
+    ...selfPlayRes.egress.ksvxDoc,
+    cars: selfPlayRes.egress.ksvxDoc.cars.map((c, idx) => ({
+      ...c,
+      driverId: ["taki", "brodi", "neo", "mobi", "erini", "tiera", "wonwon", "kwanwoo"][idx],
+      driverSource: undefined,
+    })),
+  };
+  const slotPrefs = legacyDockerDoc.cars.map((c, idx) => ({
+    label: c.label,
+    driverId: idx === 0 ? "tiera" : null,
+    officialColorId: null,
+  }));
+  const restamped = restampBattleKsvxAppearancesOnHost(legacyDockerDoc, slotPrefs, {
+    mainDriverPool: expectedMainPool,
+  });
+  assert.strictEqual(restamped.changed, true);
+  assert.strictEqual(restamped.ksvxDoc.cars[0].driverId, "tiera", "explicit entrant preference must be preserved");
+  assert.strictEqual(restamped.ksvxDoc.cars[0].driverSource, "preference");
+  const autoFilledRestamped = restamped.ksvxDoc.cars.slice(1);
+  assert.ok(
+    autoFilledRestamped.every((c) => expectedMainSet.has(c.driverId)),
+    `auto-filled slots must be restamped strictly to main characters, got ${autoFilledRestamped.map((c) => c.driverId).join(",")}`,
+  );
+  assert.strictEqual(new Set(autoFilledRestamped.map((c) => c.driverId)).size, 7);
 
   // 3. readSubmissionManifestHints extracts optional driverId & officialColorId when present
   const hintDir = fs.mkdtempSync(path.join(os.tmpdir(), "rk-app-hints-"));
