@@ -16,10 +16,14 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const { createAssetResolver } = require("../../../WebClient/scripts/lib/assets-resolver.js");
 
 import { resolveCharacterColor } from "../../../WebClient/public/engine/character-color.js";
 import {
@@ -86,14 +90,14 @@ export function loadCharacterDisplayCatalog() {
   const byId = new Map();
   const candidates = [];
   const store = resolveAssetStoreEnv();
-  if (store) {
-    const packRoot = path.join(store, "packs", "assets-data-json");
-    if (fs.existsSync(packRoot)) {
-      for (const sub of fs.readdirSync(packRoot)) {
-        const p = path.join(packRoot, sub, "characters.json");
-        if (fs.existsSync(p)) candidates.push(p);
-      }
-    }
+  const resolver = createAssetResolver({
+    webClientDir: WEBCLIENT_DIR,
+    repoRoot: REPO_ROOT,
+    ...(store ? { storeDir: store } : {}),
+  });
+  const resolvedCharJson = resolver.resolveAssetPath("characters.json");
+  if (resolvedCharJson) {
+    candidates.push(resolvedCharJson);
   }
   candidates.push(path.join(WEBCLIENT_DIR, "public", "assets", "characters.json"));
 
