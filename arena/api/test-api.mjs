@@ -5799,8 +5799,8 @@ async function main() {
       assert.equal(workerCycle.processed[0].status, "ready");
       assert.equal(workerCycle.processed[0].replayId, replayId);
       assert.deepEqual(ttRenderCalls, [
-        { mode: "chase_near", autoFollow: false, povIndex: 0, overlay: "client-replay-theater", width: 1280, height: 720, fps: 60 },
-      ], "X-123: TT replay render worker must render fixed chase_near (autoFollow=false) at 720p60 with client-replay-theater overlay");
+        { mode: "chase_near", autoFollow: false, povIndex: 0, overlay: "client-replay-theater", width: 1920, height: 1080, fps: 60 },
+      ], "X-123: TT replay render worker must render fixed chase_near (autoFollow=false) at 1080p60 with client-replay-theater overlay");
 
       // 23e. Bucket isolation check: ALL replay artifacts live in publicMediaR2; privateCipherR2 has ZERO replay objects!
       const publicKeys = [...publicMediaR2._objects.keys()];
@@ -5820,8 +5820,8 @@ async function main() {
       assert.equal(pubList.items[0].replayId, replayId);
       assert.equal(pubList.items[0].cameraMode, "chase_near");
       assert.equal(pubList.items[0].overlayStyle, "client-replay-theater");
-      assert.equal(pubList.items[0].width, 1280);
-      assert.equal(pubList.items[0].height, 720);
+      assert.equal(pubList.items[0].width, 1920);
+      assert.equal(pubList.items[0].height, 1080);
       assert.equal(pubList.items[0].fps, 60);
       assert.equal(pubList.items[0].videoUrl, `/v1/replays/${replayId}/video`);
 
@@ -6357,8 +6357,8 @@ async function main() {
       assert.equal(renderCalls.length, 2, "battle replay MUST invoke renderer twice (chase_near auto-follow + champion chase_near)");
       assert.deepEqual(
         renderCalls.map((c) => [c.mode, c.autoFollow, c.povIndex, c.width, c.height, c.fps]),
-        [["chase_near", true, 0, 1280, 720, 60], ["chase_near", false, 3, 1280, 720, 60]],
-        "battle dual render must be chase_near (autoFollow=true) then champion chase_near POV (autoFollow=false) at 720p60"
+        [["chase_near", true, 0, 1920, 1080, 60], ["chase_near", false, 3, 1920, 1080, 60]],
+        "battle dual render must be chase_near (autoFollow=true) then champion chase_near POV (autoFollow=false) at 1080p60"
       );
       assert.equal(renderCalls[0].noPoster, false);
       assert.equal(renderCalls[1].noPoster, true);
@@ -6378,8 +6378,8 @@ async function main() {
       assert.equal(bList.items[0].replayId, battleReplayId);
       assert.equal(bList.items[0].cameraMode, "chase_near");
       assert.equal(bList.items[0].chaseCameraMode, "chase_near");
-      assert.equal(bList.items[0].width, 1280);
-      assert.equal(bList.items[0].height, 720);
+      assert.equal(bList.items[0].width, 1920);
+      assert.equal(bList.items[0].height, 1080);
       assert.equal(bList.items[0].fps, 60);
       assert.equal(bList.items[0].overlayStyle, "client-replay-theater");
       assert.equal(bList.items[0].champion.slotIndex, 3);
@@ -6548,15 +6548,15 @@ async function main() {
           },
         });
         assert.deepEqual(localCalls, [
-          { mode: "chase_near", autoFollow: true, povIndex: 0, width: 1280, height: 720, fps: 60 },
-          { mode: "chase_near", autoFollow: false, povIndex: 3, width: 1280, height: 720, fps: 60 },
+          { mode: "chase_near", autoFollow: true, povIndex: 0, width: 1920, height: 1080, fps: 60 },
+          { mode: "chase_near", autoFollow: false, povIndex: 3, width: 1920, height: 1080, fps: 60 },
         ]);
         assert.equal(localRes.ok, true);
         assert.equal(localRes.replay.board, "battle_single");
         assert.equal(localRes.replay.cameraMode, "chase_near");
         assert.equal(localRes.replay.chaseCameraMode, "chase_near");
-        assert.equal(localRes.replay.width, 1280);
-        assert.equal(localRes.replay.height, 720);
+        assert.equal(localRes.replay.width, 1920);
+        assert.equal(localRes.replay.height, 1080);
         assert.equal(localRes.replay.fps, 60);
         assert.equal(localRes.replay.champion.slotIndex, 3);
         assert.equal(localRes.replay.videoChaseUrl, "/v1/replays/rpl_battle_local_dual/video_chase");
@@ -8211,8 +8211,8 @@ async function main() {
       assert.equal(ttPackagerCalls.length, 1);
       assert.equal(ttPackagerCalls[0].includeOpener, true);
       assert.equal(ttPackagerCalls[0].includeOutro, true);
-      assert.equal(ttPackagerCalls[0].width, 1280);
-      assert.equal(ttPackagerCalls[0].height, 720);
+      assert.equal(ttPackagerCalls[0].width, 1920);
+      assert.equal(ttPackagerCalls[0].height, 1080);
       assert.equal(ttPackagerCalls[0].fps, 60);
       assert.equal(ttLocalRes.replay.videoBytes, packagedTtBytes.byteLength);
 
@@ -8531,10 +8531,13 @@ async function main() {
       const hlsDir = fs.mkdtempSync(path.join(tmpDir, "hls-api-"));
       const writeFakeBundle = (subDir, tag) => {
         const root = path.join(hlsDir, subDir);
-        for (const d of ["v720p60", "v720p30", "audio"]) {
+        for (const d of ["v1080p60", "v720p60", "v720p30", "audio"]) {
           fs.mkdirSync(path.join(root, d), { recursive: true });
         }
         const entries = [
+          ["v1080p60/init.mp4", Buffer.from(`INIT1080_${tag}`), "video/mp4"],
+          ["v1080p60/seg_0000.m4s", Buffer.from(`SEG1080_0_${tag}_PAYLOAD_BYTES_HD`), "video/iso.segment"],
+          ["v1080p60/index.m3u8", Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:4.0,\nseg_0000.m4s\n#EXT-X-ENDLIST\n"), "application/vnd.apple.mpegurl"],
           ["v720p60/init.mp4", Buffer.from(`INIT60_${tag}`), "video/mp4"],
           ["v720p60/seg_0000.m4s", Buffer.from(`SEG60_0_${tag}_PAYLOAD_BYTES`), "video/iso.segment"],
           ["v720p60/index.m3u8", Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n#EXTINF:4.0,\nseg_0000.m4s\n#EXT-X-ENDLIST\n"), "application/vnd.apple.mpegurl"],
@@ -8563,6 +8566,7 @@ async function main() {
           totalBytes: files.reduce((s, f) => s + f.bytes, 0),
           fileCount: files.length,
           variants: [
+            { id: "v1080p60", label: "1080p60", width: 1920, height: 1080, fps: 60, bandwidthBps: 9500000, averageBandwidthBps: 8800000 },
             { id: "v720p60", label: "720p60", width: 1280, height: 720, fps: 60, bandwidthBps: 4800000, averageBandwidthBps: 4200000 },
             { id: "v720p30", label: "720p30", width: 1280, height: 720, fps: 30, bandwidthBps: 2100000, averageBandwidthBps: 1900000 },
           ],
@@ -8663,7 +8667,8 @@ async function main() {
       // Verify recordedAt preserved & idempotent second backfill skips replay
       const detailAfterBf = await (await hlsApi(`/v1/replays/${rid}`)).json();
       assert.equal(detailAfterBf.replay.recordedAt, origRecordedAt, "Backfill must preserve original recordedAt ordering");
-      assert.equal(detailAfterBf.replay.hlsVariants.length, 2);
+      assert.equal(detailAfterBf.replay.hlsVariants.length, 3);
+      assert.deepEqual(detailAfterBf.replay.hlsVariants.map((v) => v.label), ["1080p60", "720p60", "720p30"]);
       const bfRes2 = await runReplayHlsBackfill({
         endpoint: "https://api.arena.rekart.racing",
         secret: hlsPubSec,
@@ -8679,6 +8684,11 @@ async function main() {
       assert.equal(m3u8Res.status, 200);
       assert.equal(m3u8Res.headers.get("Content-Type"), "application/vnd.apple.mpegurl");
       assert.equal(m3u8Res.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+      const seg1080Path = fbDetail.replay.hlsUrl.replace(/master\.m3u8$/, "v1080p60/seg_0000.m4s");
+      const seg1080RangeRes = await hlsApi(seg1080Path, { headers: { Range: "bytes=0-7" } }, hlsEnvFallback);
+      assert.equal(seg1080RangeRes.status, 206);
+      assert.equal(seg1080RangeRes.headers.get("Content-Type"), "video/iso.segment");
+      assert.equal((await seg1080RangeRes.arrayBuffer()).byteLength, 8);
       const segPath = fbDetail.replay.hlsUrl.replace(/master\.m3u8$/, "v720p60/seg_0000.m4s");
       const segRangeRes = await hlsApi(segPath, { headers: { Range: "bytes=0-7" } }, hlsEnvFallback);
       assert.equal(segRangeRes.status, 206);
@@ -8691,7 +8701,7 @@ async function main() {
 
       // Verify DELETE sweeps ALL MP4 + primary/chase HLS R2 objects in batch
       const preList = await hlsMediaR2.list({ prefix: `public/replays/${rid}/` });
-      assert.ok(preList.objects.length >= 22, `Expected >=22 R2 objects (2 MP4 + 20 HLS), got ${preList.objects.length}`);
+      assert.ok(preList.objects.length >= 28, `Expected >=28 R2 objects (2 MP4 + 26 HLS), got ${preList.objects.length}`);
       const delRes = await hlsApi(`/v1/replays/${rid}`, { method: "DELETE", headers: authH });
       assert.equal(delRes.status, 200);
       const delDoc = await delRes.json();

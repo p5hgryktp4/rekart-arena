@@ -202,24 +202,28 @@ export function resolveEffectiveBitrateMbps(cfg) {
 }
 
 /**
- * Resolve worker bitrate without altering the online 720p60 default (5 Mbps),
- * while automatically granting high bitrates (24 / 45 / 80+ Mbps) when higher
- * resolutions such as 4K60 are requested without an explicit `--bitrate`.
+ * Resolve worker bitrate with online defaults (`5 Mbps` for 720p60, `10 Mbps` for
+ * 1080p60), while automatically granting high bitrates (`45 / 80+ Mbps`) when higher
+ * resolutions such as 1440p60 or 4K60 are requested without an explicit `--bitrate`.
  */
 export function resolveWorkerBitrateMbps({
-  width = 1280,
-  height = 720,
+  width = 1920,
+  height = 1080,
   bitrateMbps = null,
   default720pMbps = 5,
+  default1080pMbps = 10,
 } = {}) {
   const explicit = Number(bitrateMbps);
   if (Number.isFinite(explicit) && explicit > 0) {
     return explicit;
   }
-  const w = Math.max(320, Math.round(Number(width) || 1280));
-  const h = Math.max(180, Math.round(Number(height) || 720));
+  const w = Math.max(320, Math.round(Number(width) || 1920));
+  const h = Math.max(180, Math.round(Number(height) || 1080));
   if (w * h <= 1280 * 720) {
     return default720pMbps;
+  }
+  if (w * h <= 1920 * 1080) {
+    return default1080pMbps;
   }
   return resolveEffectiveBitrateMbps({ width: w, height: h, bitrateMbps: null });
 }
@@ -783,6 +787,47 @@ export function concatVideoSegmentsCanonical({
 }
 
 export const HLS_LADDERS = Object.freeze({
+  replay_1080p: Object.freeze([
+    Object.freeze({
+      id: "v1080p60",
+      label: "1080p60",
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      level: "4.2",
+      codec: "avc1.64002a",
+      targetMbps: 9.0,
+      maxMbps: 10.5,
+      bufMbps: 18.0,
+      crf: 20,
+    }),
+    Object.freeze({
+      id: "v720p60",
+      label: "720p60",
+      width: 1280,
+      height: 720,
+      fps: 60,
+      level: "4.2",
+      codec: "avc1.64002a",
+      targetMbps: 4.8,
+      maxMbps: 5.5,
+      bufMbps: 9.6,
+      crf: 21,
+    }),
+    Object.freeze({
+      id: "v720p30",
+      label: "720p30",
+      width: 1280,
+      height: 720,
+      fps: 30,
+      level: "4.0",
+      codec: "avc1.640028",
+      targetMbps: 2.0,
+      maxMbps: 2.4,
+      bufMbps: 4.0,
+      crf: 23,
+    }),
+  ]),
   replay_720p: Object.freeze([
     Object.freeze({
       id: "v720p60",
@@ -840,6 +885,17 @@ export const HLS_LADDERS = Object.freeze({
     }),
   ]),
 });
+
+/**
+ * Pick the highest non-upscaling replay HLS ladder for a recorded MP4 resolution:
+ *   - `>= 1080p` -> `"replay_1080p"` (`1080p60` + `720p60` + `720p30`)
+ *   - `< 1080p`  -> `"replay_720p"` (`720p60` + `720p30`)
+ */
+export function resolveReplayHlsLadder({ width = 1920, height = 1080 } = {}) {
+  const w = Math.max(0, Math.round(Number(width) || 0));
+  const h = Math.max(0, Math.round(Number(height) || 0));
+  return w >= 1920 || h >= 1080 ? "replay_1080p" : "replay_720p";
+}
 
 export function resolveHlsContentType(relPath) {
   const clean = String(relPath || "").trim().toLowerCase();
@@ -972,12 +1028,13 @@ function buildHlsVariantEncodeArgs(encoder, variant, keyframeIntervalSec) {
 }
 
 /**
- * Package a canonical MP4 into a static 2-tier CMAF fMP4 HLS VOD bundle + 1 shared
+ * Package a canonical MP4 into a static multi-tier CMAF fMP4 HLS VOD bundle + 1 shared
  * AAC audio rendition (`EXT-X-MEDIA`) with strictly aligned 4-second `.m4s` segments.
  *
  * Ladders:
- *   - `"replay_720p"`: `v720p60` (~4.8 Mbps) + `v720p30` (~2.0 Mbps) + shared `audio`
- *   - `"intro_1080p"`: `v1080p30` (~1.6 Mbps) + `v720p30` (~0.8 Mbps) + shared `audio`
+ *   - `"replay_1080p"`: `v1080p60` (~9.0 Mbps) + `v720p60` (~4.8 Mbps) + `v720p30` (~2.0 Mbps) + shared `audio`
+ *   - `"replay_720p"`:  `v720p60` (~4.8 Mbps) + `v720p30` (~2.0 Mbps) + shared `audio`
+ *   - `"intro_1080p"`:  `v1080p30` (~1.6 Mbps) + `v720p30` (~0.8 Mbps) + shared `audio`
  *
  * Uses Apple Silicon hardware `h264_videotoolbox` (+ `-hwaccel videotoolbox`) with
  * automatic fallback to `libx264`. Never produces low-resolution 480p/360p fallback tiers.

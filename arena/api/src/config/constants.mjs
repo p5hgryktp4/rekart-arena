@@ -28,7 +28,7 @@ export const REPLAY_VIDEO_MULTIPART_MAX_PART_BYTES = 64 * 1024 * 1024;
 export const VALID_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
 export const HLS_BUNDLE_ID_RX = /^[0-9a-f]{16}$/;
 export const HLS_REL_PATH_RX =
-  /^(?:master\.m3u8|(?:v720p60|v720p30|v1080p30|audio)\/(?:index\.m3u8|init\.mp4|seg_\d{4}\.m4s))$/;
+  /^(?:master\.m3u8|(?:v1080p60|v720p60|v720p30|v1080p30|audio)\/(?:index\.m3u8|init\.mp4|seg_\d{4}\.m4s))$/;
 export const HLS_VARIANT_NAMES = new Set(["primary", "chase"]);
 export const MAX_BLOB_REFS = 32;
 export const SINGLE_SYNC_ELIGIBLE_BOARDS = new Set(["weekly_tt", "classic_tt", "hard_tt"]);

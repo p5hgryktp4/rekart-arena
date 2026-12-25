@@ -28,6 +28,7 @@ import {
   normalizeVideoEncoderPreference,
   packageMp4ToCmafHls,
   resolveRenderTempRoot,
+  resolveReplayHlsLadder,
 } from "./video-pipeline.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -178,6 +179,11 @@ export async function runReplayHlsBackfill({
       let hlsPrimaryUp = null;
       let hlsChaseUp = null;
 
+      const hlsLadder = resolveReplayHlsLadder({
+        width: Number(item.width) || 1280,
+        height: Number(item.height) || 720,
+      });
+
       if (needsPrimary) {
         const primaryUrl = resolveDownloadUrl(base, item.videoUrl);
         const primaryMp4 = path.join(workDir, "primary.mp4");
@@ -185,7 +191,7 @@ export async function runReplayHlsBackfill({
         const bundle = await packageHlsImpl({
           inputMp4Path: primaryMp4,
           outDir: path.join(workDir, "hls_primary"),
-          ladder: "replay_720p",
+          ladder: hlsLadder,
           segmentDurationSec: 4,
           encoder,
         });
@@ -206,7 +212,7 @@ export async function runReplayHlsBackfill({
         const bundle = await packageHlsImpl({
           inputMp4Path: chaseMp4,
           outDir: path.join(workDir, "hls_chase"),
-          ladder: "replay_720p",
+          ladder: hlsLadder,
           segmentDurationSec: 4,
           encoder,
         });

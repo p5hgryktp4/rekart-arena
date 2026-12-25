@@ -3898,18 +3898,21 @@ async function run() {
     } = await import("./hls-player.js");
 
     // 1. Level label & sorting helpers
+    assert.equal(formatHlsLevelLabel({ height: 1080, frameRate: 60 }), "1080p60");
     assert.equal(formatHlsLevelLabel({ height: 720, frameRate: 60 }), "720p60");
     assert.equal(formatHlsLevelLabel({ height: 720, attrs: { "FRAME-RATE": "30.000" } }), "720p30");
     assert.equal(formatHlsLevelLabel({ height: 1080, frameRate: 30 }), "1080p30");
+    assert.equal(formatAutoQualityLabel("自动", "1080p60"), "自动 · 1080p60");
     assert.equal(formatAutoQualityLabel("自动", "720p60"), "自动 · 720p60");
     assert.equal(formatAutoQualityLabel("Auto", "720p30"), "Auto · 720p30");
     assert.equal(formatAutoQualityLabel("자동", ""), "자동");
 
     const sorted = normalizeHlsLevels([
       { height: 720, width: 1280, frameRate: 30, bitrate: 2000000 },
+      { height: 1080, width: 1920, frameRate: 60, bitrate: 9000000 },
       { height: 720, width: 1280, frameRate: 60, bitrate: 4800000 },
     ]);
-    assert.deepEqual(sorted.map((l) => [l.label, l.index]), [["720p60", 1], ["720p30", 0]]);
+    assert.deepEqual(sorted.map((l) => [l.label, l.index]), [["1080p60", 1], ["720p60", 2], ["720p30", 0]]);
 
     // 2. Controller lifecycle with mock Hls: MANIFEST_PARSED -> LEVEL_SWITCHED -> manual nextLevel -> auto -> camera switch zero-leak -> fatal fallback
     const instances = [];

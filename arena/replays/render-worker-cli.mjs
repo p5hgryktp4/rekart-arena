@@ -37,10 +37,11 @@ import {
   normalizeVideoEncoderPreference,
   packageMp4ToCmafHls,
   resolveRenderTempRoot,
+  resolveReplayHlsLadder,
   resolveWorkerBitrateMbps,
 } from "./video-pipeline.mjs";
 
-export { resolveRenderTempRoot, resolveWorkerBitrateMbps };
+export { resolveRenderTempRoot, resolveReplayHlsLadder, resolveWorkerBitrateMbps };
 
 const __filename = fileURLToPath(import.meta.url);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -137,10 +138,10 @@ function assertSafeReplayJob(job) {
 
 export const DEFAULT_REPLAY_MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_REPLAY_MULTIPART_PART_BYTES = 16 * 1024 * 1024;
-export const DEFAULT_RENDER_WIDTH = 1280;
-export const DEFAULT_RENDER_HEIGHT = 720;
+export const DEFAULT_RENDER_WIDTH = 1920;
+export const DEFAULT_RENDER_HEIGHT = 1080;
 export const DEFAULT_RENDER_FPS = 60;
-export const DEFAULT_RENDER_BITRATE_MBPS = 5;
+export const DEFAULT_RENDER_BITRATE_MBPS = 10;
 export const DEFAULT_RENDER_POST_HOLD_SEC = 3.0;
 
 function normalizePostHoldSec(raw) {
@@ -579,7 +580,7 @@ export async function runReplayRenderWorkerCycle({
   driver = "",
   paint = null,
   boards = null,
-  leaseMs = 15 * 60 * 1000,
+  leaseMs = 20 * 60 * 1000,
   maxJobs = 10,
   webClientUrl = "",
   browserPath = "",
@@ -646,7 +647,7 @@ export async function runReplayRenderWorkerCycle({
       width,
       height,
       bitrateMbps,
-      default720pMbps: DEFAULT_RENDER_BITRATE_MBPS,
+      default1080pMbps: DEFAULT_RENDER_BITRATE_MBPS,
     });
     const tempRoot = resolveRenderTempRoot(tmpDir);
     const workDir = fs.mkdtempSync(path.join(tempRoot, "rekart-render-job-"));
@@ -895,10 +896,11 @@ export async function runReplayRenderWorkerCycle({
       let hlsChaseUp = null;
       if (activeHlsPackager) {
         const encRid = encodeURIComponent(safeReplayId);
+        const hlsLadder = resolveReplayHlsLadder({ width, height });
         const hlsPrimaryBundle = await activeHlsPackager({
           inputMp4Path: outMp4Path,
           outDir: path.join(workDir, "hls_primary"),
-          ladder: "replay_720p",
+          ladder: hlsLadder,
           segmentDurationSec: 4,
           encoder,
         });
@@ -913,7 +915,7 @@ export async function runReplayRenderWorkerCycle({
           const hlsChaseBundle = await activeHlsPackager({
             inputMp4Path: outChaseMp4Path,
             outDir: path.join(workDir, "hls_chase"),
-            ladder: "replay_720p",
+            ladder: hlsLadder,
             segmentDurationSec: 4,
             encoder,
           });
@@ -1087,7 +1089,7 @@ export async function renderAndPublishLocalKsvx({
     width,
     height,
     bitrateMbps,
-    default720pMbps: DEFAULT_RENDER_BITRATE_MBPS,
+    default1080pMbps: DEFAULT_RENDER_BITRATE_MBPS,
   });
   const tempRoot = resolveRenderTempRoot(tmpDir);
   const workDir = fs.mkdtempSync(path.join(tempRoot, "rekart-pub-local-"));
@@ -1266,10 +1268,11 @@ export async function renderAndPublishLocalKsvx({
     let hlsPrimaryUp = null;
     let hlsChaseUp = null;
     if (activeHlsPackager) {
+      const hlsLadder = resolveReplayHlsLadder({ width, height });
       const hlsPrimaryBundle = await activeHlsPackager({
         inputMp4Path: outMp4Path,
         outDir: path.join(workDir, "hls_primary"),
-        ladder: "replay_720p",
+        ladder: hlsLadder,
         segmentDurationSec: 4,
         encoder,
       });
@@ -1284,7 +1287,7 @@ export async function renderAndPublishLocalKsvx({
         const hlsChaseBundle = await activeHlsPackager({
           inputMp4Path: outChaseMp4Path,
           outDir: path.join(workDir, "hls_chase"),
-          ladder: "replay_720p",
+          ladder: hlsLadder,
           segmentDurationSec: 4,
           encoder,
         });
@@ -1559,7 +1562,7 @@ if (isMain) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status [--include-battle-storage] | --retry-failed | --delete <replayId> | --publish-local <file.ksvx>] --endpoint <url> [--width 1280] [--height 720] [--fps 60] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near.",
+      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status [--include-battle-storage] | --retry-failed | --delete <replayId> | --publish-local <file.ksvx>] --endpoint <url> [--width 1920] [--height 1080] [--fps 60] [--bitrate 10] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near (default 1080p60 with 1080p60/720p60/720p30 CMAF HLS).",
     );
     process.exit(0);
   }
