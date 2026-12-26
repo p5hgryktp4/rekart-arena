@@ -120,13 +120,18 @@ import {
   buildSyntheticArenaTrack,
   exportRaceToKsv,
   hasNonIdentityTrackTransform,
+  mapNativeDynamicWorldToWebMirrored,
+  mapNativeOpponentsToWebMirrored,
+  mapNativePublicFrameToWebMirrored,
   runBattleMatch,
   runBattleRotationSeries,
   runTasReplayTrack,
   runTimeTrialEvent,
   sortTracksHardestFirst,
+  swapControlMaskLeftRight,
   updatePlackettLuceRatings,
 } from "./race-runner.mjs";
+import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import {
   evaluateLocalStandardJob,
   resolveBoardTrackIds,
@@ -6120,6 +6125,508 @@ async function testArenaAppearanceStampingInTimeTrialAndEightCarBattle() {
   }
   console.log(
     "  [24/24] PASS Arena deterministic TT team-hash & 8-car Battle character/paint deduplication (.ksvx + .ksv + manifest hints)",
+  );
+
+  // =========================================================================
+  // 25. Strict 0-Deviation `web-mirrored` Battle Sandbox Boundary Adapter +
+  //     Mixed `native` vs `web-mirrored` Head-to-Head 8-Car Battle Completion
+  // =========================================================================
+  const mirrorPackDir = fs.mkdtempSync(path.join(os.tmpdir(), "rk-mirror-battle-pack-"));
+  const repoRoot = path.resolve(__dirname, "..", "..");
+  try {
+    fs.mkdirSync(path.join(mirrorPackDir, "tracks"), { recursive: true });
+    fs.mkdirSync(path.join(mirrorPackDir, "karts"), { recursive: true });
+    fs.copyFileSync(
+      path.join(repoRoot, "WebClient", "public", "assets", "demo-pack", "karts", "demo_kart.json"),
+      path.join(mirrorPackDir, "karts", "demo_kart.json")
+    );
+
+    // Build a real KTRK v2 `.ktkz` + v8 official closed-loop circular course graph
+    // at offset native coordinates (`centerX=256, centerY=456, groundZ=32, mirrorX=true`):
+    //   - In `native` space, the loop curves counter-clockwise (requires continuous LEFT steering).
+    //   - In `web-mirrored` space (`x' = 256 - x`), the loop curves clockwise (requires continuous RIGHT steering).
+    const trackId = "mirror_curve_R01";
+    const cx = 256;
+    const cy = 456;
+    const gz = 32;
+    const radius = 80;
+    const floorMinX = 32;
+    const floorMaxX = 480;
+    const floorMinY = 232;
+    const floorMaxY = 680;
+    const ktrkVerts = [
+      [floorMinX, floorMinY, gz, 0, 0],
+      [floorMaxX, floorMinY, gz, 1, 0],
+      [floorMaxX, floorMaxY, gz, 1, 1],
+      [floorMinX, floorMaxY, gz, 0, 1],
+    ];
+    const ktrkIndices = [0, 1, 2, 0, 2, 3];
+    const rawKtrk = Buffer.alloc(44 + 204 + ktrkVerts.length * 20 + ktrkIndices.length * 4);
+    rawKtrk.write("KTRK", 0, "ascii");
+    rawKtrk.writeUInt32LE(2, 4);
+    rawKtrk.writeUInt32LE(1, 8);
+    rawKtrk.writeUInt32LE(ktrkVerts.length, 12);
+    rawKtrk.writeUInt32LE(ktrkIndices.length / 3, 16);
+    const bMin = [floorMinX, floorMinY, gz];
+    const bMax = [floorMaxX, floorMaxY, gz];
+    for (let a = 0; a < 3; a += 1) {
+      rawKtrk.writeFloatLE(bMin[a], 20 + a * 4);
+      rawKtrk.writeFloatLE(bMax[a], 32 + a * 4);
+    }
+    let kOff = 44;
+    rawKtrk.write("ROAD_MAIN_0", kOff, 48, "ascii");
+    rawKtrk.write(trackId, kOff + 96, 96, "ascii");
+    rawKtrk.writeUInt32LE(1, kOff + 192);
+    rawKtrk.writeUInt32LE(ktrkVerts.length, kOff + 196);
+    rawKtrk.writeUInt32LE(ktrkIndices.length, kOff + 200);
+    kOff += 204;
+    for (const v of ktrkVerts) {
+      for (let c = 0; c < 5; c += 1) {
+        rawKtrk.writeFloatLE(v[c], kOff);
+        kOff += 4;
+      }
+    }
+    for (const idx of ktrkIndices) {
+      rawKtrk.writeUInt32LE(idx, kOff);
+      kOff += 4;
+    }
+    const zlibMod = await import("node:zlib");
+    const compKtrk = zlibMod.default.deflateRawSync(rawKtrk);
+    const ktkzBuf = Buffer.alloc(8 + compKtrk.length);
+    ktkzBuf.write("KTKZ", 0, "ascii");
+    ktkzBuf.writeUInt32LE(rawKtrk.length, 4);
+    compKtrk.copy(ktkzBuf, 8);
+    fs.writeFileSync(path.join(mirrorPackDir, "tracks", `${trackId}.ktkz`), ktkzBuf);
+
+    const numEls = 16;
+    const gateHalfW = 40;
+    const gateH = 10;
+    const elements = [];
+    for (let i = 0; i < numEls; i += 1) {
+      const a0 = (i / numEls) * Math.PI * 2;
+      const aMid = ((i + 0.5) / numEls) * Math.PI * 2;
+      const a1 = ((i + 1) / numEls) * Math.PI * 2;
+      const ptAt = (ang) => [
+        Math.fround(cx + radius * Math.cos(ang)),
+        Math.fround(cy + radius * Math.sin(ang)),
+        gz,
+        Math.fround(-Math.sin(ang)),
+        Math.fround(Math.cos(ang)),
+        0,
+      ];
+      const rx = Math.cos(a0);
+      const ry = Math.sin(a0);
+      const tx = -Math.sin(a0);
+      const ty = Math.cos(a0);
+      const gx = cx + radius * rx;
+      const gy = cy + radius * ry;
+      const pL0 = [Math.fround(gx - gateHalfW * rx), Math.fround(gy - gateHalfW * ry), gz - 1];
+      const pR0 = [Math.fround(gx + gateHalfW * rx), Math.fround(gy + gateHalfW * ry), gz - 1];
+      const pR1 = [Math.fround(gx + gateHalfW * rx), Math.fround(gy + gateHalfW * ry), gz + gateH];
+      const pL1 = [Math.fround(gx - gateHalfW * rx), Math.fround(gy - gateHalfW * ry), gz + gateH];
+      const segLen = (2 * Math.PI * radius) / numEls;
+      elements.push({
+        id: i,
+        name: `seg_${i}`,
+        roadIndex: 0,
+        childIndex: (i + 1) % numEls,
+        next: [(i + 1) % numEls],
+        prev: [(i + numEls - 1) % numEls],
+        finishGate: i === 0,
+        length: segLen,
+        path: [ptAt(a0), ptAt(aMid), ptAt(a1)],
+        gate: {
+          triA: [pL0, pR0, pR1],
+          triB: [pL0, pR1, pL1],
+          tangent: [tx, ty, 0],
+        },
+        runtimeElementId: i,
+        runtimeElementIndex: i,
+        runtimeSourceKind: "road",
+      });
+    }
+    const graphDoc = {
+      graphVersion: 8,
+      graphFlags: 1,
+      edgeBinding: "target-gate",
+      startElementId: 0,
+      finishElementId: 0,
+      runtimeElementCount: numEls,
+      runtimeStartElementId: 0,
+      runtimeFinishElementId: 0,
+      runtimeExtraElements: [],
+      elements,
+    };
+    fs.writeFileSync(
+      path.join(mirrorPackDir, "tracks", `graph_${trackId}.json`),
+      JSON.stringify(graphDoc)
+    );
+    fs.writeFileSync(
+      path.join(mirrorPackDir, "tracks.json"),
+      JSON.stringify({
+        default: trackId,
+        mirrorX: true,
+        tracks: {
+          [trackId]: {
+            display: "Mirror Curve Test Circuit",
+            mode: "speed",
+            difficulty: 2,
+            ktkz: `tracks/${trackId}.ktkz`,
+            meshCount: 1,
+            vertexCount: 4,
+            triangleCount: 2,
+            collidableMeshCount: 1,
+            bounds: { min: bMin, max: bMax },
+            cMin: bMin,
+            cMax: bMax,
+            cGroundZ: gz,
+            mirrorX: true,
+            laps: 1,
+          },
+        },
+      })
+    );
+    // Start 0.04 rad (~3.2 m) past element 0's gate so the car must drive the full 360-deg circular loop (~500 m) to cross finishGate 0!
+    const aStart = 0.04;
+    const natStartX = Math.fround(cx + radius * Math.cos(aStart));
+    const natStartY = Math.fround(cy + radius * Math.sin(aStart));
+    const natFwdX = Math.fround(-Math.sin(aStart));
+    const natFwdY = Math.fround(Math.cos(aStart));
+    // Native Z-up basis: right = up x forward = [-fwdY, fwdX, 0]; quat from +180 deg + aStart around Z (`forward=[0,-1,0]` at q=[1,0,0,0])
+    const natHalfYaw = (Math.PI + aStart) * 0.5;
+    const natQuat = [Math.fround(Math.cos(natHalfYaw)), 0, 0, Math.fround(Math.sin(natHalfYaw))];
+    const mirQuat = [natQuat[0], natQuat[1], -natQuat[2], -natQuat[3]];
+    fs.writeFileSync(
+      path.join(mirrorPackDir, "track-start.json"),
+      JSON.stringify({
+        version: 1,
+        tracks: {
+          [trackId]: {
+            status: "official",
+            mirrorX: true,
+            position: [Math.fround(cx - natStartX), Math.fround(natStartY - cy), 0],
+            forward: [-natFwdX, natFwdY, 0],
+            right: [-natFwdY, -natFwdX, 0],
+            up: [0, 0, 1],
+            orientation: mirQuat,
+            native: {
+              position: [natStartX, natStartY, gz],
+              forward: [natFwdX, natFwdY, 0],
+              right: [-natFwdY, natFwdX, 0],
+              up: [0, 0, 1],
+              orientation: natQuat,
+              groundZ: gz,
+            },
+          },
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(mirrorPackDir, "track-properties.json"),
+      JSON.stringify({
+        version: 1,
+        defaultLapCount: 1,
+        tracks: {
+          [trackId]: { lapCount: 1, lapSource: "authored", courseGates: true },
+        },
+      })
+    );
+
+    const nativeTrack = loadByoaTrackRuntime({
+      packDir: mirrorPackDir,
+      trackId,
+      nativeCoordinates: true,
+    });
+    const mirroredTrack = loadByoaTrackRuntime({
+      packDir: mirrorPackDir,
+      trackId,
+      nativeCoordinates: false,
+    });
+    assert.ok(nativeTrack && mirroredTrack);
+    assert.strictEqual(nativeTrack.coordinateFrame, "native");
+    assert.strictEqual(mirroredTrack.coordinateFrame, "web-mirrored");
+    assert.deepStrictEqual(nativeTrack.renderTransform, {
+      centerX: cx,
+      centerY: cy,
+      groundZ: gz,
+      mirrorX: true,
+    });
+
+    // Build a minimal identity ONNX model (1x8 float32 -> 1x7 float32 logits) + closed-loop steering sampler
+    // that queries `trackWorld` (`queryCourseNearest` + `queryRaysBatch`) and uses `frame.position`,
+    // `frame.forward`, `frame.right`, `frame.lateralSpeed`, and `frame.steerAngleRad` to steer around the loop.
+    const { buildMinimalLinearOnnx } = await import("../cli/test-cli.mjs").catch(() => ({ buildMinimalLinearOnnx: null }));
+    let identityOnnxBytes;
+    if (typeof buildMinimalLinearOnnx === "function") {
+      identityOnnxBytes = buildMinimalLinearOnnx();
+    } else {
+      const ruleModelPath = path.join(RULE_BOT_DIR, "model.onnx");
+      identityOnnxBytes = fs.readFileSync(ruleModelPath);
+    }
+    const ruleManifest = JSON.parse(
+      fs.readFileSync(path.join(RULE_BOT_DIR, "manifest.json"), "utf8")
+    );
+    const ruleObsFloats = Math.max(7, Math.trunc((Number(ruleManifest.obsBytes) || 64) / 4));
+
+    const makeSteeringSubmissionZip = (coordFrame, teamSlug) => {
+      const samplerSrc = `
+let cachedPoints = [];
+export function precompute(trackWorld) {
+  const sec = trackWorld && Array.isArray(trackWorld.routeSections) ? trackWorld.routeSections[0] : null;
+  cachedPoints = sec && Array.isArray(sec.points) ? sec.points : [];
+  return { cacheBytes: cachedPoints.length * 24 };
+}
+export function sample(frame, queries) {
+  const obs = new Float32Array(${ruleObsFloats});
+  const pos = frame.position;
+  const rgt = frame.right;
+  const rays = queries.queryRaysBatch([[pos[0], pos[1], pos[2] + 4]], [[0, 0, -1]], 16, 0);
+  const nearest = queries.queryCourseNearest(pos);
+  let bestIdx = 0;
+  let bestD2 = Infinity;
+  for (let i = 0; i < cachedPoints.length; i += 1) {
+    const p = cachedPoints[i];
+    const d2 = (p[0] - pos[0]) ** 2 + (p[1] - pos[1]) ** 2;
+    if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+  }
+  const target = cachedPoints.length > 2
+    ? cachedPoints[(bestIdx + 3) % (cachedPoints.length - 1)]
+    : nearest.point;
+  const dx = target[0] - pos[0];
+  const dy = target[1] - pos[1];
+  const dist = Math.hypot(dx, dy) || 1;
+  const rawLat = ((dx / dist) * rgt[0] + (dy / dist) * rgt[1]) - 0.008 * (frame.lateralSpeed || 0) + 0.02 * (frame.steerAngleRad || 0);
+  const steerSignal = ${JSON.stringify(coordFrame)} === "web-mirrored" ? -rawLat : rawLat;
+  const grounded = rays && rays[0] && rays[0].hit ? 1.0 : -1.0;
+  obs[0] = grounded > 0 ? 1.0 : -1.0; // UP throttle (requires valid ground raycast in active coordinate frame!)
+  obs[1] = -1.0;                      // DOWN
+  obs[2] = steerSignal > 0.025 ? 1.0 : -1.0;  // LEFT
+  obs[3] = steerSignal < -0.025 ? 1.0 : -1.0; // RIGHT
+  obs[4] = -1.0;                      // SHIFT
+  obs[5] = frame.miniBoostReady || (frame.nitroSlots > 0 && !frame.boostActive) ? 1.0 : -1.0; // CTRL
+  obs[6] = -1.0;                      // EXCEED_X
+  return obs;
+}
+`;
+      const manifest = {
+        ...ruleManifest,
+        team: teamSlug,
+        kartId: "demo_kart",
+        stepDtMs: 16,
+        coordinateFrame: coordFrame,
+      };
+      return Buffer.from(
+        zipSync({
+          "manifest.json": new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
+          [ruleManifest.sampler.path]: new TextEncoder().encode(samplerSrc),
+          [ruleManifest.model.path]: new Uint8Array(identityOnnxBytes),
+        })
+      );
+    };
+
+    const webMirroredZip = makeSteeringSubmissionZip("web-mirrored", "roller-mirrored");
+    const nativeZip = makeSteeringSubmissionZip("native", "apenix-native");
+
+    // Verify `readSubmissionManifestHints` preserves explicit `coordinateFrame: "web-mirrored"`
+    const mirroredHints = readSubmissionManifestHints(webMirroredZip);
+    assert.strictEqual(mirroredHints.coordinateFrame, "web-mirrored");
+
+    // 25A. Strict 0-Deviation Single-Car Parity:
+    //      `runTimeTrialEvent` (`nativeCoordinates: false`) vs `runBattleMatch` (`native` track + `coordinateFrame: "web-mirrored"`)
+    const ttMirrored = await runTimeTrialEvent({
+      runId: "tt_web_mirrored_0diff",
+      boardKey: "single_tt",
+      tracks: [mirroredTrack],
+      racer: {
+        racerId: "roller-mirrored",
+        teamId: "roller-mirrored",
+        kartId: "demo_kart",
+        decisionStepDtMs: 16,
+        botSpec: { kind: "submission-zip", zipBytes: webMirroredZip },
+      },
+      maxSteps: 4000,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
+      exportKsv: false,
+      exportKsvx: false,
+    });
+    assert.strictEqual(ttMirrored.schedule.passed, true, "web-mirrored model must finish mirrored TT track");
+    const ttFinishMs = ttMirrored.egress.standings[0].finishTimeMs;
+    assert.ok(Number.isInteger(ttFinishMs) && ttFinishMs > 2000);
+
+    // Run standalone `runBattleMatch` on `mirroredTrack` to capture exact per-step TT decisionMasks
+    const ttDirectMatch = await runBattleMatch({
+      runId: "tt_direct_web_mirrored_0diff",
+      boardKey: "single_tt",
+      track: mirroredTrack,
+      racers: [
+        {
+          racerId: "roller-mirrored",
+          teamId: "roller-mirrored",
+          slotIndex: 0,
+          kartId: "demo_kart",
+          decisionStepDtMs: 16,
+          coordinateFrame: "web-mirrored",
+          botSpec: { kind: "submission-zip", zipBytes: webMirroredZip },
+        },
+      ],
+      maxSteps: 4000,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
+      exportKsv: false,
+      exportKsvx: false,
+      includeTraceDiagnostics: true,
+    });
+    const ttDiag = ttDirectMatch.diagnostics.sandboxes[0];
+    assert.strictEqual(ttDirectMatch.egress.standings[0].finishTimeMs, ttFinishMs);
+    assert.ok(
+      ttDiag.decisionMasks.some((m) => (m & (1 << 3)) !== 0),
+      "web-mirrored bot must actively emit RIGHT steering masks along the clockwise mirrored loop"
+    );
+
+    // Now run `runBattleMatch` on the NATIVE physics track with `coordinateFrame: "web-mirrored"`
+    const battleMirroredOnNative = await runBattleMatch({
+      runId: "battle_web_mirrored_on_native_0diff",
+      boardKey: "battle_single",
+      track: nativeTrack,
+      mirroredTrack,
+      racers: [
+        {
+          racerId: "roller-mirrored",
+          teamId: "roller-mirrored",
+          slotIndex: 0,
+          kartId: "demo_kart",
+          decisionStepDtMs: 16,
+          coordinateFrame: "web-mirrored",
+          botSpec: { kind: "submission-zip", zipBytes: webMirroredZip },
+        },
+      ],
+      maxSteps: 4000,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
+      exportKsv: false,
+      exportKsvx: false,
+      includeTraceDiagnostics: true,
+    });
+    const battleDiag = battleMirroredOnNative.diagnostics.sandboxes[0];
+    assert.strictEqual(battleDiag.finished, true, "web-mirrored model on native battle track must finish");
+    assert.strictEqual(
+      battleMirroredOnNative.egress.standings[0].finishTimeMs,
+      ttFinishMs,
+      `0-deviation parity required: TT finishTimeMs (${ttFinishMs}) !== Battle finishTimeMs (${battleMirroredOnNative.egress.standings[0].finishTimeMs})`
+    );
+    assert.deepStrictEqual(
+      battleDiag.modelDecisionMasks,
+      ttDiag.decisionMasks,
+      "0-deviation parity required: web-mirrored model emitted decision masks must match TT frame-for-frame"
+    );
+    assert.deepStrictEqual(
+      battleDiag.decisionMasks,
+      ttDiag.decisionMasks,
+      "Driver-seat LEFT/RIGHT mask bits are invariant across mirrored TT and native battle ((-1)*(-1)=+1)"
+    );
+
+    // 25B. Mixed `native` + `web-mirrored` 2-Car Head-to-Head Battle on Native Physics World
+    //      (also exercising lazy `nativeTrack.getMirroredStaticGeometry()` when `mirroredTrack` is omitted!)
+    const mixedBattle = await runBattleMatch({
+      runId: "battle_mixed_native_vs_web_mirrored",
+      boardKey: "battle_single",
+      track: nativeTrack,
+      racers: [
+        {
+          racerId: "apenix-native",
+          teamId: "apenix-native",
+          slotIndex: 0,
+          kartId: "demo_kart",
+          decisionStepDtMs: 16,
+          coordinateFrame: "native",
+          botSpec: { kind: "submission-zip", zipBytes: nativeZip },
+        },
+        {
+          racerId: "roller-mirrored",
+          teamId: "roller-mirrored",
+          slotIndex: 1,
+          kartId: "demo_kart",
+          decisionStepDtMs: 16,
+          coordinateFrame: "web-mirrored",
+          botSpec: { kind: "submission-zip", zipBytes: webMirroredZip },
+        },
+      ],
+      maxSteps: 4000,
+      stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+      firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
+      exportKsv: true,
+      exportKsvx: true,
+    });
+    assert.strictEqual(mixedBattle.egress.standings.length, 2);
+    for (const row of mixedBattle.egress.standings) {
+      assert.strictEqual(
+        row.dnf,
+        false,
+        `Both native & web-mirrored cars must finish head-to-head battle (${row.teamId} DNF)`
+      );
+      assert.ok(Number.isInteger(row.finishTimeMs) && row.finishTimeMs > 2000);
+    }
+    assert.strictEqual(mixedBattle.egress.ksvxDoc.coordinateFrame, "native");
+    assert.strictEqual(mixedBattle.egress.ksvxDoc.cars.length, 2);
+    assert.ok(mixedBattle.egress.ksvxDoc.cars.every((c) => c.finished === true && c.finishMs > 2000));
+
+    // 25C. Verify opponent & dynamicWorld boundary transforms (AABB X-swap + triangle `(v0, v2, v1)` winding flip)
+    const tf = nativeTrack.renderTransform;
+    const mappedFrame = mapNativePublicFrameToWebMirrored(
+      {
+        position: [336, 456, 32],
+        orientation: [0.70710678, 0, 0, 0.70710678],
+        velocity: [10, 20, 1],
+        angularVelocity: [0.1, 0.2, 0.5],
+        forward: [-1, 0, 0],
+        right: [0, -1, 0],
+        up: [0, 0, 1],
+        lateralSpeed: 3.5,
+        steerAngleRad: -0.22,
+      },
+      tf
+    );
+    assert.deepStrictEqual(mappedFrame.position, [-80, 0, 0]);
+    assert.deepStrictEqual(mappedFrame.velocity, [-10, 20, 1]);
+    assert.deepStrictEqual(mappedFrame.forward, [1, 0, 0]);
+    assert.deepStrictEqual(mappedFrame.right, [0, 1, 0]);
+    assert.strictEqual(mappedFrame.lateralSpeed, -3.5);
+    assert.strictEqual(mappedFrame.steerAngleRad, 0.22);
+    const mappedOpp = mapNativeOpponentsToWebMirrored(
+      [{ slotIndex: 1, position: [260, 466, 32], orientation: [1, 0, 0, 0], velocity: [4, -2, 0] }],
+      tf
+    );
+    assert.deepStrictEqual(mappedOpp[0].position, [-4, 10, 0]);
+    assert.deepStrictEqual(mappedOpp[0].velocity, [-4, -2, 0]);
+    const mappedDyn = mapNativeDynamicWorldToWebMirrored(
+      {
+        timeMs: 128,
+        opponents: [],
+        dynamicObstacles: {
+          count: 1,
+          items: [{ id: 0, min: [250, 450, 32], max: [270, 460, 36], center: [260, 455, 34], velocity: [5, -1, 0], triCount: 1 }],
+          hasTriangles: true,
+          triangles: new Float32Array([250, 450, 32, 270, 450, 32, 270, 460, 32]),
+          velocities: new Float32Array([5, -1, 0]),
+          obstacleIds: new Uint16Array([0]),
+        },
+        movableSurfaces: null,
+        eventZones: null,
+      },
+      tf,
+      mappedOpp
+    );
+    assert.deepStrictEqual(mappedDyn.dynamicObstacles.items[0].min, [-14, -6, 0]);
+    assert.deepStrictEqual(mappedDyn.dynamicObstacles.items[0].max, [6, 4, 4]);
+    assert.deepStrictEqual(Array.from(mappedDyn.dynamicObstacles.velocities), [-5, -1, 0]);
+    // Winding flipped `(v0, v2, v1)`: v0=[6,-6,0], v2=[-14,4,0], v1=[-14,-6,0]
+    assert.deepStrictEqual(Array.from(mappedDyn.dynamicObstacles.triangles), [6, -6, 0, -14, 4, 0, -14, -6, 0]);
+  } finally {
+    fs.rmSync(mirrorPackDir, { recursive: true, force: true });
+  }
+  console.log(
+    "  [25/25] PASS 8-car Battle web-mirrored sandbox boundary adapter (strict 0-frame/0-ms parity vs mirrored TT + mixed native/web-mirrored 2-car finish)"
   );
 }
 

@@ -29,6 +29,7 @@ import {
 import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
+  normalizeArenaCoordinateFrame,
   normalizeArenaModelStepDtMs,
   validateManifest,
 } from "../cli/submission-spec.mjs";
@@ -331,6 +332,9 @@ export function readSubmissionManifestHints(zipPathOrBytes) {
     const norm = checked.normalized;
     return {
       dualBoostAuto: typeof norm.dualBoostAuto === "boolean" ? norm.dualBoostAuto : null,
+      ...(typeof norm.coordinateFrame === "string" && norm.coordinateFrame
+        ? { coordinateFrame: norm.coordinateFrame }
+        : {}),
       ...(typeof norm.driverId === "string" && norm.driverId ? { driverId: norm.driverId } : {}),
       ...(Number.isInteger(norm.officialColorId) && norm.officialColorId >= 1
         ? { officialColorId: norm.officialColorId }
@@ -487,6 +491,7 @@ async function evaluateLocalBattleMatchFile(jobPath, { packDir = null, frameNonc
       throw new Error(`battle-runner: invalid zipFileName for racer "${r.racerId}"`);
     }
     const zipPath = path.join(jobDir, zipBase);
+    const rCoordFrame = normalizeArenaCoordinateFrame(r.coordinateFrame, null);
     return {
       racerId: r.racerId,
       teamId: r.teamId,
@@ -494,6 +499,7 @@ async function evaluateLocalBattleMatchFile(jobPath, { packDir = null, frameNonc
       kartId,
       kart: kartSpecCache.get(kartId),
       decisionStepDtMs: r.decisionStepDtMs,
+      ...(rCoordFrame ? { coordinateFrame: rCoordFrame } : {}),
       ...(typeof r.driverId === "string" && r.driverId ? { driverId: r.driverId } : {}),
       ...(Number.isInteger(r.officialColorId) && r.officialColorId >= 1 ? { officialColorId: r.officialColorId } : {}),
       ...(typeof r.dualBoostAuto === "boolean" ? { dualBoostAuto: r.dualBoostAuto } : {}),
@@ -503,11 +509,23 @@ async function evaluateLocalBattleMatchFile(jobPath, { packDir = null, frameNonc
       },
     };
   });
+  const hasMirroredRacer = racers.some((r) => r.coordinateFrame === "web-mirrored");
+  const mirroredTrack =
+    hasMirroredRacer && packDir
+      ? loadTracksForBoard({
+          board: job.boardKey,
+          trackId: job.trackId,
+          packDir,
+          allowSynthetic: Boolean(job.allowSynthetic),
+          nativeCoordinates: false,
+        })[0] || null
+      : null;
 
   const matchResult = await runBattleMatch({
     runId: job.runId,
     boardKey: job.boardKey,
     track,
+    mirroredTrack,
     racers,
     maxSteps: job.maxSteps,
     firstStepTimeoutMs:
@@ -788,6 +806,7 @@ export async function runDailyBattleBoardBatch({
       ciphertextSha256: slot.ciphertextSha256 || null,
       storageBackend: slot.storageBackend || null,
       privacyMode: slot.privacyMode || cleanChannel,
+      coordinateFrame: normalizeArenaCoordinateFrame(slot.coordinateFrame, null),
       ratingBefore: startRating,
       rating: startRating,
       matchesDelta: 0,
@@ -925,9 +944,32 @@ export async function runDailyBattleBoardBatch({
     const rawReplayMatches = [];
     const matchDiagnostics = [];
     let matchesExecuted = 0;
+    const resolveTeamCoordinateFrame = (teamId) => {
+      const info = teamStats.get(teamId) || {};
+      const hints = manifestHintsByTeam.get(teamId) || {};
+      return (
+        normalizeArenaCoordinateFrame(hints.coordinateFrame, null) ||
+        normalizeArenaCoordinateFrame(info.coordinateFrame, null) ||
+        "native"
+      );
+    };
+    const anyTeamUsesWebMirrored = Array.from(teamStats.keys()).some(
+      (tid) => resolveTeamCoordinateFrame(tid) === "web-mirrored"
+    );
+    const mirroredTracks =
+      anyTeamUsesWebMirrored && !dockerImage && typeof runMatchImpl !== "function" && packDir
+        ? loadTracksForBoard({
+            board: cleanBoard,
+            packDir,
+            allowSynthetic,
+            nativeCoordinates: false,
+          })
+        : null;
 
     for (const round of schedule.rounds) {
-      const track = tracks[round.roundIndex % tracks.length];
+      const trackIdx = round.roundIndex % tracks.length;
+      const track = tracks[trackIdx];
+      const mirroredTrack = mirroredTracks ? mirroredTracks[trackIdx] || null : null;
       const trackIdStr = String((track && (track.id || track.trackId)) || "unknown");
       for (const match of round.matches) {
         const matchId = `r${round.roundNumber}_m${match.matchIndex + 1}`;
@@ -949,12 +991,14 @@ export async function runDailyBattleBoardBatch({
             const hints = manifestHintsByTeam.get(slot.teamId) || {};
             const prefDriver = info.driverId || hints.driverId || null;
             const prefColor = info.officialColorId ?? hints.officialColorId ?? null;
+            const coordinateFrame = resolveTeamCoordinateFrame(slot.teamId);
             return {
               racerId: slot.racerId || slot.teamId,
               teamId: slot.teamId,
               slotIndex: slot.slotIndex,
               kartId: info.kartId,
               decisionStepDtMs: info.decisionStepDtMs,
+              coordinateFrame,
               ...(prefDriver ? { driverId: prefDriver } : {}),
               ...(Number.isInteger(prefColor) && prefColor >= 1 ? { officialColorId: prefColor } : {}),
               ...(typeof hints.dualBoostAuto === "boolean" ? { dualBoostAuto: hints.dualBoostAuto } : {}),
@@ -987,6 +1031,7 @@ export async function runDailyBattleBoardBatch({
             const hints = manifestHintsByTeam.get(slot.teamId) || {};
             const prefDriver = info.driverId || hints.driverId || null;
             const prefColor = info.officialColorId ?? hints.officialColorId ?? null;
+            const coordinateFrame = resolveTeamCoordinateFrame(slot.teamId);
             return {
               racerId: slot.racerId || slot.teamId,
               teamId: slot.teamId,
@@ -994,6 +1039,7 @@ export async function runDailyBattleBoardBatch({
               kartId: info.kartId,
               kart: kartSpecByTeam.get(slot.teamId),
               decisionStepDtMs: info.decisionStepDtMs,
+              coordinateFrame,
               ...(prefDriver ? { driverId: prefDriver } : {}),
               ...(Number.isInteger(prefColor) && prefColor >= 1 ? { officialColorId: prefColor } : {}),
               ...(typeof hints.dualBoostAuto === "boolean" ? { dualBoostAuto: hints.dualBoostAuto } : {}),
@@ -1012,6 +1058,7 @@ export async function runDailyBattleBoardBatch({
             runId: `${resolvedBatchId}_${matchId}`,
             boardKey: cleanBoard,
             track,
+            mirroredTrack,
             racers,
             maxSteps,
             firstStepTimeoutMs,

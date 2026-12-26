@@ -57,7 +57,18 @@ import {
   buildTrackSidecar,
   trackSceneTransform,
 } from "../../WebClient/public/engine/rekart-phys-track.js";
-import { extractStaticTrackWorld } from "../../WebClient/public/engine/arena-world-geometry.js";
+import {
+  COORDINATE_FRAME_NATIVE,
+  COORDINATE_FRAME_WEB_MIRRORED,
+  mirrorAxialVector,
+  mirrorOrientationQuat,
+  mirrorPolarVector,
+  nativePointToRender,
+} from "../../WebClient/public/engine/coord-frame.js";
+import {
+  createSandboxWorldQueryEngine,
+  extractStaticTrackWorld,
+} from "../../WebClient/public/engine/arena-world-geometry.js";
 import {
   createGhostRecord,
   flagsFromSnapshot,
@@ -84,6 +95,7 @@ import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
 import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
+  normalizeArenaCoordinateFrame,
   resolveTasReplayRelPathForTrack,
   scanSubmissionEntries,
   validateManifest,
@@ -1346,6 +1358,346 @@ function resolveRacerDecisionStepDtMs(racer, physicsStepDtMs = ARENA_PHYSICS_STE
   return physicsStepDtMs;
 }
 
+export function resolveRacerCoordinateFrame(racer) {
+  if (!racer || typeof racer !== "object") return COORDINATE_FRAME_NATIVE;
+  const direct = normalizeArenaCoordinateFrame(racer.coordinateFrame, null);
+  if (direct) return direct;
+  const manifest = readRacerManifestObject(racer);
+  const fromManifest = manifest ? normalizeArenaCoordinateFrame(manifest.coordinateFrame, null) : null;
+  return fromManifest || COORDINATE_FRAME_NATIVE;
+}
+
+/**
+ * Swap 7-bit control mask `LEFT (1<<2)` and `RIGHT (1<<3)` when translating a
+ * `"web-mirrored"` model output back into `native` `rekart_phys` physics space.
+ */
+export function swapControlMaskLeftRight(mask7Bit) {
+  const m = (Number(mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
+  const left = (m & ARENA_CONTROL_BITS.LEFT) !== 0;
+  const right = (m & ARENA_CONTROL_BITS.RIGHT) !== 0;
+  if (left === right) return m;
+  return m ^ (ARENA_CONTROL_BITS.LEFT | ARENA_CONTROL_BITS.RIGHT);
+}
+
+function cleanVecZero(arr) {
+  return Array.isArray(arr) ? arr.map((v) => (v === 0 ? 0 : v)) : arr;
+}
+
+/**
+ * Map a single `native` `PublicFrameState` into `"web-mirrored"` `renderTransform` space
+ * so a `"web-mirrored"` model inside an 8-car `native` battle observes the exact centered/mirrored
+ * coordinates, orientation, vectors, `lateralSpeed`, and `steerAngleRad` it expects.
+ */
+export function mapNativePublicFrameToWebMirrored(frame, renderTransform) {
+  if (!frame || typeof frame !== "object" || !hasNonIdentityTrackTransform(renderTransform)) {
+    return frame;
+  }
+  const mx = Boolean(renderTransform.mirrorX);
+  return {
+    ...frame,
+    position: Array.isArray(frame.position)
+      ? cleanVecZero(nativePointToRender(frame.position, renderTransform))
+      : frame.position,
+    orientation: Array.isArray(frame.orientation)
+      ? cleanVecZero(mirrorOrientationQuat(frame.orientation, mx))
+      : frame.orientation,
+    velocity: Array.isArray(frame.velocity)
+      ? cleanVecZero(mirrorPolarVector(frame.velocity, mx))
+      : frame.velocity,
+    angularVelocity: Array.isArray(frame.angularVelocity)
+      ? cleanVecZero(mirrorAxialVector(frame.angularVelocity, mx))
+      : frame.angularVelocity,
+    forward: Array.isArray(frame.forward)
+      ? cleanVecZero(mirrorPolarVector(frame.forward, mx))
+      : frame.forward,
+    right: Array.isArray(frame.right)
+      ? cleanVecZero(mirrorAxialVector(frame.right, mx))
+      : frame.right,
+    up: Array.isArray(frame.up)
+      ? cleanVecZero(mirrorPolarVector(frame.up, mx))
+      : frame.up,
+    lateralSpeed: mx && Number.isFinite(frame.lateralSpeed)
+      ? (-frame.lateralSpeed || 0)
+      : frame.lateralSpeed,
+    steerAngleRad: mx && Number.isFinite(frame.steerAngleRad)
+      ? (-frame.steerAngleRad || 0)
+      : frame.steerAngleRad,
+  };
+}
+
+export function mapNativeOpponentsToWebMirrored(opponents, renderTransform) {
+  if (!Array.isArray(opponents) || !hasNonIdentityTrackTransform(renderTransform)) {
+    return opponents;
+  }
+  const mx = Boolean(renderTransform.mirrorX);
+  return opponents.map((opp) => ({
+    ...opp,
+    position: Array.isArray(opp.position)
+      ? cleanVecZero(nativePointToRender(opp.position, renderTransform))
+      : opp.position,
+    orientation: Array.isArray(opp.orientation)
+      ? cleanVecZero(mirrorOrientationQuat(opp.orientation, mx))
+      : opp.orientation,
+    velocity: Array.isArray(opp.velocity)
+      ? cleanVecZero(mirrorPolarVector(opp.velocity, mx))
+      : opp.velocity,
+  }));
+}
+
+function mapNativeAabbMinMaxToWebMirrored(minPt, maxPt, renderTransform) {
+  const cx = Number(renderTransform.centerX) || 0;
+  const cy = Number(renderTransform.centerY) || 0;
+  const gz = Number(renderTransform.groundZ) || 0;
+  const mx = Boolean(renderTransform.mirrorX);
+  const x0 = mx ? cx - Number(maxPt[0]) : Number(minPt[0]) - cx;
+  const x1 = mx ? cx - Number(minPt[0]) : Number(maxPt[0]) - cx;
+  return {
+    min: cleanVecZero([Math.min(x0, x1), Number(minPt[1]) - cy, Number(minPt[2]) - gz]),
+    max: cleanVecZero([Math.max(x0, x1), Number(maxPt[1]) - cy, Number(maxPt[2]) - gz]),
+  };
+}
+
+function transformTriangleFloatsToWebMirrored(tris, renderTransform) {
+  if (!(tris instanceof Float32Array) || tris.length === 0) return tris;
+  const cx = Math.fround(Number(renderTransform.centerX) || 0);
+  const cy = Math.fround(Number(renderTransform.centerY) || 0);
+  const gz = Math.fround(Number(renderTransform.groundZ) || 0);
+  const mx = Boolean(renderTransform.mirrorX);
+  const out = new Float32Array(tris.length);
+  for (let base = 0; base + 8 < tris.length; base += 9) {
+    const x0 = mx ? Math.fround(cx - tris[base]) : Math.fround(tris[base] - cx);
+    const y0 = Math.fround(tris[base + 1] - cy);
+    const z0 = Math.fround(tris[base + 2] - gz);
+    const x1 = mx ? Math.fround(cx - tris[base + 3]) : Math.fround(tris[base + 3] - cx);
+    const y1 = Math.fround(tris[base + 4] - cy);
+    const z1 = Math.fround(tris[base + 5] - gz);
+    const x2 = mx ? Math.fround(cx - tris[base + 6]) : Math.fround(tris[base + 6] - cx);
+    const y2 = Math.fround(tris[base + 7] - cy);
+    const z2 = Math.fround(tris[base + 8] - gz);
+    out[base] = x0;
+    out[base + 1] = y0;
+    out[base + 2] = z0;
+    if (mx) {
+      // Flip triangle winding `(v0, v2, v1)` under X-reflection to preserve outward normal handedness.
+      out[base + 3] = x2;
+      out[base + 4] = y2;
+      out[base + 5] = z2;
+      out[base + 6] = x1;
+      out[base + 7] = y1;
+      out[base + 8] = z1;
+    } else {
+      out[base + 3] = x1;
+      out[base + 4] = y1;
+      out[base + 5] = z1;
+      out[base + 6] = x2;
+      out[base + 7] = y2;
+      out[base + 8] = z2;
+    }
+  }
+  return out;
+}
+
+function transformVelocityFloatsToWebMirrored(vels, mx) {
+  if (!(vels instanceof Float32Array) || vels.length === 0) return vels;
+  if (!mx) return new Float32Array(vels);
+  const out = new Float32Array(vels.length);
+  for (let i = 0; i + 2 < vels.length; i += 3) {
+    out[i] = -vels[i] || 0;
+    out[i + 1] = vels[i + 1];
+    out[i + 2] = vels[i + 2];
+  }
+  return out;
+}
+
+export function mapNativeDynamicWorldToWebMirrored(dynamicWorld, renderTransform, mirroredOpponents = null) {
+  if (!dynamicWorld || typeof dynamicWorld !== "object" || !hasNonIdentityTrackTransform(renderTransform)) {
+    return dynamicWorld;
+  }
+  const mx = Boolean(renderTransform.mirrorX);
+  const dynObs = dynamicWorld.dynamicObstacles;
+  let mappedObs = dynObs;
+  if (dynObs && typeof dynObs === "object") {
+    const items = Array.isArray(dynObs.items)
+      ? dynObs.items.map((it) => {
+          const box = mapNativeAabbMinMaxToWebMirrored(it.min, it.max, renderTransform);
+          return {
+            ...it,
+            min: box.min,
+            max: box.max,
+            center: Array.isArray(it.center) ? nativePointToRender(it.center, renderTransform) : it.center,
+            velocity: Array.isArray(it.velocity) ? mirrorPolarVector(it.velocity, mx) : it.velocity,
+          };
+        })
+      : [];
+    mappedObs = {
+      ...dynObs,
+      items,
+      triangles: dynObs.triangles ? transformTriangleFloatsToWebMirrored(dynObs.triangles, renderTransform) : null,
+      velocities: dynObs.velocities ? transformVelocityFloatsToWebMirrored(dynObs.velocities, mx) : null,
+    };
+  }
+
+  const mov = dynamicWorld.movableSurfaces;
+  const mappedMovable = mov && typeof mov === "object"
+    ? {
+        ...mov,
+        triangles: mov.triangles ? transformTriangleFloatsToWebMirrored(mov.triangles, renderTransform) : null,
+        velocities: mov.velocities ? transformVelocityFloatsToWebMirrored(mov.velocities, mx) : null,
+      }
+    : mov;
+
+  const evt = dynamicWorld.eventZones;
+  const mappedEvents = evt && typeof evt === "object"
+    ? {
+        ...evt,
+        triangles: evt.triangles ? transformTriangleFloatsToWebMirrored(evt.triangles, renderTransform) : null,
+      }
+    : evt;
+
+  return {
+    ...dynamicWorld,
+    opponents: Array.isArray(mirroredOpponents)
+      ? mirroredOpponents
+      : mapNativeOpponentsToWebMirrored(dynamicWorld.opponents, renderTransform),
+    dynamicObstacles: mappedObs,
+    movableSurfaces: mappedMovable,
+    eventZones: mappedEvents,
+  };
+}
+
+export function transformStaticTrackWorldToWebMirrored(staticGeometry, renderTransform) {
+  if (!staticGeometry || typeof staticGeometry !== "object" || !hasNonIdentityTrackTransform(renderTransform)) {
+    return staticGeometry;
+  }
+  const cx = Math.fround(Number(renderTransform.centerX) || 0);
+  const cy = Math.fround(Number(renderTransform.centerY) || 0);
+  const gz = Math.fround(Number(renderTransform.groundZ) || 0);
+  const mx = Boolean(renderTransform.mirrorX);
+
+  let positions = staticGeometry.positions;
+  if (positions instanceof Float32Array) {
+    const nextPos = new Float32Array(positions.length);
+    for (let i = 0; i + 2 < positions.length; i += 3) {
+      nextPos[i] = mx ? Math.fround(cx - positions[i]) : Math.fround(positions[i] - cx);
+      nextPos[i + 1] = Math.fround(positions[i + 1] - cy);
+      nextPos[i + 2] = Math.fround(positions[i + 2] - gz);
+    }
+    positions = nextPos;
+  }
+
+  let indices = staticGeometry.indices;
+  if (indices instanceof Uint32Array) {
+    const nextIdx = new Uint32Array(indices.length);
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      nextIdx[i] = indices[i];
+      nextIdx[i + 1] = mx ? indices[i + 2] : indices[i + 1];
+      nextIdx[i + 2] = mx ? indices[i + 1] : indices[i + 2];
+    }
+    indices = nextIdx;
+  }
+
+  const bounds = staticGeometry.bounds && staticGeometry.bounds.min && staticGeometry.bounds.max
+    ? mapNativeAabbMinMaxToWebMirrored(staticGeometry.bounds.min, staticGeometry.bounds.max, renderTransform)
+    : staticGeometry.bounds;
+
+  const meshes = Array.isArray(staticGeometry.meshes)
+    ? staticGeometry.meshes.map((m) => {
+        if (!m || !Array.isArray(m.bounds) || m.bounds.length < 6) return m;
+        const box = mapNativeAabbMinMaxToWebMirrored(
+          [m.bounds[0], m.bounds[1], m.bounds[2]],
+          [m.bounds[3], m.bounds[4], m.bounds[5]],
+          renderTransform
+        );
+        return {
+          ...m,
+          bounds: [box.min[0], box.min[1], box.min[2], box.max[0], box.max[1], box.max[2]],
+        };
+      })
+    : staticGeometry.meshes;
+
+  const startPose = staticGeometry.startPose && typeof staticGeometry.startPose === "object"
+    ? {
+        ...staticGeometry.startPose,
+        ...(Array.isArray(staticGeometry.startPose.position)
+          ? { position: nativePointToRender(staticGeometry.startPose.position, renderTransform) }
+          : {}),
+        ...(Array.isArray(staticGeometry.startPose.orientation)
+          ? { orientation: mirrorOrientationQuat(staticGeometry.startPose.orientation, mx) }
+          : {}),
+        ...(Array.isArray(staticGeometry.startPose.forward)
+          ? { forward: mirrorPolarVector(staticGeometry.startPose.forward, mx) }
+          : {}),
+        ...(Array.isArray(staticGeometry.startPose.right)
+          ? { right: mirrorAxialVector(staticGeometry.startPose.right, mx) }
+          : {}),
+        ...(Array.isArray(staticGeometry.startPose.up)
+          ? { up: mirrorPolarVector(staticGeometry.startPose.up, mx) }
+          : {}),
+      }
+    : staticGeometry.startPose;
+
+  const routeSections = Array.isArray(staticGeometry.routeSections)
+    ? staticGeometry.routeSections.map((sec) => ({
+        ...sec,
+        points: Array.isArray(sec.points)
+          ? sec.points.map((pt) => nativePointToRender(pt, renderTransform))
+          : [],
+      }))
+    : [];
+
+  let courseGraph = staticGeometry.courseGraph;
+  if (courseGraph && typeof courseGraph === "object") {
+    const elements = Array.isArray(courseGraph.elements)
+      ? courseGraph.elements.map((el) => {
+          let gate = el.gate;
+          if (gate && typeof gate === "object") {
+            const gBox = gate.min && gate.max
+              ? mapNativeAabbMinMaxToWebMirrored(gate.min, gate.max, renderTransform)
+              : null;
+            gate = {
+              ...gate,
+              ...(Array.isArray(gate.center) ? { center: nativePointToRender(gate.center, renderTransform) } : {}),
+              ...(Array.isArray(gate.tangent) ? { tangent: mirrorPolarVector(gate.tangent, mx) } : {}),
+              ...(gBox ? { min: gBox.min, max: gBox.max } : {}),
+              ...(Array.isArray(gate.triA)
+                ? { triA: gate.triA.map((p) => nativePointToRender(p, renderTransform)) }
+                : {}),
+              ...(Array.isArray(gate.triB)
+                ? { triB: gate.triB.map((p) => nativePointToRender(p, renderTransform)) }
+                : {}),
+            };
+          }
+          return {
+            ...el,
+            points: Array.isArray(el.points)
+              ? el.points.map((pt) => nativePointToRender(pt, renderTransform))
+              : [],
+            gate,
+          };
+        })
+      : [];
+    const resetTriangles = courseGraph.resetTriangles instanceof Float32Array
+      ? transformTriangleFloatsToWebMirrored(courseGraph.resetTriangles, renderTransform)
+      : courseGraph.resetTriangles;
+    courseGraph = {
+      ...courseGraph,
+      elements,
+      resetTriangles,
+    };
+  }
+
+  return {
+    ...staticGeometry,
+    bounds,
+    startPose,
+    positions,
+    indices,
+    meshes,
+    courseGraph,
+    routeSections,
+  };
+}
+
 /**
  * Single-source Arena multi-car post-step physics pipeline shared by both
  * headless Judge (`runBattleMatch`) and Dashboard/CLI Replay Studio (`recordReplay`).
@@ -1591,6 +1943,7 @@ export async function runBattleMatch({
   engineId = ARENA_ENGINE_IDS.PRIMARY,
   boardKey = "battle_pool",
   track = null,
+  mirroredTrack = null,
   racers = [],
   stepDtMs = ARENA_PHYSICS_STEP_DT_MS,
   maxSteps = arenaDurationMsToSteps(2880, stepDtMs),
@@ -1620,6 +1973,35 @@ export async function runBattleMatch({
   }
 
   const activeTrack = track || buildSyntheticArenaTrack();
+  const activeTrackIsNative = !hasNonIdentityTrackTransform(activeTrack.transform);
+  const resolvedRenderTransform =
+    (mirroredTrack &&
+      hasNonIdentityTrackTransform(mirroredTrack.transform) &&
+      normalizeTrackTransformOption(mirroredTrack.transform)) ||
+    (hasNonIdentityTrackTransform(activeTrack.renderTransform) &&
+      normalizeTrackTransformOption(activeTrack.renderTransform)) ||
+    null;
+  let sharedMirroredStaticGeometry = null;
+  const resolveMirroredStaticGeometry = (fallbackEngine) => {
+    if (sharedMirroredStaticGeometry) return sharedMirroredStaticGeometry;
+    if (mirroredTrack && mirroredTrack.staticGeometry) {
+      sharedMirroredStaticGeometry = mirroredTrack.staticGeometry;
+      return sharedMirroredStaticGeometry;
+    }
+    if (typeof activeTrack.getMirroredStaticGeometry === "function") {
+      sharedMirroredStaticGeometry = activeTrack.getMirroredStaticGeometry();
+      if (sharedMirroredStaticGeometry) return sharedMirroredStaticGeometry;
+    }
+    const baseGeom =
+      (fallbackEngine && typeof fallbackEngine.getStaticGeometry === "function"
+        ? fallbackEngine.getStaticGeometry()
+        : null) || activeTrack.staticGeometry || null;
+    sharedMirroredStaticGeometry = transformStaticTrackWorldToWebMirrored(
+      baseGeom,
+      resolvedRenderTransform
+    );
+    return sharedMirroredStaticGeometry;
+  };
   const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
   const gridPoses = generateBattleStartGrid(activeTrack.startPose, racers.length);
   const activeTrackIdStr = String(activeTrack.id || activeTrack.trackId || "arena_floor");
@@ -1684,16 +2066,47 @@ export async function runBattleMatch({
         resolvedEngineSha256 = engineSha256;
       }
 
-      const queryProvider = {
-        queryRaysBatch: (origins, dirs, maxDist, flags) =>
-          engine.queryRaysBatch(origins, dirs, maxDist, flags),
-        queryHeightfieldBatch: (points, opts) =>
-          engine.queryHeightfieldBatch(points, opts),
-        queryCourseNearest: (pt) =>
-          engine.queryCourseNearest(pt),
-        getStaticGeometry: () =>
-          engine.getStaticGeometry(),
-      };
+      const racerCoordinateFrame = resolveRacerCoordinateFrame(r);
+      const useWebMirroredBoundary =
+        racerCoordinateFrame === COORDINATE_FRAME_WEB_MIRRORED &&
+        activeTrackIsNative &&
+        Boolean(resolvedRenderTransform);
+      let queryProvider;
+      if (useWebMirroredBoundary) {
+        const mirroredGeom = resolveMirroredStaticGeometry(engine);
+        const mirroredQueryEngine = createSandboxWorldQueryEngine(mirroredGeom);
+        const syncMirroredDynamicWorld = () => {
+          if (engine.obstacleRuntime && typeof engine.getDynamicWorld === "function") {
+            const rawDyn = engine.getDynamicWorld({ includeObstacleTriangles: true });
+            mirroredQueryEngine.setDynamicWorld(
+              mapNativeDynamicWorldToWebMirrored(rawDyn, resolvedRenderTransform, [])
+            );
+          }
+        };
+        queryProvider = {
+          queryRaysBatch: (origins, dirs, maxDist, flags) => {
+            syncMirroredDynamicWorld();
+            return mirroredQueryEngine.queryRaysBatch(origins, dirs, maxDist, flags);
+          },
+          queryHeightfieldBatch: (points, opts) => {
+            syncMirroredDynamicWorld();
+            return mirroredQueryEngine.queryHeightfieldBatch(points, opts);
+          },
+          queryCourseNearest: (pt) => mirroredQueryEngine.queryCourseNearest(pt),
+          getStaticGeometry: () => mirroredQueryEngine.getStaticGeometry(),
+        };
+      } else {
+        queryProvider = {
+          queryRaysBatch: (origins, dirs, maxDist, flags) =>
+            engine.queryRaysBatch(origins, dirs, maxDist, flags),
+          queryHeightfieldBatch: (points, opts) =>
+            engine.queryHeightfieldBatch(points, opts),
+          queryCourseNearest: (pt) =>
+            engine.queryCourseNearest(pt),
+          getStaticGeometry: () =>
+            engine.getStaticGeometry(),
+        };
+      }
 
       const sandbox = await createCarSandbox({
         carId: String(r.racerId || r.teamId || `car_${i}`),
@@ -1742,10 +2155,14 @@ export async function runBattleMatch({
         driverId: matchAppearances[i].driverId,
         driverSource: matchAppearances[i].driverSource,
         officialColorId: matchAppearances[i].officialColorId,
+        coordinateFrame: racerCoordinateFrame,
+        useWebMirroredBoundary,
+        renderTransform: useWebMirroredBoundary ? resolvedRenderTransform : null,
         decisionStepDtMs,
         decisionStride,
         lastActionMask: 0,
         decisionMasks: [],
+        modelDecisionMasks: [],
         decisionPositions: [],
         decisionStepsExecuted: 0,
         engine,
@@ -1848,6 +2265,14 @@ export async function runBattleMatch({
                 : {}),
             };
             c.windowDraftHit = false;
+            if (c.useWebMirroredBoundary && c.renderTransform) {
+              const mirroredOpponents = mapNativeOpponentsToWebMirrored(opponents, c.renderTransform);
+              const mirroredDynamicWorld = dynamicWorld
+                ? mapNativeDynamicWorldToWebMirrored(dynamicWorld, c.renderTransform, mirroredOpponents)
+                : null;
+              const mirroredFrame = mapNativePublicFrameToWebMirrored(modelFrame, c.renderTransform);
+              return c.sandbox.step(mirroredFrame, mirroredOpponents, mirroredDynamicWorld);
+            }
             return c.sandbox.step(modelFrame, opponents, dynamicWorld);
           })
         );
@@ -1865,10 +2290,18 @@ export async function runBattleMatch({
         if (decisionOutcomeByCar.has(c)) {
           const outcome = decisionOutcomeByCar.get(c);
           if (outcome.status === "fulfilled") {
-            mask = outcome.value.mask;
+            // Note on 7-bit control mask polarity (`H4` white-box invariant):
+            // In `web-mirrored` Time Trial (`b.isTrackMirrored() === true`), `decodeArenaInputMaskToRekartPhys`
+            // already inverts `steer` (`LEFT -> -1, RIGHT -> +1`) to cancel the X-reflected track geometry
+            // (`x_mir = centerX - x_nat`), so bit `LEFT (1<<2)` and bit `RIGHT (1<<3)` already represent
+            // true driver-seat left/right in BOTH `web-mirrored` and `native` engines (`(-1)*(-1) = +1`).
+            // Passing `rawModelMask` directly into the `native` engine yields 0-deviation trajectory & steerAngleRad parity.
+            const rawModelMask = outcome.value.mask;
+            mask = rawModelMask;
             c.lastActionMask = mask;
             c.decisionStepsExecuted += 1;
             if (includeTraceDiagnostics) {
+              c.modelDecisionMasks.push(rawModelMask);
               c.decisionMasks.push(mask);
               c.decisionPositions.push(c.currentFrame.position.slice());
             }
@@ -2170,6 +2603,7 @@ export async function runBattleMatch({
         racerId: c.racerId,
         teamId: c.teamId,
         slotIndex: c.slotIndex,
+        coordinateFrame: c.coordinateFrame,
         decisionStepDtMs: c.decisionStepDtMs,
         decisionStride: c.decisionStride,
         decisionStepsExecuted: c.decisionStepsExecuted,
@@ -2190,6 +2624,7 @@ export async function runBattleMatch({
               actionMasks: c.masks.slice(1),
               positions: c.frames.slice(1).map((f) => f.position.slice()),
               decisionMasks: c.decisionMasks.slice(),
+              modelDecisionMasks: c.modelDecisionMasks.slice(),
               decisionPositions: c.decisionPositions.slice(),
             }
           : {}),

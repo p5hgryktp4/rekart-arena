@@ -2868,6 +2868,9 @@ export async function runConfidentialBattlePools({
     }
     const hints = {
       dualBoostAuto: typeof norm.dualBoostAuto === "boolean" ? norm.dualBoostAuto : null,
+      ...(typeof norm.coordinateFrame === "string" && norm.coordinateFrame
+        ? { coordinateFrame: norm.coordinateFrame }
+        : {}),
       ...(typeof norm.driverId === "string" && norm.driverId ? { driverId: norm.driverId } : {}),
       ...(Number.isInteger(norm.officialColorId) && norm.officialColorId >= 1
         ? { officialColorId: norm.officialColorId }

@@ -50,6 +50,7 @@ import {
   TEAMS_REGISTRY_SCHEMA,
   TIME_TRIAL_BOARD_IDS,
   VALID_HUMAN_SKILL_SET,
+  resolveSubmissionCoordinateFrame,
 } from "../config/constants.mjs";
 import { getUtc8DateKey } from "../lib/time-utc8.mjs";
 import {
@@ -556,7 +557,15 @@ export async function loadBattlePoolDocD1(db, phase, board) {
     return { schema: BATTLE_POOL_SCHEMA, phase: cleanPhase, board, updatedAt: null, slots: {} };
   }
   const rowsRes = await db
-    .prepare("SELECT * FROM battle_pool_slots WHERE phase = ?1 AND board = ?2;")
+    .prepare(
+      `SELECT bps.*,
+              s.received_at AS sub_received_at,
+              s.submission_kind AS sub_kind,
+              s.meta_json AS sub_meta_json
+       FROM battle_pool_slots bps
+       LEFT JOIN submissions s ON s.submission_id = bps.submission_id
+       WHERE bps.phase = ?1 AND bps.board = ?2;`
+    )
     .bind(cleanPhase, String(board))
     .all();
   const slots = {};
@@ -565,6 +574,19 @@ export async function loadBattlePoolDocD1(db, phase, board) {
     const parsed = safeJsonParse(row.slot_json, {}) || {};
     const tk = String(row.team_key || "").toLowerCase();
     if (!tk) continue;
+    let resolvedCoord =
+      parsed.coordinateFrame === "web-mirrored" || parsed.coordinateFrame === "native"
+        ? parsed.coordinateFrame
+        : null;
+    if (!resolvedCoord) {
+      const subMeta = row.sub_meta_json ? safeJsonParse(row.sub_meta_json, null) : null;
+      resolvedCoord = resolveSubmissionCoordinateFrame(
+        subMeta || {
+          submissionKind: row.sub_kind || "model",
+          receivedAt: row.sub_received_at || row.activated_at || "",
+        }
+      );
+    }
     slots[tk] = {
       ...parsed,
       teamKey: tk,
@@ -575,6 +597,7 @@ export async function loadBattlePoolDocD1(db, phase, board) {
       ...(row.driver_id ? { driverId: row.driver_id } : {}),
       ...(Number.isInteger(row.official_color_id) ? { officialColorId: row.official_color_id } : {}),
       privacyMode: String(row.privacy_mode || PRIVACY_MODE_STANDARD),
+      coordinateFrame: resolvedCoord,
       qualifierTimeMs: row.qualifier_time_ms !== null && row.qualifier_time_ms !== undefined ? Number(row.qualifier_time_ms) : null,
       tasTag: normalizeTas(row.tas_tag),
       decisionStepDtMs: normalizeDecisionStepDtMs(row.decision_step_dt_ms, 16),

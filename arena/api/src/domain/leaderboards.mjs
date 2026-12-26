@@ -86,7 +86,7 @@ export async function loadBattlePoolDoc(store, phase, board, env = null) {
 
 export async function upsertBattlePoolSlot(
   store,
-  { phase, board, team, submissionId, blobId, kartId, driverId = null, officialColorId = null, privacyMode, qualifierTimeMs, tasTag, decisionStepDtMs = null, activatedAt },
+  { phase, board, team, submissionId, blobId, kartId, driverId = null, officialColorId = null, privacyMode, coordinateFrame = null, qualifierTimeMs, tasTag, decisionStepDtMs = null, activatedAt },
   nowMs,
   opts = {}
 ) {
@@ -103,6 +103,12 @@ export async function upsertBattlePoolSlot(
   const prev = doc.slots[normTeam] || null;
   const replacedSubmissionId = prev && prev.submissionId !== submissionId ? prev.submissionId : null;
   const cleanDecisionDt = normalizeDecisionStepDtMs(decisionStepDtMs, 16);
+  const resolvedCoordinateFrame =
+    coordinateFrame === "web-mirrored"
+      ? "web-mirrored"
+      : coordinateFrame === "native"
+        ? "native"
+        : null;
   const drvCheck = validateArenaDriverPreferenceInput(driverId);
   const resolvedDriverId = (drvCheck.ok && drvCheck.value) ? drvCheck.value : teamProfile.preferredDriverId;
   const colCheck = validateArenaColorPreferenceInput(officialColorId);
@@ -116,6 +122,7 @@ export async function upsertBattlePoolSlot(
     ...(resolvedDriverId ? { driverId: resolvedDriverId } : {}),
     ...(resolvedColorId !== null ? { officialColorId: resolvedColorId } : {}),
     privacyMode: privacyMode || PRIVACY_MODE_STANDARD,
+    ...(resolvedCoordinateFrame ? { coordinateFrame: resolvedCoordinateFrame } : {}),
     qualifierTimeMs: Number.isFinite(Number(qualifierTimeMs)) ? Math.round(Number(qualifierTimeMs)) : null,
     tasTag: normalizeTasTag(tasTag),
     decisionStepDtMs: cleanDecisionDt,

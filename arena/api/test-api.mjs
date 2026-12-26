@@ -7504,6 +7504,10 @@ async function main() {
       assert.equal(confPoolReady.pendingNewModelsCount, 1);
       assert.equal(confPoolReady.requiresConfidentialTee, true);
       assert.equal(confPoolReady.skipReason, null);
+      assert.ok(
+        confPoolReady.entries.every((e) => e.coordinateFrame === "native" || e.coordinateFrame === "web-mirrored"),
+        "confidential battle-pool entries must include resolved coordinateFrame fallback"
+      );
 
       // Subsequent batch #2 via standard judge route succeeds, promotes gamma to #1, and emits battle `crown_change` highlight!
       const postBatch2 = await handleArenaApiRequest(

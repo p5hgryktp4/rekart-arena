@@ -574,6 +574,22 @@ export function loadByoaTrackRuntime({
     legacyCourse: rawEntry.legacyCourse !== false,
   };
 
+  const renderEntryMin = Array.isArray(rawEntry && rawEntry.cMin)
+    ? rawEntry.cMin
+    : (rawEntry && rawEntry.bounds && Array.isArray(rawEntry.bounds.min) ? rawEntry.bounds.min : null);
+  const renderEntryMax = Array.isArray(rawEntry && rawEntry.cMax)
+    ? rawEntry.cMax
+    : (rawEntry && rawEntry.bounds && Array.isArray(rawEntry.bounds.max) ? rawEntry.bounds.max : null);
+  const renderTransform =
+    renderEntryMin && renderEntryMax
+      ? trackSceneTransform({
+          ...rawEntry,
+          cMin: renderEntryMin,
+          cMax: renderEntryMax,
+          cGroundZ: Number(rawEntry && rawEntry.cGroundZ) || 0,
+          mirrorX: Boolean(rawEntry && rawEntry.mirrorX),
+        })
+      : { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false };
   const transform = useNativeCoords
     ? { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false }
     : trackSceneTransform(entry);
@@ -662,6 +678,40 @@ export function loadByoaTrackRuntime({
     laps,
   });
 
+  let cachedMirroredStaticGeometry = useNativeCoords ? null : staticGeometry;
+  const getMirroredStaticGeometry = () => {
+    if (cachedMirroredStaticGeometry) return cachedMirroredStaticGeometry;
+    let mirroredStartPose = null;
+    if (rawStartRec && rawStartRec.status === "official") {
+      mirroredStartPose = startPoseFromTrackStart(rawStartRec);
+    } else if (rawStartRec) {
+      const rgt = Array.isArray(rawStartRec.right) ? rawStartRec.right : [1, 0, 0];
+      const fwd = Array.isArray(rawStartRec.forward) ? rawStartRec.forward : [0, 1, 0];
+      const up = Array.isArray(rawStartRec.up) ? rawStartRec.up : [0, 0, 1];
+      mirroredStartPose = {
+        position: Array.isArray(rawStartRec.position) ? rawStartRec.position : [0, 0, 0.5],
+        orientation: Array.isArray(rawStartRec.orientation) ? rawStartRec.orientation : [1, 0, 0, 0],
+        velocity: [0, 0, 0],
+        right: rgt,
+        up,
+        forward: fwd,
+        bodyToWorld: [rgt[0], -fwd[0], up[0], rgt[1], -fwd[1], up[1], rgt[2], -fwd[2], up[2]],
+      };
+    }
+    const mirroredRouteSections = extractRouteSectionsFromGraph(routeGraph, renderTransform);
+    cachedMirroredStaticGeometry = extractStaticTrackWorld({
+      trackId: selectedId,
+      ktkzRawBytes: rawKtrk,
+      transform: renderTransform,
+      meshProperties,
+      graphJson: routeGraph,
+      routeSections: mirroredRouteSections,
+      startPose: mirroredStartPose,
+      laps,
+    });
+    return cachedMirroredStaticGeometry;
+  };
+
   return {
     id: selectedId,
     trackId: selectedId,
@@ -678,6 +728,8 @@ export function loadByoaTrackRuntime({
     warpConfig,
     laps,
     transform,
+    renderTransform,
+    getMirroredStaticGeometry,
     coordinateFrame: useNativeCoords ? "native" : "web-mirrored",
     fromByoaPack: true,
   };

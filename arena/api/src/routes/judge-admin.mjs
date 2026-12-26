@@ -277,14 +277,41 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
           kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null)),
         ]);
     const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
-    const entries = Object.values(poolDoc.slots)
-      .filter((s) => s && s.submissionId)
-      .map((s) => ({
-        ...s,
-        ...(s.privacyMode === PRIVACY_MODE_STANDARD
-          ? { packageUrl: `/v1/judge/submissions/${s.submissionId}/package` }
-          : {}),
-      }))
+    const rawStdSlots = Object.values(poolDoc.slots).filter((s) => s && s.submissionId);
+    const stdMetaBySubId = new Map();
+    const missingCoordStdSlots = rawStdSlots.filter(
+      (s) => s.coordinateFrame !== "native" && s.coordinateFrame !== "web-mirrored"
+    );
+    if (missingCoordStdSlots.length > 0) {
+      const loadedMetas = await Promise.all(
+        missingCoordStdSlots.slice(0, MAX_ACTIVE_BATTLE_POOL).map(async (s) => {
+          const meta = primaryDb
+            ? await loadSubmissionMetaD1(primaryDb, s.submissionId)
+            : store
+              ? await kvReadJson(store, `meta:${s.submissionId}`)
+              : null;
+          return [s.submissionId, meta];
+        })
+      );
+      for (const [subId, meta] of loadedMetas) {
+        if (meta && typeof meta === "object") stdMetaBySubId.set(subId, meta);
+      }
+    }
+    const entries = rawStdSlots
+      .map((s) => {
+        const meta = stdMetaBySubId.get(s.submissionId) || null;
+        const coordinateFrame =
+          s.coordinateFrame === "native" || s.coordinateFrame === "web-mirrored"
+            ? s.coordinateFrame
+            : resolveSubmissionCoordinateFrame(meta || { receivedAt: s.activatedAt || "" });
+        return {
+          ...s,
+          coordinateFrame,
+          ...(s.privacyMode === PRIVACY_MODE_STANDARD
+            ? { packageUrl: `/v1/judge/submissions/${s.submissionId}/package` }
+            : {}),
+        };
+      })
       .sort((a, b) => {
         const ta = Number.isFinite(Number(a.qualifierTimeMs)) ? Number(a.qualifierTimeMs) : Infinity;
         const tb = Number.isFinite(Number(b.qualifierTimeMs)) ? Number(b.qualifierTimeMs) : Infinity;
@@ -767,12 +794,14 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
     const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
     const rawSlots = Object.values(poolDoc.slots).filter((s) => s && s.submissionId);
     const confMetaBySubId = new Map();
-    const missingCipherSlots = rawSlots.filter(
-      (s) => s.privacyMode === PRIVACY_MODE_CONFIDENTIAL && !s.ciphertextSha256
+    const missingMetaSlots = rawSlots.filter(
+      (s) =>
+        (s.privacyMode === PRIVACY_MODE_CONFIDENTIAL && !s.ciphertextSha256) ||
+        (s.coordinateFrame !== "native" && s.coordinateFrame !== "web-mirrored")
     );
-    if (missingCipherSlots.length > 0) {
+    if (missingMetaSlots.length > 0) {
       const loadedMetas = await Promise.all(
-        missingCipherSlots.slice(0, MAX_ACTIVE_BATTLE_POOL).map(async (s) => {
+        missingMetaSlots.slice(0, MAX_ACTIVE_BATTLE_POOL).map(async (s) => {
           const meta = primaryDb
             ? await loadSubmissionMetaD1(primaryDb, s.submissionId)
             : store
@@ -787,12 +816,17 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
     }
     const entries = rawSlots
       .map((s) => {
+        const meta = confMetaBySubId.get(s.submissionId) || null;
+        const coordinateFrame =
+          s.coordinateFrame === "native" || s.coordinateFrame === "web-mirrored"
+            ? s.coordinateFrame
+            : resolveSubmissionCoordinateFrame(meta || { receivedAt: s.activatedAt || "" });
         if (s.privacyMode === PRIVACY_MODE_CONFIDENTIAL) {
-          const meta = confMetaBySubId.get(s.submissionId) || null;
           const ciphertextSha256 = s.ciphertextSha256 || (meta && meta.ciphertextSha256) || null;
           const storageBackend = s.storageBackend || (meta && meta.storageBackend) || null;
           return {
             ...s,
+            coordinateFrame,
             ...(ciphertextSha256 ? { ciphertextSha256 } : {}),
             ...(storageBackend ? { storageBackend } : {}),
             envelopeUrl: `/v1/judge/confidential/submissions/${s.submissionId}/envelope`,
@@ -800,6 +834,7 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
         }
         return {
           ...s,
+          coordinateFrame,
           packageUrl: `/v1/judge/submissions/${s.submissionId}/package`,
         };
       })

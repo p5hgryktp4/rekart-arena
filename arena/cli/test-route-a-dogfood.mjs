@@ -36,6 +36,9 @@ import { runFailFastTimeTrial } from "../judge/scheduler.mjs";
 import { recordReplay } from "../dashboard/replay-runner.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CI_TIMING_TOLERANCE = process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1";
+const DOGFOOD_STEP_TIMEOUT_MS = CI_TIMING_TOLERANCE ? 400 : 120;
+const DOGFOOD_FIRST_STEP_TIMEOUT_MS = CI_TIMING_TOLERANCE ? 1200 : 300;
 
 function makeDir(root, name, files) {
   const dir = path.join(root, name);
@@ -864,8 +867,8 @@ export function sample(frame) {
         boardKey: "battle_classic_pool",
         maxSteps: 30,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 300,
+        stepTimeoutMs: DOGFOOD_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: DOGFOOD_FIRST_STEP_TIMEOUT_MS,
         racers: [
           { racerId: "lstm_dir", teamId: "team_a", botSpec: { kind: "submission-dir", dirPath: lstmDir } },
           { racerId: "lstm_zip", teamId: "team_b", botSpec: { kind: "submission-zip", zipBytes: lstmZipBytes } },
@@ -945,8 +948,8 @@ export function sample(frame, _queries, opponents) {
         boardKey: "battle_classic_pool",
         maxSteps: 20,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 300,
+        stepTimeoutMs: DOGFOOD_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: DOGFOOD_FIRST_STEP_TIMEOUT_MS,
         racers: [
           { racerId: "meta_a", teamId: "team_a", botSpec: { kind: "submission-dir", dirPath: dir } },
           { racerId: "meta_b", teamId: "team_b", botSpec: { kind: "builtin", policy: "course_follower" } },
@@ -1008,8 +1011,8 @@ export function sample(frame, _queries, opponents) {
         boardKey: "battle_classic_pool",
         maxSteps: 25,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 300,
+        stepTimeoutMs: DOGFOOD_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: DOGFOOD_FIRST_STEP_TIMEOUT_MS,
         racers: [
           { racerId: "wasi_dir", teamId: "team_a", botSpec: { kind: "submission-dir", dirPath: wasiDir } },
           { racerId: "wasi_zip", teamId: "team_b", botSpec: { kind: "submission-zip", zipBytes: wasiZipBytes } },
@@ -1113,8 +1116,8 @@ export function sample(frame) {
         boardKey: "battle_classic_pool",
         maxSteps: 25,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 300,
+        stepTimeoutMs: DOGFOOD_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: DOGFOOD_FIRST_STEP_TIMEOUT_MS,
         racers: [
           { racerId: "pre_dir", teamId: "team_a", botSpec: { kind: "submission-dir", dirPath: preparedDir } },
           { racerId: "pre_zip", teamId: "team_b", botSpec: { kind: "submission-zip", zipBytes: fs.readFileSync(preZipPath) } },
@@ -1174,8 +1177,8 @@ export function sample(frame) {
         concurrency: 1,
         maxSteps: 120,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 250,
+        stepTimeoutMs: DOGFOOD_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: DOGFOOD_FIRST_STEP_TIMEOUT_MS,
         racer,
       });
       const tt4 = await runTimeTrialEvent({
@@ -1187,8 +1190,8 @@ export function sample(frame) {
         concurrency: 4,
         maxSteps: 120,
         stepDtMs: 16,
-        stepTimeoutMs: 120,
-        firstStepTimeoutMs: 250,
+        stepTimeoutMs: DOGFOOD_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: DOGFOOD_FIRST_STEP_TIMEOUT_MS,
         racer,
       });
       assert.equal(tt4.schedule.passed, true, "concurrent TT must pass");

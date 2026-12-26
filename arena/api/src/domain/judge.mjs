@@ -15,6 +15,7 @@ import {
   RETENTION_TTL_SECONDS,
   TIME_TRIAL_BOARD_IDS,
   TRACK_ID_RX,
+  resolveSubmissionCoordinateFrame,
   resolveSyncSingleTracks,
 } from "../config/constants.mjs";
 import { sanitizeTeeAttestationSummary } from "./attestation.mjs";
@@ -848,6 +849,7 @@ export async function finalizeJudgeSubmissionResult({
       });
     }
   } else if (passed && BATTLE_BOARD_IDS.has(meta.board) && meta.submissionKind !== "tas" && !(metrics && metrics.submissionKind === "tas")) {
+    const slotCoordinateFrame = resolveSubmissionCoordinateFrame(meta);
     battleSlotUpdate = await upsertBattlePoolSlot(
       store,
       {
@@ -860,6 +862,7 @@ export async function finalizeJudgeSubmissionResult({
         driverId: meta.driverId || null,
         officialColorId: Number.isInteger(meta.officialColorId) ? meta.officialColorId : null,
         privacyMode: meta.privacyMode,
+        coordinateFrame: slotCoordinateFrame,
         qualifierTimeMs: finishTimeMs,
         tasTag,
         ...(decisionStepDtMs !== null ? { decisionStepDtMs } : {}),
@@ -878,6 +881,7 @@ export async function finalizeJudgeSubmissionResult({
         ...(meta.driverId ? { driverId: meta.driverId } : {}),
         ...(Number.isInteger(meta.officialColorId) ? { officialColorId: meta.officialColorId } : {}),
         privacyMode: meta.privacyMode,
+        coordinateFrame: slotCoordinateFrame,
         qualifierTimeMs: finishTimeMs,
         tasTag,
         decisionStepDtMs: battleSlotUpdate.decisionStepDtMs,
