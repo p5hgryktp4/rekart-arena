@@ -295,7 +295,6 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                           width: "104%",
                           height: "104%",
                           objectFit: "contain",
-                          filter: "drop-shadow(0 14px 22px rgba(0, 0, 0, 0.52))",
                         }}
                       />
                     </div>
@@ -441,7 +440,6 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                               width: "100%",
                               height: "104%",
                               objectFit: "contain",
-                              filter: "drop-shadow(0 8px 12px rgba(5, 9, 20, 0.18))",
                             }}
                           />
                         </div>
@@ -749,7 +747,6 @@ export const ArenaTournamentPodium: React.FC<P5TournamentPodiumProps> = (
                             width: "100%",
                             height: "96%",
                             objectFit: "contain",
-                            filter: "drop-shadow(0 4px 6px rgba(5, 9, 20, 0.16))",
                           }}
                         />
                       </div>

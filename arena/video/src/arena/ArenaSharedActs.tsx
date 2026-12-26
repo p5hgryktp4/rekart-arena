@@ -1882,18 +1882,6 @@ export const ArenaScheduleSpotlightScene: React.FC<{
                         overflow: "hidden",
                       }}
                     >
-                      <div
-                        style={{
-                          position: "absolute",
-                          bottom: 8,
-                          left: "14%",
-                          right: "14%",
-                          height: 22,
-                          borderRadius: "50%",
-                          background:
-                            "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.24) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
-                        }}
-                      />
                       {s.rigImageSrc ? (
                         <Img
                           src={resolveAssetSrc(s.rigImageSrc)}
@@ -1903,8 +1891,6 @@ export const ArenaScheduleSpotlightScene: React.FC<{
                             objectFit: "contain",
                             position: "relative",
                             zIndex: 2,
-                            filter:
-                              "drop-shadow(0 10px 14px rgba(5, 9, 20, 0.18))",
                           }}
                         />
                       ) : (
@@ -2498,21 +2484,6 @@ export const ArenaContenderWaveScene: React.FC<{
                   overflow: "hidden",
                 }}
               >
-                {/* Studio Podium Contact Shadow */}
-                <div
-                  style={{
-                    position: "absolute",
-                    bottom: 10,
-                    left: "14%",
-                    right: "14%",
-                    height: 26,
-                    borderRadius: "50%",
-                    background:
-                      "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.24) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
-                    pointerEvents: "none",
-                  }}
-                />
-
                 {r.rigImageSrc ? (
                   <Img
                     src={resolveAssetSrc(r.rigImageSrc)}
@@ -2522,7 +2493,6 @@ export const ArenaContenderWaveScene: React.FC<{
                       objectFit: "contain",
                       position: "relative",
                       zIndex: 2,
-                      filter: "drop-shadow(0 12px 16px rgba(5, 9, 20, 0.18))",
                     }}
                   />
                 ) : (

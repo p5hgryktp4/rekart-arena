@@ -212,7 +212,6 @@ const ArenaHeatLeaderboardScene: React.FC<{
                           maxWidth: "100%",
                           maxHeight: "100%",
                           objectFit: "contain",
-                          filter: "drop-shadow(0 6px 10px rgba(15, 23, 42, 0.22))",
                         }}
                       />
                     </div>
@@ -879,7 +878,6 @@ const ArenaLiveBracketScene: React.FC<{
                           maxWidth: "100%",
                           maxHeight: "100%",
                           objectFit: "contain",
-                          filter: "drop-shadow(0 4px 8px rgba(0, 0, 0, 0.35))",
                         }}
                       />
                     </div>

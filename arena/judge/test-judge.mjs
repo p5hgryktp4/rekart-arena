@@ -139,6 +139,7 @@ import {
 } from "./battle-runner-cli.mjs";
 import { packJudgeBattleReplays } from "./replay-artifacts.mjs";
 import {
+  SEASON_HISTORICAL_TEE_MEASUREMENTS_SHA256,
   assertTmpfsBackedDir,
   auditPlaintextSubmissionInMemory,
   createGcpCloudKmsUnwrapper,
@@ -146,6 +147,7 @@ import {
   exchangeConfidentialSpaceTokenForGcpAccessToken,
   parseRawSnpReport,
   publishConfidentialAttestation,
+  runConfidentialBattlePools,
   runConfidentialJudgeCycle,
   runLocalSimConfidentialSelfTest,
   validateDockerImageDigestRef,
@@ -5579,6 +5581,295 @@ async function testX122DailyBattleReplayRunnerEndToEnd() {
     assert.deepStrictEqual(readSubmissionManifestHints(zipFalsePath), { dualBoostAuto: false });
   } finally {
     fs.rmSync(hintTmpDir, { recursive: true, force: true });
+  }
+
+  // 8. Mixed `standard` + `confidential` 8-car battle E2E + Option A in-season Judge digest rotation (`1799c428...` -> upgraded TEE)
+  {
+    const rollerlauDigest = "1799c428c6ba2c807944571a0f0af4426ba43339da840e14dd39f61aca9e5cbd";
+    assert.ok(
+      SEASON_HISTORICAL_TEE_MEASUREMENTS_SHA256.includes(rollerlauDigest),
+      "historical-tee-measurements.json must include active Season 1 GHCR digest 1799c428..."
+    );
+
+    const mixKvMap = new Map();
+    const mixKv = {
+      async get(k, type = "text") {
+        if (!mixKvMap.has(k)) return null;
+        const v = mixKvMap.get(k);
+        if (type === "arrayBuffer") {
+          if (v instanceof ArrayBuffer) return v.slice(0);
+          if (ArrayBuffer.isView(v)) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+          const enc = new TextEncoder().encode(String(v));
+          return enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength);
+        }
+        return typeof v === "string" ? v : new TextDecoder().decode(v);
+      },
+      async put(k, v) {
+        mixKvMap.set(k, v);
+      },
+      async delete(k) {
+        mixKvMap.delete(k);
+      },
+    };
+
+    const gwEd = crypto.generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "der" },
+    });
+    const kmsRsa = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const kmsResource =
+      "projects/rekart-test-proj/locations/asia-east1/keyRings/rekart-kr/cryptoKeys/season-key/cryptoKeyVersions/1";
+
+    const mixStdSec = "mixed-battle-standard-judge-secret-1111111111";
+    const mixConfSec = "mixed-battle-confidential-judge-secret-2222222222";
+    const mixSignSec = "mixed-battle-team-token-signing-secret-3333333333";
+    const mixEnv = {
+      ARENA_STORE: mixKv,
+      SEASON_PHASE: "phase1_live",
+      ENCLAVE_MODE: "sev_snp_live",
+      JUDGE_RUNNER_SECRET: mixStdSec,
+      CONFIDENTIAL_JUDGE_SECRET: mixConfSec,
+      ATTESTATION_SIGNER_PKCS8_B64: Buffer.from(gwEd.privateKey).toString("base64"),
+      ATTESTATION_ROOT_PUBKEY_PEM: gwEd.publicKey,
+      API_TOKEN_SIGNING_SECRET: mixSignSec,
+    };
+
+    const mixFetch = async (u, init = {}) => {
+      const urlStr = String(u);
+      if (urlStr === `https://cloudkms.googleapis.com/v1/${kmsResource}/publicKey`) {
+        return new Response(
+          JSON.stringify({
+            pem: kmsRsa.publicKey,
+            algorithm: "RSA_DECRYPT_OAEP_2048_SHA256",
+            protectionLevel: "HSM",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (urlStr === `https://cloudkms.googleapis.com/v1/${kmsResource}:asymmetricDecrypt`) {
+        const reqBody = JSON.parse(String(init.body || "{}"));
+        const pt = crypto.privateDecrypt(
+          {
+            key: kmsRsa.privateKey,
+            padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+            oaepHash: "sha256",
+          },
+          Buffer.from(reqBody.ciphertext, "base64")
+        );
+        return new Response(
+          JSON.stringify({ plaintext: pt.toString("base64") }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return handleArenaApiRequest(new Request(urlStr, init), mixEnv, nowMs);
+    };
+
+    const kmsUnwrapper = createGcpCloudKmsUnwrapper({
+      kmsKeyVersion: kmsResource,
+      accessTokenProvider: async () => "mock-kms-sts-token",
+      fetchImpl: mixFetch,
+    });
+
+    const simSnpReport = Buffer.alloc(1184, 0);
+    simSnpReport.writeUInt32LE(2, 0);
+    simSnpReport.writeUInt32LE(0x30000, 8);
+    const launch384 = sha384Hex("rekart-confidential-space-vm");
+    Buffer.from(launch384, "hex").copy(simSnpReport, 144);
+
+    // Publish initial live attestation pinned to `1799c428...` (before Judge image upgrade)
+    await publishConfidentialAttestation({
+      endpoint: "https://api.arena.rekart.racing",
+      secret: mixConfSec,
+      attestationPayload: {
+        platform: "amd-sev-snp",
+        measurementSha256: rollerlauDigest,
+        launchMeasurementSha384: launch384,
+        publicKeyPem: kmsRsa.publicKey,
+        snpReportBase64: simSnpReport.toString("base64"),
+        seasonId: "rekart-arena-season-v1",
+        keyMode: TEE_SEASON_KEY_MODE,
+        policyFlags: { debugDisabled: true, migrateDisabled: true, smtAllowed: false },
+      },
+      fetchImpl: mixFetch,
+    });
+
+    const mixTmp = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-mix-btl-"));
+    try {
+      const rootPemPath = path.join(mixTmp, "root.pem");
+      fs.writeFileSync(rootPemPath, gwEd.publicKey, "utf8");
+
+      const stdTeamTok = await mintTeamApiToken({
+        team: "apenix",
+        secret: mixSignSec,
+        expUnixSec: Math.floor(nowMs / 1000) + 3600,
+      });
+      const confTeamTok = await mintTeamApiToken({
+        team: "Rollerlau",
+        secret: mixSignSec,
+        expUnixSec: Math.floor(nowMs / 1000) + 3600,
+      });
+
+      // Standard entrant (`apenix`) submits to `battle_single` & passes standard qualifier
+      const stdUp = await submitSubmission({
+        inputPath: RULE_BOT_DIR,
+        privacy: "standard",
+        standardPrivacyAcknowledged: true,
+        endpoint: "https://api.arena.rekart.racing",
+        board: "battle_single",
+        team: "apenix",
+        token: stdTeamTok,
+        nowMs,
+        skipVerify: true,
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(stdUp.ok, true, JSON.stringify(stdUp.errors));
+      const stdDrain = await runJudgeWorkerCycle({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: mixStdSec,
+        runnerId: "std-mac-mini",
+        allowSynthetic: true,
+        attemptsPerTrack: 1,
+        maxSteps: 800,
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(stdDrain.processedCount, 1);
+
+      // Pure-standard pool (`apenix` solo) does NOT run in confidential TEE
+      const pureStdInTee = await runConfidentialBattlePools({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: mixConfSec,
+        runnerId: "tee-cvm-initial",
+        gcpKmsUnwrapper: kmsUnwrapper,
+        expectedMeasurementSha256: rollerlauDigest,
+        allowSynthetic: true,
+        roundsPerDay: 1,
+        maxSteps: 36,
+        boards: ["battle_single"],
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(pureStdInTee.executedBoards, 0);
+      assert.strictEqual(pureStdInTee.results[0].skipped, true);
+      assert.strictEqual(pureStdInTee.results[0].skipReason, "NO_CONFIDENTIAL_MODELS_IN_POOL");
+
+      // Confidential entrant (`Rollerlau`) uploads encrypted against `1799c428...` & passes qualifier
+      const confUp = await submitSubmission({
+        inputPath: RULE_BOT_DIR,
+        privacy: "confidential",
+        endpoint: "https://api.arena.rekart.racing",
+        board: "battle_single",
+        team: "Rollerlau",
+        token: confTeamTok,
+        expectedMeasurement: rollerlauDigest,
+        rootKeyPath: rootPemPath,
+        nowMs,
+        skipVerify: true,
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(confUp.ok, true, JSON.stringify(confUp.errors));
+
+      const confDrain = await runConfidentialJudgeCycle({
+        mode: "gcp-sev-snp",
+        endpoint: "https://api.arena.rekart.racing",
+        secret: mixConfSec,
+        runnerId: "tee-cvm-qual",
+        gcpKmsUnwrapper: kmsUnwrapper,
+        expectedMeasurementSha256: rollerlauDigest,
+        expectedLaunchMeasurementSha384: launch384,
+        allowSynthetic: true,
+        attemptsPerTrack: 1,
+        concurrency: 1,
+        maxSteps: 800,
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(confDrain.processedCount, 1);
+      assert.strictEqual(confDrain.processed[0].passed, true);
+
+      // Standard runner (`enixs-mac-mini` / `battle-daily.yml`) MUST cleanly skip mixed confidential board (even with force=true!)
+      const stdSkipMixed = await runDailyBattleBoardBatch({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: mixStdSec,
+        channel: "standard",
+        board: "battle_single",
+        force: true,
+        allowSynthetic: true,
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(stdSkipMixed.ok, true);
+      assert.strictEqual(stdSkipMixed.skipped, true);
+      assert.strictEqual(stdSkipMixed.skipReason, "REQUIRES_CONFIDENTIAL_TEE");
+
+      // Now simulate promoting a NEW Judge container digest (`upgradedDigest`) under the same KMS key
+      const upgradedDigest = sha256Hex("rekart-judge-2026-12-26-option-a-upgrade");
+
+      // Verify single-submission queue mode (`allowHistoricalMeasurements: false`) STILL rejects old digest,
+      // AND outer-header tampering on historical mode (`outer !== AAD`) STILL fails closed!
+      const rawCipherStr = await mixKv.get(`cipher:${confUp.upload.receipt.submissionId}:0`);
+      if (rawCipherStr) {
+        const storedEnv = JSON.parse(rawCipherStr);
+        await assert.rejects(
+          () =>
+            decryptConfidentialEnvelopeInMemory({
+              envelope: storedEnv,
+              gcpKmsUnwrapper: kmsUnwrapper,
+              expectedMeasurementSha256: upgradedDigest,
+              allowHistoricalMeasurements: false,
+            }),
+          (err) => err && err.code === "MEASUREMENT_MISMATCH"
+        );
+        await assert.rejects(
+          () =>
+            decryptConfidentialEnvelopeInMemory({
+              envelope: { ...storedEnv, measurementSha256: upgradedDigest },
+              gcpKmsUnwrapper: kmsUnwrapper,
+              expectedMeasurementSha256: upgradedDigest,
+              allowHistoricalMeasurements: true,
+            }),
+          (err) => err && err.code === "MEASUREMENT_MISMATCH",
+          "mismatched outer vs GCM AAD measurement must fail closed even when allowHistoricalMeasurements=true"
+        );
+      }
+
+      // Upgraded SEV-SNP TEE runs `runConfidentialBattlePools`: unwraps `Rollerlau` (`1799c428...`) via Option A,
+      // loads `apenix` standard zip in RAM, executes live lockstep 1-Car-1-Sandbox battle with `diskWrites === 0`,
+      // uploads `.ksvx` replay, and publishes Plackett-Luce ratings for both teams!
+      const teeBattleRes = await runConfidentialBattlePools({
+        endpoint: "https://api.arena.rekart.racing",
+        secret: mixConfSec,
+        runnerId: "tee-cvm-upgraded",
+        gcpKmsUnwrapper: kmsUnwrapper,
+        expectedMeasurementSha256: upgradedDigest,
+        allowSynthetic: true,
+        roundsPerDay: 1,
+        maxSteps: 48,
+        batchId: "2026-12-26T12:00:00Z",
+        boards: ["battle_single", "battle_popular"],
+        fetchImpl: mixFetch,
+      });
+      assert.strictEqual(teeBattleRes.ok, true);
+      assert.strictEqual(teeBattleRes.executedBoards, 1);
+      assert.strictEqual(teeBattleRes.diskWrites, 0, "confidential + mixed TEE battle must execute with 0 disk writes");
+      const singleRes = teeBattleRes.results.find((r) => r.board === "battle_single");
+      const popRes = teeBattleRes.results.find((r) => r.board === "battle_popular");
+      assert.strictEqual(singleRes.skipped, false);
+      assert.strictEqual(singleRes.matchesExecuted, 1);
+      assert.strictEqual(singleRes.uploadedReplays.length, 1);
+      assert.strictEqual(popRes.skipped, true);
+
+      const finalLb = await (
+        await mixFetch("https://api.arena.rekart.racing/v1/leaderboard?board=battle_single")
+      ).json();
+      assert.strictEqual(finalLb.count, 2);
+      assert.deepStrictEqual(
+        finalLb.entries.map((e) => e.team).sort(),
+        ["apenix", "rollerlau"]
+      );
+    } finally {
+      fs.rmSync(mixTmp, { recursive: true, force: true });
+    }
   }
 
   console.log(

@@ -4490,6 +4490,22 @@ async function main() {
     assert.equal(confOnStdPkg.status, 403);
     assert.equal((await confOnStdPkg.json()).code, "CONFIDENTIAL_PACKAGE_FORBIDDEN");
 
+    const confSecretOnConfPkg = await confFetch(
+      `https://api.arena.rekart.racing/v1/judge/submissions/${confJsonId}/package`,
+      { headers: { Authorization: `Bearer ${confSecret}` } }
+    );
+    assert.equal(confSecretOnConfPkg.status, 403);
+    assert.equal((await confSecretOnConfPkg.json()).code, "CONFIDENTIAL_PACKAGE_FORBIDDEN");
+
+    //   - Confidential TEE secret CAN download standard opponent packages for mixed-channel 8-car battles
+    const confSecretOnStdPkg = await confFetch(
+      `https://api.arena.rekart.racing/v1/judge/submissions/${stdPeerId}/package`,
+      { headers: { Authorization: `Bearer ${confSecret}` } }
+    );
+    assert.equal(confSecretOnStdPkg.status, 200);
+    assert.equal(confSecretOnStdPkg.headers.get("content-type"), "application/zip");
+    assert.ok((await confSecretOnStdPkg.arrayBuffer()).byteLength > 0);
+
     const confOnStdRes = await confFetch(
       `https://api.arena.rekart.racing/v1/judge/submissions/${confJsonId}/result`,
       {
@@ -7383,6 +7399,10 @@ async function main() {
       assert.equal(pubPoolAfter.totalActiveSlots, 2);
       assert.equal(pubPoolAfter.count, 0);
       assert.equal(pubPoolAfter.pendingNewModelsCount, 0);
+      assert.equal(pubPoolAfter.confidentialModelsCount, 1);
+      assert.equal(pubPoolAfter.hasConfidentialModels, true);
+      assert.equal(pubPoolAfter.requiresConfidentialTee, true);
+      assert.equal(pubPoolAfter.requiredChannel, "confidential");
       assert.equal(pubPoolAfter.shouldRunBattle, false);
       assert.equal(pubPoolAfter.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
 
@@ -7460,7 +7480,18 @@ async function main() {
       assert.equal(gammaQualDoc.highlight.totalEntries, 3);
       assert.equal(gammaQualDoc.highlight.finishTimeMs, undefined, "battle_entry must never leak qualifier finishTimeMs");
 
-      // Pool now reports `shouldRunBattle: true` with 1 pending new model (`gamma`)
+      // Pool now reports `shouldRunBattle: true` with 1 pending new model (`gamma`),
+      // AND public `/v1/battle-pool/battle_single` STILL reports `requiresConfidentialTee: true`
+      // even though `entries[]` only lists the unraced standard challenger `gamma`!
+      const pubPoolWithStdChallenger = await (
+        await handleArenaApiRequest(new Request(`${brOrigin}/v1/battle-pool/battle_single`), baseBrEnv)
+      ).json();
+      assert.equal(pubPoolWithStdChallenger.count, 1);
+      assert.equal(pubPoolWithStdChallenger.entries[0].privacyMode, "standard");
+      assert.equal(pubPoolWithStdChallenger.requiresConfidentialTee, true);
+      assert.equal(pubPoolWithStdChallenger.hasConfidentialModels, true);
+      assert.equal(pubPoolWithStdChallenger.requiredChannel, "confidential");
+
       const confPoolReady = await (
         await handleArenaApiRequest(
           new Request(`${brOrigin}/v1/judge/confidential/battle-pool/battle_single`, {
@@ -7471,6 +7502,7 @@ async function main() {
       ).json();
       assert.equal(confPoolReady.shouldRunBattle, true);
       assert.equal(confPoolReady.pendingNewModelsCount, 1);
+      assert.equal(confPoolReady.requiresConfidentialTee, true);
       assert.equal(confPoolReady.skipReason, null);
 
       // Subsequent batch #2 via standard judge route succeeds, promotes gamma to #1, and emits battle `crown_change` highlight!

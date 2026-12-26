@@ -13,6 +13,7 @@ import {
   HEX_96_RX,
   JUDGE_QUEUE_CONFIDENTIAL_KEY,
   JUDGE_QUEUE_STANDARD_KEY,
+  MAX_ACTIVE_BATTLE_POOL,
   MAX_JUDGE_LEASE_MS,
   MIN_JUDGE_LEASE_MS,
   PRIVACY_MODE_CONFIDENTIAL,
@@ -162,12 +163,21 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
     return jsonResponse(claimRes);
   }
 
-  // 10. Judge Runner — Stream/download standard .zip submission package (NEVER serves confidential ciphertext!)
+  // 10. Judge Runner — Stream/download standard .zip submission package (NEVER serves confidential ciphertext!
+  //     Accepts both standard JUDGE_RUNNER_SECRET and TEE CONFIDENTIAL_JUDGE_SECRET so mixed-channel
+  //     8-car battles inside the AMD SEV-SNP TEE can load standard-channel opponents cleanly.)
   const judgePkgMatch = pathname.match(/^\/v1\/judge\/submissions\/([^/]+)\/package$/);
   if (req.method === "GET" && judgePkgMatch) {
     const jAuth = authenticateJudgeRunnerRequest(req, env);
-    if (!jAuth.ok) {
-      return jsonResponse({ ok: false, code: jAuth.code, error: jAuth.error }, jAuth.status);
+    const cAuth = jAuth.ok ? null : authenticateConfidentialJudgeRequest(req, env);
+    if (!jAuth.ok && (!cAuth || !cAuth.ok)) {
+      const errAuth =
+        cAuth &&
+        (cAuth.code === "CONFIDENTIAL_JUDGE_SECRET_NOT_DISTINCT" ||
+          cAuth.code === "REPLAY_PUBLISHER_SECRET_NOT_DISTINCT")
+          ? cAuth
+          : jAuth;
+      return jsonResponse({ ok: false, code: errAuth.code, error: errAuth.error }, errAuth.status);
     }
     const primaryDb = getPrimaryD1(env);
     if (!store && !primaryDb) {
@@ -287,6 +297,10 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       board,
       updatedAt: poolDoc.updatedAt,
       pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
+      confidentialModelsCount: rosterStatus.confidentialModelsCount,
+      hasConfidentialModels: rosterStatus.hasConfidentialModels,
+      requiresConfidentialTee: rosterStatus.requiresConfidentialTee,
+      requiredChannel: rosterStatus.requiredChannel,
       shouldRunBattle: rosterStatus.shouldRunBattle,
       skipReason: rosterStatus.skipReason,
       rosterDigest: rosterStatus.rosterDigest,
@@ -750,14 +764,44 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
           kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null)),
         ]);
     const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
-    const entries = Object.values(poolDoc.slots)
-      .filter((s) => s && s.submissionId)
-      .map((s) => ({
-        ...s,
-        ...(s.privacyMode === PRIVACY_MODE_CONFIDENTIAL
-          ? { envelopeUrl: `/v1/judge/confidential/submissions/${s.submissionId}/envelope` }
-          : { packageUrl: `/v1/judge/submissions/${s.submissionId}/package` }),
-      }))
+    const rawSlots = Object.values(poolDoc.slots).filter((s) => s && s.submissionId);
+    const confMetaBySubId = new Map();
+    const missingCipherSlots = rawSlots.filter(
+      (s) => s.privacyMode === PRIVACY_MODE_CONFIDENTIAL && !s.ciphertextSha256
+    );
+    if (missingCipherSlots.length > 0) {
+      const loadedMetas = await Promise.all(
+        missingCipherSlots.slice(0, MAX_ACTIVE_BATTLE_POOL).map(async (s) => {
+          const meta = primaryDb
+            ? await loadSubmissionMetaD1(primaryDb, s.submissionId)
+            : store
+              ? await kvReadJson(store, `meta:${s.submissionId}`)
+              : null;
+          return [s.submissionId, meta];
+        })
+      );
+      for (const [subId, meta] of loadedMetas) {
+        if (meta && typeof meta === "object") confMetaBySubId.set(subId, meta);
+      }
+    }
+    const entries = rawSlots
+      .map((s) => {
+        if (s.privacyMode === PRIVACY_MODE_CONFIDENTIAL) {
+          const meta = confMetaBySubId.get(s.submissionId) || null;
+          const ciphertextSha256 = s.ciphertextSha256 || (meta && meta.ciphertextSha256) || null;
+          const storageBackend = s.storageBackend || (meta && meta.storageBackend) || null;
+          return {
+            ...s,
+            ...(ciphertextSha256 ? { ciphertextSha256 } : {}),
+            ...(storageBackend ? { storageBackend } : {}),
+            envelopeUrl: `/v1/judge/confidential/submissions/${s.submissionId}/envelope`,
+          };
+        }
+        return {
+          ...s,
+          packageUrl: `/v1/judge/submissions/${s.submissionId}/package`,
+        };
+      })
       .sort((a, b) => {
         const ta = Number.isFinite(Number(a.qualifierTimeMs)) ? Number(a.qualifierTimeMs) : Infinity;
         const tb = Number.isFinite(Number(b.qualifierTimeMs)) ? Number(b.qualifierTimeMs) : Infinity;
@@ -771,6 +815,10 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       board,
       updatedAt: poolDoc.updatedAt,
       pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
+      confidentialModelsCount: rosterStatus.confidentialModelsCount,
+      hasConfidentialModels: rosterStatus.hasConfidentialModels,
+      requiresConfidentialTee: rosterStatus.requiresConfidentialTee,
+      requiredChannel: rosterStatus.requiredChannel,
       shouldRunBattle: rosterStatus.shouldRunBattle,
       skipReason: rosterStatus.skipReason,
       rosterDigest: rosterStatus.rosterDigest,

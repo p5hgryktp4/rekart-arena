@@ -14,16 +14,126 @@ import { unzlibSync } from "../vendor/fflate.js";
 
 const TEXT_DECODER = new TextDecoder("utf-8");
 
+function isNumSeq(v) {
+  return Array.isArray(v) || (ArrayBuffer.isView(v) && !(v instanceof DataView));
+}
+
+function hydrateObszBinaryRefs(node, arrays) {
+  if (!node || typeof node !== "object") return node;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      const item = node[i];
+      if (item && typeof item === "object") {
+        if (!Array.isArray(item) && typeof item.$b === "number") {
+          node[i] = arrays[item.$b];
+        } else {
+          hydrateObszBinaryRefs(item, arrays);
+        }
+      }
+    }
+    return node;
+  }
+  const keys = Object.keys(node);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = node[k];
+    if (v && typeof v === "object") {
+      if (!Array.isArray(v) && typeof v.$b === "number") {
+        node[k] = arrays[v.$b];
+      } else {
+        hydrateObszBinaryRefs(v, arrays);
+      }
+    }
+  }
+  return node;
+}
+
+function parseObszV2Payload(payload) {
+  if (payload.length < 8) {
+    throw new Error("truncated KOBS v2 obstacle payload");
+  }
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const jsonLen = view.getUint32(0, true);
+  const jsonStart = 4;
+  const jsonEnd = jsonStart + jsonLen;
+  if (jsonEnd > payload.length) {
+    throw new Error("corrupt KOBS v2 json length");
+  }
+  const doc = JSON.parse(TEXT_DECODER.decode(payload.subarray(jsonStart, jsonEnd)));
+  let off = (jsonEnd + 3) & ~3;
+  if (off + 4 > payload.length) {
+    throw new Error("truncated KOBS v2 array header");
+  }
+  const arrayCount = view.getUint32(off, true);
+  off += 4;
+  if (arrayCount === 0) return doc;
+
+  const dtypes = new Uint8Array(arrayCount);
+  const counts = new Uint32Array(arrayCount);
+  let totalDataBytes = 0;
+  for (let i = 0; i < arrayCount; i++) {
+    if (off + 5 > payload.length) {
+      throw new Error("truncated KOBS v2 array directory");
+    }
+    const dtype = payload[off];
+    const count = view.getUint32(off + 1, true);
+    off += 5;
+    dtypes[i] = dtype;
+    counts[i] = count;
+    const elemSize = dtype === 1 ? 8 : 4;
+    if (elemSize === 8) totalDataBytes = (totalDataBytes + 7) & ~7;
+    else totalDataBytes = (totalDataBytes + 3) & ~3;
+    totalDataBytes += count * elemSize;
+  }
+  off = (off + 7) & ~7;
+  if (off + totalDataBytes > payload.length) {
+    throw new Error("truncated KOBS v2 binary array section");
+  }
+
+  // Copy into one 8-byte-aligned standalone ArrayBuffer so TypedArray views are
+  // always alignment-safe and transferable with zero copy from Web Workers.
+  const binBuf = new ArrayBuffer(totalDataBytes);
+  new Uint8Array(binBuf).set(payload.subarray(off, off + totalDataBytes));
+  const arrays = new Array(arrayCount);
+  let cursor = 0;
+  for (let i = 0; i < arrayCount; i++) {
+    const dtype = dtypes[i];
+    const count = counts[i];
+    if (dtype === 0) {
+      cursor = (cursor + 3) & ~3;
+      arrays[i] = new Float32Array(binBuf, cursor, count);
+      cursor += count * 4;
+    } else if (dtype === 1) {
+      cursor = (cursor + 7) & ~7;
+      arrays[i] = new Float64Array(binBuf, cursor, count);
+      cursor += count * 8;
+    } else if (dtype === 2) {
+      cursor = (cursor + 3) & ~3;
+      arrays[i] = new Uint32Array(binBuf, cursor, count);
+      cursor += count * 4;
+    } else {
+      throw new Error(`unknown KOBS v2 array dtype: ${dtype}`);
+    }
+  }
+  return hydrateObszBinaryRefs(doc, arrays);
+}
+
 export function parseObsz(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   if (
-    bytes.length < 4 ||
+    bytes.length < 5 ||
     bytes[0] !== 0x4b ||
     bytes[1] !== 0x4f ||
     bytes[2] !== 0x42 ||
     bytes[3] !== 0x53
   ) {
     throw new Error("not a KOBS obstacle file");
+  }
+  // KOBS v2 (`KOBS` + 0x02 + zlib(binary container)): byte 4 === 0x02 never
+  // collides with a valid zlib CMF byte (low nibble must be 8 for deflate).
+  if (bytes[4] === 0x02) {
+    const inflated = unzlibSync(bytes.subarray(5));
+    return parseObszV2Payload(inflated);
   }
   const inflated = unzlibSync(bytes.subarray(4));
   return JSON.parse(TEXT_DECODER.decode(inflated));
@@ -232,7 +342,7 @@ export function evalAnimControllerTime(
  */
 export function evalFloatChannel(slot, timeMs = 0) {
   if (typeof slot === "number") return slot;
-  if (!slot || !Array.isArray(slot.f) || slot.f.length === 0) return 0;
+  if (!slot || !isNumSeq(slot.f) || slot.f.length === 0) return 0;
   const start = Number.isFinite(slot.s) ? slot.s : 0;
   const end = Number.isFinite(slot.d) ? slot.d : 0;
   const phase = Number.isFinite(slot.ph) ? slot.ph : 0;
@@ -246,7 +356,7 @@ export function evalFloatChannel(slot, timeMs = 0) {
 }
 
 export function evalBoolVis(vis, timeMs) {
-  if (!vis || !Array.isArray(vis.keys) || vis.keys.length < 2) return true;
+  if (!vis || !isNumSeq(vis.keys) || vis.keys.length < 2) return true;
   const start = Number.isFinite(vis.startMs) ? vis.startMs : 0;
   const end = Number.isFinite(vis.endMs)
     ? vis.endMs
@@ -630,9 +740,9 @@ export function buildAssetToThreeMatrix(transform) {
 
 function evalRotAxis1D(axisSpec, tMs) {
   if (!axisSpec) return 0;
-  if (Array.isArray(axisSpec)) return evalHermite1D(axisSpec, tMs);
+  if (isNumSeq(axisSpec)) return evalHermite1D(axisSpec, tMs);
   const keys = axisSpec.keys;
-  if (!Array.isArray(keys) || !keys.length) return 0;
+  if (!isNumSeq(keys) || !keys.length) return 0;
   if (axisSpec.kind === 1) return evalLinear1D(keys, tMs);
   if (axisSpec.kind === 3) return evalStep1D(keys, tMs);
   return evalHermite1D(keys, tMs);

@@ -224,8 +224,8 @@ export function hasNonTrivialKsvxFrameEvents(frameEvents, masks = null) {
 }
 
 export const KSVX_LIMITS = Object.freeze({
-  maxFileBytes: 32 * 1024 * 1024,
-  maxCars: 8,
+  maxFileBytes: 64 * 1024 * 1024,
+  maxCars: 64,
   maxFramesPerCar: 400_000,
   minStepDtMs: 1e-4,
   maxStepDtMs: 60_000,

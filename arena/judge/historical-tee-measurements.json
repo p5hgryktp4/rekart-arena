@@ -1,0 +1,11 @@
+{
+  "schema": "rekart-arena-historical-tee-measurements/v1",
+  "seasonId": "rekart-arena-season-v1",
+  "description": "Official open-source GHCR Confidential Judge (ghcr.io/p5hgryktp4/rekart-judge) SHA-256 OCI digests retired during audited in-season judge upgrades under the same Cloud KMS HSM season key. Used solely to allow retained cross-day 8-car battle-pool confidential envelopes to continue racing inside the newly promoted attested judge container without forcing entrants to re-upload.",
+  "measurementsSha256": [
+    "1799c428c6ba2c807944571a0f0af4426ba43339da840e14dd39f61aca9e5cbd",
+    "cb1774c55414cc21b7dfafe0dabad4c742e5de203ffdf96615e18e4d322763ce",
+    "dbd63769034e09b47b8170c0f0e7e0f5e947edb2ceed97aa5f3c8383feaf143a",
+    "4e1dc6bd004545f6dfcfebaea34961c7adc3f7319d393fb7cbd777419366920b"
+  ]
+}

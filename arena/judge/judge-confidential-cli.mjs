@@ -70,6 +70,8 @@ import {
 } from "../cli/submission-spec.mjs";
 import { validateWasmSamplerModule } from "../cli/wasi-sampler-runtime.mjs";
 import { resolveBoardTrackIds, safeReadNoFollowJson } from "./judge-runner-cli.mjs";
+import { runDailyBattleBoardBatch } from "./battle-runner-cli.mjs";
+import { DAILY_BATTLE_ROUNDS } from "./matchmaker.mjs";
 import {
   OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
   buildSyntheticArenaTrack,
@@ -126,6 +128,32 @@ function chooseWritablePackRootDir(minFreeBytes = 1200 * 1024 * 1024) {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
+
+function loadSeasonHistoricalTeeMeasurements() {
+  try {
+    const rawPath = path.join(__dirname, "historical-tee-measurements.json");
+    if (!fs.existsSync(rawPath)) return Object.freeze([]);
+    const parsed = JSON.parse(fs.readFileSync(rawPath, "utf8"));
+    const list = Array.isArray(parsed && parsed.measurementsSha256) ? parsed.measurementsSha256 : [];
+    const cleaned = [
+      ...new Set(
+        list
+          .map((item) => String(item || "").trim().toLowerCase())
+          .filter((item) => /^[0-9a-f]{64}$/.test(item))
+      ),
+    ];
+    return Object.freeze(cleaned);
+  } catch {
+    return Object.freeze([]);
+  }
+}
+
+/**
+ * Audited open-source GHCR Confidential Judge SHA-256 digests retired during
+ * in-season upgrades under the same Cloud KMS HSM season key (`Option A`).
+ * Used strictly when unwrapping retained cross-day `battle_pool` confidential slots.
+ */
+export const SEASON_HISTORICAL_TEE_MEASUREMENTS_SHA256 = loadSeasonHistoricalTeeMeasurements();
 
 export const SAFE_CONFIDENTIAL_ENVELOPE_URL_RX =
   /^\/v1\/judge\/confidential\/submissions\/(sub_[a-z0-9_-]{8,64})\/envelope$/;
@@ -1122,13 +1150,14 @@ export async function downloadConfidentialEnvelopeInMemory({
   endpoint,
   secret,
   job,
+  allowEnvelopeHeaderShaFallback = false,
   fetchImpl = globalThis.fetch,
 } = {}) {
   const base = validateEndpointUrl(endpoint);
   assertSafeConfidentialJobUrls(job);
 
   const expectedSha = String(job.ciphertextSha256 || "").trim().toLowerCase();
-  if (!HEX_64_RX.test(expectedSha)) {
+  if (!HEX_64_RX.test(expectedSha) && !allowEnvelopeHeaderShaFallback) {
     return {
       ok: false,
       transient: false,
@@ -1245,17 +1274,41 @@ export async function downloadConfidentialEnvelopeInMemory({
     envelope = { ...headerObj, ciphertextBuffer };
   }
 
+  const envelopeCipherSha = String(
+    (envelope &&
+      (envelope.ciphertextSha256 ||
+        (envelope.payload && envelope.payload.ciphertextSha256))) ||
+      ""
+  )
+    .trim()
+    .toLowerCase();
+  const effectiveExpectedSha = HEX_64_RX.test(expectedSha)
+    ? expectedSha
+    : HEX_64_RX.test(headerSha)
+      ? headerSha
+      : envelopeCipherSha;
+  if (!HEX_64_RX.test(effectiveExpectedSha)) {
+    ciphertextBuffer.fill(0);
+    return {
+      ok: false,
+      transient: false,
+      failureCode: "CIPHERTEXT_SHA_MISSING",
+      failureReason: "Confidential envelope missing valid 64-hex ciphertextSha256",
+    };
+  }
+
   const actualSha = sha256Hex(ciphertextBuffer);
   if (
-    !timingSafeHexEqual(actualSha, expectedSha) ||
-    (headerSha && !timingSafeHexEqual(actualSha, headerSha))
+    !timingSafeHexEqual(actualSha, effectiveExpectedSha) ||
+    (headerSha && !timingSafeHexEqual(actualSha, headerSha)) ||
+    (envelopeCipherSha && !timingSafeHexEqual(actualSha, envelopeCipherSha))
   ) {
     ciphertextBuffer.fill(0);
     return {
       ok: false,
       transient: false,
       failureCode: "CIPHERTEXT_SHA_MISMATCH",
-      failureReason: `Confidential ciphertext SHA-256 mismatch (${actualSha.slice(0, 12)} != ${expectedSha.slice(0, 12)})`,
+      failureReason: `Confidential ciphertext SHA-256 mismatch (${actualSha.slice(0, 12)} != ${effectiveExpectedSha.slice(0, 12)})`,
     };
   }
 
@@ -1338,36 +1391,53 @@ function extractEnvelopeCryptoParts(envelope) {
   throw new Error(`confidential-judge: unsupported envelope schema "${String(envelope.schema)}"`);
 }
 
-function assertIndependentMeasurements({ isLegacy, meas256, meas384, target256, target384, label }) {
+function assertIndependentMeasurements({
+  isLegacy,
+  meas256,
+  meas384,
+  target256,
+  target384,
+  acceptedHistorical256 = null,
+  acceptedHistorical384 = null,
+  label,
+}) {
   const has256 = HEX_64_RX.test(target256);
   const has384 = HEX_96_RX.test(target384);
   if (!has256 && !has384) return;
 
+  const matchesHist256 =
+    HEX_64_RX.test(meas256) &&
+    Array.isArray(acceptedHistorical256) &&
+    acceptedHistorical256.some((cand) => HEX_64_RX.test(cand) && timingSafeHexEqual(meas256, cand));
+  const matchesHist384 =
+    HEX_96_RX.test(meas384) &&
+    Array.isArray(acceptedHistorical384) &&
+    acceptedHistorical384.some((cand) => HEX_96_RX.test(cand) && timingSafeHexEqual(meas384, cand));
+
   if (isLegacy) {
     if (HEX_96_RX.test(meas256)) {
-      if (!has384 || !timingSafeHexEqual(meas256, target384)) {
+      const ok384 =
+        (has384 && timingSafeHexEqual(meas256, target384)) ||
+        (Array.isArray(acceptedHistorical384) &&
+          acceptedHistorical384.some((cand) => HEX_96_RX.test(cand) && timingSafeHexEqual(meas256, cand)));
+      if (!ok384) {
         const err = new Error(`confidential-judge: ${label} legacy SHA-384 measurement mismatch`);
         err.code = "MEASUREMENT_MISMATCH";
         throw err;
       }
-      if (args.mode === "gcp-sev-snp") {
-        console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
-      }
       return;
     }
     if (HEX_64_RX.test(meas256)) {
-      if (!has256 || !timingSafeHexEqual(meas256, target256)) {
+      const ok256 = (has256 && timingSafeHexEqual(meas256, target256)) || matchesHist256;
+      if (!ok256) {
         const err = new Error(`confidential-judge: ${label} legacy SHA-256 measurement mismatch`);
         err.code = "MEASUREMENT_MISMATCH";
         throw err;
       }
-      if (has384) {
+      if (has384 && !matchesHist256) {
         const err = new Error(`confidential-judge: ${label} legacy envelope missing SHA-384 launch measurement`);
         err.code = "MEASUREMENT_MISMATCH";
         throw err;
-      }
-      if (args.mode === "gcp-sev-snp") {
-        console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
       }
       return;
     }
@@ -1376,15 +1446,24 @@ function assertIndependentMeasurements({ isLegacy, meas256, meas384, target256, 
     throw err;
   }
 
+  let matchedActive256 = false;
   if (has256) {
-    if (!HEX_64_RX.test(meas256) || !timingSafeHexEqual(meas256, target256)) {
+    matchedActive256 = HEX_64_RX.test(meas256) && timingSafeHexEqual(meas256, target256);
+    if (!matchedActive256 && !matchesHist256) {
       const err = new Error(`confidential-judge: ${label} SHA-256 measurement does not match active TEE enclave`);
       err.code = "MEASUREMENT_MISMATCH";
       throw err;
     }
   }
   if (has384) {
-    if (!HEX_96_RX.test(meas384) || !timingSafeHexEqual(meas384, target384)) {
+    // When an envelope matched an audited historical OCI digest (e.g. uploaded against GCP
+    // Confidential Space container OIDC where launchMeasurementSha384 is empty, or prior VM build),
+    // verify meas384 if present in the envelope; keep strict active-384 requirement on active-256 envelopes.
+    if (!matchedActive256 && matchesHist256 && !meas384) {
+      return;
+    }
+    const ok384 = (HEX_96_RX.test(meas384) && timingSafeHexEqual(meas384, target384)) || matchesHist384;
+    if (!ok384) {
       const err = new Error(`confidential-judge: ${label} SHA-384 launch measurement does not match active TEE enclave`);
       err.code = "MEASUREMENT_MISMATCH";
       throw err;
@@ -1392,7 +1471,14 @@ function assertIndependentMeasurements({ isLegacy, meas256, meas384, target256, 
   }
 }
 
-function parseAndVerifyAuthenticatedAad({ parts, targetMeas256, targetMeas384, acceptedKeyDigests }) {
+function parseAndVerifyAuthenticatedAad({
+  parts,
+  targetMeas256,
+  targetMeas384,
+  acceptedHistorical256 = null,
+  acceptedHistorical384 = null,
+  acceptedKeyDigests,
+}) {
   let aadObj;
   try {
     aadObj = JSON.parse(parts.aadBuf.toString("utf8"));
@@ -1422,8 +1508,33 @@ function parseAndVerifyAuthenticatedAad({ parts, targetMeas256, targetMeas384, a
     meas384: aadMeas384,
     target256: targetMeas256,
     target384: targetMeas384,
+    acceptedHistorical256,
+    acceptedHistorical384,
     label: "authenticated AAD",
   });
+
+  // Prevent an untrusted gateway from rewriting outer envelope measurement headers
+  // to a different allowlisted historical digest than what GCM AAD authenticated.
+  if (!parts.isLegacy) {
+    if (HEX_64_RX.test(parts.measurementSha256) && HEX_64_RX.test(aadMeas256)) {
+      if (!timingSafeHexEqual(parts.measurementSha256, aadMeas256)) {
+        const err = new Error(
+          "confidential-judge: outer envelope SHA-256 measurement disagrees with authenticated AAD"
+        );
+        err.code = "MEASUREMENT_MISMATCH";
+        throw err;
+      }
+    }
+    if (HEX_96_RX.test(parts.launchMeasurementSha384) && HEX_96_RX.test(aadMeas384)) {
+      if (!timingSafeHexEqual(parts.launchMeasurementSha384, aadMeas384)) {
+        const err = new Error(
+          "confidential-judge: outer envelope SHA-384 launch measurement disagrees with authenticated AAD"
+        );
+        err.code = "MEASUREMENT_MISMATCH";
+        throw err;
+      }
+    }
+  }
 
   if (Array.isArray(acceptedKeyDigests) && acceptedKeyDigests.length > 0) {
     const aadKeySha = String(
@@ -1449,6 +1560,9 @@ function parseAndVerifyAuthenticatedAad({ parts, targetMeas256, targetMeas384, a
  *     GCM-authenticated AAD JSON (untrusted gateway cannot rewrite outer headers!).
  *   - Public key digest verification on BOTH outer envelope AND authenticated AAD BEFORE
  *     invoking Cloud KMS `asymmetricDecrypt` or Season Key Vault unwrap.
+ *   - Optional `allowHistoricalMeasurements` (enabled ONLY for cross-day retained `battle_pool`
+ *     confidential models) accepts audited prior in-season GHCR judge digests under the same
+ *     season key while still enforcing AAD===outer digest equality and KMS hardware attestation.
  */
 export async function decryptConfidentialEnvelopeInMemory({
   envelope,
@@ -1458,6 +1572,9 @@ export async function decryptConfidentialEnvelopeInMemory({
   teePlatform = TEE_PLATFORM_AMD_SEV_SNP,
   expectedMeasurementSha256 = null,
   expectedLaunchMeasurementSha384 = null,
+  allowHistoricalMeasurements = false,
+  acceptedHistoricalMeasurementsSha256 = null,
+  acceptedHistoricalLaunchMeasurementsSha384 = null,
   nowMs = undefined,
 } = {}) {
   const parts = extractEnvelopeCryptoParts(envelope);
@@ -1486,12 +1603,33 @@ export async function decryptConfidentialEnvelopeInMemory({
     .trim()
     .toLowerCase();
 
+  const acceptedHistorical256 = allowHistoricalMeasurements
+    ? [
+        ...SEASON_HISTORICAL_TEE_MEASUREMENTS_SHA256,
+        ...(Array.isArray(acceptedHistoricalMeasurementsSha256)
+          ? acceptedHistoricalMeasurementsSha256
+          : []),
+      ]
+        .map((s) => String(s || "").trim().toLowerCase())
+        .filter((s) => HEX_64_RX.test(s))
+    : null;
+  const acceptedHistorical384 = allowHistoricalMeasurements
+    ? (Array.isArray(acceptedHistoricalLaunchMeasurementsSha384)
+        ? acceptedHistoricalLaunchMeasurementsSha384
+        : []
+      )
+        .map((s) => String(s || "").trim().toLowerCase())
+        .filter((s) => HEX_96_RX.test(s))
+    : null;
+
   assertIndependentMeasurements({
     isLegacy: parts.isLegacy,
     meas256: parts.measurementSha256,
     meas384: parts.launchMeasurementSha384,
     target256: targetMeas256,
     target384: targetMeas384,
+    acceptedHistorical256,
+    acceptedHistorical384,
     label: "outer envelope",
   });
 
@@ -1509,6 +1647,8 @@ export async function decryptConfidentialEnvelopeInMemory({
       parts,
       targetMeas256,
       targetMeas384,
+      acceptedHistorical256,
+      acceptedHistorical384,
       acceptedKeyDigests: acceptedKmsDigests,
     });
 
@@ -1551,6 +1691,8 @@ export async function decryptConfidentialEnvelopeInMemory({
         parts,
         targetMeas256,
         targetMeas384,
+        acceptedHistorical256,
+        acceptedHistorical384,
         acceptedKeyDigests: acceptedVaultDigests,
       });
       const normalizedForVault = {
@@ -1578,6 +1720,8 @@ export async function decryptConfidentialEnvelopeInMemory({
         parts,
         targetMeas256,
         targetMeas384,
+        acceptedHistorical256,
+        acceptedHistorical384,
         acceptedKeyDigests: acceptedEnclaveDigests,
       });
       const handle = enclave.decryptSubmissionInMemory({
@@ -2632,6 +2776,177 @@ export async function runConfidentialJudgeCycle({
   };
 }
 
+/**
+ * Run all 8-car battle pools containing >= 1 `confidential` entrant strictly inside
+ * encrypted TEE RAM (`diskWrites === 0`) right after `judge_queue:confidential` drains.
+ *
+ * - Purely `standard` battle pools (0 confidential entrants) skip cleanly with
+ *   `NO_CONFIDENTIAL_MODELS_IN_POOL` so they continue to run on the standard CPU runner.
+ * - Mixed `standard` + `confidential` pools load standard opponents via `/package` into RAM
+ *   and unwrap confidential entrants via Cloud KMS / Season Key Vault in RAM (honoring
+ *   `SEASON_HISTORICAL_TEE_MEASUREMENTS_SHA256` for retained cross-day battle slots).
+ */
+export async function runConfidentialBattlePools({
+  endpoint,
+  secret,
+  runnerId = "confidential-sev-snp-runner",
+  enclave = null,
+  seasonKeyVault = null,
+  gcpKmsUnwrapper = null,
+  teePlatform = TEE_PLATFORM_AMD_SEV_SNP,
+  expectedMeasurementSha256 = null,
+  expectedLaunchMeasurementSha384 = null,
+  acceptedHistoricalMeasurementsSha256 = null,
+  acceptedHistoricalLaunchMeasurementsSha384 = null,
+  packDir = null,
+  allowSynthetic = false,
+  roundsPerDay = DAILY_BATTLE_ROUNDS,
+  maxSteps = DEFAULT_OFFICIAL_MAX_STEPS,
+  maxReplayMatches = 16,
+  exportReplays = true,
+  force = false,
+  boards = null,
+  batchId = null,
+  fetchImpl = globalThis.fetch,
+  runMatchImpl = null,
+} = {}) {
+  const targetBoards =
+    Array.isArray(boards) && boards.length > 0
+      ? boards.filter((b) => ARENA_BATTLE_BOARD_KEYS.has(b))
+      : [...ARENA_BATTLE_BOARD_KEYS];
+
+  const resolveConfidentialPackage = async (slotInfo) => {
+    const subId = String((slotInfo && slotInfo.submissionId) || "");
+    const job = {
+      submissionId: subId,
+      ciphertextSha256: String((slotInfo && slotInfo.ciphertextSha256) || ""),
+      storageBackend: (slotInfo && slotInfo.storageBackend) || undefined,
+      envelopeUrl: String((slotInfo && slotInfo.envelopeUrl) || ""),
+      resultUrl: `/v1/judge/confidential/submissions/${subId}/result`,
+    };
+    const dl = await downloadConfidentialEnvelopeInMemory({
+      endpoint,
+      secret,
+      job,
+      allowEnvelopeHeaderShaFallback: true,
+      fetchImpl,
+    });
+    if (!dl || !dl.ok) {
+      throw new Error(
+        `confidential-battle: failed to download envelope for ${subId} (${(dl && dl.failureCode) || "DOWNLOAD_FAILED"})`
+      );
+    }
+    let decrypted = null;
+    try {
+      decrypted = await decryptConfidentialEnvelopeInMemory({
+        envelope: dl.envelope,
+        enclave,
+        seasonKeyVault,
+        gcpKmsUnwrapper,
+        teePlatform,
+        expectedMeasurementSha256,
+        expectedLaunchMeasurementSha384,
+        allowHistoricalMeasurements: true,
+        acceptedHistoricalMeasurementsSha256,
+        acceptedHistoricalLaunchMeasurementsSha384,
+      });
+    } finally {
+      dl.zeroize();
+    }
+
+    const audit = await auditPlaintextSubmissionInMemory(decrypted.plaintextBuffer);
+    if (!audit.ok) {
+      decrypted.zeroize();
+      throw new Error(
+        `confidential-battle: in-RAM audit failed for ${subId} (${audit.failureCode || "AUDIT_FAILED"})`
+      );
+    }
+    const norm = audit.normalizedManifest || {};
+    if (norm.submissionKind === "tas") {
+      decrypted.zeroize();
+      throw new Error(`confidential-battle: TAS submission ${subId} is forbidden in battle pool`);
+    }
+    const hints = {
+      dualBoostAuto: typeof norm.dualBoostAuto === "boolean" ? norm.dualBoostAuto : null,
+      ...(typeof norm.driverId === "string" && norm.driverId ? { driverId: norm.driverId } : {}),
+      ...(Number.isInteger(norm.officialColorId) && norm.officialColorId >= 1
+        ? { officialColorId: norm.officialColorId }
+        : {}),
+    };
+    return {
+      zipBytes: decrypted.plaintextBuffer,
+      hints,
+      diskWrites: Number(decrypted.diskWrites) || 0,
+      zeroize: () => decrypted.zeroize(),
+    };
+  };
+
+  const results = [];
+  const errors = [];
+  let totalDiskWrites = 0;
+  let executedBoards = 0;
+
+  for (const board of targetBoards) {
+    try {
+      const boardBatchId = batchId ? `${batchId}-${board}` : "";
+      const bRes = await runDailyBattleBoardBatch({
+        endpoint,
+        secret,
+        channel: "confidential",
+        board,
+        packDir,
+        allowSynthetic,
+        roundsPerDay,
+        maxSteps,
+        maxReplayMatches,
+        batchId: boardBatchId,
+        runnerId,
+        exportReplays,
+        force,
+        skipPureStandardInConfidential: true,
+        resolveConfidentialPackage,
+        fetchImpl,
+        runMatchImpl,
+      });
+      totalDiskWrites += Number(bRes.diskWrites) || 0;
+      if (!bRes.skipped) executedBoards += 1;
+      results.push({
+        board,
+        ok: true,
+        skipped: Boolean(bRes.skipped),
+        skipReason: bRes.skipReason || null,
+        batchId: bRes.batchId || null,
+        rounds: bRes.rounds || 0,
+        matchesExecuted: bRes.matchesExecuted || 0,
+        diskWrites: Number(bRes.diskWrites) || 0,
+        uploadedReplays: bRes.uploadedReplays || [],
+        queuedReplays: bRes.queuedReplays || [],
+      });
+    } catch (err) {
+      const msg = String((err && err.message) || err);
+      errors.push(`${board}: ${msg}`);
+      results.push({
+        board,
+        ok: false,
+        error: msg,
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    const agg = new Error(`confidential-battle: ${errors.join("; ")}`);
+    agg.battleResults = results;
+    throw agg;
+  }
+
+  return {
+    ok: true,
+    executedBoards,
+    diskWrites: totalDiskWrites,
+    results,
+  };
+}
+
 function buildSimulatedSnpReportBase64(launchMeasurementSha384) {
   const simSnpReport = Buffer.alloc(SNP_REPORT_MIN_BYTES, 0);
   simSnpReport.writeUInt32LE(2, 0);
@@ -2837,6 +3152,8 @@ function parseCliArgs(argv) {
     outPath: null,
     frameNonce: null,
     boards: null,
+    skipBattlePools: false,
+    battleRounds: DAILY_BATTLE_ROUNDS,
     json: false,
     help: false,
   };
@@ -2853,6 +3170,10 @@ function parseCliArgs(argv) {
       args.publishAttestationOnly = true;
     } else if (a === "--allow-synthetic") args.allowSynthetic = true;
     else if (a === "--allow-non-tmpfs") args.allowNonTmpfs = true;
+    else if (a === "--skip-battle-pools") args.skipBattlePools = true;
+    else if (a === "--battle-rounds" && argv[i + 1]) {
+      args.battleRounds = Math.max(1, Math.min(64, Math.trunc(Number(argv[++i]))));
+    }
     else if (a === "--json") args.json = true;
     else if (a === "--mode" && argv[i + 1]) args.mode = argv[++i];
     else if (a === "--eval-local-tmpfs" && argv[i + 1]) {
@@ -3164,6 +3485,27 @@ async function main() {
 
     if (args.action === "once") {
       const res = await runOneCycle();
+      if (!args.skipBattlePools) {
+        const battleSummary = await runConfidentialBattlePools({
+          endpoint: args.endpoint,
+          secret: effectiveSecret,
+          runnerId: args.runnerId,
+          enclave,
+          seasonKeyVault,
+          gcpKmsUnwrapper,
+          teePlatform: effectiveTeePlatform,
+          expectedMeasurementSha256: effectiveMeas256 || null,
+          expectedLaunchMeasurementSha384: effectiveMeas384 || null,
+          packDir: effectivePackDir,
+          allowSynthetic: args.allowSynthetic,
+          roundsPerDay: args.battleRounds,
+          maxSteps: args.maxSteps,
+          boards: args.boards,
+          batchId: args.batchId,
+        });
+        res.diskWrites += battleSummary.diskWrites;
+        res.battlePools = battleSummary;
+      }
       if (args.json) {
         console.log(JSON.stringify(res, null, 2));
       } else {
@@ -3174,6 +3516,13 @@ async function main() {
           console.log(
             `  - ${item.submissionId} team=${item.team} board=${item.board} backend=${item.storageBackend} passed=${item.passed} timeMs=${item.finishTimeMs ?? "-"} tas=${item.tasTag}`
           );
+        }
+        if (res.battlePools && Array.isArray(res.battlePools.results)) {
+          for (const b of res.battlePools.results) {
+            console.log(
+              `  - [battle:${b.board}] skipped=${b.skipped}${b.skipReason ? ` (${b.skipReason})` : ` matches=${b.matchesExecuted} replays=${(b.uploadedReplays || []).length}`}`
+            );
+          }
         }
       }
       if (args.mode === "gcp-sev-snp") {

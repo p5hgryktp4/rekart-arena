@@ -452,6 +452,10 @@ function resolveCollisionSequence(mp, localEntity, peers, options = {}) {
       gFps: options.gFps,
     }
     : {};
+  const broadphaseDistM = Number.isFinite(Number(options.broadphaseDistM)) && Number(options.broadphaseDistM) > 0
+    ? Number(options.broadphaseDistM)
+    : 0;
+  const broadphaseDistSq = broadphaseDistM > 0 ? broadphaseDistM * broadphaseDistM : 0;
   const list = Array.isArray(peers) ? peers : [];
   for (let i = 0; i < list.length; i += 1) {
     const peer = list[i];
@@ -461,6 +465,23 @@ function resolveCollisionSequence(mp, localEntity, peers, options = {}) {
        * overlap latch keeps its previous value. */
       latchUpdates.push({ key: peer.key, latchNext: latchPrev });
       continue;
+    }
+    if (
+      broadphaseDistSq > 0 &&
+      workingLocal.active !== 0 &&
+      workingLocal.collidable !== 0 &&
+      peer.entity.active !== 0 &&
+      peer.entity.collidable !== 0 &&
+      workingLocal.pos &&
+      peer.entity.pos
+    ) {
+      const dx = peer.entity.pos[0] - workingLocal.pos[0];
+      const dy = peer.entity.pos[1] - workingLocal.pos[1];
+      const dz = peer.entity.pos[2] - workingLocal.pos[2];
+      if (dx * dx + dy * dy + dz * dz > broadphaseDistSq) {
+        latchUpdates.push({ key: peer.key, latchNext: 0 });
+        continue;
+      }
     }
     const res = collide(mp, workingLocal, peer.entity, {
       peerIsAi: peer.peerIsAi ? 1 : 0,
@@ -882,11 +903,12 @@ export function resolveNetKartCollisions(mp, localEntity, peers, options = {}) {
  */
 export function resolveSymmetricMultiKartCollisions(mp, racers, options = {}) {
   const input = Array.isArray(racers) ? racers : [];
+  const slotCap = Math.max(MAX_RACERS, input.length);
   const ordered = input
     .map((r, idx) => ({
       r,
       idx,
-      slot: Number.isInteger(r && r.slot) && r.slot >= 0 && r.slot < MAX_RACERS ? r.slot : idx,
+      slot: Number.isInteger(r && r.slot) && r.slot >= 0 && r.slot < slotCap ? r.slot : idx,
     }))
     .sort((a, b) => (a.slot - b.slot) || (a.idx - b.idx));
 
@@ -921,6 +943,7 @@ export function resolveSymmetricMultiKartCollisions(mp, racers, options = {}) {
 
     const res = resolveCollisionSequence(mp, selfEntity, peers, {
       collide: options.collide,
+      broadphaseDistM: options.broadphaseDistM,
       prevHitIntensity: selfItem.r && Number.isFinite(selfItem.r.prevHitIntensity)
         ? selfItem.r.prevHitIntensity
         : 0,

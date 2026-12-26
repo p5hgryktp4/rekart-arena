@@ -15,6 +15,7 @@ import {
   BATTLE_POOL_SCHEMA,
   DEFAULT_SINGLE_TT_TRACK,
   LEADERBOARD_SCHEMA,
+  PRIVACY_MODE_CONFIDENTIAL,
   PRIVACY_MODE_STANDARD,
   TIME_TRIAL_BOARD_IDS,
   TRACK_ID_RX,
@@ -170,9 +171,14 @@ export async function computeBattleRosterStatus(poolDoc, boardLbDoc) {
     return false;
   };
   let pendingNewModelsCount = 0;
+  let confidentialModelsCount = 0;
   for (const slot of allSlots) {
     if (!hasSlotAlreadyRaced(slot)) pendingNewModelsCount += 1;
+    if (slot.privacyMode === PRIVACY_MODE_CONFIDENTIAL) confidentialModelsCount += 1;
   }
+  const hasConfidentialModels = confidentialModelsCount > 0;
+  const requiresConfidentialTee = allSlots.length >= 1 && hasConfidentialModels;
+  const requiredChannel = hasConfidentialModels ? PRIVACY_MODE_CONFIDENTIAL : PRIVACY_MODE_STANDARD;
   const canonicalRoster = allSlots
     .map((s) => `${String(s.teamKey || s.team || "").trim().toLowerCase()}:${String(s.submissionId || "").trim()}`)
     .sort()
@@ -195,6 +201,10 @@ export async function computeBattleRosterStatus(poolDoc, boardLbDoc) {
     racedByTeamKey,
     hasSlotAlreadyRaced,
     pendingNewModelsCount,
+    confidentialModelsCount,
+    hasConfidentialModels,
+    requiresConfidentialTee,
+    requiredChannel,
     rosterDigest,
     lastRacedRosterDigest,
     shouldRunBattle,

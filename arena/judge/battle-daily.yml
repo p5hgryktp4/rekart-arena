@@ -5,13 +5,17 @@
 # Primary trigger: Cloudflare Worker Cron (`rekart-arena-api`) sending `repository_dispatch`
 # (`daily_battle_due`) at 20:05 UTC+8 (replacing unreliable GitHub Actions `schedule` cron).
 #
-# Two-layer new-model gate:
-#   1. Zero-cost pre-flight check on public `GET /v1/battle-pool/:board` (`shouldRunBattle === true`).
-#      If no board has >= 1 participant (1-entrant boards clone the model across all 8 slots for self-play)
-#      AND new/updated models since the last batch, exits 0 immediately without running any matches or
-#      triggering any replay video recordings.
-#   2. `battle-runner-cli.mjs` independently re-verifies `shouldRunBattle` on the authenticated
-#      `GET /v1/judge/battle-pool/:board` endpoint before running or staging replays.
+# Two-layer new-model & privacy-channel gate:
+#   1. Zero-cost pre-flight check on public `GET /v1/battle-pool/:board` (`shouldRunBattle === true`
+#      AND `requiresConfidentialTee !== true`).
+#      Boards containing >= 1 `confidential` entrant (`requiresConfidentialTee === true`) are skipped
+#      here (`REQUIRES_CONFIDENTIAL_TEE`) because they execute strictly inside the daily 20:00 UTC+8
+#      GCP AMD SEV-SNP TEE batch (`judge-confidential-cli.mjs`).
+#      If no pure-standard board has >= 1 participant (1-entrant boards clone the model across all 8
+#      slots for self-play) AND new/updated models since the last batch, exits 0 immediately without
+#      running any matches or triggering any replay video recordings.
+#   2. `battle-runner-cli.mjs` independently re-verifies `requiresConfidentialTee` and `shouldRunBattle`
+#      on the authenticated `GET /v1/judge/battle-pool/:board` endpoint before running or staging replays.
 
 name: Daily 8-Car Battle Batch
 
@@ -87,9 +91,15 @@ jobs:
                 const count = Number(doc.count || doc.totalActiveSlots || 0);
                 const pending = Number(doc.pendingNewModelsCount || 0);
                 const should = doc.shouldRunBattle === true;
-                const reason = doc.skipReason || (should ? "READY" : "SKIP");
-                console.error(`[preflight] ${b}: count=${count} pendingNewModels=${pending} shouldRunBattle=${should} reason=${reason}`);
-                if (should || (force && count >= 1)) {
+                const requiresTee =
+                  doc.requiresConfidentialTee === true ||
+                  doc.hasConfidentialModels === true ||
+                  (Array.isArray(doc.entries) && doc.entries.some((e) => e && e.privacyMode === "confidential"));
+                const reason = requiresTee
+                  ? "REQUIRES_CONFIDENTIAL_TEE"
+                  : (doc.skipReason || (should ? "READY" : "SKIP"));
+                console.error(`[preflight] ${b}: count=${count} pendingNewModels=${pending} shouldRunBattle=${should} requiresConfidentialTee=${requiresTee} reason=${reason}`);
+                if (!requiresTee && (should || (force && count >= 1))) {
                   toRun.push(b);
                 }
               }

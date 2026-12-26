@@ -282,7 +282,7 @@ node arena/cli/rekart-arena.mjs compare-ksvx \
 
 ## 7. 合规与体量约束
 
-- **体积上限**：单文件 `<= 32 MB`，最多 `8` 辆车，每车最多 `300,000` 帧（满足高频 120 Hz–1000 Hz 采样场景）。
+- **体积上限**：单文件 `<= 64 MB`，最多 `64` 辆车，每车最多 `400,000` 帧（满足高频 120 Hz–1000 Hz 采样与大规模多车回放场景）。
 - **零商业资产红线**：`.ksvx` 仅允许包含纯数值运动轨迹、按键掩码、状态遥测与公开赛道/车型 ID。**严禁**在 `.ksvx` 或 `meta` 中夹带任何官方客户端二进制、贴图/模型/音频、解密密钥或商业车辆参数表。
 - **参考编解码器**：唯一权威校验与编解码实现见 [`arena/verify-physics/ksvx-codec.mjs`](./verify-physics/ksvx-codec.mjs)（`WebClient/public/play/{ksvx-codec,ksvx-bin}.js` 零外部依赖单真源，Node.js 与浏览器通用；Python 标准库镜像见 `ai/ksvx.py`）。
 

@@ -96,6 +96,8 @@ WORKDIR /app
 # BYOA metadata/hashes/track runtime, weekly track registry, headless physics/geometry/KSV
 # contracts, and SIMD128 BVH + physics WASM binaries (zero secrets, zero tests, zero api/).
 COPY --from=sev-snp-helper-builder --chown=root:rekart --chmod=0555 /tmp/sev-snp-report /usr/local/bin/sev-snp-report
+COPY --chown=root:rekart --chmod=0444 arena/judge/battle-runner-cli.mjs /app/arena/judge/battle-runner-cli.mjs
+COPY --chown=root:rekart --chmod=0444 arena/judge/historical-tee-measurements.json /app/arena/judge/historical-tee-measurements.json
 COPY --chown=root:rekart --chmod=0444 arena/judge/judge-confidential-cli.mjs /app/arena/judge/judge-confidential-cli.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/judge-runner-cli.mjs /app/arena/judge/judge-runner-cli.mjs
 COPY --chown=root:rekart --chmod=0444 arena/judge/matchmaker.mjs /app/arena/judge/matchmaker.mjs

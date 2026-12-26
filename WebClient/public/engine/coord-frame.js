@@ -6,9 +6,23 @@
  *   NATIVE_TRACK_TRANSFORM = { centerX: 0, centerY: 0, groundZ: 0, mirrorX: false }
  *
  * Three.js visual stages (RaceStage, WorldStage, Minimap2D, etc.) keep their
- * centered floating-origin mirrored projection (`renderTransform` from tracks.json
+ * static per-track centered mirrored projection (`renderTransform` from tracks.json
  * + `applyMirroredProjection`) so all confirmed GLB/rig/shader/shadow visuals
  * stay pixel-identical without float32 depth-precision loss.
+ *
+ * PERMANENT ARCHITECTURAL GUARDRAIL (`D-PLAY-COORD-20261225-X096-RETAIN-RENDER-BOUNDARY`):
+ *   - Retain this single-boundary `native <-> web-mirrored` adapter and static
+ *     per-track centering (`centerX/centerY/groundZ` + `mirrorX`) permanently.
+ *   - All 2,493 exported GLB assets carry the `S_YZ` (`det = -1`) basis whose
+ *     handedness is canceled globally by mirrored projection (`mirror.js`),
+ *     while physics/AI/KSVX/course-graph already run 100% in `NATIVE_TRACK_TRANSFORM`.
+ *   - Across all 447 tracks, drivable coordinates stay within `|coord| <= 2039 m`
+ *     (`float32` ULP `<= 0.122 mm`, 1080p projection error `<= 0.078 px`, zero jitter).
+ *   - NEVER remove `mirrorX` from Three.js visual stages and NEVER add runtime
+ *     CPU/scene-graph `floating-origin` (which breaks static world-space caches
+ *     such as `static-shadow`, `sky-visibility`, and `track-regional-lights`).
+ *   - For close-range surface derivative precision, use shader-only camera-relative
+ *     differentials (`vCamRelPos = worldPos - cameraPosition`) instead.
  *
  * Pure JS (zero DOM/window/Three dependencies).
  */

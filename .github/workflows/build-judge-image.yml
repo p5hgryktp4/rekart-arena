@@ -14,6 +14,7 @@ on:
     branches: [main]
     paths:
       - "arena/judge/Dockerfile.judge"
+      - "arena/judge/historical-tee-measurements.json"
       - "arena/judge/sev-snp-report.c"
       - "arena/judge/*.mjs"
       - "!arena/judge/test-*.mjs"

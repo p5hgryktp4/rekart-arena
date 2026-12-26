@@ -300,13 +300,22 @@ function rebuildBattleKsvBytesFromKsvxDoc(cleanDoc) {
 
 /**
  * Extract safe, validated manifest hints (`dualBoostAuto`, optional `driverId` / `officialColorId`)
- * from a downloaded submission ZIP.
+ * from a downloaded submission ZIP path or in-memory ZIP `Buffer` / `Uint8Array`.
  */
-export function readSubmissionManifestHints(zipPath) {
+export function readSubmissionManifestHints(zipPathOrBytes) {
+  let rawEntries = null;
   try {
-    const buf = fs.readFileSync(zipPath);
+    const buf =
+      typeof zipPathOrBytes === "string"
+        ? fs.readFileSync(zipPathOrBytes)
+        : zipPathOrBytes instanceof Uint8Array
+          ? zipPathOrBytes
+          : Buffer.isBuffer(zipPathOrBytes)
+            ? zipPathOrBytes
+            : null;
+    if (!buf) return { dualBoostAuto: null };
     const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-    const rawEntries = unzipSync(u8);
+    rawEntries = unzipSync(u8);
     let manifestBytes = rawEntries["manifest.json"] || null;
     if (!manifestBytes) {
       const keys = Object.keys(rawEntries).filter((k) => !k.endsWith("/"));
@@ -329,6 +338,12 @@ export function readSubmissionManifestHints(zipPath) {
     };
   } catch {
     return { dualBoostAuto: null };
+  } finally {
+    if (rawEntries && typeof zipPathOrBytes !== "string") {
+      for (const arr of Object.values(rawEntries)) {
+        if (arr && typeof arr.fill === "function") arr.fill(0);
+      }
+    }
   }
 }
 
@@ -576,7 +591,7 @@ function buildDefaultBatchId(now = new Date()) {
   return `${iso}-r${DAILY_BATTLE_ROUNDS}`;
 }
 
-async function downloadStandardBattlePackage({ baseUrl, packageUrl, authHeaders, destPath, fetchImpl }) {
+async function downloadStandardBattlePackageBuffer({ baseUrl, packageUrl, authHeaders, fetchImpl }) {
   const cleanPath = String(packageUrl || "").trim();
   if (!SAFE_STD_PACKAGE_URL_RX.test(cleanPath)) {
     throw new Error(`battle-runner: refusing untrusted packageUrl "${cleanPath}"`);
@@ -592,7 +607,17 @@ async function downloadStandardBattlePackage({ baseUrl, packageUrl, authHeaders,
   if (ab.byteLength <= 0 || ab.byteLength > ARENA_LIMITS.MAX_PACKAGE_BYTES) {
     throw new Error(`battle-runner: downloaded package size (${ab.byteLength} B) out of bounds`);
   }
-  fs.writeFileSync(destPath, Buffer.from(ab), { mode: 0o644 });
+  return Buffer.from(ab);
+}
+
+async function downloadStandardBattlePackage({ baseUrl, packageUrl, authHeaders, destPath, fetchImpl }) {
+  const buf = await downloadStandardBattlePackageBuffer({
+    baseUrl,
+    packageUrl,
+    authHeaders,
+    fetchImpl,
+  });
+  fs.writeFileSync(destPath, buf, { mode: 0o644 });
   try {
     fs.chmodSync(destPath, 0o644);
   } catch {
@@ -630,6 +655,8 @@ export async function runDailyBattleBoardBatch({
   containerMemory = "4g",
   containerCpus = "8",
   containerPids = "512",
+  skipPureStandardInConfidential = true,
+  resolveConfidentialPackage = null,
   fetchImpl = globalThis.fetch,
   runMatchImpl = null,
 } = {}) {
@@ -645,6 +672,11 @@ export async function runDailyBattleBoardBatch({
   const cleanChannel = String(channel || "standard").trim().toLowerCase();
   if (cleanChannel !== "standard" && cleanChannel !== "confidential") {
     throw new Error(`battle-runner: invalid channel "${cleanChannel}" (expected standard | confidential)`);
+  }
+  if (cleanChannel === "confidential" && dockerImage) {
+    throw new Error(
+      "battle-runner: --docker-image disk staging is forbidden in confidential channel (must run in-RAM with diskWrites=0)"
+    );
   }
   const prefix = cleanChannel === "confidential" ? "/v1/judge/confidential" : "/v1/judge";
   const authHeaders = {
@@ -669,6 +701,33 @@ export async function runDailyBattleBoardBatch({
       ok: true,
       skipped: true,
       skipReason: "INSUFFICIENT_ACTIVE_MODELS",
+      board: cleanBoard,
+      activeCount: poolEntries.length,
+    };
+  }
+  const hasConfidentialSlot =
+    poolDoc.requiresConfidentialTee === true ||
+    poolDoc.hasConfidentialModels === true ||
+    poolEntries.some((s) => s && s.privacyMode === "confidential");
+  if (cleanChannel === "standard" && hasConfidentialSlot && typeof runMatchImpl !== "function") {
+    return {
+      ok: true,
+      skipped: true,
+      skipReason: "REQUIRES_CONFIDENTIAL_TEE",
+      board: cleanBoard,
+      activeCount: poolEntries.length,
+    };
+  }
+  if (
+    cleanChannel === "confidential" &&
+    !hasConfidentialSlot &&
+    skipPureStandardInConfidential &&
+    typeof runMatchImpl !== "function"
+  ) {
+    return {
+      ok: true,
+      skipped: true,
+      skipReason: "NO_CONFIDENTIAL_MODELS_IN_POOL",
       board: cleanBoard,
       activeCount: poolEntries.length,
     };
@@ -726,6 +785,8 @@ export async function runDailyBattleBoardBatch({
       ),
       packageUrl: slot.packageUrl || null,
       envelopeUrl: slot.envelopeUrl || null,
+      ciphertextSha256: slot.ciphertextSha256 || null,
+      storageBackend: slot.storageBackend || null,
       privacyMode: slot.privacyMode || cleanChannel,
       ratingBefore: startRating,
       rating: startRating,
@@ -783,31 +844,80 @@ export async function runDailyBattleBoardBatch({
         dayKey: resolvedBatchId.slice(0, 10),
       });
 
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-battle-batch-"));
+  const useInMemoryPackages = cleanChannel === "confidential";
+  const workDir =
+    typeof runMatchImpl === "function" || useInMemoryPackages
+      ? null
+      : fs.mkdtempSync(path.join(os.tmpdir(), "rekart-battle-batch-"));
+  const zeroizers = [];
+  let totalDiskWrites = 0;
   try {
     const zipByTeam = new Map();
+    const zipBytesByTeam = new Map();
     const manifestHintsByTeam = new Map();
     const kartSpecByTeam = new Map();
     if (typeof runMatchImpl !== "function") {
       for (const [teamId, info] of teamStats.entries()) {
-        if (!info.packageUrl) {
-          throw new Error(
-            `battle-runner: team "${teamId}" has no standard packageUrl (privacyMode=${info.privacyMode}); use confidential TEE harness or inject runMatchImpl`
-          );
-        }
-        const safeName = teamId.replace(/[^A-Za-z0-9._-]+/g, "_");
-        const zipPath = path.join(workDir, `${safeName}.zip`);
-        await downloadStandardBattlePackage({
-          baseUrl: base,
-          packageUrl: info.packageUrl,
-          authHeaders,
-          destPath: zipPath,
-          fetchImpl,
-        });
-        zipByTeam.set(teamId, zipPath);
-        manifestHintsByTeam.set(teamId, readSubmissionManifestHints(zipPath));
-        if (!dockerImage) {
+        if (useInMemoryPackages) {
+          if (info.privacyMode === "confidential") {
+            if (!info.envelopeUrl) {
+              throw new Error(`battle-runner: confidential team "${teamId}" missing envelopeUrl`);
+            }
+            if (typeof resolveConfidentialPackage !== "function") {
+              throw new Error(
+                `battle-runner: confidential team "${teamId}" requires resolveConfidentialPackage TEE unwrapper`
+              );
+            }
+            const resolved = await resolveConfidentialPackage(info);
+            if (!resolved || !Buffer.isBuffer(resolved.zipBytes) || resolved.zipBytes.length === 0) {
+              throw new Error(`battle-runner: TEE unwrapper returned empty package for team "${teamId}"`);
+            }
+            totalDiskWrites += Number(resolved.diskWrites) || 0;
+            zeroizers.push(() => {
+              if (typeof resolved.zeroize === "function") resolved.zeroize();
+              resolved.zipBytes.fill(0);
+            });
+            zipBytesByTeam.set(teamId, resolved.zipBytes);
+            manifestHintsByTeam.set(
+              teamId,
+              resolved.hints || readSubmissionManifestHints(resolved.zipBytes)
+            );
+          } else {
+            if (!info.packageUrl) {
+              throw new Error(`battle-runner: standard team "${teamId}" missing packageUrl`);
+            }
+            const stdBuf = await downloadStandardBattlePackageBuffer({
+              baseUrl: base,
+              packageUrl: info.packageUrl,
+              authHeaders,
+              fetchImpl,
+            });
+            zeroizers.push(() => stdBuf.fill(0));
+            zipBytesByTeam.set(teamId, stdBuf);
+            manifestHintsByTeam.set(teamId, readSubmissionManifestHints(stdBuf));
+          }
           kartSpecByTeam.set(teamId, loadKartSpecFromPack({ packDir, kartId: info.kartId }).spec);
+        } else {
+          if (!info.packageUrl) {
+            throw new Error(
+              `battle-runner: team "${teamId}" has no standard packageUrl (privacyMode=${info.privacyMode}); use confidential TEE harness or inject runMatchImpl`
+            );
+          }
+          const safeName = teamId.replace(/[^A-Za-z0-9._-]+/g, "_");
+          const zipPath = path.join(workDir, `${safeName}.zip`);
+          await downloadStandardBattlePackage({
+            baseUrl: base,
+            packageUrl: info.packageUrl,
+            authHeaders,
+            destPath: zipPath,
+            fetchImpl,
+          });
+          totalDiskWrites += 1;
+          zipByTeam.set(teamId, zipPath);
+          manifestHintsByTeam.set(teamId, readSubmissionManifestHints(zipPath));
+          if (!dockerImage) {
+            kartSpecByTeam.set(teamId, loadKartSpecFromPack({ packDir, kartId: info.kartId }).spec);
+          }
         }
       }
     }
@@ -887,10 +997,15 @@ export async function runDailyBattleBoardBatch({
               ...(prefDriver ? { driverId: prefDriver } : {}),
               ...(Number.isInteger(prefColor) && prefColor >= 1 ? { officialColorId: prefColor } : {}),
               ...(typeof hints.dualBoostAuto === "boolean" ? { dualBoostAuto: hints.dualBoostAuto } : {}),
-              botSpec: {
-                kind: "submission-zip",
-                zipPath: zipByTeam.get(slot.teamId),
-              },
+              botSpec: zipBytesByTeam.has(slot.teamId)
+                ? {
+                    kind: "submission-zip",
+                    zipBytes: zipBytesByTeam.get(slot.teamId),
+                  }
+                : {
+                    kind: "submission-zip",
+                    zipPath: zipByTeam.get(slot.teamId),
+                  },
             };
           });
           matchResult = await runBattleMatch({
@@ -922,7 +1037,11 @@ export async function runDailyBattleBoardBatch({
           ).length;
           const violations = sandboxes
             .filter((s) => s && s.violation)
-            .map((s) => `${s.racerId || s.teamId}:${s.violation.code || "ERR"}(${String(s.violation.message || "").slice(0, 80)})`);
+            .map((s) =>
+              cleanChannel === "confidential"
+                ? `${s.racerId || s.teamId}:${s.violation.code || "ERR"}`
+                : `${s.racerId || s.teamId}:${s.violation.code || "ERR"}(${String(s.violation.message || "").slice(0, 80)})`
+            );
           const diagSummary = {
             matchId,
             trackId: trackIdStr,
@@ -1057,10 +1176,12 @@ export async function runDailyBattleBoardBatch({
     return {
       ok: true,
       skipped: false,
+      channel: cleanChannel,
       board: cleanBoard,
       batchId: resolvedBatchId,
       rounds: effectiveRounds,
       matchesExecuted,
+      diskWrites: totalDiskWrites,
       uploadedReplays: replayArtifacts.map((a) => a.replayId),
       queuedReplays: Array.isArray(pubBody.queuedReplays) ? pubBody.queuedReplays : [],
       ...(matchDiagnostics.length > 0 ? { matchDiagnostics } : {}),
@@ -1068,10 +1189,19 @@ export async function runDailyBattleBoardBatch({
       result: pubBody,
     };
   } finally {
-    try {
-      fs.rmSync(workDir, { recursive: true, force: true });
-    } catch {
-      // ignore
+    for (const z of zeroizers) {
+      try {
+        z();
+      } catch {
+        // best-effort RAM zeroization
+      }
+    }
+    if (workDir) {
+      try {
+        fs.rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
     }
   }
 }

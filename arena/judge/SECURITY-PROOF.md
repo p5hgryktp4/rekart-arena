@@ -59,6 +59,7 @@
      - `releasePolicy.immutable = true`（策略一旦锁定，连云账号超级管理员也无法放宽或修改）
      - `releasePolicy.allowedMeasurement == 第 1 步算出的开源评测机官方指纹`
    - 每次 24 小时批处理拉起的新机密 VM 都必须向 HSM / Season Key Vault 出示新鲜的 AMD SEV-SNP 硬件芯片证明，校验度量值一致且关闭调试后才按需解封会话密钥；每季讨论期结束、开源镜像指纹冻结后，主办方公开由 HSM 硬件签发的密钥属性证明（Key Attestation），参赛者核对 `immutable === true` 且绑定指纹与自己构建的指纹一致后，才使用 `PK_season` 在本地加密上传。
+   - **跨日 8 车对抗池赛季内官方开源镜像升版兼容（`arena/judge/historical-tee-measurements.json`）**：当赛季内对开源评测机（`Dockerfile.judge`）进行公开透明修复升版时，Cloud KMS WIP 解密权限立即切换并仅授权最新单一定版开源镜像摘要（旧镜像摘要从 KMS IAM 移除，单车机密队列 `judge_queue:confidential` 仍严格只接受当前最新镜像指纹）；对于升版前已入池跨日留存的 `battle_pool` 机密模型，新定版开源容器仅在同时校验通过 **Cloud KMS 当前赛季公钥摘要**、**外层信封与 AES-256-GCM 认证头（AAD）度量值严格一致** 且 **AAD 度量值命中开源仓库内显式固化审计的历史官方 GHCR Judge 镜像指纹白名单（`historical-tee-measurements.json`）** 时允许在加密内存中解封参战（`diskWrites = 0`），既保证任何历史许可指纹在公开 Git/GHCR 构建记录中 100% 可复现审计，又避免在池选手因平台补丁被迫重传模型。
 
 ### 第 3 步：本地零知识加密封装与随时销毁
 - 本地命令行先生成一次性随机 256 位 AES-256-GCM 会话密钥加密 `submission.zip`，并用已验证的公钥（RSA-OAEP-SHA256）封装会话密钥，随后立即清零本地临时对称密钥。

@@ -630,7 +630,6 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                                 width: "100%",
                                 height: "100%",
                                 objectFit: "contain",
-                                filter: "drop-shadow(0 3px 5px rgba(5, 9, 20, 0.22))",
                               }}
                             />
                           </div>
@@ -773,20 +772,6 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                       overflow: "hidden",
                     }}
                   >
-                    <div
-                      style={{
-                        position: "absolute",
-                        bottom: 8,
-                        left: "12%",
-                        right: "12%",
-                        height: 20,
-                        borderRadius: "50%",
-                        background:
-                          "radial-gradient(ellipse at center, rgba(5, 9, 20, 0.24) 0%, rgba(5, 9, 20, 0.08) 52%, rgba(5, 9, 20, 0) 76%)",
-                        pointerEvents: "none",
-                      }}
-                    />
-
                     {r.rigImageSrc ? (
                       <Img
                         src={resolveAssetSrc(r.rigImageSrc)}
@@ -796,7 +781,6 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                           objectFit: "contain",
                           position: "relative",
                           zIndex: 2,
-                          filter: "drop-shadow(0 10px 14px rgba(5, 9, 20, 0.20))",
                         }}
                       />
                     ) : (
