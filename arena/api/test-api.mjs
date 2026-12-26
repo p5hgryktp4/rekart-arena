@@ -8743,6 +8743,226 @@ async function main() {
       hlsDb.close();
     }
 
+      // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)
+    {
+      // Battle Highlight Full Pipeline Coverage (1-team self-play -> 2-team first_benchmark,
+      // #1 record_broken rating extension, #2/#3 podium_entry, crown-defended battle_entry_update,
+      // and idempotent POST /v1/admin/notifications/reconcile-battle + Discord flush)
+      const {
+        detectBattleBoardHighlight,
+        buildDiscordHighlightPayload,
+        isSuppressedByCooldown,
+        recordHighlightEvent,
+      } = await import("./record-events.mjs");
+
+      // A. 1-entrant neutral 1500 self-play -> 2-entrant competitive battle MUST emit `first_benchmark`
+      const hlFromSelfPlay = detectBattleBoardHighlight({
+        phase: "phase1_live",
+        board: "battle_single",
+        beforeEntries: [
+          { team: "apenix", rating: 1500, ratingDelta: 0, matches: 18, wins: 18, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+        ],
+        afterEntries: [
+          { team: "apenix", rating: 1543.29, ratingDelta: 43.29, matches: 22, wins: 18, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "Rollerlau", rating: 1456.71, ratingDelta: -43.29, matches: 4, wins: 0, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+        ],
+        evaluatedAt: "2026-12-26T13:02:02.102Z",
+      });
+      assert.ok(hlFromSelfPlay, "1 -> 2 team battle transition must emit first_benchmark");
+      assert.equal(hlFromSelfPlay.kind, "first_benchmark");
+      assert.equal(hlFromSelfPlay.team, "apenix");
+      assert.equal(hlFromSelfPlay.rating, 1543);
+      assert.equal(hlFromSelfPlay.ratingDelta, 43.29);
+      assert.equal(hlFromSelfPlay.totalEntries, 2);
+      const firstEmbed = buildDiscordHighlightPayload(hlFromSelfPlay).embeds[0];
+      assert.ok(firstEmbed.title.includes("首个榜单纪录诞生"));
+      assert.ok(firstEmbed.description.includes("1543 分") && firstEmbed.description.includes("+43"));
+
+      // B. #1 defends the crown AND raises top rating -> `record_broken` (never suppressed by 30m TT cooldown)
+      const hlRatingExt = detectBattleBoardHighlight({
+        phase: "phase1_live",
+        board: "battle_single",
+        beforeEntries: [
+          { team: "apenix", rating: 1543.29, ratingDelta: 43.29, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "Rollerlau", rating: 1456.71, ratingDelta: -43.29, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+        ],
+        afterEntries: [
+          { team: "apenix", rating: 1568.4, ratingDelta: 25.11, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "Rollerlau", rating: 1460.0, ratingDelta: 3.29, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "NewTeam3", rating: 1471.6, ratingDelta: -28.4, kartId: "demo_kart", decisionStepDtMs: 16 },
+        ],
+        evaluatedAt: "2026-12-26T13:15:00.000Z",
+      });
+      assert.equal(hlRatingExt.kind, "record_broken");
+      assert.equal(hlRatingExt.team, "apenix");
+      assert.equal(hlRatingExt.rating, 1568);
+      assert.equal(
+        isSuppressedByCooldown(hlRatingExt, [hlFromSelfPlay], Date.parse("2026-12-26T13:15:00.000Z")),
+        false,
+        "battle_* record_broken must never be suppressed by single-player TT 30m cooldown"
+      );
+      const recEmbed = buildDiscordHighlightPayload(hlRatingExt).embeds[0];
+      assert.ok(recEmbed.description.includes("卫冕并刷新") && recEmbed.description.includes("1568 分"));
+
+      // C. #1 stays #1 without raising rounded rating while a new contender enters Top 3 -> `podium_entry`
+      const hlPodium = detectBattleBoardHighlight({
+        phase: "phase1_live",
+        board: "battle_single",
+        beforeEntries: [
+          { team: "apenix", rating: 1568.4, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "Rollerlau", rating: 1460.0, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+        ],
+        afterEntries: [
+          { team: "apenix", rating: 1560.0, ratingDelta: -8.4, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "SwiftBot", rating: 1525.0, ratingDelta: 25.0, kartId: "zenithxun", decisionStepDtMs: 8 },
+          { team: "Rollerlau", rating: 1443.4, ratingDelta: -16.6, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+        ],
+        evaluatedAt: "2026-12-26T14:00:00.000Z",
+      });
+      assert.equal(hlPodium.kind, "podium_entry");
+      assert.equal(hlPodium.team, "SwiftBot");
+      assert.equal(hlPodium.rank, 2);
+      assert.equal(hlPodium.rating, 1525);
+      const podiumEmbed = buildDiscordHighlightPayload(hlPodium).embeds[0];
+      assert.ok(podiumEmbed.description.includes("8ms") && podiumEmbed.description.includes("1525 分"));
+
+      // D. Rematch among existing Top-3 teams where #1 defends crown without raising rating -> `battle_entry_update`
+      const hlDefended = detectBattleBoardHighlight({
+        phase: "phase1_live",
+        board: "battle_single",
+        beforeEntries: [
+          { team: "apenix", rating: 1560.0, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "SwiftBot", rating: 1525.0, kartId: "zenithxun", decisionStepDtMs: 8 },
+        ],
+        afterEntries: [
+          { team: "apenix", rating: 1548.0, ratingDelta: -12.0, kartId: "whiteknightxun", decisionStepDtMs: 16 },
+          { team: "SwiftBot", rating: 1537.0, ratingDelta: 12.0, kartId: "zenithxun", decisionStepDtMs: 8 },
+        ],
+        evaluatedAt: "2026-12-26T15:00:00.000Z",
+      });
+      assert.equal(hlDefended.kind, "battle_entry_update");
+      assert.equal(hlDefended.team, "apenix");
+      assert.equal(hlDefended.rank, 1);
+      assert.equal(hlDefended.rating, 1548);
+      const defEmbed = buildDiscordHighlightPayload(hlDefended).embeds[0];
+      assert.ok(defEmbed.title.includes("榜首成功卫冕"));
+      assert.ok(defEmbed.description.includes("卫冕榜首") && defEmbed.description.includes("1548 分"));
+
+      // E. POST /v1/admin/notifications/reconcile-battle idempotently backfills missing settled battle highlight + flushes Discord
+      const recKv = createMemoryKv();
+      const webhookDeliveries = [];
+      const recFetch = async (url, init) => {
+        webhookDeliveries.push({ url, body: JSON.parse(init.body) });
+        return new Response(null, { status: 204 });
+      };
+      const recEnv = {
+        ARENA_STORE: recKv,
+        SEASON_PHASE: "phase1_live",
+        JUDGE_RUNNER_SECRET: "rec_judge_secret_1234567890",
+        DISCORD_WEBHOOK_URL: "https://discord.com/api/webhooks/1234567890/test_webhook_token_abc",
+      };
+      await recKv.put(
+        "lb:phase1_live:battle_single",
+        JSON.stringify({
+          schema: "rekart-arena-leaderboard/v1",
+          phase: "phase1_live",
+          board: "battle_single",
+          updatedAt: "2026-12-26T13:02:02.102Z",
+          lastBatchId: "batch-20261226-125828-60d0c2-battle_single",
+          entries: [
+            {
+              teamKey: "apenix",
+              team: "apenix",
+              rating: 1543.29,
+              ratingDelta: 43.29,
+              matches: 22,
+              wins: 18,
+              tasTag: "AI",
+              decisionStepDtMs: 16,
+              kartId: "whiteknightxun",
+              evaluatedAt: "2026-12-26T13:02:02.102Z",
+            },
+            {
+              teamKey: "rollerlau",
+              team: "Rollerlau",
+              rating: 1456.71,
+              ratingDelta: -43.29,
+              matches: 4,
+              wins: 0,
+              tasTag: "AI",
+              decisionStepDtMs: 16,
+              kartId: "whiteknightxun",
+              evaluatedAt: "2026-12-26T13:02:02.102Z",
+            },
+          ],
+        })
+      );
+      await recordHighlightEvent(
+        recKv,
+        "phase1_live",
+        {
+          id: "hl_entry_only",
+          phase: "phase1_live",
+          kind: "battle_entry",
+          board: "battle_single",
+          portalBoard: "battle_single",
+          team: "Rollerlau",
+          tasTag: "AI",
+          decisionStepDtMs: 16,
+          kartId: "whiteknightxun",
+          rank: 2,
+          tier: "challenger",
+          totalEntries: 2,
+          evaluatedAt: "2026-12-26T12:04:42.206Z",
+        },
+        Date.parse("2026-12-26T12:04:42.206Z")
+      );
+      const recNowMs = Date.parse("2026-12-26T13:20:00.000Z");
+      const recRes1 = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/notifications/reconcile-battle", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer rec_judge_secret_1234567890",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ board: "battle_single" }),
+        }),
+        recEnv,
+        recNowMs,
+        recFetch
+      );
+      assert.equal(recRes1.status, 200);
+      const recDoc1 = await recRes1.json();
+      assert.equal(recDoc1.backfilledCount, 1);
+      assert.equal(recDoc1.boards[0].status, "backfilled");
+      assert.equal(recDoc1.boards[0].event.kind, "first_benchmark");
+      assert.equal(recDoc1.boards[0].event.team, "apenix");
+      assert.equal(recDoc1.boards[0].event.rating, 1543);
+      assert.equal(recDoc1.flush.sent, 2, "Should drain pending battle_entry + newly backfilled first_benchmark in chronological order");
+      assert.equal(webhookDeliveries.length, 2);
+      assert.ok(webhookDeliveries[1].body.embeds[0].title.includes("首个榜单纪录诞生"));
+
+      // Second call must be a strict no-op (0 backfilled, 0 extra Discord deliveries)
+      const recRes2 = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/admin/notifications/reconcile-battle", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer rec_judge_secret_1234567890",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ board: "battle_single" }),
+        }),
+        recEnv,
+        recNowMs + 5000,
+        recFetch
+      );
+      assert.equal(recRes2.status, 200);
+      const recDoc2 = await recRes2.json();
+      assert.equal(recDoc2.backfilledCount, 0);
+      assert.equal(recDoc2.boards[0].status, "already_recorded");
+      assert.equal(webhookDeliveries.length, 2);
+    }
+
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)
     const { runD1Phase1Tests } = await import("./test-d1-phase1.mjs");
     await runD1Phase1Tests();

@@ -47,6 +47,7 @@ import {
   leaderboardStorageKey,
   loadBattlePoolDoc,
   publishBattleLeaderboardResults,
+  reconcileMissingBattleHighlights,
 } from "../domain/leaderboards.mjs";
 import {
   handleJudgeBattleReplayUpload,
@@ -1314,6 +1315,73 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       syncHighlightsDocOutboxD1(db, store, seasonPhase, env, nowMs)
     );
     return jsonResponse(summary);
+  }
+
+  // 13-reconcile. Admin / Judge — Idempotently Backfill Missing Settled Battle Highlights & Drain Outbox
+  if (req.method === "POST" && pathname === "/v1/admin/notifications/reconcile-battle") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    const primaryDb = getPrimaryD1(env);
+    if (!store && !primaryDb) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    let body = {};
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (bounded.ok && bounded.text.trim()) {
+      try {
+        body = JSON.parse(bounded.text);
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON body" }, 400);
+      }
+    }
+    const boardFilter =
+      body && typeof body.board === "string" && body.board.trim() ? normalizeBoardId(body.board) : null;
+    if (body && body.board !== undefined && body.board !== null && (!boardFilter || !BATTLE_BOARD_IDS.has(boardFilter))) {
+      return jsonResponse({ ok: false, code: "INVALID_BOARD", error: "board must be a valid battle_* board" }, 400);
+    }
+    const reconcileSummary = await reconcileMissingBattleHighlights({
+      env,
+      ctx,
+      store,
+      seasonPhase,
+      boardFilter,
+      nowMs,
+    });
+    let flushSummary = null;
+    if (!body || body.flush !== false) {
+      flushSummary = primaryDb
+        ? await flushHighlightNotificationsD1({
+            db: primaryDb,
+            env,
+            fetchImpl,
+            nowMs,
+            phase: seasonPhase,
+            maxPerRun: 10,
+          })
+        : await flushHighlightNotifications({
+            store,
+            env,
+            fetchImpl,
+            nowMs,
+            phase: seasonPhase,
+            maxPerRun: 10,
+          });
+      if (primaryDb) {
+        await scheduleKvFallbackMirror(env, ctx, (kv) =>
+          syncD1ToKvFallback(primaryDb, kv, { seasonPhase, nowMs })
+        );
+      } else {
+        await scheduleD1ShadowSync(env, ctx, (db) =>
+          syncHighlightsDocOutboxD1(db, store, seasonPhase, env, nowMs)
+        );
+      }
+    }
+    return jsonResponse({
+      ...reconcileSummary,
+      ...(flushSummary ? { flush: flushSummary } : {}),
+    });
   }
 
   // 13a. Admin / Judge — Send a Single Trilingual Connectivity Test Card to Discord Webhook

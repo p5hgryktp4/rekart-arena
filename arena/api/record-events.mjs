@@ -578,7 +578,15 @@ function buildBattleRankedView(rawEntries) {
 
 /**
  * Pure objective 8-car battle leaderboard milestone detector.
- * Emits `first_benchmark` when the board gets its first #1, or `crown_change` when #1 changes hands.
+ * Covers every valid multi-team (`>= 2` entrants) competitive battle batch:
+ *   1. `first_benchmark`: board completes its first competitive `>= 2` team battle
+ *      (including transitioning out of 1-team neutral `1500` self-play).
+ *   2. `crown_change`: `#1` changes hands.
+ *   3. `record_broken`: `#1` defends the crown and pushes the board's `#1` rating higher.
+ *   4. `podium_entry`: a contender newly enters Top 3 (`#2` or `#3`).
+ *   5. `tier_challenger`: a contender newly promotes to `challenger` tier (`N >= 4`).
+ *   6. `battle_entry_update`: `#1` defends the crown in a rematch without raising `#1` rating
+ *      (maps to localized Portal `battle_entry_update` badge + `showRating` metric & Discord crown-defended card).
  */
 export function detectBattleBoardHighlight({
   phase,
@@ -596,15 +604,48 @@ export function detectBattleBoardHighlight({
   const afterLeader = afterRanked[0] || null;
   if (!afterLeader || afterRanked.length < 2) return null;
 
+  const beforeByKey = new Map(beforeRanked.map((r) => [r.teamKey, r]));
+
   let kind = null;
+  let subject = afterLeader;
   let previousLeaderTeam = null;
-  if (beforeRanked.length === 0) {
+  let previousRank = null;
+
+  if (beforeRanked.length < 2) {
     kind = "first_benchmark";
   } else if (beforeLeader && beforeLeader.teamKey !== afterLeader.teamKey) {
     kind = "crown_change";
     previousLeaderTeam = beforeLeader.team;
+  } else if (beforeLeader && Math.round(afterLeader.rating) > Math.round(beforeLeader.rating)) {
+    kind = "record_broken";
+  } else {
+    const newPodium = afterRanked.find((r) => {
+      if (r.rank < 2 || r.rank > 3) return false;
+      const prev = beforeByKey.get(r.teamKey);
+      return !prev || prev.rank > 3;
+    });
+    if (newPodium) {
+      kind = "podium_entry";
+      subject = newPodium;
+      const prev = beforeByKey.get(newPodium.teamKey);
+      previousRank = prev ? prev.rank : null;
+    } else if (afterRanked.length >= MIN_ENTRANTS_FOR_PODIUM_OR_TIER) {
+      const newChal = afterRanked.find((r) => {
+        if (r.rank < 2 || r.tier !== "challenger") return false;
+        const prev = beforeByKey.get(r.teamKey);
+        return !prev || prev.tier !== "challenger";
+      });
+      if (newChal) {
+        kind = "tier_challenger";
+        subject = newChal;
+        const prev = beforeByKey.get(newChal.teamKey);
+        previousRank = prev ? prev.rank : null;
+      }
+    }
+    if (!kind) {
+      kind = "battle_entry_update";
+    }
   }
-  if (!kind) return null;
 
   return sanitizePublicHighlightEvent(
     {
@@ -614,17 +655,18 @@ export function detectBattleBoardHighlight({
       board,
       portalBoard: API_TO_PORTAL_BOARD[board] || board,
       trackId: null,
-      team: afterLeader.team,
+      team: subject.team,
       previousLeaderTeam,
+      ...(previousRank !== null ? { previousRank } : {}),
       tasTag: "AI",
-      decisionStepDtMs: afterLeader.decisionStepDtMs,
-      kartId: afterLeader.kartId || null,
-      rank: 1,
-      tier: afterLeader.tier || "challenger",
+      decisionStepDtMs: subject.decisionStepDtMs,
+      kartId: subject.kartId || null,
+      rank: subject.rank || 1,
+      tier: subject.tier || "challenger",
       totalEntries: afterRanked.length,
-      rating: Math.round(afterLeader.rating),
-      ...(afterLeader.ratingDelta !== null ? { ratingDelta: afterLeader.ratingDelta } : {}),
-      evaluatedAt: evaluatedAt || afterLeader.evaluatedAt || new Date(nowMs).toISOString(),
+      rating: Math.round(subject.rating),
+      ...(subject.ratingDelta !== null ? { ratingDelta: subject.ratingDelta } : {}),
+      evaluatedAt: evaluatedAt || subject.evaluatedAt || new Date(nowMs).toISOString(),
     },
     cleanPhase
   );
@@ -694,7 +736,11 @@ export function mergeSubmissionHighlights(primaryEvent, syncedTrackEvents, phase
  */
 export function isSuppressedByCooldown(candidateEvent, existingItems, nowMs) {
   if (!candidateEvent) return true;
+  const isBattleBoard = String(candidateEvent.board || "").startsWith("battle_");
   const isBattleUpdate = candidateEvent.kind === "battle_entry" && candidateEvent.battleUpdate === true;
+  if (isBattleBoard && !isBattleUpdate) {
+    return false;
+  }
   if (
     candidateEvent.kind !== "record_broken" &&
     candidateEvent.kind !== "ai_record_broken" &&
@@ -864,6 +910,8 @@ function buildTrilingualEventHeading(kind) {
       return { color: 0x00c47a, title: "🥉 闯入榜单三甲 · Top 3 Podium Entry · TOP 3 진입" };
     case "battle_entry":
       return { color: 0x0044ff, title: "⚔️ 对抗模型入池 · Battle Contender Ready · 대결 모델 출전 등록" };
+    case "battle_entry_update":
+      return { color: 0x0044ff, title: "🛡️ 榜首成功卫冕 · #1 Crown Defended · 1위 타이틀 방어" };
     case "tier_challenger":
       return { color: 0x00c47a, title: "🏆 晋升王者段位 · Challenger Promoted · 챌린저 승급" };
     default:
@@ -955,6 +1003,13 @@ function buildTrilingualLines(ev) {
         `**한국어** · **${team}** 팀이 **${bKo}** 순수 AI 1위에 올랐습니다${prevLeader ? ` (이전 1위: **${prevLeader}**)` : ""}${timeSuffixKo}`,
       ];
     case "record_broken":
+      if (hasRating) {
+        return [
+          `**中文** · **${team}** 卫冕并刷新 **${bZh}** 榜首积分（#1 · ${dtTag}）${timeSuffixZh}`,
+          `**EN** · **${team}** defends **#1** and extends the top rating on **${bEn}** (${dtTag})${timeSuffixEn}`,
+          `**한국어** · **${team}** 팀이 **${bKo}** 1위(${dtTag})를 지키며 최고 레이팅을 경신했습니다${timeSuffixKo}`,
+        ];
+      }
       return [
         `**中文** · **${team}** 刷新 **${bZh}** 榜首纪录（#1 · ${tag}）${timeSuffixZh}`,
         `**EN** · **${team}** extends the **#1** record on **${bEn}** (${tag})${timeSuffixEn}`,
@@ -967,13 +1022,33 @@ function buildTrilingualLines(ev) {
         `**한국어** · **${team}** 팀이 **${bKo}** 순수 AI 1위 기록을 경신했습니다${timeSuffixKo}`,
       ];
     case "podium_entry":
+      if (hasRating) {
+        return [
+          `**中文** · **${team}** 闯入 **${bZh}** 第 **#${ev.rank}** 名（${tierLabels.zh} · ${dtTag}）${timeSuffixZh}`,
+          `**EN** · **${team}** enters the podium at **#${ev.rank}** on **${bEn}** (${tierLabels.en} · ${dtTag})${timeSuffixEn}`,
+          `**한국어** · **${team}** 팀이 **${bKo}** **#${ev.rank}**위(${tierLabels.ko} · ${dtTag})에 진입했습니다${timeSuffixKo}`,
+        ];
+      }
       return [
         `**中文** · **${team}** 闯入 **${bZh}** 第 **#${ev.rank}** 名（${tierLabels.zh} · ${tag}）${timeSuffixZh}`,
         `**EN** · **${team}** enters the podium at **#${ev.rank}** on **${bEn}** (${tierLabels.en} · ${tag})${timeSuffixEn}`,
         `**한국어** · **${team}** 팀이 **${bKo}** **#${ev.rank}**위(${tierLabels.ko} · ${tag})에 진입했습니다${timeSuffixKo}`,
       ];
+    case "battle_entry_update":
+      return [
+        `**中文** · **${team}** 在 **${bZh}** 新一轮对抗中卫冕榜首（#1 · ${dtTag}）${timeSuffixZh}`,
+        `**EN** · **${team}** defends **#1** in the latest **${bEn}** battle batch (${dtTag})${timeSuffixEn}`,
+        `**한국어** · **${team}** 팀이 **${bKo}** 최신 대결에서 1위(${dtTag})를 수성했습니다${timeSuffixKo}`,
+      ];
     case "tier_challenger":
     default:
+      if (hasRating) {
+        return [
+          `**中文** · **${team}** 晋升 **${bZh}** 王者段位（#${ev.rank} · ${dtTag}）${timeSuffixZh}`,
+          `**EN** · **${team}** promoted to **Challenger** on **${bEn}** (#${ev.rank} · ${dtTag})${timeSuffixEn}`,
+          `**한국어** · **${team}** 팀이 **${bKo}** **챌린저** 티어로 승급했습니다 (#${ev.rank} · ${dtTag})${timeSuffixKo}`,
+        ];
+      }
       return [
         `**中文** · **${team}** 晋升 **${bZh}** 王者段位（#${ev.rank} · ${tag}）${timeSuffixZh}`,
         `**EN** · **${team}** promoted to **Challenger** on **${bEn}** (#${ev.rank} · ${tag})${timeSuffixEn}`,

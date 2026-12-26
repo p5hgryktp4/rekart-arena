@@ -4,9 +4,11 @@ import {
 } from "../../../../WebClient/public/play/arena-appearance.js";
 import { assignLeaderboardTiers } from "../../../judge/tiers.mjs";
 import {
+  MAX_PUBLIC_HIGHLIGHTS,
   detectBattleBoardHighlight,
   detectBoardHighlight,
   leaderboardEntryKey,
+  loadPublicHighlights,
   normalizeDecisionStepDtMs,
   recordHighlightEvent,
 } from "../../record-events.mjs";
@@ -42,6 +44,7 @@ import {
   enqueueReplayRenderJobsD1,
   loadBattlePoolDocD1,
   loadLeaderboardDocD1,
+  loadPublicHighlightsD1,
   loadTeamsRegistryD1,
   recordHighlightEventD1,
 } from "../storage/d1-queries.mjs";
@@ -1128,4 +1131,99 @@ export async function publishBattleLeaderboardResults({
       : {}),
     ...(highlightPublished ? { highlight: highlightPublished } : {}),
   });
+}
+
+/**
+ * Idempotently backfill missing `first_benchmark` highlights for battle boards that already
+ * completed a multi-team (`>= 2` entrants) competitive battle without any settled highlight.
+ */
+export async function reconcileMissingBattleHighlights({
+  env,
+  ctx = null,
+  store = null,
+  seasonPhase = "phase0_prep",
+  boardFilter = null,
+  nowMs = Date.now(),
+}) {
+  const cleanPhase = String(seasonPhase || "phase0_prep").trim();
+  const primaryDb = getPrimaryD1(env);
+  const targetBoards = boardFilter ? [String(boardFilter).trim()] : [...BATTLE_BOARD_IDS];
+  const existingHighlights = primaryDb
+    ? await loadPublicHighlightsD1(primaryDb, cleanPhase, MAX_PUBLIC_HIGHLIGHTS)
+    : await loadPublicHighlights(store, cleanPhase, MAX_PUBLIC_HIGHLIGHTS);
+  const existingItems = Array.isArray(existingHighlights && existingHighlights.items)
+    ? existingHighlights.items
+    : [];
+
+  const boards = [];
+  let backfilledCount = 0;
+
+  for (const board of targetBoards) {
+    if (!BATTLE_BOARD_IDS.has(board)) {
+      boards.push({ board, status: "invalid_board" });
+      continue;
+    }
+    const lbKey = leaderboardStorageKey(cleanPhase, board, null);
+    const boardDoc = primaryDb
+      ? await loadLeaderboardDocD1(primaryDb, cleanPhase, board, null)
+      : await kvReadJson(store, lbKey);
+    const entries = Array.isArray(boardDoc && boardDoc.entries) ? boardDoc.entries : [];
+    if (entries.length < 2) {
+      boards.push({ board, status: "skipped", reason: "insufficient_entrants", count: entries.length });
+      continue;
+    }
+    const hasSettledHighlight = existingItems.some(
+      (it) => it && it.board === board && it.kind !== "battle_entry"
+    );
+    if (hasSettledHighlight) {
+      boards.push({ board, status: "already_recorded", count: entries.length });
+      continue;
+    }
+
+    const candidate = detectBattleBoardHighlight({
+      phase: cleanPhase,
+      board,
+      beforeEntries: [],
+      afterEntries: entries,
+      evaluatedAt: (boardDoc && boardDoc.updatedAt) || new Date(nowMs).toISOString(),
+      nowMs,
+    });
+    if (!candidate) {
+      boards.push({ board, status: "skipped", reason: "no_highlight_detected", count: entries.length });
+      continue;
+    }
+
+    if (primaryDb) {
+      const hlRes = await recordHighlightEventD1(primaryDb, cleanPhase, candidate, env, nowMs);
+      if (hlRes && hlRes.recorded) {
+        backfilledCount += 1;
+        existingItems.unshift(hlRes.event);
+        await scheduleKvFallbackMirror(env, ctx, (kv) =>
+          recordHighlightEvent(kv, cleanPhase, hlRes.event, nowMs)
+        );
+        boards.push({ board, status: "backfilled", count: entries.length, event: hlRes.event });
+      } else {
+        boards.push({ board, status: "suppressed", count: entries.length });
+      }
+    } else {
+      const hlRes = await recordHighlightEvent(store, cleanPhase, candidate, nowMs);
+      if (hlRes && hlRes.recorded) {
+        backfilledCount += 1;
+        existingItems.unshift(hlRes.event);
+        await scheduleD1ShadowSync(env, ctx, (db) =>
+          recordHighlightAndOutboxD1(db, { phase: cleanPhase, event: hlRes.event, nowMs })
+        );
+        boards.push({ board, status: "backfilled", count: entries.length, event: hlRes.event });
+      } else {
+        boards.push({ board, status: "suppressed", count: entries.length });
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    phase: cleanPhase,
+    backfilledCount,
+    boards,
+  };
 }
