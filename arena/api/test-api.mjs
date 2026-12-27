@@ -9051,6 +9051,133 @@ async function main() {
       for (let i = 25; i <= 28; i += 1) {
         assert.equal(activeTeamsSet.has(`team_${String(i).padStart(2, "0")}`), false, `slower relegation-zone defender ${i} displaced to reserve`);
       }
+
+      // G. Per-track step telemetry & Judge Anomaly persistence on `POST /v1/judge/submissions/:id/result`
+      const telSubId = "sub_20261227_telemetry_0001";
+      await capKv.put(
+        `meta:${telSubId}`,
+        JSON.stringify({
+          submissionId: telSubId,
+          blobId: telSubId,
+          board: "popular_tt",
+          phase: "phase1_live",
+          team: "rollerlau",
+          teamDisplay: "Rollerlau",
+          kartId: "whiteknightxun",
+          privacyMode: "standard",
+          payloadKind: "standard_zip",
+          status: "running",
+          runnerId: "mac-mini-runner",
+          receivedAt: "2026-12-27T11:32:37.000Z",
+        })
+      );
+      const telToken = await mintTeamApiToken({
+        team: "rollerlau",
+        secret: "tel_team_token_secret_1234567890",
+        expUnixSec: Math.floor(Date.now() / 1000) + 3600,
+      });
+      const telEnv = {
+        ...capEnv,
+        API_TOKEN_SIGNING_SECRET: "tel_team_token_secret_1234567890",
+      };
+      const telPostRes = await handleArenaApiRequest(
+        new Request(`https://api.arena.rekart.racing/v1/judge/submissions/${telSubId}/result`, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer cap_judge_secret_1234567890",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            passed: false,
+            finishTimeMs: null,
+            tasTag: "AI",
+            failureCode: "STEP_TIMEOUT",
+            failureReason: "Did not finish on china_R11: STEP_TIMEOUT",
+            runnerId: "mac-mini-runner",
+            metrics: { decisionStepDtMs: 16, samplerP99Ms: 0.167, e2eP99Ms: 0.218 },
+            judgeAnomaly: {
+              anomalous: true,
+              severity: "critical",
+              code: "SUSPECTED_HOST_CONTENTION_TIMEOUT",
+              summary: "Host contention STEP_TIMEOUT on sub_20261227_telemetry_0001",
+              ignoredExtraField: "dropped",
+            },
+            trackResults: [
+              {
+                trackId: "castle_R01",
+                finished: true,
+                finishTimeMs: 132896,
+                attempts: 2,
+                telemetry: {
+                  stepsCompleted: 8306,
+                  p99StepMs: 0.612,
+                  maxStepMs: 11.42,
+                  workerP99StepMs: 0.489,
+                  workerMaxStepMs: 10.12,
+                  hostStallRecovered: 1,
+                  maxHostOverrunMs: 68.45,
+                },
+              },
+              {
+                trackId: "china_R11",
+                finished: false,
+                finishTimeMs: null,
+                attempts: 2,
+                reason: "STEP_TIMEOUT",
+                telemetry: {
+                  stepsCompleted: 2943,
+                  p99StepMs: 0.59,
+                  maxStepMs: 14.2,
+                  workerP99StepMs: 0.47,
+                  workerMaxStepMs: 10.8,
+                  timeoutStepIndex: 2943,
+                  timeoutLimitMs: 60,
+                  timeoutHostElapsedMs: 134.25,
+                  timeoutHostOverrunMs: 74.25,
+                },
+              },
+            ],
+          }),
+        }),
+        telEnv,
+        Date.parse("2026-12-27T11:36:14.000Z")
+      );
+      assert.equal(telPostRes.status, 200);
+      const telGetRes = await handleArenaApiRequest(
+        new Request(`https://api.arena.rekart.racing/v1/submissions/${telSubId}`, {
+          headers: { Authorization: `Bearer ${telToken}` },
+        }),
+        telEnv,
+        Date.parse("2026-12-27T11:36:15.000Z")
+      );
+      assert.equal(telGetRes.status, 200);
+      const telSubDoc = await telGetRes.json();
+      assert.deepEqual(telSubDoc.submission.evaluation.judgeAnomaly, {
+        anomalous: true,
+        severity: "critical",
+        code: "SUSPECTED_HOST_CONTENTION_TIMEOUT",
+        summary: "Host contention STEP_TIMEOUT on sub_20261227_telemetry_0001",
+      });
+      assert.deepEqual(telSubDoc.submission.evaluation.trackResults[0].telemetry, {
+        stepsCompleted: 8306,
+        p99StepMs: 0.612,
+        maxStepMs: 11.42,
+        workerP99StepMs: 0.489,
+        workerMaxStepMs: 10.12,
+        hostStallRecovered: 1,
+        maxHostOverrunMs: 68.45,
+      });
+      assert.deepEqual(telSubDoc.submission.evaluation.trackResults[1].telemetry, {
+        stepsCompleted: 2943,
+        p99StepMs: 0.59,
+        maxStepMs: 14.2,
+        workerP99StepMs: 0.47,
+        workerMaxStepMs: 10.8,
+        timeoutStepIndex: 2943,
+        timeoutLimitMs: 60,
+        timeoutHostElapsedMs: 134.25,
+        timeoutHostOverrunMs: 74.25,
+      });
     }
 
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)

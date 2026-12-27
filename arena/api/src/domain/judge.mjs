@@ -22,6 +22,7 @@ import { sanitizeTeeAttestationSummary } from "./attestation.mjs";
 import { resolveTeamDisplaySlug } from "./auth-teams.mjs";
 import {
   normalizeTasTag,
+  sanitizeJudgeAnomaly,
   sanitizeTasTiming,
   sanitizeTrackResultsSummary,
   scoredTracksStorageKey,
@@ -509,6 +510,19 @@ export async function finalizeJudgeSubmissionResult({
     meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL
       ? sanitizeTeeAttestationSummary(body.teeAttestationSummary)
       : null;
+  const judgeAnomaly = sanitizeJudgeAnomaly(body.judgeAnomaly);
+  if (judgeAnomaly && judgeAnomaly.severity === "critical") {
+    console.error(
+      "[JUDGE_ANOMALY]",
+      JSON.stringify({
+        submissionId,
+        board: meta.board,
+        team: meta.team,
+        runnerId,
+        ...judgeAnomaly,
+      })
+    );
+  }
 
   const updatedMeta = {
     ...meta,
@@ -525,6 +539,7 @@ export async function finalizeJudgeSubmissionResult({
       runnerId,
       trackResults,
       ...(metrics ? { metrics } : {}),
+      ...(judgeAnomaly ? { judgeAnomaly } : {}),
       ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
     },
   };

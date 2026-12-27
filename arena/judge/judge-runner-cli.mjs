@@ -15,8 +15,8 @@
  *       * NEVER mounts `${REPO_ROOT}` (no `.git/config`, no `.rekart-arena.env`, no `arena/api`).
  *       * Mounts ONLY explicit read-only runtime subdirectories + read-only `/pack` + read-only `/in`.
  *       * Runs as unprivileged `--user 65532:65532` with `--network=none --cap-drop=ALL
- *         --security-opt=no-new-privileges --read-only --memory=2g --memory-swap=2g
- *         --ulimit core=0 --pids-limit=128 --entrypoint node`.
+ *         --security-opt=no-new-privileges --read-only --memory=4g --memory-swap=4g
+ *         --ulimit core=0 --pids-limit=256 --entrypoint node`.
  *       * Streams framed JSON result over stdout (eliminating host symlink file-read attacks)
  *         and force-removes the named container in `finally` on timeout.
  *
@@ -74,6 +74,194 @@ const SAFE_REPLAYS_URL_RX = /^\/v1\/judge\/submissions\/sub_[a-z0-9_-]{8,64}\/re
 const MAX_RESULT_JSON_BYTES = 256 * 1024;
 const RESULT_FRAME_START = "___REKART_JUDGE_RESULT_JSON_START___";
 const RESULT_FRAME_END = "___REKART_JUDGE_RESULT_JSON_END___";
+
+export const HARD_JUDGE_INFRA_FAILURE_CODES = Object.freeze(
+  new Set([
+    "CONTAINER_EVAL_FAILED",
+    "CONFIDENTIAL_CONTAINER_EVAL_FAILED",
+    "TRACK_OR_KART_LOAD_FAILED",
+    "TIME_TRIAL_RUNTIME_ERROR",
+    "EVALUATION_ERROR",
+    "PACKAGE_SHA_MISMATCH",
+    "PACKAGE_SHA_MISSING",
+    "decode",
+  ])
+);
+
+function isHardJudgeInfraFailureCode(code) {
+  if (!code) return false;
+  return HARD_JUDGE_INFRA_FAILURE_CODES.has(code) || String(code).startsWith("encode-status-");
+}
+
+/**
+ * Detect Judge infrastructure failures or host-contention false-kill anomalies
+ * without letting a deterministic competitor bug (`DNF`, `PREFLIGHT_VERIFY_FAILED`,
+ * or an intentional post-preflight infinite loop with normal host timer cadence)
+ * falsely trigger a critical CI failure.
+ */
+export function detectJudgeEvaluationAnomaly(job, evalResult) {
+  if (!evalResult || typeof evalResult !== "object") return null;
+  const subId = String((job && job.submissionId) || evalResult.submissionId || "unknown");
+  const board = String((job && job.board) || evalResult.board || "unknown");
+  const team = String((job && job.team) || evalResult.team || "unknown");
+  const failureCode = evalResult.passed ? null : String(evalResult.failureCode || "");
+  const trackResults = Array.isArray(evalResult.trackResults) ? evalResult.trackResults : [];
+  const metrics = evalResult.metrics && typeof evalResult.metrics === "object" ? evalResult.metrics : {};
+
+  if (!evalResult.passed && isHardJudgeInfraFailureCode(failureCode)) {
+    return {
+      anomalous: true,
+      severity: "critical",
+      code: "HARD_JUDGE_INFRA_FAILURE",
+      submissionId: subId,
+      board,
+      team,
+      failureCode,
+      summary: `Hard judge infrastructure failure (${failureCode}) on ${subId} (${team}, ${board}): ${String(evalResult.failureReason || "").slice(0, 180)}`,
+    };
+  }
+
+  if (!evalResult.passed && failureCode === "STEP_TIMEOUT") {
+    const timedOutTracks = trackResults.filter(
+      (tr) => tr && tr.finished === false && (!tr.reason || tr.reason === "STEP_TIMEOUT")
+    );
+    const hasHostOverrun = timedOutTracks.some((tr) => {
+      const t = tr.telemetry;
+      if (!t || typeof t !== "object") return false;
+      const overrun = Number(t.timeoutHostOverrunMs);
+      const workerTimeout = Number(t.timeoutWorkerMs);
+      return Number.isFinite(overrun) && overrun >= 12 && (!Number.isFinite(workerTimeout) || workerTimeout <= 45);
+    });
+    const hasNonDeterministicRetryPass = trackResults.some(
+      (tr) => tr && tr.finished === true && Number(tr.attempts) > 1
+    );
+    const hasHostStallRecovered = trackResults.some(
+      (tr) => tr && tr.telemetry && Number(tr.telemetry.hostStallRecovered) > 0
+    );
+    const e2eP99Ms = Number(metrics.e2eP99Ms);
+    const fastPreflight = Number.isFinite(e2eP99Ms) && e2eP99Ms > 0 && e2eP99Ms <= 10;
+    const provenSlowWorker = timedOutTracks.some((tr) => {
+      const t = tr.telemetry;
+      if (!t || typeof t !== "object") return false;
+      return Number(t.timeoutWorkerMs) > 45 || Number(t.workerMaxStepMs) > 45;
+    });
+
+    if (hasHostOverrun || hasNonDeterministicRetryPass || hasHostStallRecovered) {
+      const firstTimedOut = timedOutTracks[0] || null;
+      const t = (firstTimedOut && firstTimedOut.telemetry) || {};
+      return {
+        anomalous: true,
+        severity: "critical",
+        code: "SUSPECTED_HOST_CONTENTION_TIMEOUT",
+        submissionId: subId,
+        board,
+        team,
+        failureCode,
+        summary:
+          `Host contention STEP_TIMEOUT on ${subId} (${team}, ${board}, track=${(firstTimedOut && firstTimedOut.trackId) || "?"}` +
+          `, step=${t.timeoutStepIndex ?? "?"}, hostElapsedMs=${t.timeoutHostElapsedMs ?? "?"}, hostOverrunMs=${t.timeoutHostOverrunMs ?? "?"}` +
+          `, workerMaxMs=${t.workerMaxStepMs ?? "?"}, preflightE2eP99Ms=${Number.isFinite(e2eP99Ms) ? e2eP99Ms : "?"})`,
+      };
+    }
+
+    if (fastPreflight && !provenSlowWorker) {
+      const firstTimedOut = timedOutTracks[0] || null;
+      const t = (firstTimedOut && firstTimedOut.telemetry) || {};
+      return {
+        anomalous: false,
+        severity: "warning",
+        code: "FAST_PREFLIGHT_RUNTIME_STEP_TIMEOUT",
+        submissionId: subId,
+        board,
+        team,
+        failureCode,
+        summary:
+          `Fast-preflight model (e2eP99Ms=${e2eP99Ms}) hit runtime STEP_TIMEOUT on ${subId} (${team}, ${board}` +
+          `, track=${(firstTimedOut && firstTimedOut.trackId) || "?"}, step=${t.timeoutStepIndex ?? "?"}, hostOverrunMs=${t.timeoutHostOverrunMs ?? 0})`,
+      };
+    }
+  }
+
+  if (evalResult.passed) {
+    const recoveredTracks = trackResults.filter(
+      (tr) =>
+        tr &&
+        ((tr.telemetry && Number(tr.telemetry.hostStallRecovered) > 0) || Number(tr.attempts) > 1)
+    );
+    if (recoveredTracks.length > 0) {
+      const totalRecovered = recoveredTracks.reduce(
+        (acc, tr) => acc + (Number(tr.telemetry && tr.telemetry.hostStallRecovered) || 0),
+        0
+      );
+      return {
+        anomalous: false,
+        severity: "warning",
+        code: "HOST_STALL_RECOVERED",
+        submissionId: subId,
+        board,
+        team,
+        summary: `Recovered transient host stall on ${subId} (${team}, ${board}): tracks=${recoveredTracks.map((t) => t.trackId).join(",")}, hostStallRecovered=${totalRecovered}`,
+      };
+    }
+  }
+
+  return null;
+}
+
+function resolveLocalOpsAlertWebhookUrl() {
+  const explicit = String(process.env.REKART_JUDGE_ALERT_WEBHOOK_URL || "").trim();
+  if (explicit) return explicit;
+  try {
+    const cfgPath = path.join(os.homedir(), ".config", "imessage-webhook", "config.json");
+    if (!fs.existsSync(cfgPath)) return null;
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    const bind = String((cfg && cfg.bind) || "127.0.0.1").trim();
+    const port = Number(cfg && cfg.port) || 8787;
+    const secret = String((cfg && cfg.path_secret) || "").trim();
+    if (!secret || (bind !== "127.0.0.1" && bind !== "localhost")) return null;
+    return `http://127.0.0.1:${port}/send/${encodeURIComponent(secret)}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function emitJudgeAnomalyAlert(
+  anomaly,
+  { sendLocalWebhook = false, alertWebhookUrl = null, fetchImpl = globalThis.fetch } = {}
+) {
+  if (!anomaly || typeof anomaly !== "object") return { logged: false, webhookSent: false };
+  const ghCmd = anomaly.severity === "critical" ? "error" : "warning";
+  const cleanSummary = String(anomaly.summary || anomaly.code || "Judge anomaly").replace(/[\r\n]+/g, " ");
+  console.error(`[JUDGE_ANOMALY] ${JSON.stringify(anomaly)}`);
+  console.error(`::${ghCmd} title=ReKart Judge (${anomaly.code || "ANOMALY"})::${cleanSummary}`);
+
+  const shouldNotifyWebhook =
+    (Boolean(alertWebhookUrl) || Boolean(sendLocalWebhook)) &&
+    (anomaly.severity === "critical" || anomaly.code === "FAST_PREFLIGHT_RUNTIME_STEP_TIMEOUT");
+  if (!shouldNotifyWebhook || typeof fetchImpl !== "function") {
+    return { logged: true, webhookSent: false };
+  }
+  const targetUrl = String(alertWebhookUrl || resolveLocalOpsAlertWebhookUrl() || "").trim();
+  if (!targetUrl) {
+    return { logged: true, webhookSent: false };
+  }
+  try {
+    const text = `[ReKart Judge][${String(anomaly.severity || "alert").toUpperCase()}] ${cleanSummary}`;
+    const init = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, content: text }),
+    };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      init.signal = AbortSignal.timeout(4000);
+    }
+    const res = await fetchImpl(targetUrl, init);
+    return { logged: true, webhookSent: Boolean(res && res.ok) };
+  } catch {
+    // Never log webhook URL (may contain path_secret) or block evaluation reporting.
+    return { logged: true, webhookSent: false };
+  }
+}
 
 // Explicit non-secret read-only subdirectories mounted into air-gapped Docker container.
 // NEVER mounts REPO_ROOT, `.git`, dotfiles, `.rekart-arena.env`, or `arena/api`.
@@ -448,6 +636,7 @@ export async function evaluateLocalStandardJob({
       ? Number(tr.rawResult.attempts)
       : attemptsPerTrack,
     ...(tr.reason ? { reason: String(tr.reason).slice(0, 160) } : {}),
+    ...(tr.rawResult && tr.rawResult.telemetry ? { telemetry: tr.rawResult.telemetry } : {}),
   }));
 
   const tasTiming =
@@ -494,6 +683,15 @@ export async function evaluateLocalStandardJob({
     trackResults,
     metrics,
   };
+  const anomaly = detectJudgeEvaluationAnomaly(job, evalOut);
+  if (anomaly) {
+    evalOut.judgeAnomaly = {
+      anomalous: Boolean(anomaly.anomalous),
+      severity: anomaly.severity,
+      code: anomaly.code,
+      summary: anomaly.summary,
+    };
+  }
   const packedReplays = passed && exportSubmissionReplays
     ? packJudgeTrackReplays(ttRes.trackReplays || [])
     : [];
@@ -527,6 +725,7 @@ function validateParsedEvalResult(raw, runnerId) {
     runnerId,
     trackResults: Array.isArray(raw.trackResults) ? raw.trackResults.slice(0, 160) : [],
     ...(raw.metrics && typeof raw.metrics === "object" ? { metrics: raw.metrics } : {}),
+    ...(raw.judgeAnomaly && typeof raw.judgeAnomaly === "object" ? { judgeAnomaly: raw.judgeAnomaly } : {}),
   };
 }
 
@@ -571,7 +770,7 @@ function runInAirGappedDocker({
   attemptsPerTrack = OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
   concurrency = 4,
   maxSteps = DEFAULT_OFFICIAL_MAX_STEPS,
-  memoryLimit = "2g",
+  memoryLimit = "4g",
   cpusLimit = "4",
   timeoutMs = 12 * 60 * 1000,
   runnerId = "standard-runner",
@@ -599,7 +798,7 @@ function runInAirGappedDocker({
     "--cpus",
     String(cpusLimit),
     "--pids-limit",
-    "128",
+    "256",
     "--ulimit",
     "core=0",
     "--entrypoint",
@@ -733,6 +932,8 @@ export async function runJudgeWorkerCycle({
   containerTimeoutMs = 12 * 60 * 1000,
   dockerImage = null,
   dockerBin = "docker",
+  sendLocalAlertWebhook = false,
+  alertWebhookUrl = null,
   fetchImpl = globalThis.fetch,
 } = {}) {
   const base = String(endpoint || "").trim().replace(/\/+$/, "");
@@ -753,6 +954,7 @@ export async function runJudgeWorkerCycle({
   };
 
   const processed = [];
+  const anomalies = [];
 
   for (let i = 0; i < maxJobs; i += 1) {
     const claimRes = await fetchImpl(`${base}/v1/judge/claim`, {
@@ -936,6 +1138,27 @@ export async function runJudgeWorkerCycle({
         });
       }
 
+      const detectedAnomaly = detectJudgeEvaluationAnomaly(job, evalResult);
+      if (detectedAnomaly) {
+        if (!evalResult.judgeAnomaly) {
+          evalResult = {
+            ...evalResult,
+            judgeAnomaly: {
+              anomalous: Boolean(detectedAnomaly.anomalous),
+              severity: detectedAnomaly.severity,
+              code: detectedAnomaly.code,
+              summary: detectedAnomaly.summary,
+            },
+          };
+        }
+        anomalies.push(detectedAnomaly);
+        await emitJudgeAnomalyAlert(detectedAnomaly, {
+          sendLocalWebhook: sendLocalAlertWebhook,
+          alertWebhookUrl,
+          fetchImpl,
+        });
+      }
+
       let replayArtifacts = [];
       const packedReplays = Array.isArray(evalResult._packedReplays) ? evalResult._packedReplays : [];
       if (evalResult.passed && job.replaysUrl && packedReplays.length > 0) {
@@ -974,6 +1197,7 @@ export async function runJudgeWorkerCycle({
         finishTimeMs: evalResult.finishTimeMs,
         tasTag: evalResult.tasTag,
         failureCode: evalResult.failureCode || null,
+        ...(evalResult.judgeAnomaly ? { judgeAnomaly: evalResult.judgeAnomaly } : {}),
         leaderboard: postBody && postBody.leaderboard ? postBody.leaderboard : null,
       });
     } finally {
@@ -981,7 +1205,7 @@ export async function runJudgeWorkerCycle({
     }
   }
 
-  return { ok: true, processedCount: processed.length, processed };
+  return { ok: true, processedCount: processed.length, processed, anomalies };
 }
 
 function parseCliArgs(argv) {
@@ -1121,6 +1345,7 @@ async function main() {
       boards: args.boards,
       dockerImage: args.dockerImage,
       dockerBin: args.dockerBin,
+      sendLocalAlertWebhook: true,
     });
     if (args.json) {
       console.log(JSON.stringify(res, null, 2));
@@ -1131,6 +1356,9 @@ async function main() {
           `  - ${item.submissionId} team=${item.team} board=${item.board} passed=${item.passed} timeMs=${item.finishTimeMs ?? "-"} tas=${item.tasTag} rank=${item.leaderboard?.rank ?? "-"}`
         );
       }
+    }
+    if (Array.isArray(res.anomalies) && res.anomalies.some((a) => a && a.severity === "critical")) {
+      process.exitCode = 2;
     }
     return;
   }
@@ -1160,6 +1388,7 @@ async function main() {
         boards: args.boards,
         dockerImage: args.dockerImage,
         dockerBin: args.dockerBin,
+        sendLocalAlertWebhook: true,
       });
       if (res.processedCount > 0) {
         console.log(`[judge-runner] processed ${res.processedCount} job(s)`);

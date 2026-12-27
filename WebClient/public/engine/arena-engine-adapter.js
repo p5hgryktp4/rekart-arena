@@ -417,6 +417,14 @@ export function decodeArenaInputMaskToRekartPhys(mask7Bit, { finished = false, m
  * Normalize and validate a canonical Z-up `PublicFrameState` emitted by any Arena engine.
  * Orientation is canonical `[w, x, y, z]` (identity `[1, 0, 0, 0]`).
  */
+const F32_MAX_FINITE = 3.4028234663852886e38;
+
+function sanitizeJsonGaugePending(value) {
+  const n = Number(value);
+  if (n === Infinity) return F32_MAX_FINITE;
+  return Number.isFinite(n) ? n : 0;
+}
+
 export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } = {}) {
   assertSupportedArenaEngineId(engineId);
   const src = raw && typeof raw === "object" ? raw : {};
@@ -454,9 +462,9 @@ export function normalizePublicFrameState(raw, { engineId, engineSha256 = "" } =
     grounded: Boolean(src.grounded),
     drifting: Boolean(src.drifting),
     driftSlipActive: src.driftSlipActive !== undefined ? Boolean(src.driftSlipActive) : Boolean(src.drifting),
-    driftGauge: Number(src.driftGauge) || 0,
-    driftGaugeCommitted: Number(src.driftGaugeCommitted) || 0,
-    driftGaugePending: Number(src.driftGaugePending) || 0,
+    driftGauge: Number.isFinite(Number(src.driftGauge)) ? Number(src.driftGauge) : 0,
+    driftGaugeCommitted: Number.isFinite(Number(src.driftGaugeCommitted)) ? Number(src.driftGaugeCommitted) : 0,
+    driftGaugePending: sanitizeJsonGaugePending(src.driftGaugePending),
     nitroSlots: Number(src.nitroSlots) || 0,
     boostActive: Boolean(src.boostActive),
     boostRemainingMs: Number(src.boostRemainingMs) || 0,
@@ -536,9 +544,9 @@ function formatFastPublicFrame(raw, resolvedSha) {
     grounded: raw.grounded,
     drifting: raw.drifting,
     driftSlipActive: raw.driftSlipActive !== undefined ? raw.driftSlipActive : raw.drifting,
-    driftGauge: raw.driftGauge,
-    driftGaugeCommitted: Number(raw.driftGaugeCommitted) || 0,
-    driftGaugePending: Number(raw.driftGaugePending) || 0,
+    driftGauge: Number.isFinite(Number(raw.driftGauge)) ? Number(raw.driftGauge) : 0,
+    driftGaugeCommitted: Number.isFinite(Number(raw.driftGaugeCommitted)) ? Number(raw.driftGaugeCommitted) : 0,
+    driftGaugePending: sanitizeJsonGaugePending(raw.driftGaugePending),
     nitroSlots: raw.nitroSlots,
     boostActive: raw.boostActive,
     boostRemainingMs: raw.boostRemainingMs,
@@ -588,7 +596,9 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
   if (Number.isFinite(Number(s.boostGauge))) {
     driftGauge = Number(s.boostGauge);
   } else if (telem && Number(telem.gaugeCap) > 0) {
-    driftGauge = (Number(telem.gaugeCommitted) + Number(telem.gaugePending)) / Number(telem.gaugeCap);
+    const cap = Number(telem.gaugeCap);
+    const sum = (Number(telem.gaugeCommitted) || 0) + (Number(telem.gaugePending) || 0);
+    driftGauge = Math.min(cap, Number.isFinite(sum) ? sum : (sum === Infinity ? cap : 0));
   }
 
   let nitroSlots = 0;
@@ -648,9 +658,9 @@ function mapRekartPhysSnapshotToPublicFrame(backend, { engineSha256, stepDtMs })
   const driftGaugeCommitted = !liveStepCleared && telem && Number.isFinite(Number(telem.gaugeCommitted))
     ? Number(telem.gaugeCommitted)
     : (Number.isFinite(Number(s.boostGaugeCommitted)) ? Number(s.boostGaugeCommitted) : 0);
-  const driftGaugePending = !liveStepCleared && telem && Number.isFinite(Number(telem.gaugePending))
-    ? Number(telem.gaugePending)
-    : (Number.isFinite(Number(s.gaugePending)) ? Number(s.gaugePending) : 0);
+  const driftGaugePending = !liveStepCleared && telem && (Number.isFinite(Number(telem.gaugePending)) || Number(telem.gaugePending) === Infinity)
+    ? sanitizeJsonGaugePending(telem.gaugePending)
+    : sanitizeJsonGaugePending(s.gaugePending);
   const exceedGauge = telem && Number.isFinite(Number(telem.exceedGauge))
     ? Number(telem.exceedGauge)
     : (Number.isFinite(Number(s.exceedGauge)) ? Number(s.exceedGauge) : 0);

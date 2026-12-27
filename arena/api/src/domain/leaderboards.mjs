@@ -371,18 +371,64 @@ export function normalizeTasTag(raw) {
   return s === "TAS" ? "TAS" : "AI";
 }
 
+export function sanitizeTrackTelemetry(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  const intKeys = ["stepsCompleted", "hostStallRecovered", "timeoutStepIndex"];
+  const floatKeys = [
+    "p99StepMs",
+    "maxStepMs",
+    "workerP99StepMs",
+    "workerMaxStepMs",
+    "maxHostOverrunMs",
+    "timeoutLimitMs",
+    "timeoutHostElapsedMs",
+    "timeoutHostOverrunMs",
+    "timeoutWorkerMs",
+  ];
+  for (const k of intKeys) {
+    if (raw[k] !== undefined && raw[k] !== null && Number.isFinite(Number(raw[k])) && Number(raw[k]) >= 0) {
+      out[k] = Math.trunc(Number(raw[k]));
+    }
+  }
+  for (const k of floatKeys) {
+    if (raw[k] !== undefined && raw[k] !== null && Number.isFinite(Number(raw[k])) && Number(raw[k]) >= 0) {
+      out[k] = Math.round(Number(raw[k]) * 1000) / 1000;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function sanitizeJudgeAnomaly(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const severity = raw.severity === "critical" ? "critical" : raw.severity === "warning" ? "warning" : null;
+  const code = typeof raw.code === "string" ? raw.code.trim().slice(0, 80) : "";
+  const summary = typeof raw.summary === "string" ? raw.summary.trim().slice(0, 280) : "";
+  if (!severity || !code) return null;
+  return {
+    anomalous: severity === "critical",
+    severity,
+    code,
+    ...(summary ? { summary } : {}),
+  };
+}
+
 export function sanitizeTrackResultsSummary(raw) {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 160).map((item) => ({
-    trackId: String((item && item.trackId) || "").slice(0, 64),
-    finished: Boolean(item && item.finished === true),
-    finishTimeMs:
-      item && item.finished === true && Number.isFinite(Number(item.finishTimeMs)) && Number(item.finishTimeMs) > 0
-        ? Math.round(Number(item.finishTimeMs))
-        : null,
-    attempts: Number.isFinite(Number(item && item.attempts)) ? Math.max(0, Math.trunc(Number(item.attempts))) : null,
-    ...(item && item.reason ? { reason: String(item.reason).slice(0, 160) } : {}),
-  }));
+  return raw.slice(0, 160).map((item) => {
+    const telemetry = item && item.telemetry ? sanitizeTrackTelemetry(item.telemetry) : null;
+    return {
+      trackId: String((item && item.trackId) || "").slice(0, 64),
+      finished: Boolean(item && item.finished === true),
+      finishTimeMs:
+        item && item.finished === true && Number.isFinite(Number(item.finishTimeMs)) && Number(item.finishTimeMs) > 0
+          ? Math.round(Number(item.finishTimeMs))
+          : null,
+      attempts: Number.isFinite(Number(item && item.attempts)) ? Math.max(0, Math.trunc(Number(item.attempts))) : null,
+      ...(item && item.reason ? { reason: String(item.reason).slice(0, 160) } : {}),
+      ...(telemetry ? { telemetry } : {}),
+    };
+  });
 }
 
 export function sanitizeTasTiming(raw) {

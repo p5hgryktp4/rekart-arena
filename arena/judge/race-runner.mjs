@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { Worker as NodeWorker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 import {
   ARENA_CONTROL_BITS,
@@ -1108,6 +1109,7 @@ async function createConfiguredCarEngine({
         ktkzBytes: track.ktkzBytes,
         sidecarBytes: track.sidecarBytes,
         railBlobBytes: track.railBlobBytes || null,
+        ...(track.railGraph !== undefined ? { railGraph: track.railGraph } : {}),
         obsData: track.obsData || null,
         transform: track.transform || null,
         movableTrackMeshes: track.movableTrackMeshes || null,
@@ -2918,6 +2920,182 @@ export async function runTasReplayTrack({
   }
 }
 
+/**
+ * Serialize a track object for `node:worker_threads` `postMessage` while
+ * explicitly carrying the two non-enumerable properties that V8 Structured Clone
+ * would otherwise drop:
+ *   1. `startPose.groundSnapCoursePlane === true` (`rekart-phys-backend.js:1079`)
+ *   2. `railBlobBytes.railGraph` (`rekart-phys-track.js:343`)
+ */
+export function serializeTrackForWorkerThread(obj) {
+  if (!obj || typeof obj !== "object") return obj;
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "function") continue;
+    out[k] = v;
+  }
+  if (obj.startPose && obj.startPose.groundSnapCoursePlane === true) {
+    out._startPoseGroundSnapCoursePlane = true;
+  }
+  if (
+    obj.staticGeometry &&
+    obj.staticGeometry.startPose &&
+    obj.staticGeometry.startPose.groundSnapCoursePlane === true
+  ) {
+    out._staticStartPoseGroundSnapCoursePlane = true;
+  }
+  const railGraph =
+    obj.railGraph !== undefined
+      ? obj.railGraph
+      : (obj.railBlobBytes && obj.railBlobBytes.railGraph !== undefined
+          ? obj.railBlobBytes.railGraph
+          : undefined);
+  if (railGraph !== undefined) {
+    out._railBlobGraph = railGraph;
+  }
+  return out;
+}
+
+export function rehydrateTrackFromWorkerThread(obj) {
+  if (!obj || typeof obj !== "object") return obj;
+  if (obj._startPoseGroundSnapCoursePlane === true && obj.startPose && typeof obj.startPose === "object") {
+    Object.defineProperty(obj.startPose, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  if (
+    obj._staticStartPoseGroundSnapCoursePlane === true &&
+    obj.staticGeometry &&
+    obj.staticGeometry.startPose &&
+    typeof obj.staticGeometry.startPose === "object"
+  ) {
+    Object.defineProperty(obj.staticGeometry.startPose, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, "_railBlobGraph")) {
+    const rg = obj._railBlobGraph;
+    if (obj.railBlobBytes && typeof obj.railBlobBytes === "object") {
+      try {
+        Object.defineProperty(obj.railBlobBytes, "railGraph", {
+          value: rg,
+          enumerable: false,
+          configurable: true,
+          writable: false,
+        });
+      } catch {
+        // Fallback: `createConfiguredCarEngine` also forwards `track.railGraph` if needed.
+        obj.railGraph = rg;
+      }
+    }
+  }
+  delete obj._startPoseGroundSnapCoursePlane;
+  delete obj._staticStartPoseGroundSnapCoursePlane;
+  delete obj._railBlobGraph;
+  return obj;
+}
+
+function createTtTrackWorkerPool(poolSize) {
+  const size = Math.max(1, Math.trunc(Number(poolSize) || 1));
+  const workerUrl = new URL(import.meta.url);
+  const slots = [];
+  const idle = [];
+  const waitQueue = [];
+  let nextReqId = 1;
+  let closed = false;
+
+  function pumpQueue() {
+    while (!closed && idle.length > 0 && waitQueue.length > 0) {
+      const slot = idle.shift();
+      const task = waitQueue.shift();
+      slot.busy = task;
+      try {
+        slot.worker.postMessage({
+          type: "run_match",
+          reqId: task.reqId,
+          matchOpts: task.matchOpts,
+        });
+      } catch (err) {
+        slot.busy = null;
+        idle.push(slot);
+        task.reject(err);
+      }
+    }
+  }
+
+  for (let i = 0; i < size; i += 1) {
+    const worker = new NodeWorker(workerUrl, {
+      execArgv: [],
+      workerData: { rekartRole: "tt-track-worker", slotId: i },
+    });
+    const slot = { worker, busy: null };
+    worker.on("message", (msg) => {
+      if (!msg || msg.type !== "match_result" || !slot.busy || msg.reqId !== slot.busy.reqId) {
+        return;
+      }
+      const doneTask = slot.busy;
+      slot.busy = null;
+      if (!closed) {
+        idle.push(slot);
+        pumpQueue();
+      }
+      if (msg.ok) {
+        doneTask.resolve(msg.result);
+      } else {
+        const err = new Error(String((msg.error && msg.error.message) || "TT worker match failed"));
+        if (msg.error && msg.error.code) err.code = msg.error.code;
+        doneTask.reject(err);
+      }
+    });
+    worker.on("error", (err) => {
+      const active = slot.busy;
+      slot.busy = null;
+      if (active) active.reject(err);
+    });
+    worker.on("exit", (code) => {
+      const active = slot.busy;
+      slot.busy = null;
+      if (active && !closed) {
+        active.reject(new Error(`TT track worker exited unexpectedly with code ${code}`));
+      }
+    });
+    slots.push(slot);
+    idle.push(slot);
+  }
+
+  return {
+    runMatch(matchOpts) {
+      if (closed) {
+        return Promise.reject(new Error("TT track worker pool is closed"));
+      }
+      const safeOpts = {
+        ...matchOpts,
+        track: serializeTrackForWorkerThread(matchOpts.track),
+        ...(matchOpts.mirroredTrack
+          ? { mirroredTrack: serializeTrackForWorkerThread(matchOpts.mirroredTrack) }
+          : {}),
+      };
+      return new Promise((resolve, reject) => {
+        waitQueue.push({ reqId: nextReqId++, matchOpts: safeOpts, resolve, reject });
+        pumpQueue();
+      });
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      while (waitQueue.length > 0) {
+        const pending = waitQueue.shift();
+        pending.reject(new Error("TT track worker pool closed"));
+      }
+      await Promise.allSettled(slots.map((s) => s.worker.terminate()));
+    },
+  };
+}
+
 export const OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK = 1;
 
 export async function runTimeTrialEvent({
@@ -3211,7 +3389,6 @@ export async function runTimeTrialEvent({
   const cleanStepTimeoutRetryLimit = Number.isFinite(Number(stepTimeoutRetryLimit))
     ? Math.max(0, Math.min(3, Math.trunc(Number(stepTimeoutRetryLimit))))
     : 1;
-  const executeMatch = typeof runMatchImpl === "function" ? runMatchImpl : runBattleMatch;
   const cleanConcurrency = Math.max(1, Math.trunc(Number(concurrency) || 1));
   // Split total concurrency cleanly across tracks and per-track attempts:
   // single-track runs fan out across attempts (if attemptsPerTrack > 1); multi-track pools fan out across tracks.
@@ -3220,6 +3397,29 @@ export async function runTimeTrialEvent({
     1,
     Math.min(cleanAttempts, Math.floor(cleanConcurrency / Math.max(1, trackConcurrency)))
   );
+  // Isolate concurrent track evaluations across dedicated `node:worker_threads` V8 isolates/event loops
+  // so synchronous WASM track mesh loading, BVH builds, and `.ksv`/`.ksvx` replay serialization on a
+  // finishing track NEVER block sibling tracks' 60 ms `setTimeout` timers on the parent event loop.
+  const racerHasClosure = Boolean(
+    racer &&
+      typeof racer === "object" &&
+      (typeof racer.policyFn === "function" || (racer.botSpec && typeof racer.botSpec.fn === "function"))
+  );
+  const useIsolatedTrackThreads =
+    typeof runMatchImpl !== "function" &&
+    !kartsimModule &&
+    !racerHasClosure &&
+    cleanConcurrency > 1 &&
+    (tracks.length > 1 || cleanAttempts > 1);
+  const ttWorkerPool = useIsolatedTrackThreads
+    ? createTtTrackWorkerPool(Math.min(cleanConcurrency, Math.max(trackConcurrency, cleanAttempts)))
+    : null;
+  const executeMatch =
+    typeof runMatchImpl === "function"
+      ? runMatchImpl
+      : ttWorkerPool
+        ? (opts) => ttWorkerPool.runMatch(opts)
+        : runBattleMatch;
 
   const leaderboardId = resolveArenaLeaderboardId(engineId, boardKey);
   const declaredTas = resolveRacerDeclaredTas(racer);
@@ -3233,7 +3433,9 @@ export async function runTimeTrialEvent({
   let firstTrackMaxSteps = maxSteps;
   let firstNominalDiag = null;
 
-  const scheduleResult = await runFailFastTimeTrial({
+  let scheduleResult;
+  try {
+    scheduleResult = await runFailFastTimeTrial({
     tracks,
     concurrency: trackConcurrency,
     async evaluateTrack(track, orderIdx, schedCtx = null) {
@@ -3375,6 +3577,42 @@ export async function runTimeTrialEvent({
       }
 
       const totalAttemptsExecuted = cleanAttempts + retriesUsed;
+      const diagStats = (bestDiag && bestDiag.stats) || null;
+      const violDetails = (bestDiag && bestDiag.violation && bestDiag.violation.details) || null;
+      const telemetry = diagStats
+        ? {
+            stepsCompleted: Number(diagStats.stepsCompleted) || 0,
+            p99StepMs: Number(diagStats.p99StepMs) || 0,
+            maxStepMs: Number(diagStats.maxStepMs) || 0,
+            ...(Number.isFinite(Number(diagStats.workerP99StepMs))
+              ? { workerP99StepMs: Number(diagStats.workerP99StepMs) }
+              : {}),
+            ...(Number.isFinite(Number(diagStats.workerMaxStepMs))
+              ? { workerMaxStepMs: Number(diagStats.workerMaxStepMs) }
+              : {}),
+            ...(Number(diagStats.hostStallRecovered) > 0
+              ? { hostStallRecovered: Number(diagStats.hostStallRecovered) }
+              : {}),
+            ...(Number(diagStats.maxHostOverrunMs) > 0
+              ? { maxHostOverrunMs: Number(diagStats.maxHostOverrunMs) }
+              : {}),
+            ...(violDetails && Number.isInteger(violDetails.stepIndex)
+              ? { timeoutStepIndex: violDetails.stepIndex }
+              : {}),
+            ...(violDetails && Number.isFinite(Number(violDetails.timeoutMs))
+              ? { timeoutLimitMs: Number(violDetails.timeoutMs) }
+              : {}),
+            ...(violDetails && Number.isFinite(Number(violDetails.hostElapsedMs))
+              ? { timeoutHostElapsedMs: Number(violDetails.hostElapsedMs) }
+              : {}),
+            ...(violDetails && Number.isFinite(Number(violDetails.hostOverrunMs))
+              ? { timeoutHostOverrunMs: Number(violDetails.hostOverrunMs) }
+              : {}),
+            ...(violDetails && Number.isFinite(Number(violDetails.workerMs))
+              ? { timeoutWorkerMs: Number(violDetails.workerMs) }
+              : {}),
+          }
+        : null;
       return {
         finished: bestFinishMs !== null,
         dnf: bestFinishMs === null,
@@ -3382,6 +3620,7 @@ export async function runTimeTrialEvent({
         attempts: totalAttemptsExecuted,
         reason: bestDiag && bestDiag.violation ? bestDiag.violation.code : (bestFinishMs === null ? "DNF" : null),
         distanceMeters: bestRow ? bestRow.distanceMeters : 0,
+        ...(telemetry ? { telemetry } : {}),
         _meta: {
           trackId,
           track,
@@ -3400,6 +3639,11 @@ export async function runTimeTrialEvent({
       };
     },
   });
+  } finally {
+    if (ttWorkerPool) {
+      await ttWorkerPool.close();
+    }
+  }
 
   // Assemble finishTimesMs, attemptSummaries, and winning replays strictly in deterministic
   // schedule order so concurrency > 1 produces bit-identical egress to concurrency === 1.
@@ -3710,4 +3954,33 @@ export async function runBattleRotationSeries({
     finalRatings: { ...ratingsByTeam },
     rounds,
   };
+}
+
+if (!isMainThread && workerData && workerData.rekartRole === "tt-track-worker" && parentPort) {
+  parentPort.on("message", async (msg) => {
+    if (!msg || msg.type !== "run_match") return;
+    try {
+      const matchOpts = msg.matchOpts && typeof msg.matchOpts === "object"
+        ? {
+            ...msg.matchOpts,
+            ...(msg.matchOpts.track ? { track: rehydrateTrackFromWorkerThread(msg.matchOpts.track) } : {}),
+            ...(msg.matchOpts.mirroredTrack
+              ? { mirroredTrack: rehydrateTrackFromWorkerThread(msg.matchOpts.mirroredTrack) }
+              : {}),
+          }
+        : msg.matchOpts;
+      const res = await runBattleMatch(matchOpts);
+      parentPort.postMessage({ type: "match_result", reqId: msg.reqId, ok: true, result: res });
+    } catch (err) {
+      parentPort.postMessage({
+        type: "match_result",
+        reqId: msg.reqId,
+        ok: false,
+        error: {
+          message: String((err && err.message) || err),
+          code: (err && err.code) || null,
+        },
+      });
+    }
+  });
 }

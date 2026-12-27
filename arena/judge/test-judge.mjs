@@ -125,16 +125,20 @@ import {
   mapNativeDynamicWorldToWebMirrored,
   mapNativeOpponentsToWebMirrored,
   mapNativePublicFrameToWebMirrored,
+  rehydrateTrackFromWorkerThread,
   runBattleMatch,
   runBattleRotationSeries,
   runTasReplayTrack,
   runTimeTrialEvent,
+  serializeTrackForWorkerThread,
   sortTracksHardestFirst,
   swapControlMaskLeftRight,
   updatePlackettLuceRatings,
 } from "./race-runner.mjs";
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
 import {
+  detectJudgeEvaluationAnomaly,
+  emitJudgeAnomalyAlert,
   evaluateLocalStandardJob,
   resolveBoardTrackIds,
   runJudgeWorkerCycle,
@@ -6710,6 +6714,35 @@ export function sample(frame, queries) {
     const mirroredHints = readSubmissionManifestHints(webMirroredZip);
     assert.strictEqual(mirroredHints.coordinateFrame, "web-mirrored");
 
+    // Verify `serializeTrackForWorkerThread` + V8 structured clone + `rehydrateTrackFromWorkerThread`
+    // preserve non-enumerable `startPose.groundSnapCoursePlane === true` and `railBlobBytes.railGraph`
+    const v8Mod = await import("node:v8");
+    const clonedByoaTrack = rehydrateTrackFromWorkerThread(
+      v8Mod.default.deserialize(v8Mod.default.serialize(serializeTrackForWorkerThread(mirroredTrack)))
+    );
+    assert.strictEqual(
+      clonedByoaTrack.startPose.groundSnapCoursePlane,
+      mirroredTrack.startPose.groundSnapCoursePlane,
+      "worker_threads track clone must preserve startPose.groundSnapCoursePlane"
+    );
+    if (mirroredTrack.startPose.groundSnapCoursePlane === true) {
+      assert.strictEqual(
+        Object.getOwnPropertyDescriptor(clonedByoaTrack.startPose, "groundSnapCoursePlane").enumerable,
+        false
+      );
+    }
+    assert.deepStrictEqual(
+      clonedByoaTrack.railBlobBytes && clonedByoaTrack.railBlobBytes.railGraph,
+      mirroredTrack.railBlobBytes && mirroredTrack.railBlobBytes.railGraph,
+      "worker_threads track clone must preserve non-enumerable railBlobBytes.railGraph"
+    );
+    if (clonedByoaTrack.railBlobBytes && clonedByoaTrack.railBlobBytes.railGraph !== undefined) {
+      assert.strictEqual(
+        Object.getOwnPropertyDescriptor(clonedByoaTrack.railBlobBytes, "railGraph").enumerable,
+        false
+      );
+    }
+
     // 25A. Strict 0-Deviation Single-Car Parity:
     //      `runTimeTrialEvent` (`nativeCoordinates: false`) vs `runBattleMatch` (`native` track + `coordinateFrame: "web-mirrored"`)
     const ttMirrored = await runTimeTrialEvent({
@@ -6906,6 +6939,304 @@ export function sample(frame, queries) {
   }
   console.log(
     "  [25/25] PASS 8-car Battle web-mirrored sandbox boundary adapter (strict 0-frame/0-ms parity vs mirrored TT + mixed native/web-mirrored 2-car finish)"
+  );
+
+  // =========================================================================
+  // 26. Anti-False-Kill Double Insurance + Worker-Thread Multi-Track Isolation
+  //     + Per-Track Telemetry & Judge Anomaly Detection / Alerting
+  // =========================================================================
+  {
+    const baseFrame = {
+      timeMs: 16,
+      position: [0, 0, 0],
+      orientation: [1, 0, 0, 0],
+      velocity: [0, 10, 0],
+      angularVelocity: [0, 0, 0],
+      forward: [0, 1, 0],
+      right: [1, 0, 0],
+      up: [0, 0, 1],
+      speedKmh: 36,
+      lateralSpeed: 0,
+      steerAngleRad: 0,
+      grounded: true,
+      drifting: false,
+      boostActive: false,
+      miniBoostReady: false,
+      exceedActive: false,
+      lap: 0,
+      lapProgress: 0.05,
+      finished: false,
+    };
+
+    // 26A-1. Fast worker (< 5 ms) MUST survive a 125 ms synchronous host event-loop stall (0 false STEP_TIMEOUT!)
+    const fastSbx = await createCarSandbox({
+      carId: "anti_false_kill_fast",
+      slotIndex: 0,
+      botSpec: { kind: "builtin", policy: "straight" },
+      stepTimeoutMs: 45,
+      firstStepTimeoutMs: 200,
+    });
+    try {
+      const m0 = await fastSbx.step(baseFrame);
+      assert.strictEqual(m0.mask, 1);
+
+      const pendingFast = fastSbx.step({ ...baseFrame, timeMs: 32 });
+      // Block parent Node.js event loop synchronously for 125 ms (> 2.7x the 45 ms stepTimeoutMs!)
+      const stallStart = Date.now();
+      while (Date.now() - stallStart < 125) {
+        // Intentional synchronous main-thread stall simulating WASM BVH init / .ksvx export
+      }
+      const m1 = await pendingFast;
+      assert.strictEqual(m1.mask, 1, "Fast worker must not be false-killed by a 125 ms host event-loop stall");
+      assert.strictEqual(fastSbx.violation, null);
+      assert.ok(
+        fastSbx.stats.workerMaxStepMs < 45,
+        `Expected tamper-proof workerMaxStepMs < 45 ms, got ${fastSbx.stats.workerMaxStepMs}`
+      );
+    } finally {
+      await fastSbx.close();
+    }
+
+    // 26A-2. Genuinely slow worker (> 45 ms deterministic busy-loop) MUST STILL be killed with STEP_TIMEOUT
+    //        even when the host event loop ALSO stalls for 85 ms!
+    const ruleManifest = JSON.parse(fs.readFileSync(path.join(RULE_BOT_DIR, "manifest.json"), "utf8"));
+    const identityOnnxBytes = fs.readFileSync(path.join(RULE_BOT_DIR, ruleManifest.model.path));
+    const slowSamplerSrc = `
+      let calls = 0;
+      export function sample(frameState) {
+        calls += 1;
+        const obs = new Float32Array(16);
+        obs[0] = 1.0;
+        if (calls >= 2) {
+          let acc = 0;
+          for (let i = 0; i < 250000000; i += 1) {
+            acc = (acc + (i & 3)) | 0;
+          }
+          obs[15] = acc === -999999999 ? 1.0 : 0.0;
+        }
+        return obs;
+      }
+    `;
+    const slowZipBytes = Buffer.from(
+      zipSync({
+        "manifest.json": new TextEncoder().encode(
+          JSON.stringify({ ...ruleManifest, name: "slow-worker-test", team: "slow-worker-test" })
+        ),
+        [ruleManifest.sampler.path]: new TextEncoder().encode(slowSamplerSrc),
+        [ruleManifest.model.path]: new Uint8Array(identityOnnxBytes),
+      })
+    );
+    const slowSbx = await createCarSandbox({
+      carId: "anti_false_kill_genuine_slow",
+      slotIndex: 0,
+      botSpec: { kind: "submission-zip", zipBytes: slowZipBytes },
+      stepTimeoutMs: 45,
+      firstStepTimeoutMs: 300,
+    });
+    try {
+      await slowSbx.step(baseFrame);
+      const pendingSlow = slowSbx.step({ ...baseFrame, timeMs: 32 });
+      const hostStall2 = Date.now();
+      while (Date.now() - hostStall2 < 85) {
+        // Host also stalls 85 ms, so hostOverrunMs >= 40 ms triggers Guard 2 cross-check
+      }
+      await assert.rejects(
+        () => pendingSlow,
+        (err) => err && err.code === "STEP_TIMEOUT",
+        "Genuinely slow worker (> 45 ms) must still be killed with STEP_TIMEOUT during host stall"
+      );
+      assert.strictEqual(slowSbx.violation.code, "STEP_TIMEOUT");
+      assert.strictEqual(slowSbx.violation.details.stepIndex, 1);
+      assert.strictEqual(slowSbx.violation.details.timeoutMs, 45);
+      assert.ok(slowSbx.violation.details.hostElapsedMs >= 45);
+    } finally {
+      await slowSbx.close();
+    }
+
+    // 26B. Dedicated `node:worker_threads` Multi-Track Isolation (`concurrency: 4` vs `concurrency: 1`)
+    //      with `.ksv` + `.ksvx` export enabled across staggered track lengths
+    const multiTracks = [160, 210, 260, 310, 360, 420].map((targetMeters, idx) =>
+      buildSyntheticArenaTrack({
+        trackId: `iso_track_R0${idx + 1}`,
+        targetMeters,
+      })
+    );
+    const racerSpec = {
+      racerId: "iso-rule-bot",
+      teamId: "iso-rule-bot",
+      kartId: "demo_kart",
+      decisionStepDtMs: 16,
+      botSpec: { kind: "submission-dir", dirPath: RULE_BOT_DIR },
+    };
+    const [ttSeq, ttPar] = await Promise.all([
+      runTimeTrialEvent({
+        runId: "tt_worker_iso_seq",
+        boardKey: "popular_tt",
+        tracks: multiTracks,
+        racer: racerSpec,
+        concurrency: 1,
+        maxSteps: 2000,
+        stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
+        exportKsv: true,
+        exportKsvx: true,
+      }),
+      runTimeTrialEvent({
+        runId: "tt_worker_iso_par4",
+        boardKey: "popular_tt",
+        tracks: multiTracks,
+        racer: racerSpec,
+        concurrency: 4,
+        maxSteps: 2000,
+        stepTimeoutMs: CI_STEP_TIMEOUT_MS,
+        firstStepTimeoutMs: CI_FIRST_STEP_TIMEOUT_MS,
+        exportKsv: true,
+        exportKsvx: true,
+      }),
+    ]);
+    assert.strictEqual(ttPar.schedule.passed, true, "concurrency=4 worker-thread TT must pass all 6 tracks");
+    assert.strictEqual(ttPar.schedule.totalTimeMs, ttSeq.schedule.totalTimeMs, "concurrency=4 totalTimeMs must match concurrency=1 identically");
+    assert.deepStrictEqual(ttPar.egress.finishTimesMs, ttSeq.egress.finishTimesMs, "per-track finishTimesMs must be 0-ms identical");
+    assert.strictEqual(ttPar.trackReplays.length, 6);
+    for (const tr of ttPar.schedule.trackResults) {
+      const tel = tr.rawResult && tr.rawResult.telemetry;
+      assert.ok(tel && tel.stepsCompleted > 10, `track ${tr.trackId} must expose telemetry.stepsCompleted`);
+      assert.ok(Number.isFinite(tel.p99StepMs) && tel.p99StepMs >= 0);
+      assert.ok(Number.isFinite(tel.workerP99StepMs) && tel.workerP99StepMs >= 0);
+      assert.ok(Number.isFinite(tel.workerMaxStepMs) && tel.workerMaxStepMs >= tel.workerP99StepMs);
+    }
+
+    // 26C. Judge Anomaly Detector & Ops Alert Delivery
+    const contentionAnom = detectJudgeEvaluationAnomaly(
+      { submissionId: "sub_20261227_a1c5242312070c99", board: "popular_tt", team: "Rollerlau" },
+      {
+        passed: false,
+        failureCode: "STEP_TIMEOUT",
+        failureReason: "Did not finish on china_R11: STEP_TIMEOUT",
+        metrics: { samplerP99Ms: 0.167, e2eP99Ms: 0.218 },
+        trackResults: [
+          { trackId: "castle_R01", finished: true, finishTimeMs: 132896, attempts: 2 },
+          {
+            trackId: "china_R11",
+            finished: false,
+            finishTimeMs: null,
+            attempts: 2,
+            reason: "STEP_TIMEOUT",
+            telemetry: {
+              stepsCompleted: 2943,
+              workerP99StepMs: 0.42,
+              workerMaxStepMs: 0.89,
+              timeoutStepIndex: 2943,
+              timeoutLimitMs: 60,
+              timeoutHostElapsedMs: 134.2,
+              timeoutHostOverrunMs: 74.2,
+            },
+          },
+        ],
+      }
+    );
+    assert.ok(contentionAnom);
+    assert.strictEqual(contentionAnom.anomalous, true);
+    assert.strictEqual(contentionAnom.severity, "critical");
+    assert.strictEqual(contentionAnom.code, "SUSPECTED_HOST_CONTENTION_TIMEOUT");
+
+    const infraAnom = detectJudgeEvaluationAnomaly(
+      { submissionId: "sub_20261227_infra0001", board: "single_tt", team: "Alpha" },
+      {
+        passed: false,
+        failureCode: "CONTAINER_EVAL_FAILED",
+        failureReason: "Isolated judge container failed or timed out during evaluation",
+        trackResults: [],
+      }
+    );
+    assert.strictEqual(infraAnom.severity, "critical");
+    assert.strictEqual(infraAnom.code, "HARD_JUDGE_INFRA_FAILURE");
+
+    const decodeAnom = detectJudgeEvaluationAnomaly(
+      { submissionId: "sub_20261227_decode0001", board: "popular_tt", team: "Rollerlau" },
+      {
+        passed: false,
+        failureCode: "decode",
+        failureReason: "Did not finish on fengshen_R01: decode",
+        trackResults: [{ trackId: "fengshen_R01", finished: false, attempts: 1, reason: "decode" }],
+      }
+    );
+    assert.strictEqual(decodeAnom.severity, "critical");
+    assert.strictEqual(decodeAnom.code, "HARD_JUDGE_INFRA_FAILURE");
+
+    // Deterministic post-preflight infinite loop (`hostOverrunMs = 0.5 ms`, `attempts = 2`, all failed)
+    // raises a `warning` for ops visibility without letting a hostile entrant force CI exitCode=2
+    const postPreflightHangWarn = detectJudgeEvaluationAnomaly(
+      { submissionId: "sub_20261227_hang0001", board: "single_tt", team: "RogueBot" },
+      {
+        passed: false,
+        failureCode: "STEP_TIMEOUT",
+        failureReason: "Did not finish on village_R01: STEP_TIMEOUT",
+        metrics: { e2eP99Ms: 0.19 },
+        trackResults: [
+          {
+            trackId: "village_R01",
+            finished: false,
+            attempts: 2,
+            reason: "STEP_TIMEOUT",
+            telemetry: {
+              stepsCompleted: 312,
+              workerMaxStepMs: 0.35,
+              timeoutStepIndex: 313,
+              timeoutHostOverrunMs: 0.5,
+            },
+          },
+        ],
+      }
+    );
+    assert.strictEqual(postPreflightHangWarn.anomalous, false);
+    assert.strictEqual(postPreflightHangWarn.severity, "warning");
+    assert.strictEqual(postPreflightHangWarn.code, "FAST_PREFLIGHT_RUNTIME_STEP_TIMEOUT");
+
+    // Normal entrant DNF and genuinely slow entrant (`workerMaxStepMs: 78.4`, `timeoutHostOverrunMs: 0.4`) produce null
+    assert.strictEqual(
+      detectJudgeEvaluationAnomaly(
+        { submissionId: "sub_20261227_dnf0001", board: "single_tt", team: "NormalDnf" },
+        { passed: false, failureCode: "DNF", trackResults: [{ trackId: "village_R01", finished: false, reason: "DNF" }] }
+      ),
+      null
+    );
+    assert.strictEqual(
+      detectJudgeEvaluationAnomaly(
+        { submissionId: "sub_20261227_slow0001", board: "single_tt", team: "SlowModel" },
+        {
+          passed: false,
+          failureCode: "STEP_TIMEOUT",
+          metrics: { e2eP99Ms: 0.4 },
+          trackResults: [
+            {
+              trackId: "village_R01",
+              finished: false,
+              attempts: 2,
+              reason: "STEP_TIMEOUT",
+              telemetry: { workerMaxStepMs: 78.4, timeoutWorkerMs: 78.4, timeoutHostOverrunMs: 0.4 },
+            },
+          ],
+        }
+      ),
+      null
+    );
+
+    let deliveredBody = null;
+    const alertRes = await emitJudgeAnomalyAlert(contentionAnom, {
+      alertWebhookUrl: "http://127.0.0.1:8787/send/mock-secret",
+      fetchImpl: async (_url, init) => {
+        deliveredBody = JSON.parse(init.body);
+        return new Response('{"ok":true}', { status: 200 });
+      },
+    });
+    assert.strictEqual(alertRes.logged, true);
+    assert.strictEqual(alertRes.webhookSent, true);
+    assert.ok(deliveredBody && deliveredBody.text.includes("[ReKart Judge][CRITICAL]"));
+    assert.ok(deliveredBody.text.includes("sub_20261227_a1c5242312070c99"));
+  }
+  console.log(
+    "  [26/26] PASS Anti-false-kill double insurance (125ms host stall recovery + genuine slow SIGKILL), worker_threads concurrency=4 0-diff isolation & Judge Anomaly alerting"
   );
 }
 

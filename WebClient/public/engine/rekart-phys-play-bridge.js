@@ -79,6 +79,14 @@ function nullableFinite(value, path) {
   return value;
 }
 
+function nullableFiniteOrPositiveInfinity(value, path) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || (!Number.isFinite(value) && value !== Infinity)) {
+    fail("invalid-field", `${path}: finite number, +Infinity, or null`);
+  }
+  return value;
+}
+
 function nullableInteger(value, path) {
   if (value === null || value === undefined) return null;
   if (!Number.isInteger(value)) fail("invalid-field", `${path}: integer or null`);
@@ -190,7 +198,7 @@ function resolveGaugeMirror(gauge, context) {
   const rawCap = context ? context.gaugeCap : null;
   const validCap = isFiniteNumber(rawCap) && rawCap > 0 ? rawCap : null;
   const committed = nullableFinite(gauge.committed, "gauge.committed");
-  const pending = nullableFinite(gauge.pending, "gauge.pending");
+  const pending = nullableFiniteOrPositiveInfinity(gauge.pending, "gauge.pending");
   if (committed === null || pending === null) {
     return Object.freeze({
       gaugeCap: validCap,

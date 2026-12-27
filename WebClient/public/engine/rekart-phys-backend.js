@@ -1405,6 +1405,11 @@ function respawnNumber(value, fallback = 0) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function respawnPendingNumber(value, fallback = 0) {
+  if (value === Infinity) return 3.4028234663852886e38;
+  return respawnNumber(value, fallback);
+}
+
 function respawnU32(value, fallback = 0) {
   return Number.isInteger(value) && value >= 0 && value <= REKART_PHYS_U32_WIRE_MAX
     ? value : fallback;
@@ -1454,9 +1459,9 @@ function respawnStateFromLive(pose, live, frameMs) {
    * a pose restore, not a gauge reset. */
   const gauge = isPlainObject(live.gauge) ? live.gauge : {};
   state.GAUGE_COMMITTED = respawnNumber(gauge.committed);
-  state.GAUGE_PENDING = respawnNumber(gauge.pending);
+  state.GAUGE_PENDING = respawnPendingNumber(gauge.pending);
   state.GAUGE_AGE = respawnNumber(gauge.age);
-  state.GAUGE_LAST_PENDING = respawnNumber(gauge.lastPending);
+  state.GAUGE_LAST_PENDING = respawnPendingNumber(gauge.lastPending);
   state.GAUGE_SESSION = respawnU32(gauge.session);
   state.GAUGE_PENDING_NONZERO = gauge.pendingNonzero === true ? 1 : 0;
   state.GAUGE_WALL_RATE = respawnNumber(gauge.wallRate);

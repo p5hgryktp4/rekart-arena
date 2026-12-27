@@ -876,6 +876,7 @@ async function handleMessage(msg) {
         await handleHostileStep(msg);
         return;
       }
+      const stepStartedMs = perfNow();
       const opps = Array.isArray(msg.opponents) ? msg.opponents : [];
       const dyn = msg.dynamicWorld || null;
       if (dyn) {
@@ -889,8 +890,9 @@ async function handleMessage(msg) {
         msg.stepIndex,
         dyn
       );
+      const workerMs = Math.max(0, Number((perfNow() - stepStartedMs).toFixed(4)));
       const mask = typeof rawMask === "number" ? rawMask : 0;
-      writeFrame({ type: "action", stepIndex: msg.stepIndex, mask });
+      writeFrame({ type: "action", stepIndex: msg.stepIndex, mask, workerMs });
     } catch {
       writeFrame({ type: "error", code: "STEP_EXCEPTION" });
       process.exit(1);

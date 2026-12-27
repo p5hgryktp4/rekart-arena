@@ -53,7 +53,10 @@ export const ALLOWED_GEOMETRY_QUERIES = Object.freeze([
 ]);
 
 const ALLOWED_QUERY_SET = new Set(ALLOWED_GEOMETRY_QUERIES);
-const ALLOWED_ACTION_KEYS = new Set(["type", "stepIndex", "mask"]);
+const REQUIRED_ACTION_KEYS = ["type", "stepIndex", "mask"];
+const ALLOWED_ACTION_KEYS = new Set(["type", "stepIndex", "mask", "workerMs"]);
+const HOST_STALL_OVERRUN_THRESHOLD_MS = 8;
+const HOST_STALL_IO_GRACE_MS = 25;
 
 export class SandboxViolationError extends Error {
   constructor(code, message, details = {}) {
@@ -267,6 +270,9 @@ export async function createCarSandbox({
     eventZones: true,
   };
   const stepDurationsMs = [];
+  const workerStepDurationsMs = [];
+  let hostStallRecovered = 0;
+  let maxHostOverrunMs = 0;
 
   const childClosePromise = new Promise((resolve) => {
     let settled = false;
@@ -448,11 +454,28 @@ export async function createCarSandbox({
         return;
       }
       const keys = Object.keys(msg);
-      if (keys.length !== ALLOWED_ACTION_KEYS.size || !keys.every((k) => ALLOWED_ACTION_KEYS.has(k))) {
+      if (
+        keys.length < REQUIRED_ACTION_KEYS.length ||
+        keys.length > ALLOWED_ACTION_KEYS.size ||
+        !REQUIRED_ACTION_KEYS.every((k) => Object.prototype.hasOwnProperty.call(msg, k)) ||
+        !keys.every((k) => ALLOWED_ACTION_KEYS.has(k))
+      ) {
         terminateWithViolation(
           "INVALID_ACTION_PAYLOAD",
           `Worker action message contained unauthorized keys: ${keys.join(",")}`,
           { keys }
+        );
+        return;
+      }
+      const hasWorkerMs = Object.prototype.hasOwnProperty.call(msg, "workerMs");
+      if (
+        hasWorkerMs &&
+        (typeof msg.workerMs !== "number" || !Number.isFinite(msg.workerMs) || msg.workerMs < 0 || msg.workerMs > 600000)
+      ) {
+        terminateWithViolation(
+          "INVALID_ACTION_PAYLOAD",
+          `Worker action message contained invalid workerMs: ${String(msg.workerMs)}`,
+          { workerMs: msg.workerMs }
         );
         return;
       }
@@ -472,11 +495,38 @@ export async function createCarSandbox({
         return;
       }
       const p = pendingStep;
+      const elapsedMs = performance.now() - p.startedAt;
+      // If this step only survived because the host event loop itself stalled (`p.graceGranted`),
+      // cross-check the tamper-proof worker shell clock (`msg.workerMs`) and still enforce the hard limit!
+      if (p.graceGranted && (!hasWorkerMs || msg.workerMs > p.effectiveTimeoutMs)) {
+        terminateWithViolation(
+          "STEP_TIMEOUT",
+          `Worker exceeded single-frame timeout (${p.effectiveTimeoutMs}ms) at step ${p.stepIndex} (workerMs=${hasWorkerMs ? msg.workerMs : "n/a"}, hostElapsed=${elapsedMs.toFixed(2)}ms)`,
+          {
+            stepIndex: p.stepIndex,
+            timeoutMs: p.effectiveTimeoutMs,
+            ...(hasWorkerMs ? { workerMs: msg.workerMs } : {}),
+            hostElapsedMs: Number(elapsedMs.toFixed(3)),
+            hostOverrunMs: p.hostOverrunMs || 0,
+          }
+        );
+        return;
+      }
       pendingStep = null;
       clearTimeout(p.timer);
-      const elapsedMs = performance.now() - p.startedAt;
+      if (p.graceGranted) {
+        hostStallRecovered += 1;
+      }
       stepDurationsMs.push(elapsedMs);
-      p.resolve({ mask: msg.mask, elapsedMs, queryCount: p.queryCount });
+      if (hasWorkerMs) {
+        workerStepDurationsMs.push(msg.workerMs);
+      }
+      p.resolve({
+        mask: msg.mask,
+        elapsedMs,
+        ...(hasWorkerMs ? { workerMs: msg.workerMs } : {}),
+        queryCount: p.queryCount,
+      });
       return;
     }
 
@@ -501,8 +551,8 @@ export async function createCarSandbox({
     terminateWithViolation("PROTOCOL_VIOLATION", `Unknown worker IPC message type "${String(msg.type)}"`);
   }
 
-  child.stdout.on("data", (chunk) => {
-    if (!alive) return;
+  function processStdoutChunk(chunk) {
+    if (!alive || !chunk || chunk.length === 0) return;
     rxBuffer = rxBuffer.length === 0 ? chunk : Buffer.concat([rxBuffer, chunk]);
     while (alive && rxBuffer.length >= 4) {
       const frameLen = rxBuffer.readUInt32BE(0);
@@ -530,6 +580,23 @@ export async function createCarSandbox({
       }
       handleWorkerMessage(parsed, frameLen);
     }
+  }
+
+  function drainReadableStdoutSync() {
+    if (!alive || !child.stdout) return;
+    try {
+      while (alive && child.stdout.readableLength > 0) {
+        const chunk = child.stdout.read();
+        if (!chunk || chunk.length === 0) break;
+        processStdoutChunk(chunk);
+      }
+    } catch {
+      // Ignore transient stream state errors during forced teardown.
+    }
+  }
+
+  child.stdout.on("data", (chunk) => {
+    processStdoutChunk(chunk);
   });
 
   if (syncReqPipe) {
@@ -641,17 +708,66 @@ export async function createCarSandbox({
 
     return new Promise((resolve, reject) => {
       const startedAt = performance.now();
-      const timer = setTimeout(() => {
+      const onStepTimeout = () => {
+        if (!alive || !pendingStep || pendingStep.stepIndex !== currentStepIndex) return;
+        // Guard 1: Synchronously drain any bytes already buffered in `child.stdout` before declaring timeout
+        // (defeats libuv running `uv__run_timers` ahead of stream `data` delivery after a host stall).
+        drainReadableStdoutSync();
+        if (!alive || !pendingStep || pendingStep.stepIndex !== currentStepIndex) return;
+
+        const elapsedNowMs = performance.now() - startedAt;
+        const hostOverrunMs = Math.max(0, elapsedNowMs - effectiveTimeoutMs);
+        if (hostOverrunMs > maxHostOverrunMs) {
+          maxHostOverrunMs = Number(hostOverrunMs.toFixed(3));
+        }
+
+        // Guard 2: If the host event loop itself stalled past the timer deadline (`hostOverrunMs >= 8ms`),
+        // libuv has not yet run `uv__io_poll` to pull the child's already-written pipe packet from the OS kernel.
+        // Grant ONE bounded I/O poll window (`25ms`), and accept an arriving reply IFF the tamper-proof
+        // worker shell clock proves `workerMs <= effectiveTimeoutMs`!
+        if (!pendingStep.graceGranted && hostOverrunMs >= HOST_STALL_OVERRUN_THRESHOLD_MS) {
+          pendingStep.graceGranted = true;
+          pendingStep.hostOverrunMs = Number(hostOverrunMs.toFixed(3));
+          pendingStep.timer = setTimeout(() => {
+            if (!alive || !pendingStep || pendingStep.stepIndex !== currentStepIndex) return;
+            drainReadableStdoutSync();
+            if (!alive || !pendingStep || pendingStep.stepIndex !== currentStepIndex) return;
+            const finalElapsedMs = Number((performance.now() - startedAt).toFixed(3));
+            terminateWithViolation(
+              "STEP_TIMEOUT",
+              `Worker exceeded single-frame timeout (${effectiveTimeoutMs}ms) at step ${currentStepIndex} (hostElapsed=${finalElapsedMs}ms, hostOverrun=${pendingStep.hostOverrunMs}ms)`,
+              {
+                stepIndex: currentStepIndex,
+                timeoutMs: effectiveTimeoutMs,
+                hostElapsedMs: finalElapsedMs,
+                hostOverrunMs: pendingStep.hostOverrunMs,
+              }
+            );
+          }, HOST_STALL_IO_GRACE_MS);
+          return;
+        }
+
+        const finalElapsedMs = Number(elapsedNowMs.toFixed(3));
         terminateWithViolation(
           "STEP_TIMEOUT",
-          `Worker exceeded single-frame timeout (${effectiveTimeoutMs}ms) at step ${currentStepIndex}`,
-          { stepIndex: currentStepIndex, timeoutMs: effectiveTimeoutMs }
+          `Worker exceeded single-frame timeout (${effectiveTimeoutMs}ms) at step ${currentStepIndex} (hostElapsed=${finalElapsedMs}ms)`,
+          {
+            stepIndex: currentStepIndex,
+            timeoutMs: effectiveTimeoutMs,
+            hostElapsedMs: finalElapsedMs,
+            hostOverrunMs: Number(hostOverrunMs.toFixed(3)),
+          }
         );
-      }, effectiveTimeoutMs);
+      };
+
+      const timer = setTimeout(onStepTimeout, effectiveTimeoutMs);
 
       pendingStep = {
         stepIndex: currentStepIndex,
         startedAt,
+        effectiveTimeoutMs,
+        graceGranted: false,
+        hostOverrunMs: 0,
         queryCount: 0,
         resolve,
         reject,
@@ -739,6 +855,10 @@ export async function createCarSandbox({
         hasSpatialIndex,
         p99StepMs: computePercentile(stepDurationsMs, 99),
         maxStepMs: stepDurationsMs.length ? Number(Math.max(...stepDurationsMs).toFixed(4)) : 0,
+        workerP99StepMs: computePercentile(workerStepDurationsMs, 99),
+        workerMaxStepMs: workerStepDurationsMs.length ? Number(Math.max(...workerStepDurationsMs).toFixed(4)) : 0,
+        hostStallRecovered,
+        maxHostOverrunMs,
         violation,
       };
     },

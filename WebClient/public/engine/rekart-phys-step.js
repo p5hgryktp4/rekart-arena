@@ -62,8 +62,16 @@ const KIND_COMPONENTS = Object.freeze({
   quat4: 4,
 });
 
-function field(id, path, kind, nullable) {
-  return Object.freeze({ id, path, kind, nullable });
+function field(id, path, kind, nullable, options = null) {
+  return Object.freeze({
+    id,
+    path,
+    kind,
+    nullable,
+    ...(options && options.allowPositiveInfinity === true
+      ? { allowPositiveInfinity: true }
+      : {}),
+  });
 }
 
 /*
@@ -92,10 +100,15 @@ export const REKART_PHYS_STEP_SNAPSHOT_V2_FIELDS = Object.freeze([
   field("WALL_CONTACTS", "kart.wallContacts", "u32", true),
   field("STEER_EXPONENT_SCALE", "kart.steerExponentScale", "f32", true),
   field("GROUNDED_DRAG_SCALE", "kart.groundedDragScale", "f32", true),
+  /* Native `[ref]` (`track_wall && slot_equipped && slot_active`) multiplies
+   * unclamped `gauge.pending` (`[field]`) by `100.0f` per substep, which can
+   * overflow float32 `FLT_MAX` to IEEE-754 `+Infinity`; settle (`[ref]`) copies
+   * `pending` to `gauge.lastPending` (`[field]`) while clamping
+   * `committed = min(cap, committed + pending)`. */
   field("GAUGE_COMMITTED", "gauge.committed", "f32", true),
-  field("GAUGE_PENDING", "gauge.pending", "f32", true),
+  field("GAUGE_PENDING", "gauge.pending", "f32", true, { allowPositiveInfinity: true }),
   field("GAUGE_AGE", "gauge.age", "f32", true),
-  field("GAUGE_LAST_PENDING", "gauge.lastPending", "f32", true),
+  field("GAUGE_LAST_PENDING", "gauge.lastPending", "f32", true, { allowPositiveInfinity: true }),
   field("GAUGE_SESSION", "gauge.session", "u32", true),
   field("GAUGE_PENDING_NONZERO", "gauge.pendingNonzero", "bool", true),
   field("GAUGE_WALL_RATE", "gauge.wallRate", "f32", true),
@@ -1074,7 +1087,7 @@ function resultValue(entry, value) {
   return value;
 }
 
-function readValue(view, offset, kind) {
+function readValue(view, offset, kind, allowPositiveInfinity = false) {
   if (kind === "bool") {
     const raw = view.getFloat32(offset, true);
     if (raw !== 0 && raw !== 1) {
@@ -1103,7 +1116,7 @@ function readValue(view, offset, kind) {
   }
   if (kind === "f32") {
     const raw = view.getFloat32(offset, true);
-    if (!Number.isFinite(raw)) {
+    if (!Number.isFinite(raw) && !(allowPositiveInfinity && raw === Infinity)) {
       throw new TypeError(`f32 slot has non-finite value ${raw}`);
     }
     return raw;
@@ -1270,7 +1283,7 @@ export function decodeStepSnapshot(bytes, options = {}) {
     }
     let decoded;
     try {
-      decoded = readValue(view, offset, entry.kind);
+      decoded = readValue(view, offset, entry.kind, entry.allowPositiveInfinity === true);
     } catch (err) {
       throw new TypeError(`${entry.path}: ${err && err.message || err}`);
     }

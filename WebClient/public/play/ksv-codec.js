@@ -76,6 +76,55 @@ export const KSV_WIDE_Z_TRACK_IDS = Object.freeze([]);
 /** Standard `.ksv` region codes accepted by compatible loaders (`0x002F`, `0x00F1`). */
 export const KSV_REKART_PHYS_ALLOWED_REGION_CODES = Object.freeze([0x002f, 0x00f1]);
 
+/** Official `.ksv` header `modeBytes[1]` contest/mode enum. */
+export const KSV_CONTEST_TYPES = Object.freeze({
+  INVALID: 0,
+  SPEED_INDIVIDUAL: 1,
+  ITEM_INDIVIDUAL: 2,
+  SPEED_TEAM: 3,
+  ITEM_TEAM: 4,
+  SPEED_SCHOOL: 5,
+  ITEM_SCHOOL: 6,
+  FLAG_TEAM: 7,
+  FLAG_INDIVIDUAL: 8,
+  TIME_ATTACK: 9,
+});
+
+const KSV_DATE_EPOCH_MS = Date.UTC(1900, 0, 1);
+
+/**
+ * Pack a timestamp into the official 32-bit `.ksv` recording date/time word:
+ *   - low  u16: whole days since 1900-01-01
+ *   - high u16: `(hour * 3600 + minute * 60 + second) >>> 2` (4-second units)
+ */
+export function encodeKsvDateTime(dateInput = new Date(), { utc = false } = {}) {
+  const rawDate = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const d = Number.isNaN(rawDate.getTime()) ? new Date() : rawDate;
+  const dayStartMs = utc
+    ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
+    : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const secOfDay = utc
+    ? (d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds())
+    : (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds());
+  const days = Math.max(0, Math.min(0xffff, Math.floor((dayStartMs - KSV_DATE_EPOCH_MS) / 86400000)));
+  const time4s = ((secOfDay >>> 2) & 0xffff);
+  return (((time4s << 16) | days) >>> 0);
+}
+
+/** Unpack the official 32-bit `.ksv` recording date/time word. */
+export function decodeKsvDateTime(packedU32) {
+  const v = Number(packedU32) >>> 0;
+  const days = v & 0xffff;
+  const time4s = (v >>> 16) & 0xffff;
+  const seconds = time4s * 4;
+  const dateIso = new Date(KSV_DATE_EPOCH_MS + days * 86400000).toISOString().slice(0, 10);
+  const hh = Math.floor(seconds / 3600);
+  const mm = Math.floor((seconds % 3600) / 60);
+  const ss = seconds % 60;
+  const timeIso = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+  return { days, time4s, seconds, dateIso, timeIso };
+}
+
 /** Format header-hash -> version & trailing-byte count after header blob. */
 export const KSV_HEADER_VERSIONS = Object.freeze({
   0x39d40673: Object.freeze({ version: 9, name: "KsvFormat9Header", dataHash: 0x1943042a, extraBytes: 0 }),
@@ -1586,7 +1635,8 @@ export function serializeKsvRaw(parsed) {
   const modeByte0 = Array.isArray(parsed.modeBytes) && Number.isInteger(parsed.modeBytes[0])
     ? (parsed.modeBytes[0] & 0xff) : 0xff;
   const modeByte1 = Array.isArray(parsed.modeBytes) && Number.isInteger(parsed.modeBytes[1])
-    ? (parsed.modeBytes[1] & 0xff) : 0x09;
+    ? (parsed.modeBytes[1] & 0xff)
+    : (racers.length > 1 ? KSV_CONTEST_TYPES.SPEED_INDIVIDUAL : KSV_CONTEST_TYPES.TIME_ATTACK);
   const blobBytes = parsed.blob instanceof Uint8Array
     ? parsed.blob
     : (ArrayBuffer.isView(parsed.blob)
@@ -1606,7 +1656,7 @@ export function serializeKsvRaw(parsed) {
   w.u8(modeByte0);
   w.u8(modeByte1);
   w.u32(headerPlayerHash);
-  w.u32(Number.isInteger(parsed.recordId) ? (parsed.recordId >>> 0) : (racers.length > 1 ? 2 : 1));
+  w.u32(Number.isInteger(parsed.recordId) ? (parsed.recordId >>> 0) : 1);
   w.wstr(typeof parsed.accountId === "string" ? parsed.accountId : "10001");
   w.wstr(typeof parsed.recorderName === "string" ? parsed.recorderName : (players[0] && players[0].name ? players[0].name : ""));
   w.u32(tsLo);
@@ -1750,6 +1800,13 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
     isOfficial,
     accountId,
     regionCode,
+    modeBytes,
+    contestType,
+    recordId,
+    recordedAt,
+    recordedAtUtc = false,
+    startSlots = null,
+    teamIds = null,
     key = KSV_DEFAULT_KEY,
     playerNames = null,
     version: explicitVersion,
@@ -1928,6 +1985,17 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
       ? pInfo.characterColorItemId
       : paintItemId;
 
+    const resolvedStartSlot = (Array.isArray(startSlots) && Number.isInteger(startSlots[i]))
+      ? (startSlots[i] & 0xff)
+      : ((pInfo && Array.isArray(pInfo.flagsBytes) && Number.isInteger(pInfo.flagsBytes[0]))
+        ? (pInfo.flagsBytes[0] & 0xff)
+        : (Number.isInteger(ksvMeta && ksvMeta.startSlot) ? (ksvMeta.startSlot & 0xff) : (i & 0xff)));
+    const resolvedTeamId = (Array.isArray(teamIds) && Number.isInteger(teamIds[i]))
+      ? (teamIds[i] & 0xff)
+      : ((pInfo && Array.isArray(pInfo.flagsBytes) && Number.isInteger(pInfo.flagsBytes[1]))
+        ? (pInfo.flagsBytes[1] & 0xff)
+        : 0);
+
     players.push({
       name: riderName,
       club,
@@ -1937,7 +2005,7 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
       kartItemId: kartItemId & 0xffff,
       equip: pInfo && Array.isArray(pInfo.equip) ? pInfo.equip.slice(0, 14) : undefined,
       extraStr: pInfo && typeof pInfo.extraStr === "string" ? pInfo.extraStr : "",
-      flagsBytes: pInfo && Array.isArray(pInfo.flagsBytes) ? pInfo.flagsBytes.slice(0, 2) : [0, 0],
+      flagsBytes: [resolvedStartSlot, resolvedTeamId],
       parts: pInfo && Array.isArray(pInfo.parts) ? pInfo.parts.slice(0, 6) : [0, 0, 0, 0, 0, 0],
       tail: pInfo && Array.isArray(pInfo.tail) ? pInfo.tail.slice(0, 2) : [0, 0],
     });
@@ -1983,9 +2051,21 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
   const recorderName = (firstHeader && typeof firstHeader.recorderName === "string" && list.length === 1 && !playerNames)
     ? firstHeader.recorderName
     : players[0].name;
-  const timestampSec = (firstHeader && Number.isInteger(firstHeader.timestampSec))
-    ? (firstHeader.timestampSec >>> 0)
-    : (Math.floor(Date.now() / 1000) >>> 0);
+  const packedDateTime = (recordedAt !== undefined && recordedAt !== null)
+    ? encodeKsvDateTime(recordedAt, { utc: Boolean(recordedAtUtc) })
+    : ((firstHeader && Number.isInteger(firstHeader.timestampSec))
+      ? (firstHeader.timestampSec >>> 0)
+      : encodeKsvDateTime(new Date(), { utc: Boolean(recordedAtUtc) }));
+  const resolvedModeBytes = Array.isArray(modeBytes) && modeBytes.length >= 2
+    ? [modeBytes[0] & 0xff, modeBytes[1] & 0xff]
+    : (Number.isInteger(contestType)
+      ? [0xff, contestType & 0xff]
+      : (firstHeader && Array.isArray(firstHeader.modeBytes)
+        ? firstHeader.modeBytes
+        : [0xff, list.length > 1 ? KSV_CONTEST_TYPES.SPEED_INDIVIDUAL : KSV_CONTEST_TYPES.TIME_ATTACK]));
+  const resolvedRecordId = Number.isInteger(recordId)
+    ? (recordId >>> 0)
+    : (firstHeader && Number.isInteger(firstHeader.recordId) ? (firstHeader.recordId >>> 0) : 1);
 
   const raw = serializeKsvRaw({
     version: resolvedVersion,
@@ -1993,14 +2073,12 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
     wideZ,
     title: resolvedTitle,
     regionCode: resolvedRegionCode,
-    modeBytes: firstHeader && Array.isArray(firstHeader.modeBytes) ? firstHeader.modeBytes : [0xff, 0x09],
+    modeBytes: resolvedModeBytes,
     headerPlayerHash,
-    recordId: firstHeader && Number.isInteger(firstHeader.recordId)
-      ? firstHeader.recordId
-      : (list.length > 1 ? 2 : 1),
+    recordId: resolvedRecordId,
     accountId: resolvedAccountId,
     recorderName,
-    timestampRaw: [timestampSec, dataIntegrityHash],
+    timestampRaw: [packedDateTime, dataIntegrityHash],
     dataIntegrityHash,
     isOfficial: resolvedIsOfficial,
     description: resolvedDescription,

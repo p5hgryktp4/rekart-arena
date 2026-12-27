@@ -69,7 +69,12 @@ import {
   validateTasReplayBytes,
 } from "../cli/submission-spec.mjs";
 import { validateWasmSamplerModule } from "../cli/wasi-sampler-runtime.mjs";
-import { resolveBoardTrackIds, safeReadNoFollowJson } from "./judge-runner-cli.mjs";
+import {
+  detectJudgeEvaluationAnomaly,
+  emitJudgeAnomalyAlert,
+  resolveBoardTrackIds,
+  safeReadNoFollowJson,
+} from "./judge-runner-cli.mjs";
 import { runDailyBattleBoardBatch } from "./battle-runner-cli.mjs";
 import { DAILY_BATTLE_ROUNDS } from "./matchmaker.mjs";
 import {
@@ -2211,6 +2216,7 @@ export async function evaluateConfidentialPlaintextInMemory({
       ? Number(tr.rawResult.attempts)
       : attemptsPerTrack,
     ...(tr.reason ? { reason: String(tr.reason).slice(0, 160) } : {}),
+    ...(tr.rawResult && tr.rawResult.telemetry ? { telemetry: tr.rawResult.telemetry } : {}),
   }));
 
   const evalOut = {
@@ -2229,6 +2235,15 @@ export async function evaluateConfidentialPlaintextInMemory({
     },
     ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
   };
+  const anomaly = detectJudgeEvaluationAnomaly(job, evalOut);
+  if (anomaly) {
+    evalOut.judgeAnomaly = {
+      anomalous: Boolean(anomaly.anomalous),
+      severity: anomaly.severity,
+      code: anomaly.code,
+      summary: anomaly.summary,
+    };
+  }
   const packedReplays =
     passed && exportReplays && !ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))
       ? packJudgeTrackReplays(ttRes.trackReplays || [])
@@ -2352,6 +2367,7 @@ function parseFramedConfidentialStdout(stdoutStr, frameNonce, runnerId, teeAttes
     runnerId,
     trackResults: Array.isArray(raw.trackResults) ? raw.trackResults.slice(0, 160) : [],
     ...(raw.metrics && typeof raw.metrics === "object" ? { metrics: raw.metrics } : {}),
+    ...(raw.judgeAnomaly && typeof raw.judgeAnomaly === "object" ? { judgeAnomaly: raw.judgeAnomaly } : {}),
     ...(teeAttestationSummary ? { teeAttestationSummary } : {}),
   };
 }
@@ -2374,7 +2390,7 @@ function runConfidentialInAirGappedDocker({
   attemptsPerTrack = OFFICIAL_TIME_TRIAL_ATTEMPTS_PER_TRACK,
   concurrency = 4,
   maxSteps = DEFAULT_OFFICIAL_MAX_STEPS,
-  memoryLimit = "2g",
+  memoryLimit = "4g",
   cpusLimit = "4",
   timeoutMs = 12 * 60 * 1000,
   runnerId = "confidential-sev-snp-runner",
@@ -2418,7 +2434,7 @@ function runConfidentialInAirGappedDocker({
       "--cpus",
       String(cpusLimit),
       "--pids-limit",
-      "128",
+      "256",
       "--ulimit",
       "core=0",
       "--entrypoint",
@@ -2562,6 +2578,7 @@ export async function runConfidentialJudgeCycle({
   };
 
   const processed = [];
+  const anomalies = [];
   let totalDiskWrites = 0;
 
   for (let i = 0; i < maxJobs; i += 1) {
@@ -2716,6 +2733,23 @@ export async function runConfidentialJudgeCycle({
       }
     }
 
+    const detectedAnomaly = detectJudgeEvaluationAnomaly(job, evalResult);
+    if (detectedAnomaly) {
+      if (!evalResult.judgeAnomaly) {
+        evalResult = {
+          ...evalResult,
+          judgeAnomaly: {
+            anomalous: Boolean(detectedAnomaly.anomalous),
+            severity: detectedAnomaly.severity,
+            code: detectedAnomaly.code,
+            summary: detectedAnomaly.summary,
+          },
+        };
+      }
+      anomalies.push(detectedAnomaly);
+      await emitJudgeAnomalyAlert(detectedAnomaly, { sendLocalWebhook: false });
+    }
+
     let replayArtifacts = [];
     const packedReplays = Array.isArray(evalResult._packedReplays) ? evalResult._packedReplays : [];
     if (evalResult.passed && job.replaysUrl && packedReplays.length > 0) {
@@ -2760,6 +2794,7 @@ export async function runConfidentialJudgeCycle({
       finishTimeMs: evalResult.finishTimeMs,
       tasTag: evalResult.tasTag,
       failureCode: evalResult.failureCode || null,
+      ...(evalResult.judgeAnomaly ? { judgeAnomaly: evalResult.judgeAnomaly } : {}),
       unwrapMode:
         (evalResult.teeAttestationSummary && evalResult.teeAttestationSummary.unwrapMode) || null,
       leaderboard: postBody && postBody.leaderboard ? postBody.leaderboard : null,
@@ -2773,6 +2808,7 @@ export async function runConfidentialJudgeCycle({
     processedCount: processed.length,
     diskWrites: totalDiskWrites,
     processed,
+    anomalies,
   };
 }
 
@@ -3528,8 +3564,17 @@ async function main() {
           }
         }
       }
+      const hasCriticalAnomaly =
+        Array.isArray(res.anomalies) && res.anomalies.some((a) => a && a.severity === "critical");
+      if (hasCriticalAnomaly) {
+        process.exitCode = 2;
+      }
       if (args.mode === "gcp-sev-snp") {
-        console.log("REKART_CONFIDENTIAL_BATCH_STATUS=OK");
+        console.log(
+          hasCriticalAnomaly
+            ? "REKART_CONFIDENTIAL_BATCH_STATUS=ANOMALY"
+            : "REKART_CONFIDENTIAL_BATCH_STATUS=OK"
+        );
       }
       return;
     }
