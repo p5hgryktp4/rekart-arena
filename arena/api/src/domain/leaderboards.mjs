@@ -17,6 +17,7 @@ import {
   BATTLE_POOL_SCHEMA,
   DEFAULT_SINGLE_TT_TRACK,
   LEADERBOARD_SCHEMA,
+  MAX_ACTIVE_BATTLE_POOL,
   PRIVACY_MODE_CONFIDENTIAL,
   PRIVACY_MODE_STANDARD,
   TIME_TRIAL_BOARD_IDS,
@@ -151,9 +152,95 @@ export async function upsertBattlePoolSlot(
   };
 }
 
+function compareBattleSlotsByQualifier(a, b) {
+  const ta = Number.isFinite(Number(a && a.qualifierTimeMs)) ? Number(a.qualifierTimeMs) : Infinity;
+  const tb = Number.isFinite(Number(b && b.qualifierTimeMs)) ? Number(b && b.qualifierTimeMs) : Infinity;
+  if (ta !== tb) return ta - tb;
+  const actCmp = String((a && a.activatedAt) || "").localeCompare(String((b && b.activatedAt) || ""));
+  if (actCmp !== 0) return actCmp;
+  return String((a && (a.teamKey || a.team)) || "").localeCompare(
+    String((b && (b.teamKey || b.team)) || "")
+  );
+}
+
+/**
+ * Enforce the 32-slot active battle pool cap (`MAX_ACTIVE_BATTLE_POOL = 32`):
+ *   - While `allSlots.length <= maxSlots` (`1..32`), all qualified slots are active.
+ *   - When `allSlots.length > maxSlots` (`> 32`), protect the top `maxSlots - relegationSize`
+ *     (`24`) rated defenders already on the board leaderboard (`rating DESC, wins DESC`) and
+ *     fill the remaining `8` contested slots with the fastest qualifiers (`qualifierTimeMs ASC`)
+ *     among relegation-zone defenders and fresh challengers; overflow entrants stay in `reserveSlots`.
+ */
+export function selectActiveBattlePoolSlots(
+  allSlots,
+  boardLbDoc,
+  { maxSlots = MAX_ACTIVE_BATTLE_POOL, relegationSize = 8 } = {}
+) {
+  const cap = Math.max(2, Math.trunc(Number(maxSlots) || MAX_ACTIVE_BATTLE_POOL));
+  const relCap = Math.max(1, Math.min(cap, Math.trunc(Number(relegationSize) || 8)));
+  const valid = (Array.isArray(allSlots) ? allSlots : []).filter((s) => s && s.submissionId);
+  if (valid.length <= cap) {
+    return {
+      activeSlots: [...valid].sort(compareBattleSlotsByQualifier),
+      reserveSlots: [],
+    };
+  }
+  const slotByTeamKey = new Map();
+  for (const s of valid) {
+    const tk = String(s.teamKey || s.team || "").trim().toLowerCase();
+    if (tk) slotByTeamKey.set(tk, s);
+  }
+  const lbEntries = Array.isArray(boardLbDoc && boardLbDoc.entries) ? boardLbDoc.entries : [];
+  const rankedDefenders = [...lbEntries]
+    .filter((row) => row && typeof row === "object")
+    .sort((a, b) => {
+      const ra = Number.isFinite(Number(a.ratingExact ?? a.rating)) ? Number(a.ratingExact ?? a.rating) : -Infinity;
+      const rb = Number.isFinite(Number(b.ratingExact ?? b.rating)) ? Number(b.ratingExact ?? b.rating) : -Infinity;
+      if (rb !== ra) return rb - ra;
+      const wa = Number(a.wins) || 0;
+      const wb = Number(b.wins) || 0;
+      if (wb !== wa) return wb - wa;
+      return String(a.teamKey || a.team || "").localeCompare(String(b.teamKey || b.team || ""));
+    });
+
+  const safeDefenderCap = Math.max(0, cap - relCap);
+  const selectedKeys = new Set();
+  const selected = [];
+  for (const row of rankedDefenders) {
+    if (selected.length >= safeDefenderCap) break;
+    const tk = String(row.teamKey || row.team || "").trim().toLowerCase();
+    const slot = tk ? slotByTeamKey.get(tk) : null;
+    if (slot && !selectedKeys.has(tk)) {
+      selectedKeys.add(tk);
+      selected.push(slot);
+    }
+  }
+
+  const remaining = valid
+    .filter((s) => {
+      const tk = String(s.teamKey || s.team || "").trim().toLowerCase();
+      return !selectedKeys.has(tk);
+    })
+    .sort(compareBattleSlotsByQualifier);
+
+  const openCount = Math.max(0, cap - selected.length);
+  const contestedWinners = remaining.slice(0, openCount);
+  const reserveSlots = remaining.slice(openCount);
+  return {
+    activeSlots: [...selected, ...contestedWinners].sort(compareBattleSlotsByQualifier),
+    reserveSlots,
+  };
+}
+
 export async function computeBattleRosterStatus(poolDoc, boardLbDoc) {
   const allSlots = Object.values((poolDoc && poolDoc.slots) || {}).filter((s) => s && s.submissionId);
+  const { activeSlots, reserveSlots } = selectActiveBattlePoolSlots(allSlots, boardLbDoc);
   const lbEntries = Array.isArray(boardLbDoc && boardLbDoc.entries) ? boardLbDoc.entries : [];
+  const completedBatchesCount = Array.isArray(boardLbDoc && boardLbDoc.recentBatchIds)
+    ? boardLbDoc.recentBatchIds.length
+    : boardLbDoc && boardLbDoc.lastBatchId
+      ? 1
+      : 0;
   const racedSubIds = new Set();
   const racedByTeamKey = new Map();
   for (const row of lbEntries) {
@@ -182,31 +269,34 @@ export async function computeBattleRosterStatus(poolDoc, boardLbDoc) {
   };
   let pendingNewModelsCount = 0;
   let confidentialModelsCount = 0;
-  for (const slot of allSlots) {
+  for (const slot of activeSlots) {
     if (!hasSlotAlreadyRaced(slot)) pendingNewModelsCount += 1;
     if (slot.privacyMode === PRIVACY_MODE_CONFIDENTIAL) confidentialModelsCount += 1;
   }
   const hasConfidentialModels = confidentialModelsCount > 0;
-  const requiresConfidentialTee = allSlots.length >= 1 && hasConfidentialModels;
+  const requiresConfidentialTee = activeSlots.length >= 1 && hasConfidentialModels;
   const requiredChannel = hasConfidentialModels ? PRIVACY_MODE_CONFIDENTIAL : PRIVACY_MODE_STANDARD;
-  const canonicalRoster = allSlots
+  const canonicalRoster = activeSlots
     .map((s) => `${String(s.teamKey || s.team || "").trim().toLowerCase()}:${String(s.submissionId || "").trim()}`)
     .sort()
     .join("|");
-  const rosterDigest = allSlots.length >= 1 ? await sha256Hex(canonicalRoster) : null;
+  const rosterDigest = activeSlots.length >= 1 ? await sha256Hex(canonicalRoster) : null;
   const lastRacedRosterDigest =
     boardLbDoc && typeof boardLbDoc.lastRosterDigest === "string" && boardLbDoc.lastRosterDigest
       ? boardLbDoc.lastRosterDigest
       : null;
-  const shouldRunBattle = allSlots.length >= 1 && pendingNewModelsCount > 0;
+  const shouldRunBattle = activeSlots.length >= 1 && pendingNewModelsCount > 0;
   const skipReason =
-    allSlots.length < 1
+    activeSlots.length < 1
       ? "INSUFFICIENT_PARTICIPANTS"
       : pendingNewModelsCount === 0
         ? "NO_NEW_MODELS_SINCE_LAST_BATCH"
         : null;
   return {
     allSlots,
+    activeSlots,
+    reserveSlots,
+    completedBatchesCount,
     racedSubIds,
     racedByTeamKey,
     hasSlotAlreadyRaced,

@@ -277,7 +277,7 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
           kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null)),
         ]);
     const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
-    const rawStdSlots = Object.values(poolDoc.slots).filter((s) => s && s.submissionId);
+    const rawStdSlots = rosterStatus.activeSlots;
     const stdMetaBySubId = new Map();
     const missingCoordStdSlots = rawStdSlots.filter(
       (s) => s.coordinateFrame !== "native" && s.coordinateFrame !== "web-mirrored"
@@ -324,6 +324,10 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       phase: seasonPhase,
       board,
       updatedAt: poolDoc.updatedAt,
+      maxSlots: MAX_ACTIVE_BATTLE_POOL,
+      totalPoolSlots: rosterStatus.allSlots.length,
+      reserveCount: rosterStatus.reserveSlots.length,
+      completedBatchesCount: rosterStatus.completedBatchesCount,
       pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
       confidentialModelsCount: rosterStatus.confidentialModelsCount,
       hasConfidentialModels: rosterStatus.hasConfidentialModels,
@@ -792,7 +796,7 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
           kvReadJson(store, leaderboardStorageKey(seasonPhase, board, null)),
         ]);
     const rosterStatus = await computeBattleRosterStatus(poolDoc, boardLbDoc);
-    const rawSlots = Object.values(poolDoc.slots).filter((s) => s && s.submissionId);
+    const rawSlots = rosterStatus.activeSlots;
     const confMetaBySubId = new Map();
     const missingMetaSlots = rawSlots.filter(
       (s) =>
@@ -850,6 +854,10 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       phase: seasonPhase,
       board,
       updatedAt: poolDoc.updatedAt,
+      maxSlots: MAX_ACTIVE_BATTLE_POOL,
+      totalPoolSlots: rosterStatus.allSlots.length,
+      reserveCount: rosterStatus.reserveSlots.length,
+      completedBatchesCount: rosterStatus.completedBatchesCount,
       pendingNewModelsCount: rosterStatus.pendingNewModelsCount,
       confidentialModelsCount: rosterStatus.confidentialModelsCount,
       hasConfidentialModels: rosterStatus.hasConfidentialModels,

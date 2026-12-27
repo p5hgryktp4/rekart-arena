@@ -93,6 +93,8 @@ import {
   evaluateBattleQualifier,
   planDailyBattleSchedule,
   planEliminationHeats,
+  resolveBattleBatchRotationOffsets,
+  resolveEffectiveBattleRounds,
   runEliminationTournament,
   runPromotionRelegationGauntlet,
   selectDailyChallengers,
@@ -2358,8 +2360,45 @@ async function testPersistentSeasonKmsAndDailyFourRoundBattle() {
     const bal = daily8.slotBalanceByTeam[`team_${i}`];
     assert.strictEqual(bal.appearances, 4);
     assert.strictEqual(bal.distinctSlotsUsed, 4, `team_${i} must get 4 distinct grid slots across 4 daily rounds`);
+    assert.strictEqual(bal.frontRowStarts, 2, `team_${i} must get 2 front-row starts across 4 daily rounds`);
+    assert.strictEqual(bal.backRowStarts, 2, `team_${i} must get 2 back-row starts across 4 daily rounds`);
     assert.ok(bal.slotCounts.every((c) => c <= 1));
     assert.strictEqual(bal.submissionId, `sub_team_${i}_v1`);
+  }
+
+  // Verify 1..32 effective round cap (<= 1 round per distinct track; N=2 -> <=2, N=3 -> <=3) & N=5..7 front/back fairness
+  for (let n = 1; n <= 32; n += 1) {
+    assert.strictEqual(
+      resolveEffectiveBattleRounds({ entrantCount: n, trackCount: 1, requestedRounds: 4 }),
+      1,
+      `single-track battle_single must run strictly 1 round per batch for N=${n}`
+    );
+    const expectedMulti = n === 2 ? 2 : n === 3 ? 3 : 4;
+    assert.strictEqual(
+      resolveEffectiveBattleRounds({ entrantCount: n, trackCount: 12, requestedRounds: 4 }),
+      expectedMulti,
+      `12-track battle_classic must run ${expectedMulti} distinct-track rounds for N=${n}`
+    );
+  }
+  assert.deepStrictEqual(
+    resolveBattleBatchRotationOffsets({ completedBatchesCount: 2, trackCount: 12, effectiveRounds: 4 }),
+    { startRoundOffset: 8, trackOffset: 8 }
+  );
+  assert.deepStrictEqual(
+    resolveBattleBatchRotationOffsets({ completedBatchesCount: 1, trackCount: 1, effectiveRounds: 1 }),
+    { startRoundOffset: 1, trackOffset: 0 }
+  );
+  for (const n of [5, 6, 7]) {
+    const subEntries = Array.from({ length: n }, (_, idx) => ({
+      teamId: `fb_${n}_${idx + 1}`,
+      submissionId: `sub_fb_${n}_${idx + 1}`,
+    }));
+    const schedN = planDailyBattleSchedule(subEntries, { roundsPerDay: 4 });
+    const backs = Object.values(schedN.slotBalanceByTeam).map((b) => b.backRowStarts);
+    assert.ok(
+      Math.max(...backs) - Math.min(...backs) <= 1,
+      `N=${n} back-row starts must differ by at most 1 across 4 rounds (got ${backs.join(",")})`
+    );
   }
 
   // Team 1 updates its active battle model (costs 5 pts) —
@@ -5238,16 +5277,18 @@ async function testX122DailyBattleReplayRunnerEndToEnd() {
     })
   );
 
+  const observedSingleGridOrder = [];
   const batchRes = await runDailyBattleBoardBatch({
     endpoint: "https://api.arena.rekart.racing",
     secret: stdSec,
     board: "battle_single",
-    roundsPerDay: 2,
-    batchId: "2026-12-22T12:00:00Z-r2",
+    roundsPerDay: 4,
+    batchId: "2026-12-22T12:00:00Z-r1",
     runnerId: "x122-test-runner",
     allowSynthetic: true,
     fetchImpl,
     runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      observedSingleGridOrder.push(match.slots.map((s) => s.teamId));
       const matchRacers = match.slots.map((s) => ({
         racerId: s.teamId,
         teamId: s.teamId,
@@ -5271,8 +5312,9 @@ async function testX122DailyBattleReplayRunnerEndToEnd() {
   });
   assert.strictEqual(batchRes.ok, true);
   assert.strictEqual(batchRes.skipped, false);
-  assert.strictEqual(batchRes.matchesExecuted, 2);
-  assert.strictEqual(batchRes.uploadedReplays.length, 2);
+  assert.strictEqual(batchRes.rounds, 1, "1-track battle_single must run strictly 1 round per batch even when roundsPerDay=4");
+  assert.strictEqual(batchRes.matchesExecuted, 1);
+  assert.strictEqual(batchRes.uploadedReplays.length, 1);
   assert.deepStrictEqual(batchRes.queuedReplays, batchRes.uploadedReplays);
 
   // Second run with no new models must skip cleanly
@@ -5280,13 +5322,187 @@ async function testX122DailyBattleReplayRunnerEndToEnd() {
     endpoint: "https://api.arena.rekart.racing",
     secret: stdSec,
     board: "battle_single",
-    roundsPerDay: 2,
+    roundsPerDay: 4,
     allowSynthetic: true,
     fetchImpl,
   });
   assert.strictEqual(skippedRes.ok, true);
   assert.strictEqual(skippedRes.skipped, true);
   assert.strictEqual(skippedRes.skipReason, "NO_NEW_MODELS_SINCE_LAST_BATCH");
+
+  // When beta-ai updates its model for the next batch on battle_single, cross-batch startRoundOffset
+  // rotates grid slots ([alpha-ai, beta-ai] -> [beta-ai, alpha-ai]) while still running 1 round!
+  await memKv.put(
+    "battle_pool:phase1_live:battle_single",
+    JSON.stringify({
+      schema: "rekart-arena-battle-pool/v1",
+      phase: "phase1_live",
+      board: "battle_single",
+      updatedAt: new Date(nowMs + 5_000).toISOString(),
+      slots: {
+        "alpha-ai": {
+          team: "alpha-ai",
+          submissionId: "sub_x122_alpha_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs - 60_000).toISOString(),
+        },
+        "beta-ai": {
+          team: "beta-ai",
+          submissionId: "sub_x122_beta_2",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs + 5_000).toISOString(),
+        },
+      },
+    })
+  );
+  const batchRes2 = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_single",
+    roundsPerDay: 4,
+    batchId: "2026-12-23T12:00:00Z-r1",
+    runnerId: "x122-test-runner",
+    allowSynthetic: true,
+    fetchImpl,
+    runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      observedSingleGridOrder.push(match.slots.map((s) => s.teamId));
+      return runBattleMatch({
+        runId: `x122_b2_${matchId}`,
+        boardKey: "battle_single",
+        track,
+        racers: match.slots.map((s) => ({
+          racerId: s.teamId,
+          teamId: s.teamId,
+          slotIndex: s.slotIndex,
+          kartId: "demo_kart",
+          botSpec: { kind: "builtin", policy: "straight" },
+        })),
+        maxSteps: 48,
+        stepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 250 : 120,
+        firstStepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 500 : 300,
+        exportKsv: false,
+        exportKsvx: true,
+        ratingsByTeam,
+      });
+    },
+  });
+  assert.strictEqual(batchRes2.ok, true);
+  assert.strictEqual(batchRes2.rounds, 1);
+  assert.strictEqual(batchRes2.matchesExecuted, 1);
+  assert.notDeepStrictEqual(
+    observedSingleGridOrder[1],
+    observedSingleGridOrder[0],
+    "consecutive 1-round single-track batches must rotate start grid slots across batches"
+  );
+
+  // Multi-track board (`battle_classic`, 12 tracks): 2 teams cap to 2 distinct-track rounds (never 4),
+  // and subsequent batch advances trackOffset to tracks[2..3]!
+  await memKv.put(
+    "battle_pool:phase1_live:battle_classic",
+    JSON.stringify({
+      schema: "rekart-arena-battle-pool/v1",
+      phase: "phase1_live",
+      board: "battle_classic",
+      updatedAt: new Date(nowMs).toISOString(),
+      slots: {
+        "alpha-ai": {
+          team: "alpha-ai",
+          submissionId: "sub_x122_c_alpha_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs - 60_000).toISOString(),
+        },
+        "beta-ai": {
+          team: "beta-ai",
+          submissionId: "sub_x122_c_beta_1",
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          decisionStepDtMs: 16,
+          activatedAt: new Date(nowMs - 30_000).toISOString(),
+        },
+      },
+    })
+  );
+  const classicTracksBatch1 = [];
+  const classicBatch1 = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_classic",
+    roundsPerDay: 4,
+    batchId: "2026-12-22T12:00:00Z-classic-b1",
+    runnerId: "x122-test-runner",
+    allowSynthetic: true,
+    fetchImpl,
+    runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      classicTracksBatch1.push(track.id || track.trackId);
+      return runBattleMatch({
+        runId: `x122_cb1_${matchId}`,
+        boardKey: "battle_classic",
+        track,
+        racers: match.slots.map((s) => ({
+          racerId: s.teamId,
+          teamId: s.teamId,
+          slotIndex: s.slotIndex,
+          kartId: "demo_kart",
+          botSpec: { kind: "builtin", policy: "straight" },
+        })),
+        maxSteps: 32,
+        stepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 250 : 120,
+        firstStepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 500 : 300,
+        exportKsv: false,
+        exportKsvx: true,
+        ratingsByTeam,
+      });
+    },
+  });
+  assert.strictEqual(classicBatch1.rounds, 2, "2 entrants on multi-track board must cap at 2 rounds");
+  assert.strictEqual(classicTracksBatch1.length, 2);
+  assert.strictEqual(new Set(classicTracksBatch1).size, 2, "each track in a batch must be run at most once");
+
+  const classicTracksBatch2 = [];
+  const classicBatch2 = await runDailyBattleBoardBatch({
+    endpoint: "https://api.arena.rekart.racing",
+    secret: stdSec,
+    board: "battle_classic",
+    roundsPerDay: 4,
+    batchId: "2026-12-23T12:00:00Z-classic-b2",
+    runnerId: "x122-test-runner",
+    allowSynthetic: true,
+    force: true,
+    fetchImpl,
+    runMatchImpl: async ({ match, matchId, track, ratingsByTeam }) => {
+      classicTracksBatch2.push(track.id || track.trackId);
+      return runBattleMatch({
+        runId: `x122_cb2_${matchId}`,
+        boardKey: "battle_classic",
+        track,
+        racers: match.slots.map((s) => ({
+          racerId: s.teamId,
+          teamId: s.teamId,
+          slotIndex: s.slotIndex,
+          kartId: "demo_kart",
+          botSpec: { kind: "builtin", policy: "straight" },
+        })),
+        maxSteps: 32,
+        stepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 250 : 120,
+        firstStepTimeoutMs: process.env.REKART_ARENA_CI_TIMING_TOLERANCE === "1" ? 500 : 300,
+        exportKsv: false,
+        exportKsvx: true,
+        ratingsByTeam,
+      });
+    },
+  });
+  assert.strictEqual(classicBatch2.rounds, 2);
+  assert.deepStrictEqual(
+    classicTracksBatch2.filter((t) => classicTracksBatch1.includes(t)),
+    [],
+    "subsequent multi-track batch must advance trackOffset to fresh tracks instead of repeating tracks[0..1]"
+  );
 
   // 4. Single-entrant 8-car self-play: clones 1 active team across 8 slots, preserves neutral Elo, exports 8-car .ksvx
   await memKv.put(

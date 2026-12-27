@@ -81,6 +81,66 @@ function roundMixOffset(rowIdx, roundIdx, matchCount) {
 }
 
 /**
+ * Interleave front-row (`0..3`) and back-row (`4..k-1`, `-4.2 m`) plus left/right
+ * start lanes across consecutive rounds when a table has `5..8` cars so a 4-round
+ * batch balances front/back starts (`2 front + 2 back` for all 8 cars when `k = 8`).
+ */
+function rotationStrideOffset(effectiveRound, k) {
+  if (k <= 4) return effectiveRound % k;
+  if (k === 8) {
+    const pattern8 = [0, 5, 2, 7, 4, 1, 6, 3];
+    return pattern8[effectiveRound % 8];
+  }
+  const step = Math.max(2, Math.ceil(k / 2));
+  return (effectiveRound * step + Math.floor(effectiveRound / 2)) % k;
+}
+
+/**
+ * Resolve the effective number of battle rounds to execute in a single daily batch:
+ *   1. Never run the same track more than once per batch (`effectiveRounds <= trackCount`):
+ *      single-track boards (`battle_single`, `trackCount = 1`) strictly run `1` round per batch;
+ *      multi-track boards (`12 / 19 / 22` tracks) run up to `requestedRounds` (`4`) distinct tracks.
+ *   2. For small rosters (`entrantCount = 2` or `3`), cap rounds at `entrantCount` so 2 players
+ *      never over-play 4 rounds (`<= 2` symmetric rounds) and 3 players play `<= 3` symmetric
+ *      Latin-square rounds (`[1, 1, 1]` grid balance without `[2, 1, 1]` bias).
+ */
+export function resolveEffectiveBattleRounds({
+  entrantCount,
+  trackCount,
+  requestedRounds = DAILY_BATTLE_ROUNDS,
+} = {}) {
+  const n = Math.max(1, Math.trunc(Number(entrantCount) || 1));
+  const t = Math.max(1, Math.trunc(Number(trackCount) || 1));
+  const req = Math.max(1, Math.min(64, Math.trunc(Number(requestedRounds) || DAILY_BATTLE_ROUNDS)));
+  const trackCapped = Math.min(req, t);
+  if (n === 2 || n === 3) {
+    return Math.min(trackCapped, n);
+  }
+  return trackCapped;
+}
+
+/**
+ * Compute deterministic cross-batch grid-rotation (`startRoundOffset`) and track-pool
+ * advancement (`trackOffset`) offsets from the number of completed batches on a board,
+ * ensuring single-round boards rotate grid slots across days and multi-track boards
+ * cycle through every track in `12 / 19 / 22`-track pools instead of repeating `0..3`.
+ */
+export function resolveBattleBatchRotationOffsets({
+  completedBatchesCount = 0,
+  trackCount = 1,
+  effectiveRounds = 1,
+} = {}) {
+  const batches = Math.max(0, Math.trunc(Number(completedBatchesCount) || 0));
+  const tCount = Math.max(1, Math.trunc(Number(trackCount) || 1));
+  const rounds = Math.max(1, Math.trunc(Number(effectiveRounds) || 1));
+  const cumulativeRounds = batches * rounds;
+  return {
+    startRoundOffset: cumulativeRounds,
+    trackOffset: tCount > 1 ? cumulativeRounds % tCount : 0,
+  };
+}
+
+/**
  * Plan the daily full-pool 8-car battle schedule (default: `DAILY_BATTLE_ROUNDS = 4`
  * rounds per day, run consecutively inside the daily 24-hour batch window at 20:00 UTC+8)
  * with balanced match partitioning, opponent mixing, and symmetric 1..8 start grid-slot
@@ -178,6 +238,8 @@ export function planDailyBattleSchedule(
   const teamSlotCounts = new Map(
     normalizedEntries.map((e) => [e.teamId, new Array(maxMatchSize).fill(0)])
   );
+  const teamBackRowCounts = new Map(normalizedEntries.map((e) => [e.teamId, 0]));
+  const teamRightHalfCounts = new Map(normalizedEntries.map((e) => [e.teamId, 0]));
   const teamAppearances = new Map(normalizedEntries.map((e) => [e.teamId, 0]));
   const cleanDayKey = dayKey !== null && dayKey !== undefined ? String(dayKey).trim() || null : null;
 
@@ -204,28 +266,39 @@ export function planDailyBattleSchedule(
 
     const matches = buckets.map((bucket, matchIdx) => {
       const k = bucket.length;
-      const baseShift = effectiveRound % k;
+      const baseShift = rotationStrideOffset(effectiveRound, k);
       let bestShift = baseShift;
-      let bestMaxAfter = Infinity;
-      let bestSqSum = Infinity;
+      let bestCost = [Infinity, Infinity, Infinity, Infinity, Infinity];
 
       for (let delta = 0; delta < k; delta += 1) {
         const shift = (baseShift + delta) % k;
         let maxAfter = 0;
         let sqSum = 0;
+        let maxBackAfter = 0;
+        let backSqSum = 0;
+        let rightSqSum = 0;
         for (let pos = 0; pos < k; pos += 1) {
           const slotIdx = (pos + shift) % k;
-          const after = teamSlotCounts.get(bucket[pos].teamId)[slotIdx] + 1;
+          const tid = bucket[pos].teamId;
+          const after = teamSlotCounts.get(tid)[slotIdx] + 1;
           if (after > maxAfter) maxAfter = after;
           sqSum += after * after;
+          const backAfter = teamBackRowCounts.get(tid) + (slotIdx >= 4 ? 1 : 0);
+          if (backAfter > maxBackAfter) maxBackAfter = backAfter;
+          backSqSum += backAfter * backAfter;
+          const rightAfter = teamRightHalfCounts.get(tid) + ((slotIdx % 4) >= 2 ? 1 : 0);
+          rightSqSum += rightAfter * rightAfter;
         }
-        if (
-          maxAfter < bestMaxAfter ||
-          (maxAfter === bestMaxAfter && sqSum < bestSqSum)
-        ) {
-          bestMaxAfter = maxAfter;
-          bestSqSum = sqSum;
-          bestShift = shift;
+        const candidateCost = [maxAfter, sqSum, maxBackAfter, backSqSum, rightSqSum];
+        for (let cIdx = 0; cIdx < candidateCost.length; cIdx += 1) {
+          if (candidateCost[cIdx] < bestCost[cIdx]) {
+            bestCost = candidateCost;
+            bestShift = shift;
+            break;
+          }
+          if (candidateCost[cIdx] > bestCost[cIdx]) {
+            break;
+          }
         }
       }
 
@@ -234,6 +307,12 @@ export function planDailyBattleSchedule(
         const slotIndex = (pos + bestShift) % k;
         const entry = bucket[pos];
         teamSlotCounts.get(entry.teamId)[slotIndex] += 1;
+        if (slotIndex >= 4) {
+          teamBackRowCounts.set(entry.teamId, teamBackRowCounts.get(entry.teamId) + 1);
+        }
+        if ((slotIndex % 4) >= 2) {
+          teamRightHalfCounts.set(entry.teamId, teamRightHalfCounts.get(entry.teamId) + 1);
+        }
         teamAppearances.set(entry.teamId, teamAppearances.get(entry.teamId) + 1);
         slots[slotIndex] = {
           slotIndex,
@@ -266,10 +345,14 @@ export function planDailyBattleSchedule(
   const slotBalanceByTeam = {};
   for (const entry of normalizedEntries) {
     const counts = teamSlotCounts.get(entry.teamId).slice();
+    const appearances = teamAppearances.get(entry.teamId);
+    const backRowStarts = teamBackRowCounts.get(entry.teamId);
     slotBalanceByTeam[entry.teamId] = {
-      appearances: teamAppearances.get(entry.teamId),
+      appearances,
       slotCounts: counts,
       distinctSlotsUsed: counts.filter((c) => c > 0).length,
+      frontRowStarts: appearances - backRowStarts,
+      backRowStarts,
       submissionId: entry.submissionId,
     };
   }

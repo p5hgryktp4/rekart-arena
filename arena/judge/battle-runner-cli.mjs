@@ -43,6 +43,8 @@ import {
   DEFAULT_INITIAL_RATING,
   MAX_BATTLE_SLOTS,
   planDailyBattleSchedule,
+  resolveBattleBatchRotationOffsets,
+  resolveEffectiveBattleRounds,
 } from "./matchmaker.mjs";
 import {
   buildGhostRecordFromFrames,
@@ -831,13 +833,26 @@ export async function runDailyBattleBoardBatch({
     allowSynthetic,
   });
   const isSelfPlay = activeTeamEntries.length === 1;
-  // Deterministic 1-entrant 8-car self-play has identical grid slots on every
-  // round, so cap rounds to distinct tracks (1 round on single-track boards,
-  // up to min(rounds, tracks.length) on multi-track boards) to avoid duplicate
-  // identical matches and replays.
-  const effectiveRounds = isSelfPlay
-    ? Math.min(safeRounds, Math.max(1, tracks.length))
-    : safeRounds;
+  // Never run the same track more than once in a batch (`effectiveRounds <= tracks.length`),
+  // and cap small rosters (`N = 2` -> `<= 2`, `N = 3` -> `<= 3`) so single-track boards
+  // run strictly 1 round per batch and 2/3-entrant multi-track boards avoid redundant rounds.
+  const effectiveRounds = resolveEffectiveBattleRounds({
+    entrantCount: activeTeamEntries.length,
+    trackCount: tracks.length,
+    requestedRounds: safeRounds,
+  });
+  const completedBatchesCount = Number.isInteger(poolDoc.completedBatchesCount)
+    ? Math.max(0, poolDoc.completedBatchesCount)
+    : Array.isArray(lbDoc && lbDoc.recentBatchIds)
+      ? lbDoc.recentBatchIds.length
+      : lbDoc && lbDoc.lastBatchId
+        ? 1
+        : 0;
+  const { startRoundOffset, trackOffset } = resolveBattleBatchRotationOffsets({
+    completedBatchesCount,
+    trackCount: tracks.length,
+    effectiveRounds,
+  });
   const schedule = isSelfPlay
     ? {
         rounds: Array.from({ length: effectiveRounds }, (_, roundIndex) => ({
@@ -860,6 +875,7 @@ export async function runDailyBattleBoardBatch({
       }
     : planDailyBattleSchedule(activeTeamEntries, {
         roundsPerDay: effectiveRounds,
+        startRoundOffset,
         dayKey: resolvedBatchId.slice(0, 10),
       });
 
@@ -967,7 +983,7 @@ export async function runDailyBattleBoardBatch({
         : null;
 
     for (const round of schedule.rounds) {
-      const trackIdx = round.roundIndex % tracks.length;
+      const trackIdx = (trackOffset + round.roundIndex) % tracks.length;
       const track = tracks[trackIdx];
       const mirroredTrack = mirroredTracks ? mirroredTracks[trackIdx] || null : null;
       const trackIdStr = String((track && (track.id || track.trackId)) || "unknown");

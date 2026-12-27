@@ -8965,6 +8965,92 @@ async function main() {
       assert.equal(recDoc2.backfilledCount, 0);
       assert.equal(recDoc2.boards[0].status, "already_recorded");
       assert.equal(webhookDeliveries.length, 2);
+
+      // F. 32-Slot Active Battle Pool Cap (`MAX_ACTIVE_BATTLE_POOL = 32`) & `completedBatchesCount`
+      const capKv = createMemoryKv();
+      const capEnv = {
+        ARENA_STORE: capKv,
+        SEASON_PHASE: "phase1_live",
+        JUDGE_RUNNER_SECRET: "cap_judge_secret_1234567890",
+      };
+      const capSlots = {};
+      const capLbEntries = [];
+      for (let i = 1; i <= 36; i += 1) {
+        const tKey = `team_${String(i).padStart(2, "0")}`;
+        capSlots[tKey] = {
+          teamKey: tKey,
+          team: tKey,
+          submissionId: `sub_20261227_cap_${String(i).padStart(2, "0")}abcdef`,
+          kartId: "demo_kart",
+          privacyMode: "standard",
+          coordinateFrame: "native",
+          // Fresh challengers 29..34 qualify faster (90,000..90,500ms) than bottom defenders 25..28 (115,000ms)
+          qualifierTimeMs: i <= 28 ? 100_000 + i * 500 : 90_000 + (i - 29) * 500,
+          decisionStepDtMs: 16,
+          activatedAt: "2026-12-27T10:00:00.000Z",
+        };
+        if (i <= 28) {
+          capLbEntries.push({
+            teamKey: tKey,
+            team: tKey,
+            rating: 1700 - i * 10,
+            matches: 4,
+            wins: Math.max(0, 5 - i),
+            submissionId: `sub_20261227_cap_${String(i).padStart(2, "0")}abcdef`,
+            kartId: "demo_kart",
+            decisionStepDtMs: 16,
+            evaluatedAt: "2026-12-26T12:00:00.000Z",
+          });
+        }
+      }
+      await capKv.put(
+        "battle_pool:phase1_live:battle_classic",
+        JSON.stringify({
+          schema: "rekart-arena-battle-pool/v1",
+          phase: "phase1_live",
+          board: "battle_classic",
+          updatedAt: "2026-12-27T10:00:00.000Z",
+          slots: capSlots,
+        })
+      );
+      await capKv.put(
+        "lb:phase1_live:battle_classic",
+        JSON.stringify({
+          schema: "rekart-arena-leaderboard/v1",
+          phase: "phase1_live",
+          board: "battle_classic",
+          updatedAt: "2026-12-26T12:00:00.000Z",
+          lastBatchId: "batch-2",
+          recentBatchIds: ["batch-1", "batch-2"],
+          entries: capLbEntries,
+        })
+      );
+      const capPoolRes = await handleArenaApiRequest(
+        new Request("https://api.arena.rekart.racing/v1/judge/battle-pool/battle_classic", {
+          headers: { Authorization: "Bearer cap_judge_secret_1234567890" },
+        }),
+        capEnv,
+        Date.parse("2026-12-27T12:00:00.000Z")
+      );
+      assert.equal(capPoolRes.status, 200);
+      const capPoolDoc = await capPoolRes.json();
+      assert.equal(capPoolDoc.maxSlots, 32);
+      assert.equal(capPoolDoc.totalPoolSlots, 36);
+      assert.equal(capPoolDoc.reserveCount, 4);
+      assert.equal(capPoolDoc.completedBatchesCount, 2);
+      assert.equal(capPoolDoc.count, 32);
+      assert.equal(capPoolDoc.entries.length, 32);
+      const activeTeamsSet = new Set(capPoolDoc.entries.map((e) => e.team));
+      // Top 24 rated defenders (team_01..team_24) protected + 8 fastest qualifiers (team_29..team_36) win contested slots
+      for (let i = 1; i <= 24; i += 1) {
+        assert.ok(activeTeamsSet.has(`team_${String(i).padStart(2, "0")}`), `top-24 defender ${i} must stay active`);
+      }
+      for (let i = 29; i <= 36; i += 1) {
+        assert.ok(activeTeamsSet.has(`team_${String(i).padStart(2, "0")}`), `fast challenger ${i} must enter contested top-32`);
+      }
+      for (let i = 25; i <= 28; i += 1) {
+        assert.equal(activeTeamsSet.has(`team_${String(i).padStart(2, "0")}`), false, `slower relegation-zone defender ${i} displaced to reserve`);
+      }
     }
 
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)
