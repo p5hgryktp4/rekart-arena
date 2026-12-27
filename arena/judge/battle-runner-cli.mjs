@@ -72,7 +72,7 @@ const DOCKER_ALLOWED_CODE_SUBDIRS = Object.freeze([
   "WebClient/public",
 ]);
 
-function buildBattleMatchFrameMarkers(nonce = "") {
+export function buildBattleMatchFrameMarkers(nonce = "") {
   const clean = String(nonce || "").trim();
   return clean
     ? {
@@ -353,7 +353,7 @@ export function readSubmissionManifestHints(zipPathOrBytes) {
   }
 }
 
-function runBattleMatchInDocker({
+export function runBattleMatchInDocker({
   dockerImage,
   dockerBin = "docker",
   workDir,
@@ -363,11 +363,16 @@ function runBattleMatchInDocker({
   cpusLimit = "8",
   pidsLimit = "512",
   timeoutMs = 12 * 60 * 1000,
+  execFileSyncImpl = execFileSync,
 }) {
   const containerName = `rekart-battle-${crypto.randomBytes(6).toString("hex")}`;
   const frameNonce = crypto.randomBytes(16).toString("hex");
-  const jobPath = path.join(workDir, "match-job.json");
-  fs.writeFileSync(jobPath, JSON.stringify(matchJob), { mode: 0o644 });
+  // Allocate a unique filename + fresh inode (`flag: "wx"`) per container invocation so
+  // macOS/OrbStack VirtioFS attribute caches never serve a previous match's smaller `st_size`
+  // when `ratingsByTeam` floats grow the JSON payload across consecutive matches.
+  const jobFileName = `match-job-${frameNonce}.json`;
+  const jobPath = path.join(workDir, jobFileName);
+  fs.writeFileSync(jobPath, JSON.stringify(matchJob), { mode: 0o644, flag: "wx" });
   try {
     fs.chmodSync(workDir, 0o755);
     fs.chmodSync(jobPath, 0o644);
@@ -420,7 +425,7 @@ function runBattleMatchInDocker({
     String(dockerImage),
     "/app/arena/judge/battle-runner-cli.mjs",
     "--eval-match",
-    "/in/match-job.json",
+    `/in/${jobFileName}`,
     "--frame-nonce",
     frameNonce
   );
@@ -429,7 +434,7 @@ function runBattleMatchInDocker({
   }
 
   try {
-    const stdout = execFileSync(dockerBin, args, {
+    const stdout = execFileSyncImpl(dockerBin, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: timeoutMs,
@@ -462,7 +467,12 @@ function runBattleMatchInDocker({
     };
   } finally {
     try {
-      execFileSync(dockerBin, ["rm", "-f", containerName], {
+      fs.rmSync(jobPath, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+    try {
+      execFileSyncImpl(dockerBin, ["rm", "-f", containerName], {
         stdio: "ignore",
         timeout: 10000,
       });

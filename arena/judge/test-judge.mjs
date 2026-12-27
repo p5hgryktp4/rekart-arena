@@ -141,7 +141,9 @@ import {
   safeReadNoFollowJson,
 } from "./judge-runner-cli.mjs";
 import {
+  buildBattleMatchFrameMarkers,
   readSubmissionManifestHints,
+  runBattleMatchInDocker,
   runDailyBattleBoardBatch,
 } from "./battle-runner-cli.mjs";
 import { packJudgeBattleReplays } from "./replay-artifacts.mjs";
@@ -5802,6 +5804,67 @@ async function testX122DailyBattleReplayRunnerEndToEnd() {
     assert.deepStrictEqual(readSubmissionManifestHints(zipFalsePath), { dualBoostAuto: false });
   } finally {
     fs.rmSync(hintTmpDir, { recursive: true, force: true });
+  }
+
+  // 7b. runBattleMatchInDocker uses a unique per-invocation filename/inode (`match-job-<nonce>.json`)
+  //     and cleans it up on exit so macOS/OrbStack VirtioFS never truncates growing JSON (`563B -> 573B`).
+  {
+    const dockerTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-docker-inode-"));
+    try {
+      const seenContainerJobPaths = [];
+      const seenParsedPayloads = [];
+      const fakeDockerExec = (_bin, args) => {
+        if (args[0] === "rm") return "";
+        const evalIdx = args.indexOf("--eval-match");
+        const nonceIdx = args.indexOf("--frame-nonce");
+        assert.ok(evalIdx > 0 && nonceIdx > 0, "expected --eval-match and --frame-nonce in docker args");
+        const containerJobPath = args[evalIdx + 1];
+        const nonce = args[nonceIdx + 1];
+        assert.match(containerJobPath, /^\/in\/match-job-[0-9a-f]{32}\.json$/);
+        seenContainerJobPaths.push(containerJobPath);
+        const hostJobPath = path.join(dockerTmpDir, path.basename(containerJobPath));
+        const rawText = fs.readFileSync(hostJobPath, "utf8");
+        const parsedJob = JSON.parse(rawText);
+        seenParsedPayloads.push({ bytes: Buffer.byteLength(rawText, "utf8"), parsedJob });
+        const markers = buildBattleMatchFrameMarkers(nonce);
+        return `${markers.start}\n${JSON.stringify({ egress: { standings: [], ratingDeltas: [] }, diagnostics: { ok: true } })}\n${markers.end}\n`;
+      };
+      const baseJob = {
+        boardKey: "battle_single",
+        trackId: "village_R01",
+        allowSynthetic: false,
+        maxSteps: 36000,
+        firstStepTimeoutMs: 160,
+        exportReplays: true,
+        racers: [
+          { racerId: "Rollerlau", teamId: "Rollerlau", slotIndex: 0, kartId: "whiteknightxun", decisionStepDtMs: 16, coordinateFrame: "web-mirrored", zipFileName: "Rollerlau.zip" },
+          { racerId: "apenix", teamId: "apenix", slotIndex: 1, kartId: "whiteknightxun", decisionStepDtMs: 16, coordinateFrame: "native", zipFileName: "apenix.zip" },
+        ],
+      };
+      runBattleMatchInDocker({
+        dockerImage: "rekart-arena-judge-standard:latest",
+        workDir: dockerTmpDir,
+        matchJob: { runId: "2026-12-27T12:05:31Z-r4_r1_m1", ratingsByTeam: { apenix: 1543, Rollerlau: 1457 }, ...baseJob },
+        execFileSyncImpl: fakeDockerExec,
+      });
+      runBattleMatchInDocker({
+        dockerImage: "rekart-arena-judge-standard:latest",
+        workDir: dockerTmpDir,
+        matchJob: { runId: "2026-12-27T12:05:31Z-r4_r2_m1", ratingsByTeam: { apenix: 1552.0889, Rollerlau: 1447.9111 }, ...baseJob },
+        execFileSyncImpl: fakeDockerExec,
+      });
+      assert.strictEqual(seenContainerJobPaths.length, 2);
+      assert.notStrictEqual(seenContainerJobPaths[0], seenContainerJobPaths[1]);
+      assert.ok(seenParsedPayloads[1].bytes > seenParsedPayloads[0].bytes);
+      assert.strictEqual(seenParsedPayloads[1].parsedJob.racers[1].zipFileName, "apenix.zip");
+      assert.deepStrictEqual(
+        fs.readdirSync(dockerTmpDir).filter((f) => f.startsWith("match-job-")),
+        [],
+        "temporary match-job-<nonce>.json files must be removed in finally"
+      );
+    } finally {
+      fs.rmSync(dockerTmpDir, { recursive: true, force: true });
+    }
   }
 
   // 8. Mixed `standard` + `confidential` 8-car battle E2E + Option A in-season Judge digest rotation (`1799c428...` -> upgraded TEE)
