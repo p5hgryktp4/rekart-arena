@@ -1309,6 +1309,52 @@ async function testLiveRekartPhysCollisionAndDraftLockstep() {
   const untrimmedRes = exportRaceToKsv([untrimmedGhost], { trackId: "forest_R02", trackTransform: forestTf });
   assert.strictEqual(untrimmedRes.countdownMs, 0, "exportRaceToKsv must not double-pad untrimmed KSVs");
 
+  // Multi-car Arena KSV export must resolve exact official kartItemId & characterItemId
+  // even when KART_CATALOG_TUPLES is empty (public / Docker / Confidential TEE container)
+  {
+    const { KART_CATALOG_TUPLES } = await import("../../WebClient/public/engine/catalog-metadata.js");
+    const savedWk = KART_CATALOG_TUPLES.whiteknightxun;
+    try {
+      delete KART_CATALOG_TUPLES.whiteknightxun;
+      const battleGhosts = [
+        buildGhostRecordFromFrames({
+          trackId: "village_R01",
+          kartId: "whiteknightxun",
+          driverId: "kephi",
+          officialColorId: 2,
+          frames: [
+            { timeMs: 0, position: [143.6, 520.7, 26.85], orientation: [0, 0, 0, 1], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+            { timeMs: 300, position: [143.6, 530.0, 26.85], orientation: [0, 0, 0, 1], velocity: [0, 30, 0], speedKmh: 108, grounded: true },
+          ],
+          masks: [0, 1],
+          riderName: "Rollerlau",
+        }),
+        buildGhostRecordFromFrames({
+          trackId: "village_R01",
+          kartId: "whiteKnightXUN",
+          driverId: "marid",
+          officialColorId: 19,
+          frames: [
+            { timeMs: 0, position: [145.6, 520.7, 26.85], orientation: [0, 0, 0, 1], velocity: [0, 0, 0], speedKmh: 0, grounded: true },
+            { timeMs: 300, position: [145.6, 531.0, 26.85], orientation: [0, 0, 0, 1], velocity: [0, 32, 0], speedKmh: 115, grounded: true },
+          ],
+          masks: [0, 1],
+          riderName: "apenix",
+        }),
+      ];
+      const bEnc = exportRaceToKsv(battleGhosts, { trackId: "village_R01", playerNames: ["Rollerlau", "apenix"] });
+      const bParsed = parseKsvFile(bEnc.bytes);
+      assert.deepStrictEqual(bParsed.modeBytes, [0xff, 1], "battle KSV must use SpeedIndividual (1)");
+      assert.deepStrictEqual(bParsed.players.map((p) => p.characterItemId), [5, 6], "kephi=5 & marid=6 must resolve without character-colors.json");
+      assert.deepStrictEqual(bParsed.players.map((p) => p.kartItemId), [1636, 1636], "whiteknightxun=1636 must resolve even with empty KART_CATALOG_TUPLES");
+      assert.deepStrictEqual(bParsed.players.map((p) => p.paintItemId), [2, 19]);
+      assert.deepStrictEqual(bParsed.players.map((p) => p.flagsBytes), [[0, 0], [1, 0]]);
+    } finally {
+      if (savedWk !== undefined) KART_CATALOG_TUPLES.whiteknightxun = savedWk;
+      else delete KART_CATALOG_TUPLES.whiteknightxun;
+    }
+  }
+
   // 1. Live 2-car converging side-swipe collision vs isolated solo run
   const collideTrack = buildSyntheticArenaTrack({
     trackId: "arena_collision_lab",
@@ -4166,6 +4212,77 @@ async function testX108ReplayKsvxEgressAndFraming() {
         expectedTrackIds: new Set(["village_R01"]),
       }),
     /unexpected trackId/i
+  );
+
+  // Multi-track regression (22-track `popular_tt` > 48 MiB cumulative uncompressed JSON):
+  // MUST NOT truncate at 15 tracks while still enforcing per-track 16 MiB gzip-bomb cap.
+  const zlibMod = (await import("node:zlib")).default;
+  const baseFrames = tt.egress.ksvxDoc.cars[0].frames;
+  const denseFrames = [];
+  while (denseFrames.length < 24000) {
+    for (const f of baseFrames) {
+      const nextRow = f.slice();
+      const idx = denseFrames.length;
+      nextRow[0] = idx * 8;
+      nextRow[1] = 145.63218 + idx * 0.03125;
+      nextRow[2] = -224.03941 + idx * 0.015625;
+      nextRow[3] = 26.85012;
+      nextRow[4] = 0.123456;
+      nextRow[5] = -0.234567;
+      nextRow[6] = 0.345678;
+      nextRow[7] = 0.899876;
+      denseFrames.push(nextRow);
+      if (denseFrames.length >= 24000) break;
+    }
+  }
+  const singleDenseDoc = sanitizeKsvxEgressDoc({
+    ...tt.egress.ksvxDoc,
+    trackId: "popular_track_01",
+    durationMs: (denseFrames.length - 1) * 8,
+    cars: [{ ...tt.egress.ksvxDoc.cars[0], finishMs: (denseFrames.length - 1) * 8, frames: denseFrames }],
+  });
+  const singleDensePacked = packJudgeTrackReplays([
+    { trackId: "popular_track_01", finishTimeMs: 108000, ksvxDoc: singleDenseDoc, ksvBytes: null },
+  ]);
+  assert.ok(
+    singleDensePacked[0].ksvxBytes > 2.4 * 1024 * 1024,
+    `expected dense single-track .ksvx > 2.4 MiB, got ${singleDensePacked[0].ksvxBytes}`
+  );
+  const twentyTwoTracks = [];
+  const expected22Set = new Set();
+  for (let idx = 1; idx <= 22; idx += 1) {
+    const tid = `popular_track_${String(idx).padStart(2, "0")}`;
+    expected22Set.add(tid);
+    const trackDoc = { ...singleDenseDoc, trackId: tid, replayId: `rpl_pop_${tid}` };
+    const trackJson = Buffer.from(JSON.stringify(trackDoc), "utf8");
+    const trackGz = zlibMod.gzipSync(trackJson, { level: 1 });
+    twentyTwoTracks.push({
+      trackId: tid,
+      finishTimeMs: 100000 + idx * 100,
+      ksvxBytes: trackJson.byteLength,
+      ksvxGzipBase64: trackGz.toString("base64"),
+    });
+  }
+  const totalUncompressed22 = twentyTwoTracks.reduce((acc, x) => acc + x.ksvxBytes, 0);
+  assert.ok(
+    totalUncompressed22 > 52 * 1024 * 1024,
+    `expected 22-track cumulative JSON > 52 MiB, got ${totalUncompressed22}`
+  );
+  const framed22 = formatReplayArtifactFrame(twentyTwoTracks, nonce);
+  const parsed22 = parseReplayArtifactFrame(framed22, nonce, { expectedTrackIds: expected22Set });
+  assert.strictEqual(parsed22.length, 22, "all 22 popular_tt tracks must survive container replay framing without truncation");
+  assert.strictEqual(parsed22[0].trackId, "popular_track_01");
+  assert.strictEqual(parsed22[21].trackId, "popular_track_22");
+
+  // Single-track > 16 MiB gzip bomb MUST still fail closed on host gunzipSync
+  const bombGz = zlibMod.gzipSync(Buffer.alloc(17 * 1024 * 1024, 0x20), { level: 1 });
+  const bombFrame = formatReplayArtifactFrame(
+    [{ trackId: "popular_track_01", finishTimeMs: 1000, ksvxGzipBase64: bombGz.toString("base64") }],
+    nonce
+  );
+  assert.throws(
+    () => parseReplayArtifactFrame(bombFrame, nonce, { expectedTrackIds: expected22Set }),
+    /Cannot create a Buffer larger than|maxOutputLength|File size|ERR_BUFFER_TOO_LARGE/i
   );
 
   console.log(

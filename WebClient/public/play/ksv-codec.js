@@ -76,6 +76,17 @@ export const KSV_WIDE_Z_TRACK_IDS = Object.freeze([]);
 /** Standard `.ksv` region codes accepted by compatible loaders (`0x002F`, `0x00F1`). */
 export const KSV_REKART_PHYS_ALLOWED_REGION_CODES = Object.freeze([0x002f, 0x00f1]);
 
+/** Official classic protagonist `driverId -> characterItemId` fallback table (aligns with `arena-appearance.js`). */
+export const KSV_CLASSIC_CHARACTER_ITEM_IDS = Object.freeze({
+  dao: 2,
+  dizni: 3,
+  ethi: 4,
+  kephi: 5,
+  marid: 6,
+  mos: 7,
+  uni: 8,
+});
+
 /** Official `.ksv` header `modeBytes[1]` contest/mode enum. */
 export const KSV_CONTEST_TYPES = Object.freeze({
   INVALID: 0,
@@ -191,6 +202,7 @@ let cachedCatalogPackId = null;
 let cachedCatalogCount = -1;
 let cachedItemIdToKartId = new Map();
 let cachedKartIdToItemId = new Map();
+let cachedKartIdLowerToItemId = new Map();
 
 function ensureKartItemMaps() {
   const packId = getActiveCatalogPackId();
@@ -200,6 +212,7 @@ function ensureKartItemMaps() {
   }
   const byItem = new Map();
   const byId = new Map();
+  const byLower = new Map();
   for (const kartId of keys) {
     const tuple = KART_CATALOG_TUPLES[kartId];
     if (Array.isArray(tuple) && tuple.length >= 5) {
@@ -207,6 +220,8 @@ function ensureKartItemMaps() {
       if (Number.isInteger(itemId) && itemId > 0) {
         if (!byItem.has(itemId)) byItem.set(itemId, kartId);
         if (!byId.has(kartId)) byId.set(kartId, itemId);
+        const low = kartId.toLowerCase();
+        if (!byLower.has(low)) byLower.set(low, itemId);
       }
     }
   }
@@ -214,6 +229,7 @@ function ensureKartItemMaps() {
   cachedCatalogCount = keys.length;
   cachedItemIdToKartId = byItem;
   cachedKartIdToItemId = byId;
+  cachedKartIdLowerToItemId = byLower;
 }
 
 /** Map numeric REKART_PHYS kart `itemId` -> canonical `kartId` (or null if unknown). */
@@ -223,16 +239,21 @@ export function resolveKartIdByItemId(itemId) {
   return cachedItemIdToKartId.get(itemId) || null;
 }
 
-/** Reverse map canonical `kartId` -> numeric REKART_PHYS kart `itemId` (or 0 if unknown). */
+/** Reverse map canonical `kartId` -> numeric REKART_PHYS kart `itemId` (case-insensitive; 0 if unknown). */
 export function resolveKartItemId(kartId) {
   if (typeof kartId !== "string" || !kartId) return 0;
   ensureKartItemMaps();
-  return cachedKartIdToItemId.get(kartId) || 0;
+  const clean = kartId.trim();
+  if (!clean) return 0;
+  return cachedKartIdToItemId.get(clean) || cachedKartIdLowerToItemId.get(clean.toLowerCase()) || 0;
 }
 
 /** Build numeric character `itemId` -> `driverId` lookup from `character-colors.json`. */
 export function buildCharacterItemMap(characterColorTable) {
   const map = new Map();
+  for (const [driverId, id] of Object.entries(KSV_CLASSIC_CHARACTER_ITEM_IDS)) {
+    map.set(id, driverId);
+  }
   const chars = characterColorTable && characterColorTable.characters;
   if (!chars || typeof chars !== "object") return map;
   for (const [driverId, entry] of Object.entries(chars)) {
@@ -244,14 +265,25 @@ export function buildCharacterItemMap(characterColorTable) {
   return map;
 }
 
-/** Reverse map `driverId` -> numeric character `itemId` (or 0 if unknown). */
+/** Reverse map `driverId` -> numeric character `itemId` (case-insensitive, with classic 8-driver fallback; 0 if unknown). */
 export function resolveCharacterItemId(driverId, characterColorTable) {
+  if (typeof driverId !== "string" || !driverId) return 0;
+  const clean = driverId.trim();
+  if (!clean) return 0;
+  const low = clean.toLowerCase();
   const chars = characterColorTable && characterColorTable.characters;
-  if (chars && typeof chars === "object" && typeof driverId === "string" && chars[driverId]) {
-    const id = chars[driverId].itemId;
-    if (Number.isInteger(id) && id > 0) return id;
+  if (chars && typeof chars === "object") {
+    const direct = chars[clean];
+    if (direct && Number.isInteger(direct.itemId) && direct.itemId > 0) {
+      return direct.itemId;
+    }
+    for (const [key, entry] of Object.entries(chars)) {
+      if (key.toLowerCase() === low && entry && Number.isInteger(entry.itemId) && entry.itemId > 0) {
+        return entry.itemId;
+      }
+    }
   }
-  return 0;
+  return KSV_CLASSIC_CHARACTER_ITEM_IDS[low] || 0;
 }
 
 /**
@@ -1807,6 +1839,8 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
     recordedAtUtc = false,
     startSlots = null,
     teamIds = null,
+    kartItemIds = null,
+    characterItemIds = null,
     key = KSV_DEFAULT_KEY,
     playerNames = null,
     version: explicitVersion,
@@ -1951,14 +1985,18 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
       || (rec.source === "ai" ? `ReKart_AI_${i + 1}` : `ReKart_${i + 1}`);
     const club = (ksvMeta && typeof ksvMeta.club === "string") ? ksvMeta.club : "ReKart";
 
-    let kartItemId = (
+    const explicitKartItemId =
+      Array.isArray(kartItemIds) && Number.isInteger(kartItemIds[i]) && kartItemIds[i] > 0
+        ? kartItemIds[i]
+        : (Number.isInteger(rec.kartItemId) && rec.kartItemId > 0 ? rec.kartItemId : 0);
+    let kartItemId = explicitKartItemId || (
       ksvMeta &&
       (ksvMeta.mappedKartId === rec.kartId || ksvMeta.kartFallback) &&
       Number.isInteger(ksvMeta.originalKartItemId) &&
       ksvMeta.originalKartItemId > 0
-    )
-      ? ksvMeta.originalKartItemId
-      : resolveKartItemId(rec.kartId);
+        ? ksvMeta.originalKartItemId
+        : resolveKartItemId(rec.kartId)
+    );
     if (!kartItemId && rec.customKartRecipe?.parts?.chassisId) {
       kartItemId = resolveKartItemId(rec.customKartRecipe.parts.chassisId);
     }
@@ -1969,14 +2007,18 @@ export function encodeGhostTapesToKsv(recordsInput, options = {}) {
           : 1336;
     }
 
-    const charItemId = (
+    const explicitCharItemId =
+      Array.isArray(characterItemIds) && Number.isInteger(characterItemIds[i]) && characterItemIds[i] > 0
+        ? characterItemIds[i]
+        : (Number.isInteger(rec.characterItemId) && rec.characterItemId > 0 ? rec.characterItemId : 0);
+    const charItemId = explicitCharItemId || (
       ksvMeta &&
       (ksvMeta.mappedDriverId === rec.driverId || ksvMeta.driverFallback) &&
       Number.isInteger(ksvMeta.originalCharacterItemId) &&
       ksvMeta.originalCharacterItemId > 0
-    )
-      ? ksvMeta.originalCharacterItemId
-      : (resolveCharacterItemId(rec.driverId, characterColorTable) || 1);
+        ? ksvMeta.originalCharacterItemId
+        : (resolveCharacterItemId(rec.driverId, characterColorTable) || 1)
+    );
 
     const paintItemId = Number.isInteger(rec.officialColorId) && rec.officialColorId >= 0
       ? rec.officialColorId

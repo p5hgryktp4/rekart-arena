@@ -695,6 +695,7 @@ export async function evaluateLocalStandardJob({
   const packedReplays = passed && exportSubmissionReplays
     ? packJudgeTrackReplays(ttRes.trackReplays || [])
     : [];
+  if (Array.isArray(ttRes.trackReplays)) ttRes.trackReplays.length = 0;
   Object.defineProperty(evalOut, "_packedReplays", {
     value: packedReplays,
     enumerable: false,
@@ -857,7 +858,10 @@ function runInAirGappedDocker({
     if (parsed.passed) {
       try {
         packedReplays = parseReplayArtifactFrame(stdout, frameNonce, { expectedTrackIds });
-      } catch {
+      } catch (err) {
+        console.error(
+          `[judge-runner] parseReplayArtifactFrame failed: ${String((err && err.message) || "parse error").slice(0, 180)}`
+        );
         packedReplays = [];
       }
     }

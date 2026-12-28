@@ -52,7 +52,7 @@ import {
   runBattleMatch,
 } from "./race-runner.mjs";
 import {
-  MAX_CUMULATIVE_KSVX_JSON_BYTES,
+  MAX_BATTLE_REPLAY_KSVX_JSON_BYTES,
   MAX_REPLAY_FRAME_BYTES,
   packJudgeBattleReplays,
   uploadJudgeBattleReplays,
@@ -454,7 +454,7 @@ export function runBattleMatchInDocker({
     if (typeof parsed.ksvxGzipBase64 === "string" && parsed.ksvxGzipBase64.length > 0) {
       const gzBuf = Buffer.from(parsed.ksvxGzipBase64, "base64");
       const rawJson = zlib.gunzipSync(gzBuf, {
-        maxOutputLength: Math.max(96 * 1024 * 1024, MAX_CUMULATIVE_KSVX_JSON_BYTES),
+        maxOutputLength: MAX_BATTLE_REPLAY_KSVX_JSON_BYTES,
       });
       ksvxDoc = JSON.parse(rawJson.toString("utf8"));
     }

@@ -3464,6 +3464,85 @@ async function run() {
     });
     assert.equal(battleXssHtml.includes("javascript:"), false, "must reject unsafe videoChaseUrl");
     assert.equal(battleXssHtml.includes("replayVideoVariantSwitch"), false, "unresolvable chase URL must hide variant switcher");
+
+    // Multi-track Time Trial modal (`popular_tt` / `all_tt`): renders `#replayItemSelect` track switcher across all tracks of the submission
+    const multiTrackSubId = "sub_20261227_a1c5242312070c99";
+    const multiTrackItems = [
+      {
+        replayId: "rpl_20261227_a1c5242312070c99_village_R01",
+        submissionId: multiTrackSubId,
+        board: "popular_tt",
+        trackId: "village_R01",
+        team: "Rollerlau",
+        kartId: "whiteknightxun",
+        engineId: "rekart_phys",
+        finishTimeMs: 103448,
+        durationMs: 103448,
+        tasTag: "AI",
+        status: "rendering",
+        videoUrl: null,
+        ksvxUrl: "/v1/replays/rpl_20261227_a1c5242312070c99_village_R01/ksvx",
+        ksvUrl: "/v1/replays/rpl_20261227_a1c5242312070c99_village_R01/ksv",
+      },
+      {
+        replayId: "rpl_20261227_a1c5242312070c99_abyss_R01",
+        submissionId: multiTrackSubId,
+        board: "popular_tt",
+        trackId: "abyss_R01",
+        team: "Rollerlau",
+        kartId: "whiteknightxun",
+        engineId: "rekart_phys",
+        finishTimeMs: 120680,
+        durationMs: 120680,
+        tasTag: "AI",
+        videoUrl: "/v1/replays/rpl_20261227_a1c5242312070c99_abyss_R01/video",
+        hlsUrl: "https://media.arena.rekart.racing/public/replays/rpl_20261227_a1c5242312070c99_abyss_R01/hls/primary/0123456789abcdef/master.m3u8",
+        ksvxUrl: "/v1/replays/rpl_20261227_a1c5242312070c99_abyss_R01/ksvx",
+        ksvUrl: "/v1/replays/rpl_20261227_a1c5242312070c99_abyss_R01/ksv",
+      },
+    ];
+    const renderingShortByLocale = { zh: "渲染中", en: "Rendering", ko: "렌더링 중" };
+    for (const locale of ["zh", "en", "ko"]) {
+      const mtHtml = renderViewHtml("replays", {
+        locale,
+        siteConfig: defaultCfg,
+        competitionStarted: true,
+        leaderboardExpanded: true,
+        activeBoardId: "tt_popular",
+        leaderboardEntries: [
+          {
+            rank: 1,
+            tier: "challenger",
+            team: "Rollerlau",
+            finishTimeMs: 2555128,
+            tasTag: "AI",
+            decisionStepDtMs: 16,
+            kartId: "whiteknightxun",
+            submissionId: multiTrackSubId,
+            replayId: "rpl_20261227_a1c5242312070c99_abyss_R01",
+            replayCount: 22,
+          },
+        ],
+        replayModalOpen: true,
+        selectedReplayId: "rpl_20261227_a1c5242312070c99_abyss_R01",
+        replayModalSubmissionId: multiTrackSubId,
+        replayModalSubmissionItems: multiTrackItems,
+        trackPools,
+        kartNames: kartNamesDoc.names,
+      });
+      assert.ok(
+        mtHtml.includes(`data-lb-watch-submission="${multiTrackSubId}"`),
+        `${locale}: leaderboard watch button must carry data-lb-watch-submission`
+      );
+      assert.ok(mtHtml.includes('id="replayItemSelect"'), `${locale}: multi-track TT modal must render #replayItemSelect`);
+      assert.ok(
+        mtHtml.indexOf('data-replay-option-id="rpl_20261227_a1c5242312070c99_abyss_R01"') <
+          mtHtml.indexOf('data-replay-option-id="rpl_20261227_a1c5242312070c99_village_R01"'),
+        `${locale}: multi-track TT selector options must sort deterministically by trackId`
+      );
+      assert.ok(mtHtml.includes("[1/2]"), `${locale}: multi-track TT selector must show [1/N] index`);
+      assert.ok(mtHtml.includes(renderingShortByLocale[locale]), `${locale}: rendering track option must indicate rendering state`);
+    }
   });
 
   await test('12. Logged-in "My Submissions" section renders only when authenticated, across zh/en/ko, states & XSS escaping', () => {

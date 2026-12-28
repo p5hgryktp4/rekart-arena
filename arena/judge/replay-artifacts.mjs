@@ -11,12 +11,13 @@
  *   2. Container replay frames NEVER transport untrusted binary `.ksv` blobs: on the host
  *      side `parseReplayArtifactFrame` deterministically reconstructs `.ksv` from the
  *      host-sanitized `.ksvx` document (eliminating binary/header exfiltration channels).
- *   3. Cumulative decompressed JSON across a container frame is strictly capped
- *      (`MAX_CUMULATIVE_KSVX_JSON_BYTES = 48 MiB`), `trackId`s are deduplicated and bound
- *      to the claimed job's official board track pool, and container stdout frames use a
- *      per-invocation cryptographic nonce.
- *   4. Replay binaries NEVER enter the 256 KB result JSON frame (`MAX_RESULT_JSON_BYTES`);
- *      oversized multi-track frames truncate gracefully instead of failing passing runs.
+ *   3. Each track's decompressed `.ksvx` JSON is bounded independently
+ *      (`MAX_REPLAY_KSVX_JSON_BYTES = 16 MiB` per track, `MAX_REPLAY_KSVX_GZIP_BYTES = 4 MiB`
+ *      gzipped) and immediately re-compressed on the host so peak uncompressed host memory
+ *      is strictly O(1 track) regardless of board track count (22-track `popular_tt` or
+ *      141-track `all_tt`); `trackId`s are deduplicated and bound to the claimed job's
+ *      official board track pool, and container stdout frames use a per-invocation nonce.
+ *   4. Replay binaries NEVER enter the 256 KB result JSON frame (`MAX_RESULT_JSON_BYTES`).
  */
 
 import crypto from "node:crypto";
@@ -34,11 +35,11 @@ import { sanitizeKsvxEgressDoc } from "./whitelist-egress.mjs";
 
 export const MAX_REPLAY_KSVX_GZIP_BYTES = 4 * 1024 * 1024; // 4 MiB gzipped per track (single-car TT)
 export const MAX_BATTLE_REPLAY_KSVX_GZIP_BYTES = 16 * 1024 * 1024; // 16 MiB gzipped per 8-car battle match
-export const MAX_REPLAY_KSVX_JSON_BYTES = 16 * 1024 * 1024; // 16 MiB uncompressed per track
-export const MAX_CUMULATIVE_KSVX_JSON_BYTES = 48 * 1024 * 1024; // 48 MiB total across container frame (gzip-bomb cap)
+export const MAX_REPLAY_KSVX_JSON_BYTES = 16 * 1024 * 1024; // 16 MiB uncompressed per track (per-track gzip-bomb cap)
+export const MAX_BATTLE_REPLAY_KSVX_JSON_BYTES = 96 * 1024 * 1024; // 96 MiB uncompressed per 8-car battle match
 export const MAX_REPLAY_KSV_BYTES = 1 * 1024 * 1024; // 1 MiB raw .ksv per track
 export const MAX_REPLAY_TRACKS_PER_SUBMISSION = 160;
-export const MAX_REPLAY_FRAME_BYTES = 16 * 1024 * 1024; // 16 MiB bounded container artifact frame
+export const MAX_REPLAY_FRAME_BYTES = 256 * 1024 * 1024; // 256 MiB bounded container artifact frame (covers 160 gzipped tracks)
 
 export const DEFAULT_REPLAY_FRAME_START = "___REKART_JUDGE_REPLAYS_START___";
 export const DEFAULT_REPLAY_FRAME_END = "___REKART_JUDGE_REPLAYS_END___";
@@ -114,6 +115,7 @@ function reconstructKsvFromSanitizedKsvx(cleanDoc) {
       trackId: cleanDoc.trackId,
       kartId: car0.kartId || "demo_kart",
       driverId: car0.driverId || "demo_driver",
+      officialColorId: Number.isInteger(car0.officialColorId) ? car0.officialColorId : 1,
       physicsBackend: cleanDoc.engineId || "rekart_phys",
       frames,
       masks,
@@ -137,6 +139,69 @@ function reconstructKsvFromSanitizedKsvx(cleanDoc) {
   }
 }
 
+function packValidatedSingleTrackReplay(cleanKsvx, finishTimeMsHint, rawKsvBytes, prebuiltJsonBuf = null) {
+  const ksvxJsonBuf = prebuiltJsonBuf || Buffer.from(JSON.stringify(cleanKsvx), "utf8");
+  if (ksvxJsonBuf.byteLength > MAX_REPLAY_KSVX_JSON_BYTES) {
+    throw new Error(
+      `replay-artifacts: track "${cleanKsvx.trackId}" .ksvx JSON (${ksvxJsonBuf.byteLength} B) exceeds ${MAX_REPLAY_KSVX_JSON_BYTES} B limit`
+    );
+  }
+  const ksvxGzipBuf = zlib.gzipSync(ksvxJsonBuf, { level: 6 });
+  if (ksvxGzipBuf.byteLength > MAX_REPLAY_KSVX_GZIP_BYTES) {
+    throw new Error(
+      `replay-artifacts: track "${cleanKsvx.trackId}" gzipped .ksvx (${ksvxGzipBuf.byteLength} B) exceeds ${MAX_REPLAY_KSVX_GZIP_BYTES} B limit`
+    );
+  }
+
+  let ksvBuf = null;
+  const rawKsv = toUint8Array(rawKsvBytes);
+  if (rawKsv && rawKsv.byteLength > 0) {
+    if (rawKsv.byteLength > MAX_REPLAY_KSV_BYTES) {
+      throw new Error(
+        `replay-artifacts: track "${cleanKsvx.trackId}" .ksv (${rawKsv.byteLength} B) exceeds ${MAX_REPLAY_KSV_BYTES} B limit`
+      );
+    }
+    assertStrictKsvBytes(rawKsv, cleanKsvx.trackId);
+    ksvBuf = Buffer.from(rawKsv);
+  }
+
+  const car0 = Array.isArray(cleanKsvx.cars) && cleanKsvx.cars[0] ? cleanKsvx.cars[0] : {};
+  const finishTimeMs =
+    Number.isFinite(Number(finishTimeMsHint)) && Number(finishTimeMsHint) > 0
+      ? Math.round(Number(finishTimeMsHint))
+      : (Number.isFinite(Number(car0.finishMs)) && Number(car0.finishMs) > 0
+        ? Math.round(Number(car0.finishMs))
+        : Math.round(Number(cleanKsvx.durationMs) || 0));
+
+  return {
+    trackId: cleanKsvx.trackId,
+    engineId: cleanKsvx.engineId,
+    engineSha256: cleanKsvx.engineSha256 || "",
+    kartId: String(car0.kartId || "demo_kart"),
+    laps: Number(cleanKsvx.laps) || 1,
+    stepDtMs: Number(cleanKsvx.stepDtMs) || 16,
+    durationMs: Math.round(Number(cleanKsvx.durationMs) || finishTimeMs),
+    finishTimeMs,
+    frameCount: Array.isArray(car0.frames) ? car0.frames.length : 0,
+    ksvxSha256: sha256Hex(ksvxJsonBuf),
+    ksvxGzipSha256: sha256Hex(ksvxGzipBuf),
+    ksvxBytes: ksvxJsonBuf.byteLength,
+    ksvxGzipBytes: ksvxGzipBuf.byteLength,
+    ksvxGzipBase64: ksvxGzipBuf.toString("base64"),
+    ...(ksvBuf
+      ? {
+          ksvSha256: sha256Hex(ksvBuf),
+          ksvBytes: ksvBuf.byteLength,
+          ksvBase64: ksvBuf.toString("base64"),
+        }
+      : {
+          ksvSha256: null,
+          ksvBytes: 0,
+          ksvBase64: null,
+        }),
+  };
+}
+
 /**
  * Sanitize, compress, and hash a list of per-track winning TT replays
  * (`[{ trackId, finishTimeMs, ksvxDoc, ksvBytes }]`) into bounded uploadable artifacts.
@@ -157,79 +222,25 @@ export function packJudgeTrackReplays(trackReplays = [], { maxTracks = MAX_REPLA
     if (!cleanKsvx || seenTracks.has(cleanKsvx.trackId)) continue;
     seenTracks.add(cleanKsvx.trackId);
 
-    const ksvxJsonBuf = Buffer.from(JSON.stringify(cleanKsvx), "utf8");
-    const ksvxGzipBuf = zlib.gzipSync(ksvxJsonBuf, { level: 6 });
-    if (ksvxGzipBuf.byteLength > MAX_REPLAY_KSVX_GZIP_BYTES) {
-      throw new Error(
-        `replay-artifacts: track "${cleanKsvx.trackId}" gzipped .ksvx (${ksvxGzipBuf.byteLength} B) exceeds ${MAX_REPLAY_KSVX_GZIP_BYTES} B limit`
-      );
-    }
-
-    let ksvBuf = null;
-    const rawKsv = toUint8Array(item.ksvBytes);
-    if (rawKsv && rawKsv.byteLength > 0) {
-      if (rawKsv.byteLength > MAX_REPLAY_KSV_BYTES) {
-        throw new Error(
-          `replay-artifacts: track "${cleanKsvx.trackId}" .ksv (${rawKsv.byteLength} B) exceeds ${MAX_REPLAY_KSV_BYTES} B limit`
-        );
-      }
-      assertStrictKsvBytes(rawKsv, cleanKsvx.trackId);
-      ksvBuf = Buffer.from(rawKsv);
-    }
-
-    const car0 = Array.isArray(cleanKsvx.cars) && cleanKsvx.cars[0] ? cleanKsvx.cars[0] : {};
-    const finishTimeMs =
-      Number.isFinite(Number(item.finishTimeMs)) && Number(item.finishTimeMs) > 0
-        ? Math.round(Number(item.finishTimeMs))
-        : (Number.isFinite(Number(car0.finishMs)) && Number(car0.finishMs) > 0
-          ? Math.round(Number(car0.finishMs))
-          : Math.round(Number(cleanKsvx.durationMs) || 0));
-
-    packed.push({
-      trackId: cleanKsvx.trackId,
-      engineId: cleanKsvx.engineId,
-      engineSha256: cleanKsvx.engineSha256 || "",
-      kartId: String(car0.kartId || "demo_kart"),
-      laps: Number(cleanKsvx.laps) || 1,
-      stepDtMs: Number(cleanKsvx.stepDtMs) || 16,
-      durationMs: Math.round(Number(cleanKsvx.durationMs) || finishTimeMs),
-      finishTimeMs,
-      frameCount: Array.isArray(car0.frames) ? car0.frames.length : 0,
-      ksvxSha256: sha256Hex(ksvxJsonBuf),
-      ksvxGzipSha256: sha256Hex(ksvxGzipBuf),
-      ksvxBytes: ksvxJsonBuf.byteLength,
-      ksvxGzipBytes: ksvxGzipBuf.byteLength,
-      ksvxGzipBase64: ksvxGzipBuf.toString("base64"),
-      ...(ksvBuf
-        ? {
-            ksvSha256: sha256Hex(ksvBuf),
-            ksvBytes: ksvBuf.byteLength,
-            ksvBase64: ksvBuf.toString("base64"),
-          }
-        : {
-            ksvSha256: null,
-            ksvBytes: 0,
-            ksvBase64: null,
-          }),
-    });
+    packed.push(packValidatedSingleTrackReplay(cleanKsvx, item.finishTimeMs, item.ksvBytes));
   }
   return packed;
 }
 
 /**
  * Serialize packed track replays into a bounded nonce-framed stdout block for air-gapped containers.
- * Strips raw `ksvBase64` (reconstructed deterministically on host from sanitized `.ksvx`) and
- * caps gracefully to `MAX_REPLAY_FRAME_BYTES` so large 141-track boards never crash a passing run.
+ * Strips raw `ksvBase64` (reconstructed deterministically on host from sanitized `.ksvx`);
+ * every track is gzipped independently (~250-450 KB/track), so all 22 `popular_tt` / 141 `all_tt`
+ * tracks fit well within `MAX_REPLAY_FRAME_BYTES` without cross-track truncation.
  */
 export function formatReplayArtifactFrame(packedReplays = [], nonce = "") {
   if (!Array.isArray(packedReplays) || packedReplays.length === 0) return "";
   const markers = buildReplayFrameMarkers(nonce);
   const selected = [];
   let runningBytes = 128; // JSON envelope overhead
-  let runningJsonBytes = 0;
   let truncated = false;
 
-  for (const item of packedReplays) {
+  for (const item of packedReplays.slice(0, MAX_REPLAY_TRACKS_PER_SUBMISSION)) {
     if (!item || typeof item.ksvxGzipBase64 !== "string") continue;
     const wireItem = {
       trackId: item.trackId,
@@ -237,20 +248,12 @@ export function formatReplayArtifactFrame(packedReplays = [], nonce = "") {
       ksvxGzipBase64: item.ksvxGzipBase64,
     };
     const itemBytes = Buffer.byteLength(JSON.stringify(wireItem), "utf8") + 2;
-    const itemJsonBytes =
-      Number.isFinite(Number(item.ksvxBytes)) && Number(item.ksvxBytes) > 0
-        ? Math.trunc(Number(item.ksvxBytes))
-        : 0;
-    if (
-      runningBytes + itemBytes > MAX_REPLAY_FRAME_BYTES ||
-      (itemJsonBytes > 0 && runningJsonBytes + itemJsonBytes > MAX_CUMULATIVE_KSVX_JSON_BYTES)
-    ) {
+    if (runningBytes + itemBytes > MAX_REPLAY_FRAME_BYTES) {
       truncated = true;
       break;
     }
     selected.push(wireItem);
     runningBytes += itemBytes;
-    runningJsonBytes += itemJsonBytes;
   }
   if (selected.length === 0) return "";
 
@@ -264,8 +267,10 @@ export function formatReplayArtifactFrame(packedReplays = [], nonce = "") {
 
 /**
  * Parse and fail-closed re-validate packed track replays from container stdout on the host.
- * Security guarantees:
- *   - Enforces cumulative decompressed JSON cap (`MAX_CUMULATIVE_KSVX_JSON_BYTES = 48 MiB`).
+ * Security & memory guarantees:
+ *   - Enforces per-track decompressed JSON cap (`MAX_REPLAY_KSVX_JSON_BYTES = 16 MiB`) and
+ *     immediately re-compresses each track before moving to the next so peak uncompressed
+ *     host memory stays O(1 track) across 22-track and 141-track boards.
  *   - Deduplicates `trackId`s and optionally binds them to `expectedTrackIds`.
  *   - Re-sanitizes every `.ksvx` via `sanitizeKsvxEgressDoc`.
  *   - NEVER accepts container-supplied `ksvBase64`; reconstructs `.ksv` deterministically on host.
@@ -296,8 +301,7 @@ export function parseReplayArtifactFrame(stdoutStr, nonce = "", { expectedTrackI
         : null;
 
   const seenTracks = new Set();
-  let cumulativeJsonBytes = 0;
-  const verified = [];
+  const packed = [];
 
   for (const rawItem of parsed.replays.slice(0, MAX_REPLAY_TRACKS_PER_SUBMISSION)) {
     if (!rawItem || typeof rawItem !== "object" || typeof rawItem.ksvxGzipBase64 !== "string") {
@@ -307,14 +311,7 @@ export function parseReplayArtifactFrame(stdoutStr, nonce = "", { expectedTrackI
     if (gzBuf.byteLength === 0 || gzBuf.byteLength > MAX_REPLAY_KSVX_GZIP_BYTES) {
       throw new Error("replay-artifacts: ksvxGzipBase64 size out of bounds");
     }
-    const remainingBudget = MAX_CUMULATIVE_KSVX_JSON_BYTES - cumulativeJsonBytes;
-    if (remainingBudget <= 0) {
-      throw new Error("replay-artifacts: cumulative decompressed .ksvx budget exceeded (blocked)");
-    }
-    const perTrackCap = Math.min(MAX_REPLAY_KSVX_JSON_BYTES, remainingBudget);
-    const jsonBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: perTrackCap });
-    cumulativeJsonBytes += jsonBuf.byteLength;
-
+    const jsonBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: MAX_REPLAY_KSVX_JSON_BYTES });
     const rawDoc = JSON.parse(jsonBuf.toString("utf8"));
     const cleanDoc = sanitizeKsvxEgressDoc(rawDoc);
 
@@ -326,17 +323,18 @@ export function parseReplayArtifactFrame(stdoutStr, nonce = "", { expectedTrackI
     }
     seenTracks.add(cleanDoc.trackId);
 
-    // Deterministically reconstruct `.ksv` on host from host-sanitized `.ksvx` (never trust raw container `.ksv`).
+    // Deterministically reconstruct `.ksv` on host from host-sanitized `.ksvx` (never trust raw container `.ksv`),
+    // then immediately pack to compressed base64 so `jsonBuf` / `rawDoc` / `cleanDoc` can be GC'd per track.
     const hostKsvBytes = reconstructKsvFromSanitizedKsvx(cleanDoc);
-
-    verified.push({
-      trackId: cleanDoc.trackId,
-      finishTimeMs: Number(rawItem.finishTimeMs) || Number(cleanDoc.durationMs) || 0,
-      ksvxDoc: cleanDoc,
-      ksvBytes: hostKsvBytes,
-    });
+    packed.push(
+      packValidatedSingleTrackReplay(
+        cleanDoc,
+        Number(rawItem.finishTimeMs) || Number(cleanDoc.durationMs) || 0,
+        hostKsvBytes
+      )
+    );
   }
-  return packJudgeTrackReplays(verified);
+  return packed;
 }
 
 /**

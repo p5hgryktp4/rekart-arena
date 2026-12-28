@@ -40,6 +40,7 @@ const PHYSICS_SENTINEL_ITEM_IDS = new Set([0, 1096, 1097, 1106]);
 
 let cachedDefaultCollisionBounds = null;
 let cachedDefaultEngineMeta = null;
+let cachedDefaultKsvItemIds = null;
 
 function normalizeZeroNum(n) {
   return Object.is(n, -0) ? 0 : n;
@@ -201,6 +202,100 @@ export function lookupOfficialKartEngineMeta(
 
   const map = getDefaultEngineMetaMap();
   return map ? map.get(idHash) || null : null;
+}
+
+function getDefaultKsvItemIdMaps() {
+  if (!fs.existsSync(DEFAULT_HASHES_PATH)) return null;
+  const st = fs.statSync(DEFAULT_HASHES_PATH);
+  if (
+    cachedDefaultKsvItemIds &&
+    cachedDefaultKsvItemIds.mtimeMs === st.mtimeMs &&
+    cachedDefaultKsvItemIds.size === st.size
+  ) {
+    return cachedDefaultKsvItemIds;
+  }
+  const manifest = JSON.parse(fs.readFileSync(DEFAULT_HASHES_PATH, "utf8"));
+  const kartMap = new Map();
+  const rawKarts =
+    manifest && manifest.kartItemIdByIdHash && typeof manifest.kartItemIdByIdHash === "object"
+      ? manifest.kartItemIdByIdHash
+      : null;
+  if (rawKarts) {
+    for (const [idHash, val] of Object.entries(rawKarts)) {
+      if (HEX64_RX.test(idHash) && Number.isInteger(val) && val > 0 && val <= 0xffff) {
+        kartMap.set(idHash, val);
+      }
+    }
+  }
+  const charMap = new Map();
+  const rawChars =
+    manifest && manifest.characterItemIdByIdHash && typeof manifest.characterItemIdByIdHash === "object"
+      ? manifest.characterItemIdByIdHash
+      : null;
+  if (rawChars) {
+    for (const [idHash, val] of Object.entries(rawChars)) {
+      if (HEX64_RX.test(idHash) && Number.isInteger(val) && val > 0 && val <= 0xffff) {
+        charMap.set(idHash, val);
+      }
+    }
+  }
+  cachedDefaultKsvItemIds = { mtimeMs: st.mtimeMs, size: st.size, kartMap, charMap };
+  return cachedDefaultKsvItemIds;
+}
+
+/**
+ * Look up privacy-preserving numeric official kart `itemId` (`1..65535`) by hashed ID
+ * (`sha256(lowercase(kartId))`) for `.ksv` replay export inside air-gapped Judge containers.
+ * Returns `0` when unknown.
+ */
+export function lookupOfficialKartItemId(
+  kartId,
+  { hashManifest = null, kartIdSha256 = null } = {}
+) {
+  const cleanId = typeof kartId === "string" ? kartId.trim() : "";
+  if (cleanId.toLowerCase() === "demo_kart") return 0;
+
+  let idHash = null;
+  if (typeof kartIdSha256 === "string" && HEX64_RX.test(kartIdSha256.trim().toLowerCase())) {
+    idHash = kartIdSha256.trim().toLowerCase();
+  } else if (cleanId) {
+    idHash = hashKartId(cleanId);
+  }
+  if (!idHash) return 0;
+
+  if (hashManifest && typeof hashManifest === "object") {
+    const rawTable = hashManifest.kartItemIdByIdHash;
+    if (!rawTable || typeof rawTable !== "object") return 0;
+    const v = Object.prototype.hasOwnProperty.call(rawTable, idHash) ? rawTable[idHash] : 0;
+    return Number.isInteger(v) && v > 0 && v <= 0xffff ? v : 0;
+  }
+
+  const maps = getDefaultKsvItemIdMaps();
+  return maps ? maps.kartMap.get(idHash) || 0 : 0;
+}
+
+/**
+ * Look up privacy-preserving numeric official character `itemId` (`1..65535`) by hashed ID
+ * (`sha256(lowercase(driverId))`) for `.ksv` replay export inside air-gapped Judge containers.
+ * Returns `0` when unknown.
+ */
+export function lookupOfficialCharacterItemId(
+  driverId,
+  { hashManifest = null } = {}
+) {
+  const cleanId = typeof driverId === "string" ? driverId.trim() : "";
+  if (!cleanId || cleanId.toLowerCase() === "demo_driver") return 0;
+  const idHash = hashKartId(cleanId);
+
+  if (hashManifest && typeof hashManifest === "object") {
+    const rawTable = hashManifest.characterItemIdByIdHash;
+    if (!rawTable || typeof rawTable !== "object") return 0;
+    const v = Object.prototype.hasOwnProperty.call(rawTable, idHash) ? rawTable[idHash] : 0;
+    return Number.isInteger(v) && v > 0 && v <= 0xffff ? v : 0;
+  }
+
+  const maps = getDefaultKsvItemIdMaps();
+  return maps ? maps.charMap.get(idHash) || 0 : 0;
 }
 
 /**
@@ -640,6 +735,10 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
     kartBoundsPairs.length > 0 ? Object.fromEntries(kartBoundsPairs) : undefined;
   const kartEngineMetaByIdHash = extractKartEngineMetaByIdHash(assetsDir, kartsByIdHash);
   const kartEngineMetaCount = kartEngineMetaByIdHash ? Object.keys(kartEngineMetaByIdHash).length : 0;
+  const kartItemIdByIdHash = extractKartItemIdByIdHash(assetsDir, kartsByIdHash);
+  const kartItemIdCount = kartItemIdByIdHash ? Object.keys(kartItemIdByIdHash).length : 0;
+  const characterItemIdByIdHash = extractCharacterItemIdByIdHash(assetsDir);
+  const characterItemIdCount = characterItemIdByIdHash ? Object.keys(characterItemIdByIdHash).length : 0;
 
   const resolvedDemoDir = demoPackDir || path.join(assetsDir, "demo-pack");
   const demoPack = fs.existsSync(resolvedDemoDir)
@@ -661,6 +760,8 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
       ...(legacyKartAlternates > 0 ? { legacyKartAlternates } : {}),
       ...(kartBoundsPairs.length > 0 ? { kartCollisionBoundsOverrides: kartBoundsPairs.length } : {}),
       ...(kartEngineMetaCount > 0 ? { kartEngineMetaEntries: kartEngineMetaCount } : {}),
+      ...(kartItemIdCount > 0 ? { kartItemIdEntries: kartItemIdCount } : {}),
+      ...(characterItemIdCount > 0 ? { characterItemIdEntries: characterItemIdCount } : {}),
     },
     demoPack,
     tracks: sortedTracks,
@@ -675,7 +776,86 @@ export function generateOfficialHashes({ assetsDir, legacyAssetsDir = null, demo
   if (kartEngineMetaByIdHash) {
     manifestOut.kartEngineMetaByIdHash = kartEngineMetaByIdHash;
   }
+  if (kartItemIdByIdHash) {
+    manifestOut.kartItemIdByIdHash = kartItemIdByIdHash;
+  }
+  if (characterItemIdByIdHash) {
+    manifestOut.characterItemIdByIdHash = characterItemIdByIdHash;
+  }
   return manifestOut;
+}
+
+function extractKartItemIdByIdHash(assetsDir, kartsByIdHash) {
+  const catalogPath = path.join(assetsDir, "catalog-metadata.json");
+  if (!fs.existsSync(catalogPath) || !fs.statSync(catalogPath).isFile()) {
+    return undefined;
+  }
+  const catalogDoc = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+  const tuples =
+    catalogDoc && catalogDoc.kartCatalogTuples && typeof catalogDoc.kartCatalogTuples === "object"
+      ? catalogDoc.kartCatalogTuples
+      : null;
+  if (!tuples) return undefined;
+  const outMap = new Map();
+  for (const [kartId, tuple] of Object.entries(tuples)) {
+    if (!Array.isArray(tuple) || !Number.isInteger(tuple[4]) || tuple[4] <= 0 || tuple[4] > 0xffff) continue;
+    const idHash = hashKartId(kartId);
+    if (!Object.prototype.hasOwnProperty.call(kartsByIdHash, idHash)) continue;
+    outMap.set(idHash, tuple[4]);
+  }
+  if (outMap.size === 0) return undefined;
+  return Object.fromEntries(Array.from(outMap.entries()).sort(([a], [b]) => compareAscii(a, b)));
+}
+
+function extractCharacterItemIdByIdHash(assetsDir) {
+  const charPath = path.join(assetsDir, "character-colors.json");
+  if (!fs.existsSync(charPath) || !fs.statSync(charPath).isFile()) {
+    return undefined;
+  }
+  const charDoc = JSON.parse(fs.readFileSync(charPath, "utf8"));
+  const chars = charDoc && charDoc.characters && typeof charDoc.characters === "object"
+    ? charDoc.characters
+    : null;
+  if (!chars) return undefined;
+  const outMap = new Map();
+  for (const [driverId, entry] of Object.entries(chars)) {
+    const itemId = entry && entry.itemId;
+    if (!Number.isInteger(itemId) || itemId <= 0 || itemId > 0xffff) continue;
+    const idHash = hashKartId(driverId);
+    if (!outMap.has(idHash)) outMap.set(idHash, itemId);
+  }
+  if (outMap.size === 0) return undefined;
+  return Object.fromEntries(Array.from(outMap.entries()).sort(([a], [b]) => compareAscii(a, b)));
+}
+
+/**
+ * Deterministically synchronize privacy-preserving hashed KSV item IDs
+ * (`kartItemIdByIdHash` & `characterItemIdByIdHash`) from `<assetsDir>`
+ * into an existing `official-hashes.json` manifest without touching track/kart hashes.
+ */
+export function syncKsvItemIdsIntoManifest({ existingManifest, assetsDir } = {}) {
+  if (!existingManifest || typeof existingManifest !== "object") {
+    throw new Error("syncKsvItemIdsIntoManifest requires existingManifest");
+  }
+  const kartsByIdHash = existingManifest.kartsByIdHash || {};
+  const kartItemIdByIdHash = extractKartItemIdByIdHash(assetsDir, kartsByIdHash);
+  const characterItemIdByIdHash = extractCharacterItemIdByIdHash(assetsDir);
+  if (!kartItemIdByIdHash || !characterItemIdByIdHash) {
+    throw new Error(`Missing catalog-metadata.json or character-colors.json in assets directory: ${assetsDir}`);
+  }
+  const kartItemIdEntries = Object.keys(kartItemIdByIdHash).length;
+  const characterItemIdEntries = Object.keys(characterItemIdByIdHash).length;
+  const nextManifest = {
+    ...existingManifest,
+    counts: {
+      ...(existingManifest.counts || {}),
+      kartItemIdEntries,
+      characterItemIdEntries,
+    },
+    kartItemIdByIdHash,
+    characterItemIdByIdHash,
+  };
+  return { manifest: nextManifest, kartItemIdEntries, characterItemIdEntries };
 }
 
 function extractKartEngineMetaByIdHash(assetsDir, kartsByIdHash) {

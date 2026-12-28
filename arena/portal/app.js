@@ -417,10 +417,17 @@ const PORTAL_TO_API_BOARD_ID = Object.freeze(
 const VALID_PORTAL_BOARD_IDS = new Set(Object.values(API_TO_PORTAL_BOARD_ID));
 const SAFE_TRACK_PARAM_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/;
 const SAFE_PORTAL_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
+const SAFE_PORTAL_SUBMISSION_ID_RX = /^sub_[A-Za-z0-9_-]{6,80}$/;
 
 function sanitizePortalReplayId(raw) {
   const s = String(raw || "").trim();
   if (!s || s.includes("..") || !SAFE_PORTAL_REPLAY_ID_RX.test(s)) return "";
+  return s;
+}
+
+function sanitizePortalSubmissionId(raw) {
+  const s = String(raw || "").trim();
+  if (!s || !SAFE_PORTAL_SUBMISSION_ID_RX.test(s)) return "";
   return s;
 }
 
@@ -787,11 +794,12 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         if (isTimeTrial) {
           const canShowReplay = !effectiveWarmupRankOnly || isMine;
           const rowReplayId = canShowReplay ? sanitizePortalReplayId(row.replayId) : "";
+          const rowSubmissionId = canShowReplay ? sanitizePortalSubmissionId(row.submissionId) : "";
           if (rowReplayId) {
             replayCellHtml = `
                 <td class="lb-replay-cell">
                   <div class="lb-row-actions">
-                    <button type="button" class="lb-action-btn is-video" data-lb-watch-replay="${esc(rowReplayId)}" data-lb-watch-board="${esc(activeBoard.id)}"${activeBoard.id === "tt_single" ? ` data-lb-watch-track="${esc(selectedSingleTrackId)}"` : ""}>${esc(lb.actionWatchVideo || "Watch Replay")}</button>
+                    <button type="button" class="lb-action-btn is-video" data-lb-watch-replay="${esc(rowReplayId)}"${rowSubmissionId ? ` data-lb-watch-submission="${esc(rowSubmissionId)}"` : ""} data-lb-watch-board="${esc(activeBoard.id)}"${activeBoard.id === "tt_single" ? ` data-lb-watch-track="${esc(selectedSingleTrackId)}"` : ""}>${esc(lb.actionWatchVideo || "Watch Replay")}</button>
                   </div>
                 </td>`;
           } else {
@@ -3586,18 +3594,51 @@ function formatReplayModalTitle(active, state, t) {
   return [modeLabel, trackName, clock, kartLabel, String(active.team || "").trim()].filter(Boolean).join(" - ");
 }
 
-function formatReplaySelectOptionText(item, state, t) {
+function formatReplaySelectOptionText(item, state, t, opts = {}) {
   const locale = (t && t.locale) || DEFAULT_LOCALE;
+  const g = (t && t.replays && t.replays.gallery) || {};
   const tLabel = resolveReplayTrackLabel(item.trackId, state && state.trackPools, locale);
   const clock = formatReplayClockMs(item.finishTimeMs || item.durationMs, "");
   if (String(item.board || "").startsWith("battle_")) {
     const dateStr = formatReplayDateUtc8(item.recordedAt || item.publishedAt || item.stagedAt || item.updatedAt);
     return [tLabel, clock, dateStr].filter(Boolean).join(" · ");
   }
+  if (opts && opts.submissionScoped) {
+    const idxPrefix =
+      Number.isInteger(opts.index) && Number.isInteger(opts.total) && opts.total > 1
+        ? `[${opts.index + 1}/${opts.total}] `
+        : "";
+    const isItemRendering = item.status === "rendering" || (!item.videoUrl && !item.hlsUrl);
+    const parts = [tLabel, clock];
+    if (isItemRendering && g.renderingShort) parts.push(g.renderingShort);
+    return `${idxPrefix}${parts.filter(Boolean).join(" · ")}`;
+  }
   const kLabel = resolveReplayKartLabelText(state && state.kartNames, item.kartId, locale, "");
   const iTag = String(item.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
   const parts = [tLabel, item.team, kLabel, clock].filter(Boolean);
   return `${parts.join(" · ")} [${iTag}]`;
+}
+
+function collectSubmissionReplayItems(state, active) {
+  const subId = sanitizePortalSubmissionId(
+    (state && state.replayModalSubmissionId) || (active && active.submissionId) || ""
+  );
+  if (!subId) return [];
+  const rawSubItems = Array.isArray(state && state.replayModalSubmissionItems)
+    ? state.replayModalSubmissionItems.filter((it) => it && it.replayId && it.submissionId === subId)
+    : [];
+  const fallbackAll = Array.isArray(state && state.replaysItems)
+    ? state.replaysItems.filter((it) => it && it.replayId && it.submissionId === subId)
+    : [];
+  const byId = new Map();
+  for (const it of rawSubItems) byId.set(it.replayId, it);
+  for (const it of fallbackAll) {
+    if (!byId.has(it.replayId)) byId.set(it.replayId, it);
+  }
+  if (active && active.replayId && active.submissionId === subId && !byId.has(active.replayId)) {
+    byId.set(active.replayId, active);
+  }
+  return [...byId.values()].sort((a, b) => String(a.trackId || "").localeCompare(String(b.trackId || "")));
 }
 
 function renderReplayVideoModal(state, siteConfig, t) {
@@ -3609,6 +3650,9 @@ function renderReplayVideoModal(state, siteConfig, t) {
   const allItems = Array.isArray(state && state.replaysItems)
     ? state.replaysItems.filter((it) => it && it.replayId)
     : [];
+  const subCachedItems = Array.isArray(state && state.replayModalSubmissionItems)
+    ? state.replayModalSubmissionItems.filter((it) => it && it.replayId)
+    : [];
   const modalBoard = normalizeReplayBoardFilter((state && state.replayModalBoard) || "all");
   const selectedId = sanitizePortalReplayId((state && state.selectedReplayId) || "");
   const boardItems = modalBoard !== "all"
@@ -3619,6 +3663,7 @@ function renderReplayVideoModal(state, siteConfig, t) {
   if (selectedId) {
     active =
       (boardItems.length > 0 ? boardItems.find((it) => it.replayId === selectedId) : null) ||
+      subCachedItems.find((it) => it.replayId === selectedId) ||
       allItems.find((it) => it.replayId === selectedId) ||
       (state && state.replayModalItem && state.replayModalItem.replayId === selectedId ? state.replayModalItem : null) ||
       null;
@@ -3629,6 +3674,10 @@ function renderReplayVideoModal(state, siteConfig, t) {
   if (!active && state && state.replayModalItem && state.replayModalItem.replayId) {
     active = state.replayModalItem;
   }
+
+  const submissionItems = modalBoard === "all" ? collectSubmissionReplayItems(state, active) : [];
+  const isSubmissionSelector = modalBoard === "all" && submissionItems.length > 1;
+  const selectorItems = modalBoard !== "all" ? boardItems : (isSubmissionSelector ? submissionItems : []);
 
   const activeVideoHref = active ? resolveReplayAssetHref(active.videoUrl, siteConfig) : "";
   const activeChaseVideoHref = active ? resolveReplayAssetHref(active.videoChaseUrl, siteConfig) : "";
@@ -3647,9 +3696,9 @@ function renderReplayVideoModal(state, siteConfig, t) {
   const modalHeading = active
     ? formatReplayModalTitle(active, state, t)
     : (modalBoard !== "all" ? ((g.boardLabels && g.boardLabels[modalBoard]) || modalBoard) : g.ariaPlayer);
-  const isActiveRendering = Boolean(active && !defaultVideoHref);
+  const isActiveRendering = Boolean(active && !defaultVideoHref && !defaultHlsHref);
   const isLoading = Boolean(state && state.replayModalLoading && !active);
-  const showItemSelector = modalBoard !== "all" && boardItems.length > 0;
+  const showItemSelector = selectorItems.length > 0;
   const showToolbar = Boolean(active && (showItemSelector || hasChaseVariant || hasAnyHls));
 
   return `
@@ -3690,9 +3739,9 @@ function renderReplayVideoModal(state, siteConfig, t) {
                         data-replay-select
                         aria-label="${esc(g.selectReplayLabel || g.ariaGrid)}"
                       >
-                        ${boardItems.map((item) => {
+                        ${selectorItems.map((item, idx) => {
                           const isAct = active && item.replayId === active.replayId;
-                          return `<option value="${esc(item.replayId)}" data-replay-option-id="${esc(item.replayId)}"${isAct ? " selected" : ""}>${esc(formatReplaySelectOptionText(item, state, t))}</option>`;
+                          return `<option value="${esc(item.replayId)}" data-replay-option-id="${esc(item.replayId)}"${isAct ? " selected" : ""}>${esc(formatReplaySelectOptionText(item, state, t, { submissionScoped: isSubmissionSelector, index: idx, total: selectorItems.length }))}</option>`;
                         }).join("")}
                       </select>
                     ` : ""}
@@ -4008,6 +4057,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     replaysLoaded: false,
     replayModalOpen: false,
     replayModalBoard: "",
+    replayModalSubmissionId: "",
+    replayModalSubmissionItems: [],
     replayModalItem: null,
     replayModalLoading: false,
     selectedReplayId: "",
@@ -5768,7 +5819,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       watchBtn.addEventListener("click", () => {
         const rid = sanitizePortalReplayId(watchBtn.getAttribute("data-lb-watch-replay") || "");
         if (!rid) return;
-        openReplayModalById(rid);
+        const subId = sanitizePortalSubmissionId(watchBtn.getAttribute("data-lb-watch-submission") || "");
+        openReplayModalById(rid, { submissionId: subId });
       });
     }
 
@@ -5801,7 +5853,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const rid = sanitizePortalReplayId(itemSel.value || "");
         if (!rid) return;
         state.selectedReplayId = rid;
-        state.replayModalItem = (state.replaysItems || []).find((it) => it && it.replayId === rid) || null;
+        state.replayModalItem =
+          (state.replayModalSubmissionItems || []).find((it) => it && it.replayId === rid) ||
+          (state.replaysItems || []).find((it) => it && it.replayId === rid) ||
+          null;
         state.copiedReplayLinkId = "";
         if (state.routeId === "replays" && window.history && window.history.replaceState) {
           const qs = window.location.search || "";
@@ -5900,6 +5955,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const stageEl = slot.querySelector("#replaysPlayerStage");
       const activeId = stageEl ? stageEl.getAttribute("data-active-replay-id") : "";
       const active =
+        (state.replayModalSubmissionItems || []).find((it) => it && it.replayId === activeId) ||
         (state.replaysItems || []).find((it) => it && it.replayId === activeId) ||
         (state.replayModalItem && state.replayModalItem.replayId === activeId ? state.replayModalItem : null);
       if (active) {
@@ -5915,10 +5971,25 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       const itemSel = slot.querySelector("#replayItemSelect");
       if (itemSel) {
-        const byId = new Map((state.replaysItems || []).filter((it) => it && it.replayId).map((it) => [it.replayId, it]));
-        for (const opt of itemSel.options) {
+        const isSubmissionScoped = normalizeReplayBoardFilter(state.replayModalBoard || "all") === "all";
+        const byId = new Map();
+        for (const it of state.replaysItems || []) {
+          if (it && it.replayId) byId.set(it.replayId, it);
+        }
+        for (const it of state.replayModalSubmissionItems || []) {
+          if (it && it.replayId) byId.set(it.replayId, it);
+        }
+        const totalOpts = itemSel.options.length;
+        for (let idx = 0; idx < totalOpts; idx += 1) {
+          const opt = itemSel.options[idx];
           const it = byId.get(opt.value);
-          if (it) opt.textContent = formatReplaySelectOptionText(it, state, t);
+          if (it) {
+            opt.textContent = formatReplaySelectOptionText(it, state, t, {
+              submissionScoped: isSubmissionScoped,
+              index: idx,
+              total: totalOpts,
+            });
+          }
         }
       }
       syncQualitySwitchDom(slot.querySelector("#replayQualitySwitch"), activeReplayVideoCtrl);
@@ -5948,6 +6019,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     state.replayModalOpen = false;
     state.replayModalBoard = "";
+    state.replayModalSubmissionId = "";
+    state.replayModalSubmissionItems = [];
     state.selectedReplayId = "";
     state.replayModalItem = null;
     state.replayModalLoading = false;
@@ -5962,15 +6035,61 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     rerenderReplayModal();
   }
 
-  async function openReplayModalById(replayId) {
+  async function fetchSubmissionReplaysList(apiBase, subId) {
+    const cleanSub = sanitizePortalSubmissionId(subId);
+    if (!apiBase || !cleanSub) return [];
+    try {
+      const res = await fetch(
+        `${apiBase}/v1/replays?submissionId=${encodeURIComponent(cleanSub)}&limit=160`,
+        { headers: { Accept: "application/json" } }
+      );
+      if (!res.ok) return [];
+      const doc = await res.json();
+      return doc && doc.ok && Array.isArray(doc.items)
+        ? doc.items.filter((it) => it && it.replayId)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async function openReplayModalById(replayId, opts = {}) {
     const cleanId = sanitizePortalReplayId(replayId);
     if (!cleanId) return;
+    const hintSubId = sanitizePortalSubmissionId(opts && opts.submissionId ? opts.submissionId : "");
     state.replayModalOpen = true;
     state.replayModalBoard = "";
     state.selectedReplayId = cleanId;
     state.copiedReplayLinkId = "";
-    const cached = (state.replaysItems || []).find((it) => it && it.replayId === cleanId) || null;
-    const hasReadyCache = Boolean(cached && cached.videoUrl);
+
+    const sameSubAlreadyLoaded =
+      Boolean(hintSubId) &&
+      state.replayModalSubmissionId === hintSubId &&
+      Array.isArray(state.replayModalSubmissionItems) &&
+      state.replayModalSubmissionItems.length > 0;
+    if (!sameSubAlreadyLoaded) {
+      const keepExistingByReplay =
+        !hintSubId &&
+        Array.isArray(state.replayModalSubmissionItems) &&
+        state.replayModalSubmissionItems.some((it) => it && it.replayId === cleanId);
+      if (!keepExistingByReplay) {
+        state.replayModalSubmissionId = hintSubId;
+        state.replayModalSubmissionItems = [];
+      }
+    }
+
+    const cached =
+      (state.replayModalSubmissionItems || []).find((it) => it && it.replayId === cleanId) ||
+      (state.replaysItems || []).find((it) => it && it.replayId === cleanId) ||
+      null;
+    const cachedSubId = hintSubId || sanitizePortalSubmissionId(cached && cached.submissionId);
+    const needsSubListFetch =
+      Boolean(cachedSubId) &&
+      (!cached || cached.board !== "single_tt") &&
+      (state.replayModalSubmissionId !== cachedSubId ||
+        !Array.isArray(state.replayModalSubmissionItems) ||
+        state.replayModalSubmissionItems.length === 0);
+    const hasReadyCache = Boolean(cached && (cached.videoUrl || cached.hlsUrl) && !needsSubListFetch);
     state.replayModalItem = hasReadyCache ? cached : null;
     state.replayModalLoading = !hasReadyCache;
     if (state.routeId === "replays" && window.history && window.history.replaceState) {
@@ -5992,19 +6111,23 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return;
     }
     try {
-      const res = await fetch(`${apiBase}/v1/replays/${encodeURIComponent(cleanId)}`, {
-        headers: { Accept: "application/json" },
-      });
+      const [detailRes, initialSubItems] = await Promise.all([
+        fetch(`${apiBase}/v1/replays/${encodeURIComponent(cleanId)}`, {
+          headers: { Accept: "application/json" },
+        }),
+        cachedSubId ? fetchSubmissionReplaysList(apiBase, cachedSubId) : Promise.resolve(null),
+      ]);
       if (state.selectedReplayId !== cleanId || !state.replayModalOpen) return;
-      if (res.ok) {
-        const doc = await res.json();
+      let hydrated = cached;
+      if (detailRes.ok) {
+        const doc = await detailRes.json();
         if (doc && doc.ok && doc.replay && doc.replay.replayId) {
-          const hydrated = {
+          hydrated = {
             ...doc.replay,
             ...(doc.status && !doc.replay.status ? { status: doc.status } : {}),
           };
           state.replayModalItem = hydrated;
-          if (hydrated.videoUrl) {
+          if (hydrated.videoUrl || hydrated.hlsUrl) {
             const list = state.replaysItems || [];
             const idx = list.findIndex((it) => it && it.replayId === hydrated.replayId);
             if (idx >= 0) {
@@ -6015,6 +6138,26 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
               state.replaysItems = [hydrated, ...list];
             }
           }
+        }
+      }
+      const discoveredSubId =
+        cachedSubId || sanitizePortalSubmissionId(hydrated && hydrated.submissionId);
+      let subItems = initialSubItems;
+      if (
+        !subItems &&
+        discoveredSubId &&
+        hydrated &&
+        hydrated.board !== "single_tt"
+      ) {
+        subItems = await fetchSubmissionReplaysList(apiBase, discoveredSubId);
+      }
+      if (state.selectedReplayId !== cleanId || !state.replayModalOpen) return;
+      if (discoveredSubId && Array.isArray(subItems) && subItems.length > 0) {
+        state.replayModalSubmissionId = discoveredSubId;
+        state.replayModalSubmissionItems = subItems;
+        const matchedFromSub = subItems.find((it) => it && it.replayId === cleanId);
+        if (matchedFromSub && !state.replayModalItem) {
+          state.replayModalItem = matchedFromSub;
         }
       }
     } catch {
@@ -6031,6 +6174,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const normBoard = normalizeReplayBoardFilter(apiBoardId || "battle_single");
     state.replayModalOpen = true;
     state.replayModalBoard = normBoard !== "all" ? normBoard : "battle_single";
+    state.replayModalSubmissionId = "";
+    state.replayModalSubmissionItems = [];
     state.selectedReplayId = "";
     state.replayModalItem = null;
     state.copiedReplayLinkId = "";
@@ -6078,6 +6223,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       }
       state.replaysItems = items;
+      if (wantId) {
+        const targetItem = items.find((it) => it && it.replayId === wantId) || null;
+        const targetSubId = sanitizePortalSubmissionId(targetItem && targetItem.submissionId);
+        if (targetSubId && targetItem.board !== "single_tt") {
+          const subItems = await fetchSubmissionReplaysList(apiBase, targetSubId);
+          if (subItems.length > 0) {
+            state.replayModalSubmissionId = targetSubId;
+            state.replayModalSubmissionItems = subItems;
+          }
+        }
+      }
       if (state.replayModalOpen) {
         state.replayModalLoading = false;
         rerenderReplayModal();
@@ -6817,6 +6973,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.selectedReplayId = cleanReplayId;
       state.replayModalOpen = Boolean(cleanReplayId);
       state.replayModalBoard = "";
+      if (!cleanReplayId) {
+        state.replayModalSubmissionId = "";
+        state.replayModalSubmissionItems = [];
+      }
       state.replayModalItem = cleanReplayId
         ? ((state.replaysItems || []).find((it) => it && it.replayId === cleanReplayId) || null)
         : null;
@@ -6824,6 +6984,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     } else {
       state.replayModalOpen = false;
       state.replayModalBoard = "";
+      state.replayModalSubmissionId = "";
+      state.replayModalSubmissionItems = [];
       state.selectedReplayId = "";
       state.replayModalItem = null;
       state.replayModalLoading = false;

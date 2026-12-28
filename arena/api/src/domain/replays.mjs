@@ -429,6 +429,7 @@ export function buildPublicReplayView(rec, env) {
     posterWebpUrl,
     ksvxUrl,
     ksvUrl,
+    ...(rec.status === "staged" || rec.status === "rendering" ? { status: "rendering" } : {}),
     recordedAt: rec.recordedAt || rec.updatedAt || null,
   };
 }

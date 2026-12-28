@@ -2248,6 +2248,7 @@ export async function evaluateConfidentialPlaintextInMemory({
     passed && exportReplays && !ARENA_BATTLE_BOARD_KEYS.has(String(job.board || ""))
       ? packJudgeTrackReplays(ttRes.trackReplays || [])
       : [];
+  if (Array.isArray(ttRes.trackReplays)) ttRes.trackReplays.length = 0;
   Object.defineProperty(evalOut, "_packedReplays", {
     value: packedReplays,
     enumerable: false,
@@ -2497,7 +2498,10 @@ function runConfidentialInAirGappedDocker({
     if (parsed.passed) {
       try {
         packedReplays = parseReplayArtifactFrame(stdout, frameNonce, { expectedTrackIds });
-      } catch {
+      } catch (err) {
+        console.error(
+          `[confidential-judge] parseReplayArtifactFrame failed: ${String((err && err.message) || "parse error").slice(0, 180)}`
+        );
         packedReplays = [];
       }
     }

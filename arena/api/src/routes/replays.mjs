@@ -1636,8 +1636,15 @@ export async function handleReplayRoutes(reqCtx) {
     const engineQ = String(url.searchParams.get("engine") || "").trim();
     const tagQ = String(url.searchParams.get("tag") || "").trim().toUpperCase();
     const teamQ = String(url.searchParams.get("team") || "").trim().toLowerCase();
-    const sortQ = String(url.searchParams.get("sort") || "newest").trim().toLowerCase();
-    const limit = Math.max(1, Math.min(100, Math.trunc(Number(url.searchParams.get("limit")) || 24)));
+    const submissionIdQ = String(url.searchParams.get("submissionId") || "").trim();
+    if (submissionIdQ && !VALID_SUB_ID_RX.test(submissionIdQ)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    const rawSortParam = url.searchParams.get("sort");
+    const sortQ = rawSortParam
+      ? String(rawSortParam).trim().toLowerCase()
+      : (submissionIdQ ? "track" : "newest");
+    const limit = Math.max(1, Math.min(200, Math.trunc(Number(url.searchParams.get("limit")) || 24)));
     const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset")) || 0));
 
     if (primaryDb) {
@@ -1647,6 +1654,7 @@ export async function handleReplayRoutes(reqCtx) {
         engine: engineQ,
         tag: tagQ,
         team: teamQ,
+        submissionId: submissionIdQ,
         sort: sortQ,
         limit,
         offset,
@@ -1676,9 +1684,31 @@ export async function handleReplayRoutes(reqCtx) {
     }
     const indexDoc = await loadReplayIndex(store);
     const allItems = Array.isArray(indexDoc.items) ? indexDoc.items : [];
+    let candidateItems = allItems;
+    if (submissionIdQ) {
+      const byReplayId = new Map();
+      for (const it of allItems) {
+        if (it && it.replayId && it.submissionId === submissionIdQ) {
+          byReplayId.set(it.replayId, it);
+        }
+      }
+      const subMeta = await kvReadJson(store, `meta:${submissionIdQ}`);
+      const subReplayIds = Array.isArray(subMeta?.evaluation?.replayIds)
+        ? subMeta.evaluation.replayIds
+        : [];
+      for (const rid of subReplayIds) {
+        if (!rid || byReplayId.has(rid)) continue;
+        const rmeta = await kvReadJson(store, `replay_meta:${rid}`);
+        if (rmeta && rmeta.submissionId === submissionIdQ && (rmeta.status === "ready" || (rmeta.status === "staged" && rmeta.ksvxAsset))) {
+          byReplayId.set(rid, rmeta);
+        }
+      }
+      candidateItems = [...byReplayId.values()];
+    }
 
-    let matched = allItems.filter((it) => {
+    let matched = candidateItems.filter((it) => {
       if (!it || !it.replayId) return false;
+      if (submissionIdQ && it.submissionId !== submissionIdQ) return false;
       if (boardQ && it.board !== boardQ) return false;
       if (trackQ && it.trackId !== trackQ) return false;
       if (engineQ && it.engineId !== engineQ) return false;
@@ -1687,7 +1717,9 @@ export async function handleReplayRoutes(reqCtx) {
       return true;
     });
 
-    if (sortQ === "fastest") {
+    if (sortQ === "track") {
+      matched = matched.slice().sort((a, b) => String(a.trackId || "").localeCompare(String(b.trackId || "")));
+    } else if (sortQ === "fastest") {
       matched = matched.slice().sort((a, b) => {
         const ta = Number.isFinite(Number(a.finishTimeMs)) ? Number(a.finishTimeMs) : Infinity;
         const tb = Number.isFinite(Number(b.finishTimeMs)) ? Number(b.finishTimeMs) : Infinity;

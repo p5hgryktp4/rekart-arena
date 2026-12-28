@@ -1216,10 +1216,25 @@ export async function deleteReplayD1(
 
 export async function queryPublicReplaysD1(
   db,
-  { board = null, track = "", engine = "", tag = "", team = "", sort = "newest", limit = 24, offset = 0 } = {}
+  {
+    board = null,
+    track = "",
+    engine = "",
+    tag = "",
+    team = "",
+    submissionId = "",
+    sort = "newest",
+    limit = 24,
+    offset = 0,
+  } = {}
 ) {
-  const clauses = ["status = 'ready'"];
+  const cleanSubId = String(submissionId || "").trim();
+  const clauses = [cleanSubId ? "status IN ('ready', 'staged')" : "status = 'ready'"];
   const binds = [];
+  if (cleanSubId) {
+    binds.push(cleanSubId);
+    clauses.push(`submission_id = ?${binds.length}`);
+  }
   if (board) {
     binds.push(String(board));
     clauses.push(`board = ?${binds.length}`);
@@ -1243,9 +1258,11 @@ export async function queryPublicReplaysD1(
 
   const whereSql = clauses.join(" AND ");
   const orderSql =
-    sort === "fastest"
-      ? "CASE WHEN finish_time_ms IS NULL THEN 1 ELSE 0 END ASC, finish_time_ms ASC, published_at_ms DESC"
-      : "published_at_ms DESC, updated_at_ms DESC";
+    sort === "track"
+      ? "track_id ASC, published_at_ms DESC, updated_at_ms DESC"
+      : sort === "fastest"
+        ? "CASE WHEN finish_time_ms IS NULL THEN 1 ELSE 0 END ASC, finish_time_ms ASC, published_at_ms DESC"
+        : "published_at_ms DESC, updated_at_ms DESC";
 
   const [countRow, itemsRes, boardsRes, tracksRes, enginesRes, latestRow] = await Promise.all([
     db.prepare(`SELECT COUNT(*) AS cnt FROM replays WHERE ${whereSql};`).bind(...binds).first(),
@@ -1253,7 +1270,7 @@ export async function queryPublicReplaysD1(
       .prepare(
         `SELECT * FROM replays WHERE ${whereSql} ORDER BY ${orderSql} LIMIT ?${binds.length + 1} OFFSET ?${binds.length + 2};`
       )
-      .bind(...binds, Math.max(1, Math.min(100, Math.trunc(Number(limit) || 24))), Math.max(0, Math.trunc(Number(offset) || 0)))
+      .bind(...binds, Math.max(1, Math.min(200, Math.trunc(Number(limit) || 24))), Math.max(0, Math.trunc(Number(offset) || 0)))
       .all(),
     db.prepare("SELECT DISTINCT board FROM replays WHERE status = 'ready' ORDER BY board ASC;").all(),
     db.prepare("SELECT DISTINCT track_id FROM replays WHERE status = 'ready' ORDER BY track_id ASC;").all(),

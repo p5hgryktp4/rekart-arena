@@ -598,6 +598,7 @@ const ZH_BUNDLE = Object.freeze({
       loadingReplay: "正在加载回放视频…",
       boardSwitchAria: "按赛项筛选回放",
       renderingNoticeTitle: "视频正在离线渲染中",
+      renderingShort: "渲染中",
       renderingNoticeBody: "该记录已通过评测并生成录像文件，视频渲染完成后将自动上架播放；现在可直接下载下方 .ksvx / .ksv 文件。",
     },
     ksvx: {
@@ -1785,6 +1786,7 @@ const EN_BUNDLE = Object.freeze({
       loadingReplay: "Loading replay video…",
       boardSwitchAria: "Filter replays by board",
       renderingNoticeTitle: "Video Rendering in Progress",
+      renderingShort: "Rendering",
       renderingNoticeBody: "This run passed verification and its replay files are ready to download below; the rendered MP4 video will appear automatically once encoding finishes.",
     },
     ksvx: {
@@ -2972,6 +2974,7 @@ const KO_BUNDLE = Object.freeze({
       loadingReplay: "리플레이 영상을 불러오는 중…",
       boardSwitchAria: "종목별 리플레이 필터",
       renderingNoticeTitle: "영상 오프라인 렌더링 중",
+      renderingShort: "렌더링 중",
       renderingNoticeBody: "이 기록은 심사를 통과해 리플레이 파일이 준비되었습니다. 영상 렌더링이 끝나면 자동 재생되며, 아래에서 .ksvx / .ksv 파일을 지금 바로 다운로드할 수 있습니다.",
     },
     ksvx: {

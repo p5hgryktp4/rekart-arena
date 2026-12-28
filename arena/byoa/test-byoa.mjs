@@ -59,8 +59,10 @@ import {
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
+  lookupOfficialCharacterItemId,
   lookupOfficialKartCollisionBounds,
   lookupOfficialKartEngineMeta,
+  lookupOfficialKartItemId,
   resolveOfficialKartRuntimeSpec,
   verifyByoaPack,
   verifyKartEntry,
@@ -697,6 +699,17 @@ function testKartEngineMetaHydration() {
   assert.deepStrictEqual(protoXmMeta, { engineGrade: 7, itemId: 1097 });
   const protoXaMeta = lookupOfficialKartEngineMeta("protoxa");
   assert.deepStrictEqual(protoXaMeta, { engineGrade: 7, itemId: 1096 });
+
+  // Verify privacy-preserving hashed KSV kart & character itemId tables (zero plaintext IDs)
+  assert.strictEqual(lookupOfficialKartItemId("whiteknightxun"), 1636);
+  assert.strictEqual(lookupOfficialKartItemId("whiteKnightXUN"), 1636);
+  assert.strictEqual(lookupOfficialKartItemId("saberv1"), 1364);
+  assert.strictEqual(lookupOfficialKartItemId("demo_kart"), 0);
+  assert.strictEqual(lookupOfficialCharacterItemId("dao"), 2);
+  assert.strictEqual(lookupOfficialCharacterItemId("kephi"), 5);
+  assert.strictEqual(lookupOfficialCharacterItemId("marid"), 6);
+  assert.strictEqual(lookupOfficialCharacterItemId("BaiSuzhen"), 483);
+  assert.strictEqual(lookupOfficialCharacterItemId("demo_driver"), 0);
 
   // Simulate public repo / Docker judge where catalog-metadata.json is absent:
   // resolveOfficialKartRuntimeSpec must return pure explicit engineGrade/itemId with ZERO global mutation

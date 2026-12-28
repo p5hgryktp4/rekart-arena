@@ -92,7 +92,11 @@ import {
   validateKsvxDoc,
 } from "../../WebClient/public/play/ksvx-codec.js";
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
-import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
+import {
+  lookupOfficialCharacterItemId,
+  lookupOfficialKartItemId,
+  resolveOfficialKartRuntimeSpec,
+} from "../byoa/official-hashes.mjs";
 import {
   ARENA_BATTLE_BOARD_KEYS,
   ARENA_LIMITS,
@@ -501,6 +505,7 @@ export function buildGhostRecordFromFrames({
  * is present).
  */
 export function exportRaceToKsv(records, options = {}) {
+  const list = Array.isArray(records) ? records : (records ? [records] : []);
   const ensureRekartPhysCompatible =
     options && options.ensureRekartPhysCompatible !== undefined
       ? Boolean(options.ensureRekartPhysCompatible)
@@ -509,8 +514,30 @@ export function exportRaceToKsv(records, options = {}) {
     options && options.trackTransform !== undefined && options.trackTransform !== null
       ? normalizeTrackTransformOption(options.trackTransform)
       : undefined;
-  return encodeGhostTapesToKsv(records, {
+  const callerKartIds = Array.isArray(options && options.kartItemIds) ? options.kartItemIds : null;
+  const callerCharIds = Array.isArray(options && options.characterItemIds) ? options.characterItemIds : null;
+  const resolvedKartItemIds = list.map((rec, i) => {
+    if (callerKartIds && Number.isInteger(callerKartIds[i]) && callerKartIds[i] > 0) {
+      return callerKartIds[i];
+    }
+    if (rec && Number.isInteger(rec.kartItemId) && rec.kartItemId > 0) {
+      return rec.kartItemId;
+    }
+    return rec && typeof rec.kartId === "string" ? lookupOfficialKartItemId(rec.kartId) : 0;
+  });
+  const resolvedCharacterItemIds = list.map((rec, i) => {
+    if (callerCharIds && Number.isInteger(callerCharIds[i]) && callerCharIds[i] > 0) {
+      return callerCharIds[i];
+    }
+    if (rec && Number.isInteger(rec.characterItemId) && rec.characterItemId > 0) {
+      return rec.characterItemId;
+    }
+    return rec && typeof rec.driverId === "string" ? lookupOfficialCharacterItemId(rec.driverId) : 0;
+  });
+  return encodeGhostTapesToKsv(list, {
     ...options,
+    kartItemIds: resolvedKartItemIds,
+    characterItemIds: resolvedCharacterItemIds,
     ...(normalizedTrackTransform !== undefined ? { trackTransform: normalizedTrackTransform } : {}),
     ensureRekartPhysCompatible,
   });

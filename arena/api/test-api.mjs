@@ -9178,6 +9178,89 @@ async function main() {
         timeoutHostElapsedMs: 134.25,
         timeoutHostOverrunMs: 74.25,
       });
+
+      // H. GET /v1/replays?submissionId=<id>&limit=160 returns all 22 multi-track replays (ready + staged rendering) sorted by trackId (both KV & D1)
+      const mtKv = createMemoryKv();
+      const mtEnv = { ARENA_STORE: mtKv, SEASON_PHASE: "phase1_live" };
+      const { createNodeSqliteD1Database } = await import("./src/storage/node-sqlite-d1.mjs");
+      const { upsertReplayMetaD1 } = await import("./src/storage/d1-repository.mjs");
+      const mtDb = await createNodeSqliteD1Database();
+      const mtD1Env = { ARENA_DB: mtDb, D1_MODE: "d1_only", SEASON_PHASE: "phase1_live" };
+      try {
+        const mtSubId = "sub_20261228_multitrack_22";
+        const mtTracks = Array.from({ length: 22 }, (_, i) => `track_${String(22 - i).padStart(2, "0")}`);
+        const mtReplayIds = [];
+        const mtIndexItems = [];
+        for (let idx = 0; idx < mtTracks.length; idx += 1) {
+          const tid = mtTracks[idx];
+          const rid = `rpl_20261228_multitrack_22_${tid}`;
+          mtReplayIds.push(rid);
+          const isReady = idx < 15;
+          const rmeta = {
+            replayId: rid,
+            submissionId: mtSubId,
+            status: isReady ? "ready" : "staged",
+            board: "popular_tt",
+            trackId: tid,
+            team: "Rollerlau",
+            kartId: "whiteknightxun",
+            engineId: "rekart_phys",
+            finishTimeMs: 90000 + idx * 100,
+            durationMs: 90000 + idx * 100,
+            tasTag: "AI",
+            ksvxAsset: { storageBackend: "kv_replay", kvKey: `replay_blob:${rid}:ksvx`, gzipped: true },
+            videoAsset: isReady ? { storageBackend: "kv_replay", kvKey: `replay_blob:${rid}:video` } : null,
+            recordedAt: "2026-12-28T01:00:00.000Z",
+          };
+          await mtKv.put(`replay_meta:${rid}`, JSON.stringify(rmeta));
+          await upsertReplayMetaD1(mtDb, rmeta, { renderQueueState: isReady ? "done" : "queued" });
+          if (isReady) mtIndexItems.push(rmeta);
+        }
+        await mtKv.put(
+          `meta:${mtSubId}`,
+          JSON.stringify({
+            submissionId: mtSubId,
+            status: "scored",
+            board: "popular_tt",
+            team: "rollerlau",
+            evaluation: { passed: true, finishTimeMs: 2555128, replayIds: mtReplayIds },
+          })
+        );
+        await mtKv.put(
+          "replays:index:v1",
+          JSON.stringify({ schema: "rekart-arena-replays/v1", updatedAt: "2026-12-28T01:00:00.000Z", items: mtIndexItems })
+        );
+
+        for (const activeEnv of [mtEnv, mtD1Env]) {
+          const badSubRes = await handleArenaApiRequest(
+            new Request("https://api.arena.rekart.racing/v1/replays?submissionId=../evil"),
+            activeEnv
+          );
+          assert.equal(badSubRes.status, 400);
+
+          const defaultListDoc = await (
+            await handleArenaApiRequest(new Request("https://api.arena.rekart.racing/v1/replays?limit=50"), activeEnv)
+          ).json();
+          assert.equal(defaultListDoc.total, 15, "default /v1/replays gallery must only list ready videos");
+
+          const subListDoc = await (
+            await handleArenaApiRequest(
+              new Request(`https://api.arena.rekart.racing/v1/replays?submissionId=${mtSubId}&limit=160`),
+              activeEnv
+            )
+          ).json();
+          assert.equal(subListDoc.total, 22, "submissionId query must return all 22 tracks (15 ready + 7 staged)");
+          assert.equal(subListDoc.items.length, 22);
+          assert.equal(subListDoc.items[0].trackId, "track_01");
+          assert.equal(subListDoc.items[21].trackId, "track_22");
+          const stagedTrack01 = subListDoc.items[0];
+          assert.equal(stagedTrack01.status, "rendering", "staged track must surface status=rendering");
+          assert.equal(stagedTrack01.videoUrl, null);
+          assert.ok(stagedTrack01.ksvxUrl.endsWith("/ksvx"));
+        }
+      } finally {
+        await mtDb.close();
+      }
     }
 
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)
