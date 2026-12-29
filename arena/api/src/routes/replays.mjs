@@ -43,6 +43,7 @@ import {
   loadReplayFailedList,
   loadReplayIndex,
   loadReplayRenderQueue,
+  pruneReplayVideoMediaAssets,
   putPublicReplayBlob,
   recordReplayRenderFailure,
   removeReplayFromRenderQueue,
@@ -526,7 +527,7 @@ export async function handleReplayRoutes(reqCtx) {
           continue;
         }
         const rmeta = await kvReadJson(store, `replay_meta:${entry.replayId}`);
-        if (!rmeta || !rmeta.ksvxAsset) {
+        if (!rmeta || !rmeta.ksvxAsset || rmeta.status === "replay_only") {
           queueDirty = true;
           continue;
         }
@@ -1699,7 +1700,12 @@ export async function handleReplayRoutes(reqCtx) {
       for (const rid of subReplayIds) {
         if (!rid || byReplayId.has(rid)) continue;
         const rmeta = await kvReadJson(store, `replay_meta:${rid}`);
-        if (rmeta && rmeta.submissionId === submissionIdQ && (rmeta.status === "ready" || (rmeta.status === "staged" && rmeta.ksvxAsset))) {
+        if (
+          rmeta &&
+          rmeta.submissionId === submissionIdQ &&
+          (rmeta.status === "ready" ||
+            ((rmeta.status === "staged" || rmeta.status === "replay_only") && rmeta.ksvxAsset))
+        ) {
           byReplayId.set(rid, rmeta);
         }
       }
@@ -1836,7 +1842,8 @@ export async function handleReplayRoutes(reqCtx) {
     const isRawReplayKind = kind === "ksvx" || kind === "ksv";
     const assetReadable =
       rmeta &&
-      (rmeta.status === "ready" || (isRawReplayKind && rmeta.status === "staged"));
+      (rmeta.status === "ready" ||
+        (isRawReplayKind && (rmeta.status === "staged" || rmeta.status === "replay_only")));
     if (!assetReadable) {
       return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
     }
@@ -1968,10 +1975,22 @@ export async function handleReplayRoutes(reqCtx) {
         },
       });
     }
+    if (rmeta && rmeta.status === "replay_only" && rmeta.ksvxAsset) {
+      return jsonResponse({
+        ok: true,
+        schema: REPLAYS_SCHEMA,
+        status: "replay_only",
+        replay: {
+          ...buildPublicReplayView(rmeta, env),
+          status: "replay_only",
+        },
+      });
+    }
     return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
   }
 
   // 14d. Replay Publisher / Admin — Delete obsolete replay metadata & R2 media artifacts
+  //      (supports `?keepReplay=1` to prune MP4/HLS/poster media while keeping `.ksvx`/`.ksv`!)
   if (req.method === "DELETE" && replayDetailMatch) {
     const pAuth = authenticateReplayPublisherRequest(req, env);
     const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
@@ -1984,6 +2003,35 @@ export async function handleReplayRoutes(reqCtx) {
     const replayId = sanitizeReplayId(safeDecodePathParam(replayDetailMatch[1]));
     if (!replayId) {
       return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+
+    const keepReplay =
+      url.searchParams.get("keepReplay") === "1" ||
+      url.searchParams.get("keep_replay") === "1" ||
+      url.searchParams.get("videoOnly") === "1";
+    if (keepReplay) {
+      const pruned = await pruneReplayVideoMediaAssets({
+        env,
+        ctx,
+        store,
+        primaryDb,
+        mediaR2,
+        replayId,
+        nowMs,
+      });
+      if (!pruned.found) {
+        return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Replay not found" }, 404);
+      }
+      return jsonResponse({
+        ok: true,
+        replayId,
+        prunedVideoOnly: true,
+        keptReplayFiles: pruned.keptReplayFiles,
+        deletedR2Count: pruned.deletedR2Count,
+        deletedR2Keys: pruned.deletedR2Keys,
+        totalPublished: pruned.totalPublished,
+        replay: pruned.replay,
+      });
     }
 
     const existing = primaryDb

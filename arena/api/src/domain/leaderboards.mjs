@@ -511,15 +511,26 @@ export async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts 
   };
 
   let updated = false;
+  let pbImproved = false;
+  let supersededReplayId = null;
+  let supersededSubmissionId = null;
   if (idx === -1) {
     entries.push(candidate);
     updated = true;
+    pbImproved = true;
   } else {
     const prev = entries[idx];
     const prevMs = Number(prev.finishTimeMs);
     if (!Number.isFinite(prevMs) || candidate.finishTimeMs < prevMs) {
       entries[idx] = candidate;
       updated = true;
+      pbImproved = true;
+      if (prev.replayId && prev.replayId !== candidate.replayId) {
+        supersededReplayId = String(prev.replayId);
+      }
+      if (prev.submissionId && prev.submissionId !== candidate.submissionId) {
+        supersededSubmissionId = String(prev.submissionId);
+      }
     } else if (prev.team !== displayTeam) {
       entries[idx] = { ...prev, team: displayTeam };
       updated = true;
@@ -581,6 +592,9 @@ export async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts 
   });
   return {
     updated,
+    pbImproved,
+    supersededReplayId,
+    supersededSubmissionId,
     tasTag: candidateTag,
     rank: myRow ? myRow.rank : null,
     tier: myRow ? myRow.tier : null,

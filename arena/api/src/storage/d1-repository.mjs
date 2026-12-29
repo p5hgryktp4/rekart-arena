@@ -1188,9 +1188,11 @@ export async function upsertReplayMetaD1(db, rmeta, { renderQueueState = null, n
     renderQueueState ||
     (status === "ready"
       ? "done"
-      : status === "render_failed"
-        ? "failed"
-        : "queued");
+      : status === "replay_only"
+        ? "none"
+        : status === "render_failed"
+          ? "failed"
+          : "queued");
   const publishedAtMs = status === "ready" ? parseIsoToMs(rmeta.recordedAt || rmeta.updatedAt, nowMs) : null;
 
   await db

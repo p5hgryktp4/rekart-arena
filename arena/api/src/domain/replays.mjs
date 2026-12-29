@@ -31,6 +31,10 @@ import {
   readBoundedTextBody,
 } from "../lib/http.mjs";
 import {
+  loadReplayMetaD1,
+  pruneReplayVideoD1,
+} from "../storage/d1-queries.mjs";
+import {
   getPrimaryD1,
   scheduleD1ShadowSync,
   scheduleKvFallbackMirror,
@@ -429,9 +433,256 @@ export function buildPublicReplayView(rec, env) {
     posterWebpUrl,
     ksvxUrl,
     ksvUrl,
-    ...(rec.status === "staged" || rec.status === "rendering" ? { status: "rendering" } : {}),
+    ...(rec.status === "staged" || rec.status === "rendering"
+      ? { status: "rendering" }
+      : rec.status === "replay_only"
+        ? { status: "replay_only" }
+        : {}),
     recordedAt: rec.recordedAt || rec.updatedAt || null,
   };
+}
+
+function isProtectedRawReplayKey(key) {
+  const s = String(key || "").trim();
+  if (!s) return false;
+  if (/\.(ksvx(\.gz)?|ksv)$/i.test(s)) return true;
+  if (/^replay_blob:[^:]+:(ksvx|ksvx_gz|ksv)$/i.test(s)) return true;
+  return false;
+}
+
+export function buildPrunedReplayMeta(existing, nowMs = Date.now()) {
+  if (!existing || typeof existing !== "object") return null;
+  return {
+    ...existing,
+    status: "replay_only",
+    videoAsset: null,
+    videoChaseAsset: null,
+    hlsAsset: null,
+    hlsChaseAsset: null,
+    posterAsset: null,
+    posterWebpAsset: null,
+    videoBytes: 0,
+    videoSha256: null,
+    videoChaseBytes: 0,
+    videoChaseSha256: null,
+    hlsBytes: 0,
+    hlsChaseBytes: 0,
+    hlsVariants: null,
+    externalVideoUrl: null,
+    externalVideoChaseUrl: null,
+    externalHlsUrl: null,
+    externalHlsChaseUrl: null,
+    externalPosterUrl: null,
+    externalPosterWebpUrl: null,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+/**
+ * Prune rendered video/HLS/poster media for a replay while strictly preserving
+ * raw `.ksvx` / `.ksv` replay files and transitioning metadata to `replay_only`.
+ */
+export async function pruneReplayVideoMediaAssets({
+  env = null,
+  ctx = null,
+  store = null,
+  primaryDb = null,
+  mediaR2 = null,
+  replayId,
+  nowMs = Date.now(),
+}) {
+  const cleanId = sanitizeReplayId(replayId);
+  if (!cleanId) {
+    return {
+      found: false,
+      prunedVideoOnly: false,
+      keptReplayFiles: false,
+      deletedR2Count: 0,
+      deletedR2Keys: [],
+      totalPublished: 0,
+      replay: null,
+    };
+  }
+  const existing = primaryDb
+    ? await loadReplayMetaD1(primaryDb, cleanId)
+    : store
+      ? await kvReadJson(store, `replay_meta:${cleanId}`)
+      : null;
+
+  const protectedR2Keys = new Set();
+  if (existing) {
+    if (existing.ksvxAsset && existing.ksvxAsset.r2Key) protectedR2Keys.add(String(existing.ksvxAsset.r2Key));
+    if (existing.ksvAsset && existing.ksvAsset.r2Key) protectedR2Keys.add(String(existing.ksvAsset.r2Key));
+  }
+
+  const r2KeysToDelete = new Set();
+  const kvKeysToDelete = new Set();
+  if (existing) {
+    for (const assetField of [
+      "videoAsset",
+      "videoChaseAsset",
+      "hlsAsset",
+      "hlsChaseAsset",
+      "posterAsset",
+      "posterWebpAsset",
+    ]) {
+      const asset = existing[assetField];
+      if (!asset || typeof asset !== "object") continue;
+      if (asset.r2Key) {
+        const key = String(asset.r2Key);
+        if (!protectedR2Keys.has(key) && !isProtectedRawReplayKey(key)) {
+          r2KeysToDelete.add(key);
+        }
+      }
+      if (asset.kvKey) {
+        const key = String(asset.kvKey);
+        if (!isProtectedRawReplayKey(key)) {
+          kvKeysToDelete.add(key);
+        }
+      }
+    }
+  }
+  if (mediaR2 && typeof mediaR2.list === "function") {
+    const r2Prefix = `public/replays/${cleanId}/`;
+    let cursor = undefined;
+    for (let page = 0; page < 50; page += 1) {
+      const listed = await mediaR2.list({
+        prefix: r2Prefix,
+        limit: 500,
+        ...(cursor ? { cursor } : {}),
+      });
+      for (const obj of (listed && listed.objects) || []) {
+        const key = obj && obj.key ? String(obj.key) : "";
+        if (!key || !key.startsWith(r2Prefix)) continue;
+        if (protectedR2Keys.has(key) || isProtectedRawReplayKey(key)) continue;
+        r2KeysToDelete.add(key);
+      }
+      if (!listed || !listed.truncated || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
+  }
+
+  if (!existing && r2KeysToDelete.size === 0) {
+    return {
+      found: false,
+      prunedVideoOnly: false,
+      keptReplayFiles: false,
+      deletedR2Count: 0,
+      deletedR2Keys: [],
+      totalPublished: 0,
+      replay: null,
+    };
+  }
+
+  const deletedR2Keys = [];
+  if (mediaR2 && typeof mediaR2.delete === "function" && r2KeysToDelete.size > 0) {
+    const allKeys = [...r2KeysToDelete];
+    for (let i = 0; i < allKeys.length; i += 500) {
+      const chunk = allKeys.slice(i, i + 500);
+      await mediaR2.delete(chunk.length === 1 ? chunk[0] : chunk);
+      deletedR2Keys.push(...chunk);
+    }
+  }
+
+  const prunedMeta = existing ? buildPrunedReplayMeta(existing, nowMs) : null;
+  const cleanKvMirror = async (kv) => {
+    if (prunedMeta) {
+      await kv.put(`replay_meta:${cleanId}`, JSON.stringify(prunedMeta));
+    }
+    if (typeof kv.list === "function") {
+      const hlsPrefix = `replay_blob:${cleanId}:hls:`;
+      let cursor = undefined;
+      for (let page = 0; page < 20; page += 1) {
+        const listed = await kv.list({ prefix: hlsPrefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+        for (const k of (listed && listed.keys) || []) {
+          const name = typeof k === "string" ? k : (k && k.name);
+          if (name && name.startsWith(hlsPrefix)) kvKeysToDelete.add(name);
+        }
+        if (!listed || listed.list_complete !== false || !listed.cursor) break;
+        cursor = listed.cursor;
+      }
+    }
+    for (const k of [
+      ...kvKeysToDelete,
+      `replay_blob:${cleanId}:video`,
+      `replay_blob:${cleanId}:video_chase`,
+      `replay_blob:${cleanId}:poster`,
+      `replay_blob:${cleanId}:poster_webp`,
+    ]) {
+      if (!isProtectedRawReplayKey(k)) {
+        await kv.delete(k);
+      }
+    }
+    await removeReplayFromRenderQueue(kv, cleanId);
+    await clearReplayRenderFailure(kv, cleanId);
+    const indexDoc = await loadReplayIndex(kv);
+    const filtered = indexDoc.items.filter((it) => it && it.replayId !== cleanId);
+    if (filtered.length !== indexDoc.items.length) {
+      await kv.put(
+        REPLAY_INDEX_KV_KEY,
+        JSON.stringify({
+          schema: REPLAYS_SCHEMA,
+          updatedAt: new Date(nowMs).toISOString(),
+          items: filtered,
+        }),
+      );
+    }
+  };
+
+  let totalPublished = 0;
+  let updatedD1 = false;
+  if (primaryDb) {
+    const d1Res = await pruneReplayVideoD1(primaryDb, cleanId, prunedMeta, { nowMs });
+    updatedD1 = d1Res.updated;
+    totalPublished = d1Res.totalPublished;
+    await scheduleKvFallbackMirror(env, ctx, cleanKvMirror);
+  } else if (store) {
+    await cleanKvMirror(store);
+    const indexAfter = await loadReplayIndex(store);
+    totalPublished = Array.isArray(indexAfter.items) ? indexAfter.items.length : 0;
+    await scheduleD1ShadowSync(env, ctx, (db) => pruneReplayVideoD1(db, cleanId, prunedMeta, { nowMs }));
+  }
+
+  return {
+    found: true,
+    prunedVideoOnly: true,
+    updatedD1,
+    keptReplayFiles: Boolean(prunedMeta && (prunedMeta.ksvxAsset || prunedMeta.ksvAsset)),
+    deletedR2Count: deletedR2Keys.length,
+    deletedR2Keys,
+    totalPublished,
+    replay: prunedMeta ? buildPublicReplayView(prunedMeta, env) : null,
+  };
+}
+
+/**
+ * Mark staged non-PB Time Trial replays as `replay_only` in KV (keeps `.ksvx`/`.ksv`
+ * downloadable while never queueing them for video rendering).
+ */
+export async function markReplaysReplayOnlyKv(store, jobs = [], nowMs = Date.now()) {
+  if (!store || !Array.isArray(jobs) || jobs.length === 0) return [];
+  const markedIds = [];
+  for (const job of jobs) {
+    if (!job || !job.replayId) continue;
+    const rid = sanitizeReplayId(job.replayId);
+    if (!rid) continue;
+    const existing = await kvReadJson(store, `replay_meta:${rid}`);
+    if (existing && existing.status !== "ready") {
+      const next = {
+        ...existing,
+        status: "replay_only",
+        ...(job.team ? { team: job.team } : {}),
+        ...(job.tasTag ? { tasTag: job.tasTag === "TAS" ? "TAS" : "AI" } : {}),
+        ...(Number.isFinite(Number(job.finishTimeMs)) && Number(job.finishTimeMs) > 0
+          ? { finishTimeMs: Math.round(Number(job.finishTimeMs)) }
+          : {}),
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      await store.put(`replay_meta:${rid}`, JSON.stringify(next));
+    }
+    markedIds.push(rid);
+  }
+  return markedIds;
 }
 
 export async function handleJudgeReplayUpload({

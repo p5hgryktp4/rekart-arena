@@ -21,6 +21,7 @@ import {
 import { sanitizeTeeAttestationSummary } from "./attestation.mjs";
 import { resolveTeamDisplaySlug } from "./auth-teams.mjs";
 import {
+  leaderboardStorageKey,
   normalizeTasTag,
   sanitizeJudgeAnomaly,
   sanitizeTasTiming,
@@ -32,8 +33,10 @@ import {
 import {
   buildDeterministicReplayId,
   collectReplayRenderJobsForSubmission,
+  markReplaysReplayOnlyKv,
+  pruneReplayVideoMediaAssets,
   sanitizeReplayId,
-  stageSubmissionReplayArtifacts,
+  stagePendingReplayRenderJobs,
 } from "./replays.mjs";
 import {
   jsonResponse,
@@ -556,10 +559,13 @@ export async function finalizeJudgeSubmissionResult({
   const syncedHighlights = [];
   const d1TtLeaderboardUpserts = [];
   let d1ReplayJobs = [];
+  let queuedRenderReplayIds = [];
+  let replayOnlyReplayIds = [];
   let d1BattleSlot = null;
   let highlightPublished = null;
   let battleSlotUpdate = null;
   const effectivePhase = meta.phase || seasonPhase;
+  const mediaR2 = env && env.ARENA_MEDIA_R2 ? env.ARENA_MEDIA_R2 : null;
 
   if (passed && TIME_TRIAL_BOARD_IDS.has(meta.board)) {
     // Hoist displayTeam resolution ONCE (0 KV ops when persisted on `meta.teamDisplay` at intake;
@@ -689,6 +695,26 @@ export async function finalizeJudgeSubmissionResult({
       });
       leaderboardUpdate = d1Scored.leaderboardUpdate;
       highlightPublished = d1Scored.highlightPublished;
+      queuedRenderReplayIds = Array.isArray(d1Scored.enqueuedReplayIds) ? d1Scored.enqueuedReplayIds : [];
+      replayOnlyReplayIds = Array.isArray(d1Scored.replayOnlyIds) ? d1Scored.replayOnlyIds : [];
+
+      if (Array.isArray(d1Scored.supersededReplayIdsToPrune) && d1Scored.supersededReplayIdsToPrune.length > 0) {
+        for (const oldRid of d1Scored.supersededReplayIdsToPrune) {
+          try {
+            await pruneReplayVideoMediaAssets({
+              env,
+              ctx,
+              store,
+              primaryDb,
+              mediaR2,
+              replayId: oldRid,
+              nowMs,
+            });
+          } catch (pruneErr) {
+            console.warn("[REPLAY_PRUNE_WARN]", oldRid, pruneErr?.message || pruneErr);
+          }
+        }
+      }
 
       await scheduleKvFallbackMirror(env, ctx, async (kv) => {
         await removeSubmissionFromJudgeQueue(kv, submissionId, queueKey);
@@ -754,6 +780,10 @@ export async function finalizeJudgeSubmissionResult({
         if (highlightPublished) {
           await recordHighlightEvent(kv, effectivePhase, highlightPublished, nowMs);
         }
+        if (replayOnlyReplayIds.length > 0) {
+          const replayOnlyJobs = d1ReplayJobs.filter((j) => replayOnlyReplayIds.includes(j.replayId));
+          await markReplaysReplayOnlyKv(kv, replayOnlyJobs, nowMs);
+        }
         await kv.put(`meta:${submissionId}`, JSON.stringify(updatedMeta), metaPutOpts);
       });
     } else {
@@ -790,6 +820,12 @@ export async function finalizeJudgeSubmissionResult({
         row: primaryLbRow,
       });
 
+      const improvedSingleTrackSet = new Set();
+      const supersededReplayIdsKv = new Set();
+      if (leaderboardUpdate && leaderboardUpdate.pbImproved && leaderboardUpdate.supersededReplayId) {
+        supersededReplayIdsKv.add(String(leaderboardUpdate.supersededReplayId));
+      }
+
       for (const spec of syncedRowSpecs) {
         const syncRes = await upsertTimeTrialLeaderboardEntry(
           store,
@@ -825,6 +861,12 @@ export async function finalizeJudgeSubmissionResult({
         if (syncRes && syncRes.highlightEvent) {
           syncedHighlights.push(syncRes.highlightEvent);
         }
+        if (syncRes && syncRes.pbImproved) {
+          improvedSingleTrackSet.add(String(spec.trackId));
+          if (syncRes.supersededReplayId) {
+            supersededReplayIdsKv.add(String(syncRes.supersededReplayId));
+          }
+        }
       }
       if (syncedSingleTracks.length > 0) {
         const tKey = scoredTracksStorageKey(effectivePhase);
@@ -850,18 +892,73 @@ export async function finalizeJudgeSubmissionResult({
         }
       }
 
-      await stageSubmissionReplayArtifacts({
-        store,
-        submissionId,
-        meta,
-        replayArtifacts: body.replayArtifacts,
-        team: displayTeam || meta.team,
-        tasTag,
-        finishTimeMs,
-        updatedMeta,
-        nowMs,
-        setDirtyMarker: syncedSingleTracks.length < 16,
-      });
+      const kvJobsToRender = [];
+      const kvJobsReplayOnly = [];
+      const primaryPbImproved = Boolean(leaderboardUpdate && leaderboardUpdate.pbImproved);
+      for (const job of d1ReplayJobs) {
+        if (!job || !job.replayId) continue;
+        if (primaryPbImproved || improvedSingleTrackSet.has(String(job.trackId || ""))) {
+          kvJobsToRender.push(job);
+        } else {
+          kvJobsReplayOnly.push(job);
+        }
+      }
+      if (d1ReplayJobs.length > 0) {
+        updatedMeta.evaluation.replayIds = d1ReplayJobs.map((j) => j.replayId);
+        updatedMeta.evaluation.replayEntries = d1ReplayJobs.map((j) => ({
+          replayId: j.replayId,
+          trackId: j.trackId,
+          finishTimeMs: j.finishTimeMs,
+        }));
+      }
+      if (kvJobsToRender.length > 0) {
+        queuedRenderReplayIds = await stagePendingReplayRenderJobs(
+          store,
+          submissionId,
+          kvJobsToRender,
+          nowMs,
+          { setDirtyMarker: syncedSingleTracks.length < 16 },
+        );
+      }
+      if (kvJobsReplayOnly.length > 0) {
+        replayOnlyReplayIds = await markReplaysReplayOnlyKv(store, kvJobsReplayOnly, nowMs);
+      }
+      // Best-effort prune of superseded old TT replay videos (keeping `.ksvx`/`.ksv` intact).
+      // Only prune when we stay well under KV subrequest limits (skip on large multi-track sync).
+      if (supersededReplayIdsKv.size > 0 && syncedSingleTracks.length <= 2) {
+        const newReplayIdSet = new Set(d1ReplayJobs.map((j) => String(j.replayId)));
+        for (const oldRid of supersededReplayIdsKv) {
+          if (!oldRid || newReplayIdSet.has(oldRid)) continue;
+          try {
+            const oldMeta = await kvReadJson(store, `replay_meta:${oldRid}`);
+            if (!oldMeta) continue;
+            let stillReferenced = false;
+            if (oldMeta.board && oldMeta.board !== "single_tt" && oldMeta.submissionId) {
+              const multiDoc = await kvReadJson(store, leaderboardStorageKey(effectivePhase, oldMeta.board, null));
+              const multiEntries = multiDoc && Array.isArray(multiDoc.entries) ? multiDoc.entries : [];
+              stillReferenced = multiEntries.some((e) => e && e.submissionId === oldMeta.submissionId);
+            } else if (oldMeta.board === "single_tt" && oldMeta.trackId) {
+              const singleDoc = await kvReadJson(store, leaderboardStorageKey(effectivePhase, "single_tt", oldMeta.trackId));
+              const singleEntries = singleDoc && Array.isArray(singleDoc.entries) ? singleDoc.entries : [];
+              stillReferenced = singleEntries.some((e) => e && e.replayId === oldRid);
+            }
+            if (!stillReferenced) {
+              await pruneReplayVideoMediaAssets({
+                env,
+                ctx,
+                store,
+                primaryDb: null,
+                mediaR2,
+                replayId: oldRid,
+                nowMs,
+              });
+            }
+          } catch (pruneErr) {
+            console.warn("[REPLAY_PRUNE_KV_WARN]", oldRid, pruneErr?.message || pruneErr);
+          }
+        }
+      }
+      d1ReplayJobs = kvJobsToRender;
     }
   } else if (passed && BATTLE_BOARD_IDS.has(meta.board) && meta.submissionKind !== "tas" && !(metrics && metrics.submissionKind === "tas")) {
     const slotCoordinateFrame = resolveSubmissionCoordinateFrame(meta);
@@ -987,9 +1084,8 @@ export async function finalizeJudgeSubmissionResult({
     leaderboard: publicLeaderboardSummary,
     ...(highlightPublished ? { highlight: highlightPublished } : {}),
     ...(syncedSingleTracks.length > 0 ? { syncedSingleTracks } : {}),
-    ...(updatedMeta.evaluation.replayIds && updatedMeta.evaluation.replayIds.length > 0
-      ? { queuedReplays: updatedMeta.evaluation.replayIds }
-      : {}),
+    ...(queuedRenderReplayIds.length > 0 ? { queuedReplays: queuedRenderReplayIds } : {}),
+    ...(replayOnlyReplayIds.length > 0 ? { replayOnlyReplays: replayOnlyReplayIds } : {}),
     ...(battleSlotUpdate ? { battleSlot: battleSlotUpdate } : {}),
   });
 }

@@ -3608,9 +3608,11 @@ function formatReplaySelectOptionText(item, state, t, opts = {}) {
       Number.isInteger(opts.index) && Number.isInteger(opts.total) && opts.total > 1
         ? `[${opts.index + 1}/${opts.total}] `
         : "";
-    const isItemRendering = item.status === "rendering" || (!item.videoUrl && !item.hlsUrl);
+    const isItemReplayOnly = item.status === "replay_only" && !item.videoUrl && !item.hlsUrl;
+    const isItemRendering = !isItemReplayOnly && (item.status === "rendering" || (!item.videoUrl && !item.hlsUrl));
     const parts = [tLabel, clock];
-    if (isItemRendering && g.renderingShort) parts.push(g.renderingShort);
+    if (isItemReplayOnly && g.replayOnlyShort) parts.push(g.replayOnlyShort);
+    else if (isItemRendering && g.renderingShort) parts.push(g.renderingShort);
     return `${idxPrefix}${parts.filter(Boolean).join(" · ")}`;
   }
   const kLabel = resolveReplayKartLabelText(state && state.kartNames, item.kartId, locale, "");
@@ -3696,7 +3698,8 @@ function renderReplayVideoModal(state, siteConfig, t) {
   const modalHeading = active
     ? formatReplayModalTitle(active, state, t)
     : (modalBoard !== "all" ? ((g.boardLabels && g.boardLabels[modalBoard]) || modalBoard) : g.ariaPlayer);
-  const isActiveRendering = Boolean(active && !defaultVideoHref && !defaultHlsHref);
+  const isActiveReplayOnly = Boolean(active && active.status === "replay_only" && !defaultVideoHref && !defaultHlsHref);
+  const isActiveRendering = Boolean(active && !isActiveReplayOnly && !defaultVideoHref && !defaultHlsHref);
   const isLoading = Boolean(state && state.replayModalLoading && !active);
   const showItemSelector = selectorItems.length > 0;
   const showToolbar = Boolean(active && (showItemSelector || hasChaseVariant || hasAnyHls));
@@ -3768,7 +3771,12 @@ function renderReplayVideoModal(state, siteConfig, t) {
                   </div>
                 ` : ""}
                 <div class="replays-video-wrap">
-                  ${isActiveRendering ? `
+                  ${isActiveReplayOnly ? `
+                    <div class="replays-rendering-notice" id="replaysReplayOnlyNotice" data-notice="replay_only">
+                      <strong>${esc(g.replayOnlyNoticeTitle || g.renderingNoticeTitle)}</strong>
+                      <p>${esc(g.replayOnlyNoticeBody || g.renderingNoticeBody)}</p>
+                    </div>
+                  ` : isActiveRendering ? `
                     <div class="replays-rendering-notice" id="replaysRenderingNotice">
                       <strong>${esc(g.renderingNoticeTitle)}</strong>
                       <p>${esc(g.renderingNoticeBody)}</p>

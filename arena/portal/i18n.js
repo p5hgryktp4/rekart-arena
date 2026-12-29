@@ -600,6 +600,9 @@ const ZH_BUNDLE = Object.freeze({
       renderingNoticeTitle: "视频正在离线渲染中",
       renderingShort: "渲染中",
       renderingNoticeBody: "该记录已通过评测并生成录像文件，视频渲染完成后将自动上架播放；现在可直接下载下方 .ksvx / .ksv 文件。",
+      replayOnlyNoticeTitle: "仅归档回放文件（无视频）",
+      replayOnlyShort: "仅回放",
+      replayOnlyNoticeBody: "该记录未刷新当前榜单最佳成绩或已被更新纪录替代，已跳过视频渲染以节省存储；原始 .ksvx / .ksv 回放文件完整保留，可直接在下方下载复盘。",
     },
     ksvx: {
       title: "开放录像格式 .ksvx（开发者与复盘下载）",
@@ -1788,6 +1791,9 @@ const EN_BUNDLE = Object.freeze({
       renderingNoticeTitle: "Video Rendering in Progress",
       renderingShort: "Rendering",
       renderingNoticeBody: "This run passed verification and its replay files are ready to download below; the rendered MP4 video will appear automatically once encoding finishes.",
+      replayOnlyNoticeTitle: "Replay Files Archived (No Video)",
+      replayOnlyShort: "Replay Only",
+      replayOnlyNoticeBody: "This run did not set a current leaderboard PB or was superseded by a faster record, so video rendering was skipped; the raw .ksvx / .ksv replay files are preserved below for download and study.",
     },
     ksvx: {
       title: "Open Replay Format .ksvx (Developers & Analysis)",
@@ -2976,6 +2982,9 @@ const KO_BUNDLE = Object.freeze({
       renderingNoticeTitle: "영상 오프라인 렌더링 중",
       renderingShort: "렌더링 중",
       renderingNoticeBody: "이 기록은 심사를 통과해 리플레이 파일이 준비되었습니다. 영상 렌더링이 끝나면 자동 재생되며, 아래에서 .ksvx / .ksv 파일을 지금 바로 다운로드할 수 있습니다.",
+      replayOnlyNoticeTitle: "리플레이 파일만 보관됨 (영상 없음)",
+      replayOnlyShort: "리플레이 전용",
+      replayOnlyNoticeBody: "이 기록은 현재 리더보드 최고 기록을 경신하지 않았거나 더 빠른 기록으로 대체되어 영상 렌더링을 건너뛰었습니다. 원본 .ksvx / .ksv 리플레이 파일은 아래에서 그대로 다운로드할 수 있습니다.",
     },
     ksvx: {
       title: "개방형 리플레이 규격 .ksvx (개발자 및 복기용)",

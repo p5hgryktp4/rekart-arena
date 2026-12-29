@@ -9263,6 +9263,279 @@ async function main() {
       }
     }
 
+    // 34. Plan B — Only leaderboard PB Time Trial runs render video; non-PB stays `replay_only` (preserving .ksvx/.ksv);
+    //     superseded PB automatically prunes old MP4/HLS/poster while keeping .ksvx/.ksv; explicit DELETE ?keepReplay=1 prunes video only.
+    {
+      const { createNodeSqliteD1Database } = await import("./src/storage/node-sqlite-d1.mjs");
+      const { pruneReplayVideo } = await import("../replays/render-worker-cli.mjs");
+
+      for (const mode of ["d1_only", "kv_only"]) {
+        const pbDb = mode === "d1_only" ? await createNodeSqliteD1Database() : null;
+        const pbKv = mode === "kv_only" ? createMemoryKv() : null;
+        const pbMediaR2 = createMemoryR2();
+        const pbJudgeSec = "judge_planb_secret_1234567890_abcdef";
+        const pbPubSec = "pub_planb_secret_1234567890_abcdef";
+        const pbEnv = {
+          ...(pbDb ? { ARENA_DB: pbDb, D1_MODE: "d1_only" } : { ARENA_STORE: pbKv, D1_MODE: "off" }),
+          ARENA_MEDIA_R2: pbMediaR2,
+          JUDGE_RUNNER_SECRET: pbJudgeSec,
+          REPLAY_PUBLISHER_SECRET: pbPubSec,
+        };
+        const pbApi = (p, init = {}) =>
+          handleArenaApiRequest(new Request(`https://api.arena.rekart.racing${p}`, init), pbEnv, {});
+        const pbFetch = (u, init = {}) => handleArenaApiRequest(new Request(u, init), pbEnv, {});
+
+        try {
+          const stageAndScoreTt = async (subId, finishTimeMs, ksvxTag, ksvTag) => {
+            const metaDoc = {
+              submissionId: subId,
+              status: "running",
+              privacyMode: "standard",
+              payloadKind: "standard_zip",
+              board: "single_tt",
+              trackId: "village_R01",
+              team: "planbteam",
+              teamDisplay: "PlanBTeam",
+              kartId: "whiteknightxun",
+              engineId: "rekart_phys",
+              runnerId: "planb-runner",
+              phase: "phase0_prep",
+              receivedAt: "2026-12-29T00:00:00.000Z",
+            };
+            if (pbDb) {
+              const { upsertBlobAndSubmissionD1 } = await import("./src/storage/d1-repository.mjs");
+              await upsertBlobAndSubmissionD1(pbDb, metaDoc, { nowMs: Date.now() });
+            } else {
+              await pbKv.put(`meta:${subId}`, JSON.stringify(metaDoc));
+            }
+            const ksvxRaw = Buffer.from(JSON.stringify({ schema: "ksvx", tag: ksvxTag }));
+            const ksvxGz = zlib.gzipSync(ksvxRaw);
+            const ksvRaw = Buffer.from(`KSV_${ksvTag}_BYTES`);
+            const upRes = await pbApi(`/v1/judge/submissions/${subId}/replays`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbJudgeSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                trackId: "village_R01",
+                ksvxGzipBase64: ksvxGz.toString("base64"),
+                ksvxGzipSha256: crypto.createHash("sha256").update(ksvxGz).digest("hex"),
+                ksvxSha256: crypto.createHash("sha256").update(ksvxRaw).digest("hex"),
+                ksvxBytes: ksvxRaw.byteLength,
+                ksvBase64: ksvRaw.toString("base64"),
+                ksvSha256: crypto.createHash("sha256").update(ksvRaw).digest("hex"),
+                finishTimeMs,
+                durationMs: finishTimeMs,
+                laps: 2,
+                stepDtMs: 16,
+                frameCount: 100,
+              }),
+            });
+            assert.equal(upRes.status, 200, `[${mode}] replay upload failed for ${subId}`);
+            const upDoc = await upRes.json();
+
+            const scoreRes = await pbApi(`/v1/judge/submissions/${subId}/result`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbJudgeSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                runnerId: "planb-runner",
+                passed: true,
+                finishTimeMs,
+                tasTag: "AI",
+                replayArtifacts: [
+                  {
+                    replayId: upDoc.replayId,
+                    trackId: "village_R01",
+                    finishTimeMs,
+                    ksvxSha256: upDoc.ksvxSha256,
+                    ksvSha256: upDoc.ksvSha256,
+                    ksvBytes: ksvRaw.byteLength,
+                  },
+                ],
+              }),
+            });
+            assert.equal(scoreRes.status, 200, `[${mode}] score failed for ${subId}`);
+            const scoreDoc = await scoreRes.json();
+            return { replayId: upDoc.replayId, scoreDoc, ksvxGz, ksvRaw };
+          };
+
+          const publishDummyMedia = async (replayId, subId, finishTimeMs) => {
+            const mp4Bytes = Buffer.from(`FAKE_MP4_${replayId}`);
+            const posterBytes = Buffer.from(`FAKE_JPG_${replayId}`);
+            const hlsSegBytes = Buffer.from(`FAKE_HLS_SEG_${replayId}`);
+            const hlsMasterBytes = Buffer.from("#EXTM3U\n#EXT-X-VERSION:7\n");
+            const bundleId = crypto.createHash("sha256").update(replayId).digest("hex").slice(0, 16);
+
+            const vRes = await pbApi(`/v1/replays/${replayId}/media/video`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${pbPubSec}`,
+                "Content-Type": "video/mp4",
+                "X-Content-Sha256": crypto.createHash("sha256").update(mp4Bytes).digest("hex"),
+              },
+              body: mp4Bytes,
+            });
+            assert.equal(vRes.status, 200);
+            const pRes = await pbApi(`/v1/replays/${replayId}/media/poster`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${pbPubSec}`,
+                "Content-Type": "image/jpeg",
+                "X-Content-Sha256": crypto.createHash("sha256").update(posterBytes).digest("hex"),
+              },
+              body: posterBytes,
+            });
+            assert.equal(pRes.status, 200);
+            const sRes = await pbApi(`/v1/replays/${replayId}/media/hls/primary/v1080p60/seg_0000.m4s`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${pbPubSec}`,
+                "Content-Type": "video/iso.segment",
+                "X-Hls-Bundle-Id": bundleId,
+                "X-Content-Sha256": crypto.createHash("sha256").update(hlsSegBytes).digest("hex"),
+              },
+              body: hlsSegBytes,
+            });
+            assert.equal(sRes.status, 200);
+            const mRes = await pbApi(`/v1/replays/${replayId}/media/hls/primary/master.m3u8`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${pbPubSec}`,
+                "Content-Type": "application/vnd.apple.mpegurl",
+                "X-Hls-Bundle-Id": bundleId,
+                "X-Hls-Total-Bytes": String(hlsSegBytes.byteLength + hlsMasterBytes.byteLength),
+                "X-Content-Sha256": crypto.createHash("sha256").update(hlsMasterBytes).digest("hex"),
+              },
+              body: hlsMasterBytes,
+            });
+            assert.equal(mRes.status, 200);
+            const pubRes = await pbApi("/v1/replays/publish", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                replayId,
+                submissionId: subId,
+                board: "single_tt",
+                trackId: "village_R01",
+                team: "PlanBTeam",
+                kartId: "whiteknightxun",
+                finishTimeMs,
+                durationMs: finishTimeMs,
+                tasTag: "AI",
+                width: 1920,
+                height: 1080,
+                fps: 60,
+              }),
+            });
+            assert.equal(pubRes.status, 200);
+          };
+
+          // 1) Initial PB run (95,000ms) -> queued for video rendering, claimed, then published
+          const sub1 = "sub_20261229_1111111111111111";
+          const run1 = await stageAndScoreTt(sub1, 95_000, "run1", "RUN1");
+          assert.deepEqual(run1.scoreDoc.queuedReplays, [run1.replayId], `[${mode}] initial PB must enqueue video render`);
+          assert.equal(run1.scoreDoc.replayOnlyReplays, undefined);
+          const claimRun1 = await (
+            await pbApi("/v1/replays/queue/claim", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ workerId: "planb-worker" }),
+            })
+          ).json();
+          assert.equal(claimRun1.job?.replayId, run1.replayId, `[${mode}] initial PB must be claimable from render queue`);
+          await publishDummyMedia(run1.replayId, sub1, 95_000);
+
+          // 2) Slower non-PB run (105,000ms) -> skipped video render, marked `replay_only`, .ksvx/.ksv downloadable
+          const sub2 = "sub_20261229_2222222222222222";
+          const run2 = await stageAndScoreTt(sub2, 105_000, "run2", "RUN2");
+          assert.equal(run2.scoreDoc.queuedReplays, undefined, `[${mode}] slower non-PB run must NOT enqueue video`);
+          assert.deepEqual(run2.scoreDoc.replayOnlyReplays, [run2.replayId], `[${mode}] slower non-PB run must be marked replay_only`);
+
+          const claimAfterSlow = await (
+            await pbApi("/v1/replays/queue/claim", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ workerId: "planb-worker" }),
+            })
+          ).json();
+          assert.equal(claimAfterSlow.job, null, `[${mode}] render queue must remain empty after slower non-PB run`);
+
+          const wallAfterSlow = await (await pbApi("/v1/replays?limit=50")).json();
+          assert.equal(wallAfterSlow.items.some((it) => it.replayId === run2.replayId), false, `[${mode}] replay_only must not appear in video wall`);
+          assert.equal(wallAfterSlow.items.some((it) => it.replayId === run1.replayId), true);
+
+          const detailRun2 = await (await pbApi(`/v1/replays/${run2.replayId}`)).json();
+          assert.equal(detailRun2.status, "replay_only");
+          assert.equal(detailRun2.replay.status, "replay_only");
+          assert.equal(detailRun2.replay.videoUrl, null);
+          assert.ok(detailRun2.replay.ksvxUrl.endsWith("/ksvx"));
+          assert.ok(detailRun2.replay.ksvUrl.endsWith("/ksv"));
+
+          const sub2List = await (await pbApi(`/v1/replays?submissionId=${sub2}`)).json();
+          assert.equal(sub2List.total, 1);
+          assert.equal(sub2List.items[0].status, "replay_only");
+
+          const run2KsvxRes = await pbApi(`/v1/replays/${run2.replayId}/ksvx`);
+          assert.equal(run2KsvxRes.status, 200);
+          assert.equal(Buffer.compare(Buffer.from(await run2KsvxRes.arrayBuffer()), run2.ksvxGz), 0);
+          const run2KsvRes = await pbApi(`/v1/replays/${run2.replayId}/ksv`);
+          assert.equal(run2KsvRes.status, 200);
+          assert.equal(Buffer.compare(Buffer.from(await run2KsvRes.arrayBuffer()), run2.ksvRaw), 0);
+
+          // 3) Faster new PB run (90,000ms) -> enqueues run3 AND automatically prunes run1 video/HLS/poster while preserving run1 .ksvx/.ksv
+          const sub3 = "sub_20261229_3333333333333333";
+          const run3 = await stageAndScoreTt(sub3, 90_000, "run3", "RUN3");
+          assert.deepEqual(run3.scoreDoc.queuedReplays, [run3.replayId], `[${mode}] new faster PB must enqueue video`);
+
+          const run1DetailAfterBeat = await (await pbApi(`/v1/replays/${run1.replayId}`)).json();
+          assert.equal(run1DetailAfterBeat.status, "replay_only", `[${mode}] superseded PB must transition to replay_only`);
+          assert.equal(run1DetailAfterBeat.replay.videoUrl, null);
+          assert.equal(run1DetailAfterBeat.replay.hlsUrl, null);
+          assert.equal(run1DetailAfterBeat.replay.posterUrl, null);
+
+          const run1R2Left = await pbMediaR2.list({ prefix: `public/replays/${run1.replayId}/` });
+          const run1Keys = run1R2Left.objects.map((o) => o.key);
+          assert.equal(run1Keys.length, 2, `[${mode}] superseded run1 must keep ONLY .ksvx.gz + .ksv in R2, got ${JSON.stringify(run1Keys)}`);
+          assert.ok(run1Keys.some((k) => k.endsWith(".ksvx.gz")));
+          assert.ok(run1Keys.some((k) => k.endsWith(".ksv")));
+
+          const run1KsvxAfter = await pbApi(`/v1/replays/${run1.replayId}/ksvx`);
+          assert.equal(run1KsvxAfter.status, 200);
+          assert.equal(Buffer.compare(Buffer.from(await run1KsvxAfter.arrayBuffer()), run1.ksvxGz), 0);
+          const run1KsvAfter = await pbApi(`/v1/replays/${run1.replayId}/ksv`);
+          assert.equal(run1KsvAfter.status, 200);
+          assert.equal(Buffer.compare(Buffer.from(await run1KsvAfter.arrayBuffer()), run1.ksvRaw), 0);
+          const run1VidAfter = await pbApi(`/v1/replays/${run1.replayId}/video`);
+          assert.equal(run1VidAfter.status, 404);
+
+          // 4) Publish run3 then explicitly prune its video via DELETE ?keepReplay=1 (`pruneReplayVideo` CLI helper)
+          await publishDummyMedia(run3.replayId, sub3, 90_000);
+          const pruned3 = await pruneReplayVideo({
+            endpoint: "https://api.arena.rekart.racing",
+            secret: pbPubSec,
+            replayId: run3.replayId,
+            fetchImpl: pbFetch,
+          });
+          assert.equal(pruned3.ok, true);
+          assert.equal(pruned3.prunedVideoOnly, true);
+          assert.equal(pruned3.keptReplayFiles, true);
+          assert.ok(pruned3.deletedR2Count >= 4, `[${mode}] expected >= 4 deleted video/HLS/poster R2 keys, got ${pruned3.deletedR2Count}`);
+          assert.equal(
+            pruned3.deletedR2Keys.some((k) => /\.(ksvx(\.gz)?|ksv)$/i.test(k)),
+            false,
+            `[${mode}] keepReplay=1 must NEVER delete .ksvx or .ksv`
+          );
+          const run3R2Left = await pbMediaR2.list({ prefix: `public/replays/${run3.replayId}/` });
+          assert.equal(run3R2Left.objects.length, 2);
+          const run3KsvxAfter = await pbApi(`/v1/replays/${run3.replayId}/ksvx`);
+          assert.equal(run3KsvxAfter.status, 200);
+          assert.equal(Buffer.compare(Buffer.from(await run3KsvxAfter.arrayBuffer()), run3.ksvxGz), 0);
+          const wallAfterPrune3 = await (await pbApi("/v1/replays?limit=50")).json();
+          assert.equal(wallAfterPrune3.total, 0);
+        } finally {
+          if (pbDb) await pbDb.close();
+        }
+      }
+    }
+
     // Phase 1, Phase 2 & Phase 3 Cloudflare D1/R2 suites (shadow dual-write, D1_MODE primary cutover, R2 unification, ephemeral_locks & KV cleanup)
     const { runD1Phase1Tests } = await import("./test-d1-phase1.mjs");
     await runD1Phase1Tests();

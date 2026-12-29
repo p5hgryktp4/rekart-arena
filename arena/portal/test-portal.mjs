@@ -3445,6 +3445,31 @@ async function run() {
     assert.ok(noStatusRenderingHtml.includes('id="replaysRenderingNotice"'), "null videoUrl replay must show rendering notice");
     assert.equal(noStatusRenderingHtml.includes('id="replaysVideoPlayer"'), false, "null videoUrl replay must not render empty <video>");
 
+    // Archived non-PB / superseded `replay_only` entry shows replay-only notice (NOT rendering notice) while keeping .ksvx/.ksv downloads
+    for (const loc of ["zh", "en", "ko"]) {
+      const replayOnlyHtml = renderViewHtml("replays", {
+        locale: loc,
+        siteConfig: defaultCfg,
+        replayModalOpen: true,
+        replaysItems: [
+          {
+            ...sampleReplays[0],
+            status: "replay_only",
+            videoUrl: null,
+            hlsUrl: null,
+          },
+        ],
+        selectedReplayId: sampleReplays[0].replayId,
+        trackPools,
+        kartNames: kartNamesDoc.names,
+      });
+      assert.ok(replayOnlyHtml.includes('id="replaysReplayOnlyNotice"'), `[${loc}] replay_only must show replay-only notice`);
+      assert.equal(replayOnlyHtml.includes('id="replaysRenderingNotice"'), false, `[${loc}] replay_only must not show rendering notice`);
+      assert.equal(replayOnlyHtml.includes('id="replaysVideoPlayer"'), false, `[${loc}] replay_only must not render <video>`);
+      assert.ok(replayOnlyHtml.includes('id="replayDownloadKsvxBtn"'), `[${loc}] replay_only must keep .ksvx download`);
+      assert.ok(replayOnlyHtml.includes('id="replayDownloadKsvBtn"'), `[${loc}] replay_only must keep .ksv download`);
+    }
+
     // Empty battle modal renders empty state cleanly
     const emptyBattleModal = renderViewHtml("replays", {
       locale: "en",

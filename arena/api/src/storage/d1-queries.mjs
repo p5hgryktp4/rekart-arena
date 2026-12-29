@@ -628,15 +628,26 @@ function evaluateTimeTrialBoardCandidate({ phase, board, trackId, beforeEntries,
   );
 
   let updated = false;
+  let pbImproved = false;
+  let supersededReplayId = null;
+  let supersededSubmissionId = null;
   if (idx === -1) {
     entries.push(candidate);
     updated = true;
+    pbImproved = true;
   } else {
     const prev = entries[idx];
     const prevMs = Number(prev.finishTimeMs);
     if (!Number.isFinite(prevMs) || candidate.finishTimeMs < prevMs) {
       entries[idx] = candidate;
       updated = true;
+      pbImproved = true;
+      if (prev.replayId && prev.replayId !== candidate.replayId) {
+        supersededReplayId = String(prev.replayId);
+      }
+      if (prev.submissionId && prev.submissionId !== candidate.submissionId) {
+        supersededSubmissionId = String(prev.submissionId);
+      }
     } else if (prev.team !== candidate.team) {
       entries[idx] = { ...prev, team: candidate.team };
       updated = true;
@@ -677,6 +688,9 @@ function evaluateTimeTrialBoardCandidate({ phase, board, trackId, beforeEntries,
 
   return {
     updated,
+    pbImproved,
+    supersededReplayId,
+    supersededSubmissionId,
     tasTag: candidate.tasTag,
     rank: myRow ? myRow.rank : null,
     tier: myRow ? myRow.tier : null,
@@ -746,6 +760,8 @@ export async function scoreTimeTrialSubmissionD1(
 
   const syncedHighlights = [];
   const syncedAfterDocs = [];
+  const improvedSingleTrackSet = new Set();
+  const supersededSingleReplayIds = new Set();
   for (let i = 0; i < syncedRows.length; i += 1) {
     const sr = syncedRows[i];
     const beforeTrack = readResults[i + 1].results.map((r) => mapD1LeaderboardRowToEntry(r, false)).filter(Boolean);
@@ -760,13 +776,38 @@ export async function scoreTimeTrialSubmissionD1(
     if (syncEval.highlightEvent) {
       syncedHighlights.push(syncEval.highlightEvent);
     }
-    syncedAfterDocs.push({ trackId: sr.trackId, entries: syncEval.afterEntries, updated: syncEval.updated });
+    if (syncEval.pbImproved) {
+      improvedSingleTrackSet.add(String(sr.trackId));
+      if (syncEval.supersededReplayId) {
+        supersededSingleReplayIds.add(String(syncEval.supersededReplayId));
+      }
+    }
+    syncedAfterDocs.push({
+      trackId: sr.trackId,
+      entries: syncEval.afterEntries,
+      updated: syncEval.updated,
+      pbImproved: syncEval.pbImproved,
+      supersededReplayId: syncEval.supersededReplayId,
+    });
   }
 
   let highlightPublished = null;
   const mergedHighlight = mergeSubmissionHighlights(primaryEval.highlightEvent, syncedHighlights, cleanPhase);
   if (mergedHighlight && !isSuppressedByCooldown(mergedHighlight, recentHighlights, nowMs)) {
     highlightPublished = sanitizePublicHighlightEvent(mergedHighlight, cleanPhase);
+  }
+
+  // Only render video for replays that entered or improved a leaderboard PB
+  // (primary board PB or synced single_tt track PB). Non-PB runs stay archived
+  // as `replay_only` so their `.ksvx` / `.ksv` files remain downloadable without
+  // consuming render compute or R2 MP4/HLS storage.
+  const jobsToRender = [];
+  const jobsReplayOnly = [];
+  for (const job of Array.isArray(replayJobsToEnqueue) ? replayJobsToEnqueue : []) {
+    if (!job || !job.replayId) continue;
+    const trackImproved = primaryEval.pbImproved || improvedSingleTrackSet.has(String(job.trackId || ""));
+    if (trackImproved) jobsToRender.push(job);
+    else jobsReplayOnly.push(job);
   }
 
   if (replayJobsToEnqueue.length > 0) {
@@ -777,6 +818,34 @@ export async function scoreTimeTrialSubmissionD1(
       finishTimeMs: j.finishTimeMs,
     }));
   }
+
+  const replayOnlyStmts = jobsReplayOnly.map((j) => {
+    const finishMs =
+      Number.isFinite(Number(j.finishTimeMs)) && Number(j.finishTimeMs) > 0
+        ? Math.round(Number(j.finishTimeMs))
+        : null;
+    return db
+      .prepare(
+        `UPDATE replays
+         SET status = CASE WHEN status = 'ready' THEN status ELSE 'replay_only' END,
+             render_queue_state = CASE WHEN status = 'ready' THEN render_queue_state ELSE 'none' END,
+             worker_id = NULL,
+             lease_expires_at_ms = 0,
+             render_error = NULL,
+             team = COALESCE(?1, team),
+             tas_tag = COALESCE(?2, tas_tag),
+             finish_time_ms = COALESCE(?3, finish_time_ms),
+             updated_at_ms = ?4
+         WHERE replay_id = ?5;`
+      )
+      .bind(
+        j.team ? String(j.team) : null,
+        j.tasTag ? normalizeTas(j.tasTag) : null,
+        finishMs,
+        Math.trunc(nowMs),
+        String(j.replayId)
+      );
+  });
 
   const writeStmts = [
     ...buildBlobAndSubmissionUpsertStatements(db, updatedMeta, null, nowMs),
@@ -796,7 +865,8 @@ export async function scoreTimeTrialSubmissionD1(
         nowMs,
       })
     ),
-    ...buildEnqueueReplayRenderJobStatementsD1(db, replayJobsToEnqueue, nowMs),
+    ...buildEnqueueReplayRenderJobStatementsD1(db, jobsToRender, nowMs),
+    ...replayOnlyStmts,
   ];
 
   if (highlightPublished) {
@@ -843,11 +913,73 @@ export async function scoreTimeTrialSubmissionD1(
 
   await db.batch(writeStmts);
 
+  // Identify superseded old replayIds that are no longer referenced by ANY
+  // active leaderboard entry (across single_tt and multi-track boards) so their
+  // large MP4/HLS/poster blobs can be pruned while keeping `.ksvx`/`.ksv`.
+  const candidateSupersededIds = new Set(supersededSingleReplayIds);
+  if (primaryEval.pbImproved) {
+    if (primaryEval.supersededReplayId) {
+      candidateSupersededIds.add(String(primaryEval.supersededReplayId));
+    }
+    if (primaryEval.supersededSubmissionId && primaryBoard !== "single_tt") {
+      try {
+        const oldMultiRows = await db
+          .prepare("SELECT replay_id FROM replays WHERE board = ?1 AND submission_id = ?2;")
+          .bind(String(primaryBoard), String(primaryEval.supersededSubmissionId))
+          .all();
+        for (const r of (oldMultiRows && oldMultiRows.results) || []) {
+          if (r && r.replay_id) candidateSupersededIds.add(String(r.replay_id));
+        }
+      } catch {
+        // best-effort discovery
+      }
+    }
+  }
+  const newReplayIdSet = new Set(replayJobsToEnqueue.map((j) => String(j.replayId)));
+  for (const rid of newReplayIdSet) candidateSupersededIds.delete(rid);
+
+  let supersededReplayIdsToPrune = [];
+  if (candidateSupersededIds.size > 0) {
+    try {
+      const candList = [...candidateSupersededIds];
+      const placeholders = candList.map((_, idx) => `?${idx + 1}`).join(", ");
+      const [stillByReplayRes, multiLbSubRes] = await Promise.all([
+        db
+          .prepare(`SELECT DISTINCT replay_id FROM leaderboard_entries WHERE replay_id IN (${placeholders});`)
+          .bind(...candList)
+          .all(),
+        db
+          .prepare(
+            `SELECT DISTINCT r.replay_id
+             FROM replays r
+             JOIN leaderboard_entries lb
+               ON lb.board = r.board AND lb.submission_id = r.submission_id
+             WHERE r.replay_id IN (${placeholders});`
+          )
+          .bind(...candList)
+          .all(),
+      ]);
+      const stillReferenced = new Set();
+      for (const r of (stillByReplayRes && stillByReplayRes.results) || []) {
+        if (r && r.replay_id) stillReferenced.add(String(r.replay_id));
+      }
+      for (const r of (multiLbSubRes && multiLbSubRes.results) || []) {
+        if (r && r.replay_id) stillReferenced.add(String(r.replay_id));
+      }
+      supersededReplayIdsToPrune = candList.filter((rid) => !stillReferenced.has(rid));
+    } catch {
+      supersededReplayIdsToPrune = [];
+    }
+  }
+
   return {
     leaderboardUpdate: primaryEval,
     highlightPublished,
     primaryAfterEntries: primaryEval.afterEntries,
     syncedAfterDocs,
+    enqueuedReplayIds: jobsToRender.map((j) => String(j.replayId)),
+    replayOnlyIds: jobsReplayOnly.map((j) => String(j.replayId)),
+    supersededReplayIdsToPrune,
   };
 }
 
@@ -1181,6 +1313,70 @@ export async function publishReplayD1(
   return { totalPublished };
 }
 
+export async function pruneReplayVideoD1(
+  db,
+  replayId,
+  prunedMeta,
+  { nowMs = Date.now() } = {}
+) {
+  if (!db || !replayId) {
+    return { updated: false, replay: null, totalPublished: 0 };
+  }
+  const cleanId = String(replayId);
+  const existing = await loadReplayMetaD1(db, cleanId);
+  if (!existing) {
+    const totalPublished =
+      Number(await db.prepare("SELECT COUNT(*) AS cnt FROM replays WHERE status = 'ready';").first("cnt")) || 0;
+    return { updated: false, replay: null, totalPublished };
+  }
+  const nextMeta = prunedMeta || {
+    ...existing,
+    status: "replay_only",
+    videoAsset: null,
+    videoChaseAsset: null,
+    hlsAsset: null,
+    hlsChaseAsset: null,
+    posterAsset: null,
+    posterWebpAsset: null,
+    videoBytes: 0,
+    videoSha256: null,
+    videoChaseBytes: 0,
+    videoChaseSha256: null,
+    hlsBytes: 0,
+    hlsChaseBytes: 0,
+    hlsVariants: null,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+  await db
+    .prepare(
+      `UPDATE replays
+       SET status = 'replay_only',
+           render_queue_state = 'none',
+           worker_id = NULL,
+           lease_expires_at_ms = 0,
+           render_error = NULL,
+           published_at_ms = NULL,
+           video_asset_json = NULL,
+           video_chase_asset_json = NULL,
+           hls_asset_json = NULL,
+           hls_chase_asset_json = NULL,
+           poster_asset_json = NULL,
+           poster_webp_asset_json = NULL,
+           updated_at_ms = ?1,
+           meta_json = ?2
+       WHERE replay_id = ?3;`
+    )
+    .bind(Math.trunc(nowMs), JSON.stringify(nextMeta), cleanId)
+    .run();
+  const totalPublished =
+    Number(await db.prepare("SELECT COUNT(*) AS cnt FROM replays WHERE status = 'ready';").first("cnt")) || 0;
+  return {
+    updated: true,
+    replay: nextMeta,
+    totalPublished,
+  };
+}
+
 export async function deleteReplayD1(
   db,
   replayId,
@@ -1229,7 +1425,7 @@ export async function queryPublicReplaysD1(
   } = {}
 ) {
   const cleanSubId = String(submissionId || "").trim();
-  const clauses = [cleanSubId ? "status IN ('ready', 'staged')" : "status = 'ready'"];
+  const clauses = [cleanSubId ? "status IN ('ready', 'staged', 'replay_only')" : "status = 'ready'"];
   const binds = [];
   if (cleanSubId) {
     binds.push(cleanSubId);

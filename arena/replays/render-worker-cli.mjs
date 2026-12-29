@@ -1425,6 +1425,38 @@ export async function deletePublishedReplay({
 }
 
 /**
+ * Prune rendered video/HLS/poster media for a replay while preserving `.ksvx`/`.ksv`
+ * (`DELETE /v1/replays/:id?keepReplay=1`).
+ */
+export async function pruneReplayVideo({
+  endpoint,
+  secret,
+  replayId,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const base = validateRenderEndpointUrl(endpoint);
+  if (!secret || String(secret).trim().length < 16) {
+    throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
+  }
+  const cleanId = String(replayId || "").trim();
+  if (!cleanId || cleanId.includes("..") || !VALID_REPLAY_ID_RX.test(cleanId)) {
+    throw new Error(`render-worker: invalid replayId "${cleanId}"`);
+  }
+  const res = await fetchImpl(`${base}/v1/replays/${encodeURIComponent(cleanId)}?keepReplay=1`, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${String(secret).trim()}`,
+      Accept: "application/json",
+    },
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || !body.ok) {
+    throw new Error(`Prune replay video failed for ${cleanId} (HTTP ${res.status}): ${JSON.stringify(body)}`);
+  }
+  return body;
+}
+
+/**
  * Re-enqueue failed replays (`POST /v1/replays/queue/retry-failed`).
  */
 export async function retryFailedReplays({
@@ -1507,6 +1539,9 @@ function parseCliArgs(argv) {
     else if (a === "--delete" && argv[i + 1]) {
       args.mode = "delete";
       args.replayId = argv[++i];
+    } else if (a === "--prune-video" && argv[i + 1]) {
+      args.mode = "prune-video";
+      args.replayId = argv[++i];
     } else if (a === "--publish-local" && argv[i + 1]) {
       args.mode = "publish-local";
       args.publishLocal = argv[++i];
@@ -1562,7 +1597,7 @@ if (isMain) {
   const args = parseCliArgs(process.argv.slice(2));
   if (args.help) {
     console.log(
-      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status [--include-battle-storage] | --retry-failed | --delete <replayId> | --publish-local <file.ksvx>] --endpoint <url> [--width 1920] [--height 1080] [--fps 60] [--bitrate 10] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near (default 1080p60 with 1080p60/720p60/720p30 CMAF HLS).",
+      "Usage: REPLAY_PUBLISHER_SECRET=<secret> node arena/replays/render-worker-cli.mjs [--once | --loop | --status [--include-battle-storage] | --retry-failed | --delete <replayId> | --prune-video <replayId> | --publish-local <file.ksvx>] --endpoint <url> [--width 1920] [--height 1080] [--fps 60] [--bitrate 10] [--post-hold 3.0] [--limit 20] [--json]\nTime Trial replays render fixed chase_near; multi-car battle replays render BOTH chase_near (auto-follow) + champion fixed chase_near (default 1080p60 with 1080p60/720p60/720p30 CMAF HLS).",
     );
     process.exit(0);
   }
@@ -1580,6 +1615,13 @@ if (isMain) {
       replayId: args.replayId,
     });
     console.log(JSON.stringify(deleted, null, 2));
+  } else if (args.mode === "prune-video") {
+    const pruned = await pruneReplayVideo({
+      endpoint: args.endpoint,
+      secret: args.secret,
+      replayId: args.replayId,
+    });
+    console.log(JSON.stringify(pruned, null, 2));
   } else if (args.mode === "retry-failed") {
     const retried = await retryFailedReplays({
       endpoint: args.endpoint,
