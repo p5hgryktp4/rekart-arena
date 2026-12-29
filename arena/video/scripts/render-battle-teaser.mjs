@@ -445,6 +445,7 @@ export function packageArenaBattleTeaser({
       "-color_trc", "bt709",
       "-metadata", `comment=${formatEncoderCommentTag(candEnc)}`,
       "-movflags", "+faststart",
+      "-shortest",
       "-t", graph.totalDurationSec.toFixed(4),
       path.resolve(outMp4Path),
     ];

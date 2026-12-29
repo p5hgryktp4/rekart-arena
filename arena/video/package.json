@@ -6,7 +6,7 @@
   "description": "Programmatic tri-locale (zh/en/ko) intro video studio for ReKart Arena (Remotion + Qwen3-TTS MLX + Portal Single-Source Data)",
   "scripts": {
     "setup:assets": "node ./scripts/setup-assets.mjs",
-    "setup:tts": "python3.12 -m venv .venv-tts && ./.venv-tts/bin/pip install -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple -U mlx-audio soundfile modelscope",
+    "setup:tts": "python3.12 -m venv .venv-tts && ./.venv-tts/bin/pip install -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple -U pip && ./.venv-tts/bin/pip install -i https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple -U mlx-audio soundfile modelscope",
     "bgm": "node ./scripts/generate-bgm.mjs",
     "fish:voices": "node ./scripts/fish-audio-client.mjs voices",
     "fish:sample:zh": "node ./scripts/fish-audio-client.mjs sample --locale zh",
