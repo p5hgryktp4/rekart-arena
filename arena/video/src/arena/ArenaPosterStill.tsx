@@ -752,11 +752,13 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
                       </span>
                     </div>
 
-                    <ArenaTierPill
-                      tier={r.tier}
-                      tierLabel={r.tierLabel}
-                      fontSize={14}
-                    />
+                    {r.tierLabel ? (
+                      <ArenaTierPill
+                        tier={r.tier}
+                        tierLabel={r.tierLabel}
+                        fontSize={14}
+                      />
+                    ) : null}
                   </div>
 
                   {/* Central 3D Seated-Character + Painted-Kart Studio Showroom Stage */}

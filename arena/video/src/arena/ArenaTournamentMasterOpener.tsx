@@ -159,8 +159,8 @@ export const ArenaTournamentMasterOpener: React.FC<
   );
 
   const wipeTriggers = useMemo(
-    () => [tl.rulesStart, tl.bracketStart],
-    [tl.rulesStart, tl.bracketStart]
+    () => (tl.bracketFrames > 0 ? [tl.rulesStart, tl.bracketStart] : [tl.rulesStart]),
+    [tl.rulesStart, tl.bracketStart, tl.bracketFrames]
   );
 
   const scaleX = width / 1920;
@@ -216,18 +216,20 @@ export const ArenaTournamentMasterOpener: React.FC<
             </Sequence>
           ))}
 
-          {matchSchedule.slice(0, 5).map((_, mIdx) => (
-            <Sequence
-              key={`arena-master-sched-${mIdx}`}
-              from={tl.bracketStart + Math.round(fps * (0.03 + mIdx * 0.055))}
-              durationInFrames={Math.round(fps * 0.4)}
-            >
-              <Audio
-                src={resolveAssetSrc("audio/arena/sfx-card.wav")}
-                volume={props.audio.sfxVolume * 0.65}
-              />
-            </Sequence>
-          ))}
+          {tl.bracketFrames > 0
+            ? matchSchedule.slice(0, 5).map((_, mIdx) => (
+                <Sequence
+                  key={`arena-master-sched-${mIdx}`}
+                  from={tl.bracketStart + Math.round(fps * (0.03 + mIdx * 0.055))}
+                  durationInFrames={Math.round(fps * 0.4)}
+                >
+                  <Audio
+                    src={resolveAssetSrc("audio/arena/sfx-card.wav")}
+                    volume={props.audio.sfxVolume * 0.65}
+                  />
+                </Sequence>
+              ))
+            : null}
         </>
       ) : null}
 
@@ -256,18 +258,20 @@ export const ArenaTournamentMasterOpener: React.FC<
           <ArenaAct2FormatRules format={props.format} event={props.event} />
         </Sequence>
 
-        <Sequence from={tl.bracketStart} durationInFrames={tl.bracketFrames}>
-          <ArenaScheduleSpotlightScene
-            matchSchedule={matchSchedule}
-            tierDistribution={tierDistribution}
-            topSeeds={topSeeds}
-            totalEntrants={props.totalEntrants}
-            finalistCount={props.finalistCount}
-            totalMatches={props.totalMatches}
-            avgRating={props.avgRating}
-            event={props.event}
-          />
-        </Sequence>
+        {tl.bracketFrames > 0 ? (
+          <Sequence from={tl.bracketStart} durationInFrames={tl.bracketFrames}>
+            <ArenaScheduleSpotlightScene
+              matchSchedule={matchSchedule}
+              tierDistribution={tierDistribution}
+              topSeeds={topSeeds}
+              totalEntrants={props.totalEntrants}
+              finalistCount={props.finalistCount}
+              totalMatches={props.totalMatches}
+              avgRating={props.avgRating}
+              event={props.event}
+            />
+          </Sequence>
+        ) : null}
 
         <ArenaLaserWipeOverlay
           triggerFrames={wipeTriggers}

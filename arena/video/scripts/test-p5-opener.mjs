@@ -1630,6 +1630,122 @@ function testTimeTrialBroadcastPipeline() {
   );
 }
 
+async function testExhibition32ModeAndRoster() {
+  const {
+    DEFAULT_EXHIBITION_MODELS,
+    buildCandidateStartingGrids,
+    buildExhibition32Roster,
+    evaluateExhibitionQualityGate,
+  } = await import("./run-exhibition-32.mjs");
+  assert.deepEqual(
+    DEFAULT_EXHIBITION_MODELS,
+    [
+      "v8a_vs_village_R01_s1b_u120",
+      "v8a_vs_village_R01_s2v2_u060",
+      "v8a_vs_village_R01",
+    ],
+    "Default exhibition model pool must include top-3 V8A-VS models (s1b_u120, s2v2_u060, gen1d_u160)",
+  );
+  const r = buildExhibition32Roster({ seed: 20261229, kartPoolLimit: 16 });
+  assert.equal(r.stats.totalEntrants, 32);
+  assert.equal(r.stats.uniqueDrivers, 32, "32 entrants must have 32 unique official characters");
+  assert.equal(r.stats.uniqueColors, 32, "32 entrants must have 32 unique official paint colors");
+  assert.equal(r.stats.uniqueKarts, 16, "32 entrants must span 16 unique Xun speed karts");
+
+  const globalKartCounts = new Map();
+  const heatKartSetKeys = new Set();
+  for (const code of ["A", "B", "C", "D"]) {
+    const grp = r.groups[code];
+    assert.equal(grp.length, 8);
+    const uniqKarts = new Set(grp.map((e) => e.kartId));
+    assert.equal(uniqKarts.size, 8, `Group ${code} must have 8 unique karts`);
+    heatKartSetKeys.add([...uniqKarts].sort().join(","));
+    for (const e of grp) {
+      globalKartCounts.set(e.kartId, (globalKartCounts.get(e.kartId) || 0) + 1);
+    }
+    // Verify default 4x #1 + 2x #2 + 2x #3 model quota in every heat
+    const modelCounts = new Map();
+    for (const e of grp) modelCounts.set(e.modelId, (modelCounts.get(e.modelId) || 0) + 1);
+    assert.equal(modelCounts.get("v8a_vs_village_R01_s1b_u120"), 4, `Group ${code} must have 4x #1 model`);
+    assert.equal(modelCounts.get("v8a_vs_village_R01_s2v2_u060"), 2, `Group ${code} must have 2x #2 model`);
+    assert.equal(modelCounts.get("v8a_vs_village_R01"), 2, `Group ${code} must have 2x #3 model`);
+  }
+  assert.equal(heatKartSetKeys.size, 4, "All 4 heats must have distinct 8-kart lineups (no A===C or B===D)");
+  for (const [kartId, count] of globalKartCounts.entries()) {
+    assert.equal(count, 2, `Each of the 16 karts must appear exactly twice globally (${kartId}=${count})`);
+  }
+
+  // Verify per-candidate starting grid shuffles are unique & preserve exact entrant identities
+  const candGrids = buildCandidateStartingGrids(r.groups.A, 20271236, 6);
+  assert.equal(candGrids.length, 6);
+  const gridSigs = new Set(candGrids.map((g) => g.roster.map((e) => e.teamId).join("|")));
+  assert.equal(gridSigs.size, 6, "All 6 candidates must receive distinct starting-grid permutations");
+  const expectedTeams = new Set(r.groups.A.map((e) => e.teamId));
+  for (const g of candGrids) {
+    assert.equal(g.roster.length, 8);
+    assert.deepEqual(new Set(g.roster.map((e) => e.teamId)), expectedTeams);
+  }
+
+  // Verify adaptive excitement quality gate accepts tight 8/8 clean races and rejects mediocre/DNF/respawn races
+  const passHeat = evaluateExhibitionQualityGate(
+    { finishCount: 8, respawns: 0, score: 180.08, p1p2GapMs: 64, p2p3CutlineGapMs: 192, p1p8GapMs: 2376 },
+    { isFinal: false },
+  );
+  assert.equal(passHeat.passed, true, "Tight 8/8 heat with score >= 175 must pass quality gate");
+  const failMediocreHeat = evaluateExhibitionQualityGate(
+    { finishCount: 8, respawns: 0, score: 153.62, p1p2GapMs: 56, p2p3CutlineGapMs: 240, p1p8GapMs: 1984 },
+    { isFinal: false },
+  );
+  assert.equal(failMediocreHeat.passed, false, "Heat with score < 175 must trigger retry");
+  const failRespawnFinal = evaluateExhibitionQualityGate(
+    { finishCount: 8, respawns: 1, score: 205.0, p1p2GapMs: 40, p2p3CutlineGapMs: 80, p1p8GapMs: 1200 },
+    { isFinal: true },
+  );
+  assert.equal(failRespawnFinal.passed, false, "Final with respawn must fail quality gate");
+  const passFinal = evaluateExhibitionQualityGate(
+    { finishCount: 8, respawns: 0, score: 204.59, p1p2GapMs: 48, p2p3CutlineGapMs: 128, p1p8GapMs: 992 },
+    { isFinal: true },
+  );
+  assert.equal(passFinal.passed, true, "Tight 8/8 Grand Final with score >= 190 & gap12 <= 150ms must pass");
+
+  const plan = buildP5TournamentPlan(
+    {
+      eventMode: "exhibition",
+      track: { id: "village_R01" },
+      entrants: r.entrants.map((e) => ({
+        name: e.driverNameCn,
+        teamId: e.teamId,
+        kartId: e.kartId,
+        driverId: e.driverId,
+        officialColorId: e.officialColorId,
+        rating: 1650,
+      })),
+    },
+    { style: "arena", eventMode: "exhibition", locale: "zh" },
+  );
+  const opener = plan.chapters[0].props;
+  assert.equal(opener.event.title, "32车娱乐赛", "Exhibition mode hero title must be 32车娱乐赛");
+  assert.ok(opener.event.titleSub.includes("不记分"), "Exhibition subtitle must note unranked exhibition");
+  assert.equal(opener.avgRating, undefined, "Exhibition mode must omit ranked avgRating");
+  assert.equal(opener.skipBracketAct, true, "Exhibition mode must skip redundant Act 3 schedule screen");
+  assert.equal(
+    plan.posterCompositionId,
+    "ArenaTournamentMasterOpener",
+    "Exhibition poster must directly use the MasterOpener Act 1 hero screen",
+  );
+  assert.equal(plan.posterFrame, 120, "Exhibition poster frame must capture settled hero frame at 2.0s (60fps)");
+  assert.equal(
+    plan.chapters.some((c) => /grand-final-intro/i.test(c.id)),
+    false,
+    "Exhibition mode must skip redundant 8-car Final Intro card after 8/8 full Advancement bracket lock",
+  );
+  assert.equal(opener.matchSchedule.length, 5, "32-car exhibition must have 5 rounds (4 heats + 1 final)");
+  assert.ok(opener.format.boardBadge.includes("不记分"), "Exhibition format rules must be unranked");
+  console.log(
+    "  [PASS] 32-car Exhibition mode (32车娱乐赛 title, unranked rules, zero avgRating, 32 drivers / 32 colors / 16 karts / 5 rounds)",
+  );
+}
+
 async function main() {
   console.log("Running Persona 5 & Official Arena Race Opener / Tournament test suite...");
   testWavSynthesis();
@@ -1647,6 +1763,7 @@ async function main() {
   testPosterAndAdvancement3DRigCompleteness();
   testCanonicalHardwareEncodeAndStreamCopyConcat();
   await testAutomatedRenderWorkerPackagers();
+  await testExhibition32ModeAndRoster();
   console.log("PASS p5 + arena opener & tournament tests");
 }
 

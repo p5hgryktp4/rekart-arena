@@ -452,25 +452,25 @@ const ArenaLiveBracketScene: React.FC<{
       <div
         style={{
           position: "absolute",
-          top: 114,
-          bottom: 32,
-          left: 48,
-          right: 48,
+          top: 108,
+          bottom: 26,
+          left: 40,
+          right: 40,
           display: "flex",
           alignItems: "stretch",
-          gap: 20,
+          gap: 16,
           zIndex: 35,
         }}
       >
-        {/* Left Live Qualifier Group Cards (Kart omitted so entrant names render large & legible) */}
+        {/* Left Compact Live Qualifier Group Status (`width = 524px`) */}
         <div
           style={{
-            flex: 1,
-            minWidth: 0,
+            width: 524,
+            flexShrink: 0,
             display: "grid",
-            gridTemplateColumns: isFourGroupGrid ? "1fr 1fr" : `repeat(${gCount}, 1fr)`,
-            gridTemplateRows: isFourGroupGrid ? "1fr 1fr" : "1fr",
-            gap: isFourGroupGrid ? "14px 18px" : "18px",
+            gridTemplateColumns: isFourGroupGrid ? "1fr 1fr" : "1fr",
+            gridTemplateRows: isFourGroupGrid ? "1fr 1fr" : `repeat(${gCount}, 1fr)`,
+            gap: 12,
           }}
         >
           {props.groups.map((grp, gIdx) => {
@@ -500,7 +500,7 @@ const ArenaLiveBracketScene: React.FC<{
                   boxShadow: isJustFinished
                     ? ARENA_SHADOWS.cobalt
                     : ARENA_SHADOWS.card,
-                  padding: isFourGroupGrid ? "12px 16px" : "16px 20px",
+                  padding: "10px 12px",
                   display: "flex",
                   flexDirection: "column",
                   opacity: interpolate(pop, [0, 1], [0, 1]),
@@ -513,7 +513,8 @@ const ArenaLiveBracketScene: React.FC<{
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    marginBottom: isFourGroupGrid ? 8 : 12,
+                    gap: 6,
+                    marginBottom: 8,
                     paddingBottom: 6,
                     borderBottom: `1px solid ${COLORS.rule}`,
                   }}
@@ -522,8 +523,9 @@ const ArenaLiveBracketScene: React.FC<{
                     style={{
                       fontFamily: FONTS.sans,
                       fontWeight: 900,
-                      fontSize: isFourGroupGrid ? 23 : 26,
+                      fontSize: 19,
                       color: isJustFinished ? COLORS.cobalt : COLORS.ink,
+                      whiteSpace: "nowrap",
                     }}
                   >
                     {grp.groupTitle}
@@ -546,29 +548,30 @@ const ArenaLiveBracketScene: React.FC<{
                         : `1px solid ${
                             isCompleted ? COLORS.emeraldBorder : COLORS.ruleStrong
                           }`,
-                      padding: "3px 12px",
+                      padding: "2px 8px",
                       borderRadius: 999,
                       fontFamily: FONTS.sans,
                       fontWeight: 800,
-                      fontSize: 15,
+                      fontSize: 12.5,
+                      whiteSpace: "nowrap",
                     }}
                   >
                     {isJustFinished
-                      ? "● 本场晋级揭晓"
+                      ? "● 本场揭晓"
                       : isCompleted
-                        ? "✓ 已完赛锁定"
-                        : `待开赛 · 取前 ${grp.advanceCount}`}
+                        ? "✓ 已锁定"
+                        : `待赛·前${grp.advanceCount}`}
                   </span>
                 </div>
 
-                {/* Group Members (Kart omitted -> large readable entrant names!) */}
+                {/* Compact Group Roster List */}
                 <div
                   style={{
                     flex: 1,
-                    display: "grid",
-                    gridTemplateColumns: isFourGroupGrid ? "1fr 1fr" : "1fr",
-                    gap: isFourGroupGrid ? "7px 10px" : "9px",
-                    alignContent: "space-between",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 4,
                   }}
                 >
                   {grp.members.slice(0, 8).map((m) => {
@@ -590,18 +593,18 @@ const ArenaLiveBracketScene: React.FC<{
                                 ? "rgba(5, 9, 20, 0.06)"
                                 : COLORS.rule
                           }`,
-                          borderLeft: `3.5px solid ${
+                          borderLeft: `3px solid ${
                             qual
                               ? COLORS.emerald
                               : elim
                                 ? "rgba(100, 116, 148, 0.3)"
                                 : COLORS.cobalt
                           }`,
-                          padding: isFourGroupGrid ? "8px 10px" : "10px 14px",
+                          padding: "4px 8px",
                           display: "flex",
                           alignItems: "center",
                           justifyContent: "space-between",
-                          gap: 8,
+                          gap: 6,
                           minWidth: 0,
                         }}
                       >
@@ -610,10 +613,10 @@ const ArenaLiveBracketScene: React.FC<{
                             flex: 1,
                             minWidth: 0,
                             fontFamily: FONTS.sans,
-                            fontWeight: qual ? 900 : 800,
-                            fontSize: isFourGroupGrid ? 21 : 25,
+                            fontWeight: qual ? 900 : 700,
+                            fontSize: 15.5,
                             color: elim ? COLORS.inkMuted : COLORS.ink,
-                            opacity: elim ? 0.65 : 1,
+                            opacity: elim ? 0.58 : 1,
                             textDecoration: elim ? "line-through" : "none",
                             whiteSpace: "nowrap",
                             overflow: "hidden",
@@ -623,9 +626,9 @@ const ArenaLiveBracketScene: React.FC<{
                           <span
                             style={{
                               fontFamily: FONTS.mono,
-                              fontSize: isFourGroupGrid ? 16 : 18,
+                              fontSize: 13,
                               color: qual ? COLORS.emeraldInk : COLORS.inkMuted,
-                              marginRight: 6,
+                              marginRight: 5,
                             }}
                           >
                             #{m.rank || m.seed}
@@ -640,8 +643,8 @@ const ArenaLiveBracketScene: React.FC<{
                               color: "#FFFFFF",
                               fontFamily: FONTS.sans,
                               fontWeight: 900,
-                              fontSize: 13,
-                              padding: "2px 8px",
+                              fontSize: 11.5,
+                              padding: "1px 6px",
                               borderRadius: 999,
                               flexShrink: 0,
                             }}
@@ -661,7 +664,7 @@ const ArenaLiveBracketScene: React.FC<{
         {/* Center Animated Telemetry Flow Chevrons */}
         <div
           style={{
-            width: 36,
+            width: 24,
             display: "flex",
             flexDirection: "column",
             alignItems: "center",
@@ -678,7 +681,7 @@ const ArenaLiveBracketScene: React.FC<{
                 style={{
                   fontFamily: FONTS.mono,
                   fontWeight: 900,
-                  fontSize: 34,
+                  fontSize: 28,
                   color: COLORS.cobalt,
                   opacity: pulse,
                 }}
@@ -689,15 +692,15 @@ const ArenaLiveBracketScene: React.FC<{
           })}
         </div>
 
-        {/* Right: Anodized Obsidian GRAND FINALISTS Console (`width = 604px`) */}
+        {/* Right HERO Panel: 4×2 Large 3D Grand Finalist Portrait Showcase Grid (`flex: 1`, `~1260px`) */}
         <div
           style={{
-            width: 604,
-            flexShrink: 0,
+            flex: 1,
+            minWidth: 0,
             backgroundColor: COLORS.obsidian,
             borderTop: `5px solid ${COLORS.cobalt}`,
             boxShadow: ARENA_SHADOWS.obsidian,
-            padding: "18px 22px",
+            padding: "16px 20px 18px",
             display: "flex",
             flexDirection: "column",
           }}
@@ -710,6 +713,7 @@ const ArenaLiveBracketScene: React.FC<{
               marginBottom: 14,
               paddingBottom: 10,
               borderBottom: `1px solid ${COLORS.ruleDarkStrong}`,
+              flexShrink: 0,
             }}
           >
             <div>
@@ -728,7 +732,7 @@ const ArenaLiveBracketScene: React.FC<{
                 style={{
                   fontFamily: FONTS.sans,
                   fontWeight: 900,
-                  fontSize: 28,
+                  fontSize: 30,
                   color: "#FFFFFF",
                 }}
               >
@@ -741,11 +745,11 @@ const ArenaLiveBracketScene: React.FC<{
                 backgroundColor: "rgba(0, 196, 122, 0.18)",
                 border: "1px solid rgba(52, 211, 153, 0.42)",
                 color: "#6EE7B7",
-                padding: "6px 16px",
+                padding: "7px 18px",
                 borderRadius: 999,
                 fontFamily: FONTS.mono,
                 fontWeight: 900,
-                fontSize: 20,
+                fontSize: 21,
               }}
             >
               已锁定 {props.lockedFinalistCount} / {props.totalFinalistSlots}
@@ -755,10 +759,11 @@ const ArenaLiveBracketScene: React.FC<{
           <div
             style={{
               flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              justifyContent: "space-between",
-              gap: 8,
+              minHeight: 0,
+              display: "grid",
+              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              gridTemplateRows: "repeat(2, minmax(0, 1fr))",
+              gap: 14,
             }}
           >
             {props.finalistSlots.slice(0, 8).map((slot) => {
@@ -777,21 +782,26 @@ const ArenaLiveBracketScene: React.FC<{
                   <div
                     key={`arena-final-slot-${slot.finalSlot}`}
                     style={{
-                      flex: 1,
                       backgroundColor: "rgba(255, 255, 255, 0.03)",
-                      border: `1px dashed ${COLORS.ruleDarkStrong}`,
-                      padding: "0 16px",
+                      border: `1.5px dashed ${COLORS.ruleDarkStrong}`,
+                      padding: "16px",
                       display: "flex",
+                      flexDirection: "column",
                       alignItems: "center",
-                      justifyContent: "space-between",
+                      justifyContent: "center",
+                      gap: 10,
                     }}
                   >
                     <span
                       style={{
+                        backgroundColor: "rgba(56, 189, 248, 0.12)",
+                        border: "1px solid rgba(56, 189, 248, 0.3)",
+                        color: "#93C5FD",
                         fontFamily: FONTS.mono,
-                        fontWeight: 800,
-                        fontSize: 19,
-                        color: "#94A3B8",
+                        fontWeight: 900,
+                        fontSize: 24,
+                        padding: "5px 16px",
+                        letterSpacing: "0.04em",
                       }}
                     >
                       FINAL P{slot.finalSlot}
@@ -801,7 +811,8 @@ const ArenaLiveBracketScene: React.FC<{
                         fontFamily: FONTS.sans,
                         fontWeight: 700,
                         fontSize: 18,
-                        color: "#93C5FD",
+                        color: "#94A3B8",
+                        textAlign: "center",
                       }}
                     >
                       {slot.sourceLabel}
@@ -819,27 +830,28 @@ const ArenaLiveBracketScene: React.FC<{
                 <div
                   key={`arena-final-slot-${slot.finalSlot}`}
                   style={{
-                    flex: 1,
                     backgroundColor: isNew ? COLORS.ceramic : COLORS.obsidian2,
                     color: isNew ? COLORS.ink : "#FFFFFF",
-                    border: `1.5px solid ${
-                      isNew ? COLORS.emerald : COLORS.ruleDarkStrong
+                    border: `2px solid ${
+                      isNew ? COLORS.emerald : "rgba(56, 189, 248, 0.36)"
                     }`,
-                    borderLeft: `5px solid ${
+                    borderTop: `5px solid ${
                       isNew ? COLORS.emerald : COLORS.cobalt
                     }`,
-                    padding: "0 14px",
+                    boxShadow: isNew ? ARENA_SHADOWS.cobalt : "none",
                     display: "flex",
-                    alignItems: "center",
-                    gap: 12,
-                    transform: `translateX(${interpolate(
+                    flexDirection: "column",
+                    minWidth: 0,
+                    minHeight: 0,
+                    overflow: "hidden",
+                    transform: `translateY(${interpolate(
                       flyIn,
                       [0, 1],
-                      [-420, 0]
+                      [42, 0]
                     ).toFixed(1)}px) scale(${interpolate(
                       flyIn,
                       [0, 0.7, 1],
-                      [1.08, 1.02, 1]
+                      [0.92, 1.03, 1]
                     ).toFixed(3)})`,
                     opacity: interpolate(flyIn, [0, 0.2, 1], [0, 1, 1], {
                       extrapolateLeft: "clamp",
@@ -847,58 +859,133 @@ const ArenaLiveBracketScene: React.FC<{
                     }),
                   }}
                 >
-                  <span
+                  {/* Card Top Header: Slot + Origin + Status Pill */}
+                  <div
                     style={{
-                      backgroundColor: isNew ? COLORS.cobalt : COLORS.obsidian3,
-                      color: "#FFFFFF",
-                      fontFamily: FONTS.mono,
-                      fontWeight: 900,
-                      fontSize: 20,
-                      padding: "4px 10px",
+                      padding: "8px 10px",
+                      backgroundColor: isNew
+                        ? "rgba(255, 255, 255, 0.96)"
+                        : "rgba(5, 9, 20, 0.45)",
+                      borderBottom: `1px solid ${
+                        isNew ? COLORS.rule : COLORS.ruleDarkStrong
+                      }`,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
                       flexShrink: 0,
                     }}
                   >
-                    P{slot.finalSlot}
-                  </span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span
+                        style={{
+                          backgroundColor: isNew ? COLORS.cobalt : COLORS.obsidian3,
+                          color: "#FFFFFF",
+                          fontFamily: FONTS.mono,
+                          fontWeight: 900,
+                          fontSize: 17,
+                          padding: "2px 8px",
+                        }}
+                      >
+                        P{slot.finalSlot}
+                      </span>
+                      <span
+                        style={{
+                          fontFamily: FONTS.sans,
+                          fontWeight: 800,
+                          fontSize: 14,
+                          color: isNew ? COLORS.inkMuted : "#93C5FD",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {slot.sourceLabel}
+                      </span>
+                    </div>
 
-                  {slot.rigImageSrc ? (
-                    <div
-                      style={{
-                        width: 88,
-                        height: 54,
-                        flexShrink: 0,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
+                    {isNew ? (
+                      <span
+                        style={{
+                          backgroundColor: COLORS.emerald,
+                          color: "#FFFFFF",
+                          padding: "2px 9px",
+                          borderRadius: 999,
+                          fontFamily: FONTS.sans,
+                          fontWeight: 900,
+                          fontSize: 13,
+                          flexShrink: 0,
+                        }}
+                      >
+                        ★ 新晋级
+                      </span>
+                    ) : (
+                      <span
+                        style={{
+                          fontFamily: FONTS.mono,
+                          fontWeight: 800,
+                          fontSize: 13,
+                          color: "#6EE7B7",
+                          flexShrink: 0,
+                        }}
+                      >
+                        ✓ LOCKED
+                      </span>
+                    )}
+                  </div>
+
+                  {/* HUGE Central 3D Seated-Character + Painted-Kart Showroom Stage */}
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      position: "relative",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: "6px 8px",
+                      background: isNew
+                        ? "radial-gradient(ellipse 84% 72% at 50% 56%, rgba(0, 196, 122, 0.20), rgba(238, 243, 251, 0.72) 58%, rgba(255, 255, 255, 0.98) 100%)"
+                        : "radial-gradient(ellipse 84% 72% at 50% 56%, rgba(56, 189, 248, 0.22), rgba(15, 23, 42, 0.82) 62%, rgba(9, 14, 28, 0.98) 100%)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {slot.rigImageSrc ? (
                       <Img
                         src={resolveAssetSrc(slot.rigImageSrc)}
                         style={{
-                          maxWidth: "100%",
-                          maxHeight: "100%",
+                          width: "96%",
+                          height: "96%",
                           objectFit: "contain",
                         }}
                       />
-                    </div>
-                  ) : (
-                    <ArenaDriverBadge
-                      seed={slot.name || `Slot${slot.finalSlot}`}
-                      slot={slot.finalSlot}
-                      division={slot.division || "AI"}
-                      avatarSrc={slot.avatarSrc}
-                      accentColor={isNew ? COLORS.emerald : COLORS.cobalt}
-                      size={50}
-                    />
-                  )}
+                    ) : (
+                      <ArenaDriverBadge
+                        seed={slot.name || `Slot${slot.finalSlot}`}
+                        slot={slot.finalSlot}
+                        division={slot.division || "AI"}
+                        avatarSrc={slot.avatarSrc}
+                        accentColor={isNew ? COLORS.emerald : COLORS.cobalt}
+                        size={128}
+                      />
+                    )}
+                  </div>
 
-                  <div style={{ flex: 1, minWidth: 0 }}>
+                  {/* Bold Driver + Kart Footer */}
+                  <div
+                    style={{
+                      padding: "8px 12px 10px",
+                      backgroundColor: isNew ? COLORS.ceramic : COLORS.obsidian2,
+                      borderTop: `1px solid ${
+                        isNew ? COLORS.ruleStrong : COLORS.ruleDarkStrong
+                      }`,
+                      flexShrink: 0,
+                    }}
+                  >
                     <div
                       style={{
                         fontFamily: FONTS.sans,
                         fontWeight: 900,
-                        fontSize: 23,
-                        lineHeight: 1.1,
+                        fontSize: 25,
+                        lineHeight: 1.12,
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -908,47 +995,19 @@ const ArenaLiveBracketScene: React.FC<{
                     </div>
                     <div
                       style={{
+                        marginTop: 3,
                         fontFamily: FONTS.sans,
-                        fontWeight: 700,
-                        fontSize: 15,
+                        fontWeight: 800,
+                        fontSize: 15.5,
                         color: isNew ? COLORS.cobalt : "#93C5FD",
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                       }}
                     >
-                      {slot.driverName ? `${slot.driverName} · ` : ""}{shortKart} · {slot.sourceLabel}
+                      {shortKart}
                     </div>
                   </div>
-
-                  {isNew ? (
-                    <span
-                      style={{
-                        backgroundColor: COLORS.emerald,
-                        color: "#FFFFFF",
-                        padding: "4px 12px",
-                        borderRadius: 999,
-                        fontFamily: FONTS.sans,
-                        fontWeight: 900,
-                        fontSize: 15,
-                        flexShrink: 0,
-                      }}
-                    >
-                      ★ 新晋级
-                    </span>
-                  ) : (
-                    <span
-                      style={{
-                        fontFamily: FONTS.mono,
-                        fontWeight: 800,
-                        fontSize: 15,
-                        color: "#6EE7B7",
-                        flexShrink: 0,
-                      }}
-                    >
-                      ✓ LOCKED
-                    </span>
-                  )}
                 </div>
               );
             })}

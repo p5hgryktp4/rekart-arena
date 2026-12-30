@@ -281,8 +281,14 @@ export function isBattleModeKind(mode = "battle") {
  * Fixed canonical main headline for all Battle / Top-32 Tournament broadcasts (`H7`),
  * regardless of how many teams (`1..32`) are currently active in the pool.
  */
-export function buildDefaultBattleTitle(locale = "zh") {
+export function buildDefaultBattleTitle(locale = "zh", { eventMode = "official" } = {}) {
   const loc = normalizeLocale(locale) || "zh";
+  const mode = String(eventMode || "official").trim().toLowerCase();
+  if (mode === "exhibition") {
+    if (loc === "en") return `${MAX_ACTIVE_BATTLE_POOL}-CAR EXHIBITION`;
+    if (loc === "ko") return `${MAX_ACTIVE_BATTLE_POOL}대 이벤트 매치`;
+    return `${MAX_ACTIVE_BATTLE_POOL}车娱乐赛`;
+  }
   if (loc === "en") return `TOP ${MAX_ACTIVE_BATTLE_POOL} TOURNAMENT`;
   if (loc === "ko") return `${MAX_ACTIVE_BATTLE_POOL}강 토너먼트`;
   return `${MAX_ACTIVE_BATTLE_POOL}强淘汰赛`;
@@ -290,10 +296,11 @@ export function buildDefaultBattleTitle(locale = "zh") {
 
 /**
  * Concise dynamic subtitle (`event.titleSub`) rendered directly below `32强淘汰赛`
- * to reflect the real-time participant count & match structure without forking the main title.
+ * (or `32车娱乐赛` in exhibition mode) to reflect the real-time participant count & match structure.
  */
 export function buildDynamicBattleSubtitle(context = {}, locale = "zh") {
   const loc = normalizeLocale(locale) || "zh";
+  const eventMode = String(context.eventMode || "official").trim().toLowerCase();
   const totalEntrants = Math.max(1, Math.trunc(Number(context.totalEntrants) || 8));
   const selfPlayCars =
     Number.isFinite(Number(context.selfPlayCars)) && Number(context.selfPlayCars) > 1
@@ -305,6 +312,21 @@ export function buildDynamicBattleSubtitle(context = {}, locale = "zh") {
     Math.trunc(Number(context.finalistCount) || Math.min(8, totalEntrants))
   );
   const totalMatches = Math.max(1, Math.trunc(Number(context.totalMatches) || 1));
+
+  if (eventMode === "exhibition") {
+    if (groupCount > 1) {
+      if (loc === "en") {
+        return `Unranked AI Exhibition · ${totalEntrants} Cars · ${groupCount} Heats → ${finalistCount}-Car Final`;
+      }
+      if (loc === "ko") {
+        return `비랭킹 AI 이벤트 · ${totalEntrants}대 ${groupCount}개 조 예선 → ${finalistCount}대 결승`;
+      }
+      return `不记分 AI 娱乐赛 · ${totalEntrants} 车 ${groupCount} 组初赛 → ${finalistCount} 车总决赛`;
+    }
+    if (loc === "en") return `Unranked AI Exhibition · ${totalEntrants}-Car Showdown`;
+    if (loc === "ko") return `비랭킹 AI 이벤트 · ${totalEntrants}대 대결`;
+    return `不记分 AI 娱乐赛 · ${totalEntrants} 车同场乱斗`;
+  }
 
   if (totalEntrants === 1) {
     if (selfPlayCars > 1) {
@@ -360,6 +382,108 @@ export function buildDynamicBattleSubtitle(context = {}, locale = "zh") {
 export function buildDefaultFormatRules(mode = "battle", locale = "zh", context = {}) {
   const loc = normalizeLocale(locale) || "zh";
   const kind = String(mode || "battle").toLowerCase();
+
+  if (kind === "exhibition") {
+    const totalEntrants = Math.max(8, Math.trunc(Number(context.totalEntrants) || 32));
+    const groupCount = Math.max(1, Math.trunc(Number(context.groupCount) || 4));
+    const finalistCount = Math.max(2, Math.trunc(Number(context.finalistCount) || 8));
+    const totalMatches = Math.max(1, Math.trunc(Number(context.totalMatches) || groupCount + 1));
+    const advancePerGroup = Math.max(1, Math.round(finalistCount / Math.max(1, groupCount)));
+    if (loc === "en") {
+      return {
+        heading: "EXHIBITION FORMAT",
+        subheading: "UNRANKED AI SHOWDOWN · 5 ROUNDS",
+        leadSummary: `${totalEntrants} unique characters, ${totalEntrants} paints, and 16 top karts clash across ${groupCount} heats and an ${finalistCount}-car Grand Final — pure unranked AI spectacle.`,
+        boardBadge: `${totalEntrants}-CAR EXHIBITION · UNRANKED`,
+        footerTicker: `REKART ARENA ★ ${totalEntrants}-CAR EXHIBITION ★ UNRANKED AI SELF-PLAY ★ ${totalMatches}-ROUND SERIES ★ ${ARENA_PHYSICS_STEP_MS}MS PHYSICS`,
+        rules: [
+          {
+            code: "01",
+            title: `${totalEntrants} Cars · ${totalMatches}-Round Format`,
+            badge: `TOP ${advancePerGroup} ADVANCE`,
+            detail: `${totalEntrants} distinct characters and paints across 16 speed karts split into ${groupCount} heats; top ${advancePerGroup} per group enter the ${finalistCount}-car Final.`,
+            accent: "red",
+          },
+          {
+            code: "02",
+            title: "Pure Unranked Exhibition",
+            badge: "UNRANKED",
+            detail: "Zero official ladder points or Elo stakes — built purely for wheel-to-wheel drama, slipstream comebacks, and full-pack battles.",
+            accent: "yellow",
+          },
+          {
+            code: "03",
+            title: `${ARENA_PHYSICS_STEP_MS}ms Full Multiplayer Physics`,
+            badge: `${ARENA_PHYSICS_STEP_HZ}Hz CORE`,
+            detail: "Full kart-to-kart OBB body collisions, slipstream draft, drift boost charging, and Nitro Exceed run live every step.",
+            accent: "white",
+          },
+          {
+            code: "04",
+            title: "Real-Time 7-Key AI Combat",
+            badge: "16ms LIVE AI",
+            detail: "Every racer runs real-time closed-loop neural policy decisions over identical 7-key controls with zero scripted paths.",
+            accent: "cyan",
+          },
+        ],
+      };
+    }
+    return {
+      heading: loc === "ko" ? "이벤트 대회 규칙" : "娱乐赛制",
+      subheading: "UNRANKED AI EXHIBITION · 5 ROUNDS",
+      leadSummary:
+        loc === "ko"
+          ? `${totalEntrants}명 고유 캐릭터와 ${totalEntrants}종 컬러, 16종 迅 카트가 ${groupCount}개 조 예선과 ${finalistCount}대 결승까지 5라운드 연속 비랭킹 AI 대결을 펼칩니다.`
+          : `${totalEntrants} 位不同角色与涂装、16 款迅系竞速车分 ${groupCount} 组初赛连打，每组前 ${advancePerGroup} 名携手晋级 ${finalistCount} 车压轴总决赛。`,
+      boardBadge:
+        loc === "ko"
+          ? `${totalEntrants}대 이벤트 매치 · 비랭킹 5라운드`
+          : `${totalEntrants} 车娱乐赛 · 不记分 ${totalMatches} 轮连打`,
+      footerTicker: `REKART ARENA ★ ${totalEntrants}车娱乐赛 ★ 不记分AI自博弈 ★ ${totalMatches}轮连打赛制 ★ ${ARENA_PHYSICS_STEP_MS}MS全物理对抗`,
+      rules: [
+        {
+          code: "01",
+          title: loc === "ko" ? `${totalEntrants}대 ${totalMatches}라운드 연전` : `${totalEntrants} 车 ${totalMatches} 轮完整赛制`,
+          badge: loc === "ko" ? `조 상위 ${advancePerGroup}인 진출` : `每组前 ${advancePerGroup} 晋级`,
+          detail:
+            loc === "ko"
+              ? `${totalEntrants}명의 서로 다른 캐릭터와 컬러가 ${groupCount}개 조로 나뉘어 예선을 치르고, 각 조 상위 ${advancePerGroup}명이 ${finalistCount}대 결승전에 진출합니다.`
+              : `32 位独立角色与涂装搭配 16 款迅系赛车，分 ${groupCount} 组 8 车初赛角逐，各组前 ${advancePerGroup} 名原车晋级 8 车总决赛。`,
+          accent: "red",
+        },
+        {
+          code: "02",
+          title: loc === "ko" ? "비랭킹 순수 AI 이벤트" : "不记正赛分 · 纯娱乐表演",
+          badge: loc === "ko" ? "비랭킹" : "不记分娱乐赛",
+          detail:
+            loc === "ko"
+              ? "공식 랭킹 점수나 티어 변동 없이 순수한 멀티 카트 추월과 난전, 막판 역전극의 재미에 집중합니다."
+              : "本场为非记分 AI 娱乐表演赛，不计入正式排位积分与天梯段位，专注极限超车与全程高能团战。",
+          accent: "yellow",
+        },
+        {
+          code: "03",
+          title: loc === "ko" ? "실시간 충돌과 슬립스트림" : "全物理碰撞与尾流机制",
+          badge: `${ARENA_PHYSICS_STEP_MS}ms / ${ARENA_PHYSICS_STEP_HZ}Hz`,
+          detail:
+            loc === "ko"
+              ? "8ms(125Hz) 물리 엔진 위에서 차량 간 충돌, 슬립스트림 가속, 드리프트 부스터가 그대로 작동합니다."
+              : "全场基于 8 毫秒（125Hz）物理步长运行，完整开启多车物理碰撞、尾流加速、集气小喷与氮气超载。",
+          accent: "white",
+        },
+        {
+          code: "04",
+          title: loc === "ko" ? "실시간 7키 AI 자가 대결" : "统一七键实时 AI 博弈",
+          badge: loc === "ko" ? "16ms 실시간 AI" : "16ms 闭环决策",
+          detail:
+            loc === "ko"
+              ? "모든 차량은 동일한 7키 조작 공간에서 실시간 신경망 정책으로 매 순간 드리프트와 추월을 직접 계산합니다."
+              : "所有车手共用同一套七键操作空间，每一毫秒的漂移走线、贴身卡位与终盘绝杀均由 AI 实时博弈决策。",
+          accent: "cyan",
+        },
+      ],
+    };
+  }
 
   if (kind === "star_invitational" || kind === "human_vs_ai" || kind === "duel") {
     if (loc === "en") {

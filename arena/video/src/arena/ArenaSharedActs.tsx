@@ -1260,13 +1260,25 @@ export const ArenaScheduleSpotlightScene: React.FC<{
 
   const groupAccents = [COLORS.cobalt, COLORS.ink, COLORS.emerald, "#0284C7"];
 
+  const isExhibitionEvent = /娱乐赛|EXHIBITION|이벤트/i.test(
+    `${event.title || ""} ${event.titleSub || ""} ${event.roundLabel || ""}`
+  );
+
   return (
     <AbsoluteFill>
       <ArenaStudioBackground variant="ceramic" />
       <ArenaTopbar
         event={event}
-        stageBadge={`全赛程赛道与种子巡礼 · 共 ${totalMatches} 局`}
-        subBadge={`${totalEntrants} 强 → ${finalistCount} 人总决赛`}
+        stageBadge={
+          isExhibitionEvent
+            ? `全赛程与车手巡礼 · 共 ${totalMatches} 轮`
+            : `全赛程赛道与种子巡礼 · 共 ${totalMatches} 局`
+        }
+        subBadge={
+          isExhibitionEvent
+            ? `${totalEntrants} 车 → ${finalistCount} 车总决赛`
+            : `${totalEntrants} 强 → ${finalistCount} 人总决赛`
+        }
       />
 
       <div

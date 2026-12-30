@@ -78,8 +78,15 @@ function defaultRoundLabel(
   totalEntrants,
   groupCount,
   locale = "zh",
-  { totalMatches = 1 } = {}
+  { totalMatches = 1, eventMode = "official" } = {}
 ) {
+  if (String(eventMode || "official").trim().toLowerCase() === "exhibition") {
+    return locale === "en"
+      ? "EXHIBITION · UNRANKED AI SHOWDOWN"
+      : locale === "ko"
+        ? "EXHIBITION · 비랭킹 AI 이벤트 매치"
+        : "EXHIBITION · 不记分娱乐赛";
+  }
   if (groupCount > 1 || totalEntrants > MAX_BATTLE_SLOTS) {
     return locale === "en"
       ? "CHAMPIONSHIP · GROUPSTAGE & FINAL"
@@ -106,6 +113,7 @@ function resolveBattleEventInfo({
   rawEvent = {},
   options = {},
   locale = "zh",
+  eventMode = "official",
   totalEntrants = 8,
   selfPlayCars = 0,
   groupCount = 1,
@@ -122,13 +130,14 @@ function resolveBattleEventInfo({
     title:
       options.title ||
       rawEvent?.title ||
-      buildDefaultBattleTitle(locale),
+      buildDefaultBattleTitle(locale, { eventMode }),
     titleSub:
       options.subtitle ||
       (hasExplicitCustomSubtitle
         ? String(rawEvent.titleSub).trim()
         : buildDynamicBattleSubtitle(
             {
+              eventMode,
               totalEntrants,
               selfPlayCars,
               groupCount,
@@ -140,7 +149,7 @@ function resolveBattleEventInfo({
     roundLabel:
       options.round ||
       rawEvent?.roundLabel ||
-      defaultRoundLabel(totalEntrants, groupCount, locale, { totalMatches }),
+      defaultRoundLabel(totalEntrants, groupCount, locale, { totalMatches, eventMode }),
   };
 }
 
@@ -182,9 +191,16 @@ export function extractRaceResultFromKsvx(ksvxPathOrBuffer) {
         ? car.carIndex + 1
         : idx + 1;
     const canonicalTeam = resolveCanonicalCarTeamName(car, slot);
+    const cleanCharacterLabel = String(car.label || car.racerId || "")
+      .replace(/\s*·\s*[a-z0-9_]+$/i, "")
+      .replace(/^AI[·・]\s*/i, "")
+      .trim();
+    const isInternalExhibitionTeamId = /^(?:exh32|exhibition)_\d+_/i.test(canonicalTeam);
     const displayName = selfPlay.isSelfPlay
       ? `${selfPlay.primaryTeam} (P${slot})`
-      : canonicalTeam;
+      : isInternalExhibitionTeamId && cleanCharacterLabel
+        ? cleanCharacterLabel
+        : canonicalTeam;
     const rawKart = String(car.kartId || "demo_kart").trim();
     const isHashed = rawKart.length > 24 && /^[0-9a-f]{32,}$/i.test(rawKart);
     const kartId = isHashed ? "" : resolveCanonicalKartId(rawKart);
@@ -665,9 +681,11 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
       });
     };
 
+    const directEventMode = String(options.eventMode || rawInput.eventMode || "official").trim().toLowerCase();
+    const directIsExhibition = directEventMode === "exhibition";
     const directFormat = hasCustomFormat
       ? baseOpener.format
-      : buildDefaultFormatRules("battle", locale, {
+      : buildDefaultFormatRules(directIsExhibition ? "exhibition" : "battle", locale, {
           totalEntrants,
           selfPlayCars,
           groupCount: 1,
@@ -680,6 +698,7 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
       rawEvent: rawInput.event,
       options,
       locale,
+      eventMode: directEventMode,
       totalEntrants,
       selfPlayCars,
       groupCount: 1,
@@ -1017,11 +1036,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
         ? "two_round_3group"
         : `two_round_${groupCount}group`;
 
+  const eventMode = String(options.eventMode || rawInput.eventMode || "official").trim().toLowerCase();
+  const isExhibition = eventMode === "exhibition";
+
   const eventInfo = resolveBattleEventInfo({
     baseEvent: baseOpener.event,
     rawEvent: rawInput.event,
     options,
     locale,
+    eventMode,
     totalEntrants,
     groupCount,
     finalistCount,
@@ -1030,7 +1053,7 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
 
   const adaptiveFormat = hasCustomFormat
     ? baseOpener.format
-    : buildDefaultFormatRules("battle", locale, {
+    : buildDefaultFormatRules(isExhibition ? "exhibition" : "battle", locale, {
         totalEntrants,
         groupCount,
         advanceCounts,
@@ -1106,9 +1129,11 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
     })),
   }));
 
-  const allEntrantRatings = entrants
-    .map((e) => Number(e.rating))
-    .filter((n) => Number.isFinite(n) && n > 0);
+  const allEntrantRatings = isExhibition
+    ? []
+    : entrants
+        .map((e) => Number(e.rating))
+        .filter((n) => Number.isFinite(n) && n > 0);
   const tournamentAvgRating =
     allEntrantRatings.length > 0
       ? Math.round(
@@ -1131,7 +1156,7 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
           : locale === "ko"
             ? `상위 ${g.advanceCount}인 진출`
             : `前 ${g.advanceCount} 名晋级`,
-      ...(g.avgRating !== undefined ? { avgRating: g.avgRating } : {}),
+      ...(!isExhibition && g.avgRating !== undefined ? { avgRating: g.avgRating } : {}),
       track: g.track,
     })),
     {
@@ -1202,34 +1227,55 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
     track: baseOpener.track,
     format: adaptiveFormat,
     totalEntrants,
-    racers: qualGroups
-      .flatMap((g) => g.entries)
-      .sort((a, b) => (a.seed || 999) - (b.seed || 999))
-      .slice(0, 8)
-      .map((e, idx) => ({
-        ...e,
-        slot: idx + 1,
-        highlight: idx === 0,
-      })),
-    tournamentGroups: initialGroupsSummary.map((g) => ({
-      groupCode: g.groupCode,
-      groupTitle: g.groupTitle,
-      advanceCount: g.advanceCount,
-      members: g.members.map((m) => ({
-        seed: m.seed,
-        name: m.name,
-        kart: m.kart,
-        ...(m.kartId ? { kartId: m.kartId } : {}),
-        ...(m.driverId ? { driverId: m.driverId } : {}),
-        ...(m.driverName ? { driverName: m.driverName } : {}),
-        ...(Number.isInteger(m.officialColorId) && m.officialColorId > 0
-          ? { officialColorId: m.officialColorId }
-          : {}),
-        ...(m.rigImageSrc ? { rigImageSrc: m.rigImageSrc } : {}),
-        ...(m.tier ? { tier: m.tier } : {}),
-        ...(m.tierLabel ? { tierLabel: m.tierLabel } : {}),
-      })),
-    })),
+    racers: isExhibition
+      ? qualGroups.slice(0, 4).map((g, gIdx) => {
+          const lead = g.entries[0] || {};
+          return {
+            ...lead,
+            slot: gIdx + 1,
+            highlight: gIdx === 0,
+            tier: undefined,
+            tierLabel: "",
+            statPrimary:
+              locale === "en"
+                ? `GROUP ${g.groupCode}`
+                : locale === "ko"
+                  ? `${g.groupCode}조 대표`
+                  : `${g.groupCode}组焦点`,
+          };
+        })
+      : qualGroups
+          .flatMap((g) => g.entries)
+          .sort((a, b) => (a.seed || 999) - (b.seed || 999))
+          .slice(0, 8)
+          .map((e, idx) => ({
+            ...e,
+            slot: idx + 1,
+            highlight: idx === 0,
+          })),
+    ...(!isExhibition
+      ? {
+          tournamentGroups: initialGroupsSummary.map((g) => ({
+            groupCode: g.groupCode,
+            groupTitle: g.groupTitle,
+            advanceCount: g.advanceCount,
+            members: g.members.map((m) => ({
+              seed: m.seed,
+              name: m.name,
+              kart: m.kart,
+              ...(m.kartId ? { kartId: m.kartId } : {}),
+              ...(m.driverId ? { driverId: m.driverId } : {}),
+              ...(m.driverName ? { driverName: m.driverName } : {}),
+              ...(Number.isInteger(m.officialColorId) && m.officialColorId > 0
+                ? { officialColorId: m.officialColorId }
+                : {}),
+              ...(m.rigImageSrc ? { rigImageSrc: m.rigImageSrc } : {}),
+              ...(m.tier ? { tier: m.tier } : {}),
+              ...(m.tierLabel ? { tierLabel: m.tierLabel } : {}),
+            })),
+          })),
+        }
+      : {}),
   };
 
   const masterOpenerProps = {
@@ -1240,6 +1286,7 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
     totalEntrants,
     totalMatches,
     finalistCount,
+    ...(isExhibition ? { skipBracketAct: true } : {}),
     ...(tournamentAvgRating !== undefined
       ? { avgRating: tournamentAvgRating }
       : {}),
@@ -1256,8 +1303,11 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
       id: "00-master-opener",
       kind: "remotion",
       compositionId: compIds.masterOpener,
-      chapterTitle:
-        locale === "en"
+      chapterTitle: isExhibition
+        ? locale === "en"
+          ? `${totalEntrants}-Car Exhibition Opener & Groups`
+          : `${totalEntrants}车娱乐赛总片头与分组对阵`
+        : locale === "en"
           ? `Tournament Opener & ${totalEntrants}-Entrant Bracket`
           : `赛事总片头与 ${totalEntrants} 强分组对阵`,
       props: masterOpenerProps,
@@ -1551,13 +1601,17 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
   };
 
   const finalMatchTag = String(totalMatches).padStart(2, "0");
-  chapters.push({
-    id: `${finalMatchTag}a-grand-final-intro`,
-    kind: "remotion",
-    compositionId: compIds.heatIntro,
-    chapterTitle: `${finalTitleForLocale(locale)} · 晋级八强巅峰发车`,
-    props: finalIntroProps,
-  });
+  // In exhibition mode, Heat D's 8/8 full-portrait Advancement bracket lock already
+  // showcases all 8 finalists at large scale, so skip the redundant Final Intro card.
+  if (!isExhibition) {
+    chapters.push({
+      id: `${finalMatchTag}a-grand-final-intro`,
+      kind: "remotion",
+      compositionId: compIds.heatIntro,
+      chapterTitle: `${finalTitleForLocale(locale)} · 晋级八强巅峰发车`,
+      props: finalIntroProps,
+    });
+  }
 
   const finalVideoPath = resolveOptionalPath(
     explicitFinalHeat?.videoSrc || explicitFinalHeat?.mp4Path,
@@ -1618,13 +1672,15 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
     });
   }
 
+  const posterFps = Math.max(24, Math.round(Number(baseOpener.video?.fps) || 60));
   return {
     schema:
       style === "arena"
         ? "rekart-arena-tournament-plan/v1"
         : "rekart-p5-tournament-plan/v1",
     style,
-    posterCompositionId: compIds.poster,
+    posterCompositionId: isExhibition ? compIds.masterOpener : compIds.poster,
+    posterFrame: isExhibition ? Math.round(2.0 * posterFps) : 0,
     structureMode,
     locale,
     totalEntrants,
@@ -1632,7 +1688,7 @@ export function buildP5TournamentPlan(rawInput = {}, options = {}) {
     finalistCount,
     totalMatches,
     trackIds: Array.from(distinctTrackIds),
-    posterProps,
+    posterProps: isExhibition ? masterOpenerProps : posterProps,
     chapters,
   };
 }

@@ -85,6 +85,7 @@ export interface P5TournamentMasterOpenerProps {
   tierDistribution?: P5TournamentTierCountItem[];
   topSeeds?: P5TournamentTopSeedItem[];
   avgRating?: number;
+  skipBracketAct?: boolean;
   audio: P5AudioConfig;
   video: P5VideoConfig;
 }
@@ -190,7 +191,7 @@ export function computeMasterOpenerTimeline(props: P5TournamentMasterOpenerProps
 
   const callingCardFrames = Math.round(3.6 * fps);
   const rulesFrames = Math.round(4.8 * fps);
-  const bracketFrames = Math.round(5.8 * fps);
+  const bracketFrames = props?.skipBracketAct ? 0 : Math.round(5.8 * fps);
 
   const callingCardStart = 0;
   const rulesStart = callingCardStart + callingCardFrames;
