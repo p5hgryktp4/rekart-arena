@@ -314,6 +314,48 @@ export const ArenaVermilionDot: React.FC<{ size?: number }> = ({ size = 18 }) =>
   />
 );
 
+export const ArenaBrandText: React.FC<{
+  brandName?: string;
+  dark?: boolean;
+  fontSize?: number;
+  bilingualFontSize?: number;
+}> = ({ brandName, dark = false, fontSize = 30, bilingualFontSize }) => {
+  const rawBrand = String(brandName || "").trim();
+  const isDefaultEn = !rawBrand || /^REKART\s+ARENA$/i.test(rawBrand);
+  const sepIdx = rawBrand.indexOf(" · ");
+  const accentColor = dark ? "#63A4FF" : COLORS.cobalt;
+  const resolvedSize = isDefaultEn
+    ? fontSize
+    : bilingualFontSize ?? Math.round(fontSize * 0.84);
+
+  return (
+    <span
+      style={{
+        fontFamily: FONTS.sans,
+        fontWeight: 900,
+        fontSize: resolvedSize,
+        letterSpacing: isDefaultEn ? "-0.03em" : "-0.01em",
+        color: dark ? "#FFFFFF" : COLORS.ink,
+        whiteSpace: "nowrap",
+      }}
+    >
+      {isDefaultEn ? (
+        <>
+          ReKart <span style={{ color: accentColor }}>Arena</span>
+        </>
+      ) : sepIdx > 0 ? (
+        <>
+          <span style={{ color: accentColor }}>{rawBrand.slice(0, sepIdx)}</span>
+          {" · "}
+          {rawBrand.slice(sepIdx + 3)}
+        </>
+      ) : (
+        rawBrand
+      )}
+    </span>
+  );
+};
+
 /**
  * Official ReKart Arena Glass Topbar (`y = 8..90`), matching `.topbar` & `.segmented`
  * on `https://arena.rekart.racing`. Preserves full `https://` prefix on top-right URL.
@@ -359,41 +401,33 @@ export const ArenaTopbar: React.FC<{
         zIndex: 90,
       }}
     >
-      {/* Left: BrandMark + ReKart Arena + Optional Date Chip + Active Stage */}
-      <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+      {/* Left: BrandMark + Brand Name + Optional Date Chip + Active Stage */}
+      <div style={{ display: "flex", alignItems: "center", gap: 16, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
           <BrandMark size={40} />
-          <span
-            style={{
-              fontFamily: FONTS.sans,
-              fontWeight: 900,
-              fontSize: 30,
-              letterSpacing: "-0.03em",
-              color: dark ? "#FFFFFF" : COLORS.ink,
-            }}
-          >
-            ReKart{" "}
-            <span style={{ color: dark ? "#63A4FF" : COLORS.cobalt }}>
-              Arena
-            </span>
-          </span>
+          <ArenaBrandText
+            brandName={event.brandName}
+            dark={dark}
+            fontSize={30}
+            bilingualFontSize={25}
+          />
         </div>
 
         <div
           style={{
             width: 1,
             height: 28,
+            flexShrink: 0,
             backgroundColor: dark ? COLORS.ruleDarkStrong : COLORS.ruleStrong,
           }}
         />
 
-        {/* Prominent Match Date & Time Chip (hidden on evergreen reusable scenes) */}
+        {/* Prominent Match Date Chip (date only; hidden on evergreen reusable scenes) */}
         {!hideDateChip ? (
           <div
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 10,
               backgroundColor: dark ? COLORS.obsidian3 : COLORS.obsidian,
               color: "#FFFFFF",
               borderLeft: `4px solid ${COLORS.cobalt}`,
@@ -402,22 +436,14 @@ export const ArenaTopbar: React.FC<{
               fontWeight: 800,
               fontSize: 20,
               letterSpacing: "0.02em",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
             <span style={{ color: COLORS.sky }}>
               {year ? `${year}/` : ""}
               {month}/{day}
             </span>
-            <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
-            <span>{event.dayOfWeek}</span>
-            {event.timeOfDay ? (
-              <>
-                <span style={{ color: "rgba(255,255,255,0.45)" }}>·</span>
-                <span style={{ color: "#93C5FD", fontSize: 17 }}>
-                  {event.timeOfDay}
-                </span>
-              </>
-            ) : null}
           </div>
         ) : null}
 
@@ -434,6 +460,8 @@ export const ArenaTopbar: React.FC<{
               fontFamily: FONTS.sans,
               fontWeight: 800,
               fontSize: 20,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
             <span
@@ -442,6 +470,7 @@ export const ArenaTopbar: React.FC<{
                 height: 8,
                 borderRadius: "50%",
                 backgroundColor: COLORS.vermilion,
+                flexShrink: 0,
               }}
             />
             {stageBadge}
@@ -459,6 +488,8 @@ export const ArenaTopbar: React.FC<{
               borderRadius: 999,
               backgroundColor: dark ? "rgba(255,255,255,0.06)" : COLORS.studio,
               border: `1px solid ${dark ? COLORS.ruleDark : COLORS.ruleStrong}`,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
             {subBadge}
@@ -477,6 +508,7 @@ export const ArenaTopbar: React.FC<{
             borderRadius: 999,
             backgroundColor: dark ? COLORS.obsidian2 : COLORS.ceramicSubtle,
             border: `1px solid ${dark ? COLORS.ruleDarkStrong : COLORS.ruleStrong}`,
+            flexShrink: 0,
           }}
         >
           {progressNodes.map((node) => {
@@ -491,6 +523,7 @@ export const ArenaTopbar: React.FC<{
                   fontFamily: FONTS.sans,
                   fontWeight: 800,
                   fontSize: 18,
+                  whiteSpace: "nowrap",
                   backgroundColor: isActive
                     ? COLORS.cobalt
                     : isDone

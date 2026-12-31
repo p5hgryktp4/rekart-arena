@@ -317,15 +317,15 @@ export function buildOtpEmailContent(code, rawLocale) {
     };
   }
   return {
-    subject: `ReKart Arena 报名验证码：${code}`,
+    subject: `睿卡公开赛（ReKart Arena）报名验证码：${code}`,
     text: [
-      `你的 ReKart Arena 报名验证码为：${code}`,
+      `你的睿卡公开赛（ReKart Arena）报名验证码为：${code}`,
       "",
       "验证码 10 分钟内单次有效。",
       "隐私说明：你的邮箱地址绝不会保存或公开展示在官网上。",
       "如非本人操作，请忽略此邮件。",
     ].join("\n"),
-    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;max-width:460px;margin:0 auto;padding:24px;color:#050914;"><h2 style="margin:0 0 12px;font-size:20px;">ReKart Arena 报名验证码</h2><p style="margin:0 0 16px;color:#2d3952;line-height:1.6;">输入下方 6 位验证码即可完成匿名报名：</p><div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:30px;font-weight:800;letter-spacing:8px;padding:16px 20px;background:#f6f8fc;border:1px solid #d5deee;border-radius:8px;text-align:center;color:#0044ff;">${code}</div><p style="margin:16px 0 0;font-size:13px;color:#647494;line-height:1.6;">10 分钟内单次有效。你的邮箱地址绝不会保存或展示在网站中。</p></div>`,
+    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;max-width:460px;margin:0 auto;padding:24px;color:#050914;"><h2 style="margin:0 0 12px;font-size:20px;">睿卡公开赛 · 报名验证码</h2><p style="margin:0 0 16px;color:#2d3952;line-height:1.6;">输入下方 6 位验证码即可完成匿名报名：</p><div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:30px;font-weight:800;letter-spacing:8px;padding:16px 20px;background:#f6f8fc;border:1px solid #d5deee;border-radius:8px;text-align:center;color:#0044ff;">${code}</div><p style="margin:16px 0 0;font-size:13px;color:#647494;line-height:1.6;">10 分钟内单次有效。你的邮箱地址绝不会保存或展示在网站中。</p></div>`,
   };
 }
 

@@ -1135,8 +1135,8 @@ export function buildDiscordHighlightPayload(rawEvent, { portalBaseUrl = "https:
   }
 
   const authorName = ev.warmupRankOnly
-    ? "ReKart Arena · 热身榜动态 / Warmup Feed / 워밍업 소식"
-    : "ReKart Arena · 榜单动态 / Leaderboard Feed / 순위표 소식";
+    ? "睿卡公开赛 · REKART ARENA · 热身榜动态 / Warmup Feed / 워밍업 소식"
+    : "睿卡公开赛 · REKART ARENA · 榜单动态 / Leaderboard Feed / 순위표 소식";
 
   const footerText = ev.warmupRankOnly
     ? "热身期隐藏精确用时，阶段 1 开赛揭晓 · Warmup hides exact times until Stage 1 · 워밍업 기간 기록 비공개"
@@ -1174,13 +1174,13 @@ export function buildDiscordTestPayload({
       {
         color: 0x0044ff,
         author: {
-          name: "ReKart Arena · 播报通道验证 / Feed Check / 알림 연동 테스트",
+          name: "睿卡公开赛 · REKART ARENA · 播报通道验证 / Feed Check / 알림 연동 테스트",
           url: `${base}/#/leaderboard`,
         },
         title: "🔔 榜单播报通道已就绪 · Record Feed Connected · 순위표 알림 연결 완료",
         url: `${base}/#/leaderboard`,
         description: [
-          `**中文** · 本频道将自动同步 ReKart Arena 的客观榜单动态（榜首诞生、榜首易主、纪录刷新、三甲与王者变动）${warmup ? "；当前为热身期，仅播报排名动态并隐藏精确秒数" : ""}。`,
+          `**中文** · 本频道将自动同步睿卡公开赛（ReKart Arena）的客观榜单动态（榜首诞生、榜首易主、纪录刷新、三甲与王者变动）${warmup ? "；当前为热身期，仅播报排名动态并隐藏精确秒数" : ""}。`,
           `**EN** · This channel now receives automatic objective ReKart Arena leaderboard updates (first benchmarks, #1 crown changes, record breaks, podium & Challenger entries)${warmup ? "; exact times stay hidden during Warmup" : ""}.`,
           `**한국어** · 이 채널에 ReKart Arena 객관적 순위표 소식(첫 기록, 1위 교체, 기록 경신, TOP 3 및 챌린저 진입)이 자동 게시됩니다${warmup ? " (워밍업 기간에는 정확한 기록 비공개)" : ""}.`,
         ].join("\n"),

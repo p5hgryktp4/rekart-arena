@@ -1228,7 +1228,7 @@ export function generatePopular22Minimaps({
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>REKART ARENA · 22 热门赛道 2D 矢量顶视缩略图目视检验表</title>
+  <title>睿卡公开赛 · REKART ARENA · 22 热门赛道 2D 矢量顶视缩略图目视检验表</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -1338,7 +1338,7 @@ export function generatePopular22Minimaps({
 </head>
 <body>
   <div class="hero">
-    <h1><span class="brand">REKART ARENA</span>22 热门竞速赛道 · 2D 矢量顶视图（官方 .1s 中心线样条）</h1>
+    <h1><span class="brand">睿卡公开赛 · REKART ARENA</span>22 热门竞速赛道 · 2D 矢量顶视图（官方 .1s 中心线样条）</h1>
     <div class="legend">纯白主路 + 银灰捷径 ｜ 立体高架上下叠压 ｜ 青色虚线：传送门 ｜ 黄黑格 + ➤：发车线与方向</div>
   </div>
   <section class="grid">

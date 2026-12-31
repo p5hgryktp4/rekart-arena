@@ -439,7 +439,7 @@ export function buildDefaultFormatRules(mode = "battle", locale = "zh", context 
         loc === "ko"
           ? `${totalEntrants}대 이벤트 매치 · 비랭킹 5라운드`
           : `${totalEntrants} 车娱乐赛 · 不记分 ${totalMatches} 轮连打`,
-      footerTicker: `REKART ARENA ★ ${totalEntrants}车娱乐赛 ★ 不记分AI自博弈 ★ ${totalMatches}轮连打赛制 ★ ${ARENA_PHYSICS_STEP_MS}MS全物理对抗`,
+      footerTicker: `睿卡公开赛 · REKART ARENA ★ ${totalEntrants}车娱乐赛 ★ 不记分AI自博弈 ★ ${totalMatches}轮连打赛制 ★ ${ARENA_PHYSICS_STEP_MS}MS全物理对抗`,
       rules: [
         {
           code: "01",
@@ -1018,8 +1018,9 @@ export function buildP5OpenerProps(input = {}, options = {}) {
             : "明星邀请赛"
         : buildDefaultBattleTitle(locale);
 
+  const defaultBrand = locale === "zh" ? "睿卡公开赛 · REKART ARENA" : "REKART ARENA";
   const rawEvent = input.event || {};
-  const brandName = String(rawEvent.brandName || "REKART ARENA").trim() || "REKART ARENA";
+  const brandName = String(rawEvent.brandName || defaultBrand).trim() || defaultBrand;
   const siteUrl =
     options.siteUrl !== undefined
       ? String(options.siteUrl).trim()
@@ -1869,7 +1870,7 @@ export function buildTimeTrialBroadcastPropsFromKsvx(ksvxPathOrDoc, options = {}
     boardLabel,
     division,
     event: {
-      brandName: "REKART ARENA",
+      brandName: loc === "zh" ? "睿卡公开赛 · REKART ARENA" : "REKART ARENA",
       siteUrl,
       eyebrow: "OFFICIAL TIME TRIAL · DETERMINISTIC LOCKSTEP",
       title: options.title || defaultTitle,
@@ -1931,7 +1932,7 @@ export function buildTimeTrialRulesOpenerProps(options = {}) {
 
   return {
     locale: loc,
-    brandName: "REKART ARENA",
+    brandName: loc === "zh" ? "睿卡公开赛 · REKART ARENA" : "REKART ARENA",
     siteUrl,
     format,
     durationSec,
@@ -1967,13 +1968,14 @@ export function buildBroadcastOutroProps(baseOpenerOrInput = {}, options = {}) {
     : buildP5OpenerProps(baseOpenerOrInput, options);
   const loc = normalizeLocale(options.locale || base.locale || "zh") || "zh";
   const rawOutro = baseOpenerOrInput?.outro || {};
+  const defaultOutroBrand = loc === "zh" ? "睿卡公开赛 · REKART ARENA" : "REKART ARENA";
   const brandName =
     String(
       rawOutro.brandName ||
         baseOpenerOrInput?.brandName ||
         base.event?.brandName ||
-        "REKART ARENA"
-    ).trim() || "REKART ARENA";
+        defaultOutroBrand
+    ).trim() || defaultOutroBrand;
   const siteUrl = ensureHttpsSiteUrl(
     options.siteUrl ??
       rawOutro.siteUrl ??

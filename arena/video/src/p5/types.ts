@@ -261,7 +261,7 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
   schema: "rekart-p5-race-opener/v1",
   locale: "zh",
   event: {
-    brandName: "REKART ARENA",
+    brandName: "睿卡公开赛 · REKART ARENA",
     siteUrl: "https://arena.rekart.racing",
     eyebrow: "OFFICIAL AI RACING LEAGUE · STAGE 01",
     title: "32强淘汰赛",
@@ -287,7 +287,7 @@ export const DEFAULT_P5_OPENER_PROPS: P5RaceOpenerProps = {
     leadSummary: "八辆 AI 赛车同场实况竞速，统一物理与操控标准，按完赛名次即时结算积分。",
     boardBadge: "8 车同场对抗 · 32 强常驻席位",
     footerTicker:
-      "REKART ARENA ★ 8MS UNIFIED PHYSICS STEP ★ LIVE CLOSED-LOOP AI ONLY ★ NO PRE-RECORDED TAS ★ 1500 ZERO-SUM RATING ★ 1-CAR-1-SANDBOX",
+      "睿卡公开赛 · REKART ARENA ★ 8MS UNIFIED PHYSICS STEP ★ LIVE CLOSED-LOOP AI ONLY ★ NO PRE-RECORDED TAS ★ 1500 ZERO-SUM RATING ★ 1-CAR-1-SANDBOX",
     rules: [
       {
         code: "01",

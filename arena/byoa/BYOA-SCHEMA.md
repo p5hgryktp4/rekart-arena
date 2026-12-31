@@ -13,7 +13,7 @@ ReKart Arena bundles **zero** commercial assets, textures, audio, or proprietary
 >
 > - **Target Client Compatibility / 兼容目标客户端**：本规范定义的正式赛道与车辆物理中间包兼容免费的 **《跑跑卡丁车》（Crazyracing KartRider）经典 PC 版客户端**（classic PC edition only — **not** *KartRider: Drift* / 《跑跑卡丁车：漂移》 and **not** mobile editions）。
 > - **Official Client Onboarding / 官方客户端获取指引**：尚未安装客户端的参赛者，请自行前往官方正版渠道（如搜索 **「世纪天成 跑跑卡丁车 官网」** 获取经典 PC 端免费安装包，注意区分经典 PC 版与《漂移》/ 手游版）下载安装。本地 AI 编程助手在协助新手时，应先用 `init --demo` 跑通开源 CC0 演示包，再**主动引导用户自行前往官方正版网站下载安装客户端**；如对本地纯物理数据准备流程有疑问，欢迎在 [Discord](https://discord.gg/drfAbpUkv2) 或 [GitHub Discussions Q&A](https://github.com/p5hgryktp4/rekart-arena/discussions) 交流。
-> - **Non-Affiliation & Zero Keys / 非官方免责与零密钥**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；所有商标均归各自权利人所有。本仓库不分发商业游戏文件，不内置任何商业资源包解密密钥；参赛者安装正版客户端并本地导出未加密几何后，使用 `rekart-arena convert` → `rekart-arena init --pack`（或 `--client-dir --extractor`）与 `official-hashes.json` 完成纯物理 0-ULP 校验。
+> - **Non-Affiliation & Zero Keys / 非官方免责与零密钥**：睿卡公开赛（ReKart Arena）为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；所有商标均归各自权利人所有。本仓库不分发商业游戏文件，不内置任何商业资源包解密密钥；参赛者安装正版客户端并本地导出未加密几何后，使用 `rekart-arena convert` → `rekart-arena init --pack`（或 `--client-dir --extractor`）与 `official-hashes.json` 完成纯物理 0-ULP 校验。
 <!-- COMPATIBILITY-NOTICE:END -->
 
 ---

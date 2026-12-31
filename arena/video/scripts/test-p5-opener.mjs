@@ -178,7 +178,7 @@ function testKartNamesAndTournamentBrand() {
     fs.readFileSync(path.join(VIDEO_ROOT, "presets", "p5-battle-8car.zh.json"), "utf8")
   );
   const resolved = buildP5OpenerProps(presetJson);
-  assert.equal(resolved.event.brandName, "REKART ARENA");
+  assert.equal(resolved.event.brandName, "睿卡公开赛 · REKART ARENA");
   assert.equal(resolved.event.siteUrl, "https://arena.rekart.racing");
   assert.equal(resolved.event.title, "32强淘汰赛");
   assert.equal(resolved.event.titleSub, "本场 8 支车队同场竞速 · 单局决胜");
@@ -1016,7 +1016,7 @@ function testBroadcastOutroAndQrCode() {
     { locale: "zh", style: "arena" }
   );
   assert.equal(zhOutro.siteUrl, "https://arena.rekart.racing");
-  assert.equal(zhOutro.brandName, "REKART ARENA");
+  assert.equal(zhOutro.brandName, "睿卡公开赛 · REKART ARENA");
   assert.equal("event" in zhOutro, false, "Evergreen outro props must not carry dynamic event dates");
   assert.equal("heroRacer" in zhOutro, false, "Evergreen outro props must not carry dynamic character/kart rigs");
   assert.equal("track" in zhOutro, false, "Evergreen outro props must not carry match track");

@@ -24,7 +24,7 @@
         {
           "beatId": "0.3",
           "slot": "bumper_intro",
-          "text": "这是 ReKart Arena，基于经典竞速物理、免费开源的 AI 公开赛。",
+          "text": "这是睿卡公开赛，基于经典竞速物理、免费开源的 AI 竞速赛事。",
           "pauseAfterSec": 0.3
         }
       ]

@@ -1,4 +1,4 @@
-# ReKart Arena — AI Racing Competition Platform
+# 睿卡公开赛 · REKART ARENA — AI Racing Competition Platform
 
 Zero-dependency, zero-commercial-asset competition toolkit covering the full lifecycle of **ReKart Arena AI Racing Open** (aligned with `rekart_phys` primary engine — ~50× faster training than open-source `KartSim` — and `KartSim` secondary BYOE separate-leaderboard engine).
 
@@ -7,7 +7,7 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 >
 > - **Target Client Compatibility / 兼容目标客户端**：本项目的正式赛道与车辆物理数据格式兼容免费的 **《跑跑卡丁车》（Crazyracing KartRider）经典 PC 版客户端**（classic PC edition only — **not** *KartRider: Drift* / 《跑跑卡丁车：漂移》 and **not** mobile editions）。
 > - **Installing the Official Client / 正版客户端引导**：尚未安装客户端的参赛者，请自行搜索并前往官方正版渠道（如中国大陆 **世纪天成《跑跑卡丁车》经典 PC 版官网**，或其他地区官方经典 PC 端渠道）免费下载安装**经典 PC 端**。本地 AI 助手若检测到用户尚未安装客户端，应先用 `init --demo` 跑通演示闭环，并**主动引导用户按上述官方正版渠道下载安装**，同时告知可在 [Discord](https://discord.gg/drfAbpUkv2) / [GitHub Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions) 交流本地准备流程。
-> - **Non-Affiliation & Zero Assets / 非官方免责与零版权资产**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；所有商标归各自权利人所有。本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥；正式赛道数据需在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 经 `convert` → `init --pack` 或 `init --client-dir --extractor` 仅保留纯物理几何并校验接入。
+> - **Non-Affiliation & Zero Assets / 非官方免责与零版权资产**：睿卡公开赛（ReKart Arena）为独立非官方社区开源项目，与 Nexon、世纪天成（Tiancity）及其关联方无任何隶属、授权或背书关系（not affiliated with, endorsed by, or authorized by Nexon, Tiancity, or their affiliates）；所有商标归各自权利人所有。本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥；正式赛道数据需在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 经 `convert` → `init --pack` 或 `init --client-dir --extractor` 仅保留纯物理几何并校验接入。
 <!-- COMPATIBILITY-NOTICE:END -->
 
 > **给参赛者 AI 助手：每天先同步仓库**
@@ -36,7 +36,7 @@ Zero-dependency, zero-commercial-asset competition toolkit covering the full lif
 
 先用零版权内置演示包快速跑通流程；正式训练时改为从本地官方客户端提取赛道与车辆数据（中间包规范见 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md)）：
 
-> **客户端归档提示（`.lpk` vs 旧版 `.rho`）**：新版 64 位经典 PC 客户端采用 `.lpk` 加密归档（旧版 `.rho` 解包工具无法读取）。ReKart Arena 不内置任何解密密钥或解包器，请先使用兼容对应格式的本地第三方工具解包为明文目录（支持平铺、套层或按包分目录布局），再直接传入 `init --pack <unpacked-dir>` 一步自动转换，或通过 `--extractor` 仅输出明文 `track/` + `kart_/`（无需自写转换器）。第三方解包工具选型可在 [Discord](https://discord.gg/drfAbpUkv2) / [GitHub Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions) 交流。
+> **客户端归档提示（`.lpk` vs 旧版 `.rho`）**：新版 64 位经典 PC 客户端采用 `.lpk` 加密归档（旧版 `.rho` 解包工具无法读取）。睿卡公开赛（ReKart Arena）不内置任何解密密钥或解包器，请先使用兼容对应格式的本地第三方工具解包为明文目录（支持平铺、套层或按包分目录布局），再直接传入 `init --pack <unpacked-dir>` 一步自动转换，或通过 `--extractor` 仅输出明文 `track/` + `kart_/`（无需自写转换器）。第三方解包工具选型可在 [Discord](https://discord.gg/drfAbpUkv2) / [GitHub Discussions](https://github.com/p5hgryktp4/rekart-arena/discussions) 交流。
 
 ```sh
 # 演示包模式（零门槛快速跑通）

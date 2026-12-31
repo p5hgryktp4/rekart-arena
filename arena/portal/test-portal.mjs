@@ -331,7 +331,7 @@ async function run() {
     });
 
     for (const token of [
-      "ReKart Arena AI 竞速公开赛",
+      "睿卡公开赛 · AI 竞速",
       "经典卡丁车赛道",
       "用普通电脑就能免费训练 AI 参赛",
       "立即报名参赛",

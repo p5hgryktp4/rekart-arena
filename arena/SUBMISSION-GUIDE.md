@@ -1,4 +1,4 @@
-# ReKart Arena 模型与采样函数提交与上传指南 (`arena/SUBMISSION-GUIDE.md`)
+# 睿卡公开赛（ReKart Arena）模型与采样函数提交与上传指南 (`arena/SUBMISSION-GUIDE.md`)
 
 本指南面向参赛开发者及本地 AI 编程助手，提供将自研 **采样函数 (`sampler.mjs` / WASI `sampler.wasm`)**、**ONNX 策略模型 (`model.onnx`)** 与可选 **每赛道一次性预计算模型 (`precompute.onnx`)** 组装、本地预检、打包并按显式选择的隐私模式（**标准即时通道** vs **TEE 硬件加密每 24 小时批处理通道**）完成上传的完整工具与接口规范。
 
@@ -6,7 +6,7 @@
 > **兼容性与非官方免责声明（Compatibility & Non-Affiliation Notice）**
 >
 > - **兼容目标客户端**：本项目的正式赛道与车辆物理数据格式兼容 **《跑跑卡丁车》（Crazyracing KartRider）经典 PC 版客户端**（指经典端 PC 客户端，**非**《跑跑卡丁车：漂移 / KartRider: Drift》，也**非**移动端手游版）。
-> - **非官方免责声明**：ReKart Arena 为独立非官方社区开源项目，与 Nexon、世纪天成及其关联方无任何隶属、授权或背书关系；文中提及的第三方产品名称仅用于说明数据格式兼容性，所有商标均归其各自权利人所有。
+> - **非官方免责声明**：睿卡公开赛（ReKart Arena）为独立非官方社区开源项目，与 Nexon、世纪天成及其关联方无任何隶属、授权或背书关系；文中提及的第三方产品名称仅用于说明数据格式兼容性，所有商标均归其各自权利人所有。
 > - **零版权资产原则**：本仓库不分发任何商业游戏文件、美术/音频素材、商业数值表或资源包解密密钥，也不提供客户端下载链接。请先使用内置零版权演示包（`init --demo`）跑通流程；如需正式赛道训练，请参赛者自行从官方正规渠道安装合法的经典 PC 客户端，并在本地按 [`arena/byoa/BYOA-SCHEMA.md`](./byoa/BYOA-SCHEMA.md) 准备仅含物理数据的中间包后，通过 `init --pack` / `init --client-dir --extractor` 校验接入。
 <!-- COMPATIBILITY-NOTICE:END -->
 

@@ -5,6 +5,7 @@ import { resolveAssetSrc } from "../p5/P5Primitives";
 import { COLORS, FONTS } from "../theme";
 import {
   ARENA_SHADOWS,
+  ArenaBrandText,
   ArenaDriverBadge,
   ArenaStudioBackground,
   ArenaTierPill,
@@ -330,17 +331,11 @@ export const ArenaTimeTrialPoster: React.FC<
               }}
             >
               <BrandMark size={40} />
-              <span
-                style={{
-                  fontFamily: FONTS.sans,
-                  fontWeight: 900,
-                  fontSize: 36,
-                  letterSpacing: "-0.03em",
-                  color: COLORS.ink,
-                }}
-              >
-                ReKart <span style={{ color: COLORS.cobalt }}>Arena</span>
-              </span>
+              <ArenaBrandText
+                brandName={brandName}
+                fontSize={36}
+                bilingualFontSize={32}
+              />
             </div>
 
             <div

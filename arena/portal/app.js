@@ -4210,6 +4210,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const navToggle = document.getElementById("navToggle");
   const langSwitcher = document.getElementById("langSwitcher");
   const brandLink = document.getElementById("brandLink");
+  const brandNameEl = document.getElementById("brandName");
+  const footerBrandName = document.getElementById("footerBrandName");
   const footerTagline = document.getElementById("footerTagline");
   const footerCommunity = document.getElementById("footerCommunity");
   let stopLightfield = null;
@@ -4981,6 +4983,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const descMeta = document.querySelector('meta[name="description"]');
     if (descMeta) descMeta.setAttribute("content", t.meta.description);
     if (brandLink) brandLink.setAttribute("aria-label", t.meta.brandAria);
+    if (brandNameEl) {
+      brandNameEl.innerHTML = `${esc(t.meta.brandPrefix || "")}<strong>${esc(t.meta.brandStrong || "")}</strong>${esc(t.meta.brandSuffix || "")}`;
+    }
+    if (footerBrandName) {
+      footerBrandName.textContent = t.meta.footerBrand || "ReKart Arena";
+    }
     if (navEl) {
       navEl.setAttribute("aria-label", t.meta.navAria);
       for (const route of t.routes) {

@@ -221,7 +221,7 @@ export const DEFAULT_TIME_TRIAL_BROADCAST_PROPS: ArenaTimeTrialBroadcastProps = 
   boardLabel: "单图计时",
   division: "AI",
   event: {
-    brandName: "REKART ARENA",
+    brandName: "睿卡公开赛 · REKART ARENA",
     siteUrl: "https://arena.rekart.racing",
     eyebrow: "OFFICIAL TIME TRIAL · DETERMINISTIC LOCKSTEP",
     title: "极限计时赛",
@@ -296,7 +296,7 @@ export const DEFAULT_TIME_TRIAL_BROADCAST_PROPS: ArenaTimeTrialBroadcastProps = 
 export const DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS: ArenaTimeTrialRulesOpenerProps =
   {
     locale: "zh",
-    brandName: "REKART ARENA",
+    brandName: "睿卡公开赛 · REKART ARENA",
     siteUrl: "https://arena.rekart.racing",
     format: {
       heading: "计时赛制",
@@ -305,7 +305,7 @@ export const DEFAULT_TIME_TRIAL_RULES_OPENER_PROPS: ArenaTimeTrialRulesOpenerPro
         "单车在零随机干扰的确定性物理环境中极限刷圈，以最快完赛成绩冲击六档官方段位。",
       boardBadge: "极限计时赛 · 六档官方段位",
       footerTicker:
-        "REKART ARENA ★ 8MS DETERMINISTIC LOCKSTEP ★ 7-KEY INPUTS ★ AUTO PERTURBATION TAS AUDIT ★ FULL .KSVX REPLAY",
+        "睿卡公开赛 · REKART ARENA ★ 8MS DETERMINISTIC LOCKSTEP ★ 7-KEY INPUTS ★ AUTO PERTURBATION TAS AUDIT ★ FULL .KSVX REPLAY",
       rules: [
         {
           code: "01",

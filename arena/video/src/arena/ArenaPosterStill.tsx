@@ -9,6 +9,7 @@ import {
 import { COLORS, FONTS } from "../theme";
 import {
   ARENA_SHADOWS,
+  ArenaBrandText,
   ArenaDriverBadge,
   ArenaStudioBackground,
   ArenaTierPill,
@@ -311,17 +312,11 @@ export const ArenaPosterStill: React.FC<P5RaceOpenerProps> = (rawProps) => {
               }}
             >
               <BrandMark size={44} />
-              <span
-                style={{
-                  fontFamily: FONTS.sans,
-                  fontWeight: 900,
-                  fontSize: 40,
-                  letterSpacing: "-0.03em",
-                  color: COLORS.ink,
-                }}
-              >
-                ReKart <span style={{ color: COLORS.cobalt }}>Arena</span>
-              </span>
+              <ArenaBrandText
+                brandName={brandName}
+                fontSize={40}
+                bilingualFontSize={36}
+              />
             </div>
 
             {/* Monumental Event Title */}

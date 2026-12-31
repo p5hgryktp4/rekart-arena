@@ -1255,8 +1255,8 @@ with (run_dir / "metrics.jsonl").open("a", encoding="utf-8") as f:
     const I18N = {
       zh: {
         htmlLang: "zh-CN",
-        docTitle: "ReKart Arena · 本地训练监测面板",
-        brandTitle: "ReKart Arena · 本地训练监测面板",
+        docTitle: "睿卡公开赛 · 本地训练监测面板",
+        brandTitle: "睿卡公开赛 · 本地训练监测面板",
         tabTrain: "训练监测",
         tabReplay: "3D 回放",
         monitorBadge: "仅限监测 · AI 操作训练",

@@ -702,7 +702,7 @@ export function computeOutroTimeline(props: P5BroadcastOutroProps) {
 
 export const DEFAULT_BROADCAST_OUTRO_PROPS: P5BroadcastOutroProps = {
   locale: "zh",
-  brandName: "REKART ARENA",
+  brandName: "睿卡公开赛 · REKART ARENA",
   siteUrl: "https://arena.rekart.racing",
   seasonBadge: "常驻开放赛季进行中",
   cadenceBadge: "每月末 24:00 (UTC+8) 定榜存档",
