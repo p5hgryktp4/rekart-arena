@@ -7355,6 +7355,161 @@ export function sample(frame, queries) {
   console.log(
     "  [26/26] PASS Anti-false-kill double insurance (125ms host stall recovery + genuine slow SIGKILL), worker_threads concurrency=4 0-diff isolation & Judge Anomaly alerting"
   );
+
+  // ── 27. Lossless .ksvx quaternion export (zero 6dp truncation) & TAS slope pre-GO settle T* auto-probing ──
+  {
+    const { validateTasReplayBytes } = await import("../cli/submission-spec.mjs");
+    const { encodeKsvxBinary } = await import("../../WebClient/public/play/ksvx-bin.js");
+    const { buildTrackSidecar } = await import("../../WebClient/public/engine/rekart-phys-track.js");
+    const zlibMod = await import("node:zlib");
+
+    // Build a synthetic sloped BYOA track (`fromByoaPack: true`, `groundSnapCoursePlane: true`)
+    const minX = 0, maxX = 200, minY = 0, maxY = 400;
+    const zAt = (x, y) => (y - 200) * 0.12 + (x - 100) * 0.04;
+    const verts = [
+      [minX, minY, zAt(minX, minY), 0, 0],
+      [maxX, minY, zAt(maxX, minY), 0, 0],
+      [maxX, maxY, zAt(maxX, maxY), 0, 0],
+      [minX, maxY, zAt(minX, maxY), 0, 0],
+    ];
+    const zs = verts.map((v) => v[2]);
+    const bMin = [minX, minY, Math.min(...zs) - 2];
+    const bMax = [maxX, maxY, Math.max(...zs) + 10];
+    const indices = [0, 1, 2, 0, 2, 3];
+    const raw = Buffer.alloc(44 + 204 + verts.length * 20 + indices.length * 4);
+    raw.write("KTRK", 0, "ascii");
+    raw.writeUInt32LE(2, 4);
+    raw.writeUInt32LE(1, 8);
+    raw.writeUInt32LE(4, 12);
+    raw.writeUInt32LE(2, 16);
+    for (let a = 0; a < 3; a += 1) {
+      raw.writeFloatLE(bMin[a], 20 + a * 4);
+      raw.writeFloatLE(bMax[a], 32 + a * 4);
+    }
+    let off = 44;
+    raw.write("SLOPE_TAS_0", off, 48, "ascii");
+    raw.write("slope_tas", off + 96, 96, "ascii");
+    raw.writeUInt32LE(1, off + 192);
+    raw.writeUInt32LE(4, off + 196);
+    raw.writeUInt32LE(6, off + 200);
+    off += 204;
+    for (const v of verts) {
+      for (let c = 0; c < 5; c += 1) {
+        raw.writeFloatLE(v[c], off);
+        off += 4;
+      }
+    }
+    for (const idx of indices) {
+      raw.writeUInt32LE(idx, off);
+      off += 4;
+    }
+    const deflated = zlibMod.default.deflateRawSync(raw);
+    const ktkzBuf = Buffer.alloc(8 + deflated.length);
+    ktkzBuf.write("KTKZ", 0, "ascii");
+    ktkzBuf.writeUInt32LE(raw.length, 4);
+    deflated.copy(ktkzBuf, 8);
+
+    const baseSyn = buildSyntheticArenaTrack({ trackId: "slope_tas", laps: 1 });
+    const entry = {
+      id: "slope_tas",
+      ktkz: "tracks/slope_tas.ktkz",
+      textures: null,
+      archive: null,
+      meshCount: 1,
+      vertexCount: 4,
+      triangleCount: 2,
+      collidableMeshCount: 1,
+      bounds: { min: bMin, max: bMax },
+      cMin: [minX, minY, 0],
+      cMax: [maxX, maxY, bMax[2]],
+      cGroundZ: 0,
+      mirrorX: true,
+    };
+    const sidecarBytes = buildTrackSidecar({
+      trackId: entry.id,
+      entry,
+      properties: null,
+      meshProperties: [],
+      railBlob: null,
+      playable: true,
+      isDefault: true,
+    }).bytes;
+    const slopedPose = {
+      ...baseSyn.startPose,
+      position: [0, 120, zAt(100, 320) + 1.2],
+    };
+    Object.defineProperty(slopedPose, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+    const slopedByoaTrack = {
+      ...baseSyn,
+      id: "slope_tas",
+      trackId: "slope_tas",
+      fromByoaPack: true,
+      ktkzBytes: new Uint8Array(ktkzBuf),
+      sidecarBytes,
+      transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: true },
+      startPose: slopedPose,
+    };
+
+    const timeline60 = {
+      stepDtMs: 16,
+      steps: Array.from({ length: 60 }, () => ({ dtMs: 16, mask7Bit: 1 })),
+    };
+
+    for (const [targetSettleMs, expectedTier] of [
+      [3000, "tier0-exact"],
+      [7000, "tier1-exact"],
+      [5432, "tier2-exact"],
+    ]) {
+      const generated = await runTasReplayTrack({
+        runId: `tas_settle_${targetSettleMs}`,
+        track: slopedByoaTrack,
+        racer: { racerId: "replica-tas", teamId: "replica-tas", kartId: "demo_kart" },
+        timeline: timeline60,
+        preGoSettleMs: targetSettleMs,
+        exportKsvx: true,
+      });
+      assert.strictEqual(generated.resolvedPreGoSettleMs, targetSettleMs);
+      assert.ok(generated.ksvxDoc, "runTasReplayTrack with exportKsvx:true must emit ksvxDoc");
+
+      // Verify lossless IEEE-754 quaternion export (NOT truncated to 6 decimal places!)
+      const exportedQuat = generated.ksvxDoc.cars[0].frames[0].slice(4, 8);
+      const hasFullPrecision = exportedQuat.some((q) => Math.abs(q - Number(q.toFixed(6))) > 1e-12);
+      assert.strictEqual(
+        hasFullPrecision,
+        true,
+        `Judge .ksvx export must preserve full IEEE-754 quaternion precision (got ${JSON.stringify(exportedQuat)})`
+      );
+
+      // Round-trip through binary KXB1 -> validateTasReplayBytes -> runTasReplayTrack with auto T* probe!
+      const kxb1Bytes = encodeKsvxBinary(generated.ksvxDoc);
+      const validated = validateTasReplayBytes(kxb1Bytes, `slope_${targetSettleMs}.ksvx`);
+      assert.strictEqual(validated.ok, true, `validateTasReplayBytes failed: ${validated.errors.join("; ")}`);
+      assert.deepStrictEqual(validated.refGoQuatWxyz, exportedQuat);
+      assert.strictEqual(validated.refGoQuatMirrored, true);
+
+      const replayed = await runTasReplayTrack({
+        runId: `tas_replayed_${targetSettleMs}`,
+        track: slopedByoaTrack,
+        racer: { racerId: "replica-tas", teamId: "replica-tas", kartId: "demo_kart" },
+        timeline: validated.timeline,
+        exportKsvx: true,
+      });
+      assert.strictEqual(replayed.resolvedPreGoSettleMs, targetSettleMs);
+      assert.strictEqual(replayed.settleProbeTier, expectedTier);
+      assert.deepStrictEqual(
+        replayed.ksvxDoc.cars[0].frames,
+        generated.ksvxDoc.cars[0].frames,
+        `0-ULP frame-by-frame trajectory parity required for auto-probed T*=${targetSettleMs}ms`
+      );
+    }
+  }
+  console.log(
+    "  [27/27] PASS Lossless IEEE-754 .ksvx quaternion export (0-ULP KXB1 round-trip) & TAS slope pre-GO T* auto-probing (3000/7000/5432ms)"
+  );
 }
 
 main().catch((err) => {

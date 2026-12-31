@@ -25,9 +25,12 @@ import { Worker as NodeWorker, isMainThread, parentPort, workerData } from "node
 import {
   ARENA_CONTROL_BITS,
   ARENA_DEFAULT_DECISION_STEP_DT_MS,
+  ARENA_DEFAULT_PRE_GO_SETTLE_MS,
   ARENA_ENGINE_IDS,
   ARENA_PHYSICS_STEP_DT_MS,
+  ARENA_PUBLIC_FRAME_SCHEMA,
   ARENA_STEP_DT_MS,
+  ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
   arenaDurationMsToSteps,
   assertSameEngineLeaderboard,
   assertSupportedArenaEngineId,
@@ -36,6 +39,8 @@ import {
   createArenaEngine,
   isValidArenaModelStepDtMs,
   normalizeArenaModelStepDtMs,
+  probeStandingGoSettleMs,
+  quatNormalizeWxyz,
   resolveArenaCarResetOptions,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
@@ -598,6 +603,20 @@ function packCarVisualStateWord(rawSnapshot, frame, includeDraft = false) {
   return 0;
 }
 
+function extractLosslessFrameQuat(f) {
+  const q = f && Array.isArray(f.orientation) && f.orientation.length >= 4 ? f.orientation : null;
+  if (!q) return [1, 0, 0, 0];
+  const w = Number(q[0]) || 0;
+  const x = Number(q[1]) || 0;
+  const y = Number(q[2]) || 0;
+  const z = Number(q[3]) || 0;
+  if (f && f.schema === ARENA_PUBLIC_FRAME_SCHEMA) {
+    const nz = (v) => (v === 0 ? 0 : v);
+    return [nz(w), nz(x), nz(y), nz(z)];
+  }
+  return quatNormalizeWxyz([w, x, y, z]);
+}
+
 /**
  * Build a validated, TEE-egress-sanitized canonical `ksvx/v1.0` document from
  * recorded judge car states (`PublicFrameState v2` + 7-bit control masks).
@@ -703,7 +722,7 @@ export function buildKsvxDocFromCarStates({
       prevT = tMs;
 
       const pos = Array.isArray(f.position) ? f.position : [0, 0, 0];
-      const quat = normalizeUnitQuat(f.orientation);
+      const quat = extractLosslessFrameQuat(f);
       const vel = Array.isArray(f.velocity) ? f.velocity : [0, 0, 0];
       const speedKmh = Number.isFinite(Number(f.speedKmh))
         ? Math.max(0, Number(f.speedKmh))
@@ -716,10 +735,10 @@ export function buildKsvxDocFromCarStates({
         roundNum(pos[0], 5),
         roundNum(pos[1], 5),
         roundNum(pos[2], 5),
-        roundNum(quat[0], 6),
-        roundNum(quat[1], 6),
-        roundNum(quat[2], 6),
-        roundNum(quat[3], 6),
+        quat[0],
+        quat[1],
+        quat[2],
+        quat[3],
         roundNum(vel[0], 4),
         roundNum(vel[1], 4),
         roundNum(vel[2], 4),
@@ -1022,6 +1041,8 @@ async function createConfiguredCarEngine({
   kartId = null,
   dualBoostAuto = null,
   standingStart = true,
+  preGoSettleMs = undefined,
+  refGoQuatWxyz = null,
   stepDtMs = ARENA_STEP_DT_MS,
   kartsimPath = null,
   kartsimModule = null,
@@ -1060,6 +1081,7 @@ async function createConfiguredCarEngine({
       kartMeta: null,
       vehicleSpec: engine.vehicleSpec || buildReadOnlyVehicleSpec(resolvedKart.id || "demo_kart", resolvedKart, null),
       resolvedStartPose,
+      settleProbe: null,
     };
   }
 
@@ -1174,13 +1196,32 @@ async function createConfiguredCarEngine({
     }
   }
 
-  const resetOpts = resolveArenaCarResetOptions({
-    engineId: ARENA_ENGINE_IDS.PRIMARY,
-    startPose: activeStartPose,
-    fromByoaPack: Boolean(track.fromByoaPack),
-    standingStart,
-  });
-  const initialFrame = engine.reset(resetOpts);
+  let initialFrame;
+  let settleProbe = null;
+  if (
+    standingStart &&
+    Boolean(track.fromByoaPack) &&
+    (preGoSettleMs === undefined || preGoSettleMs === null) &&
+    Array.isArray(refGoQuatWxyz) &&
+    refGoQuatWxyz.length >= 4
+  ) {
+    settleProbe = probeStandingGoSettleMs({
+      engine,
+      startPose: activeStartPose,
+      seedStartLine: true,
+      refGoQuatWxyz,
+    });
+    initialFrame = settleProbe.initialFrame;
+  } else {
+    const resetOpts = resolveArenaCarResetOptions({
+      engineId: ARENA_ENGINE_IDS.PRIMARY,
+      startPose: activeStartPose,
+      fromByoaPack: Boolean(track.fromByoaPack),
+      standingStart,
+      preGoSettleMs,
+    });
+    initialFrame = engine.reset(resetOpts);
+  }
   if (mp) {
     resetDraftState(mp);
   }
@@ -1197,6 +1238,7 @@ async function createConfiguredCarEngine({
     kartMeta,
     vehicleSpec,
     resolvedStartPose: activeStartPose,
+    settleProbe,
   };
 }
 
@@ -2694,6 +2736,9 @@ export async function runTasReplayTrack({
   racer = { racerId: "tas_racer", teamId: "tas_team" },
   timeline,
   dualBoostAuto = null,
+  preGoSettleMs = undefined,
+  refGoQuatWxyz = undefined,
+  refGoQuatMirrored = undefined,
   kart = null,
   kartsimPath = null,
   kartsimModule = null,
@@ -2730,7 +2775,28 @@ export async function runTasReplayTrack({
     Number.isInteger(timeline.stepDtMs) && timeline.stepDtMs > 0
       ? timeline.stepDtMs
       : (Number.isInteger(timeline.minStepDtMs) && timeline.minStepDtMs > 0 ? timeline.minStepDtMs : ARENA_STEP_DT_MS);
-  const { engine, initialFrame, rawSnapshot, engineSha256 } = await createConfiguredCarEngine({
+  const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
+  const rawRefQuat =
+    refGoQuatWxyz !== undefined
+      ? refGoQuatWxyz
+      : (timeline && Array.isArray(timeline.refGoQuatWxyz) ? timeline.refGoQuatWxyz : null);
+  const isRefMirrored =
+    refGoQuatMirrored !== undefined
+      ? Boolean(refGoQuatMirrored)
+      : Boolean(timeline && timeline.refGoQuatMirrored);
+  const alignedRefQuat =
+    Array.isArray(rawRefQuat) && rawRefQuat.length >= 4
+      ? mirrorOrientationQuat(rawRefQuat, isRefMirrored !== hasMirrorX)
+      : null;
+
+  const {
+    engine,
+    initialFrame,
+    rawSnapshot,
+    engineSha256,
+    resolvedStartPose,
+    settleProbe,
+  } = await createConfiguredCarEngine({
     engineId,
     track,
     slotIndex: 0,
@@ -2740,110 +2806,182 @@ export async function runTasReplayTrack({
     kartId: racer.kartId || (racer.kart && racer.kart.id) || (kart && kart.id) || null,
     dualBoostAuto: typeof dualBoostAuto === "boolean" ? dualBoostAuto : (typeof racer.dualBoostAuto === "boolean" ? racer.dualBoostAuto : null),
     standingStart: true,
+    preGoSettleMs,
+    refGoQuatWxyz: alignedRefQuat,
     stepDtMs: initStepDtMs,
     kartsimPath,
     kartsimModule,
   });
 
   try {
-    const initialNormalized = { ...initialFrame, timeMs: 0 };
     const recordFrames = Boolean(exportKsv || exportKsvx);
-    const frames = recordFrames ? [initialNormalized] : null;
-    const webVisualStates = exportKsvx
-      ? [packCarVisualStateWord(rawSnapshot, initialNormalized, false)]
-      : null;
-    const masks = recordFrames ? [0] : null;
-    const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
-    const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
-    let sv = 0;
-    let lastPos = initialNormalized.position.slice();
-    let distanceMeters = 0;
-    let simTimeMs = 0;
-    let finished = false;
-    let finishTimeMs = null;
-    let finalLap = Number(initialNormalized.lap) || 0;
-    let stepsExecuted = 0;
-    let reason = null;
     const t0 = performance.now();
+    const effectiveTasStandingStart =
+      engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(track && track.fromByoaPack);
 
-    for (let i = 0; i < steps.length; i += 1) {
-      const st = steps[i];
-      const dt = Number(st.dtMs);
-      if (!Number.isInteger(dt) || dt < ARENA_LIMITS.TAS_MIN_STEP_DT_MS || dt > ARENA_LIMITS.TAS_MAX_STEP_DT_MS) {
-        reason = "TAS_INVALID_STEP_DT";
-        break;
-      }
-      if (simTimeMs + dt > ARENA_LIMITS.TAS_MAX_DURATION_MS) {
-        reason = "TAS_DURATION_EXCEEDED";
-        break;
-      }
-      const mask = (Number(st.mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
-      let nextFrame;
-      if (Array.isArray(st.actionEvents)) {
-        if (st.actionEvents.length > ARENA_LIMITS.TAS_MAX_EVENTS_PER_STEP) {
-          reason = "TAS_ACTION_EVENTS_EXCEEDED";
+    const runRolloutAttempt = (attemptInitialFrame, attemptRawSnapshot) => {
+      const initialNormalized = { ...attemptInitialFrame, timeMs: 0 };
+      const attemptFrames = recordFrames ? [initialNormalized] : null;
+      const attemptVisualStates = exportKsvx
+        ? [packCarVisualStateWord(attemptRawSnapshot, initialNormalized, false)]
+        : null;
+      const attemptMasks = recordFrames ? [0] : null;
+      const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
+      let sv = 0;
+      let lastPos = initialNormalized.position.slice();
+      let distM = 0;
+      let simMs = 0;
+      let fin = false;
+      let finMs = null;
+      let finLap = Number(initialNormalized.lap) || 0;
+      let stepsExec = 0;
+      let abortReason = null;
+
+      for (let i = 0; i < steps.length; i += 1) {
+        const st = steps[i];
+        const dt = Number(st.dtMs);
+        if (!Number.isInteger(dt) || dt < ARENA_LIMITS.TAS_MIN_STEP_DT_MS || dt > ARENA_LIMITS.TAS_MAX_STEP_DT_MS) {
+          abortReason = "TAS_INVALID_STEP_DT";
           break;
         }
-        for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
-          const ev = st.actionEvents[eIdx];
-          const d = Boolean(ev.down);
-          switch (ev.action) {
-            case 0: ks.left = d; sv = d ? 1 : (ks.right ? -1 : 0); break;
-            case 1: ks.right = d; sv = d ? -1 : (ks.left ? 1 : 0); break;
-            case 2: ks.up = d; break;
-            case 3: ks.down = d; break;
-            case 4: ks.shift = d; break;
-            case 5: ks.ctrl = d; break;
-            case 8: ks.exceed = d; break;
-            default: break;
+        if (simMs + dt > ARENA_LIMITS.TAS_MAX_DURATION_MS) {
+          abortReason = "TAS_DURATION_EXCEEDED";
+          break;
+        }
+        const mask = (Number(st.mask7Bit) | 0) & ARENA_CONTROL_BITS.MASK;
+        let nextFrame;
+        if (Array.isArray(st.actionEvents)) {
+          if (st.actionEvents.length > ARENA_LIMITS.TAS_MAX_EVENTS_PER_STEP) {
+            abortReason = "TAS_ACTION_EVENTS_EXCEEDED";
+            break;
           }
+          for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
+            const ev = st.actionEvents[eIdx];
+            const d = Boolean(ev.down);
+            switch (ev.action) {
+              case 0: ks.left = d; sv = d ? 1 : (ks.right ? -1 : 0); break;
+              case 1: ks.right = d; sv = d ? -1 : (ks.left ? 1 : 0); break;
+              case 2: ks.up = d; break;
+              case 3: ks.down = d; break;
+              case 4: ks.shift = d; break;
+              case 5: ks.ctrl = d; break;
+              case 8: ks.exceed = d; break;
+              default: break;
+            }
+          }
+          const stepSteer = hasMirrorX ? -sv : sv;
+          nextFrame = engine.step(dt, mask, {
+            actionEvents: st.actionEvents,
+            steer: stepSteer,
+          });
+        } else {
+          nextFrame = engine.step(dt, mask);
         }
-        const stepSteer = hasMirrorX ? -sv : sv;
-        nextFrame = engine.step(dt, mask, {
-          actionEvents: st.actionEvents,
-          steer: stepSteer,
-        });
-      } else {
-        nextFrame = engine.step(dt, mask);
-      }
-      simTimeMs += dt;
-      stepsExecuted += 1;
+        simMs += dt;
+        stepsExec += 1;
 
-      const dx = nextFrame.position[0] - lastPos[0];
-      const dy = nextFrame.position[1] - lastPos[1];
-      const dz = nextFrame.position[2] - lastPos[2];
-      distanceMeters += Math.hypot(dx, dy, dz);
-      lastPos = nextFrame.position.slice();
-      finalLap = Number(nextFrame.lap) || finalLap;
+        const dx = nextFrame.position[0] - lastPos[0];
+        const dy = nextFrame.position[1] - lastPos[1];
+        const dz = nextFrame.position[2] - lastPos[2];
+        distM += Math.hypot(dx, dy, dz);
+        lastPos = nextFrame.position.slice();
+        finLap = Number(nextFrame.lap) || finLap;
 
-      if (recordFrames) {
-        const stampedTasFrame = { ...nextFrame, timeMs: simTimeMs };
-        frames.push(stampedTasFrame);
-        if (webVisualStates) {
-          const snap =
-            engine.backend && typeof engine.backend.snapshot === "function"
-              ? engine.backend.snapshot()
-              : null;
-          webVisualStates.push(packCarVisualStateWord(snap, stampedTasFrame, false));
+        if (recordFrames) {
+          const stampedTasFrame = { ...nextFrame, timeMs: simMs };
+          attemptFrames.push(stampedTasFrame);
+          if (attemptVisualStates) {
+            const snap =
+              engine.backend && typeof engine.backend.snapshot === "function"
+                ? engine.backend.snapshot()
+                : null;
+            attemptVisualStates.push(packCarVisualStateWord(snap, stampedTasFrame, false));
+          }
+          attemptMasks.push(mask);
         }
-        masks.push(mask);
+
+        if (checkCarFinished(nextFrame, distM, track)) {
+          fin = true;
+          finMs = simMs;
+          break;
+        }
+
+        if ((i & 511) === 511 && performance.now() - t0 > maxEvalWallMs) {
+          abortReason = "TAS_WALL_TIMEOUT";
+          break;
+        }
       }
 
-      if (checkCarFinished(nextFrame, distanceMeters, track)) {
-        finished = true;
-        finishTimeMs = simTimeMs;
-        break;
-      }
+      return {
+        frames: attemptFrames,
+        webVisualStates: attemptVisualStates,
+        masks: attemptMasks,
+        distanceMeters: distM,
+        simTimeMs: simMs,
+        finished: fin,
+        finishTimeMs: finMs,
+        finalLap: finLap,
+        stepsExecuted: stepsExec,
+        reason: abortReason,
+      };
+    };
 
-      if ((i & 511) === 511 && performance.now() - t0 > maxEvalWallMs) {
-        reason = "TAS_WALL_TIMEOUT";
-        break;
+    let resolvedPreGoSettleMs =
+      preGoSettleMs !== undefined && preGoSettleMs !== null
+        ? preGoSettleMs
+        : (settleProbe ? settleProbe.preGoSettleMs : ARENA_DEFAULT_PRE_GO_SETTLE_MS);
+    let settleProbeTier = settleProbe ? settleProbe.tier : (preGoSettleMs !== undefined ? "explicit" : "default");
+
+    let activeAttempt = runRolloutAttempt(initialFrame, rawSnapshot);
+
+    // Fallback for hand-crafted pure-input `.ksvx` tapes whose `frames[0]` omitted a real settled
+    // quaternion (e.g. identity placeholder `[1, 0, 0, 0]`): if the default 3000 ms run DNFs on a
+    // non-flat grid, retry once at the 7000 ms single-player Time Attack benchmark.
+    if (
+      !activeAttempt.finished &&
+      !activeAttempt.reason &&
+      effectiveTasStandingStart &&
+      (preGoSettleMs === undefined || preGoSettleMs === null) &&
+      (!settleProbe || (!settleProbe.matched && settleProbe.tier !== "tier0-flat")) &&
+      performance.now() - t0 <= maxEvalWallMs * 0.5
+    ) {
+      const retryFrame0 = engine.reset(
+        resolveArenaCarResetOptions({
+          engineId,
+          startPose: resolvedStartPose,
+          fromByoaPack: true,
+          standingStart: true,
+          preGoSettleMs: ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
+        })
+      );
+      const retrySnap0 =
+        engine.backend && typeof engine.backend.snapshot === "function"
+          ? engine.backend.snapshot()
+          : null;
+      const retryAttempt = runRolloutAttempt(retryFrame0, retrySnap0);
+      if (retryAttempt.finished || retryAttempt.distanceMeters > activeAttempt.distanceMeters) {
+        activeAttempt = retryAttempt;
+        resolvedPreGoSettleMs = ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
+        settleProbeTier = "dnf-fallback-7000";
+      } else if (exportKsvx && activeAttempt.finished) {
+        // Unreachable since !activeAttempt.finished, keeping engine state consistent when needed.
       }
     }
 
+    const {
+      frames,
+      webVisualStates,
+      masks,
+      distanceMeters,
+      simTimeMs,
+      finished,
+      finishTimeMs,
+      finalLap,
+      stepsExecuted,
+      reason,
+    } = activeAttempt;
+
     let ksvBytes = null;
-    const effectiveTasStandingStart =
-      engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(track && track.fromByoaPack);
     const resolvedTasKartId = String(racer.kartId || (kart && kart.id) || "demo_kart");
     const tasAppearance = resolveArenaTeamAppearance(
       {
@@ -2936,6 +3074,8 @@ export async function runTasReplayTrack({
       simTimeMs,
       evalWallMs: Number((performance.now() - t0).toFixed(2)),
       engineSha256,
+      resolvedPreGoSettleMs,
+      settleProbeTier,
       ksvBytes,
       ksvxDoc,
       reason: finished ? null : (reason || "DNF"),

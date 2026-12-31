@@ -1942,8 +1942,274 @@ export async function createSession() {
   );
   fairyEngine.dispose();
 
+  // 15. Sloped start-grid pre-GO settle auto-probe (`probeStandingGoSettleMs` / `probeStandingGoSettleMsAsync`),
+  //     fail-closed `[2000, 10000]` ms bounds, strict `=== 0` (`0-ULP`) quaternion matching across
+  //     `PublicFrameState` float64 + raw WASM float32 + antipodal `-q`, and `obstacleClock === 3000 ms` decoupling.
+  {
+    const buildSlopedTrack = (slopeY = 0.14, slopeX = 0.05) => {
+      const minX = 0, maxX = 200, minY = 0, maxY = 400;
+      const zAt = (x, y) => (y - 200) * slopeY + (x - 100) * slopeX;
+      const vertices = [
+        [minX, minY, zAt(minX, minY), 0, 0],
+        [maxX, minY, zAt(maxX, minY), 0, 0],
+        [maxX, maxY, zAt(maxX, maxY), 0, 0],
+        [minX, maxY, zAt(minX, maxY), 0, 0],
+      ];
+      const zs = vertices.map((v) => v[2]);
+      const minZ = Math.min(...zs) - 2;
+      const maxZ = Math.max(...zs) + 10;
+      const indices = [0, 1, 2, 0, 2, 3];
+      const bytes = 44 + 204 + vertices.length * 20 + indices.length * 4;
+      const raw = Buffer.alloc(bytes);
+      raw.write("KTRK", 0, "ascii");
+      raw.writeUInt32LE(2, 4);
+      raw.writeUInt32LE(1, 8);
+      raw.writeUInt32LE(4, 12);
+      raw.writeUInt32LE(2, 16);
+      const bMin = [minX, minY, minZ];
+      const bMax = [maxX, maxY, maxZ];
+      for (let axis = 0; axis < 3; axis += 1) {
+        raw.writeFloatLE(bMin[axis], 20 + axis * 4);
+        raw.writeFloatLE(bMax[axis], 32 + axis * 4);
+      }
+      let off = 44;
+      raw.write("ARENA_SLOPE_0", off, 48, "ascii");
+      raw.write("arena_slope", off + 96, 96, "ascii");
+      raw.writeUInt32LE(1, off + 192);
+      raw.writeUInt32LE(4, off + 196);
+      raw.writeUInt32LE(6, off + 200);
+      off += 204;
+      for (const v of vertices) {
+        for (let c = 0; c < 5; c += 1) {
+          raw.writeFloatLE(v[c], off);
+          off += 4;
+        }
+      }
+      for (const idx of indices) {
+        raw.writeUInt32LE(idx, off);
+        off += 4;
+      }
+      const entry = {
+        id: "arena_slope",
+        ktkz: "tracks/arena_slope.ktkz",
+        textures: null,
+        archive: null,
+        meshCount: 1,
+        vertexCount: 4,
+        triangleCount: 2,
+        collidableMeshCount: 1,
+        bounds: { min: bMin, max: bMax },
+        cMin: [minX, minY, 0],
+        cMax: [maxX, maxY, maxZ],
+        cGroundZ: 0,
+        mirrorX: false,
+      };
+      const sidecarBytes = trackCodec.buildTrackSidecar({
+        trackId: entry.id,
+        entry,
+        properties: null,
+        meshProperties: [],
+        railBlob: null,
+        playable: true,
+        isDefault: true,
+      }).bytes;
+      return { ktkzBytes: wrapKtkz(raw), sidecarBytes };
+    };
+
+    const sloped = buildSlopedTrack();
+    const animatedObs = {
+      version: 1,
+      staticMeshIndices: [0],
+      geometries: [
+        {
+          positions: [130, 250, 0, 140, 250, 0, 135, 250, 5],
+          indices: [0, 1, 2],
+        },
+      ],
+      obstacles: [
+        {
+          name: "anim_gate",
+          animated: true,
+          root: {
+            kind: "mesh",
+            name: "anim_gate_mesh",
+            geoId: 0,
+            collidable: true,
+            visible: true,
+            transform: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+            anim: {
+              startMs: 0,
+              endMs: 5000,
+              cycleType: 0,
+              trans: {
+                kind: 1,
+                startMs: 0,
+                endMs: 5000,
+                keys: [0, 0, 0, 0, 5000, 0, 0, 10],
+              },
+            },
+          },
+        },
+      ],
+    };
+    const slopedPose = {
+      position: [0, 50, 12],
+      orientation: [1, 0, 0, 0],
+      velocity: [0, 0, 0],
+      right: [1, 0, 0],
+      up: [0, 0, 1],
+      forward: [0, -1, 0],
+      bodyToWorld: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    };
+    Object.defineProperty(slopedPose, "groundSnapCoursePlane", {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+
+    const slopeEng = await arenaMod.createArenaEngine({
+      engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+      engineSha256: wasmSha,
+      backendContext: {
+        purpose: "product",
+        wasmBytes,
+        sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+        expected: { sha256: wasmSha },
+        kart: {
+          id: "demo_kart",
+          core: demoKart.core,
+          runtime: demoKart.runtime,
+          geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+        },
+        track: {
+          id: "arena_slope",
+          ktkzBytes: sloped.ktkzBytes,
+          sidecarBytes: sloped.sidecarBytes,
+          obsData: animatedObs,
+          transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+          startPose: slopedPose,
+        },
+        query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+        ground: { enabled: true },
+        race: { lapCount: 2 },
+      },
+    });
+    await slopeEng.init();
+
+    // Bounds validation fail-closed checks
+    assert.throws(
+      () => slopeEng.reset({ standingGoTemplate: true, preGoSettleMs: 1999 }),
+      /preGoSettleMs/
+    );
+    assert.throws(
+      () => slopeEng.reset({ standingGoTemplate: true, preGoSettleMs: 10001 }),
+      /preGoSettleMs/
+    );
+    assert.throws(
+      () => slopeEng.reset({ standingGoTemplate: true, preGoSettleMs: 3000.5 }),
+      /preGoSettleMs/
+    );
+    assert.throws(
+      () => slopeEng.backend.reset({ immediateRelease: true, preGoSettleMs: 3000 }),
+      /preGoSettleMs/
+    );
+
+    // Sample reference GO quaternions across Tier 0 (3000), Tier 1 (7000), Tier 2 even (5432), Tier 2 odd (5433)
+    const sampleSettle = (ms) => {
+      const pub = slopeEng.reset({ startPose: slopedPose, standingGoTemplate: true, seedStartLine: true, preGoSettleMs: ms });
+      const rawOri = slopeEng.backend.snapshot().orientation.slice();
+      const obsSnap = slopeEng.getDynamicWorld({ includeObstacleTriangles: true });
+      return { pub, rawOri, obsSnap };
+    };
+    const s3000 = sampleSettle(3000);
+    const s7000 = sampleSettle(7000);
+    const s5432 = sampleSettle(5432);
+    const s5433 = sampleSettle(5433);
+
+    // Obstacle clock at GO must remain strictly identical (3000 ms) regardless of preGoSettleMs!
+    assert.deepStrictEqual(
+      s7000.obsSnap,
+      s3000.obsSnap,
+      "dynamic obstacle transform at GO must stay locked to 3000 ms phase when preGoSettleMs = 7000"
+    );
+    assert.deepStrictEqual(
+      s5432.obsSnap,
+      s3000.obsSnap,
+      "dynamic obstacle transform at GO must stay locked to 3000 ms phase when preGoSettleMs = 5432"
+    );
+
+    // Both PublicFrameState float64 orientation, antipodal -q, and raw WASM float32 orientation must yield strict === 0
+    assert.strictEqual(arenaMod.computeSettleQuatChordError(s7000.rawOri, s7000.pub.orientation), 0);
+    assert.strictEqual(
+      arenaMod.computeSettleQuatChordError(
+        s7000.rawOri,
+        s7000.pub.orientation.map((v) => -v)
+      ),
+      0
+    );
+    assert.strictEqual(arenaMod.computeSettleQuatChordError(s7000.rawOri, s7000.rawOri), 0);
+
+    // Sync probe across Tier 0, Tier 1, Tier 2 even, Tier 2 odd
+    const p0 = arenaMod.probeStandingGoSettleMs({
+      engine: slopeEng,
+      startPose: slopedPose,
+      seedStartLine: true,
+      refGoQuatWxyz: s3000.pub.orientation,
+    });
+    assert.strictEqual(p0.preGoSettleMs, 3000);
+    assert.strictEqual(p0.tier, "tier0-exact");
+    assert.strictEqual(p0.chordErr, 0);
+    assert.strictEqual(p0.matched, true);
+
+    const p1 = arenaMod.probeStandingGoSettleMs({
+      engine: slopeEng,
+      startPose: slopedPose,
+      seedStartLine: true,
+      refGoQuatWxyz: s7000.pub.orientation.map((v) => -v),
+    });
+    assert.strictEqual(p1.preGoSettleMs, 7000);
+    assert.strictEqual(p1.tier, "tier1-exact");
+    assert.strictEqual(p1.chordErr, 0);
+    assert.strictEqual(p1.matched, true);
+    assert.deepStrictEqual(p1.initialFrame.orientation, s7000.pub.orientation);
+
+    const p2Even = arenaMod.probeStandingGoSettleMs({
+      engine: slopeEng,
+      startPose: slopedPose,
+      seedStartLine: true,
+      refGoQuatWxyz: s5432.rawOri,
+    });
+    assert.strictEqual(p2Even.chordErr, 0);
+    assert.strictEqual(p2Even.matched, true);
+    assert.deepStrictEqual(p2Even.initialFrame.orientation, s5432.pub.orientation);
+
+    const p2Odd = await arenaMod.probeStandingGoSettleMsAsync({
+      engine: slopeEng,
+      startPose: slopedPose,
+      seedStartLine: true,
+      refGoQuatWxyz: s5433.pub.orientation,
+      yieldBudgetMs: 1,
+    });
+    assert.strictEqual(p2Odd.chordErr, 0);
+    assert.strictEqual(p2Odd.matched, true);
+    assert.deepStrictEqual(p2Odd.initialFrame.orientation, s5433.pub.orientation);
+
+    // Unmatched placeholder identity quaternion [1, 0, 0, 0] on a steep slope must reject cleanly to 3000 ms
+    const pPlaceholder = arenaMod.probeStandingGoSettleMs({
+      engine: slopeEng,
+      startPose: slopedPose,
+      seedStartLine: true,
+      refGoQuatWxyz: [1, 0, 0, 0],
+    });
+    assert.strictEqual(pPlaceholder.preGoSettleMs, 3000);
+    assert.strictEqual(pPlaceholder.matched, false);
+    assert.deepStrictEqual(pPlaceholder.initialFrame.orientation, s3000.pub.orientation);
+
+    slopeEng.dispose();
+  }
+
   console.log(
-    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext/fairy + wiring diagnostics + t_{i-1} obstacle clock + standing-GO startBoost + Charger fc8=1.8 HUD parity + queries + rail/obstacles, separate leaderboards)"
+    "PASS test-arena-engine-adapter (Z-up<->Y-up bijection, BYOA translation, KartSim BYOE, live rekart_phys WASM + fast-step 0-ULP parity + auto-grant + respawn lock + warpnext/fairy + wiring diagnostics + t_{i-1} obstacle clock + standing-GO startBoost + slope T* settle auto-probe + Charger fc8=1.8 HUD parity + queries + rail/obstacles, separate leaderboards)"
   );
 }
 

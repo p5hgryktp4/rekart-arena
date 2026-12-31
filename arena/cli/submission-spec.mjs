@@ -1324,6 +1324,8 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
       kartId: null,
       dualBoostAuto: null,
       coordinateFrame: null,
+      refGoQuatWxyz: null,
+      refGoQuatMirrored: false,
       timeline: null,
       timingSummary: null,
     };
@@ -1342,6 +1344,8 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
       kartId: null,
       dualBoostAuto: null,
       coordinateFrame: null,
+      refGoQuatWxyz: null,
+      refGoQuatMirrored: false,
       timeline: null,
       timingSummary: null,
     };
@@ -1365,6 +1369,8 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
       kartId: (car && car.kartId) || null,
       dualBoostAuto: null,
       coordinateFrame: doc.coordinateFrame || null,
+      refGoQuatWxyz: null,
+      refGoQuatMirrored: false,
       timeline: null,
       timingSummary: null,
     };
@@ -1482,6 +1488,25 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
   const dualBoostAuto =
     doc.meta && typeof doc.meta.dualBoostAuto === "boolean" ? doc.meta.dualBoostAuto : null;
 
+  let refGoQuatWxyz = null;
+  const f0 = Array.isArray(car.frames[0]) ? car.frames[0] : null;
+  if (f0 && f0.length >= 8) {
+    const qw = Number(f0[4]);
+    const qx = Number(f0[5]);
+    const qy = Number(f0[6]);
+    const qz = Number(f0[7]);
+    if (Number.isFinite(qw) && Number.isFinite(qx) && Number.isFinite(qy) && Number.isFinite(qz)) {
+      const qLen = Math.hypot(qw, qx, qy, qz);
+      if (Number.isFinite(qLen) && qLen >= 0.5 && qLen <= 1.5) {
+        const nz = (v) => (v === 0 ? 0 : v);
+        refGoQuatWxyz = [nz(qw), nz(qx), nz(qy), nz(qz)];
+      }
+    }
+  }
+  const refGoQuatMirrored = Boolean(
+    doc.coordinateFrame === "web-mirrored" && (!doc.transform || doc.transform.mirrorX !== false)
+  );
+
   return {
     ok: errors.length === 0,
     errors,
@@ -1490,8 +1515,11 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
     kartId: car.kartId || null,
     dualBoostAuto,
     coordinateFrame: doc.coordinateFrame || null,
+    refGoQuatWxyz,
+    refGoQuatMirrored,
     timeline: {
       ...timingSummary,
+      ...(refGoQuatWxyz ? { refGoQuatWxyz, refGoQuatMirrored } : {}),
       steps: sanitizedSteps,
     },
     timingSummary,

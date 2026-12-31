@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import {
   ARENA_CONTROL_BITS,
   ARENA_DEFAULT_DECISION_STEP_DT_MS,
+  ARENA_DEFAULT_PRE_GO_SETTLE_MS,
   ARENA_ENGINE_IDS,
   ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
@@ -45,9 +46,11 @@ import {
   computeArenaDecisionStride,
   createArenaEngine,
   normalizeArenaModelStepDtMs,
+  probeStandingGoSettleMs,
   resolveArenaCarResetOptions,
   resolveArenaLeaderboardId,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
+import { mirrorOrientationQuat } from "../../WebClient/public/engine/coord-frame.js";
 
 export const DEFAULT_VERIFY_DURATION_MS = 2048; // ~2.0 s smoke rollout at default 16 ms decision interval (128 model decisions)
 export const DEFAULT_VERIFY_STEPS = arenaDurationMsToSteps(DEFAULT_VERIFY_DURATION_MS, ARENA_DEFAULT_DECISION_STEP_DT_MS);
@@ -1555,12 +1558,34 @@ export async function verifySubmission(targetPath, opts = {}) {
       const { engine, startPose, trackFromPack } = engineBundle;
       engineHandle = engine;
 
+      const hasMirrorX = Boolean(engineBundle.transform && engineBundle.transform.mirrorX);
+      let resolvedPreGoSettleMs = ARENA_DEFAULT_PRE_GO_SETTLE_MS;
+      if (
+        norm.engineId === ARENA_ENGINE_IDS.PRIMARY &&
+        trackFromPack &&
+        Array.isArray(primaryTas.refGoQuatWxyz) &&
+        primaryTas.refGoQuatWxyz.length >= 4
+      ) {
+        const alignedRefQuat = mirrorOrientationQuat(
+          primaryTas.refGoQuatWxyz,
+          Boolean(primaryTas.refGoQuatMirrored) !== hasMirrorX
+        );
+        const probeRes = probeStandingGoSettleMs({
+          engine,
+          startPose,
+          seedStartLine: true,
+          refGoQuatWxyz: alignedRefQuat,
+        });
+        resolvedPreGoSettleMs = probeRes.preGoSettleMs;
+      }
+
       const executeTasPass = (passLimitSteps) => {
         const resetOpts = resolveArenaCarResetOptions({
           engineId: norm.engineId,
           startPose,
           fromByoaPack: trackFromPack,
           standingStart: true,
+          preGoSettleMs: resolvedPreGoSettleMs,
         });
         let frame = engine.reset(resetOpts);
         const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
@@ -1570,7 +1595,6 @@ export async function verifySubmission(targetPath, opts = {}) {
         let finished = false;
         const t0 = performance.now();
         const traceHashes = [];
-        const hasMirrorX = Boolean(engineBundle.transform && engineBundle.transform.mirrorX);
 
         for (let i = 0; i < passLimitSteps; i += 1) {
           const st = allSteps[i];

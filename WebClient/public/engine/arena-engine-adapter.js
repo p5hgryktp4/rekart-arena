@@ -36,6 +36,17 @@ export const ARENA_MAX_MODEL_STEP_DT_MS = 496;
 export const ARENA_STEP_DT_MS = ARENA_DEFAULT_DECISION_STEP_DT_MS;
 /** Official obstacle animation elapsed time at GO after the 3000 ms "3-2-1" countdown. */
 export const ARENA_STANDING_GO_OBSTACLE_CLOCK_MS = 3000;
+/** Default standing-start pre-GO physics settle duration (3000 ms "3-2-1" countdown). */
+export const ARENA_DEFAULT_PRE_GO_SETTLE_MS = 3000;
+/** Official single-player Time Attack stage pre-GO settle benchmark (7000 ms = 4000 ms intro + 3000 ms countdown). */
+export const ARENA_TA_IDEAL_PRE_GO_SETTLE_MS = 7000;
+/** Allowed pre-GO slope settle auto-probe window bounds (integer milliseconds). */
+export const ARENA_MIN_PRE_GO_SETTLE_MS = 2000;
+export const ARENA_MAX_PRE_GO_SETTLE_MS = 10000;
+/** Maximum unit-quaternion chord distance accepted as belonging to the track's standing-start settle manifold. */
+export const ARENA_MAX_SETTLE_MANIFOLD_CHORD = 5e-3;
+/** Coarse gate rejecting uninitialized placeholder frame-0 quaternions (e.g. identity [1,0,0,0] on a rotated grid). */
+const ARENA_PLACEHOLDER_QUAT_GATE_CHORD = 0.05;
 
 function parseStrictDecimalInt(value) {
   if (typeof value === "number") {
@@ -283,13 +294,18 @@ export function resolveArenaCarResetOptions({
   startPose = undefined,
   fromByoaPack = false,
   standingStart = true,
+  preGoSettleMs = undefined,
 } = {}) {
   if (engineId !== ARENA_ENGINE_IDS.PRIMARY) {
     return startPose;
   }
   const posePart = startPose !== undefined && startPose !== null ? { startPose } : {};
   if (standingStart && fromByoaPack) {
-    return { ...posePart, standingGoTemplate: true, seedStartLine: true };
+    const settlePart =
+      preGoSettleMs !== undefined && preGoSettleMs !== null
+        ? { preGoSettleMs }
+        : {};
+    return { ...posePart, standingGoTemplate: true, seedStartLine: true, ...settlePart };
   }
   return { ...posePart, immediateRelease: true };
 }
@@ -335,11 +351,480 @@ function quatMulWxyz(a, b) {
   ];
 }
 
-function quatNormalizeWxyz(q) {
+export function quatNormalizeWxyz(q) {
   const len = Math.hypot(q[0], q[1], q[2], q[3]);
   if (!Number.isFinite(len) || len <= 1e-12) return [1, 0, 0, 0];
   const inv = 1 / len;
-  return [q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv];
+  const nz = (v) => (v === 0 ? 0 : v);
+  return [nz(q[0] * inv), nz(q[1] * inv), nz(q[2] * inv), nz(q[3] * inv)];
+}
+
+/**
+ * Canonicalize `[w, x, y, z]` double-cover sign (`q` vs `-q`) without altering
+ * IEEE-754 mantissa bits: flips sign iff the first non-zero component is negative.
+ */
+export function canonicalizeQuatSignWxyz(q) {
+  if (!Array.isArray(q) || q.length < 4) return [1, 0, 0, 0];
+  const nz = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? (n === 0 ? 0 : n) : 0;
+  };
+  const w = nz(q[0]);
+  const x = nz(q[1]);
+  const y = nz(q[2]);
+  const z = nz(q[3]);
+  let flip = false;
+  if (w !== 0) flip = w < 0;
+  else if (x !== 0) flip = x < 0;
+  else if (y !== 0) flip = y < 0;
+  else if (z !== 0) flip = z < 0;
+  return flip
+    ? [w === 0 ? 0 : -w, x === 0 ? 0 : -x, y === 0 ? 0 : -y, z === 0 ? 0 : -z]
+    : [w, x, y, z];
+}
+
+function buildRefQuatTargets(refGoQuatWxyz) {
+  if (!Array.isArray(refGoQuatWxyz) || refGoQuatWxyz.length < 4) return null;
+  const w = Number(refGoQuatWxyz[0]);
+  const x = Number(refGoQuatWxyz[1]);
+  const y = Number(refGoQuatWxyz[2]);
+  const z = Number(refGoQuatWxyz[3]);
+  if (!Number.isFinite(w) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return null;
+  }
+  const len = Math.hypot(w, x, y, z);
+  if (!Number.isFinite(len) || len < 0.5 || len > 1.5) return null;
+  const raw = [w, x, y, z];
+  return {
+    direct: canonicalizeQuatSignWxyz(raw),
+    norm: canonicalizeQuatSignWxyz(quatNormalizeWxyz(raw)),
+  };
+}
+
+/**
+ * Exact 0-ULP-capable chord error between a raw float32 WASM orientation and a
+ * `.ksvx` frame-0 quaternion (matching both single-pass `quatNormalizeWxyz`
+ * float64 exports and raw float32 exports identically at `0`).
+ */
+export function computeSettleQuatChordError(rawF32Quat, refTargetsOrQuat) {
+  const refTargets =
+    refTargetsOrQuat && refTargetsOrQuat.direct && refTargetsOrQuat.norm
+      ? refTargetsOrQuat
+      : buildRefQuatTargets(refTargetsOrQuat);
+  if (!refTargets) return Infinity;
+  const c = canonicalizeQuatSignWxyz(quatNormalizeWxyz(rawF32Quat));
+  const dDirect = Math.hypot(
+    c[0] - refTargets.direct[0],
+    c[1] - refTargets.direct[1],
+    c[2] - refTargets.direct[2],
+    c[3] - refTargets.direct[3],
+  );
+  if (dDirect === 0) return 0;
+  const dNorm = Math.hypot(
+    c[0] - refTargets.norm[0],
+    c[1] - refTargets.norm[1],
+    c[2] - refTargets.norm[2],
+    c[3] - refTargets.norm[3],
+  );
+  return dDirect <= dNorm ? dDirect : dNorm;
+}
+
+function isFlatStationarySettleSnapshot(snap) {
+  if (!snap || !Array.isArray(snap.up)) return false;
+  if (snap.up[0] !== 0 || snap.up[1] !== 0 || snap.up[2] !== 1) return false;
+  if (Array.isArray(snap.angularVelocity)) {
+    if (
+      snap.angularVelocity[0] !== 0 ||
+      snap.angularVelocity[1] !== 0 ||
+      snap.angularVelocity[2] !== 0
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function collectOddNeighborCandidates(evenErrs, minMs, maxMs, stepMs, maxMinima = 4) {
+  const n = evenErrs.length;
+  const localMinima = [];
+  for (let i = 0; i < n; i += 1) {
+    const e = evenErrs[i];
+    const leftOk = i === 0 || e <= evenErrs[i - 1];
+    const rightOk = i === n - 1 || e <= evenErrs[i + 1];
+    if (leftOk && rightOk) {
+      localMinima.push({ idx: i, err: e });
+    }
+  }
+  localMinima.sort((a, b) => a.err - b.err || a.idx - b.idx);
+  const oddSet = new Set();
+  const limit = Math.min(maxMinima, localMinima.length);
+  for (let k = 0; k < limit; k += 1) {
+    const baseMs = minMs + localMinima[k].idx * stepMs;
+    if (baseMs - 1 >= minMs) oddSet.add(baseMs - 1);
+    if (baseMs + 1 <= maxMs) oddSet.add(baseMs + 1);
+  }
+  return Array.from(oddSet);
+}
+
+/**
+ * Single source of truth for zero-format-change slope pre-GO settle phase auto-probing.
+ *
+ * Tier 0 (0 ms extra): 3000 ms default reset; short-circuits immediately when `chordErr === 0`
+ *                      or when the starting grid is flat stationary (`up == [0, 0, 1]`).
+ * Tier 1 (< 5 ms)    : 7000 ms single-player Time Attack benchmark; short-circuits when `chordErr === 0`.
+ * Tier 2 (~15-25 ms) : Single-pass `2 ms` scan across `[minMs, maxMs]` + `+1 ms` odd neighbors around
+ *                      the sharpest local minima. Falls back cleanly to `3000 ms` if `refGoQuatWxyz`
+ *                      lies outside `ARENA_MAX_SETTLE_MANIFOLD_CHORD`.
+ *
+ * Leaves `engine` / `backend` deterministically reset at the selected `preGoSettleMs`
+ * (with `obstacleClock` preserved at official `3000 ms`).
+ */
+export function probeStandingGoSettleMs({
+  engine = null,
+  backend = null,
+  startPose = undefined,
+  skipStartSnap = false,
+  seedStartLine = true,
+  refGoQuatWxyz = null,
+  minMs = ARENA_MIN_PRE_GO_SETTLE_MS,
+  maxMs = ARENA_MAX_PRE_GO_SETTLE_MS,
+  onReset = null,
+} = {}) {
+  const b = backend || (engine && engine.backend) || null;
+  if (!b) {
+    throw new Error("probeStandingGoSettleMs requires an initialized Arena engine or rekart_physBackend");
+  }
+  const doReset = (settleMs) => {
+    const opts = {
+      ...(startPose !== undefined && startPose !== null ? { startPose } : {}),
+      ...(skipStartSnap ? { skipStartSnap: true } : {}),
+      standingGoTemplate: true,
+      seedStartLine: Boolean(seedStartLine),
+      preGoSettleMs: settleMs,
+    };
+    if (typeof onReset === "function") {
+      return onReset(opts, settleMs);
+    }
+    if (engine && typeof engine.reset === "function") {
+      return engine.reset(opts);
+    }
+    b.reset(opts);
+    return b.snapshot();
+  };
+
+  const refTargets = buildRefQuatTargets(refGoQuatWxyz);
+  const frame3000 = doReset(ARENA_DEFAULT_PRE_GO_SETTLE_MS);
+  if (!refTargets) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "no-ref",
+      chordErr: null,
+      matched: false,
+      initialFrame: frame3000,
+    };
+  }
+
+  const snap3000 = b.snapshot();
+  const err3000 = computeSettleQuatChordError(snap3000.orientation, refTargets);
+  if (err3000 === 0) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "tier0-exact",
+      chordErr: 0,
+      matched: true,
+      initialFrame: frame3000,
+    };
+  }
+  if (isFlatStationarySettleSnapshot(snap3000)) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "tier0-flat",
+      chordErr: err3000,
+      matched: err3000 <= ARENA_MAX_SETTLE_MANIFOLD_CHORD,
+      initialFrame: frame3000,
+    };
+  }
+  if (err3000 > ARENA_PLACEHOLDER_QUAT_GATE_CHORD) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "unmatched-placeholder",
+      chordErr: err3000,
+      matched: false,
+      initialFrame: frame3000,
+    };
+  }
+
+  let bestMs = ARENA_DEFAULT_PRE_GO_SETTLE_MS;
+  let bestErr = err3000;
+
+  if (ARENA_TA_IDEAL_PRE_GO_SETTLE_MS >= minMs && ARENA_TA_IDEAL_PRE_GO_SETTLE_MS <= maxMs) {
+    const frame7000 = doReset(ARENA_TA_IDEAL_PRE_GO_SETTLE_MS);
+    const snap7000 = b.snapshot();
+    const err7000 = computeSettleQuatChordError(snap7000.orientation, refTargets);
+    if (err7000 === 0) {
+      return {
+        preGoSettleMs: ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
+        tier: "tier1-exact",
+        chordErr: 0,
+        matched: true,
+        initialFrame: frame7000,
+      };
+    }
+    if (err7000 < bestErr) {
+      bestErr = err7000;
+      bestMs = ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
+    }
+  }
+
+  if (typeof b.scanStandingGoSettleWindow === "function") {
+    const stepMs = 2;
+    const count = Math.floor((maxMs - minMs) / stepMs) + 1;
+    const evenErrs = new Float64Array(count);
+    evenErrs.fill(Infinity);
+    let exactHit = false;
+    b.scanStandingGoSettleWindow({
+      minMs,
+      maxMs,
+      stepMs,
+      startPose,
+      skipStartSnap,
+      onSample: (ms, qRaw) => {
+        const err = computeSettleQuatChordError(qRaw, refTargets);
+        const idx = Math.trunc((ms - minMs) / stepMs);
+        if (idx >= 0 && idx < count) evenErrs[idx] = err;
+        if (err < bestErr) {
+          bestErr = err;
+          bestMs = ms;
+        }
+        if (err === 0) {
+          exactHit = true;
+          return true;
+        }
+        return false;
+      },
+    });
+
+    if (!exactHit && bestErr > 0) {
+      const oddCandidates = collectOddNeighborCandidates(evenErrs, minMs, maxMs, stepMs, 4);
+      for (let i = 0; i < oddCandidates.length; i += 1) {
+        const candMs = oddCandidates[i];
+        doReset(candMs);
+        const snapOdd = b.snapshot();
+        const errOdd = computeSettleQuatChordError(snapOdd.orientation, refTargets);
+        if (errOdd < bestErr) {
+          bestErr = errOdd;
+          bestMs = candMs;
+          if (errOdd === 0) break;
+        }
+      }
+    }
+  }
+
+  if (bestErr > ARENA_MAX_SETTLE_MANIFOLD_CHORD) {
+    const fallbackFrame = doReset(ARENA_DEFAULT_PRE_GO_SETTLE_MS);
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "unmatched-manifold",
+      chordErr: err3000,
+      matched: false,
+      initialFrame: fallbackFrame,
+    };
+  }
+
+  const finalFrame = doReset(bestMs);
+  return {
+    preGoSettleMs: bestMs,
+    tier: bestErr === 0 ? "tier2-exact" : "tier2-nearest",
+    chordErr: bestErr,
+    matched: true,
+    initialFrame: finalFrame,
+  };
+}
+
+/**
+ * Event-loop-sliced async variant of `probeStandingGoSettleMs` for browser
+ * Replay Theater hydration.
+ */
+export async function probeStandingGoSettleMsAsync({
+  engine = null,
+  backend = null,
+  startPose = undefined,
+  skipStartSnap = false,
+  seedStartLine = true,
+  refGoQuatWxyz = null,
+  minMs = ARENA_MIN_PRE_GO_SETTLE_MS,
+  maxMs = ARENA_MAX_PRE_GO_SETTLE_MS,
+  sliceBudgetMs = 4,
+  shouldAbort = null,
+  onReset = null,
+} = {}) {
+  const b = backend || (engine && engine.backend) || null;
+  if (!b) {
+    throw new Error("probeStandingGoSettleMsAsync requires an initialized Arena engine or rekart_physBackend");
+  }
+  const doReset = (settleMs) => {
+    const opts = {
+      ...(startPose !== undefined && startPose !== null ? { startPose } : {}),
+      ...(skipStartSnap ? { skipStartSnap: true } : {}),
+      standingGoTemplate: true,
+      seedStartLine: Boolean(seedStartLine),
+      preGoSettleMs: settleMs,
+    };
+    if (typeof onReset === "function") {
+      return onReset(opts, settleMs);
+    }
+    if (engine && typeof engine.reset === "function") {
+      return engine.reset(opts);
+    }
+    b.reset(opts);
+    return b.snapshot();
+  };
+
+  const refTargets = buildRefQuatTargets(refGoQuatWxyz);
+  const frame3000 = doReset(ARENA_DEFAULT_PRE_GO_SETTLE_MS);
+  if (!refTargets) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "no-ref",
+      chordErr: null,
+      matched: false,
+      aborted: false,
+      initialFrame: frame3000,
+    };
+  }
+
+  const snap3000 = b.snapshot();
+  const err3000 = computeSettleQuatChordError(snap3000.orientation, refTargets);
+  if (err3000 === 0) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "tier0-exact",
+      chordErr: 0,
+      matched: true,
+      aborted: false,
+      initialFrame: frame3000,
+    };
+  }
+  if (isFlatStationarySettleSnapshot(snap3000)) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "tier0-flat",
+      chordErr: err3000,
+      matched: err3000 <= ARENA_MAX_SETTLE_MANIFOLD_CHORD,
+      aborted: false,
+      initialFrame: frame3000,
+    };
+  }
+  if (err3000 > ARENA_PLACEHOLDER_QUAT_GATE_CHORD) {
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "unmatched-placeholder",
+      chordErr: err3000,
+      matched: false,
+      aborted: false,
+      initialFrame: frame3000,
+    };
+  }
+
+  let bestMs = ARENA_DEFAULT_PRE_GO_SETTLE_MS;
+  let bestErr = err3000;
+
+  if (ARENA_TA_IDEAL_PRE_GO_SETTLE_MS >= minMs && ARENA_TA_IDEAL_PRE_GO_SETTLE_MS <= maxMs) {
+    if (typeof shouldAbort === "function" && shouldAbort()) {
+      return { preGoSettleMs: bestMs, tier: "aborted", chordErr: bestErr, matched: false, aborted: true, initialFrame: frame3000 };
+    }
+    const frame7000 = doReset(ARENA_TA_IDEAL_PRE_GO_SETTLE_MS);
+    const snap7000 = b.snapshot();
+    const err7000 = computeSettleQuatChordError(snap7000.orientation, refTargets);
+    if (err7000 === 0) {
+      return {
+        preGoSettleMs: ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
+        tier: "tier1-exact",
+        chordErr: 0,
+        matched: true,
+        aborted: false,
+        initialFrame: frame7000,
+      };
+    }
+    if (err7000 < bestErr) {
+      bestErr = err7000;
+      bestMs = ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
+    }
+  }
+
+  if (typeof b.scanStandingGoSettleWindowSliced === "function") {
+    const stepMs = 2;
+    const count = Math.floor((maxMs - minMs) / stepMs) + 1;
+    const evenErrs = new Float64Array(count);
+    evenErrs.fill(Infinity);
+    let exactHit = false;
+    const scanRes = await b.scanStandingGoSettleWindowSliced({
+      minMs,
+      maxMs,
+      stepMs,
+      startPose,
+      skipStartSnap,
+      sliceBudgetMs,
+      shouldAbort,
+      onSample: (ms, qRaw) => {
+        const err = computeSettleQuatChordError(qRaw, refTargets);
+        const idx = Math.trunc((ms - minMs) / stepMs);
+        if (idx >= 0 && idx < count) evenErrs[idx] = err;
+        if (err < bestErr) {
+          bestErr = err;
+          bestMs = ms;
+        }
+        if (err === 0) {
+          exactHit = true;
+          return true;
+        }
+        return false;
+      },
+    });
+    if (scanRes && scanRes.aborted) {
+      return { preGoSettleMs: bestMs, tier: "aborted", chordErr: bestErr, matched: false, aborted: true, initialFrame: null };
+    }
+
+    if (!exactHit && bestErr > 0) {
+      const oddCandidates = collectOddNeighborCandidates(evenErrs, minMs, maxMs, stepMs, 4);
+      for (let i = 0; i < oddCandidates.length; i += 1) {
+        if (typeof shouldAbort === "function" && shouldAbort()) {
+          return { preGoSettleMs: bestMs, tier: "aborted", chordErr: bestErr, matched: false, aborted: true, initialFrame: null };
+        }
+        const candMs = oddCandidates[i];
+        doReset(candMs);
+        const snapOdd = b.snapshot();
+        const errOdd = computeSettleQuatChordError(snapOdd.orientation, refTargets);
+        if (errOdd < bestErr) {
+          bestErr = errOdd;
+          bestMs = candMs;
+          if (errOdd === 0) break;
+        }
+      }
+    }
+  }
+
+  if (bestErr > ARENA_MAX_SETTLE_MANIFOLD_CHORD) {
+    const fallbackFrame = doReset(ARENA_DEFAULT_PRE_GO_SETTLE_MS);
+    return {
+      preGoSettleMs: ARENA_DEFAULT_PRE_GO_SETTLE_MS,
+      tier: "unmatched-manifold",
+      chordErr: err3000,
+      matched: false,
+      aborted: false,
+      initialFrame: fallbackFrame,
+    };
+  }
+
+  const finalFrame = doReset(bestMs);
+  return {
+    preGoSettleMs: bestMs,
+    tier: bestErr === 0 ? "tier2-exact" : "tier2-nearest",
+    chordErr: bestErr,
+    matched: true,
+    aborted: false,
+    initialFrame: finalFrame,
+  };
 }
 
 /** Convert canonical `[w, x, y, z]` quaternion to `[x, y, z, w]`. */
@@ -1254,6 +1739,7 @@ export async function createArenaEngine(options = {}) {
           "startPose" in resetArg ||
           "immediateRelease" in resetArg ||
           "standingGoTemplate" in resetArg ||
+          "preGoSettleMs" in resetArg ||
           "skipStartSnap" in resetArg ||
           "seedStartLine" in resetArg;
         resetOpts = isOptionsBag ? resetArg : { startPose: resetArg };

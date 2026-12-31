@@ -34,6 +34,7 @@ import {
   ARENA_ENGINE_IDS,
   ARENA_STEP_DT_MS,
   createArenaEngine,
+  probeStandingGoSettleMs,
   resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { legacySnapshotToCallerData } from "../../WebClient/public/engine/rekart-phys-backend.js";
@@ -187,9 +188,12 @@ function startPoseFromKsvxFrame0(
     );
     const vNorm = Math.hypot(vel[0], vel[1], vel[2]);
     const wantsSnap = Boolean(preserveGroundSnap && trackStartPose.groundSnapCoursePlane === true);
-    const posMatches = wantsSnap ? (dpXy <= 1e-4 && dz <= 0.25) : (dp <= 1e-4);
-    const vMax = wantsSnap && standingStart ? 1e-2 : 1e-6;
-    if (posMatches && qDot >= 1 - 1e-6 && vNorm <= vMax) {
+    const posMatches = wantsSnap
+      ? (standingStart ? (dpXy <= 0.15 && dz <= 0.35) : (dpXy <= 1e-4 && dz <= 0.25))
+      : (dp <= 1e-4);
+    const qDotMin = wantsSnap && standingStart ? 1 - 5e-3 : 1 - 1e-6;
+    const vMax = wantsSnap && standingStart ? 5e-2 : 1e-6;
+    if (posMatches && qDot >= qDotMin && vNorm <= vMax) {
       const out = {
         ...trackStartPose,
         ...(wantsSnap
@@ -412,7 +416,7 @@ export async function rolloutEngineFromKsvx({
   const initStepDtMs = timeline.nominalStepDtMs || ARENA_STEP_DT_MS;
   const standingStart = Boolean(referenceDoc.meta && referenceDoc.meta.standingStart === true);
   const startPose = startPoseFromKsvxFrame0(referenceCar.frames[0], track.startPose || null, {
-    preserveGroundSnap: Boolean(isNativeRef),
+    preserveGroundSnap: Boolean(isNativeRef || standingStart),
     standingStart,
   });
   const lapCount = Number.isInteger(referenceDoc.laps) && referenceDoc.laps > 0
@@ -533,13 +537,41 @@ export async function rolloutEngineFromKsvx({
       await engine.loadKart({ id: String(resolvedKartId || kart.id || "demo_kart"), ...kart });
     }
     const startTMs = referenceCar.frames[0] ? referenceCar.frames[0][0] : 0;
-    const resetOpts = resolveArenaCarResetOptions({
-      engineId,
-      startPose,
-      fromByoaPack: true,
-      standingStart,
-    });
-    const frame0 = engine.reset(resetOpts);
+    const useStandingSettleProbe =
+      engineId === ARENA_ENGINE_IDS.PRIMARY &&
+      standingStart &&
+      Boolean(byoaPackDir && isOfficialTrackId(referenceDoc.trackId));
+    let frame0;
+    let resolvedPreGoSettleMs = null;
+    let settleProbeTier = null;
+    if (useStandingSettleProbe) {
+      const refFrame0Quat =
+        Array.isArray(referenceCar.frames[0]) && referenceCar.frames[0].length >= 8
+          ? [
+              referenceCar.frames[0][4],
+              referenceCar.frames[0][5],
+              referenceCar.frames[0][6],
+              referenceCar.frames[0][7],
+            ]
+          : null;
+      const settleProbe = probeStandingGoSettleMs({
+        engine,
+        startPose,
+        seedStartLine: true,
+        refGoQuatWxyz: refFrame0Quat,
+      });
+      frame0 = settleProbe.initialFrame;
+      resolvedPreGoSettleMs = settleProbe.preGoSettleMs;
+      settleProbeTier = settleProbe.tier;
+    } else {
+      const resetOpts = resolveArenaCarResetOptions({
+        engineId,
+        startPose,
+        fromByoaPack: true,
+        standingStart,
+      });
+      frame0 = engine.reset(resetOpts);
+    }
     const frame0Mask = referenceCar.frames[0] ? referenceCar.frames[0][12] : 0;
     const frames = [frameObjectToKsvxTuple(frame0, frame0Mask, startTMs)];
     let lastFrame = frame0;
@@ -592,6 +624,7 @@ export async function rolloutEngineFromKsvx({
       engineSha256,
       warnings: [...(track.warnings || []), ...(kartRes.warnings || [])],
       resolvedKartId,
+      ...(resolvedPreGoSettleMs !== null ? { resolvedPreGoSettleMs, settleProbeTier } : {}),
       trackPhysicsSha256: track.trackPhysicsSha256 || null,
       trackPhysicsHashMatched:
         track.trackPhysicsHashMatched === undefined ? null : track.trackPhysicsHashMatched,

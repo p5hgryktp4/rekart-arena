@@ -47,6 +47,10 @@ export const TRANSFORM_GATE_MODES = Object.freeze({
   LEGACY_4STATE: "legacy_4state",
 });
 
+export const DEFAULT_PRE_GO_SETTLE_MS = 3000;
+export const MIN_PRE_GO_SETTLE_MS = 2000;
+export const MAX_PRE_GO_SETTLE_MS = 10000;
+
 export function normalizeTransformGateMode(raw, { strict = false } = {}) {
   if (raw === undefined || raw === null || raw === "") {
     return TRANSFORM_GATE_MODES.DEFAULT;
@@ -3112,6 +3116,27 @@ export class rekart_physBackend {
       if (immediateRelease && standingGoTemplate) {
         fail("reset-options", "reset(options): immediateRelease and standingGoTemplate are mutually exclusive");
       }
+      const rawPreGoSettleMs =
+        options && options.preGoSettleMs !== undefined && options.preGoSettleMs !== null
+          ? options.preGoSettleMs
+          : null;
+      if (rawPreGoSettleMs !== null) {
+        if (!standingGoTemplate) {
+          fail("reset-options", "reset(options): preGoSettleMs requires standingGoTemplate: true");
+        }
+        if (
+          typeof rawPreGoSettleMs !== "number" ||
+          !Number.isInteger(rawPreGoSettleMs) ||
+          rawPreGoSettleMs < MIN_PRE_GO_SETTLE_MS ||
+          rawPreGoSettleMs > MAX_PRE_GO_SETTLE_MS
+        ) {
+          fail(
+            "reset-options",
+            `reset(options): preGoSettleMs must be an integer in [${MIN_PRE_GO_SETTLE_MS}, ${MAX_PRE_GO_SETTLE_MS}]`,
+          );
+        }
+      }
+      const preGoSettleMs = rawPreGoSettleMs !== null ? rawPreGoSettleMs : DEFAULT_PRE_GO_SETTLE_MS;
       const skipStartSnap = Boolean(options && options.skipStartSnap === true);
       const normCustom = customPose ? normalizeStartPose(options.startPose) : null;
       this._startPose = customPose
@@ -3178,7 +3203,7 @@ export class rekart_physBackend {
         fail("course-config", `course config status ${courseStatus}`);
       }
       const armStatus = standingGoTemplate
-        ? toU32(ex.rekart_phys_step_course_arm_at(1, 3000))
+        ? toU32(ex.rekart_phys_step_course_arm_at(1, preGoSettleMs))
         : toU32(ex.rekart_phys_step_course_arm_at(immediateRelease ? 1 : 0, 0));
       if (armStatus !== 0) fail("course-arm", `course arm status ${armStatus}`);
       /* X-119-D3-I: after load_io (start-pose position in g_step_state) and
@@ -3246,9 +3271,15 @@ export class rekart_physBackend {
         };
         this._extrasProvider = null;
         try {
-          for (let settleIdx = 0; settleIdx < 6; settleIdx += 1) {
+          const fullChunks = Math.trunc(preGoSettleMs / 500);
+          const remMs = preGoSettleMs % 500;
+          for (let settleIdx = 0; settleIdx < fullChunks; settleIdx += 1) {
             this.setInput(neutral);
             this.step(500);
+          }
+          if (remMs > 0) {
+            this.setInput(neutral);
+            this.step(remMs);
           }
           this._runZeroFrame({
             useLastSnapshot: true,
@@ -3271,6 +3302,194 @@ export class rekart_physBackend {
       throw error;
     } finally {
       this._health.timing.lastStepMs = nowMs() - started;
+    }
+  }
+
+  _prepareStandingGoSettleScan({
+    minMs = MIN_PRE_GO_SETTLE_MS,
+    maxMs = MAX_PRE_GO_SETTLE_MS,
+    stepMs = 2,
+    startPose = undefined,
+    skipStartSnap = false,
+  } = {}) {
+    if (this._disposed) fail("disposed", "backend disposed");
+    const ex = this._ex;
+    if (!ex) fail("not-initialized", "backend has no wasm instance");
+    if (
+      !Number.isInteger(minMs) ||
+      !Number.isInteger(maxMs) ||
+      !Number.isInteger(stepMs) ||
+      minMs < MIN_PRE_GO_SETTLE_MS ||
+      maxMs > MAX_PRE_GO_SETTLE_MS ||
+      minMs > maxMs ||
+      stepMs < 1 ||
+      stepMs > 500
+    ) {
+      fail("reset-options", "scanStandingGoSettleWindow: invalid minMs/maxMs/stepMs bounds");
+    }
+    const neutral = {
+      throttle: false,
+      reverse: false,
+      steer: 0,
+      leftDown: false,
+      rightDown: false,
+      drift: false,
+      boost: false,
+      exceed: false,
+      respawn: false,
+      heldInputFlag: false,
+      finished: false,
+    };
+    this.reset({
+      ...(startPose !== undefined && startPose !== null ? { startPose } : {}),
+      ...(skipStartSnap ? { skipStartSnap: true } : {}),
+      immediateRelease: false,
+    });
+    const armHorizonMs = maxMs + 2000;
+    const armStatus = toU32(ex.rekart_phys_step_course_arm_at(1, armHorizonMs));
+    if (armStatus !== 0) fail("course-arm", `course arm status ${armStatus}`);
+
+    const fullChunks = Math.trunc(minMs / 500);
+    const remMs = minMs % 500;
+    for (let i = 0; i < fullChunks; i += 1) {
+      if (this.canStepFast()) {
+        this.stepFast(500, neutral);
+      } else {
+        this.setInput(neutral);
+        this.step(500);
+      }
+    }
+    if (remMs > 0) {
+      if (this.canStepFast()) {
+        this.stepFast(remMs, neutral);
+      } else {
+        this.setInput(neutral);
+        this.step(remMs);
+      }
+    }
+    return neutral;
+  }
+
+  _readCurrentWireOrientation(out4) {
+    if (this._hasLiveRkstFrame && this._ex) {
+      this._ensureFastViews();
+      const f32 = this._cachedF32;
+      const oriBase = this._fastPtrs.wireWord + RKST_L_ORIENTATION.payloadWordOffset;
+      out4[0] = f32[oriBase];
+      out4[1] = f32[oriBase + 1];
+      out4[2] = f32[oriBase + 2];
+      out4[3] = f32[oriBase + 3];
+      return out4;
+    }
+    const snap = this.snapshot();
+    const ori = snap && Array.isArray(snap.orientation) ? snap.orientation : [1, 0, 0, 0];
+    out4[0] = ori[0];
+    out4[1] = ori[1];
+    out4[2] = ori[2];
+    out4[3] = ori[3];
+    return out4;
+  }
+
+  /**
+   * Single-pass pre-GO slope settle orientation scanner across `[minMs, maxMs]`.
+   * Keeps the countdown control lock engaged and uses zero-allocation `stepFast`
+   * after the initial chunk so 4,001 2ms samples execute in ~15-25 ms.
+   * Caller must invoke a normal `reset(...)` before starting the actual race run.
+   */
+  scanStandingGoSettleWindow({
+    minMs = MIN_PRE_GO_SETTLE_MS,
+    maxMs = MAX_PRE_GO_SETTLE_MS,
+    stepMs = 2,
+    startPose = undefined,
+    skipStartSnap = false,
+    onSample,
+  } = {}) {
+    if (typeof onSample !== "function") {
+      fail("reset-options", "scanStandingGoSettleWindow: onSample callback required");
+    }
+    const savedExtrasProvider = this._extrasProvider;
+    this._extrasProvider = null;
+    try {
+      const neutral = this._prepareStandingGoSettleScan({
+        minMs,
+        maxMs,
+        stepMs,
+        startPose,
+        skipStartSnap,
+      });
+      const qBuf = [1, 0, 0, 0];
+      for (let ms = minMs; ms <= maxMs; ms += stepMs) {
+        this._readCurrentWireOrientation(qBuf);
+        if (onSample(ms, qBuf) === true) {
+          break;
+        }
+        if (ms + stepMs <= maxMs) {
+          if (this.canStepFast()) {
+            this.stepFast(stepMs, neutral);
+          } else {
+            this.setInput(neutral);
+            this.step(stepMs);
+          }
+        }
+      }
+    } finally {
+      this._extrasProvider = savedExtrasProvider;
+    }
+  }
+
+  /**
+   * Event-loop-sliced async variant of `scanStandingGoSettleWindow` for browser
+   * Replay Theater hydration (yields every `sliceBudgetMs` wall-clock ms).
+   */
+  async scanStandingGoSettleWindowSliced({
+    minMs = MIN_PRE_GO_SETTLE_MS,
+    maxMs = MAX_PRE_GO_SETTLE_MS,
+    stepMs = 2,
+    startPose = undefined,
+    skipStartSnap = false,
+    sliceBudgetMs = 4,
+    shouldAbort = null,
+    onSample,
+  } = {}) {
+    if (typeof onSample !== "function") {
+      fail("reset-options", "scanStandingGoSettleWindowSliced: onSample callback required");
+    }
+    const savedExtrasProvider = this._extrasProvider;
+    this._extrasProvider = null;
+    try {
+      const neutral = this._prepareStandingGoSettleScan({
+        minMs,
+        maxMs,
+        stepMs,
+        startPose,
+        skipStartSnap,
+      });
+      const qBuf = [1, 0, 0, 0];
+      let sliceStart = nowMs();
+      for (let ms = minMs; ms <= maxMs; ms += stepMs) {
+        if (typeof shouldAbort === "function" && shouldAbort()) {
+          return { aborted: true };
+        }
+        this._readCurrentWireOrientation(qBuf);
+        if (onSample(ms, qBuf) === true) {
+          break;
+        }
+        if (ms + stepMs <= maxMs) {
+          if (this.canStepFast()) {
+            this.stepFast(stepMs, neutral);
+          } else {
+            this.setInput(neutral);
+            this.step(stepMs);
+          }
+        }
+        if (nowMs() - sliceStart >= sliceBudgetMs) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          sliceStart = nowMs();
+        }
+      }
+      return { aborted: false };
+    } finally {
+      this._extrasProvider = savedExtrasProvider;
     }
   }
 

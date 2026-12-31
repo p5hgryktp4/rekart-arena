@@ -25,6 +25,7 @@ import {
   ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_ENGINE_IDS,
   ARENA_PHYSICS_STEP_DT_MS,
+  ARENA_PUBLIC_FRAME_SCHEMA,
   ARENA_STEP_DT_MS,
   arenaDurationMsToSteps,
   buildReadOnlyVehicleSpec,
@@ -32,6 +33,7 @@ import {
   createArenaEngine,
   isValidArenaModelStepDtMs,
   normalizeArenaModelStepDtMs,
+  quatNormalizeWxyz,
   resolveArenaCarResetOptions,
 } from "../../WebClient/public/engine/arena-engine-adapter.js";
 
@@ -710,9 +712,23 @@ async function loadSubmissionController(entrySpec, staticGeometry, packDir = nul
 
 
 
+function extractLosslessFrameQuat(frame) {
+  const q = frame && Array.isArray(frame.orientation) && frame.orientation.length >= 4 ? frame.orientation : null;
+  if (!q) return [1, 0, 0, 0];
+  const w = Number(q[0]) || 0;
+  const x = Number(q[1]) || 0;
+  const y = Number(q[2]) || 0;
+  const z = Number(q[3]) || 0;
+  if (frame && frame.schema === ARENA_PUBLIC_FRAME_SCHEMA) {
+    const nz = (v) => (v === 0 ? 0 : v);
+    return [nz(w), nz(x), nz(y), nz(z)];
+  }
+  return quatNormalizeWxyz([w, x, y, z]);
+}
+
 function packFrameTuple(frame, mask, rawSnapshot = null, aiTelem = null) {
   const pos = Array.isArray(frame.position) ? frame.position : [0, 0, 0];
-  const quat = normalizeUnitQuat(frame.orientation);
+  const quat = extractLosslessFrameQuat(frame);
   const vel = Array.isArray(frame.velocity) ? frame.velocity : [0, 0, 0];
   const dualBoostReady = Boolean(
     frame.dualBoostReady ||
@@ -724,10 +740,10 @@ function packFrameTuple(frame, mask, rawSnapshot = null, aiTelem = null) {
     round4(pos[0]),
     round4(pos[1]),
     round4(pos[2]),
-    round5(quat[0]),
-    round5(quat[1]),
-    round5(quat[2]),
-    round5(quat[3]),
+    quat[0],
+    quat[1],
+    quat[2],
+    quat[3],
     round4(vel[0]),
     round4(vel[1]),
     round4(vel[2]),
@@ -1553,7 +1569,7 @@ export function importKsvToReplay({
     for (let i = 0; i < count; i += 1) {
       const f = readFrame(tape.frameBuffer, i);
       const rawStatus = statusStream && i < statusStream.length ? statusStream[i] : 0;
-      const q = normalizeUnitQuat(f.orientation);
+      const q = quatNormalizeWxyz(f.orientation);
       const speedKmh = round4((Number(f.speed) || 0) * 3.6);
       if (speedKmh > maxSpeedKmh) maxSpeedKmh = speedKmh;
       speedSum += speedKmh;
@@ -1580,10 +1596,10 @@ export function importKsvToReplay({
         round4(f.position[0]),
         round4(f.position[1]),
         round4(f.position[2]),
-        round5(q[0]),
-        round5(q[1]),
-        round5(q[2]),
-        round5(q[3]),
+        q[0],
+        q[1],
+        q[2],
+        q[3],
         round4(f.velocity[0]),
         round4(f.velocity[1]),
         round4(f.velocity[2]),
