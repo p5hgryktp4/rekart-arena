@@ -620,7 +620,15 @@ export async function loadBattlePoolDocD1(db, phase, board) {
  * Evaluate and compute in-memory ranking + highlight transition for a single TT board,
  * identical to `upsertTimeTrialLeaderboardEntry` in `domain/leaderboards.mjs`.
  */
-function evaluateTimeTrialBoardCandidate({ phase, board, trackId, beforeEntries, candidate, nowMs }) {
+function evaluateTimeTrialBoardCandidate({
+  phase,
+  board,
+  trackId,
+  beforeEntries,
+  candidate,
+  isSyncedSingleTrack = false,
+  nowMs,
+}) {
   const entries = beforeEntries.slice();
   const candidateEntryKey = leaderboardEntryKey(candidate.teamKey, candidate.tasTag, candidate.decisionStepDtMs);
   const idx = entries.findIndex(
@@ -683,6 +691,7 @@ function evaluateTimeTrialBoardCandidate({ phase, board, trackId, beforeEntries,
     afterEntries: entries,
     candidate,
     updated,
+    isSyncedSingleTrack,
     nowMs,
   });
 
@@ -771,6 +780,7 @@ export async function scoreTimeTrialSubmissionD1(
       trackId: sr.trackId,
       beforeEntries: beforeTrack,
       candidate: sr.row,
+      isSyncedSingleTrack: true,
       nowMs,
     });
     if (syncEval.highlightEvent) {
@@ -1569,6 +1579,30 @@ export async function loadPublicHighlightsD1(db, phase, limit = 20) {
     count: items.length,
     items,
   };
+}
+
+export async function listScoredSingleTrackIdsD1(db, phase) {
+  if (!db) return [];
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const res = await db
+    .prepare(
+      "SELECT DISTINCT track_id FROM leaderboard_entries WHERE phase = ?1 AND board = 'single_tt' AND track_id != '' ORDER BY track_id ASC;"
+    )
+    .bind(cleanPhase)
+    .all();
+  return ((res && res.results) || []).map((r) => String((r && r.track_id) || "").trim()).filter(Boolean);
+}
+
+export async function listHighlightedSingleTrackIdsD1(db, phase) {
+  if (!db) return [];
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const res = await db
+    .prepare(
+      "SELECT DISTINCT track_id FROM highlights WHERE phase = ?1 AND board = 'single_tt' AND track_id IS NOT NULL AND track_id != '';"
+    )
+    .bind(cleanPhase)
+    .all();
+  return ((res && res.results) || []).map((r) => String((r && r.track_id) || "").trim()).filter(Boolean);
 }
 
 export async function flushHighlightNotificationsD1({

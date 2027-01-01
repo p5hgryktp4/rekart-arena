@@ -21,6 +21,7 @@ import {
   RETENTION_TTL_SECONDS,
   SUPPORTED_TEE_PLATFORMS,
   TEAMS_REGISTRY_KV_KEY,
+  TRACK_ID_RX,
   VALID_SUB_ID_RX,
   isBattleBoardsOpen,
   isValidTeamSlug,
@@ -50,6 +51,7 @@ import {
   loadBattlePoolDoc,
   publishBattleLeaderboardResults,
   reconcileMissingBattleHighlights,
+  reconcileMissingSingleTrackHighlights,
 } from "../domain/leaderboards.mjs";
 import {
   handleJudgeBattleReplayUpload,
@@ -1398,6 +1400,82 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       store,
       seasonPhase,
       boardFilter,
+      nowMs,
+    });
+    let flushSummary = null;
+    if (!body || body.flush !== false) {
+      flushSummary = primaryDb
+        ? await flushHighlightNotificationsD1({
+            db: primaryDb,
+            env,
+            fetchImpl,
+            nowMs,
+            phase: seasonPhase,
+            maxPerRun: 10,
+          })
+        : await flushHighlightNotifications({
+            store,
+            env,
+            fetchImpl,
+            nowMs,
+            phase: seasonPhase,
+            maxPerRun: 10,
+          });
+      if (primaryDb) {
+        await scheduleKvFallbackMirror(env, ctx, (kv) =>
+          syncD1ToKvFallback(primaryDb, kv, { seasonPhase, nowMs })
+        );
+      } else {
+        await scheduleD1ShadowSync(env, ctx, (db) =>
+          syncHighlightsDocOutboxD1(db, store, seasonPhase, env, nowMs)
+        );
+      }
+    }
+    return jsonResponse({
+      ...reconcileSummary,
+      ...(flushSummary ? { flush: flushSummary } : {}),
+    });
+  }
+
+  // 13-reconcile-single. Admin / Judge — Idempotently Backfill Missing Single-Track Highlights & Drain Outbox
+  if (req.method === "POST" && pathname === "/v1/admin/notifications/reconcile-single-tt") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    const primaryDb = getPrimaryD1(env);
+    if (!store && !primaryDb) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    let body = {};
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (bounded.ok && bounded.text.trim()) {
+      try {
+        body = JSON.parse(bounded.text);
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON body" }, 400);
+      }
+    }
+    let trackIds = null;
+    if (body && body.trackIds !== undefined && body.trackIds !== null) {
+      if (!Array.isArray(body.trackIds) || body.trackIds.length > 200) {
+        return jsonResponse({ ok: false, code: "INVALID_TRACK_IDS", error: "trackIds must be an array of <= 200 track IDs" }, 400);
+      }
+      trackIds = [];
+      for (const rawTid of body.trackIds) {
+        const cleanTid = String(rawTid || "").trim();
+        if (!TRACK_ID_RX.test(cleanTid) || cleanTid.includes("..")) {
+          return jsonResponse({ ok: false, code: "INVALID_TRACK_ID", error: `Invalid trackId "${cleanTid}"` }, 400);
+        }
+        trackIds.push(cleanTid);
+      }
+    }
+    const reconcileSummary = await reconcileMissingSingleTrackHighlights({
+      env,
+      ctx,
+      store,
+      seasonPhase,
+      trackIds,
       nowMs,
     });
     let flushSummary = null;

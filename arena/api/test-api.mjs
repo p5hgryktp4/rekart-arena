@@ -5196,10 +5196,13 @@ async function main() {
       assert.equal(w1.highlight.finishTimeMs, undefined, "Warmup highlight MUST strip finishTimeMs");
       assert.equal(w1.highlight.improvementMs, undefined, "Warmup highlight MUST strip improvementMs");
 
-      // (2) Cold non-featured single_tt track (abyss_R01) 0->1 -> NO spam!
+      // (2) Direct single_tt submission on non-featured track (abyss_R01) 0->1 -> emits first_benchmark!
       hlNow += 10000;
       const wCold1 = await submitAndScore(hlWarmEnv, "TeamAlpha", { trackId: "abyss_R01", finishTimeMs: 91200 });
-      assert.equal(wCold1.highlight, undefined, "Cold non-featured single track 0->1 must not spam");
+      assert.equal(wCold1.highlight.kind, "first_benchmark", "Direct single_tt 0->1 on any track must emit first_benchmark");
+      assert.equal(wCold1.highlight.trackId, "abyss_R01");
+      assert.equal(wCold1.highlight.warmupRankOnly, true);
+      assert.equal(wCold1.highlight.finishTimeMs, undefined);
 
       // (3) Beating abyss_R01 #1 -> crown_change!
       hlNow += 10000;
@@ -5243,9 +5246,9 @@ async function main() {
       const hlGetDoc = await hlGetRes.json();
       assert.equal(hlGetDoc.schema, HIGHLIGHTS_SCHEMA);
       assert.equal(hlGetDoc.warmupRankOnly, true);
-      assert.equal(hlGetDoc.count, 4);
+      assert.equal(hlGetDoc.count, 5);
       const rawHlJson = JSON.stringify(hlGetDoc);
-      for (const secretTime of ["52345", "51111", "51500", "89500", "0:51", "0:52", "delivery", "finishTimeMs", "improvementMs"]) {
+      for (const secretTime of ["52345", "51111", "51500", "91200", "89500", "0:51", "0:52", "1:31", "delivery", "finishTimeMs", "improvementMs"]) {
         assert.equal(rawHlJson.includes(secretTime), false, `Warmup /v1/highlights must not leak ${secretTime}`);
       }
 
@@ -5275,21 +5278,21 @@ async function main() {
 
       const cron1 = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 1000, mockDiscordFetch);
       assert.equal(cron1.retried, 1);
-      assert.equal(cron1.sent, 3);
-      assert.equal(discordPosts.length, 3);
+      assert.equal(cron1.sent, 4);
+      assert.equal(discordPosts.length, 4);
 
       // Before retry-after (10s) elapses -> 0 sends
       const cronEarly = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 5000, mockDiscordFetch);
       assert.equal(cronEarly.processed, 0);
-      assert.equal(discordPosts.length, 3);
+      assert.equal(discordPosts.length, 4);
 
       // After retry-after elapses -> remaining 1st event sends; 3rd cron run sends 0 (idempotent!)
       const cron2 = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 15000, mockDiscordFetch);
       assert.equal(cron2.sent, 1);
-      assert.equal(discordPosts.length, 4);
+      assert.equal(discordPosts.length, 5);
       const cron3 = await handleArenaScheduledEvent(hlWarmEnv, hlNow + 60000, mockDiscordFetch);
       assert.equal(cron3.processed, 0);
-      assert.equal(discordPosts.length, 4);
+      assert.equal(discordPosts.length, 5);
 
       for (const post of discordPosts) {
         assert.equal(post.url, hlWarmWebhook);
@@ -5387,6 +5390,29 @@ async function main() {
       const liveEmbed = buildDiscordHighlightPayload(lWeekly.highlight);
       assert.ok(liveEmbed.embeds[0].description.includes("3:00.000"));
       assert.ok(liveEmbed.embeds[0].fields.some((f) => f.value.includes("village_R01") && f.value.includes("0:48.500")));
+
+      // Direct single_tt on non-featured track (abyss_R01): TAS sets 0->1 first_benchmark, then first Pure-AI sets ai_crown_change!
+      hlNow += 60000;
+      const lAbyssTas = await submitAndScore(hlLiveEnv, "TasMaster", {
+        board: "single_tt",
+        trackId: "abyss_R01",
+        finishTimeMs: 78368,
+        tasTag: "TAS",
+      });
+      assert.equal(lAbyssTas.highlight.kind, "first_benchmark");
+      assert.equal(lAbyssTas.highlight.trackId, "abyss_R01");
+      assert.equal(lAbyssTas.highlight.finishTimeMs, 78368);
+
+      hlNow += 60000;
+      const lAbyssAi1 = await submitAndScore(hlLiveEnv, "AiTeam1", {
+        board: "single_tt",
+        trackId: "abyss_R01",
+        finishTimeMs: 92400,
+        tasTag: "AI",
+      });
+      assert.equal(lAbyssAi1.highlight.kind, "ai_crown_change", "First Pure-AI #1 under a TAS #1 on any direct single_tt track must emit ai_crown_change");
+      assert.equal(lAbyssAi1.highlight.trackId, "abyss_R01");
+      assert.equal(lAbyssAi1.highlight.finishTimeMs, 92400);
 
       // 24d. Unconfigured webhook = 0 KV writes; stale (>24h) pending item skipped; retry exhausts to failed; admin endpoints enforced
       const unconfKv = makeCountingKv();

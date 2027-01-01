@@ -768,7 +768,7 @@ export async function finalizeJudgeSubmissionResult({
               evaluatedAt,
             },
             nowMs,
-            { skipScoredTracksUpdate: true, displayTeam }
+            { skipScoredTracksUpdate: true, isSyncedSingleTrack: true, displayTeam }
           );
         }
         if (syncedSingleTracks.length > 0) {
@@ -850,7 +850,7 @@ export async function finalizeJudgeSubmissionResult({
             evaluatedAt,
           },
           nowMs,
-          { skipScoredTracksUpdate: true, displayTeam }
+          { skipScoredTracksUpdate: true, isSyncedSingleTrack: true, displayTeam }
         );
         d1TtLeaderboardUpserts.push({
           phase: effectivePhase,

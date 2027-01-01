@@ -354,6 +354,7 @@ export function detectBoardHighlight({
   afterEntries = [],
   candidate,
   updated = true,
+  isSyncedSingleTrack = false,
   nowMs = Date.now(),
 }) {
   if (!updated || !candidate || !board) return null;
@@ -368,7 +369,7 @@ export function detectBoardHighlight({
   const effectiveTrackId = board === "single_tt" ? String(trackId || FEATURED_SINGLE_TRACK_ID) : null;
   const isFirstBenchmarkEligible =
     MAIN_BENCHMARK_BOARDS.has(board) ||
-    (board === "single_tt" && effectiveTrackId === FEATURED_SINGLE_TRACK_ID);
+    (board === "single_tt" && (!isSyncedSingleTrack || effectiveTrackId === FEATURED_SINGLE_TRACK_ID));
   const minStepMs = LEADER_RECORD_MIN_IMPROVEMENT_MS[board] ?? 100;
 
   const beforeAll = buildRankedView(beforeEntries, "all");

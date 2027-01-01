@@ -5,6 +5,7 @@ import {
 import { assignLeaderboardTiers } from "../../../judge/tiers.mjs";
 import {
   MAX_PUBLIC_HIGHLIGHTS,
+  buildRankedView,
   detectBattleBoardHighlight,
   detectBoardHighlight,
   leaderboardEntryKey,
@@ -43,6 +44,8 @@ import {
 } from "../lib/http.mjs";
 import {
   enqueueReplayRenderJobsD1,
+  listHighlightedSingleTrackIdsD1,
+  listScoredSingleTrackIdsD1,
   loadBattlePoolDocD1,
   loadLeaderboardDocD1,
   loadPublicHighlightsD1,
@@ -588,6 +591,7 @@ export async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts 
     afterEntries: entries,
     candidate,
     updated,
+    isSyncedSingleTrack: Boolean(opts && opts.isSyncedSingleTrack),
     nowMs,
   });
   return {
@@ -1382,5 +1386,139 @@ export async function reconcileMissingBattleHighlights({
     phase: cleanPhase,
     backfilledCount,
     boards,
+  };
+}
+
+/**
+ * Idempotently backfill missing `first_benchmark` highlights for `single_tt` tracks that already
+ * have `>= 1` scored leaderboard entry in `seasonPhase` without any recorded `single_tt` highlight.
+ * Preserves each track leader's original `evaluatedAt` timestamp and inserts oldest-first so both
+ * public `/v1/highlights` and Discord notification outbox delivery maintain exact chronology.
+ */
+export async function reconcileMissingSingleTrackHighlights({
+  env,
+  ctx = null,
+  store = null,
+  seasonPhase = "phase0_prep",
+  trackIds = null,
+  nowMs = Date.now(),
+}) {
+  const cleanPhase = String(seasonPhase || "phase0_prep").trim();
+  const primaryDb = getPrimaryD1(env);
+
+  let targetTracks = [];
+  if (Array.isArray(trackIds) && trackIds.length > 0) {
+    targetTracks = [...new Set(trackIds.map((t) => String(t || "").trim()).filter(Boolean))];
+  } else if (primaryDb) {
+    targetTracks = await listScoredSingleTrackIdsD1(primaryDb, cleanPhase);
+  } else if (store) {
+    const rawList = await kvReadJson(store, scoredTracksStorageKey(cleanPhase));
+    targetTracks = Array.isArray(rawList)
+      ? [...new Set(rawList.map((t) => String(t || "").trim()).filter(Boolean))]
+      : [];
+  }
+
+  let highlightedSet;
+  if (primaryDb) {
+    highlightedSet = new Set(await listHighlightedSingleTrackIdsD1(primaryDb, cleanPhase));
+  } else {
+    const existingHighlights = await loadPublicHighlights(store, cleanPhase, MAX_PUBLIC_HIGHLIGHTS);
+    const existingItems = Array.isArray(existingHighlights && existingHighlights.items)
+      ? existingHighlights.items
+      : [];
+    highlightedSet = new Set(
+      existingItems
+        .filter((it) => it && it.board === "single_tt" && it.trackId)
+        .map((it) => String(it.trackId))
+    );
+  }
+
+  const tracks = [];
+  const pendingBackfills = [];
+
+  for (const trackId of targetTracks) {
+    if (!TRACK_ID_RX.test(trackId) || trackId.includes("..")) {
+      tracks.push({ trackId, status: "invalid_track" });
+      continue;
+    }
+    if (highlightedSet.has(trackId)) {
+      tracks.push({ trackId, status: "already_recorded" });
+      continue;
+    }
+    const lbKey = leaderboardStorageKey(cleanPhase, "single_tt", trackId);
+    const boardDoc = primaryDb
+      ? await loadLeaderboardDocD1(primaryDb, cleanPhase, "single_tt", trackId)
+      : await kvReadJson(store, lbKey);
+    const entries = Array.isArray(boardDoc && boardDoc.entries) ? boardDoc.entries : [];
+    const rankedAll = buildRankedView(entries, "all");
+    const leader = rankedAll[0] || null;
+    if (!leader) {
+      tracks.push({ trackId, status: "skipped", reason: "empty_leaderboard", count: 0 });
+      continue;
+    }
+    const evalIso = leader.evaluatedAt || (boardDoc && boardDoc.updatedAt) || new Date(nowMs).toISOString();
+    const parsedEvalMs = Date.parse(evalIso);
+    const evalMs = Number.isFinite(parsedEvalMs) && parsedEvalMs > 0 ? parsedEvalMs : nowMs;
+    const leaderCandidate = {
+      ...leader,
+      evaluatedAt: evalIso,
+    };
+    const detected = detectBoardHighlight({
+      phase: cleanPhase,
+      board: "single_tt",
+      trackId,
+      beforeEntries: [],
+      afterEntries: [leaderCandidate],
+      candidate: leaderCandidate,
+      updated: true,
+      isSyncedSingleTrack: false,
+      nowMs: evalMs,
+    });
+    if (!detected) {
+      tracks.push({ trackId, status: "skipped", reason: "no_highlight_detected", count: rankedAll.length });
+      continue;
+    }
+    const candidate =
+      rankedAll.length > 1 ? { ...detected, totalEntries: rankedAll.length } : detected;
+    pendingBackfills.push({ trackId, count: rankedAll.length, evalMs, candidate });
+  }
+
+  // Sort oldest -> newest so D1 outbox & KV unshift preserve exact real-world chronology
+  pendingBackfills.sort((a, b) => a.evalMs - b.evalMs || a.trackId.localeCompare(b.trackId));
+
+  let backfilledCount = 0;
+  for (const item of pendingBackfills) {
+    if (primaryDb) {
+      const hlRes = await recordHighlightEventD1(primaryDb, cleanPhase, item.candidate, env, nowMs);
+      if (hlRes && hlRes.recorded) {
+        backfilledCount += 1;
+        highlightedSet.add(item.trackId);
+        await scheduleKvFallbackMirror(env, ctx, (kv) =>
+          recordHighlightEvent(kv, cleanPhase, hlRes.event, nowMs)
+        );
+        tracks.push({ trackId: item.trackId, status: "backfilled", count: item.count, event: hlRes.event });
+      } else {
+        tracks.push({ trackId: item.trackId, status: "suppressed", count: item.count });
+      }
+    } else {
+      const hlRes = await recordHighlightEvent(store, cleanPhase, item.candidate, nowMs);
+      if (hlRes && hlRes.recorded) {
+        backfilledCount += 1;
+        highlightedSet.add(item.trackId);
+        await scheduleD1ShadowSync(env, ctx, (db) =>
+          recordHighlightAndOutboxD1(db, { phase: cleanPhase, event: hlRes.event, nowMs })
+        );
+        tracks.push({ trackId: item.trackId, status: "backfilled", count: item.count, event: hlRes.event });
+      } else {
+        tracks.push({ trackId: item.trackId, status: "suppressed", count: item.count });
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    phase: cleanPhase,
+    backfilledCount,
+    tracks,
   };
 }

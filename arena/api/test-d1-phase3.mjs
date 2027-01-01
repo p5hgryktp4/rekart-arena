@@ -1523,6 +1523,59 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
       });
       assert.equal(missingBlobRq.status, 409);
       assert.equal((await missingBlobRq.json()).code, "PACKAGE_BLOB_MISSING");
+
+      // 5f. Idempotent Single-Track Highlight Reconciliation (`POST /v1/admin/notifications/reconcile-single-tt`):
+      //     Backfills missing `first_benchmark` highlights in chronological order & delivers to Discord once.
+      await db
+        .prepare(
+          `INSERT INTO leaderboard_entries (
+             phase, board, track_id, entry_key, team_key, team_display,
+             tas_tag, decision_step_dt_ms, submission_id, kart_id,
+             finish_time_ms, evaluated_at, updated_at_ms, entry_json
+           ) VALUES
+             ('phase1_live', 'single_tt', 'maple_R03', 'blacklotuslab:TAS', 'blacklotuslab', 'BlackLotusLab', 'TAS', NULL, 'sub_20270101_f6927a20fe9b0164', 'plasmav1', 99712, '2027-01-01T01:37:11.392Z', 1798767431392, '{"teamKey":"blacklotuslab","team":"BlackLotusLab","finishTimeMs":99712,"tasTag":"TAS","kartId":"plasmav1","evaluatedAt":"2027-01-01T01:37:11.392Z"}'),
+             ('phase1_live', 'single_tt', 'abyss_R01', 'blacklotuslab:TAS', 'blacklotuslab', 'BlackLotusLab', 'TAS', NULL, 'sub_20270101_3a7dd4535a63f7f0', 'plasmav1', 78368, '2027-01-01T04:04:09.371Z', 1798776249371, '{"teamKey":"blacklotuslab","team":"BlackLotusLab","finishTimeMs":78368,"tasTag":"TAS","kartId":"plasmav1","evaluatedAt":"2027-01-01T04:04:09.371Z"}');`
+        )
+        .run();
+      const discordReconcileDeliveries = [];
+      env.SEASON_PHASE = "phase1_live";
+      env.DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1234567890/test_single_tt_reconcile_token";
+      const recSingle1 = await handleArenaApiRequest(
+        new Request(`${TEST_API_ORIGIN}/v1/admin/notifications/reconcile-single-tt`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ trackIds: ["abyss_R01", "maple_R03"], flush: true }),
+        }),
+        env,
+        Date.parse("2027-01-01T04:30:00.000Z"),
+        async (url, init) => {
+          discordReconcileDeliveries.push({ url, payload: JSON.parse(init.body) });
+          return new Response(null, { status: 204 });
+        }
+      );
+      assert.equal(recSingle1.status, 200);
+      const recSingleDoc1 = await recSingle1.json();
+      assert.equal(recSingleDoc1.backfilledCount, 2);
+      assert.equal(recSingleDoc1.flush.sent, 2);
+      assert.equal(discordReconcileDeliveries.length, 2);
+      // Oldest (`maple_R03` 01:37Z) delivered before newest (`abyss_R01` 04:04Z)
+      assert.ok(discordReconcileDeliveries[0].payload.embeds[0].url.includes("track=maple_R03"));
+      assert.ok(discordReconcileDeliveries[1].payload.embeds[0].url.includes("track=abyss_R01"));
+
+      // Second call is strictly idempotent (0 backfilled, 0 re-sent)
+      const recSingle2 = await handleArenaApiRequest(
+        new Request(`${TEST_API_ORIGIN}/v1/admin/notifications/reconcile-single-tt`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ trackIds: ["abyss_R01", "maple_R03"], flush: true }),
+        }),
+        env,
+        Date.parse("2027-01-01T04:31:00.000Z"),
+        async () => new Response(null, { status: 204 })
+      );
+      const recSingleDoc2 = await recSingle2.json();
+      assert.equal(recSingleDoc2.backfilledCount, 0);
+      assert.equal(recSingleDoc2.flush.sent, 0);
     } finally {
       await db.close();
     }
