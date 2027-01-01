@@ -1,11 +1,20 @@
 {
   "schema": "rekart-engine-releases/v1",
   "current": {
-    "releasedAt": "2026-12-23",
-    "wasmSha256": "760bbd0013c1f3ded8629df895a67baa2d823c88a4eeb2d0d7fe1ace5e5949d0",
-    "bytes": 297765
+    "releasedAt": "2027-01-01",
+    "wasmSha256": "217c0dd0df9f131d126aadf4ec96d1c9a2a3cee4e5f4edfecb1b5c28ceafcb39",
+    "bytes": 298664
   },
   "history": [
+    {
+      "version": "2027.1.1",
+      "date": "2027-01-01",
+      "summary": {
+        "zh": "对齐多层叠放动态活动路面与静态赛道的地面射线选择优先级，消除共面伸缩路板（如奥林匹斯 宙斯城）上的微米级水平速度抖动；新增可选经典非变形加速模式开关；无共面重叠活动机关的赛道表现无变化。",
+        "en": "Aligned ground-ray tie-breaking across stacked dynamic road surfaces and static track geometry, eliminating sub-millimeter horizontal surface-velocity jitter on overlapping retractable road slabs (such as Olympos Zeus City); added an optional classic non-transform boost mode toggle; tracks without coplanar overlapping moving surfaces are unchanged.",
+        "ko": "겹쳐진 동적 이동 노면과 정적 트랙 지형 간의 지면 레이 선택 우선순위를 공식 동작에 맞춰 공면 신축 노면(올림포스 제우스 시티 등)에서 발생하던 미세 수평 노면 속도 떨림을 해소했습니다. 선택형 클래식 비변신 부스터 모드 옵션을 추가했으며, 공면 중첩 동적 노면이 없는 트랙에는 변화가 없습니다."
+      }
+    },
     {
       "version": "2026.12.5",
       "date": "2026-12-23",

@@ -1159,7 +1159,8 @@ export function evaluateBillboardVisualMatrix(runtime, vm, camAsset, outColMajor
 }
 
 function writeCollidableTriangles(meshEntry, worldMat, transform, outFloats, outMeta = null, dtMs = 0, forceZeroVel = false) {
-  const { positions, indices, worldTriOffset, pressFlags = 0 } = meshEntry;
+  const { positions, indices, worldTriOffset, pressFlags = 0, obstacleGroupId = 0 } = meshEntry;
+  const packedMetaFlags = ((pressFlags & 3) | (((obstacleGroupId >>> 0) & 0x3fffff) << 2)) >>> 0;
   const cx = Number(transform.centerX) || 0;
   const cy = Number(transform.centerY) || 0;
   const gz = Number(transform.groundZ) || 0;
@@ -1249,7 +1250,7 @@ function writeCollidableTriangles(meshEntry, worldMat, transform, outFloats, out
         outMeta[metaDst + 1] = 0;
         outMeta[metaDst + 2] = 0;
       }
-      outMeta[metaDst + 3] = pressFlags;
+      outMeta[metaDst + 3] = packedMetaFlags;
       metaDst += 4;
     }
 
@@ -1329,6 +1330,7 @@ export function createTrackObstacles(obsData, transform, options = {}) {
               worldTriOffset: totalCollidableTris,
               triCount,
               pressFlags,
+              obstacleGroupId: oi + 1,
               velFactor,
               hasVel: false,
             });

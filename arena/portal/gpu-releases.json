@@ -1,10 +1,10 @@
 {
   "schema": "rekart-gpu-releases/v1",
-  "version": "2026.12.5-gpu.1",
-  "releasedAt": "2026-12-23",
+  "version": "2027.1.1-gpu.1",
+  "releasedAt": "2027-01-01",
   "arenaAbiVersion": 1,
-  "wasmSha256": "8e083e0729fc507bee3be4bcddf47b219013b3c0cf517094eb4031e97fe73860",
-  "releaseTag": "gpu-v2026.12.5-1",
+  "wasmSha256": "217c0dd0df9f131d126aadf4ec96d1c9a2a3cee4e5f4edfecb1b5c28ceafcb39",
+  "releaseTag": "gpu-v2027.1.1-1",
   "repository": "p5hgryktp4/rekart-arena",
   "platforms": {
     "darwin-arm64-metal": {
@@ -12,10 +12,10 @@
       "arch": "arm64",
       "backend": "metal",
       "description": "Apple Silicon Metal + Native CPU (M1/M2/M3/M4, macOS 14+, stripped dylib + metallib + 0-ULP CPU backend)",
-      "archive": "rekart-arena-gpu-v2026.12.5-1-darwin-arm64-metal.tar.gz",
-      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.5-1/rekart-arena-gpu-v2026.12.5-1-darwin-arm64-metal.tar.gz",
-      "sha256": "5650fb666f5938cc3545bef1f2ad3cd40f242838cb2db8840a697f457d8b5343",
-      "bytes": 1495694,
+      "archive": "rekart-arena-gpu-v2027.1.1-1-darwin-arm64-metal.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2027.1.1-1/rekart-arena-gpu-v2027.1.1-1-darwin-arm64-metal.tar.gz",
+      "sha256": "6da08d3fe4115cbed31f47fcf126f3f04ee17bcabc7714c5a6f4bd01261c2732",
+      "bytes": 1504929,
       "status": "published",
       "files": [
         "librekart_phys_rl.so",
@@ -38,10 +38,10 @@
         "sm_103",
         "sm_120"
       ],
-      "archive": "rekart-arena-gpu-v2026.12.5-1-linux-x86_64-cuda.tar.gz",
-      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2026.12.5-1/rekart-arena-gpu-v2026.12.5-1-linux-x86_64-cuda.tar.gz",
-      "sha256": "be137834ab6aa12e7c5ce6162267ea2d6d79ef747f89a42bc9ceba36d65dc547",
-      "bytes": 12880101,
+      "archive": "rekart-arena-gpu-v2027.1.1-1-linux-x86_64-cuda.tar.gz",
+      "url": "https://github.com/p5hgryktp4/rekart-arena/releases/download/gpu-v2027.1.1-1/rekart-arena-gpu-v2027.1.1-1-linux-x86_64-cuda.tar.gz",
+      "sha256": "0973182303fcc8f23c44b1f999868e5cc0123bea484c1fbec16f032d28a76bb8",
+      "bytes": 12148687,
       "status": "published",
       "files": [
         "librekart_phys_rl.so",
