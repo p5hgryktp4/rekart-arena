@@ -418,6 +418,7 @@ const VALID_PORTAL_BOARD_IDS = new Set(Object.values(API_TO_PORTAL_BOARD_ID));
 const SAFE_TRACK_PARAM_RX = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$/;
 const SAFE_PORTAL_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
 const SAFE_PORTAL_SUBMISSION_ID_RX = /^sub_[A-Za-z0-9_-]{6,80}$/;
+const SAFE_PORTAL_TEAM_SLUG_RX = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 
 function sanitizePortalReplayId(raw) {
   const s = String(raw || "").trim();
@@ -429,6 +430,83 @@ function sanitizePortalSubmissionId(raw) {
   const s = String(raw || "").trim();
   if (!s || !SAFE_PORTAL_SUBMISSION_ID_RX.test(s)) return "";
   return s;
+}
+
+function sanitizePortalTeamSlug(raw) {
+  const s = String(raw || "").trim();
+  if (!s || !SAFE_PORTAL_TEAM_SLUG_RX.test(s)) return "";
+  return s;
+}
+
+export function matchLeaderboardFocusTarget(
+  focus,
+  { leaderboardRows = [], battlePoolRows = [], isBattleBoard = false, preferBattlePool = false } = {}
+) {
+  if (!focus || typeof focus !== "object") return null;
+  const wantReplay = sanitizePortalReplayId(focus.replayId);
+  const wantSub = sanitizePortalSubmissionId(focus.subId);
+  const wantTeam = String(focus.teamKey || "").trim().toLowerCase();
+  const wantTag = String(focus.tag || "").trim().toUpperCase();
+  const wantDt = Number.isInteger(Number(focus.dtMs)) && Number(focus.dtMs) >= 8 ? Math.trunc(Number(focus.dtMs)) : 0;
+
+  const matchLb = (rows) => {
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    if (wantReplay) {
+      const byReplay = rows.find((r) => r && r.replayId && r.replayId === wantReplay);
+      if (byReplay) return byReplay;
+    }
+    if (wantSub) {
+      const bySub = rows.find((r) => r && r.subId && r.subId === wantSub);
+      if (bySub) return bySub;
+    }
+    if (wantTeam && wantTag && wantDt > 0) {
+      const bySlot = rows.find(
+        (r) => r && r.teamKey === wantTeam && r.tag === wantTag && Number(r.dtMs) === wantDt
+      );
+      if (bySlot) return bySlot;
+    }
+    if (wantTeam && wantTag) {
+      const byTeamTag = rows.find((r) => r && r.teamKey === wantTeam && r.tag === wantTag);
+      if (byTeamTag) return byTeamTag;
+    }
+    if (wantTeam) {
+      const byTeam = rows.find((r) => r && r.teamKey === wantTeam);
+      if (byTeam) return byTeam;
+    }
+    return null;
+  };
+
+  const matchBp = (rows) => {
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    if (wantSub) {
+      const bySub = rows.find((r) => r && r.subId && r.subId === wantSub);
+      if (bySub) return bySub;
+    }
+    if (wantTeam) {
+      const byTeam = rows.find((r) => r && r.teamKey === wantTeam);
+      if (byTeam) return byTeam;
+    }
+    return null;
+  };
+
+  const preferPool =
+    Boolean(isBattleBoard) &&
+    (preferBattlePool === true || focus.focusPool === true || focus.kind === "battle_entry");
+
+  if (!isBattleBoard) {
+    const hit = matchLb(leaderboardRows);
+    return hit ? { table: "leaderboard", row: hit } : null;
+  }
+  if (preferPool) {
+    const poolHit = matchBp(battlePoolRows);
+    if (poolHit) return { table: "battlePool", row: poolHit };
+    const lbHit = matchLb(leaderboardRows);
+    return lbHit ? { table: "leaderboard", row: lbHit } : null;
+  }
+  const lbHit = matchLb(leaderboardRows);
+  if (lbHit) return { table: "leaderboard", row: lbHit };
+  const poolHit = matchBp(battlePoolRows);
+  return poolHit ? { table: "battlePool", row: poolHit } : null;
 }
 
 function normalizeReplayBoardFilter(raw) {
@@ -443,12 +521,14 @@ function normalizeReplayBoardFilter(raw) {
   return "all";
 }
 
-function buildReplaysDeepLinkHref({ id = "", board = "", track = "", tag = "" } = {}) {
+function buildReplaysDeepLinkHref({ id = "", board = "", track = "", tag = "", team = "", focus = "" } = {}) {
   const params = new URLSearchParams();
   const cleanId = sanitizePortalReplayId(id);
   const normBoard = normalizeReplayBoardFilter(board);
   const cleanTrack = String(track || "").trim();
   const cleanTag = String(tag || "").trim().toUpperCase();
+  const cleanTeam = sanitizePortalTeamSlug(team);
+  const cleanFocus = String(focus || "").trim().toLowerCase();
   if (cleanId) params.set("id", cleanId);
   if (normBoard && normBoard !== "all") {
     params.set("board", API_TO_PORTAL_BOARD_ID[normBoard] || normBoard);
@@ -456,8 +536,14 @@ function buildReplaysDeepLinkHref({ id = "", board = "", track = "", tag = "" } 
   if (cleanTrack && cleanTrack !== "all" && SAFE_TRACK_PARAM_RX.test(cleanTrack) && !cleanTrack.includes("..")) {
     params.set("track", cleanTrack);
   }
+  if (cleanTeam) {
+    params.set("team", cleanTeam);
+  }
   if ((cleanTag === "AI" || cleanTag === "TAS") && !normBoard.startsWith("battle_")) {
     params.set("tag", cleanTag);
+  }
+  if (cleanFocus === "pool" && normBoard.startsWith("battle_")) {
+    params.set("focus", "pool");
   }
   const qs = params.toString();
   return qs ? `#/replays?${qs}` : "#/replays";
@@ -498,10 +584,24 @@ function resolveRecordFeedTone(kind) {
   return "cobalt";
 }
 
-function buildRecordDeepLinkHref(portalBoard, trackId) {
+function buildRecordDeepLinkHref(portalBoard, trackId, opts = {}) {
   const params = new URLSearchParams({ board: portalBoard });
   if (portalBoard === "tt_single" && trackId) {
     params.set("track", trackId);
+  }
+  if (!opts || opts.warmupRankOnly !== true) {
+    const cleanTeam = sanitizePortalTeamSlug(opts && opts.team);
+    const cleanTag = String((opts && opts.tag) || "").trim().toUpperCase();
+    const cleanKind = String((opts && opts.kind) || "").trim();
+    if (cleanTeam) {
+      params.set("team", cleanTeam);
+    }
+    if (!String(portalBoard || "").startsWith("battle_") && (cleanTag === "AI" || cleanTag === "TAS")) {
+      params.set("tag", cleanTag);
+    }
+    if (String(portalBoard || "").startsWith("battle_") && cleanKind === "battle_entry") {
+      params.set("focus", "pool");
+    }
   }
   return `#/replays?${params.toString()}`;
 }
@@ -536,11 +636,19 @@ function renderRecordFeedStrip(state, siteConfig, t, { variant = "home" } = {}) 
                 API_TO_PORTAL_BOARD_ID[item.board] ||
                 "tt_single";
               const trackId = portalBoard === "tt_single" ? String(item.trackId || "village_R01") : "";
-              const href = buildRecordDeepLinkHref(portalBoard, trackId);
+              const isWarmupCard = item.warmupRankOnly === true;
+              const tag = String(item.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
+              const cleanTeamSlug = isWarmupCard ? "" : sanitizePortalTeamSlug(item.team);
+              const cleanReplayId = isWarmupCard ? "" : sanitizePortalReplayId(item.replayId);
+              const href = buildRecordDeepLinkHref(portalBoard, trackId, {
+                warmupRankOnly: isWarmupCard,
+                team: cleanTeamSlug,
+                tag,
+                kind,
+              });
               const boardShort = (rf.boards && rf.boards[item.board]) || item.board || "";
               const trackLabel = trackId ? resolveHighlightTrackName(trackPools, trackId, t.locale) : "";
               const boardContext = trackLabel ? `${boardShort} · ${trackLabel}` : boardShort;
-              const tag = String(item.tasTag || "AI").toUpperCase() === "TAS" ? "TAS" : "AI";
               const isBattleHighlight = String(item.board || "").startsWith("battle_");
               const dtMs =
                 Number.isInteger(Number(item.decisionStepDtMs)) && Number(item.decisionStepDtMs) >= 8
@@ -588,27 +696,42 @@ function renderRecordFeedStrip(state, siteConfig, t, { variant = "home" } = {}) 
               if (prevLeader) subParts.push(esc(rf.overtookFmt(prevLeader)));
               if (bonusCount > 0) subParts.push(`<span class="record-feed-bonus">${esc(rf.bonusTracksFmt(bonusCount))}</span>`);
 
+              const teamLabel = String(item.team || "");
+              const jumpAria =
+                typeof rf.jumpAriaFmt === "function"
+                  ? rf.jumpAriaFmt(teamLabel || `#${rankNum}`, boardContext)
+                  : `${teamLabel} · ${boardContext}`;
+              const watchAria =
+                typeof rf.watchAriaFmt === "function"
+                  ? rf.watchAriaFmt(teamLabel || `#${rankNum}`, boardContext)
+                  : (rf.watchBtn || "▶ Replay");
+              const topRightHtml =
+                stamp || cleanReplayId
+                  ? `<span class="record-feed-top-right">${stamp ? `<span class="record-feed-stamp">${esc(stamp)}</span>` : ""}${cleanReplayId ? `<button type="button" class="record-feed-watch-btn" aria-label="${esc(watchAria)}" data-lb-watch-replay="${esc(cleanReplayId)}" data-lb-watch-board="${esc(portalBoard)}"${trackId ? ` data-lb-watch-track="${esc(trackId)}"` : ""}>${esc(rf.watchBtn || "▶ Replay")}</button>` : ""}</span>`
+                  : "";
+
               return `
-                <a
-                  class="record-feed-item tone-${esc(tone)}"
-                  role="listitem"
-                  href="${esc(href)}"
-                  data-record-board="${esc(portalBoard)}"${trackId ? ` data-record-track="${esc(trackId)}"` : ""}
-                >
+                <div class="record-feed-item tone-${esc(tone)}" role="listitem">
+                  <a
+                    class="record-feed-jump"
+                    href="${esc(href)}"
+                    aria-label="${esc(jumpAria)}"
+                    data-record-board="${esc(portalBoard)}"${trackId ? ` data-record-track="${esc(trackId)}"` : ""}${cleanTeamSlug ? ` data-record-team="${esc(cleanTeamSlug.toLowerCase())}"` : ""}${!isWarmupCard ? ` data-record-tag="${esc(tag)}"` : ""}${!isWarmupCard && dtMs ? ` data-record-dt="${dtMs}"` : ""}${cleanReplayId ? ` data-record-replay="${esc(cleanReplayId)}"` : ""} data-record-kind="${esc(kind)}"
+                  ></a>
                   <div class="record-feed-item-top">
                     <span class="record-feed-badge tone-${esc(tone)}">${esc(kindLabel)}</span>
                     <span class="lb-tag-pill${tag === "TAS" ? " is-tas" : ""}">${esc(pillLabel)}</span>
-                    ${stamp ? `<span class="record-feed-stamp">${esc(stamp)}</span>` : ""}
+                    ${topRightHtml}
                   </div>
                   <div class="record-feed-item-main">
                     <div class="record-feed-subject">
-                      <code class="record-feed-team">${esc(item.team || "")}</code>
+                      <code class="record-feed-team">${esc(teamLabel)}</code>
                       <span class="record-feed-board">${esc(boardContext)}</span>
                     </div>
                     <div class="record-feed-metric">${metricHtml}</div>
                   </div>
                   ${subParts.length > 0 ? `<div class="record-feed-sub">${subParts.join(" · ")}</div>` : ""}
-                </a>`;
+                </div>`;
             })
             .join("")}
         </div>`
@@ -774,8 +897,14 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           decisionStepDtMs: row.decisionStepDtMs,
           tasTiming: row.tasTiming,
         });
-        const rowTeamKey = String(row.teamKey || row.team || "").trim().toLowerCase();
+        const rowTeamSlug = sanitizePortalTeamSlug(row.teamKey || row.team || "");
+        const rowTeamKey = rowTeamSlug ? rowTeamSlug.toLowerCase() : "";
         const isMine = row.isMine === true || (Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey));
+        const canExposeIdentity = !effectiveWarmupRankOnly || isMine;
+        const rowDtMs =
+          Number.isInteger(Number(row.decisionStepDtMs)) && Number(row.decisionStepDtMs) >= 8
+            ? Math.trunc(Number(row.decisionStepDtMs))
+            : 0;
         const hasFinishTime = Number.isFinite(Number(row.finishTimeMs)) && Number(row.finishTimeMs) > 0;
         const kartName = resolveKartDisplayName(kartNames, row.kartId, kartLocale);
         const kartCellHtml = kartName.missing
@@ -790,11 +919,10 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                   : `<span class="lb-time-hidden">${esc(lb.warmupHiddenTime || "—")}</span>`)
               : `<span class="lb-time-val">${esc(formatRaceTimeMs(row.finishTimeMs))}</span>`)
           : `<span class="lb-time-val">${esc(Number.isFinite(Number(row.rating)) ? String(Math.round(Number(row.rating))) : "—")}</span>`;
+        const rowReplayId = canExposeIdentity ? sanitizePortalReplayId(row.replayId) : "";
+        const rowSubmissionId = canExposeIdentity ? sanitizePortalSubmissionId(row.submissionId) : "";
         let replayCellHtml = "";
         if (isTimeTrial) {
-          const canShowReplay = !effectiveWarmupRankOnly || isMine;
-          const rowReplayId = canShowReplay ? sanitizePortalReplayId(row.replayId) : "";
-          const rowSubmissionId = canShowReplay ? sanitizePortalSubmissionId(row.submissionId) : "";
           if (rowReplayId) {
             replayCellHtml = `
                 <td class="lb-replay-cell">
@@ -807,7 +935,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
           }
         }
         return `
-              <tr${isMine ? ' class="is-mine" data-lb-mine="true"' : ""} data-lb-row-rank="${rankNum}">
+              <tr${isMine ? ' class="is-mine" data-lb-mine="true"' : ""} data-lb-row-rank="${rankNum}"${canExposeIdentity && rowTeamKey ? ` data-lb-team="${esc(rowTeamKey)}"` : ""} data-lb-tag="${esc(tag)}"${rowDtMs ? ` data-lb-dt="${rowDtMs}"` : ""}${rowReplayId ? ` data-lb-replay="${esc(rowReplayId)}"` : ""}${rowSubmissionId ? ` data-lb-sub="${esc(rowSubmissionId)}"` : ""}>
                 <td class="lb-rank-cell"><span class="lb-rank-num${rankNum >= 1 && rankNum <= 3 ? ` is-top-${rankNum}` : ""}">#${rankNum}</span></td>
                 <td><span class="lb-tier-badge" style="--tier-color: ${esc(tierObj.color)};"><span class="tier-dot" aria-hidden="true"></span>${esc(tierObj.label)}</span></td>
                 <td class="lb-team-cell"><code>${esc(row.team || "")}</code></td>
@@ -954,7 +1082,9 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
             ? `<tr><td class="lb-empty-cell" colspan="${bpColCount}">${esc(bp.loading)}</td></tr>`
             : poolEntries.length > 0
               ? poolEntries.map((item, idx) => {
-                  const rowTeamKey = String(item.team || "").trim().toLowerCase();
+                  const rowTeamSlug = sanitizePortalTeamSlug(item.team || "");
+                  const rowTeamKey = rowTeamSlug ? rowTeamSlug.toLowerCase() : "";
+                  const bpSubId = sanitizePortalSubmissionId(item.submissionId);
                   const isMine = Boolean(rowTeamKey) && myTeamKeys.has(rowTeamKey);
                   const kartName = resolveKartDisplayName(kartNames, item.kartId, kartLocale);
                   const kartCellHtml = kartName.missing
@@ -971,7 +1101,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                     : `<span class="lb-time-hidden">${esc(t.common.dash)}</span>`;
                   const activatedText = item.activatedAt ? (formatHighlightUtc8Short(item.activatedAt) || t.common.dash) : t.common.dash;
                   return `
-                    <tr${isMine ? ' class="is-mine" data-bp-mine="true"' : ""} data-battle-pool-row="${idx + 1}">
+                    <tr${isMine ? ' class="is-mine" data-bp-mine="true"' : ""} data-battle-pool-row="${idx + 1}"${rowTeamKey ? ` data-bp-team="${esc(rowTeamKey)}"` : ""}${bpSubId ? ` data-bp-sub="${esc(bpSubId)}"` : ""}>
                       <td class="lb-team-cell"><code>${esc(item.team || "")}</code></td>
                       <td class="lb-kart-cell">${kartCellHtml}</td>
                       <td class="bp-time-cell">${esc(activatedText)}</td>
@@ -1534,8 +1664,22 @@ function renderMySubmissionsSection(state, siteConfig, t) {
       const portalBoard = API_TO_PORTAL_BOARD_ID[boardKey] || "";
       const canJumpBoard = Boolean(portalBoard && !isPortalBoardHidden(portalBoard, hiddenBoards));
       const boardText = trackLabel ? `${boardLabel} · ${trackLabel}` : boardLabel;
+      const mySubTeamSlug = sanitizePortalTeamSlug(selectedTeam);
+      const mySubIdClean = sanitizePortalSubmissionId(subId);
+      const mySubIsBattle = boardKey.startsWith("battle_");
+      const mySubEv = sub.evaluation && typeof sub.evaluation === "object" ? sub.evaluation : null;
+      const mySubTag = mySubIsBattle
+        ? "AI"
+        : String((mySubEv && mySubEv.tasTag) || (sub.submissionKind === "tas" ? "TAS" : "AI")).toUpperCase() === "TAS"
+          ? "TAS"
+          : "AI";
+      const mySubHref = buildRecordDeepLinkHref(portalBoard, trackId, {
+        team: mySubTeamSlug,
+        tag: mySubTag,
+        kind: mySubIsBattle ? "battle_entry" : "",
+      });
       const boardHtml = canJumpBoard
-        ? `<a class="my-sub-board-link" href="${esc(buildRecordDeepLinkHref(portalBoard, trackId))}" data-record-board="${esc(portalBoard)}"${trackId ? ` data-record-track="${esc(trackId)}"` : ""}>${esc(boardText)}</a>`
+        ? `<a class="my-sub-board-link" href="${esc(mySubHref)}" data-record-board="${esc(portalBoard)}"${trackId ? ` data-record-track="${esc(trackId)}"` : ""}${mySubTeamSlug ? ` data-record-team="${esc(mySubTeamSlug.toLowerCase())}"` : ""}${mySubIdClean ? ` data-record-sub="${esc(mySubIdClean)}"` : ""}${!mySubIsBattle ? ` data-record-tag="${esc(mySubTag)}"` : ""}${mySubIsBattle ? ' data-record-kind="battle_entry"' : ""}>${esc(boardText)}</a>`
         : `<span class="my-sub-board-text">${esc(boardText)}</span>`;
 
       const kartName = resolveKartDisplayName(kartNames, sub.kartId, locale);
@@ -4017,6 +4161,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     leaderboardEntries: [],
     leaderboardWarmupRankOnly: null,
     leaderboardQueryKey: "",
+    leaderboardLoading: false,
     battlePoolBoardId: "",
     battlePoolEntries: [],
     battlePoolMaxSlots: 32,
@@ -4079,6 +4224,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     turnstileToken: "",
     authConfigLoaded: false,
     pendingScrollTarget: "",
+    pendingLeaderboardFocus: null,
     guideTab: "model",
     workbenchTemplate: "rl",
     workbenchSamplerIdx: null,
@@ -4088,6 +4234,123 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   let turnstileScriptPromise = null;
   let turnstileWidgetId = null;
   let otpCooldownTimer = null;
+  let targetRowClearTimer = null;
+
+  function highlightAndScrollLeaderboardRow(rowEl) {
+    if (!rowEl) return;
+    if (targetRowClearTimer !== null) {
+      window.clearTimeout(targetRowClearTimer);
+      targetRowClearTimer = null;
+    }
+    for (const prev of document.querySelectorAll("tr.is-target-row")) {
+      prev.classList.remove("is-target-row");
+      prev.removeAttribute("data-lb-target");
+    }
+    void rowEl.offsetWidth;
+    rowEl.classList.add("is-target-row");
+    rowEl.setAttribute("data-lb-target", "true");
+    if (typeof rowEl.scrollIntoView === "function") {
+      rowEl.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "center",
+      });
+    }
+    targetRowClearTimer = window.setTimeout(() => {
+      targetRowClearTimer = null;
+      if (rowEl.isConnected) {
+        rowEl.classList.remove("is-target-row");
+        rowEl.removeAttribute("data-lb-target");
+      }
+    }, 4200);
+  }
+
+  function collectRenderedLeaderboardRows(sectionEl) {
+    const lbEls = Array.from(sectionEl.querySelectorAll("#activeLeaderboardTable tbody tr[data-lb-row-rank]"));
+    const bpEls = Array.from(sectionEl.querySelectorAll("#battlePoolTable tbody tr[data-battle-pool-row]"));
+    return {
+      leaderboardRows: lbEls.map((el, index) => ({
+        index,
+        el,
+        teamKey: String(el.getAttribute("data-lb-team") || "").trim().toLowerCase(),
+        tag: String(el.getAttribute("data-lb-tag") || "").trim().toUpperCase(),
+        dtMs: Number(el.getAttribute("data-lb-dt")) || 0,
+        replayId: sanitizePortalReplayId(el.getAttribute("data-lb-replay") || ""),
+        subId: sanitizePortalSubmissionId(el.getAttribute("data-lb-sub") || ""),
+      })),
+      battlePoolRows: bpEls.map((el, index) => ({
+        index,
+        el,
+        teamKey: String(el.getAttribute("data-bp-team") || "").trim().toLowerCase(),
+        subId: sanitizePortalSubmissionId(el.getAttribute("data-bp-sub") || ""),
+      })),
+    };
+  }
+
+  function tryResolvePendingLeaderboardRowFocus() {
+    const focus = state.pendingLeaderboardFocus;
+    if (!focus) return false;
+    if (Date.now() - Number(focus.requestedAtMs || 0) > 15000) {
+      state.pendingLeaderboardFocus = null;
+      return false;
+    }
+    const sectionEl = document.getElementById("leaderboardSection");
+    if (!sectionEl) return false;
+    const activeBoard = state.activeBoardId || "tt_single";
+    if (focus.board && focus.board !== activeBoard) return false;
+    if (
+      activeBoard === "tt_single" &&
+      focus.trackId &&
+      focus.trackId !== (state.selectedSingleTrackId || "village_R01")
+    ) {
+      return false;
+    }
+
+    const isBattle = activeBoard.startsWith("battle_");
+    const preferPool = isBattle && (focus.focusPool === true || focus.kind === "battle_entry");
+    const lbReady = !state.leaderboardLoading && (Boolean(state.leaderboardQueryKey) || !SITE_CONFIG.apiUrl);
+    const bpReady = !isBattle || (!state.battlePoolLoading && (Boolean(state.battlePoolQueryKey) || !SITE_CONFIG.apiUrl));
+
+    const { leaderboardRows, battlePoolRows } = collectRenderedLeaderboardRows(sectionEl);
+    const hit = matchLeaderboardFocusTarget(focus, {
+      leaderboardRows,
+      battlePoolRows,
+      isBattleBoard: isBattle,
+      preferBattlePool: preferPool,
+    });
+
+    if (hit && hit.row && hit.row.el) {
+      if (preferPool && hit.table === "leaderboard" && !bpReady) {
+        return false;
+      }
+      if (!preferPool && hit.table === "battlePool" && !lbReady) {
+        return false;
+      }
+      state.pendingLeaderboardFocus = null;
+      highlightAndScrollLeaderboardRow(hit.row.el);
+      return true;
+    }
+
+    if (!lbReady || !bpReady) {
+      return false;
+    }
+
+    const wantsIdentity = Boolean(focus.replayId || focus.subId || focus.teamKey);
+    if (wantsIdentity && !focus.retriedFresh && SITE_CONFIG.apiUrl) {
+      focus.retriedFresh = true;
+      loadLeaderboardEntries(true);
+      return false;
+    }
+
+    state.pendingLeaderboardFocus = null;
+    const stageEl = sectionEl.querySelector("#activeLeaderboardStage") || sectionEl;
+    if (stageEl && typeof stageEl.scrollIntoView === "function") {
+      stageEl.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "start",
+      });
+    }
+    return true;
+  }
 
   function cleanupTurnstileWidget() {
     if (turnstileWidgetId !== null && window.turnstile && typeof window.turnstile.remove === "function") {
@@ -5097,35 +5360,144 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     }
 
-    const recordJumpLinks = state.routeId === "leaderboard" ? rootEl.querySelectorAll("[data-record-board]") : [];
-    for (const card of recordJumpLinks) {
+    for (const card of rootEl.querySelectorAll("[data-record-board]")) {
       card.addEventListener("click", (ev) => {
+        if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
+          return;
+        }
         const nextBoard = card.getAttribute("data-record-board");
         const nextTrack = card.getAttribute("data-record-track") || "";
         if (!nextBoard || !VALID_PORTAL_BOARD_IDS.has(nextBoard)) return;
-        ev.preventDefault();
         const resolvedBoard = isPortalBoardHidden(nextBoard) ? "tt_single" : nextBoard;
-        if (resolvedBoard !== state.activeBoardId) {
+        const cleanTrack =
+          resolvedBoard === "tt_single" && SAFE_TRACK_PARAM_RX.test(nextTrack) && !nextTrack.includes("..")
+            ? nextTrack
+            : "";
+        const rawTeamSlug = sanitizePortalTeamSlug(card.getAttribute("data-record-team") || "");
+        const teamKey = rawTeamSlug ? rawTeamSlug.toLowerCase() : "";
+        const rawTag = String(card.getAttribute("data-record-tag") || "").trim().toUpperCase();
+        const tag = rawTag === "AI" || rawTag === "TAS" ? rawTag : "";
+        const dtMs = Number(card.getAttribute("data-record-dt")) || 0;
+        const replayId = sanitizePortalReplayId(card.getAttribute("data-record-replay") || "");
+        const subId = sanitizePortalSubmissionId(card.getAttribute("data-record-sub") || "");
+        const kind = String(card.getAttribute("data-record-kind") || "").trim();
+
+        const focusTarget = {
+          board: resolvedBoard,
+          trackId: cleanTrack,
+          teamKey,
+          tag,
+          dtMs,
+          replayId,
+          subId,
+          kind,
+          focusPool: resolvedBoard.startsWith("battle_") && kind === "battle_entry",
+          requestedAtMs: Date.now(),
+          retriedFresh: false,
+        };
+
+        let filterReset = false;
+        if (
+          !resolvedBoard.startsWith("battle_") &&
+          tag &&
+          state.tasFilter !== "all" &&
+          state.tasFilter !== tag.toLowerCase()
+        ) {
+          state.tasFilter = "all";
+          filterReset = true;
+        }
+
+        const inlineLbEl = document.getElementById("leaderboardSection");
+        if (!inlineLbEl) {
+          ev.preventDefault();
+          const boardChanged = resolvedBoard !== state.activeBoardId;
+          const trackChanged = cleanTrack && cleanTrack !== state.selectedSingleTrackId;
+          if (boardChanged || trackChanged || filterReset) {
+            state.leaderboardEntries = [];
+            state.leaderboardQueryKey = "";
+            if (boardChanged) {
+              state.battlePoolBoardId = "";
+              state.battlePoolEntries = [];
+              state.battlePoolQueryKey = "";
+              state.battlePoolLoading = false;
+            }
+          }
+          state.activeBoardId = resolvedBoard;
+          if (cleanTrack) {
+            state.selectedSingleTrackId = cleanTrack;
+            if (!state.scoredSingleTrackIds.includes(cleanTrack)) {
+              state.scoredSingleTrackIds = [...state.scoredSingleTrackIds, cleanTrack];
+            }
+          }
+          state.leaderboardExpanded = true;
+          state.pendingLeaderboardFocus = focusTarget;
+          const targetHref =
+            card.getAttribute("href") ||
+            buildRecordDeepLinkHref(resolvedBoard, cleanTrack, {
+              team: rawTeamSlug,
+              tag,
+              kind,
+            });
+          if (window.location.hash !== targetHref) {
+            window.location.hash = targetHref;
+          } else {
+            renderCurrentRoute({ scrollTop: false });
+          }
+          return;
+        }
+
+        ev.preventDefault();
+        const boardChanged = resolvedBoard !== state.activeBoardId;
+        const trackChanged = cleanTrack && cleanTrack !== state.selectedSingleTrackId;
+        if (boardChanged || trackChanged || filterReset) {
           state.leaderboardEntries = [];
           state.leaderboardQueryKey = "";
-          state.battlePoolBoardId = "";
-          state.battlePoolEntries = [];
-          state.battlePoolQueryKey = "";
-          state.battlePoolLoading = false;
+          if (boardChanged) {
+            state.battlePoolBoardId = "";
+            state.battlePoolEntries = [];
+            state.battlePoolQueryKey = "";
+            state.battlePoolLoading = false;
+          }
         }
         state.activeBoardId = resolvedBoard;
-        if (state.activeBoardId === "tt_single" && SAFE_TRACK_PARAM_RX.test(nextTrack)) {
-          state.selectedSingleTrackId = nextTrack;
-          if (!state.scoredSingleTrackIds.includes(nextTrack)) {
-            state.scoredSingleTrackIds = [...state.scoredSingleTrackIds, nextTrack];
+        if (cleanTrack) {
+          state.selectedSingleTrackId = cleanTrack;
+          if (!state.scoredSingleTrackIds.includes(cleanTrack)) {
+            state.scoredSingleTrackIds = [...state.scoredSingleTrackIds, cleanTrack];
           }
         }
         state.leaderboardExpanded = true;
-        rerenderLeaderboard();
-        loadLeaderboardEntries(true);
-        const lbEl = document.getElementById("leaderboardSection");
-        if (lbEl && typeof lbEl.scrollIntoView === "function") {
-          lbEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        state.pendingLeaderboardFocus = focusTarget;
+
+        if (state.routeId === "replays" && window.history && window.history.replaceState) {
+          const qs = window.location.search || "";
+          const nextHash = buildReplaysDeepLinkHref({
+            board: state.activeBoardId,
+            track: state.activeBoardId === "tt_single" ? state.selectedSingleTrackId : "",
+            team: rawTeamSlug,
+            tag: !resolvedBoard.startsWith("battle_") ? tag : "",
+            focus: focusTarget.focusPool ? "pool" : "",
+          });
+          window.history.replaceState(null, "", `${window.location.pathname}${qs}${nextHash}`);
+        }
+
+        const needsNetworkLoad = Boolean(boardChanged || trackChanged || filterReset || !state.leaderboardQueryKey);
+        if (needsNetworkLoad) {
+          focusTarget.retriedFresh = true;
+          loadLeaderboardEntries(true);
+          rerenderLeaderboard();
+          const refreshedLbEl = document.getElementById("leaderboardSection");
+          if (refreshedLbEl && typeof refreshedLbEl.scrollIntoView === "function") {
+            const rect = refreshedLbEl.getBoundingClientRect();
+            if (rect.bottom < 0 || rect.top > window.innerHeight) {
+              refreshedLbEl.scrollIntoView({
+                behavior: prefersReducedMotion() ? "auto" : "smooth",
+                block: "start",
+              });
+            }
+          }
+        } else {
+          rerenderLeaderboard();
         }
       });
     }
@@ -6664,6 +7036,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
     const updated = document.getElementById("leaderboardSection");
     bindDynamicEvents(updated);
+    tryResolvePendingLeaderboardRowFocus();
   }
 
   let lbReqSeq = 0;
@@ -6751,12 +7124,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const stage = resolveCompetitionStage(state);
     if (board.startsWith("battle_") && stage !== "phase1") {
       lbReqSeq += 1;
+      state.leaderboardLoading = false;
       state.leaderboardEntries = [];
       state.leaderboardQueryKey = `${board}|closed`;
       loadBattlePoolEntries(board, force, { ensureRerender: true });
       return;
     }
     if (!SITE_CONFIG.apiUrl) {
+      state.leaderboardLoading = false;
       rerenderLeaderboard();
       return;
     }
@@ -6769,6 +7144,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const queryKey = `${board}|${tas}|${board === "tt_single" ? track : ""}|${authScope}`;
     if (!force && state.leaderboardQueryKey === queryKey) return;
     const reqId = ++lbReqSeq;
+    state.leaderboardLoading = true;
     const qs = new URLSearchParams({ board, tas });
     if (board === "tt_single") qs.set("track", track);
     const fetchOpts = { cache: "no-store" };
@@ -6779,6 +7155,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const res = await fetch(`${SITE_CONFIG.apiUrl}/v1/leaderboard?${qs.toString()}`, fetchOpts);
       if (!res.ok) {
         if (reqId === lbReqSeq) {
+          state.leaderboardLoading = false;
           state.leaderboardEntries = [];
           state.leaderboardQueryKey = "";
           rerenderLeaderboard();
@@ -6788,11 +7165,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const doc = await res.json();
       if (reqId !== lbReqSeq) return;
       if (!doc || !doc.ok) {
+        state.leaderboardLoading = false;
         state.leaderboardEntries = [];
         state.leaderboardQueryKey = "";
         rerenderLeaderboard();
         return;
       }
+      state.leaderboardLoading = false;
       state.leaderboardQueryKey = queryKey;
       state.leaderboardEntries = Array.isArray(doc.entries) ? doc.entries : [];
       state.leaderboardWarmupRankOnly = typeof doc.warmupRankOnly === "boolean" ? doc.warmupRankOnly : null;
@@ -6802,6 +7181,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       rerenderLeaderboard();
     } catch {
       if (reqId === lbReqSeq) {
+        state.leaderboardLoading = false;
         state.leaderboardEntries = [];
         state.leaderboardQueryKey = "";
         rerenderLeaderboard();
@@ -6951,6 +7331,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (routeId === "leaderboard" && hashParams && hashParams.get("board")) {
       routeId = "replays";
     }
+    let hashBoardFocusRequested = false;
+    let cleanTeamParam = "";
+    let cleanTagParam = "";
+    let cleanFocusParam = "";
     if (routeId === "quickstart") {
       const tabParam = hashParams ? hashParams.get("tab") : null;
       if (tabParam === "human" || tabParam === "model") {
@@ -6969,21 +7353,51 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const replayParam = hashParams ? hashParams.get("id") : null;
       const boardParam = hashParams ? String(hashParams.get("board") || "").trim() : "";
       const trackParam = hashParams ? String(hashParams.get("track") || "").trim() : "";
+      cleanTeamParam = hashParams ? sanitizePortalTeamSlug(hashParams.get("team") || "") : "";
+      const rawTagParam = hashParams ? String(hashParams.get("tag") || "").trim().toUpperCase() : "";
+      cleanTagParam = rawTagParam === "AI" || rawTagParam === "TAS" ? rawTagParam : "";
+      const rawFocusParam = hashParams ? String(hashParams.get("focus") || "").trim().toLowerCase() : "";
+      cleanFocusParam = rawFocusParam === "pool" ? "pool" : "";
+
       if (boardParam) {
         const portalBoard = VALID_PORTAL_BOARD_IDS.has(boardParam)
           ? boardParam
           : (API_TO_PORTAL_BOARD_ID[boardParam] || "");
         if (portalBoard && VALID_PORTAL_BOARD_IDS.has(portalBoard) && !isPortalBoardHidden(portalBoard)) {
+          if (portalBoard !== state.activeBoardId) {
+            state.leaderboardEntries = [];
+            state.leaderboardQueryKey = "";
+            state.battlePoolBoardId = "";
+            state.battlePoolEntries = [];
+            state.battlePoolQueryKey = "";
+            state.battlePoolLoading = false;
+          }
           state.activeBoardId = portalBoard;
           state.leaderboardExpanded = true;
+          hashBoardFocusRequested = true;
         }
       }
       if (trackParam && SAFE_TRACK_PARAM_RX.test(trackParam) && !trackParam.includes("..")) {
+        if (trackParam !== state.selectedSingleTrackId) {
+          state.leaderboardEntries = [];
+          state.leaderboardQueryKey = "";
+        }
         state.selectedSingleTrackId = trackParam;
         if (!state.scoredSingleTrackIds.includes(trackParam)) {
           state.scoredSingleTrackIds = [...state.scoredSingleTrackIds, trackParam];
         }
         state.leaderboardExpanded = true;
+        hashBoardFocusRequested = true;
+      }
+      if (
+        cleanTagParam &&
+        !(state.activeBoardId || "").startsWith("battle_") &&
+        state.tasFilter !== "all" &&
+        state.tasFilter !== cleanTagParam.toLowerCase()
+      ) {
+        state.tasFilter = "all";
+        state.leaderboardEntries = [];
+        state.leaderboardQueryKey = "";
       }
       const cleanReplayId = replayParam ? sanitizePortalReplayId(replayParam) : "";
       state.selectedReplayId = cleanReplayId;
@@ -6997,6 +7411,28 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ? ((state.replaysItems || []).find((it) => it && it.replayId === cleanReplayId) || null)
         : null;
       state.replayModalLoading = Boolean(cleanReplayId && !state.replayModalItem);
+      if (!cleanReplayId && (cleanTeamParam || hashBoardFocusRequested)) {
+        const existingFocus = state.pendingLeaderboardFocus;
+        const reuseExisting =
+          existingFocus &&
+          existingFocus.board === state.activeBoardId &&
+          Date.now() - Number(existingFocus.requestedAtMs || 0) < 5000;
+        if (!reuseExisting) {
+          state.pendingLeaderboardFocus = {
+            board: state.activeBoardId,
+            trackId: state.activeBoardId === "tt_single" ? state.selectedSingleTrackId : "",
+            teamKey: cleanTeamParam ? cleanTeamParam.toLowerCase() : "",
+            tag: cleanTagParam,
+            dtMs: 0,
+            replayId: "",
+            subId: "",
+            kind: cleanFocusParam === "pool" ? "battle_entry" : "",
+            focusPool: cleanFocusParam === "pool",
+            requestedAtMs: Date.now(),
+            retriedFresh: true,
+          };
+        }
+      }
     } else {
       state.replayModalOpen = false;
       state.replayModalBoard = "";
@@ -7010,11 +7446,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const canonicalHash =
       routeId === "quickstart" && (state.guideTab === "human" || (hashParams && hashParams.get("tab") === "model"))
         ? `${baseCanonical}?tab=${state.guideTab}`
-        : routeId === "replays" && hashParams && (hashParams.get("id") || hashParams.get("board") || hashParams.get("track"))
+        : routeId === "replays" &&
+            hashParams &&
+            (hashParams.get("id") ||
+              hashParams.get("board") ||
+              hashParams.get("track") ||
+              cleanTeamParam ||
+              cleanTagParam)
           ? buildReplaysDeepLinkHref({
               id: state.selectedReplayId,
-              board: hashParams.get("board") ? state.activeBoardId : "",
+              board: hashParams.get("board") || cleanTeamParam ? state.activeBoardId : "",
               track: hashParams.get("track") ? state.selectedSingleTrackId : "",
+              team: cleanTeamParam,
+              tag: cleanTagParam,
+              focus: cleanFocusParam,
             })
           : baseCanonical;
 
@@ -7088,6 +7533,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       if (typeof targetEl.scrollIntoView === "function") {
         targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+      }
+    } else if (state.pendingLeaderboardFocus && document.getElementById("leaderboardSection")) {
+      if (!tryResolvePendingLeaderboardRowFocus()) {
+        const lbSec = document.getElementById("leaderboardSection");
+        if (lbSec && typeof lbSec.scrollIntoView === "function") {
+          lbSec.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+        }
       }
     } else if (scrollTop) {
       window.scrollTo({ top: 0, behavior: "auto" });

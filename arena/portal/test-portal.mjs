@@ -27,6 +27,7 @@ import { ARENA_TIERS } from "../judge/tiers.mjs";
 import {
   evaluateDrivingDemoFrame,
   maskEmailForDisplay,
+  matchLeaderboardFocusTarget,
   renderViewHtml,
   resolveRouteFromHash,
 } from "./app.js";
@@ -4254,6 +4255,183 @@ async function run() {
     listeners.get("play")();
     assert.equal(lazyInst.startLoadCalls, 1, "play event must trigger lazy startLoad() once");
     lazyCtrl.destroy();
+  });
+
+  await test("16. Record Feed row-jump links, independent replay buttons, Warmup redaction & cascade row matcher", () => {
+    const defaultCfg = resolveSiteConfig({});
+    const trackPools = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "byoa", "track-pools.json"), "utf8"));
+    const stage1NowMs = Date.parse("2027-01-01T12:00:00+08:00");
+
+    // 1. Tri-locale live record feed: sibling stretched jump link + independent watch button (zero <button> nested inside <a>)
+    const liveFeedItems = [
+      {
+        id: "hl_abyss_1",
+        phase: "phase1_live",
+        warmupRankOnly: false,
+        kind: "first_benchmark",
+        board: "single_tt",
+        portalBoard: "tt_single",
+        trackId: "abyss_R01",
+        team: "BlackLotusLab",
+        tasTag: "TAS",
+        rank: 1,
+        tier: "challenger",
+        finishTimeMs: 78368,
+        replayId: "rpl_20270101_3a7dd4535a63f7f0_abyss_R01",
+        hasKsv: true,
+        evaluatedAt: "2027-01-01T03:00:00.000Z",
+      },
+      {
+        id: "hl_btl_pool",
+        phase: "phase1_live",
+        warmupRankOnly: false,
+        kind: "battle_entry",
+        board: "battle_popular",
+        portalBoard: "battle_popular",
+        team: "Rollerlau",
+        tasTag: "AI",
+        decisionStepDtMs: 16,
+        rank: 2,
+        tier: "master",
+        totalEntries: 4,
+        evaluatedAt: "2027-01-01T02:00:00.000Z",
+      },
+    ];
+    const expectedWatchLabels = { zh: "▶ 回放", en: "▶ Replay", ko: "▶ 리플레이" };
+    for (const loc of ["zh", "en", "ko"]) {
+      const html = renderViewHtml("replays", {
+        locale: loc,
+        nowMs: stage1NowMs,
+        trackPools,
+        highlights: liveFeedItems,
+        activeBoardId: "tt_single",
+        selectedSingleTrackId: "abyss_R01",
+        leaderboardWarmupRankOnly: false,
+        leaderboardEntries: [
+          {
+            rank: 1,
+            tier: "challenger",
+            team: "BlackLotusLab",
+            kartId: "plasmav1",
+            finishTimeMs: 78368,
+            tasTag: "TAS",
+            replayId: "rpl_20270101_3a7dd4535a63f7f0_abyss_R01",
+            submissionId: "sub_20270101_3a7dd4535a63f7f0",
+          },
+        ],
+        siteConfig: defaultCfg,
+      });
+      const feedBlock = html.match(/<section[^>]*id="leaderboardRecordFeed"[\s\S]*?<\/section>/)?.[0] || "";
+      assert.ok(feedBlock.includes(expectedWatchLabels[loc]), `[${loc}] missing record-feed watch button label`);
+      assert.ok(
+        feedBlock.includes('class="record-feed-jump"') &&
+          feedBlock.includes('data-record-team="blacklotuslab"') &&
+          feedBlock.includes('data-record-tag="TAS"') &&
+          feedBlock.includes('data-record-replay="rpl_20270101_3a7dd4535a63f7f0_abyss_R01"') &&
+          feedBlock.includes('href="#/replays?board=tt_single&amp;track=abyss_R01&amp;team=BlackLotusLab&amp;tag=TAS"'),
+        `[${loc}] record-feed jump link missing row-targeting attributes`
+      );
+      assert.ok(
+        feedBlock.includes('href="#/replays?board=battle_popular&amp;team=Rollerlau&amp;focus=pool"'),
+        `[${loc}] battle_entry card must include focus=pool deep link`
+      );
+      assert.ok(
+        feedBlock.includes('class="record-feed-watch-btn"') &&
+          feedBlock.includes('data-lb-watch-replay="rpl_20270101_3a7dd4535a63f7f0_abyss_R01"'),
+        `[${loc}] record-feed card with replayId must render independent modal watch button`
+      );
+      assert.equal(
+        /<a\b[^>]*>(?:(?!<\/a>)[\s\S])*?<button\b/.test(feedBlock),
+        false,
+        `[${loc}] HTML5 validity: <button> must NEVER be nested inside <a>`
+      );
+      assert.ok(
+        html.includes(
+          'data-lb-row-rank="1" data-lb-team="blacklotuslab" data-lb-tag="TAS" data-lb-replay="rpl_20270101_3a7dd4535a63f7f0_abyss_R01" data-lb-sub="sub_20270101_3a7dd4535a63f7f0"'
+        ),
+        `[${loc}] Stage 1 leaderboard <tr> must expose row-targeting attributes`
+      );
+    }
+
+    // 2. Warmup Strategy A strictly strips data-record-team, data-record-replay, watch button, and non-owned row data-lb-team
+    const warmupHtml = renderViewHtml("replays", {
+      locale: "zh",
+      nowMs: Date.parse("2026-12-15T12:00:00+08:00"),
+      leaderboardExpanded: true,
+      trackPools,
+      highlights: [
+        {
+          id: "hl_w1",
+          phase: "phase0_warmup",
+          warmupRankOnly: true,
+          kind: "crown_change",
+          board: "single_tt",
+          portalBoard: "tt_single",
+          trackId: "village_R01",
+          team: "Team #1",
+          tasTag: "AI",
+          rank: 1,
+          tier: "challenger",
+          replayId: "rpl_should_never_render",
+          evaluatedAt: "2026-12-15T03:00:00.000Z",
+        },
+      ],
+      leaderboardWarmupRankOnly: true,
+      myTeams: [{ teamSlug: "MyOwnBot" }],
+      leaderboardEntries: [
+        { rank: 1, tier: "challenger", team: "Team #1", finishTimeMs: 49000, tasTag: "AI", replayId: "rpl_anon_1" },
+        { rank: 2, tier: "master", team: "MyOwnBot", isMine: true, finishTimeMs: 50500, tasTag: "AI", replayId: "rpl_mine_2" },
+      ],
+      siteConfig: defaultCfg,
+    });
+    const warmFeed = warmupHtml.match(/<section[^>]*id="leaderboardRecordFeed"[\s\S]*?<\/section>/)?.[0] || "";
+    assert.equal(warmFeed.includes("record-feed-watch-btn"), false, "Warmup record feed must omit replay button");
+    assert.equal(warmFeed.includes("data-record-team"), false, "Warmup record feed must omit data-record-team");
+    assert.equal(warmFeed.includes("rpl_should_never_render"), false, "Warmup record feed must omit data-record-replay");
+    assert.equal(warmupHtml.includes("rpl_anon_1"), false, "Warmup non-owned row must omit data-lb-replay");
+    assert.ok(warmupHtml.includes('data-lb-team="myownbot"') && warmupHtml.includes('data-lb-replay="rpl_mine_2"'), "Warmup owned row keeps own attributes");
+
+    // 3. Cascade row matcher (`matchLeaderboardFocusTarget`): replayId -> subId -> (team, tag, dt) -> (team, tag) -> team, plus battle_entry pool-first fallback
+    const lbRows = [
+      { index: 0, teamKey: "alphabot", tag: "TAS", dtMs: 0, replayId: "rpl_alpha_tas", subId: "sub_alpha_tas" },
+      { index: 1, teamKey: "alphabot", tag: "AI", dtMs: 8, replayId: "rpl_alpha_ai8_v2", subId: "sub_alpha_ai8_v2" },
+      { index: 2, teamKey: "alphabot", tag: "AI", dtMs: 16, replayId: "rpl_alpha_ai16", subId: "sub_alpha_ai16" },
+      { index: 3, teamKey: "gammaracer", tag: "AI", dtMs: 16, replayId: "rpl_gamma_btl", subId: "sub_gamma_1" },
+    ];
+    const bpRows = [
+      { index: 0, teamKey: "freshpoolteam", subId: "sub_fresh_pool_1" },
+    ];
+
+    // Exact replayId wins
+    const exactHit = matchLeaderboardFocusTarget(
+      { teamKey: "alphabot", tag: "AI", dtMs: 8, replayId: "rpl_alpha_ai16" },
+      { leaderboardRows: lbRows }
+    );
+    assert.equal(exactHit?.table, "leaderboard");
+    assert.equal(exactHit?.row?.index, 2);
+
+    // Stale replayId (team improved own 8ms AI slot from v1 -> v2) falls back to exact (teamKey, "AI", 8) slot, NOT TAS row 0!
+    const slotFallbackHit = matchLeaderboardFocusTarget(
+      { teamKey: "alphabot", tag: "AI", dtMs: 8, replayId: "rpl_alpha_ai8_old_v1" },
+      { leaderboardRows: lbRows }
+    );
+    assert.equal(slotFallbackHit?.table, "leaderboard");
+    assert.equal(slotFallbackHit?.row?.index, 1);
+
+    // Battle entry: prefers battlePoolRows when still waiting in pool, falls back to leaderboardRows once raced
+    const poolHit = matchLeaderboardFocusTarget(
+      { teamKey: "freshpoolteam", kind: "battle_entry" },
+      { leaderboardRows: lbRows, battlePoolRows: bpRows, isBattleBoard: true }
+    );
+    assert.equal(poolHit?.table, "battlePool");
+    assert.equal(poolHit?.row?.teamKey, "freshpoolteam");
+
+    const racedBattleEntryHit = matchLeaderboardFocusTarget(
+      { teamKey: "gammaracer", kind: "battle_entry" },
+      { leaderboardRows: lbRows, battlePoolRows: bpRows, isBattleBoard: true }
+    );
+    assert.equal(racedBattleEntryHit?.table, "leaderboard");
+    assert.equal(racedBattleEntryHit?.row?.index, 3);
   });
 
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);

@@ -1893,6 +1893,33 @@ button.card-link {
   background: rgba(0, 68, 255, 0.045);
 }
 
+@keyframes lbTargetRowPulse {
+  0% {
+    background-color: rgba(0, 68, 255, 0.2);
+  }
+  45% {
+    background-color: rgba(0, 68, 255, 0.12);
+  }
+  100% {
+    background-color: rgba(0, 68, 255, 0.07);
+  }
+}
+
+.lb-table tbody tr.is-target-row td {
+  background-color: rgba(0, 68, 255, 0.07);
+  animation: lbTargetRowPulse 1.8s var(--ease-expo) 1;
+}
+
+.lb-table tbody tr.is-target-row td:first-child {
+  box-shadow: inset 3px 0 0 var(--cobalt);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lb-table tbody tr.is-target-row td {
+    animation: none;
+  }
+}
+
 .lb-replay-cell {
   white-space: nowrap;
 }
@@ -6572,6 +6599,7 @@ button.card-link {
 }
 
 .record-feed-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -6582,12 +6610,25 @@ button.card-link {
   border-left: 3px solid var(--cobalt);
   text-decoration: none;
   color: var(--ink);
+  cursor: pointer;
   transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .record-feed-item:hover {
   border-color: var(--cobalt-border);
   background: #fbfcff;
+}
+
+.record-feed-jump {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+}
+
+.record-feed-jump:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
 }
 
 .record-feed-item.tone-amber {
@@ -6628,12 +6669,45 @@ button.card-link {
   border-color: var(--emerald-border);
 }
 
-.record-feed-stamp {
+.record-feed-top-right {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.record-feed-stamp {
   font-family: var(--font-mono);
   font-size: 0.7rem;
   color: var(--ink-muted);
   white-space: nowrap;
+}
+
+.record-feed-watch-btn {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--cobalt-border);
+  background: var(--ceramic);
+  color: var(--cobalt);
+  font-family: inherit;
+  font-size: 0.69rem;
+  font-weight: 800;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.record-feed-watch-btn:hover {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: #ffffff;
 }
 
 .record-feed-item-main {

@@ -530,6 +530,9 @@ const ZH_BUNDLE = Object.freeze({
     bonusTracksFmt: (n) => `+${n} 单图纪录`,
     battlePoolCountFmt: (n) => `${n} 队待战`,
     ratingFmt: (r) => `${r} 分`,
+    watchBtn: "▶ 回放",
+    watchAriaFmt: (team, board) => `观看 ${team}（${board}）回放`,
+    jumpAriaFmt: (team, board) => `定位到 ${team} 在 ${board} 的排行榜行`,
     kinds: {
       first_benchmark: "首个纪录",
       crown_change: "榜首易主",
@@ -1725,6 +1728,9 @@ const EN_BUNDLE = Object.freeze({
     bonusTracksFmt: (n) => `+${n} track #1`,
     battlePoolCountFmt: (n) => `${n} ready`,
     ratingFmt: (r) => `${r} pts`,
+    watchBtn: "▶ Replay",
+    watchAriaFmt: (team, board) => `Watch ${team} (${board}) replay`,
+    jumpAriaFmt: (team, board) => `Jump to ${team} on ${board} leaderboard`,
     kinds: {
       first_benchmark: "First Record",
       crown_change: "New #1",
@@ -2920,6 +2926,9 @@ const KO_BUNDLE = Object.freeze({
     bonusTracksFmt: (n) => `+${n} 트랙 1위`,
     battlePoolCountFmt: (n) => `${n}팀 대기`,
     ratingFmt: (r) => `${r}점`,
+    watchBtn: "▶ 리플레이",
+    watchAriaFmt: (team, board) => `${team} (${board}) 리플레이 보기`,
+    jumpAriaFmt: (team, board) => `${board} 순위표에서 ${team} 행으로 이동`,
     kinds: {
       first_benchmark: "첫 공식 기록",
       crown_change: "1위 교체",
