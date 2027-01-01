@@ -1598,6 +1598,173 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
       const recSingleDoc2 = await recSingle2.json();
       assert.equal(recSingleDoc2.backfilledCount, 0);
       assert.equal(recSingleDoc2.flush.sent, 0);
+
+      // 8. Pinned `pendingEntries`, live `replayStatus`, Discord DM Ops Alerts & `video_native` Real-Client Verification
+      // 8a. Insert pending submissions (`running` + 2x `queued` for same slot + `queued_ciphertext` battle) & staged replay
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO blobs (blob_id, privacy_mode, payload_kind, storage_backend, byte_length, sha256, created_at_ms)
+             VALUES ('blob_pend_1', 'standard', 'standard_zip', 'r2', 512, 'aa11', 1798800000000),
+                    ('blob_pend_2', 'confidential', 'tee_ciphertext_v1', 'r2', 512, 'bb22', 1798800001000);`
+          ),
+        db
+          .prepare(
+            `INSERT INTO submissions (
+               submission_id, team_key, team_display, blob_id, phase, board, track_id,
+               privacy_mode, queue_tier, payload_kind, submission_kind, kart_id,
+               status, queue_state, utc8_day, received_at, received_at_ms, meta_json
+             ) VALUES
+               ('sub_20270101_pendrun111111111', 'blacklotuslab', 'BlackLotusLab', 'blob_pend_1', 'phase1_live', 'single_tt', 'abyss_R01',
+                'standard', 'standard_instant', 'standard_zip', 'tas', 'plasmav1',
+                'running', 'running', '2027-01-01', '2027-01-01T05:00:00.000Z', 1798800000000, '{"submissionKind":"tas","payloadKind":"standard_zip"}'),
+               ('sub_20270101_pendq11111111111', 'rollerlau', 'Rollerlau', 'blob_pend_1', 'phase1_live', 'single_tt', 'abyss_R01',
+                'standard', 'standard_instant', 'standard_zip', 'model', 'whiteknightxun',
+                'queued', 'queued', '2027-01-01', '2027-01-01T05:01:00.000Z', 1798800060000, '{"submissionKind":"model","payloadKind":"standard_zip"}'),
+               ('sub_20270101_pendq22222222222', 'rollerlau', 'Rollerlau', 'blob_pend_1', 'phase1_live', 'single_tt', 'abyss_R01',
+                'standard', 'standard_instant', 'standard_zip', 'model', 'whiteknightxun',
+                'queued', 'queued', '2027-01-01', '2027-01-01T05:02:00.000Z', 1798800120000, '{"submissionKind":"model","payloadKind":"standard_zip"}'),
+               ('sub_20270101_pendbtl333333333', 'rollerlau', 'Rollerlau', 'blob_pend_2', 'phase1_live', 'battle_popular', NULL,
+                'confidential', 'confidential_24h_batch', 'tee_ciphertext_v1', 'model', NULL,
+                'queued_ciphertext', 'queued', '2027-01-01', '2027-01-01T05:03:00.000Z', 1798800180000, '{"nextBatchAtUtc8":"2027-01-01T20:00:00+08:00"}'),
+               ('sub_20270101_pendnewtrk444444', 'blacklotuslab', 'BlackLotusLab', 'blob_pend_1', 'phase1_live', 'single_tt', 'fairy_R03',
+                'standard', 'standard_instant', 'standard_zip', 'tas', 'plasmav1',
+                'queued', 'queued', '2027-01-01', '2027-01-01T05:04:00.000Z', 1798800240000, '{"submissionKind":"tas","payloadKind":"standard_zip"}');`
+          ),
+        db
+          .prepare(
+            `INSERT INTO replays (
+               replay_id, submission_id, board, track_id, team, kart_id, engine_id, engine_sha256,
+               tas_tag, finish_time_ms, duration_ms, laps, step_dt_ms, status, render_queue_state,
+               enqueued_at_ms, updated_at_ms, ksvx_asset_json, ksv_asset_json, meta_json
+             ) VALUES (
+               'rpl_20270101_3a7dd4535a63f7f0_abyss_R01', 'sub_20270101_3a7dd4535a63f7f0', 'single_tt', 'abyss_R01',
+               'BlackLotusLab', 'plasmav1', 'rekart_phys', '', 'TAS', 78368, 78368, 2, 16, 'staged', 'rendering',
+               1798800000000, 1798800000000, '{"storageBackend":"media_r2","r2Key":"ksvx/1"}', '{"storageBackend":"media_r2","r2Key":"ksv/1"}',
+               '{"replayId":"rpl_20270101_3a7dd4535a63f7f0_abyss_R01","status":"staged"}'
+             );`
+          ),
+      ]);
+
+      const lbAbyssDoc = await (await api("/v1/leaderboard?board=tt_single&track=abyss_R01&tas=all")).json();
+      assert.equal(lbAbyssDoc.ok, true);
+      assert.equal(lbAbyssDoc.pendingEntries.length, 2, "Duplicate queued models for same team+tag must collapse with pendingCount");
+      assert.equal(lbAbyssDoc.pendingEntries[0].status, "running", "Running submissions sort ahead of queued");
+      assert.equal(lbAbyssDoc.pendingEntries[0].team, "BlackLotusLab");
+      assert.equal(lbAbyssDoc.pendingEntries[1].team, "Rollerlau");
+      assert.equal(lbAbyssDoc.pendingEntries[1].pendingCount, 2);
+      assert.ok(lbAbyssDoc.scoredSingleTrackIds.includes("fairy_R03"), "Brand-new track with pending submission appears in track selector");
+      assert.equal(lbAbyssDoc.entries[0].replayStatus, "rendering", "Staged replay surfaces replayStatus=rendering inline");
+
+      const lbBattleDoc = await (await api("/v1/leaderboard?board=battle_popular")).json();
+      assert.equal(lbBattleDoc.pendingEntries.length, 1);
+      assert.equal(lbBattleDoc.pendingEntries[0].status, "queued_ciphertext");
+
+      // 8b. Discord Bot DM proactive alerts: TAS DNF -> opens DM channel once, caches channel ID, sends DM!
+      env.DISCORD_OPS_BOT_TOKEN = "mock_bot_token_for_ops_dm_1234567890";
+      env.DISCORD_OPS_USER_ID = "158012979912337000";
+      const dmCalls = [];
+      const mockDiscordDmFetch = async (url, init) => {
+        dmCalls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+        if (url.endsWith("/users/@me/channels")) {
+          return new Response(JSON.stringify({ id: "999888777666555444" }), { status: 200 });
+        }
+        if (url.includes("/channels/999888777666555444/messages")) {
+          return new Response(JSON.stringify({ id: `msg_${dmCalls.length}` }), { status: 200 });
+        }
+        return new Response(null, { status: 204 });
+      };
+
+      const testDmRes = await handleArenaApiRequest(
+        new Request(`${TEST_API_ORIGIN}/v1/admin/notifications/test-ops-dm`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}` },
+        }),
+        env,
+        Date.parse("2027-01-01T05:10:00.000Z"),
+        mockDiscordDmFetch
+      );
+      assert.equal(testDmRes.status, 200);
+      assert.equal(dmCalls.length, 2, "First DM opens channel + posts message");
+
+      // Report TAS DNF on `sub_20270101_pendrun111111111` -> reuses cached DM channel (only 1 fetch!) & flags TAS DNF
+      const tasFailRes = await handleArenaApiRequest(
+        new Request(`${TEST_API_ORIGIN}/v1/judge/submissions/sub_20270101_pendrun111111111/result`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.JUDGE_RUNNER_SECRET}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            passed: false,
+            tasTag: "TAS",
+            failureCode: "TRACK_DNF",
+            failureReason: "Did not finish abyss_R01",
+            runnerId: "mac-mini-runner",
+            trackResults: [{ trackId: "abyss_R01", finished: false, reason: "Portal timeout DNF" }],
+          }),
+        }),
+        env,
+        Date.parse("2027-01-01T05:11:00.000Z"),
+        mockDiscordDmFetch
+      );
+      assert.equal(tasFailRes.status, 200);
+      assert.equal(dmCalls.length, 3, "Cached DM channel must avoid redundant /users/@me/channels call");
+      assert.ok(dmCalls[2].body.embeds[0].title.includes("TAS 提交异常/未完赛"));
+
+      // 8c. Native candidates discovery (`single_tt_pb` => shouldRecordVideo: true), `video_native` upload + Range 206 + failed native-verify DM
+      const candRes = await api("/v1/replays/native-candidates", {
+        headers: { Authorization: `Bearer ${env.REPLAY_PUBLISHER_SECRET}` },
+      });
+      const candDoc = await candRes.json();
+      assert.equal(candDoc.ok, true);
+      const abyssCand = candDoc.candidates.find((c) => c.replayId === "rpl_20270101_3a7dd4535a63f7f0_abyss_R01");
+      assert.ok(abyssCand, "Unverified abyss_R01 replay must appear in native-candidates");
+      assert.equal(abyssCand.shouldRecordVideo, true);
+      assert.equal(abyssCand.videoPolicyReason, "single_tt_pb");
+
+      const fakeMp4 = Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex");
+      const fakeMp4Sha = crypto.createHash("sha256").update(fakeMp4).digest("hex");
+      const upNativeRes = await api("/v1/replays/rpl_20270101_3a7dd4535a63f7f0_abyss_R01/media/video_native", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.REPLAY_PUBLISHER_SECRET}`,
+          "Content-Type": "video/mp4",
+          "X-Content-Sha256": fakeMp4Sha,
+        },
+        body: fakeMp4,
+      });
+      assert.equal(upNativeRes.status, 200);
+
+      // Streamable via Range 206 even while Web theater video is still `staged` (`rendering`)!
+      const rangeNativeRes = await api("/v1/replays/rpl_20270101_3a7dd4535a63f7f0_abyss_R01/video_native", {
+        headers: { Range: "bytes=0-7" },
+      });
+      assert.equal(rangeNativeRes.status, 206);
+      assert.equal((await rangeNativeRes.arrayBuffer()).byteLength, 8);
+
+      const rplDetailDoc = await (await api("/v1/replays/rpl_20270101_3a7dd4535a63f7f0_abyss_R01")).json();
+      assert.equal(rplDetailDoc.replay.nativeVerified, true);
+      assert.ok(
+        rplDetailDoc.replay.videoNativeUrl.includes("video_native") ||
+          rplDetailDoc.replay.videoNativeUrl.includes("native_")
+      );
+
+      const lbAfterNative = await (await api("/v1/leaderboard?board=tt_single&track=abyss_R01&tas=all")).json();
+      assert.equal(lbAfterNative.entries[0].nativeVerified, true);
+      assert.equal(lbAfterNative.entries[0].hasNativeVideo, true);
+
+      // Failed native verification triggers instant Discord DM alert!
+      const failVerRes = await handleArenaApiRequest(
+        new Request(`${TEST_API_ORIGIN}/v1/replays/rpl_20270101_3a7dd4535a63f7f0_abyss_R01/native-verify`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${env.REPLAY_PUBLISHER_SECRET}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ passed: false, reason: "Finish tick diverged by 32ms" }),
+        }),
+        env,
+        Date.parse("2027-01-01T05:15:00.000Z"),
+        mockDiscordDmFetch
+      );
+      assert.equal(failVerRes.status, 200);
+      assert.equal(dmCalls.length, 4);
+      assert.ok(dmCalls[3].body.embeds[0].title.includes("原版实机回放校验未通过"));
     } finally {
       await db.close();
     }

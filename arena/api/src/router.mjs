@@ -1,5 +1,6 @@
 import { flushHighlightNotifications } from "../record-events.mjs";
 import { dispatchDailyScheduledJobs } from "./domain/judge.mjs";
+import { flushPendingOpsAlertsD1 } from "./domain/ops-alerts.mjs";
 import {
   corsHeaders,
   jsonResponse,
@@ -104,6 +105,7 @@ export async function handleArenaScheduledEvent(
   const seasonPhase = String((env && env.SEASON_PHASE) || "phase0_prep").trim();
   const primaryDb = getPrimaryD1(env);
   let highlightSummary;
+  let opsAlertsSummary = null;
   let ephemeralGc = null;
   if (primaryDb) {
     ephemeralGc = await purgeExpiredEphemeralStateD1(primaryDb, nowMs);
@@ -113,6 +115,13 @@ export async function handleArenaScheduledEvent(
       fetchImpl,
       nowMs,
       phase: seasonPhase,
+      maxPerRun: 5,
+    });
+    opsAlertsSummary = await flushPendingOpsAlertsD1({
+      db: primaryDb,
+      env,
+      fetchImpl,
+      nowMs,
       maxPerRun: 5,
     });
     if (highlightSummary && ((Number(highlightSummary.sent) || 0) > 0 || (Number(highlightSummary.failed) || 0) > 0)) {
@@ -143,6 +152,7 @@ export async function handleArenaScheduledEvent(
   });
   return {
     ...highlightSummary,
+    ...(opsAlertsSummary ? { opsAlerts: opsAlertsSummary } : {}),
     ...(ephemeralGc ? { ephemeralGc } : {}),
     dailyDispatches,
   };

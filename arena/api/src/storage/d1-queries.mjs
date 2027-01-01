@@ -261,6 +261,15 @@ export function hydrateSubmissionMetaRowD1(row) {
     ...base,
     submissionId: String(row.submission_id || base.submissionId || ""),
     status: String(row.status || base.status || ""),
+    team: String(base.team || row.team_key || ""),
+    teamDisplay: String(base.teamDisplay || row.team_display || base.team || row.team_key || ""),
+    board: String(base.board || row.board || ""),
+    ...(base.trackId || row.track_id ? { trackId: String(base.trackId || row.track_id) } : {}),
+    privacyMode: String(base.privacyMode || row.privacy_mode || PRIVACY_MODE_STANDARD),
+    payloadKind: String(base.payloadKind || row.payload_kind || ""),
+    submissionKind: String(base.submissionKind || row.submission_kind || "model"),
+    kartId: base.kartId !== undefined ? base.kartId : (row.kart_id || null),
+    receivedAt: String(base.receivedAt || row.received_at || ""),
   };
   if (row.claimed_by) {
     out.runnerId = String(row.claimed_by);
@@ -538,17 +547,145 @@ export async function loadLeaderboardDocD1(db, phase, board, trackId = null) {
 
 export async function loadScoredSingleTracksD1(db, phase) {
   const cleanPhase = String(phase || "phase0_prep").trim();
-  const res = await db
-    .prepare(
-      "SELECT DISTINCT track_id FROM leaderboard_entries WHERE phase = ?1 AND board = 'single_tt' AND track_id != '' ORDER BY track_id ASC;"
-    )
-    .bind(cleanPhase)
-    .all();
+  const [lbRes, pendingRes] = await db.batch([
+    db
+      .prepare(
+        "SELECT DISTINCT track_id FROM leaderboard_entries WHERE phase = ?1 AND board = 'single_tt' AND track_id != '' ORDER BY track_id ASC;"
+      )
+      .bind(cleanPhase),
+    db
+      .prepare(
+        "SELECT DISTINCT track_id FROM submissions WHERE phase = ?1 AND board = 'single_tt' AND track_id IS NOT NULL AND track_id != '' AND queue_state IN ('queued', 'running') ORDER BY track_id ASC;"
+      )
+      .bind(cleanPhase),
+  ]);
   const set = new Set([DEFAULT_SINGLE_TT_TRACK]);
-  for (const r of res.results) {
+  for (const r of (lbRes && lbRes.results) || []) {
+    if (r && r.track_id) set.add(String(r.track_id));
+  }
+  for (const r of (pendingRes && pendingRes.results) || []) {
     if (r && r.track_id) set.add(String(r.track_id));
   }
   return [...set];
+}
+
+export async function listPendingLeaderboardSubmissionsD1(db, phase, board, trackId = null, limit = 48) {
+  if (!db) return [];
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  const cleanLimit = Math.max(1, Math.min(128, Math.trunc(Number(limit) || 48)));
+  if (board === "single_tt") {
+    const cleanTrack = String(trackId || DEFAULT_SINGLE_TT_TRACK).trim();
+    const res = await db
+      .prepare(
+        `SELECT * FROM submissions
+         WHERE phase = ?1
+           AND board = 'single_tt'
+           AND COALESCE(NULLIF(track_id, ''), ?2) = ?3
+           AND queue_state IN ('queued', 'running')
+           AND status IN ('queued', 'queued_ciphertext', 'queued_qualifier_tt', 'running')
+         ORDER BY received_at_ms DESC, rowid DESC
+         LIMIT ?4;`
+      )
+      .bind(cleanPhase, DEFAULT_SINGLE_TT_TRACK, cleanTrack, cleanLimit)
+      .all();
+    return ((res && res.results) || []).map(hydrateSubmissionMetaRowD1).filter(Boolean);
+  }
+  const res = await db
+    .prepare(
+      `SELECT * FROM submissions
+       WHERE phase = ?1
+         AND board = ?2
+         AND queue_state IN ('queued', 'running')
+         AND status IN ('queued', 'queued_ciphertext', 'queued_qualifier_tt', 'running')
+       ORDER BY received_at_ms DESC, rowid DESC
+       LIMIT ?3;`
+    )
+    .bind(cleanPhase, String(board), cleanLimit)
+    .all();
+  return ((res && res.results) || []).map(hydrateSubmissionMetaRowD1).filter(Boolean);
+}
+
+export async function loadLeaderboardReplayRuntimeStateD1(db, { replayIds = [], submissionIds = [] } = {}) {
+  const byReplayId = new Map();
+  const bySubmissionId = new Map();
+  if (!db) return { byReplayId, bySubmissionId };
+
+  const cleanRids = [...new Set((Array.isArray(replayIds) ? replayIds : []).map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 64);
+  const cleanSids = [...new Set((Array.isArray(submissionIds) ? submissionIds : []).map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 64);
+  if (cleanRids.length === 0 && cleanSids.length === 0) {
+    return { byReplayId, bySubmissionId };
+  }
+
+  const stmts = [];
+  let ridSlot = -1;
+  let sidSlot = -1;
+  if (cleanRids.length > 0) {
+    ridSlot = stmts.length;
+    const ph = cleanRids.map((_, i) => `?${i + 1}`).join(", ");
+    stmts.push(
+      db
+        .prepare(
+          `SELECT replay_id, status, render_queue_state, video_asset_json, hls_asset_json, meta_json
+           FROM replays
+           WHERE replay_id IN (${ph});`
+        )
+        .bind(...cleanRids)
+    );
+  }
+  if (cleanSids.length > 0) {
+    sidSlot = stmts.length;
+    const ph = cleanSids.map((_, i) => `?${i + 1}`).join(", ");
+    stmts.push(
+      db
+        .prepare(
+          `SELECT submission_id,
+                  COUNT(*) AS total_cnt,
+                  SUM(CASE WHEN status = 'ready' OR video_asset_json IS NOT NULL OR hls_asset_json IS NOT NULL THEN 1 ELSE 0 END) AS ready_cnt,
+                  SUM(CASE WHEN status = 'render_failed' OR render_queue_state = 'failed' THEN 1 ELSE 0 END) AS failed_cnt,
+                  SUM(CASE WHEN status = 'replay_only' THEN 1 ELSE 0 END) AS replay_only_cnt
+           FROM replays
+           WHERE submission_id IN (${ph})
+           GROUP BY submission_id;`
+        )
+        .bind(...cleanSids)
+    );
+  }
+
+  const batchRes = await db.batch(stmts);
+  if (ridSlot >= 0 && batchRes[ridSlot] && Array.isArray(batchRes[ridSlot].results)) {
+    for (const r of batchRes[ridSlot].results) {
+      if (!r || !r.replay_id) continue;
+      const meta = safeJsonParse(r.meta_json, {}) || {};
+      const hasWebVideo = Boolean(r.video_asset_json || r.hls_asset_json || meta.externalVideoUrl || meta.externalHlsUrl);
+      const hasNativeVideo = Boolean(meta.videoNativeAsset || meta.externalVideoNativeUrl);
+      const nativeVerified = Boolean(meta.nativeVerified === true || hasNativeVideo);
+      let replayStatus = "rendering";
+      if (r.status === "ready" || hasWebVideo) {
+        replayStatus = "ready";
+      } else if (r.status === "replay_only") {
+        replayStatus = "replay_only";
+      } else if (r.status === "render_failed" || r.render_queue_state === "failed") {
+        replayStatus = "render_failed";
+      }
+      byReplayId.set(String(r.replay_id), {
+        replayStatus,
+        hasNativeVideo,
+        nativeVerified,
+      });
+    }
+  }
+  if (sidSlot >= 0 && batchRes[sidSlot] && Array.isArray(batchRes[sidSlot].results)) {
+    for (const r of batchRes[sidSlot].results) {
+      if (!r || !r.submission_id) continue;
+      bySubmissionId.set(String(r.submission_id), {
+        totalCount: Number(r.total_cnt) || 0,
+        readyCount: Number(r.ready_cnt) || 0,
+        failedCount: Number(r.failed_cnt) || 0,
+        replayOnlyCount: Number(r.replay_only_cnt) || 0,
+      });
+    }
+  }
+  return { byReplayId, bySubmissionId };
 }
 
 export async function loadBattlePoolDocD1(db, phase, board) {
@@ -1056,6 +1193,14 @@ export function hydrateReplayMetaRowD1(row) {
       out.videoChaseBytes = Number(out.videoChaseAsset.bytes);
     }
   }
+  if (out.videoNativeAsset && typeof out.videoNativeAsset === "object") {
+    if (out.videoNativeAsset.sha256 && !out.videoNativeSha256) {
+      out.videoNativeSha256 = String(out.videoNativeAsset.sha256);
+    }
+    if (Number(out.videoNativeAsset.bytes) > 0 && !out.videoNativeBytes) {
+      out.videoNativeBytes = Number(out.videoNativeAsset.bytes);
+    }
+  }
   if (out.ksvxAsset && typeof out.ksvxAsset === "object") {
     if (out.ksvxAsset.sha256 && !out.ksvxSha256) out.ksvxSha256 = String(out.ksvxAsset.sha256);
     if (Number(out.ksvxAsset.bytes) > 0 && !out.ksvxBytes) out.ksvxBytes = Number(out.ksvxAsset.bytes);
@@ -1098,6 +1243,107 @@ export async function loadReplayMetaD1(db, replayId) {
     .bind(String(replayId))
     .first();
   return hydrateReplayMetaRowD1(row);
+}
+
+export async function listNativeVerificationCandidatesD1(
+  db,
+  phase,
+  { maxItems = 24, maxRecordVideos = 6 } = {}
+) {
+  if (!db) return [];
+  const cleanPhase = String(phase || "phase1_live").trim();
+  const cleanMax = Math.max(1, Math.min(100, Math.trunc(Number(maxItems) || 24)));
+  const cleanMaxVideo = Math.max(0, Math.min(cleanMax, Math.trunc(Number(maxRecordVideos) ?? 6)));
+
+  const [rplRes, singleLbRes] = await db.batch([
+    db.prepare(
+      `SELECT replay_id, submission_id, board, track_id, team, kart_id, tas_tag,
+              finish_time_ms, duration_ms, status, enqueued_at_ms, meta_json
+       FROM replays
+       WHERE ksv_asset_json IS NOT NULL
+         AND board NOT LIKE 'battle_%'
+         AND COALESCE(json_extract(meta_json, '$.nativeVerified'), 0) != 1
+         AND json_extract(meta_json, '$.nativeVerifyError') IS NULL
+       ORDER BY enqueued_at_ms DESC
+       LIMIT 200;`
+    ),
+    db
+      .prepare(
+        `SELECT track_id, replay_id, finish_time_ms
+         FROM leaderboard_entries
+         WHERE phase = ?1
+           AND board = 'single_tt'
+           AND replay_id IS NOT NULL
+           AND replay_id != ''
+         ORDER BY track_id ASC, finish_time_ms ASC, evaluated_at ASC;`
+      )
+      .bind(cleanPhase),
+  ]);
+
+  const singlePbReplayIds = new Set();
+  const singleRank1ReplayIds = new Set();
+  const seenTrackForRank1 = new Set();
+  for (const row of (singleLbRes && singleLbRes.results) || []) {
+    if (!row || !row.replay_id) continue;
+    const rid = String(row.replay_id);
+    const tid = String(row.track_id || "");
+    singlePbReplayIds.add(rid);
+    if (tid && !seenTrackForRank1.has(tid)) {
+      seenTrackForRank1.add(tid);
+      singleRank1ReplayIds.add(rid);
+    }
+  }
+
+  const videoBucket = [];
+  const fastBucket = [];
+  for (const r of (rplRes && rplRes.results) || []) {
+    if (!r || !r.replay_id) continue;
+    const rid = String(r.replay_id);
+    const meta = safeJsonParse(r.meta_json, {}) || {};
+    if (meta.nativeVerified === true || meta.videoNativeAsset || meta.nativeVerifyError) continue;
+    const isDirectSinglePb = r.board === "single_tt" && singlePbReplayIds.has(rid);
+    const isSyncedSingleRank1 = r.board !== "single_tt" && singleRank1ReplayIds.has(rid);
+    const eligibleForVideo = isDirectSinglePb || isSyncedSingleRank1;
+    const item = {
+      replayId: rid,
+      submissionId: r.submission_id || null,
+      board: String(r.board || "single_tt"),
+      trackId: String(r.track_id || ""),
+      team: String(r.team || ""),
+      kartId: String(r.kart_id || ""),
+      tasTag: normalizeTas(r.tas_tag),
+      finishTimeMs: Number.isFinite(Number(r.finish_time_ms)) ? Number(r.finish_time_ms) : null,
+      durationMs: Number.isFinite(Number(r.duration_ms)) ? Number(r.duration_ms) : null,
+      ksvUrl: `/v1/replays/${encodeURIComponent(rid)}/ksv`,
+      shouldRecordVideo: false,
+      videoPolicyReason: isDirectSinglePb
+        ? "single_tt_pb"
+        : isSyncedSingleRank1
+          ? "synced_single_track_rank1"
+          : "fast_verify_only",
+    };
+    if (eligibleForVideo) {
+      videoBucket.push(item);
+    } else {
+      fastBucket.push(item);
+    }
+  }
+
+  const selected = [];
+  let videoAssigned = 0;
+  for (const it of videoBucket) {
+    if (selected.length >= cleanMax) break;
+    if (videoAssigned < cleanMaxVideo) {
+      it.shouldRecordVideo = true;
+      videoAssigned += 1;
+    }
+    selected.push(it);
+  }
+  for (const it of fastBucket) {
+    if (selected.length >= cleanMax) break;
+    selected.push(it);
+  }
+  return selected;
 }
 
 export function buildEnqueueReplayRenderJobStatementsD1(db, jobs = [], nowMs = Date.now()) {

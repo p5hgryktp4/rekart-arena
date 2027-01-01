@@ -52,6 +52,11 @@ import {
   sanitizeReplayId,
   saveReplayRenderQueue,
 } from "../domain/replays.mjs";
+import {
+  buildNativeVerifyFailureOpsAlert,
+  buildReplayRenderFailureOpsAlert,
+  enqueueOpsAlert,
+} from "../domain/ops-alerts.mjs";
 import { sha256Hex } from "../lib/crypto.mjs";
 import {
   buildRangedBinaryResponse,
@@ -75,6 +80,7 @@ import {
   getEphemeralLockD1,
   getReplayQueueStatusD1,
   hydrateReplayMetaRowD1,
+  listNativeVerificationCandidatesD1,
   loadReplayMetaD1,
   loadSubmissionMetaD1,
   markReplayRenderFailedD1,
@@ -86,6 +92,7 @@ import {
 import {
   claimNextReplayRenderJobD1,
   getPrimaryD1,
+  recordReplayNativeVerificationD1,
   scheduleD1ShadowSync,
   scheduleKvFallbackMirror,
   updateReplayMediaColumnD1,
@@ -661,6 +668,16 @@ export async function handleReplayRoutes(reqCtx) {
     const failedAt = new Date(nowMs).toISOString();
     if (primaryDb) {
       const failedMeta = await markReplayRenderFailedD1(primaryDb, replayId, failReason, nowMs);
+      const renderAlert = buildReplayRenderFailureOpsAlert({
+        replayId,
+        rmeta: failedMeta,
+        reason: failReason,
+        env,
+        nowMs,
+      });
+      if (renderAlert) {
+        await enqueueOpsAlert({ env, ctx, db: primaryDb, fetchImpl: reqCtx.fetchImpl || fetch, nowMs, alert: renderAlert });
+      }
       await scheduleKvFallbackMirror(env, ctx, async (kv) => {
         if (failedMeta) {
           await kv.put(`replay_meta:${replayId}`, JSON.stringify(failedMeta));
@@ -687,6 +704,16 @@ export async function handleReplayRoutes(reqCtx) {
         upsertReplayMetaD1(db, rmeta, { renderQueueState: "failed", nowMs })
       );
     }
+    const renderAlert = buildReplayRenderFailureOpsAlert({
+      replayId,
+      rmeta,
+      reason: failReason,
+      env,
+      nowMs,
+    });
+    if (renderAlert) {
+      await enqueueOpsAlert({ env, ctx, db: null, fetchImpl: reqCtx.fetchImpl || fetch, nowMs, alert: renderAlert });
+    }
     await recordReplayRenderFailure(store, {
       replayId,
       board: (rmeta && rmeta.board) || null,
@@ -700,10 +727,11 @@ export async function handleReplayRoutes(reqCtx) {
   }
 
   // 13e-0. Replay Render Worker — Chunked R2 multipart upload for large 1080p60 MP4s (up to 1 GiB, bypasses CF Edge 100 MiB request cap)
-  const replayMpuInitMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/(video|video_chase)\/multipart\/init$/);
+  const replayMpuInitMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|video_native)\/multipart\/init$/);
   if (req.method === "POST" && replayMpuInitMatch) {
     const pAuth = authenticateReplayPublisherRequest(req, env);
-    if (!pAuth.ok) {
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
       return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
     }
     if (!store && !primaryDb) {
@@ -755,7 +783,10 @@ export async function handleReplayRoutes(reqCtx) {
     if (partCount < 1 || partCount > 10_000) {
       return jsonResponse({ ok: false, code: "INVALID_PART_COUNT", error: "Multipart partCount out of bounds" }, 400);
     }
-    const r2Key = `public/replays/${replayId}/${sha256.slice(0, 16)}.mp4`;
+    const r2Key =
+      kind === "video_native"
+        ? `public/replays/${replayId}/native_${sha256.slice(0, 16)}.mp4`
+        : `public/replays/${replayId}/${sha256.slice(0, 16)}.mp4`;
     const mpu = await mediaR2.createMultipartUpload(r2Key, {
       httpMetadata: {
         contentType: "video/mp4",
@@ -795,11 +826,12 @@ export async function handleReplayRoutes(reqCtx) {
   }
 
   const replayMpuPartMatch = pathname.match(
-    /^\/v1\/replays\/([^/]+)\/media\/(video|video_chase)\/multipart\/([^/]+)\/part\/(\d+)$/,
+    /^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|video_native)\/multipart\/([^/]+)\/part\/(\d+)$/,
   );
   if (req.method === "PUT" && replayMpuPartMatch) {
     const pAuth = authenticateReplayPublisherRequest(req, env);
-    if (!pAuth.ok) {
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
       return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
     }
     if ((!store && !primaryDb) || !mediaR2 || typeof mediaR2.resumeMultipartUpload !== "function") {
@@ -851,11 +883,12 @@ export async function handleReplayRoutes(reqCtx) {
   }
 
   const replayMpuCompleteMatch = pathname.match(
-    /^\/v1\/replays\/([^/]+)\/media\/(video|video_chase)\/multipart\/([^/]+)\/complete$/,
+    /^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|video_native)\/multipart\/([^/]+)\/complete$/,
   );
   if (req.method === "POST" && replayMpuCompleteMatch) {
     const pAuth = authenticateReplayPublisherRequest(req, env);
-    if (!pAuth.ok) {
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
       return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
     }
     if ((!store && !primaryDb) || !mediaR2 || typeof mediaR2.resumeMultipartUpload !== "function") {
@@ -950,6 +983,12 @@ export async function handleReplayRoutes(reqCtx) {
         existing.videoAsset = asset;
         existing.videoSha256 = session.sha256;
         existing.videoBytes = session.totalBytes;
+      } else if (kind === "video_native") {
+        existing.videoNativeAsset = asset;
+        existing.videoNativeSha256 = session.sha256;
+        existing.videoNativeBytes = session.totalBytes;
+        existing.nativeVerified = true;
+        existing.nativeVerifiedAt = new Date(nowMs).toISOString();
       } else {
         existing.videoChaseAsset = asset;
         existing.videoChaseSha256 = session.sha256;
@@ -976,11 +1015,12 @@ export async function handleReplayRoutes(reqCtx) {
   }
 
   const replayMpuAbortMatch = pathname.match(
-    /^\/v1\/replays\/([^/]+)\/media\/(video|video_chase)\/multipart\/([^/]+)\/abort$/,
+    /^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|video_native)\/multipart\/([^/]+)\/abort$/,
   );
   if (req.method === "POST" && replayMpuAbortMatch) {
     const pAuth = authenticateReplayPublisherRequest(req, env);
-    if (!pAuth.ok) {
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
       return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
     }
     if (!store && !primaryDb) {
@@ -1142,10 +1182,11 @@ export async function handleReplayRoutes(reqCtx) {
   }
 
   // 13e. Replay Render Worker — Upload rendered public media artifact into isolated `ARENA_MEDIA_R2`
-  const replayMediaUpMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|poster|poster_webp|ksvx|ksv)$/);
+  const replayMediaUpMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/media\/(video|video_chase|video_native|poster|poster_webp|ksvx|ksv)$/);
   if (req.method === "POST" && replayMediaUpMatch) {
     const pAuth = authenticateReplayPublisherRequest(req, env);
-    if (!pAuth.ok) {
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
       return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
     }
     if (!store && (!primaryDb || !mediaR2)) {
@@ -1156,7 +1197,7 @@ export async function handleReplayRoutes(reqCtx) {
     if (!replayId) {
       return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
     }
-    const isVideoKind = kind === "video" || kind === "video_chase";
+    const isVideoKind = kind === "video" || kind === "video_chase" || kind === "video_native";
     const capBytes = isVideoKind
       ? mediaR2
         ? MAX_REPLAY_VIDEO_R2_BYTES
@@ -1189,6 +1230,13 @@ export async function handleReplayRoutes(reqCtx) {
         field: "videoChaseAsset",
         disp: null,
       },
+      video_native: {
+        ext: "mp4",
+        ct: "video/mp4",
+        urlKind: "video_native",
+        field: "videoNativeAsset",
+        disp: null,
+      },
       poster: { ext: "jpg", ct: "image/jpeg", urlKind: "poster", field: "posterAsset", disp: null },
       poster_webp: { ext: "webp", ct: "image/webp", urlKind: "poster.webp", field: "posterWebpAsset", disp: null },
       ksvx: {
@@ -1209,7 +1257,10 @@ export async function handleReplayRoutes(reqCtx) {
 
     // Zero-RAM streaming direct to `ARENA_MEDIA_R2` for large MP4 videos when `X-Content-Sha256` & stream body are present
     if (mediaR2 && isVideoKind && expectedSha && req.body && typeof req.body.getReader === "function") {
-      const r2Key = `public/replays/${replayId}/${expectedSha.slice(0, 16)}.mp4`;
+      const r2Key =
+        kind === "video_native"
+          ? `public/replays/${replayId}/native_${expectedSha.slice(0, 16)}.mp4`
+          : `public/replays/${replayId}/${expectedSha.slice(0, 16)}.mp4`;
       let putRes;
       try {
         putRes = await mediaR2.put(r2Key, req.body, {
@@ -1255,8 +1306,10 @@ export async function handleReplayRoutes(reqCtx) {
       byteLength = bytes.byteLength;
       const isKsvxGz = kind === "ksvx" && bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
       const ext = isKsvxGz ? "ksvx.gz" : kindMetaBase.ext;
+      const r2ObjName =
+        kind === "video_native" ? `native_${actualSha.slice(0, 16)}.${ext}` : `${actualSha.slice(0, 16)}.${ext}`;
       asset = await putPublicReplayBlob(mediaR2, store, {
-        r2Key: `public/replays/${replayId}/${actualSha.slice(0, 16)}.${ext}`,
+        r2Key: `public/replays/${replayId}/${r2ObjName}`,
         kvKey: `replay_blob:${replayId}:${kind}`,
         bytes,
         contentType: kindMetaBase.ct,
@@ -1292,6 +1345,11 @@ export async function handleReplayRoutes(reqCtx) {
       } else if (kind === "video_chase") {
         existing.videoChaseSha256 = actualSha;
         existing.videoChaseBytes = byteLength;
+      } else if (kind === "video_native") {
+        existing.videoNativeSha256 = actualSha;
+        existing.videoNativeBytes = byteLength;
+        existing.nativeVerified = true;
+        existing.nativeVerifiedAt = new Date(nowMs).toISOString();
       } else if (kind === "ksvx") {
         existing.ksvxSha256 = existing.ksvxSha256 || actualSha;
         existing.ksvxBytes = byteLength;
@@ -1825,8 +1883,153 @@ export async function handleReplayRoutes(reqCtx) {
     });
   }
 
+  // 14a-2. Replay Publisher / Ops — List unverified Time Trial `.ksv` candidates with video-recording policy
+  if (req.method === "GET" && pathname === "/v1/replays/native-candidates") {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!primaryDb) {
+      return jsonResponse({ ok: true, phase: reqCtx.seasonPhase, count: 0, candidates: [] });
+    }
+    const maxItems = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 24));
+    const rawMaxVid = url.searchParams.get("maxVideos");
+    const maxRecordVideos =
+      rawMaxVid !== null && rawMaxVid.trim() !== "" && Number.isFinite(Number(rawMaxVid))
+        ? Math.max(0, Math.min(maxItems, Math.trunc(Number(rawMaxVid))))
+        : Math.min(maxItems, 6);
+    const candidates = await listNativeVerificationCandidatesD1(primaryDb, reqCtx.seasonPhase, {
+      maxItems,
+      maxRecordVideos,
+    });
+    return jsonResponse({
+      ok: true,
+      phase: reqCtx.seasonPhase,
+      count: candidates.length,
+      videoCount: candidates.filter((c) => c.shouldRecordVideo).length,
+      candidates,
+    });
+  }
+
+  // 14a-3. Replay Publisher / Ops — Record real-client playback verification result (& fire Discord DM on failure)
+  const nativeVerifyMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/native-verify$/);
+  if (req.method === "POST" && nativeVerifyMatch) {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    if (!store && !primaryDb) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const replayId = sanitizeReplayId(safeDecodePathParam(nativeVerifyMatch[1]));
+    if (!replayId) {
+      return jsonResponse({ ok: false, code: "INVALID_REPLAY_ID", error: "Invalid replayId" }, 400);
+    }
+    const bounded = await readBoundedTextBody(req, 32 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Body exceeds 32 KiB" }, 413);
+    }
+    let body = {};
+    try {
+      body = JSON.parse(bounded.text || "{}");
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON" }, 400);
+    }
+    if (typeof body.passed !== "boolean") {
+      return jsonResponse({ ok: false, code: "INVALID_VERIFY_RESULT", error: "Boolean `passed` is required" }, 400);
+    }
+    const rmeta = primaryDb
+      ? await loadReplayMetaD1(primaryDb, replayId)
+      : await kvReadJson(store, `replay_meta:${replayId}`);
+    if (!rmeta) {
+      return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Replay not found" }, 404);
+    }
+    const verifiedAt = new Date(nowMs).toISOString();
+    const cleanSummary =
+      body.summary && typeof body.summary === "object" && !Array.isArray(body.summary)
+        ? {
+            ...(Number.isFinite(Number(body.summary.durationMs))
+              ? { durationMs: Math.round(Number(body.summary.durationMs)) }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.racerCount))
+              ? { racerCount: Math.trunc(Number(body.summary.racerCount)) }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.fps))
+              ? { fps: Math.round(Number(body.summary.fps) * 100) / 100 }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.writtenFrames))
+              ? { writtenFrames: Math.trunc(Number(body.summary.writtenFrames)) }
+              : {}),
+          }
+        : null;
+    const errText = body.passed ? null : String(body.reason || body.error || "Native playback check failed").slice(0, 300);
+
+    if (primaryDb) {
+      await recordReplayNativeVerificationD1(
+        primaryDb,
+        replayId,
+        { passed: body.passed, verifiedAt, summary: cleanSummary, error: errText },
+        nowMs
+      );
+      const refreshed = await loadReplayMetaD1(primaryDb, replayId);
+      if (refreshed) {
+        await scheduleKvFallbackMirror(env, ctx, (kv) =>
+          kv.put(`replay_meta:${replayId}`, JSON.stringify(refreshed))
+        );
+      }
+    } else if (store) {
+      rmeta.nativeVerified = body.passed;
+      rmeta.nativeVerifiedAt = verifiedAt;
+      if (cleanSummary) rmeta.nativeVerifySummary = cleanSummary;
+      rmeta.nativeVerifyError = errText;
+      await store.put(`replay_meta:${replayId}`, JSON.stringify(rmeta));
+      await scheduleD1ShadowSync(env, ctx, (db) =>
+        recordReplayNativeVerificationD1(
+          db,
+          replayId,
+          { passed: body.passed, verifiedAt, summary: cleanSummary, error: errText },
+          nowMs
+        )
+      );
+    }
+
+    if (!body.passed) {
+      const alert = buildNativeVerifyFailureOpsAlert({
+        replayId,
+        rmeta,
+        reason: errText,
+        summary: cleanSummary,
+        env,
+        nowMs,
+      });
+      if (alert) {
+        await enqueueOpsAlert({
+          env,
+          ctx,
+          db: primaryDb,
+          fetchImpl: reqCtx.fetchImpl || fetch,
+          nowMs,
+          alert,
+        });
+      }
+    }
+
+    const latest = primaryDb
+      ? await loadReplayMetaD1(primaryDb, replayId)
+      : rmeta;
+    return jsonResponse({
+      ok: true,
+      replayId,
+      nativeVerified: body.passed,
+      nativeVerifiedAt: verifiedAt,
+      replay: buildPublicReplayView(latest, env),
+    });
+  }
+
   // 14b. Public Read-Only — Serve published replay media binary (GET & HEAD, zero-RAM R2 streaming + Range 206)
-  const replayAssetGetMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/(video|video_chase|poster|poster\.webp|ksvx|ksv)$/);
+  const replayAssetGetMatch = pathname.match(/^\/v1\/replays\/([^/]+)\/(video|video_chase|video_native|poster|poster\.webp|ksvx|ksv)$/);
   if ((req.method === "GET" || req.method === "HEAD") && replayAssetGetMatch) {
     if (!store && !primaryDb) {
       return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
@@ -1839,11 +2042,11 @@ export async function handleReplayRoutes(reqCtx) {
     const rmeta = primaryDb
       ? await loadReplayMetaD1(primaryDb, replayId)
       : await kvReadJson(store, `replay_meta:${replayId}`);
-    const isRawReplayKind = kind === "ksvx" || kind === "ksv";
+    const isEarlyReadableKind = kind === "ksvx" || kind === "ksv" || kind === "video_native";
     const assetReadable =
       rmeta &&
       (rmeta.status === "ready" ||
-        (isRawReplayKind && (rmeta.status === "staged" || rmeta.status === "replay_only")));
+        (isEarlyReadableKind && (rmeta.status === "staged" || rmeta.status === "replay_only")));
     if (!assetReadable) {
       return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
     }
@@ -1859,6 +2062,14 @@ export async function handleReplayRoutes(reqCtx) {
       },
       video_chase: {
         asset: rmeta.videoChaseAsset,
+        headers: {
+          "Content-Type": "video/mp4",
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+        ranged: true,
+      },
+      video_native: {
+        asset: rmeta.videoNativeAsset,
         headers: {
           "Content-Type": "video/mp4",
           "Cache-Control": "public, max-age=31536000, immutable",
@@ -2044,6 +2255,7 @@ export async function handleReplayRoutes(reqCtx) {
       for (const assetField of [
         "videoAsset",
         "videoChaseAsset",
+        "videoNativeAsset",
         "hlsAsset",
         "hlsChaseAsset",
         "posterAsset",
@@ -2109,6 +2321,7 @@ export async function handleReplayRoutes(reqCtx) {
         ...kvKeysToDelete,
         `replay_blob:${replayId}:video`,
         `replay_blob:${replayId}:video_chase`,
+        `replay_blob:${replayId}:video_native`,
         `replay_blob:${replayId}:poster`,
         `replay_blob:${replayId}:poster_webp`,
         `replay_blob:${replayId}:ksvx`,

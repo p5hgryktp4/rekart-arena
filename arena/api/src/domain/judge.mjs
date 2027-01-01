@@ -63,6 +63,10 @@ import {
   upsertBattlePoolSlotD1,
   upsertBlobAndSubmissionD1,
 } from "../storage/d1-repository.mjs";
+import {
+  buildSubmissionEvalOpsAlert,
+  enqueueOpsAlert,
+} from "./ops-alerts.mjs";
 import { removeSubmissionFromJudgeQueue } from "../storage/judge-queue.mjs";
 
 export async function dispatchDailyScheduledJobs({ store, env, fetchImpl, nowMs }) {
@@ -417,6 +421,7 @@ export async function finalizeJudgeSubmissionResult({
   store,
   env = null,
   ctx = null,
+  fetchImpl = fetch,
   meta,
   submissionId,
   body,
@@ -1061,6 +1066,69 @@ export async function finalizeJudgeSubmissionResult({
         await recordHighlightAndOutboxD1(db, { phase: effectivePhase, event: highlightPublished, nowMs });
       }
     });
+  }
+
+  const opsAlert = buildSubmissionEvalOpsAlert({
+    submissionId,
+    meta: updatedMeta,
+    evaluation: updatedMeta.evaluation,
+    env,
+    nowMs,
+  });
+  if (opsAlert) {
+    await enqueueOpsAlert({
+      env,
+      ctx,
+      db: primaryDb,
+      fetchImpl,
+      nowMs,
+      alert: opsAlert,
+    });
+  }
+
+  // When a live Stage 1 Time Trial submission sets a new single_tt PB or breaks a single-track #1 record
+  // with a downloadable .ksv, trigger Windows real-client verification & recording workflow asynchronously.
+  const shouldDispatchNativeKsvVerify =
+    passed &&
+    effectivePhase === "phase1_live" &&
+    TIME_TRIAL_BOARD_IDS.has(meta.board) &&
+    Array.isArray(body.replayArtifacts) &&
+    body.replayArtifacts.some((a) => a && a.ksvSha256 !== null && Number(a.ksvBytes || 0) > 0) &&
+    Boolean(
+      (meta.board === "single_tt" && leaderboardUpdate && leaderboardUpdate.updated) ||
+        syncedHighlights.length > 0
+    );
+  if (shouldDispatchNativeKsvVerify && env && env.JUDGE_DISPATCH_REPO && env.GITHUB_DISPATCH_TOKEN) {
+    const repo = String(env.JUDGE_DISPATCH_REPO).trim();
+    const token = String(env.GITHUB_DISPATCH_TOKEN).trim();
+    if (GITHUB_REPO_SLUG_RX.test(repo)) {
+      const dispatchTask = Promise.resolve()
+        .then(() =>
+          fetchImpl(`https://api.github.com/repos/${repo}/dispatches`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "Content-Type": "application/json",
+              "User-Agent": "rekart-arena-api",
+            },
+            body: JSON.stringify({
+              event_type: "arena_native_ksv_verify",
+              client_payload: {
+                submissionId,
+                board: meta.board,
+                trackId: meta.trackId || null,
+                team: updatedMeta.teamDisplay || updatedMeta.team,
+                triggeredAt: evaluatedAt,
+              },
+            }),
+          })
+        )
+        .catch(() => null);
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(dispatchTask);
+      }
+    }
   }
 
   const publicLeaderboardSummary = leaderboardUpdate

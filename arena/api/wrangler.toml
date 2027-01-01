@@ -46,6 +46,8 @@ EMAIL_FROM = "ReKart Arena <noreply@mail.rekart.racing>"
 #   wrangler secret put REPLAY_PUBLISHER_SECRET
 #   wrangler secret put GITHUB_DISPATCH_TOKEN
 #   wrangler secret put DISCORD_WEBHOOK_URL   # Trilingual record highlights channel webhook
+#   wrangler secret put DISCORD_OPS_BOT_TOKEN # Private operator Discord Bot token for real-time DM alerts
+#   wrangler secret put DISCORD_OPS_USER_ID   # Operator Discord snowflake User ID for DM alerts
 # Optional private ops repo for instant repository_dispatch to self-hosted standard judge runner:
 JUDGE_DISPATCH_REPO = "p5hgryktp4/rekart-arena-ops"
 # Public Cloudflare Turnstile site key (matches TURNSTILE_SECRET_KEY widget):

@@ -4434,6 +4434,97 @@ async function run() {
     assert.equal(racedBattleEntryHit?.row?.index, 3);
   });
 
+  await test("17. Pinned pending leaderboard rows, inline rendering status progress & native client video switcher across zh/en/ko", () => {
+    const defaultCfg = resolveSiteConfig({});
+    const stage1NowMs = Date.parse("2027-01-01T14:00:00+08:00");
+    const expectedPendingRunning = { zh: "评测中", en: "Running", ko: "채점 중" };
+    const expectedRenderingProg = { zh: "渲染中 (5/22)", en: "Rendering (5/22)", ko: "렌더링 중 (5/22)" };
+    const expectedNativeTab = { zh: "原版实机回放", en: "Original Client", ko: "오리지널 클라이언트" };
+    const expectedWebTab = { zh: "Web 回放剧场", en: "Web Theater", ko: "웹 시어터" };
+
+    for (const loc of ["zh", "en", "ko"]) {
+      const html = renderViewHtml("replays", {
+        locale: loc,
+        nowMs: stage1NowMs,
+        activeBoardId: "tt_popular",
+        leaderboardWarmupRankOnly: false,
+        leaderboardPendingEntries: [
+          {
+            status: "running",
+            team: "ChallengerOne",
+            tasTag: "AI",
+            privacyMode: "standard",
+            kartId: "whiteknightxun",
+            pendingCount: 2,
+          },
+          {
+            status: "queued_ciphertext",
+            team: "CipherRacer",
+            tasTag: "TAS",
+            privacyMode: "confidential",
+            kartId: null,
+          },
+        ],
+        leaderboardEntries: [
+          {
+            rank: 1,
+            tier: "challenger",
+            team: "Rollerlau",
+            kartId: "plasmav1",
+            finishTimeMs: 2544432,
+            tasTag: "AI",
+            decisionStepDtMs: 16,
+            replayId: "rpl_pop_1",
+            replayStatus: "rendering",
+            replayReadyCount: 5,
+            replayCount: 22,
+            hasNativeVideo: true,
+            nativeVerified: true,
+          },
+        ],
+        replayModalOpen: true,
+        selectedReplayId: "rpl_pop_1",
+        replaysItems: [
+          {
+            replayId: "rpl_pop_1",
+            board: "popular_tt",
+            trackId: "abyss_R01",
+            team: "Rollerlau",
+            kartId: "plasmav1",
+            tasTag: "AI",
+            finishTimeMs: 112000,
+            videoUrl: "https://media.arena.rekart.racing/public/replays/rpl_pop_1/web.mp4",
+            videoNativeUrl: "https://media.arena.rekart.racing/public/replays/rpl_pop_1/native_1234.mp4",
+            nativeVerified: true,
+            ksvxUrl: "/v1/replays/rpl_pop_1/ksvx",
+            ksvUrl: "/v1/replays/rpl_pop_1/ksv",
+          },
+        ],
+        siteConfig: defaultCfg,
+      });
+
+      // Pending rows appear BEFORE Rank #1 without shifting Rank #1
+      const pendingIdx = html.indexOf('data-lb-pending-row="1"');
+      const rank1Idx = html.indexOf('data-lb-row-rank="1"');
+      assert.ok(pendingIdx > 0 && rank1Idx > pendingIdx, `[${loc}] pending rows must render above #1 row`);
+      assert.ok(html.includes(expectedPendingRunning[loc]), `[${loc}] missing running pill label`);
+      assert.ok(html.includes(">×2<"), `[${loc}] missing collapsed pendingCount ×2 badge`);
+      assert.ok(html.includes(expectedRenderingProg[loc]), `[${loc}] missing inline rendering progress label`);
+      assert.ok(html.includes("lb-action-btn is-video is-rendering"), `[${loc}] missing .is-rendering class`);
+      assert.ok(html.includes("lb-native-pill"), `[${loc}] missing inline native video badge`);
+
+      // Modal dual-source switcher (`Web Theater` vs `Original Client`) + verified chip
+      assert.ok(
+        html.includes('data-replay-video-variant="web_theater"') &&
+          html.includes('data-replay-video-variant="native_client"') &&
+          html.includes(expectedWebTab[loc]) &&
+          html.includes(expectedNativeTab[loc]) &&
+          html.includes("is-native-verified"),
+        `[${loc}] replay modal missing Web vs Original Client dual video switcher`
+      );
+    }
+  });
+
   console.log(`\nALL ${passed} PORTAL TESTS PASSED.`);
 }
 

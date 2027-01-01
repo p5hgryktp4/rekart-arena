@@ -608,6 +608,79 @@ export async function upsertTimeTrialLeaderboardEntry(store, entry, nowMs, opts 
   };
 }
 
+function buildPublicPendingLeaderboardEntries({
+  pendingMetas = [],
+  isBattleBoard = false,
+  tasFilter = "all",
+  isWarmup = false,
+  ownedSet = null,
+}) {
+  if (!Array.isArray(pendingMetas) || pendingMetas.length === 0) return [];
+  if (isBattleBoard && tasFilter === "tas") return [];
+  const sorted = pendingMetas
+    .filter(
+      (m) =>
+        m &&
+        typeof m === "object" &&
+        (m.status === "running" ||
+          m.status === "queued" ||
+          m.status === "queued_ciphertext" ||
+          m.status === "queued_qualifier_tt")
+    )
+    .slice()
+    .sort((a, b) => {
+      const aRun = a.status === "running" ? 0 : 1;
+      const bRun = b.status === "running" ? 0 : 1;
+      if (aRun !== bRun) return aRun - bRun;
+      return String(b.receivedAt || "").localeCompare(String(a.receivedAt || ""));
+    });
+
+  const bySlot = new Map();
+  for (const meta of sorted) {
+    const teamDisplay = String(meta.teamDisplay || meta.team || "").trim();
+    const teamKey = teamDisplay.toLowerCase();
+    if (!teamKey) continue;
+    const pendingTag = isBattleBoard
+      ? "AI"
+      : normalizeSubmissionKind(meta.submissionKind) === "tas"
+        ? "TAS"
+        : "AI";
+    if (!isBattleBoard && tasFilter === "ai" && pendingTag !== "AI") continue;
+    if (!isBattleBoard && tasFilter === "tas" && pendingTag !== "TAS") continue;
+    const slotKey = isBattleBoard ? teamKey : `${teamKey}:${pendingTag}`;
+    const existing = bySlot.get(slotKey);
+    if (existing) {
+      existing.pendingCount += 1;
+      continue;
+    }
+    bySlot.set(slotKey, { meta, teamKey, teamDisplay, pendingTag, pendingCount: 1 });
+  }
+
+  const out = [];
+  for (const item of bySlot.values()) {
+    if (out.length >= 16) break;
+    const { meta, teamKey, teamDisplay, pendingTag, pendingCount } = item;
+    const isMine = Boolean(ownedSet && ownedSet.has(teamKey));
+    const privacyMode =
+      meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL ? PRIVACY_MODE_CONFIDENTIAL : PRIVACY_MODE_STANDARD;
+    out.push({
+      status: String(meta.status),
+      team: teamDisplay,
+      tasTag: pendingTag,
+      privacyMode,
+      kartId: meta.kartId || null,
+      receivedAt: meta.receivedAt || null,
+      ...(meta.status === "queued_ciphertext" && meta.nextBatchAtUtc8
+        ? { nextBatchAtUtc8: String(meta.nextBatchAtUtc8) }
+        : {}),
+      ...(pendingCount > 1 ? { pendingCount } : {}),
+      ...(isMine ? { isMine: true } : {}),
+      ...((!isWarmup || isMine) && meta.submissionId ? { submissionId: String(meta.submissionId) } : {}),
+    });
+  }
+  return out;
+}
+
 export function buildPublicLeaderboardPayload({
   boardDoc,
   seasonPhase,
@@ -616,6 +689,8 @@ export function buildPublicLeaderboardPayload({
   tasFilter,
   scoredSingleTrackIds,
   ownedTeamKeys = null,
+  pendingMetas = [],
+  replayRuntimeState = null,
 }) {
   const cleanPhase = String(seasonPhase || "phase0_prep").trim();
   // Fail-closed: expose public exact times ONLY when explicitly running in `phase1_live`.
@@ -624,6 +699,13 @@ export function buildPublicLeaderboardPayload({
   const ownedSet = ownedTeamKeys instanceof Set && ownedTeamKeys.size > 0 ? ownedTeamKeys : null;
   const rawEntries = boardDoc && Array.isArray(boardDoc.entries) ? boardDoc.entries : [];
   const isBattleBoard = BATTLE_BOARD_IDS.has(board);
+  const pendingEntries = buildPublicPendingLeaderboardEntries({
+    pendingMetas,
+    isBattleBoard,
+    tasFilter,
+    isWarmup,
+    ownedSet,
+  });
   if (isBattleBoard) {
     const sortedMatches =
       tasFilter === "tas"
@@ -692,6 +774,7 @@ export function buildPublicLeaderboardPayload({
       lastBatchId: (boardDoc && boardDoc.lastBatchId) || null,
       count: publicEntries.length,
       entries: publicEntries,
+      pendingEntries,
       scoredSingleTrackIds: [...trackSet],
     };
   }
@@ -725,6 +808,11 @@ export function buildPublicLeaderboardPayload({
     filtered.push(row);
   }
 
+  const byReplayMap =
+    replayRuntimeState && replayRuntimeState.byReplayId instanceof Map ? replayRuntimeState.byReplayId : null;
+  const bySubMap =
+    replayRuntimeState && replayRuntimeState.bySubmissionId instanceof Map ? replayRuntimeState.bySubmissionId : null;
+
   const tiered = assignLeaderboardTiers(filtered).entries;
   const publicEntries = tiered.map((row) => {
     const rowTeamKey = String(row.teamKey || row.team || "").toLowerCase();
@@ -732,12 +820,39 @@ export function buildPublicLeaderboardPayload({
     const rowTag = normalizeTasTag(row.tasTag);
     const rowDecisionDt = rowTag === "AI" ? normalizeDecisionStepDtMs(row.decisionStepDtMs, 16) : null;
     const rowReplayId = row.replayId ? sanitizeReplayId(row.replayId) : null;
+    const rState = rowReplayId && byReplayMap ? byReplayMap.get(rowReplayId) || null : null;
+    const subProg =
+      board !== "single_tt" && row.submissionId && bySubMap ? bySubMap.get(String(row.submissionId)) || null : null;
+    const effectiveTotalReplays =
+      subProg && subProg.totalCount > 1
+        ? subProg.totalCount
+        : Number.isInteger(row.replayCount) && row.replayCount > 1
+          ? row.replayCount
+          : 1;
+    let resolvedReplayStatus = rState ? rState.replayStatus : (row.replayStatus || null);
+    let replayReadyCount = null;
+    if (subProg && subProg.totalCount > 1) {
+      if (subProg.readyCount >= subProg.totalCount) {
+        resolvedReplayStatus = "ready";
+      } else if (subProg.replayOnlyCount >= subProg.totalCount) {
+        resolvedReplayStatus = "replay_only";
+      } else if (subProg.failedCount > 0 && subProg.readyCount + subProg.failedCount >= subProg.totalCount) {
+        resolvedReplayStatus = subProg.readyCount > 0 ? "ready" : "render_failed";
+      } else {
+        resolvedReplayStatus = "rendering";
+        replayReadyCount = subProg.readyCount;
+      }
+    }
     const replayFields = rowReplayId
       ? {
           replayId: rowReplayId,
           ksvxUrl: `/v1/replays/${encodeURIComponent(rowReplayId)}/ksvx`,
           ksvUrl: row.hasKsv === false ? null : `/v1/replays/${encodeURIComponent(rowReplayId)}/ksv`,
-          ...(Number.isInteger(row.replayCount) && row.replayCount > 1 ? { replayCount: row.replayCount } : {}),
+          ...(effectiveTotalReplays > 1 ? { replayCount: effectiveTotalReplays } : {}),
+          ...(resolvedReplayStatus ? { replayStatus: resolvedReplayStatus } : {}),
+          ...(replayReadyCount !== null ? { replayReadyCount } : {}),
+          ...(rState && rState.nativeVerified ? { nativeVerified: true } : {}),
+          ...(rState && rState.hasNativeVideo ? { hasNativeVideo: true } : {}),
         }
       : {};
     if (isWarmup) {
@@ -787,6 +902,7 @@ export function buildPublicLeaderboardPayload({
     updatedAt: (boardDoc && boardDoc.updatedAt) || null,
     count: publicEntries.length,
     entries: publicEntries,
+    pendingEntries,
     scoredSingleTrackIds: [...trackSet],
   };
 }

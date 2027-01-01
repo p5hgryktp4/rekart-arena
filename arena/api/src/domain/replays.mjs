@@ -366,6 +366,17 @@ export function buildPublicReplayView(rec, env) {
           rec.videoChaseAsset.storageBackend,
         )
       : null);
+  const videoNativeUrl =
+    rec.externalVideoNativeUrl ||
+    (rec.videoNativeAsset
+      ? resolvePublicReplayAssetUrl(
+          env,
+          rec.replayId,
+          "video_native",
+          rec.videoNativeAsset.r2Key,
+          rec.videoNativeAsset.storageBackend,
+        )
+      : null);
   const hlsUrl =
     rec.externalHlsUrl ||
     (rec.hlsAsset && rec.hlsAsset.bundleId
@@ -417,6 +428,19 @@ export function buildPublicReplayView(rec, env) {
     videoChaseUrl,
     videoChaseBytes: Number(rec.videoChaseBytes) || 0,
     videoChaseSha256: rec.videoChaseSha256 || null,
+    ...(videoNativeUrl
+      ? {
+          videoNativeUrl,
+          videoNativeBytes: Number(rec.videoNativeBytes) || 0,
+          videoNativeSha256: rec.videoNativeSha256 || null,
+        }
+      : {}),
+    ...(rec.nativeVerified === true || Boolean(videoNativeUrl)
+      ? {
+          nativeVerified: true,
+          ...(rec.nativeVerifiedAt ? { nativeVerifiedAt: String(rec.nativeVerifiedAt) } : {}),
+        }
+      : {}),
     hlsUrl,
     hlsBytes: Number(rec.hlsBytes) || (rec.hlsAsset && Number(rec.hlsAsset.bytes)) || 0,
     hlsChaseUrl,

@@ -1339,6 +1339,34 @@ export async function upsertReplayMetaD1(db, rmeta, { renderQueueState = null, n
  * `poster`, and `poster_webp` update ONLY their own dedicated column without clobbering siblings!
  */
 export async function updateReplayMediaColumnD1(db, replayId, kind, assetObj, nowMs = Date.now()) {
+  if (kind === "video_native") {
+    const iso = new Date(nowMs).toISOString();
+    await db
+      .prepare(
+        `UPDATE replays
+         SET meta_json = json_set(
+               COALESCE(NULLIF(meta_json, ''), '{}'),
+               '$.videoNativeAsset', json(?1),
+               '$.videoNativeSha256', ?2,
+               '$.videoNativeBytes', ?3,
+               '$.nativeVerified', json('true'),
+               '$.nativeVerifiedAt', ?4,
+               '$.nativeVerifyError', NULL
+             ),
+             updated_at_ms = ?5
+         WHERE replay_id = ?6;`
+      )
+      .bind(
+        JSON.stringify(assetObj),
+        assetObj && assetObj.sha256 ? String(assetObj.sha256) : null,
+        Number(assetObj && assetObj.bytes) || 0,
+        iso,
+        Math.trunc(nowMs),
+        String(replayId)
+      )
+      .run();
+    return;
+  }
   const col = REPLAY_MEDIA_COLUMN_BY_KIND[kind];
   if (!col) throw new Error(`Unsupported replay media kind: ${kind}`);
   await db
@@ -1350,6 +1378,41 @@ export async function updateReplayMediaColumnD1(db, replayId, kind, assetObj, no
     )
     .bind(JSON.stringify(assetObj), Math.trunc(nowMs), String(replayId))
     .run();
+}
+
+export async function recordReplayNativeVerificationD1(
+  db,
+  replayId,
+  { passed, verifiedAt = null, summary = null, error = null } = {},
+  nowMs = Date.now()
+) {
+  if (!db || !replayId) return null;
+  const iso = verifiedAt || new Date(nowMs).toISOString();
+  const boolJson = passed === true ? "true" : "false";
+  const summaryJson = summary && typeof summary === "object" ? JSON.stringify(summary) : "null";
+  await db
+    .prepare(
+      `UPDATE replays
+       SET meta_json = json_set(
+             COALESCE(NULLIF(meta_json, ''), '{}'),
+             '$.nativeVerified', json(?1),
+             '$.nativeVerifiedAt', ?2,
+             '$.nativeVerifySummary', json(?3),
+             '$.nativeVerifyError', ?4
+           ),
+           updated_at_ms = ?5
+       WHERE replay_id = ?6;`
+    )
+    .bind(
+      boolJson,
+      iso,
+      summaryJson,
+      passed === true ? null : String(error || "Native verification failed").slice(0, 300),
+      Math.trunc(nowMs),
+      String(replayId)
+    )
+    .run();
+  return iso;
 }
 
 export async function claimNextReplayRenderJobD1(

@@ -36,9 +36,11 @@ import {
 } from "../lib/http.mjs";
 import {
   findReplaysForLeaderboardBackfillD1,
+  listPendingLeaderboardSubmissionsD1,
   listQueuedBattleSubmissionsD1,
   loadBattlePoolDocD1,
   loadLeaderboardDocD1,
+  loadLeaderboardReplayRuntimeStateD1,
   loadPublicHighlightsD1,
   loadScoredSingleTracksD1,
 } from "../storage/d1-queries.mjs";
@@ -74,17 +76,65 @@ export async function handlePublicBoardRoutes(reqCtx) {
     const tasFilter = rawTas === "ai" || rawTas === "tas" ? rawTas : "all";
 
     const primaryDb = getPrimaryD1(env);
-    const [boardDoc, scoredTracks] = primaryDb
+    const [boardDoc, scoredTracks, pendingMetas] = primaryDb
       ? await Promise.all([
           loadLeaderboardDocD1(primaryDb, seasonPhase, board, trackId),
           loadScoredSingleTracksD1(primaryDb, seasonPhase),
+          listPendingLeaderboardSubmissionsD1(primaryDb, seasonPhase, board, trackId),
         ])
-      : [
-          store ? await kvReadJson(store, leaderboardStorageKey(seasonPhase, board, trackId)) : null,
-          store ? await kvReadJson(store, scoredTracksStorageKey(seasonPhase)) : null,
-        ];
+      : await (async () => {
+          const [kvDoc, kvTracks, stdQueue, confQueue] = store
+            ? await Promise.all([
+                kvReadJson(store, leaderboardStorageKey(seasonPhase, board, trackId)),
+                kvReadJson(store, scoredTracksStorageKey(seasonPhase)),
+                kvReadJson(store, JUDGE_QUEUE_STANDARD_KEY),
+                kvReadJson(store, JUDGE_QUEUE_CONFIDENTIAL_KEY),
+              ])
+            : [null, null, null, null];
+          const kvPending = [];
+          if (store) {
+            const seenSubIds = new Set();
+            const candidates = [];
+            for (const qList of [stdQueue, confQueue]) {
+              if (!Array.isArray(qList)) continue;
+              for (const item of qList) {
+                if (
+                  !item ||
+                  !item.submissionId ||
+                  seenSubIds.has(item.submissionId) ||
+                  item.board !== board ||
+                  (item.phase || "phase0_prep") !== seasonPhase
+                ) {
+                  continue;
+                }
+                if (
+                  board === "single_tt" &&
+                  String(item.trackId || DEFAULT_SINGLE_TT_TRACK) !== String(trackId || DEFAULT_SINGLE_TT_TRACK)
+                ) {
+                  continue;
+                }
+                seenSubIds.add(item.submissionId);
+                candidates.push(item.submissionId);
+              }
+            }
+            for (const sid of candidates.slice(-16)) {
+              const m = await kvReadJson(store, `meta:${sid}`);
+              if (
+                m &&
+                (m.status === "queued" ||
+                  m.status === "queued_ciphertext" ||
+                  m.status === "queued_qualifier_tt" ||
+                  m.status === "running")
+              ) {
+                kvPending.push(m);
+              }
+            }
+          }
+          return [kvDoc, kvTracks, kvPending];
+        })();
     const hasEntries = Boolean(boardDoc && Array.isArray(boardDoc.entries) && boardDoc.entries.length > 0);
     let effectiveBoardDoc = boardDoc;
+    let replayRuntimeState = null;
     if (primaryDb && !BATTLE_BOARD_IDS.has(board) && hasEntries) {
       const missingSubIds = boardDoc.entries
         .filter((e) => e && e.submissionId && !e.replayId)
@@ -106,6 +156,11 @@ export async function handlePublicBoardRoutes(reqCtx) {
           };
         }
       }
+      const effEntries = (effectiveBoardDoc && effectiveBoardDoc.entries) || [];
+      replayRuntimeState = await loadLeaderboardReplayRuntimeStateD1(primaryDb, {
+        replayIds: effEntries.map((e) => e && e.replayId).filter(Boolean),
+        submissionIds: board !== "single_tt" ? effEntries.map((e) => e && e.submissionId).filter(Boolean) : [],
+      });
     } else if (store && !BATTLE_BOARD_IDS.has(board) && hasEntries) {
       const needsBackfill = boardDoc.entries.some((e) => e && e.submissionId && !e.replayId);
       if (needsBackfill) {
@@ -153,9 +208,10 @@ export async function handlePublicBoardRoutes(reqCtx) {
         effectiveBoardDoc = { ...boardDoc, entries: enrichedEntries };
       }
     }
-    const ownedTeamKeys = hasEntries
-      ? await resolveOptionalLeaderboardOwnedTeams(req, env, store, nowMs)
-      : null;
+    const ownedTeamKeys =
+      hasEntries || pendingMetas.length > 0
+        ? await resolveOptionalLeaderboardOwnedTeams(req, env, store, nowMs)
+        : null;
     const payload = buildPublicLeaderboardPayload({
       boardDoc: effectiveBoardDoc,
       seasonPhase,
@@ -164,6 +220,8 @@ export async function handlePublicBoardRoutes(reqCtx) {
       tasFilter,
       scoredSingleTrackIds: scoredTracks,
       ownedTeamKeys,
+      pendingMetas,
+      replayRuntimeState,
     });
     return jsonResponse(payload, 200, { "Cache-Control": "no-store", Vary: "Authorization" });
   }

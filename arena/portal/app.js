@@ -875,6 +875,9 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         : lb.emptyStage0Battle;
   const collapsedHint = isBeforeAll ? lb.boardsCollapsedHintBeforeAll : lb.boardsCollapsedHint;
   const rawEntries = Array.isArray(options.leaderboardEntries) ? options.leaderboardEntries : [];
+  const rawPendingEntries = Array.isArray(options.leaderboardPendingEntries)
+    ? options.leaderboardPendingEntries
+    : [];
   const tierById = new Map(tiers.map((tier) => [tier.id, tier]));
   const isPrePhase1Tt = isTimeTrial && !isPhase1;
   const effectiveWarmupRankOnly =
@@ -924,10 +927,31 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
         let replayCellHtml = "";
         if (isTimeTrial) {
           if (rowReplayId) {
+            const isRowRendering = row.replayStatus === "rendering";
+            const hasMultiProgress =
+              isRowRendering &&
+              Number.isInteger(Number(row.replayReadyCount)) &&
+              Number.isInteger(Number(row.replayCount)) &&
+              Number(row.replayCount) > 1;
+            const watchBtnText = isRowRendering
+              ? hasMultiProgress && typeof lb.actionRenderingProgressFmt === "function"
+                ? lb.actionRenderingProgressFmt(Number(row.replayReadyCount), Number(row.replayCount))
+                : (lb.actionRenderingVideo || "Rendering…")
+              : (lb.actionWatchVideo || "Watch Replay");
+            const btnClass = isRowRendering ? "lb-action-btn is-video is-rendering" : "lb-action-btn is-video";
+            const dotHtml = isRowRendering ? '<span class="lb-render-dot" aria-hidden="true"></span>' : "";
+            const nativeBadgeHtml =
+              row.hasNativeVideo === true || row.nativeVerified === true
+                ? `<span class="lb-native-pill" title="${esc(lb.nativeVerifiedHint || "")}">${esc(
+                    row.hasNativeVideo === true
+                      ? (lb.nativeVideoShort || "Native Video")
+                      : (lb.nativeVerifiedShort || "Verified")
+                  )}</span>`
+                : "";
             replayCellHtml = `
                 <td class="lb-replay-cell">
                   <div class="lb-row-actions">
-                    <button type="button" class="lb-action-btn is-video" data-lb-watch-replay="${esc(rowReplayId)}"${rowSubmissionId ? ` data-lb-watch-submission="${esc(rowSubmissionId)}"` : ""} data-lb-watch-board="${esc(activeBoard.id)}"${activeBoard.id === "tt_single" ? ` data-lb-watch-track="${esc(selectedSingleTrackId)}"` : ""}>${esc(lb.actionWatchVideo || "Watch Replay")}</button>
+                    <button type="button" class="${btnClass}" data-lb-watch-replay="${esc(rowReplayId)}"${rowSubmissionId ? ` data-lb-watch-submission="${esc(rowSubmissionId)}"` : ""} data-lb-watch-board="${esc(activeBoard.id)}"${activeBoard.id === "tt_single" ? ` data-lb-watch-track="${esc(selectedSingleTrackId)}"` : ""}>${dotHtml}${esc(watchBtnText)}</button>${nativeBadgeHtml}
                   </div>
                 </td>`;
           } else {
@@ -944,7 +968,65 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <td><span class="lb-tag-pill${isTimeTrial && tag === "TAS" ? " is-tas" : ""}">${esc(tagDisplay)}</span></td>${replayCellHtml}
               </tr>`;
       }).join("")
-    : `
+    : "";
+
+  const pendingRowsHtml = rawPendingEntries.length > 0
+    ? rawPendingEntries.map((pRow, pIdx) => {
+        const pStatus = String((pRow && pRow.status) || "queued");
+        const isRunning = pStatus === "running";
+        const isBatch = pStatus === "queued_ciphertext";
+        const isQualifier = pStatus === "queued_qualifier_tt";
+        const pTeamSlug = sanitizePortalTeamSlug((pRow && pRow.team) || "");
+        const pTeamKey = pTeamSlug ? pTeamSlug.toLowerCase() : "";
+        const isMine = (pRow && pRow.isMine === true) || (Boolean(pTeamKey) && myTeamKeys.has(pTeamKey));
+        const pTag = !isTimeTrial
+          ? "AI"
+          : String((pRow && pRow.tasTag) || "AI").toUpperCase() === "TAS"
+            ? "TAS"
+            : "AI";
+        const pKartName = resolveKartDisplayName(kartNames, pRow && pRow.kartId, kartLocale);
+        const pKartHtml = pKartName.missing
+          ? `<span class="lb-kart-unknown">${esc(t.common.dash)}</span>`
+          : pKartName.known
+            ? `<span class="lb-kart-name">${esc(pKartName.text)}</span>`
+            : `<span class="lb-kart-raw">${esc(pKartName.text)}</span>`;
+        const pillLabel = isRunning
+          ? (lb.pendingPillRunning || "Running")
+          : isBatch
+            ? (lb.pendingPillBatch || "20:00 Batch")
+            : (lb.pendingPillQueued || "Queued");
+        const statusDetail = isRunning
+          ? (lb.pendingStatusRunning || "Evaluating…")
+          : isBatch
+            ? (lb.pendingStatusBatch || "20:00 UTC+8 batch")
+            : isQualifier
+              ? (lb.pendingStatusQualifier || "Qualifier queued…")
+              : (lb.pendingStatusQueued || "In queue…");
+        const pCnt = Number.isInteger(Number(pRow && pRow.pendingCount)) && Number(pRow.pendingCount) > 1
+          ? Math.trunc(Number(pRow.pendingCount))
+          : 1;
+        const pClasses = ["is-pending-row"];
+        if (isRunning) pClasses.push("is-running-row");
+        if (isMine) pClasses.push("is-mine");
+        const pReplayTd = isTimeTrial
+          ? `<td class="lb-replay-cell"><span class="lb-time-hidden">${esc(t.common.dash)}</span></td>`
+          : "";
+        return `
+              <tr class="${pClasses.join(" ")}" data-lb-pending-row="${pIdx + 1}" data-lb-pending-status="${esc(pStatus)}"${isMine ? ' data-lb-mine="true"' : ""}${pTeamKey ? ` data-lb-team="${esc(pTeamKey)}"` : ""}>
+                <td class="lb-rank-cell"><span class="lb-pending-pill${isRunning ? " is-running" : ""}">${esc(pillLabel)}</span></td>
+                <td><span class="lb-time-hidden">${esc(lb.pendingTier || t.common.dash)}</span></td>
+                <td class="lb-team-cell"><code>${esc((pRow && pRow.team) || "")}</code>${pCnt > 1 ? `<span class="lb-pending-cnt">×${pCnt}</span>` : ""}</td>
+                <td class="lb-kart-cell">${pKartHtml}</td>
+                <td class="lb-time-cell"><span class="lb-pending-status">${esc(statusDetail)}</span></td>
+                <td><span class="lb-tag-pill${isTimeTrial && pTag === "TAS" ? " is-tas" : ""}">${esc(pTag)}</span></td>${pReplayTd}
+              </tr>`;
+      }).join("")
+    : "";
+
+  const combinedRowsHtml =
+    pendingRowsHtml || rowsHtml
+      ? `${pendingRowsHtml}${rowsHtml}`
+      : `
               <tr>
                 <td class="lb-empty-cell" id="leaderboardEmptyState" colspan="${lbColCount}">${esc(emptyText)}</td>
               </tr>`;
@@ -1038,7 +1120,7 @@ function renderLeaderboardSection(activeEngineId, activeTasFilter, t, options = 
                 <th scope="col">${esc(lb.colReplay || "Replay")}</th>` : ""}
               </tr>
             </thead>
-            <tbody>${rowsHtml}
+            <tbody>${combinedRowsHtml}
             </tbody>
           </table>
         </div>
@@ -2277,6 +2359,7 @@ function renderOverviewView(state, siteConfig, t) {
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
+      leaderboardPendingEntries: state.leaderboardPendingEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
       battlePoolBoardId: state.battlePoolBoardId || "",
       battlePoolEntries: state.battlePoolEntries || [],
@@ -3827,11 +3910,23 @@ function renderReplayVideoModal(state, siteConfig, t) {
 
   const activeVideoHref = active ? resolveReplayAssetHref(active.videoUrl, siteConfig) : "";
   const activeChaseVideoHref = active ? resolveReplayAssetHref(active.videoChaseUrl, siteConfig) : "";
+  const activeNativeVideoHref = active ? resolveReplayAssetHref(active.videoNativeUrl, siteConfig) : "";
   const activeHlsHref = active ? resolveReplayAssetHref(active.hlsUrl, siteConfig) : "";
   const activeChaseHlsHref = active ? resolveReplayAssetHref(active.hlsChaseUrl, siteConfig) : "";
-  const hasChaseVariant = Boolean(activeChaseVideoHref);
-  const defaultVideoHref = hasChaseVariant ? activeChaseVideoHref : activeVideoHref;
-  const defaultHlsHref = hasChaseVariant ? activeChaseHlsHref : activeHlsHref;
+  const isActiveBattle = Boolean(active && String(active.board || "").startsWith("battle_"));
+  const hasChaseVariant = Boolean(isActiveBattle && activeChaseVideoHref);
+  const hasWebPrimary = Boolean(activeVideoHref || activeHlsHref);
+  const hasNativeVariant = Boolean(!isActiveBattle && activeNativeVideoHref);
+  const showNativeDualSwitch = Boolean(hasNativeVariant && hasWebPrimary);
+  const isNativeVerified = Boolean(active && (active.nativeVerified === true || hasNativeVariant));
+  const defaultVideoHref = hasChaseVariant
+    ? activeChaseVideoHref
+    : hasWebPrimary
+      ? activeVideoHref
+      : hasNativeVariant
+        ? activeNativeVideoHref
+        : "";
+  const defaultHlsHref = hasChaseVariant ? activeChaseHlsHref : hasWebPrimary ? activeHlsHref : "";
   const hasAnyHls = Boolean(activeHlsHref || activeChaseHlsHref);
   const activePosterHref = active ? resolveReplayAssetHref(active.posterUrl, siteConfig) : "";
   const activeKsvxHref = active ? resolveReplayAssetHref(active.ksvxUrl, siteConfig) : "";
@@ -3846,7 +3941,7 @@ function renderReplayVideoModal(state, siteConfig, t) {
   const isActiveRendering = Boolean(active && !isActiveReplayOnly && !defaultVideoHref && !defaultHlsHref);
   const isLoading = Boolean(state && state.replayModalLoading && !active);
   const showItemSelector = selectorItems.length > 0;
-  const showToolbar = Boolean(active && (showItemSelector || hasChaseVariant || hasAnyHls));
+  const showToolbar = Boolean(active && (showItemSelector || hasChaseVariant || showNativeDualSwitch || hasAnyHls));
 
   return `
       <div class="replay-modal-backdrop" id="replayVideoModal" role="dialog" aria-modal="true" aria-labelledby="replaysPlayerTitle">
@@ -3858,6 +3953,7 @@ function renderReplayVideoModal(state, siteConfig, t) {
                 <div class="replays-player-badges">
                   <span class="lb-tag-pill ${activeTag === "TAS" ? "is-tas" : "is-ai"}">${esc(activeTag)}</span>
                   <span class="replays-meta-chip">${esc(activeBoardLabel)}</span>
+                  ${isNativeVerified && g.nativeVerifiedBadge ? `<span class="replays-meta-chip is-native-verified">${esc(g.nativeVerifiedBadge)}</span>` : ""}
                 </div>
               ` : ""}
             </div>
@@ -3892,12 +3988,17 @@ function renderReplayVideoModal(state, siteConfig, t) {
                         }).join("")}
                       </select>
                     ` : ""}
-                    ${(hasChaseVariant || hasAnyHls) ? `
+                    ${(hasChaseVariant || showNativeDualSwitch || hasAnyHls) ? `
                       <div class="replay-toolbar-controls">
                         ${hasChaseVariant ? `
                           <div class="segmented" id="replayVideoVariantSwitch" role="group" aria-label="${esc(g.ariaVideoVariants)}">
                             <button type="button" class="seg-btn" data-replay-video-variant="smart" data-replay-video-label="smart" data-replay-video-src="${esc(activeVideoHref)}"${activeHlsHref ? ` data-replay-hls-src="${esc(activeHlsHref)}"` : ""} aria-pressed="false">${esc(g.videoSmart)}</button>
                             <button type="button" class="seg-btn is-active" data-replay-video-variant="chase_far" data-replay-video-label="chase_far" data-replay-video-src="${esc(activeChaseVideoHref)}"${activeChaseHlsHref ? ` data-replay-hls-src="${esc(activeChaseHlsHref)}"` : ""} aria-pressed="true">${esc(g.videoChampionChase)}</button>
+                          </div>
+                        ` : showNativeDualSwitch ? `
+                          <div class="segmented" id="replayVideoVariantSwitch" role="group" aria-label="${esc(g.ariaVideoVariants)}">
+                            <button type="button" class="seg-btn is-active" data-replay-video-variant="web_theater" data-replay-video-label="web_theater" data-replay-video-src="${esc(activeVideoHref)}"${activeHlsHref ? ` data-replay-hls-src="${esc(activeHlsHref)}"` : ""} aria-pressed="true">${esc(g.videoWebTheater || "Web Theater")}</button>
+                            <button type="button" class="seg-btn" data-replay-video-variant="native_client" data-replay-video-label="native_client" data-replay-video-src="${esc(activeNativeVideoHref)}" aria-pressed="false">${esc(g.videoNativeClient || "Original Client")}</button>
                           </div>
                         ` : ""}
                         ${hasAnyHls ? `
@@ -4001,6 +4102,7 @@ function renderReplaysView(state, siteConfig, t) {
           selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
           scoredSingleTrackIds: state.scoredSingleTrackIds || [],
           leaderboardEntries: state.leaderboardEntries || [],
+          leaderboardPendingEntries: state.leaderboardPendingEntries || [],
           warmupRankOnly: state.leaderboardWarmupRankOnly,
           battlePoolBoardId: state.battlePoolBoardId || "",
           battlePoolEntries: state.battlePoolEntries || [],
@@ -4159,6 +4261,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     selectedSingleTrackId: "village_R01",
     scoredSingleTrackIds: [],
     leaderboardEntries: [],
+    leaderboardPendingEntries: [],
     leaderboardWarmupRankOnly: null,
     leaderboardQueryKey: "",
     leaderboardLoading: false,
@@ -4235,6 +4338,29 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   let turnstileWidgetId = null;
   let otpCooldownTimer = null;
   let targetRowClearTimer = null;
+  let liveLbPollTimer = null;
+
+  function syncLiveLeaderboardPoll() {
+    const hasBoardDom = Boolean(document.getElementById("leaderboardSection"));
+    const hasActiveWork =
+      (Array.isArray(state.leaderboardPendingEntries) && state.leaderboardPendingEntries.length > 0) ||
+      (Array.isArray(state.leaderboardEntries) &&
+        state.leaderboardEntries.some((r) => r && r.replayStatus === "rendering"));
+    const shouldPoll = Boolean(SITE_CONFIG.apiUrl && hasBoardDom && hasActiveWork);
+    if (!shouldPoll) {
+      if (liveLbPollTimer !== null) {
+        window.clearInterval(liveLbPollTimer);
+        liveLbPollTimer = null;
+      }
+      return;
+    }
+    if (liveLbPollTimer === null) {
+      liveLbPollTimer = window.setInterval(() => {
+        if (document.hidden || state.leaderboardLoading) return;
+        loadLeaderboardEntries(true);
+      }, 12000);
+    }
+  }
 
   function highlightAndScrollLeaderboardRow(rowEl) {
     if (!rowEl) return;
@@ -5414,6 +5540,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           const trackChanged = cleanTrack && cleanTrack !== state.selectedSingleTrackId;
           if (boardChanged || trackChanged || filterReset) {
             state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
             state.leaderboardQueryKey = "";
             if (boardChanged) {
               state.battlePoolBoardId = "";
@@ -5451,6 +5578,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const trackChanged = cleanTrack && cleanTrack !== state.selectedSingleTrackId;
         if (boardChanged || trackChanged || filterReset) {
           state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
           state.leaderboardQueryKey = "";
           if (boardChanged) {
             state.battlePoolBoardId = "";
@@ -5568,6 +5696,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (next && next !== state.tasFilter) {
           state.tasFilter = next;
           state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
           state.leaderboardQueryKey = "";
           rerenderLeaderboard();
           loadLeaderboardEntries(true);
@@ -5581,6 +5710,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (next && next !== state.activeBoardId) {
           state.activeBoardId = next;
           state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
           state.leaderboardQueryKey = "";
           state.battlePoolBoardId = "";
           state.battlePoolEntries = [];
@@ -6117,6 +6247,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       singleTrackSelect.addEventListener("change", () => {
         state.selectedSingleTrackId = singleTrackSelect.value || "village_R01";
         state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
         state.leaderboardQueryKey = "";
         rerenderLeaderboard();
         loadLeaderboardEntries(true);
@@ -6353,7 +6484,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (g) {
           for (const btn of slot.querySelectorAll("[data-replay-video-label]")) {
             const key = btn.getAttribute("data-replay-video-label");
-            btn.textContent = key === "chase_far" ? g.videoChampionChase : g.videoSmart;
+            btn.textContent =
+              key === "chase_far"
+                ? g.videoChampionChase
+                : key === "web_theater"
+                  ? (g.videoWebTheater || "Web Theater")
+                  : key === "native_client"
+                    ? (g.videoNativeClient || "Original Client")
+                    : g.videoSmart;
           }
         }
       }
@@ -7023,6 +7161,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       selectedSingleTrackId: state.selectedSingleTrackId || "village_R01",
       scoredSingleTrackIds: state.scoredSingleTrackIds || [],
       leaderboardEntries: state.leaderboardEntries || [],
+      leaderboardPendingEntries: state.leaderboardPendingEntries || [],
       warmupRankOnly: state.leaderboardWarmupRankOnly,
       battlePoolBoardId: state.battlePoolBoardId || "",
       battlePoolEntries: state.battlePoolEntries || [],
@@ -7037,6 +7176,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const updated = document.getElementById("leaderboardSection");
     bindDynamicEvents(updated);
     tryResolvePendingLeaderboardRowFocus();
+    syncLiveLeaderboardPoll();
   }
 
   let lbReqSeq = 0;
@@ -7126,6 +7266,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       lbReqSeq += 1;
       state.leaderboardLoading = false;
       state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
       state.leaderboardQueryKey = `${board}|closed`;
       loadBattlePoolEntries(board, force, { ensureRerender: true });
       return;
@@ -7157,6 +7298,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (reqId === lbReqSeq) {
           state.leaderboardLoading = false;
           state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
           state.leaderboardQueryKey = "";
           rerenderLeaderboard();
         }
@@ -7167,6 +7309,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!doc || !doc.ok) {
         state.leaderboardLoading = false;
         state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
         state.leaderboardQueryKey = "";
         rerenderLeaderboard();
         return;
@@ -7174,6 +7317,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.leaderboardLoading = false;
       state.leaderboardQueryKey = queryKey;
       state.leaderboardEntries = Array.isArray(doc.entries) ? doc.entries : [];
+      state.leaderboardPendingEntries = Array.isArray(doc.pendingEntries) ? doc.pendingEntries : [];
       state.leaderboardWarmupRankOnly = typeof doc.warmupRankOnly === "boolean" ? doc.warmupRankOnly : null;
       if (Array.isArray(doc.scoredSingleTrackIds) && doc.scoredSingleTrackIds.length > 0) {
         state.scoredSingleTrackIds = doc.scoredSingleTrackIds;
@@ -7183,6 +7327,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (reqId === lbReqSeq) {
         state.leaderboardLoading = false;
         state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
         state.leaderboardQueryKey = "";
         rerenderLeaderboard();
       }
@@ -7366,6 +7511,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (portalBoard && VALID_PORTAL_BOARD_IDS.has(portalBoard) && !isPortalBoardHidden(portalBoard)) {
           if (portalBoard !== state.activeBoardId) {
             state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
             state.leaderboardQueryKey = "";
             state.battlePoolBoardId = "";
             state.battlePoolEntries = [];
@@ -7380,6 +7526,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (trackParam && SAFE_TRACK_PARAM_RX.test(trackParam) && !trackParam.includes("..")) {
         if (trackParam !== state.selectedSingleTrackId) {
           state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
           state.leaderboardQueryKey = "";
         }
         state.selectedSingleTrackId = trackParam;
@@ -7397,6 +7544,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       ) {
         state.tasFilter = "all";
         state.leaderboardEntries = [];
+    state.leaderboardPendingEntries = [];
         state.leaderboardQueryKey = "";
       }
       const cleanReplayId = replayParam ? sanitizePortalReplayId(replayParam) : "";

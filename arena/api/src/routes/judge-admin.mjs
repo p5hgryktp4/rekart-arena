@@ -58,6 +58,11 @@ import {
   handleJudgeReplayUpload,
 } from "../domain/replays.mjs";
 import {
+  flushPendingOpsAlertsD1,
+  getOpsDiscordDmConfigStatus,
+  sendDiscordOpsDirectMessage,
+} from "../domain/ops-alerts.mjs";
+import {
   base64ToBytes,
   bytesToBase64,
   constantTimeHexEqual,
@@ -506,6 +511,7 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       store,
       env,
       ctx,
+      fetchImpl,
       meta,
       submissionId,
       body,
@@ -766,6 +772,7 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
       store,
       env,
       ctx,
+      fetchImpl,
       meta,
       submissionId,
       body,
@@ -1572,6 +1579,81 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
         502
       );
     }
+  }
+
+  // 13a-2. Admin / Judge — Send a Direct Message (DM) Ops Alert Connectivity Test & Drain Pending Ops DMs
+  if (req.method === "POST" && pathname === "/v1/admin/notifications/test-ops-dm") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    const cfg = getOpsDiscordDmConfigStatus(env);
+    if (!cfg.configured) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "OPS_DISCORD_DM_NOT_CONFIGURED",
+          missing: cfg.missing,
+          error:
+            `Missing ${cfg.missing.join(" & ")}. Configure via: ` +
+            "`npx wrangler secret put DISCORD_OPS_BOT_TOKEN` and `npx wrangler secret put DISCORD_OPS_USER_ID`.",
+        },
+        503
+      );
+    }
+    const primaryDb = getPrimaryD1(env);
+    const sendRes = await sendDiscordOpsDirectMessage({
+      env,
+      db: primaryDb,
+      fetchImpl,
+      nowMs,
+      embed: {
+        title: "✅ ReKart Arena 运维主动监控私信已连通",
+        description:
+          "当出现 **TAS 未完赛/异常**、**选手提交失败**、**Judge 争用/超时**、**回放渲染失败** 或 **原版实机校验不一致** 时，系统将第一时间通过此私信主动推送。",
+        color: 0x00c47a,
+        timestamp: new Date(nowMs).toISOString(),
+        footer: { text: "ReKart Arena Ops Monitor" },
+      },
+    });
+    if (!sendRes.ok) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "OPS_DISCORD_DM_FAILED",
+          status: sendRes.status,
+          error: sendRes.error || "Failed to send Discord DM",
+        },
+        502
+      );
+    }
+    const drained = primaryDb
+      ? await flushPendingOpsAlertsD1({ db: primaryDb, env, fetchImpl, nowMs, maxPerRun: 10 })
+      : null;
+    return jsonResponse({
+      ok: true,
+      channel: "discord_ops_dm",
+      userId: cfg.userId,
+      dmChannelId: sendRes.channelId,
+      messageId: sendRes.messageId,
+      ...(drained ? { drained } : {}),
+    });
+  }
+
+  if (req.method === "POST" && pathname === "/v1/admin/notifications/flush-ops-dm") {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    const primaryDb = getPrimaryD1(env);
+    const summary = await flushPendingOpsAlertsD1({
+      db: primaryDb,
+      env,
+      fetchImpl,
+      nowMs,
+      maxPerRun: 10,
+    });
+    return jsonResponse({ ok: true, ...summary });
   }
 
   // 13b. Admin / Judge — Phase 1 Idempotent KV -> D1 Backfill
