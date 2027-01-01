@@ -44,6 +44,7 @@ import {
 } from "../lib/http.mjs";
 import {
   enqueueReplayRenderJobsD1,
+  hydrateExistingHighlightReplayIdsD1,
   listHighlightedSingleTrackIdsD1,
   listScoredSingleTrackIdsD1,
   loadBattlePoolDocD1,
@@ -1153,8 +1154,10 @@ export async function publishBattleLeaderboardResults({
       const rid = sanitizeReplayId(art.replayId);
       if (!rid || !expectedRid || rid !== expectedRid || seenBattleRids.has(rid)) continue;
       seenBattleRids.add(rid);
+      const hasBattleKsv = Boolean(art.ksvSha256 && Number(art.ksvBytes) > 0);
       battleReplayJobs.push({
         replayId: rid,
+        hasKsv: hasBattleKsv,
         submissionId: null,
         board,
         trackId: tid,
@@ -1188,11 +1191,15 @@ export async function publishBattleLeaderboardResults({
   let queuedReplays = [];
   let highlightPublished = null;
   const beforeEntriesList = existingDoc && Array.isArray(existingDoc.entries) ? existingDoc.entries : [];
+  const primaryBattleReplay = battleReplayJobs.length > 0 ? battleReplayJobs[0] : null;
   const battleHl = detectBattleBoardHighlight({
     phase: seasonPhase,
     board,
     beforeEntries: beforeEntriesList,
     afterEntries: nextEntries,
+    replayId: primaryBattleReplay ? primaryBattleReplay.replayId : null,
+    hasKsv: Boolean(primaryBattleReplay && primaryBattleReplay.hasKsv),
+    replayCount: battleReplayJobs.length > 1 ? battleReplayJobs.length : null,
     evaluatedAt,
     nowMs,
   });
@@ -1515,10 +1522,16 @@ export async function reconcileMissingSingleTrackHighlights({
     }
   }
 
+  let hydratedReplayCount = 0;
+  if (primaryDb) {
+    hydratedReplayCount = await hydrateExistingHighlightReplayIdsD1(primaryDb, cleanPhase);
+  }
+
   return {
     ok: true,
     phase: cleanPhase,
     backfilledCount,
+    hydratedReplayCount,
     tracks,
   };
 }

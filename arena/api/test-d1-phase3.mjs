@@ -1531,10 +1531,22 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
           `INSERT INTO leaderboard_entries (
              phase, board, track_id, entry_key, team_key, team_display,
              tas_tag, decision_step_dt_ms, submission_id, kart_id,
-             finish_time_ms, evaluated_at, updated_at_ms, entry_json
+             finish_time_ms, replay_id, has_ksv, replay_count, evaluated_at, updated_at_ms, entry_json
            ) VALUES
-             ('phase1_live', 'single_tt', 'maple_R03', 'blacklotuslab:TAS', 'blacklotuslab', 'BlackLotusLab', 'TAS', NULL, 'sub_20270101_f6927a20fe9b0164', 'plasmav1', 99712, '2027-01-01T01:37:11.392Z', 1798767431392, '{"teamKey":"blacklotuslab","team":"BlackLotusLab","finishTimeMs":99712,"tasTag":"TAS","kartId":"plasmav1","evaluatedAt":"2027-01-01T01:37:11.392Z"}'),
-             ('phase1_live', 'single_tt', 'abyss_R01', 'blacklotuslab:TAS', 'blacklotuslab', 'BlackLotusLab', 'TAS', NULL, 'sub_20270101_3a7dd4535a63f7f0', 'plasmav1', 78368, '2027-01-01T04:04:09.371Z', 1798776249371, '{"teamKey":"blacklotuslab","team":"BlackLotusLab","finishTimeMs":78368,"tasTag":"TAS","kartId":"plasmav1","evaluatedAt":"2027-01-01T04:04:09.371Z"}');`
+             ('phase1_live', 'single_tt', 'maple_R03', 'blacklotuslab:TAS', 'blacklotuslab', 'BlackLotusLab', 'TAS', NULL, 'sub_20270101_f6927a20fe9b0164', 'plasmav1', 99712, 'rpl_20270101_f6927a20fe9b0164_maple_R03', 1, 1, '2027-01-01T01:37:11.392Z', 1798767431392, '{"teamKey":"blacklotuslab","team":"BlackLotusLab","finishTimeMs":99712,"tasTag":"TAS","kartId":"plasmav1","replayId":"rpl_20270101_f6927a20fe9b0164_maple_R03","hasKsv":true,"replayCount":1,"evaluatedAt":"2027-01-01T01:37:11.392Z"}'),
+             ('phase1_live', 'single_tt', 'abyss_R01', 'blacklotuslab:TAS', 'blacklotuslab', 'BlackLotusLab', 'TAS', NULL, 'sub_20270101_3a7dd4535a63f7f0', 'plasmav1', 78368, 'rpl_20270101_3a7dd4535a63f7f0_abyss_R01', 1, 1, '2027-01-01T04:04:09.371Z', 1798776249371, '{"teamKey":"blacklotuslab","team":"BlackLotusLab","finishTimeMs":78368,"tasTag":"TAS","kartId":"plasmav1","replayId":"rpl_20270101_3a7dd4535a63f7f0_abyss_R01","hasKsv":true,"replayCount":1,"evaluatedAt":"2027-01-01T04:04:09.371Z"}');`
+        )
+        .run();
+      // Also seed 1 legacy highlight row WITHOUT replayId to verify silent hydration (0 extra Discord pushes)
+      await db
+        .prepare(
+          `INSERT INTO highlights (
+             event_id, phase, board, track_id, kind, team_key, team_display, tas_tag, evaluated_at, evaluated_at_ms, payload_json
+           ) VALUES (
+             'hl_legacy_no_rid', 'phase1_live', 'single_tt', 'maple_R03', 'first_benchmark', 'blacklotuslab', 'BlackLotusLab', 'TAS',
+             '2027-01-01T01:37:11.392Z', 1798767431392,
+             '{"id":"hl_legacy_no_rid","phase":"phase1_live","kind":"first_benchmark","board":"single_tt","portalBoard":"tt_single","trackId":"maple_R03","team":"BlackLotusLab","tasTag":"TAS","kartId":"plasmav1","rank":1,"tier":"challenger","totalEntries":1,"evaluatedAt":"2027-01-01T01:37:11.392Z","finishTimeMs":99712}'
+           );`
         )
         .run();
       const discordReconcileDeliveries = [];
@@ -1555,12 +1567,22 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
       );
       assert.equal(recSingle1.status, 200);
       const recSingleDoc1 = await recSingle1.json();
-      assert.equal(recSingleDoc1.backfilledCount, 2);
-      assert.equal(recSingleDoc1.flush.sent, 2);
-      assert.equal(discordReconcileDeliveries.length, 2);
-      // Oldest (`maple_R03` 01:37Z) delivered before newest (`abyss_R01` 04:04Z)
-      assert.ok(discordReconcileDeliveries[0].payload.embeds[0].url.includes("track=maple_R03"));
-      assert.ok(discordReconcileDeliveries[1].payload.embeds[0].url.includes("track=abyss_R01"));
+      assert.equal(recSingleDoc1.backfilledCount, 1, "Only abyss_R01 was missing; maple_R03 was silently hydrated");
+      assert.equal(recSingleDoc1.hydratedReplayCount, 1, "Legacy maple_R03 highlight hydrated with replayId silently");
+      assert.equal(recSingleDoc1.flush.sent, 1, "Hydrated legacy row must NEVER re-trigger Discord push");
+      assert.equal(discordReconcileDeliveries.length, 1);
+      const abyssEmbed = discordReconcileDeliveries[0].payload.embeds[0];
+      assert.ok(abyssEmbed.url.includes("track=abyss_R01"));
+      const abyssReplayField = abyssEmbed.fields.find((f) => f.name.includes("回放"));
+      assert.ok(
+        abyssReplayField &&
+          abyssReplayField.value.includes("id=rpl_20270101_3a7dd4535a63f7f0_abyss_R01") &&
+          abyssReplayField.value.includes("/rpl_20270101_3a7dd4535a63f7f0_abyss_R01/ksvx") &&
+          abyssReplayField.value.includes("/rpl_20270101_3a7dd4535a63f7f0_abyss_R01/ksv")
+      );
+      const hlListAfterHydrate = await (await api("/v1/highlights?limit=10")).json();
+      const hydratedMaple = hlListAfterHydrate.items.find((it) => it.trackId === "maple_R03");
+      assert.equal(hydratedMaple && hydratedMaple.replayId, "rpl_20270101_f6927a20fe9b0164_maple_R03");
 
       // Second call is strictly idempotent (0 backfilled, 0 re-sent)
       const recSingle2 = await handleArenaApiRequest(

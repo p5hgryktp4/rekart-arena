@@ -106,6 +106,13 @@ const ALLOWED_DISCORD_WEBHOOK_HOSTS = new Set([
 ]);
 
 const DISCORD_WEBHOOK_PATH_RX = /^\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9._-]+$/;
+const SAFE_HIGHLIGHT_REPLAY_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{3,119}$/;
+
+export function sanitizeHighlightReplayId(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.includes("..") || !SAFE_HIGHLIGHT_REPLAY_ID_RX.test(s)) return null;
+  return s;
+}
 
 // Build trackId -> { zh, en, ko } lookup once from official track-pools.json single source of truth.
 const TRACK_NAMES_BY_ID = (() => {
@@ -238,6 +245,8 @@ export function buildRankedView(rawEntries, tagFilter = "all") {
     const key = leaderboardEntryKey(tk, tag, dt);
     if (!key || seen.has(key)) continue;
     seen.add(key);
+    const cleanRid = sanitizeHighlightReplayId(row.replayId);
+    const rCount = Number(row.replayCount);
     bestPerEntry.push({
       teamKey: tk,
       team: String(row.team || tk),
@@ -245,6 +254,9 @@ export function buildRankedView(rawEntries, tagFilter = "all") {
       tasTag: tag,
       ...(dt !== null ? { decisionStepDtMs: dt } : {}),
       kartId: row.kartId || null,
+      ...(cleanRid ? { replayId: cleanRid } : {}),
+      ...(row.hasKsv !== undefined ? { hasKsv: row.hasKsv !== false } : {}),
+      ...(Number.isFinite(rCount) && rCount >= 1 ? { replayCount: Math.trunc(rCount) } : {}),
       evaluatedAt: row.evaluatedAt || null,
     });
   }
@@ -289,6 +301,11 @@ export function sanitizePublicHighlightEvent(ev, effectivePhase = null) {
       }
       if (Number.isFinite(Number(item && item.improvementMs)) && Number(item.improvementMs) > 0) {
         base.improvementMs = Math.round(Number(item.improvementMs));
+      }
+      const itemRid = sanitizeHighlightReplayId(item && item.replayId);
+      if (itemRid) {
+        base.replayId = itemRid;
+        if (item && item.hasKsv === false) base.hasKsv = false;
       }
     }
     return base;
@@ -337,6 +354,17 @@ export function sanitizePublicHighlightEvent(ev, effectivePhase = null) {
     }
     if (ev.ratingDelta !== undefined && ev.ratingDelta !== null && Number.isFinite(Number(ev.ratingDelta))) {
       out.ratingDelta = Math.round(Number(ev.ratingDelta) * 100) / 100;
+    }
+    const cleanReplayId = sanitizeHighlightReplayId(ev.replayId);
+    if (cleanReplayId) {
+      out.replayId = cleanReplayId;
+      out.hasKsv =
+        ev.hasKsv !== undefined
+          ? ev.hasKsv !== false
+          : !String(ev.board || "").startsWith("battle_");
+      if (Number.isFinite(Number(ev.replayCount)) && Number(ev.replayCount) > 1) {
+        out.replayCount = Math.trunc(Number(ev.replayCount));
+      }
     }
   }
   return out;
@@ -497,6 +525,15 @@ export function detectBoardHighlight({
       finishTimeMs,
       previousTimeMs,
       improvementMs,
+      replayId: candidate.replayId || afterRow.replayId || null,
+      hasKsv:
+        candidate.hasKsv !== undefined
+          ? candidate.hasKsv !== false
+          : (afterRow.hasKsv !== undefined ? afterRow.hasKsv !== false : true),
+      ...(Number.isFinite(Number(candidate.replayCount || afterRow.replayCount)) &&
+      Number(candidate.replayCount || afterRow.replayCount) > 1
+        ? { replayCount: Math.trunc(Number(candidate.replayCount || afterRow.replayCount)) }
+        : {}),
     },
     cleanPhase
   );
@@ -594,6 +631,9 @@ export function detectBattleBoardHighlight({
   board,
   beforeEntries = [],
   afterEntries = [],
+  replayId = null,
+  hasKsv = false,
+  replayCount = null,
   evaluatedAt = null,
   nowMs = Date.now(),
 }) {
@@ -667,6 +707,10 @@ export function detectBattleBoardHighlight({
       totalEntries: afterRanked.length,
       rating: Math.round(subject.rating),
       ...(subject.ratingDelta !== null ? { ratingDelta: subject.ratingDelta } : {}),
+      ...(replayId ? { replayId, hasKsv: Boolean(hasKsv) } : {}),
+      ...(Number.isFinite(Number(replayCount)) && Number(replayCount) > 1
+        ? { replayCount: Math.trunc(Number(replayCount)) }
+        : {}),
       evaluatedAt: evaluatedAt || subject.evaluatedAt || new Date(nowMs).toISOString(),
     },
     cleanPhase
@@ -705,6 +749,8 @@ export function mergeSubmissionHighlights(primaryEvent, syncedTrackEvents, phase
     ...(ev.previousLeaderTeam ? { previousLeaderTeam: ev.previousLeaderTeam } : {}),
     ...(ev.finishTimeMs ? { finishTimeMs: ev.finishTimeMs } : {}),
     ...(ev.improvementMs ? { improvementMs: ev.improvementMs } : {}),
+    ...(ev.replayId ? { replayId: ev.replayId } : {}),
+    ...(ev.hasKsv === false ? { hasKsv: false } : {}),
   });
 
   if (primaryEvent) {
@@ -886,6 +932,38 @@ export function buildHighlightPortalUrl(event, portalBaseUrl = "https://arena.re
   return `${base}/#/leaderboard?${params.toString()}`;
 }
 
+export function buildHighlightReplayWatchUrl(event, portalBaseUrl = "https://arena.rekart.racing") {
+  if (!event || event.warmupRankOnly) return null;
+  const cleanRid = sanitizeHighlightReplayId(event.replayId);
+  if (!cleanRid) return null;
+  const base = String(portalBaseUrl || "https://arena.rekart.racing").trim().replace(/\/+$/, "");
+  const portalBoard = String(event.portalBoard || API_TO_PORTAL_BOARD[event.board] || "");
+  const params = new URLSearchParams({ id: cleanRid });
+  if (portalBoard) {
+    params.set("board", portalBoard);
+  }
+  if (portalBoard === "tt_single" && event.trackId) {
+    params.set("track", String(event.trackId));
+  }
+  return `${base}/#/replays?${params.toString()}`;
+}
+
+export function buildHighlightReplayDownloadUrls(event, apiBaseUrl = "https://api.arena.rekart.racing") {
+  if (!event || event.warmupRankOnly) return null;
+  const cleanRid = sanitizeHighlightReplayId(event.replayId);
+  if (!cleanRid) return null;
+  const apiBase = String(apiBaseUrl || "https://api.arena.rekart.racing").trim().replace(/\/+$/, "");
+  const encRid = encodeURIComponent(cleanRid);
+  const allowKsv =
+    event.hasKsv !== undefined
+      ? event.hasKsv !== false
+      : !String(event.board || "").startsWith("battle_");
+  return {
+    ksvxUrl: `${apiBase}/v1/replays/${encRid}/ksvx`,
+    ksvUrl: allowKsv ? `${apiBase}/v1/replays/${encRid}/ksv` : null,
+  };
+}
+
 function formatBoardTitleForLocale(event, locale) {
   const boardName = getLocalizedBoardNames(event.board)[locale];
   if (event.board === "single_tt" && event.trackId) {
@@ -1062,14 +1140,23 @@ function buildTrilingualLines(ev) {
  * Format a single sanitized highlight event into a trilingual Discord Webhook JSON payload.
  * Strictly respects Warmup Strategy A (never emits finishTimeMs / deltaMs in warmup).
  */
-export function buildDiscordHighlightPayload(rawEvent, { portalBaseUrl = "https://arena.rekart.racing" } = {}) {
+export function buildDiscordHighlightPayload(
+  rawEvent,
+  {
+    portalBaseUrl = "https://arena.rekart.racing",
+    apiBaseUrl = "https://api.arena.rekart.racing",
+  } = {}
+) {
   const ev = sanitizePublicHighlightEvent(rawEvent, rawEvent && rawEvent.phase);
   if (!ev) return null;
 
+  const cleanPortalBase = String(portalBaseUrl || "https://arena.rekart.racing").trim().replace(/\/+$/, "");
   const { color, title } = buildTrilingualEventHeading(ev.kind);
   const tierLabels = getLocalizedTierNames(ev.tier);
   const lines = buildTrilingualLines(ev);
-  const boardUrl = buildHighlightPortalUrl(ev, portalBaseUrl);
+  const boardUrl = buildHighlightPortalUrl(ev, cleanPortalBase);
+  const watchUrl = buildHighlightReplayWatchUrl(ev, cleanPortalBase);
+  const downloadUrls = buildHighlightReplayDownloadUrls(ev, apiBaseUrl);
 
   const fields =
     ev.kind === "battle_entry"
@@ -1115,22 +1202,46 @@ export function buildDiscordHighlightPayload(rawEvent, { portalBaseUrl = "https:
     });
   }
 
+  if (watchUrl && downloadUrls) {
+    const countSuffix = ev.replayCount && ev.replayCount > 1 ? ` (${ev.replayCount})` : "";
+    const replayLinks = [
+      `[▶ 网页观看 / Watch / 보기${countSuffix}](${watchUrl})`,
+      `[\`.ksvx\`](${downloadUrls.ksvxUrl})`,
+    ];
+    if (downloadUrls.ksvUrl) {
+      replayLinks.push(`[\`.ksv\`](${downloadUrls.ksvUrl})`);
+    }
+    fields.push({
+      name: "🎬 回放 · Replay · 리플레이",
+      value: replayLinks.join(" · "),
+      inline: false,
+    });
+  }
+
   if (Array.isArray(ev.syncedTrackRecords) && ev.syncedTrackRecords.length > 0) {
-    const preview = ev.syncedTrackRecords
-      .slice(0, 5)
-      .map((s) => {
-        const names = getLocalizedTrackNames(s.trackId);
-        const timePart = !ev.warmupRankOnly && s.finishTimeMs ? ` · ${formatRaceTimeMs(s.finishTimeMs)}` : "";
-        return `• ${escapeDiscordMd(names.zh)} / ${escapeDiscordMd(names.en)} (\`${escapeDiscordCode(s.trackId)}\`${timePart})`;
-      })
-      .join("\n");
-    const more =
-      ev.syncedTrackRecords.length > 5
-        ? `\n… +${ev.syncedTrackRecords.length - 5}`
-        : "";
+    const previewLines = [];
+    let totalChars = 0;
+    for (const s of ev.syncedTrackRecords.slice(0, 5)) {
+      const names = getLocalizedTrackNames(s.trackId);
+      const timePart = !ev.warmupRankOnly && s.finishTimeMs ? ` · ${formatRaceTimeMs(s.finishTimeMs)}` : "";
+      const sRid = !ev.warmupRankOnly ? sanitizeHighlightReplayId(s.replayId) : null;
+      const labelMd = `${escapeDiscordMd(names.zh)} / ${escapeDiscordMd(names.en)}`;
+      const linkedLabel = sRid
+        ? `[${labelMd}](${cleanPortalBase}/#/replays?id=${encodeURIComponent(sRid)})`
+        : labelMd;
+      const line = `• ${linkedLabel} (\`${escapeDiscordCode(s.trackId)}\`${timePart})`;
+      // Keep well below Discord's 1024-char per-field hard cap (leaving headroom for `… +N`).
+      if (previewLines.length > 0 && totalChars + line.length + 1 > 960) {
+        break;
+      }
+      previewLines.push(line);
+      totalChars += line.length + 1;
+    }
+    const remaining = ev.syncedTrackRecords.length - previewLines.length;
+    const more = remaining > 0 ? `\n… +${remaining}` : "";
     fields.push({
       name: `同步刷新单图纪录 · Bonus Single-Track #1 · 추가 단일 트랙 1위 (+${ev.syncedTrackRecords.length})`,
-      value: `${preview}${more}`,
+      value: `${previewLines.join("\n")}${more}`,
       inline: false,
     });
   }
@@ -1210,7 +1321,7 @@ export function buildHighlightsRssXml(payload, { portalBaseUrl = "https://arena.
   const lastBuild = payload && payload.updatedAt ? new Date(payload.updatedAt).toUTCString() : new Date().toUTCString();
   const itemsXml = items
     .map((ev) => {
-      const link = buildHighlightPortalUrl(ev, base);
+      const link = buildHighlightReplayWatchUrl(ev, base) || buildHighlightPortalUrl(ev, base);
       const { title } = buildTrilingualEventHeading(ev.kind);
       const boardEn = formatBoardTitleForLocale(ev, "en");
       const lines = buildTrilingualLines(ev)
@@ -1260,6 +1371,7 @@ const CHANNEL_ADAPTERS = Object.freeze([
       const webhookUrl = String(env.DISCORD_WEBHOOK_URL).trim();
       const payload = buildDiscordHighlightPayload(event, {
         portalBaseUrl: env.PORTAL_BASE_URL || "https://arena.rekart.racing",
+        apiBaseUrl: env.API_PUBLIC_BASE_URL || "https://api.arena.rekart.racing",
       });
       if (!payload) {
         return { ok: false, fatal: true, error: "Empty highlight payload" };

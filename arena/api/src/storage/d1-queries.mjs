@@ -1605,6 +1605,186 @@ export async function listHighlightedSingleTrackIdsD1(db, phase) {
   return ((res && res.results) || []).map((r) => String((r && r.track_id) || "").trim()).filter(Boolean);
 }
 
+/**
+ * Silently enrich existing D1 `highlights` rows in `phase1_live` that predate `replayId`
+ * propagation by matching against `leaderboard_entries` and `replays` (touching `highlights`
+ * ONLY and NEVER inserting into `notification_outbox` so zero duplicate Discord pushes fire).
+ */
+export async function hydrateExistingHighlightReplayIdsD1(db, phase) {
+  if (!db) return 0;
+  const cleanPhase = String(phase || "phase0_prep").trim();
+  if (isWarmupPhase(cleanPhase)) return 0;
+
+  const hlRes = await db
+    .prepare(
+      "SELECT event_id, board, track_id, kind, team_key, tas_tag, evaluated_at_ms, payload_json FROM highlights WHERE phase = ?1;"
+    )
+    .bind(cleanPhase)
+    .all();
+  const hlRows = (hlRes && hlRes.results) || [];
+  const candidates = [];
+  for (const row of hlRows) {
+    if (!row || row.kind === "battle_entry") continue;
+    const payload = safeJsonParse(row.payload_json, null);
+    if (!payload || payload.replayId) continue;
+    candidates.push({ row, payload });
+  }
+  if (candidates.length === 0) return 0;
+
+  const [lbRes, rplRes] = await db.batch([
+    db
+      .prepare(
+        "SELECT board, track_id, team_key, tas_tag, finish_time_ms, replay_id, has_ksv, replay_count FROM leaderboard_entries WHERE phase = ?1 AND replay_id IS NOT NULL AND replay_id != '';"
+      )
+      .bind(cleanPhase),
+    db.prepare(
+      "SELECT replay_id, submission_id, board, track_id, LOWER(team) AS team_key, tas_tag, finish_time_ms, enqueued_at_ms, ksv_asset_json FROM replays WHERE ksvx_asset_json IS NOT NULL;"
+    ),
+  ]);
+
+  const lbRows = (lbRes && lbRes.results) || [];
+  const rplRows = (rplRes && rplRes.results) || [];
+  const rplCountBySub = new Map();
+  for (const r of rplRows) {
+    if (r && r.submission_id) {
+      rplCountBySub.set(r.submission_id, (rplCountBySub.get(r.submission_id) || 0) + 1);
+    }
+  }
+
+  const updateStmts = [];
+  for (const { row, payload } of candidates) {
+    const board = String(row.board || payload.board || "");
+    const trackId = board === "single_tt" ? String(row.track_id || payload.trackId || DEFAULT_SINGLE_TT_TRACK) : "";
+    const teamKey = String(row.team_key || payload.team || "").toLowerCase();
+    const tasTag = normalizeTas(row.tas_tag || payload.tasTag);
+    const finishMs = Number(payload.finishTimeMs) || 0;
+    const evalMs = Number(row.evaluated_at_ms) || Date.parse(payload.evaluatedAt || "") || 0;
+
+    let matchedRid = null;
+    let matchedHasKsv = !board.startsWith("battle_");
+    let matchedCount = 1;
+
+    if (!board.startsWith("battle_")) {
+      const lbHit = lbRows.find(
+        (l) =>
+          l.board === board &&
+          String(l.track_id || "") === trackId &&
+          String(l.team_key || "") === teamKey &&
+          normalizeTas(l.tas_tag) === tasTag &&
+          (finishMs <= 0 || Number(l.finish_time_ms) === finishMs)
+      );
+      if (lbHit && lbHit.replay_id) {
+        matchedRid = String(lbHit.replay_id);
+        matchedHasKsv = Number(lbHit.has_ksv) !== 0;
+        matchedCount = Math.max(1, Number(lbHit.replay_count) || 1);
+      } else {
+        const rplMatches = rplRows.filter(
+          (r) =>
+            r.board === board &&
+            (board !== "single_tt" || String(r.track_id || "") === trackId) &&
+            String(r.team_key || "") === teamKey &&
+            normalizeTas(r.tas_tag) === tasTag &&
+            (board !== "single_tt" || finishMs <= 0 || Number(r.finish_time_ms) === finishMs)
+        );
+        if (rplMatches.length > 0) {
+          rplMatches.sort(
+            (a, b) =>
+              Math.abs((Number(a.enqueued_at_ms) || 0) - evalMs) -
+                Math.abs((Number(b.enqueued_at_ms) || 0) - evalMs) ||
+              String(a.track_id || "").localeCompare(String(b.track_id || ""))
+          );
+          const best = rplMatches[0];
+          matchedRid = String(best.replay_id);
+          matchedHasKsv = Boolean(best.ksv_asset_json);
+          matchedCount = best.submission_id ? rplCountBySub.get(best.submission_id) || 1 : 1;
+        }
+      }
+    } else {
+      const btlMatches = rplRows.filter(
+        (r) =>
+          r.board === board &&
+          evalMs > 0 &&
+          Number(r.enqueued_at_ms) > 0 &&
+          Math.abs(Number(r.enqueued_at_ms) - evalMs) <= 15 * 60 * 1000
+      );
+      if (btlMatches.length > 0) {
+        btlMatches.sort(
+          (a, b) =>
+            Math.abs(Number(a.enqueued_at_ms) - evalMs) - Math.abs(Number(b.enqueued_at_ms) - evalMs) ||
+            String(a.replay_id).localeCompare(String(b.replay_id))
+        );
+        const best = btlMatches[0];
+        matchedRid = String(best.replay_id);
+        matchedHasKsv = Boolean(best.ksv_asset_json);
+        matchedCount = btlMatches.length;
+      }
+    }
+
+    if (!matchedRid) continue;
+    let nextSynced = payload.syncedTrackRecords;
+    if (Array.isArray(payload.syncedTrackRecords) && payload.syncedTrackRecords.length > 0) {
+      nextSynced = payload.syncedTrackRecords.map((s) => {
+        if (!s || s.replayId || !s.trackId) return s;
+        const stid = String(s.trackId);
+        const sFinish = Number(s.finishTimeMs) || 0;
+        const sLb = lbRows.find(
+          (l) =>
+            l.board === "single_tt" &&
+            String(l.track_id || "") === stid &&
+            String(l.team_key || "") === teamKey &&
+            normalizeTas(l.tas_tag) === tasTag &&
+            (sFinish <= 0 || Number(l.finish_time_ms) === sFinish)
+        );
+        if (sLb && sLb.replay_id) {
+          return { ...s, replayId: String(sLb.replay_id), hasKsv: Number(sLb.has_ksv) !== 0 };
+        }
+        const sRpl =
+          rplRows.find(
+            (r) =>
+              r.board === board &&
+              String(r.track_id || "") === stid &&
+              String(r.team_key || "") === teamKey &&
+              normalizeTas(r.tas_tag) === tasTag &&
+              (sFinish <= 0 || Number(r.finish_time_ms) === sFinish)
+          ) ||
+          rplRows.find(
+            (r) =>
+              r.board === "single_tt" &&
+              String(r.track_id || "") === stid &&
+              String(r.team_key || "") === teamKey &&
+              normalizeTas(r.tas_tag) === tasTag &&
+              (sFinish <= 0 || Number(r.finish_time_ms) === sFinish)
+          );
+        if (sRpl && sRpl.replay_id) {
+          return { ...s, replayId: String(sRpl.replay_id), hasKsv: Boolean(sRpl.ksv_asset_json) };
+        }
+        return s;
+      });
+    }
+    const nextPayload = sanitizePublicHighlightEvent(
+      {
+        ...payload,
+        ...(nextSynced ? { syncedTrackRecords: nextSynced } : {}),
+        replayId: matchedRid,
+        hasKsv: matchedHasKsv,
+        ...(matchedCount > 1 ? { replayCount: matchedCount } : {}),
+      },
+      cleanPhase
+    );
+    if (!nextPayload || !nextPayload.replayId) continue;
+    updateStmts.push(
+      db
+        .prepare("UPDATE highlights SET payload_json = ?1 WHERE event_id = ?2;")
+        .bind(JSON.stringify(nextPayload), String(row.event_id))
+    );
+  }
+
+  if (updateStmts.length > 0) {
+    await db.batch(updateStmts);
+  }
+  return updateStmts.length;
+}
+
 export async function flushHighlightNotificationsD1({
   db,
   env = {},

@@ -5248,7 +5248,7 @@ async function main() {
       assert.equal(hlGetDoc.warmupRankOnly, true);
       assert.equal(hlGetDoc.count, 5);
       const rawHlJson = JSON.stringify(hlGetDoc);
-      for (const secretTime of ["52345", "51111", "51500", "91200", "89500", "0:51", "0:52", "1:31", "delivery", "finishTimeMs", "improvementMs"]) {
+      for (const secretTime of ["52345", "51111", "51500", "91200", "89500", "0:51", "0:52", "1:31", "delivery", "finishTimeMs", "improvementMs", "replayId"]) {
         assert.equal(rawHlJson.includes(secretTime), false, `Warmup /v1/highlights must not leak ${secretTime}`);
       }
 
@@ -5387,9 +5387,52 @@ async function main() {
       assert.equal(lWeekly.highlight.syncedTrackRecords[0].trackId, "village_R01");
       assert.equal(lWeekly.highlight.syncedTrackRecords[0].finishTimeMs, 48500);
 
-      const liveEmbed = buildDiscordHighlightPayload(lWeekly.highlight);
+      const liveEmbed = buildDiscordHighlightPayload({
+        ...lWeekly.highlight,
+        replayId: "rpl_20261222_weeklyking_village_R01",
+        hasKsv: true,
+        replayCount: 3,
+        syncedTrackRecords: lWeekly.highlight.syncedTrackRecords.map((s) => ({
+          ...s,
+          replayId: `rpl_20261222_weeklyking_${s.trackId}`,
+        })),
+      });
       assert.ok(liveEmbed.embeds[0].description.includes("3:00.000"));
-      assert.ok(liveEmbed.embeds[0].fields.some((f) => f.value.includes("village_R01") && f.value.includes("0:48.500")));
+      const replayField = liveEmbed.embeds[0].fields.find((f) => f.name.includes("回放"));
+      assert.ok(replayField, "Stage 1 Discord highlight with replayId must include 3-in-1 Replay field");
+      assert.ok(
+        replayField.value.includes("https://arena.rekart.racing/#/replays?id=rpl_20261222_weeklyking_village_R01&board=tt_weekly_3") &&
+          replayField.value.includes("https://api.arena.rekart.racing/v1/replays/rpl_20261222_weeklyking_village_R01/ksvx") &&
+          replayField.value.includes("https://api.arena.rekart.racing/v1/replays/rpl_20261222_weeklyking_village_R01/ksv")
+      );
+      const bonusField = liveEmbed.embeds[0].fields.find((f) => f.name.includes("Bonus Single-Track"));
+      assert.ok(
+        bonusField &&
+          bonusField.value.includes("https://arena.rekart.racing/#/replays?id=rpl_20261222_weeklyking_village_R01") &&
+          bonusField.value.length <= 1024
+      );
+
+      // Battle highlight with `hasKsv: false` emits Web Watch + `.ksvx` ONLY (never a dead `.ksv` link)
+      const btlEmbed = buildDiscordHighlightPayload({
+        id: "hl_btl_test",
+        phase: "phase1_live",
+        kind: "record_broken",
+        board: "battle_single",
+        team: "apenix",
+        tasTag: "AI",
+        decisionStepDtMs: 16,
+        rank: 1,
+        tier: "challenger",
+        totalEntries: 4,
+        rating: 1552,
+        ratingDelta: 9,
+        replayId: "rpl_btl_battle_single_test_village_R01",
+        hasKsv: false,
+        evaluatedAt: "2027-01-01T04:00:00.000Z",
+      });
+      const btlReplayField = btlEmbed.embeds[0].fields.find((f) => f.name.includes("回放"));
+      assert.ok(btlReplayField && btlReplayField.value.includes("/ksvx"));
+      assert.equal(btlReplayField.value.includes("/ksv)"), false, "Battle embed with hasKsv=false must omit .ksv link");
 
       // Direct single_tt on non-featured track (abyss_R01): TAS sets 0->1 first_benchmark, then first Pure-AI sets ai_crown_change!
       hlNow += 60000;
