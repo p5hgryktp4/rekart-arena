@@ -1103,6 +1103,7 @@ async function createConfiguredCarEngine({
   const engine = await createArenaEngine({
     engineId: ARENA_ENGINE_IDS.PRIMARY,
     engineSha256: assets.wasmSha256,
+    strictWiring: Boolean(track && track.fromByoaPack),
     staticGeometry: track.staticGeometry || {
       id: track.id || track.trackId,
       routeSections: track.routeSections || [],

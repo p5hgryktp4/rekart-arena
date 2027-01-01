@@ -173,6 +173,38 @@ export const TRACK_PROPERTIES_PHYSICS_FIELDS = Object.freeze([
   "lapSource",
 ]);
 
+/**
+ * Explicit deferred cutaway `<warp>` descriptor emitted for tracks whose course
+ * graph contains `warpnext` portal edges while `track.{bml,xml}` has no `<warp>`
+ * tag (e.g. camera-cutaway portals), eliminating `null` ambiguity vs missing config.
+ */
+export const EXPLICIT_DEFERRED_WARP_CONFIG = Object.freeze({
+  inType: "",
+  outType: "",
+  outTime: 0,
+  outFovAdjust: false,
+  outFovBase: 0,
+});
+
+/**
+ * Count `warpnext` portal trigger elements in a course element graph.
+ */
+export function countGraphWarpnextElements(graph) {
+  if (!graph || !Array.isArray(graph.elements)) return 0;
+  let count = 0;
+  for (let i = 0; i < graph.elements.length; i += 1) {
+    const el = graph.elements[i];
+    if (
+      el &&
+      typeof el.name === "string" &&
+      (el.name === "warpnext" || el.name.startsWith("warpnext:"))
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return false;
@@ -386,6 +418,36 @@ export function extractPhysicsTrackSurfaces(record) {
     throw new TypeError("extractPhysicsTrackSurfaces requires { meshes: [...] }");
   }
   return canonicalizeValue({ meshes: record.meshes });
+}
+
+/**
+ * Normalize and canonicalize a per-track `warp-config.json` record
+ * (`{ inType, outType, outTime, outFovAdjust, outFovBase }`).
+ */
+export function extractPhysicsTrackWarpConfig(record) {
+  if (!isPlainObject(record)) {
+    throw new TypeError("extractPhysicsTrackWarpConfig requires a plain object");
+  }
+  const inType = typeof record.inType === "string" ? record.inType.trim() : "";
+  const outType = typeof record.outType === "string" ? record.outType.trim() : "";
+  const rawOutTime = Number(record.outTime);
+  const outTime = Number.isFinite(rawOutTime) && rawOutTime > 0 ? Math.trunc(rawOutTime) : 0;
+  const outFovAdjust =
+    record.outFovAdjust === true ||
+    (typeof record.outFovAdjust === "string" &&
+      ["true", "1", "on"].includes(record.outFovAdjust.trim().toLowerCase()));
+  const rawOutFovBase = Number(record.outFovBase);
+  const outFovBase =
+    Number.isFinite(rawOutFovBase) && rawOutFovBase > 0
+      ? (Object.is(rawOutFovBase, -0) ? 0 : rawOutFovBase)
+      : 0;
+  return canonicalizeValue({
+    inType,
+    outType,
+    outTime,
+    outFovAdjust,
+    outFovBase,
+  });
 }
 
 /**

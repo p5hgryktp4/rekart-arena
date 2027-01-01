@@ -88,8 +88,8 @@ Follow this playbook step by step when helping a competitor set up assets, train
    - Pass `strictWiring: true` during development and check `engine.getTrackWiringDiagnostics()` (`ok === true`, `issues.length === 0`).
 2. **Never instantiate `rekart_physBackend` directly for racing or RL training**:
    - Portal teleportation (`warpnext`), portal mode selection (`fairy` instant warp vs. `deferred` 3-second hold), fall-respawn, and dynamic obstacle clocks run in `createKartHostStepController` inside `createArenaEngine`.
-3. **Keep `warp-config.json` up to date on portal tracks (e.g., `fairy_R01`)**:
-   - `rekart-arena convert` extracts per-track `<warp ...>` configs from `track.bml` / `track.xml` into `<packDir>/warp-config.json`.
-   - If you see `[FAIRY_TRACK_MISSING_WARP_CONFIG]`, re-run `rekart-arena convert` (or `init --pack <unpacked-dir>`) to regenerate `warp-config.json`.
+3. **Keep `warp-config.json` intact on all portal tracks (e.g., `abyss_R01`, `fairy_R01`, `ice_R01`)**:
+   - Both `rekart-arena convert` and `rekart-arena init --pack` extract/merge explicit per-track `<warp ...>` configs from `track.bml` / `track.xml` into `<packDir>/warp-config.json` (`inType: "fairy"` for instant portals and `inType: ""` for 3-second cutaway portals).
+   - If you see `[WARPNEXT_MISSING_WARP_CONFIG]`, re-run `rekart-arena init --pack <unpacked-dir> --replace` (ensuring per-track `track.bml` / `track.xml` files exist alongside `track.1s`) to regenerate `warp-config.json`.
 4. **Derive out-of-bounds Z thresholds from track geometry & preserve official reset options**:
    - Derive Z fall thresholds from `staticGeometry.bounds.min[2]` / `routeSections` (never hardcode `z < -5.0`), and use `resolveArenaCarResetOptions({ engineId, startPose, fromByoaPack, standingStart: true })` so standing-start GO release and lap counting match the official judge.

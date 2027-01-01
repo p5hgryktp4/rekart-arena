@@ -43,6 +43,7 @@ import {
 import {
   applyOfficialKartCollisionBounds,
   resolveOfficialKartRuntimeSpec,
+  resolvePackTrackWarpConfig,
 } from "./official-hashes.mjs";
 
 export const KART_ID_SHA256_PREFIX = "sha256:";
@@ -655,13 +656,10 @@ export function loadByoaTrackRuntime({
 
   const routeGraph = isUsableCourseGraph(graphJson) ? graphJson : railGraph;
   const worldCourseGraph = routeGraph ? courseGraphToWorld(routeGraph, transform) : null;
-  const warpConfig =
-    (warpConfigDoc && warpConfigDoc.tracks && typeof warpConfigDoc.tracks === "object"
-      ? warpConfigDoc.tracks[selectedId] || null
-      : null) ||
-    (warpCamerasDoc && warpCamerasDoc.warpConfig && typeof warpCamerasDoc.warpConfig === "object"
-      ? warpCamerasDoc.warpConfig[selectedId] || null
-      : null);
+  const warpConfig = resolvePackTrackWarpConfig(selectedId, {
+    warpConfig: warpConfigDoc,
+    warpCameras: warpCamerasDoc,
+  });
   const routeSections = extractRouteSectionsFromGraph(routeGraph, transform);
   const laps =
     propsRec && Number.isInteger(propsRec.lapCount) && propsRec.lapCount > 0

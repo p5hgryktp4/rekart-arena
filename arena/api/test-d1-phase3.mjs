@@ -1436,6 +1436,93 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
       assert.ok(delZeroKvDoc.deletedR2Count >= 2);
       const getAfterDel = await api(`/v1/replays/${encodeURIComponent(legRplId)}`);
       assert.equal(getAfterDel.status, 404);
+
+      // 5e. Fail-safe Admin Submission Re-Queue (`POST /v1/admin/submissions/:id/requeue`) in pure D1 + R2 (`ARENA_STORE = null`):
+      //   - Rejects unauthenticated requests (401)
+      //   - Rejects scored submissions without `allowRescore: true` (409 `SUBMISSION_ALREADY_SCORED`)
+      //   - Allows `allowRescore: true` on scored standard R2 submission, resets attempts/eval, re-claims & re-scores cleanly
+      //   - Rejects missing R2 package blobs fail-closed (`409 PACKAGE_BLOB_MISSING`) without corrupting submission row
+      //   - Rejects confidential submissions pinned to retired TEE digest (`409 CONFIDENTIAL_MEASUREMENT_PINNED`)
+      const unauthRq = await api(`/v1/admin/submissions/${legStdId}/requeue`, { method: "POST" });
+      assert.equal(unauthRq.status, 401);
+
+      const scoredNoFlagRq = await api(`/v1/admin/submissions/${legStdId}/requeue`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(scoredNoFlagRq.status, 409);
+      assert.equal((await scoredNoFlagRq.json()).code, "SUBMISSION_ALREADY_SCORED");
+
+      const okRqRes = await api(`/v1/admin/submissions/${legStdId}/requeue`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ allowRescore: true, dispatchJudge: false, reason: "warp_config_pack_fix" }),
+      });
+      assert.equal(okRqRes.status, 200);
+      const okRqDoc = await okRqRes.json();
+      assert.equal(okRqDoc.ok, true);
+      assert.equal(okRqDoc.previousStatus, "scored");
+      assert.equal(okRqDoc.status, "queued_standard_instant");
+      assert.equal(okRqDoc.requeueCount, 1);
+
+      const claimRqRes = await api("/v1/judge/claim", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.JUDGE_RUNNER_SECRET}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ runnerId: "requeue-verify-runner" }),
+      });
+      assert.equal(claimRqRes.status, 200);
+      const claimRqDoc = await claimRqRes.json();
+      assert.equal(claimRqDoc.job && claimRqDoc.job.submissionId, legStdId);
+      assert.equal(claimRqDoc.job.attempts, 1);
+
+      const rescoreRes = await api(`/v1/judge/submissions/${legStdId}/result`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.JUDGE_RUNNER_SECRET}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passed: true,
+          finishTimeMs: 78368,
+          tasTag: "TAS",
+          runnerId: "requeue-verify-runner",
+          trackResults: [{ trackId: "village_R01", finished: true, finishTimeMs: 78368 }],
+        }),
+      });
+      assert.equal(rescoreRes.status, 200);
+
+      // Confidential submission pinned to retired measurement must fail-closed with 409 CONFIDENTIAL_MEASUREMENT_PINNED
+      await db
+        .prepare(
+          `INSERT OR REPLACE INTO ephemeral_locks (lock_key, payload_json, attempts, expires_at_ms, updated_at_ms)
+           VALUES ('confidential:active_attestation', ?1, 1, 9999999999999, ?2);`
+        )
+        .bind(JSON.stringify({ measurementSha256: "f".repeat(64) }), Date.now())
+        .run();
+      await db
+        .prepare("UPDATE blobs SET envelope_header_json = ?1 WHERE blob_id = ?2;")
+        .bind(
+          JSON.stringify({ ciphertextSha256: legCbinSha, allowedMeasurementSha256: "a".repeat(64) }),
+          legCbinId
+        )
+        .run();
+      const pinnedConfRq = await api(`/v1/admin/submissions/${legCbinId}/requeue`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ allowRescore: true }),
+      });
+      assert.equal(pinnedConfRq.status, 409);
+      assert.equal((await pinnedConfRq.json()).code, "CONFIDENTIAL_MEASUREMENT_PINNED");
+
+      // Missing R2 blob must fail-closed with 409 PACKAGE_BLOB_MISSING
+      const stdBlobRow = await db.prepare("SELECT r2_key FROM blobs WHERE blob_id = ?1;").bind(legStdId).first();
+      assert.ok(stdBlobRow && stdBlobRow.r2_key);
+      await r2.delete(stdBlobRow.r2_key);
+      const missingBlobRq = await api(`/v1/admin/submissions/${legStdId}/requeue`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.API_ADMIN_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ allowRescore: true }),
+      });
+      assert.equal(missingBlobRq.status, 409);
+      assert.equal((await missingBlobRq.json()).code, "PACKAGE_BLOB_MISSING");
     } finally {
       await db.close();
     }

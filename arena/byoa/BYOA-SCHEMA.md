@@ -30,6 +30,7 @@ When running `rekart-arena init --pack <extracted-dir>`, all cosmetic assets (3D
 ├── track-surfaces.json            # Optional/standard: per-mesh surface descriptors & event payloads
 ├── rail-polyline.json             # Optional/standard: rail polylines and course element graphs
 ├── rail-surfaces.json             # Optional: per-track rail surface bindings
+├── warp-config.json               # Required when any track has warpnext portal edges: explicit portal mode table
 ├── tracks/
 │   ├── <trackId>.ktkz             # Required per non-procedural track: compressed KTRK v2 mesh
 │   ├── graph_<trackId>.json       # Optional/standard: course graph elements, gates & tangents
@@ -177,6 +178,16 @@ Each entry in `meshes` carries mesh `index`, `name`, `surface` / `surfaceCode` (
   - `elementGraphs[trackId]` is hashed as component `railGraph`.
 - `rail-surfaces.json`: `{ "version": 1, "tracks": { "<trackId>": { ... } } }`
   - `tracks[trackId]` is hashed as component `railSurfaces`.
+
+### 2.9 `warp-config.json` (Portal Physics Mode Table)
+
+`{ "version": 2, "tracks": { "<trackId>": { "inType": "fairy" | "", "outType": "fairy" | "", "outTime": number, "outFovAdjust": boolean, "outFovBase": number } } }`
+
+- Extracted from per-track `track.bml` / `track.xml` (`<warp .../>`) during `rekart-arena convert` and preserved/merged by `rekart-arena init --pack` (including `--merge` subset updates and `warpnext-cameras.json` asset packs).
+- **Zero `null` ambiguity**: Every track whose course graph (`tracks/graph_<id>.json`) contains `warpnext` portal edges MUST have an explicit entry in `warp-config.json.tracks`:
+  - `inType: "fairy"`: instant `0 ms` speed-preserving portal teleport (`zeroVel = false`, `flag14C = true`).
+  - `inType: ""`: explicit 3-second deferred cutaway portal lock (`zeroVel = true` at `3000 ms`, `flag14C = false` through `4000 ms`).
+- **Fail-closed verification**: Both `verifyByoaPack` (strict and tolerant) and runtime `inspectArenaTrackWiring` (`WARPNEXT_MISSING_WARP_CONFIG`, enforced via `strictWiring: true` in Standard/Confidential Judge and `export-rkpack`) reject any `warpnext` portal track missing its `warp-config.json` entry rather than silently guessing between instant and 3-second deferred physics.
 
 ---
 
@@ -375,7 +386,7 @@ node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena
 
 #### Unpacked Files Needed for Physics vs Optional Local 3D Replay Art
 
-- **Physics-only training cache (`convert` → `init --pack`)**: requires only `track/<id>/track.1s` (or `track_/<id>/track.1s`), optional `track/track@zz.{xml,bml}`, and `kart_/<id>/param*.{xml,kml,bml,eml}` + `model.1s`. All textures and visual files are excluded from the verified physics cache.
+- **Physics-only training cache (`convert` → `init --pack`)**: requires `track/<id>/track.1s` (or `track_/<id>/track.1s`), per-track `track/<id>/track.{bml,xml}` on tracks containing `warpnext` portals (for `<warp>` physics mode resolution into `warp-config.json`), optional `track/track@zz.{xml,bml}`, and `kart_/<id>/param*.{xml,kml,bml,eml}` + `model.1s`. All textures and visual files are excluded from the verified physics cache.
 - **Optional Local 3D Replay Studio (`rekart-arena dashboard --art-dir ./my-unpacked-dir`)**: to render official visuals locally (instead of falling back per layer to white-box geometry), keep the unpacked visual directories intact alongside `track.1s` — specifically `track/<id>/{track.1s, skydome.1s, *.dds|png|tga}`, `theme/<theme>/texture/`, `theme/common/texture/`, and `kart_/<id>/{model.1s, 0.png, 1.png, 2.png?, shadow.png?}`. See [`arena/dashboard/README.md`](../dashboard/README.md) for the full partial-fallback matrix, `/api/art/*` query parameters (`track`, `kart`, `slot`, `name`), and WebGL Z-up / UV orientation rules.
 
 ### Contract Guarantees

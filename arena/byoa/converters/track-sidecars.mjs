@@ -16,6 +16,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { collectUnpackedSearchRoots } from "./unpacked-layout.mjs";
+import {
+  EXPLICIT_DEFERRED_WARP_CONFIG,
+  countGraphWarpnextElements,
+} from "../canonical-hash.mjs";
 
 import {
   parseSurfaceEvent,
@@ -519,17 +523,32 @@ export function parseTrackWarpConfigFromXml(buf) {
 }
 
 /**
- * Load per-track `<warp>` config from `<trackDir>/track.bml` or `<trackDir>/track.xml`.
- * Returns `null` if neither file exists or contains a `<warp>` node.
+ * Inspect per-track `<warp>` metadata in `<trackDir>/track.bml` or `<trackDir>/track.xml`
+ * with explicit tri-state provenance so callers never confuse an authored
+ * non-`<warp>` cutaway track with a missing or corrupt `track.{bml,xml}` file:
+ *   - `status: "found"`         -> `<warp ...>` node present with non-empty attributes
+ *   - `status: "authored-none"` -> `track.{bml,xml}` parsed cleanly and has no `<warp>` node
+ *   - `status: "parse-error"`   -> candidate file(s) exist but failed to parse
+ *   - `status: "missing-file"`  -> neither `track.bml` nor `track.xml` exists in `trackDir`
  */
-export function loadTrackWarpConfigFromDir(trackDir) {
-  if (!trackDir || typeof trackDir !== "string") return null;
+export function inspectTrackWarpConfigFromDir(trackDir) {
+  if (!trackDir || typeof trackDir !== "string") {
+    return { status: "missing-file", warpConfig: null, sourceFile: null };
+  }
   const resolved = path.resolve(trackDir);
-  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return null;
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    return { status: "missing-file", warpConfig: null, sourceFile: null };
+  }
+
+  let sawFile = false;
+  let parsedCleanFile = null;
+  let lastErrorFile = null;
+  let lastErrorMsg = null;
 
   for (const cand of ["track.bml", "track.xml"]) {
     const full = path.join(resolved, cand);
     if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+    sawFile = true;
     try {
       const buf = fs.readFileSync(full);
       const isXml =
@@ -539,12 +558,36 @@ export function loadTrackWarpConfigFromDir(trackDir) {
       const cfg = isXml
         ? parseTrackWarpConfigFromXml(buf)
         : parseTrackWarpConfigFromBml(buf);
-      if (cfg) return cfg;
-    } catch {
-      continue;
+      if (cfg) {
+        return { status: "found", warpConfig: cfg, sourceFile: full };
+      }
+      if (!parsedCleanFile) parsedCleanFile = full;
+    } catch (err) {
+      lastErrorFile = full;
+      lastErrorMsg = err && err.message ? err.message : String(err);
     }
   }
-  return null;
+
+  if (parsedCleanFile) {
+    return { status: "authored-none", warpConfig: null, sourceFile: parsedCleanFile };
+  }
+  if (sawFile) {
+    return {
+      status: "parse-error",
+      warpConfig: null,
+      sourceFile: lastErrorFile,
+      error: lastErrorMsg,
+    };
+  }
+  return { status: "missing-file", warpConfig: null, sourceFile: null };
+}
+
+/**
+ * Load per-track `<warp>` config from `<trackDir>/track.bml` or `<trackDir>/track.xml`.
+ * Returns `null` if neither file exists or contains a `<warp>` node.
+ */
+export function loadTrackWarpConfigFromDir(trackDir) {
+  return inspectTrackWarpConfigFromDir(trackDir).warpConfig;
 }
 
 function normalizeGameTypeToMode(gameType) {
@@ -4233,8 +4276,20 @@ export function extractTrackSidecarsFrom1s({
     graph = null;
   }
 
-  // 8. Optional per-track `<warp>` config from adjacent `track.bml` / `track.xml`
-  const warpConfig = trackDir ? loadTrackWarpConfigFromDir(trackDir) : null;
+  // 8. Per-track `<warp>` config from adjacent `track.bml` / `track.xml`.
+  //    When `graph` contains `warpnext` portal edges and `track.{bml,xml}` parsed
+  //    cleanly without a `<warp>` node, emit an explicit `{ inType: "", ... }`
+  //    deferred cutaway record so `null` strictly denotes missing/unextracted config.
+  const warpEdgeCount = countGraphWarpnextElements(graph);
+  const warpInspect = trackDir
+    ? inspectTrackWarpConfigFromDir(trackDir)
+    : { status: "missing-file", warpConfig: null, sourceFile: null };
+  const warpConfig =
+    warpInspect.status === "found"
+      ? warpInspect.warpConfig
+      : warpEdgeCount > 0 && warpInspect.status === "authored-none"
+        ? { ...EXPLICIT_DEFERRED_WARP_CONFIG }
+        : null;
 
   return {
     manifestPatch,
@@ -4246,5 +4301,7 @@ export function extractTrackSidecarsFrom1s({
     graph,
     obs,
     warpConfig,
+    warpConfigStatus: warpInspect.status,
+    warpEdgeCount,
   };
 }

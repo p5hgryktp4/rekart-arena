@@ -18,6 +18,7 @@ import {
   MIN_JUDGE_LEASE_MS,
   PRIVACY_MODE_CONFIDENTIAL,
   PRIVACY_MODE_STANDARD,
+  RETENTION_TTL_SECONDS,
   SUPPORTED_TEE_PLATFORMS,
   TEAMS_REGISTRY_KV_KEY,
   VALID_SUB_ID_RX,
@@ -41,6 +42,7 @@ import {
 import {
   claimNextJudgeQueueJob,
   finalizeJudgeSubmissionResult,
+  triggerJudgeRepositoryDispatch,
 } from "../domain/judge.mjs";
 import {
   computeBattleRosterStatus,
@@ -72,6 +74,7 @@ import {
   NON_EXPIRING_LOCK_MS,
   flushHighlightNotificationsD1,
   getBlobRefSummaryD1,
+  getEphemeralLockD1,
   loadBattlePoolDocD1,
   loadLeaderboardDocD1,
   loadSubmissionMetaD1,
@@ -84,6 +87,7 @@ import {
   auditKvToD1Parity,
   backfillKvToD1,
   getPrimaryD1,
+  requeueSubmissionD1,
   resolveD1Database,
   resolveD1Mode,
   scheduleD1ShadowSync,
@@ -95,7 +99,11 @@ import {
   cleanupLegacyKvKeys,
   migrateKvBlobsToR2,
 } from "../storage/kv-cleanup.mjs";
-import { removeSubmissionFromJudgeQueue } from "../storage/judge-queue.mjs";
+import {
+  enqueueConfidentialJudgeJob,
+  enqueueStandardJudgeJob,
+  removeSubmissionFromJudgeQueue,
+} from "../storage/judge-queue.mjs";
 
 export async function handleJudgeAndAdminRoutes(reqCtx) {
   const { req, env, ctx, nowMs, fetchImpl, pathname, store, r2Bucket, mediaR2, seasonPhase } = reqCtx;
@@ -1604,6 +1612,252 @@ export async function handleJudgeAndAdminRoutes(reqCtx) {
     });
     const { status = 200, ...payload } = cleanRes;
     return jsonResponse(payload, status);
+  }
+
+  // 13g. Admin / Judge — Fail-Safe Submission Re-Queue (post-infra-fix re-evaluation; 0 quota cost)
+  const adminRequeueMatch = pathname.match(/^\/v1\/admin\/submissions\/([^/]+)\/requeue$/);
+  if (req.method === "POST" && adminRequeueMatch) {
+    const aAuth = authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: aAuth.code, error: aAuth.error }, aAuth.status);
+    }
+    const primaryDb = getPrimaryD1(env);
+    if (!store && !primaryDb) {
+      return jsonResponse({ ok: false, code: "STORAGE_UNAVAILABLE", error: "Gateway storage unavailable" }, 503);
+    }
+    const submissionId = safeDecodePathParam(adminRequeueMatch[1]);
+    if (!submissionId || !VALID_SUB_ID_RX.test(submissionId)) {
+      return jsonResponse({ ok: false, code: "INVALID_SUBMISSION_ID", error: "Invalid submissionId" }, 400);
+    }
+    let body = {};
+    const bounded = await readBoundedTextBody(req, 16 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Requeue payload exceeds 16 KiB" }, 413);
+    }
+    if (bounded.text.trim()) {
+      try {
+        body = JSON.parse(bounded.text);
+      } catch {
+        return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON body" }, 400);
+      }
+    }
+    const meta = primaryDb
+      ? await loadSubmissionMetaD1(primaryDb, submissionId)
+      : await kvReadJson(store, `meta:${submissionId}`);
+    if (!meta) {
+      return jsonResponse({ ok: false, code: "SUBMISSION_NOT_FOUND", error: "Submission not found" }, 404);
+    }
+    const prevStatus = String(meta.status || "");
+    if (prevStatus.startsWith("queued")) {
+      return jsonResponse({
+        ok: true,
+        submissionId,
+        team: meta.team,
+        board: meta.board,
+        trackId: meta.trackId || null,
+        privacyMode: meta.privacyMode,
+        alreadyQueued: true,
+        previousStatus: prevStatus,
+        status: prevStatus,
+      });
+    }
+    const leaseExp = Number(meta.leaseExpiresAtMs || meta.leaseExpiresAt || 0) || 0;
+    if (prevStatus === "running" && leaseExp > nowMs && body?.forceRunning !== true) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "SUBMISSION_CURRENTLY_RUNNING",
+          error: `Submission ${submissionId} has an active judge lease until ${new Date(leaseExp).toISOString()}`,
+        },
+        409
+      );
+    }
+    if (prevStatus === "scored" && body?.allowRescore !== true) {
+      return jsonResponse(
+        {
+          ok: false,
+          code: "SUBMISSION_ALREADY_SCORED",
+          error: `Submission ${submissionId} is already scored; pass allowRescore: true to authorize re-evaluation`,
+        },
+        409
+      );
+    }
+
+    const isConfidential = meta.privacyMode === PRIVACY_MODE_CONFIDENTIAL;
+    const blobId = meta.blobId || submissionId;
+    const backend = meta.storageBackend || (isConfidential ? "kv-json" : "kv-binary");
+
+    // Enforce single-car confidential measurement pinning invariant (`SECURITY-PROOF.md` §3):
+    // single-car `judge_queue:confidential` strictly unwraps ONLY envelopes pinned to the current
+    // live TEE image digest, so never allow re-queuing an envelope pinned to a retired digest.
+    if (isConfidential) {
+      let hdrObj = null;
+      if (backend === "kv-json" && store) {
+        hdrObj = await kvReadJson(store, `cipher:${blobId}:0`);
+      } else {
+        let hdrRaw = null;
+        if (primaryDb) {
+          const blobSummary = await getBlobRefSummaryD1(primaryDb, blobId);
+          hdrRaw = blobSummary ? blobSummary.envelopeHeaderJson : null;
+        }
+        if (!hdrRaw && store && resolveD1Mode(env) !== "d1_only") {
+          hdrRaw = await store.get(`cipher_hdr:${blobId}`);
+        }
+        if (hdrRaw) {
+          try {
+            hdrObj = JSON.parse(hdrRaw);
+          } catch {
+            hdrObj = null;
+          }
+        }
+      }
+      const pinnedMeas = String(
+        (hdrObj &&
+          (hdrObj.allowedMeasurementSha256 ||
+            hdrObj.measurementSha256 ||
+            (hdrObj.aad && (hdrObj.aad.allowedMeasurementSha256 || hdrObj.aad.measurementSha256)))) ||
+          meta.allowedMeasurementSha256 ||
+          ""
+      )
+        .trim()
+        .toLowerCase();
+      let activeMeas = String(reqCtx.expectedMeas256 || "").trim().toLowerCase();
+      if (primaryDb) {
+        const lockRow = await getEphemeralLockD1(primaryDb, CONFIDENTIAL_ACTIVE_ATTESTATION_KEY, nowMs);
+        const pubMeas = String((lockRow && lockRow.payload && lockRow.payload.measurementSha256) || "")
+          .trim()
+          .toLowerCase();
+        if (HEX_64_RX.test(pubMeas)) activeMeas = pubMeas;
+      } else if (store) {
+        const snap = await kvReadJson(store, CONFIDENTIAL_ACTIVE_ATTESTATION_KEY);
+        const pubMeas = String((snap && snap.measurementSha256) || "").trim().toLowerCase();
+        if (HEX_64_RX.test(pubMeas)) activeMeas = pubMeas;
+      }
+      if (HEX_64_RX.test(pinnedMeas) && HEX_64_RX.test(activeMeas) && pinnedMeas !== activeMeas) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: "CONFIDENTIAL_MEASUREMENT_PINNED",
+            error:
+              `Confidential submission ${submissionId} is cryptographically pinned to retired TEE digest ` +
+              `${pinnedMeas.slice(0, 12)}... (active TEE digest is ${activeMeas.slice(0, 12)}...); ` +
+              `single-car confidential queue strictly refuses retired measurements.`,
+            pinnedMeasurementSha256: pinnedMeas,
+            activeMeasurementSha256: activeMeas,
+          },
+          409
+        );
+      }
+    }
+
+    // Fail-closed backing package / ciphertext existence check BEFORE mutating submission state
+    if (backend === "r2") {
+      if (!r2Bucket || !meta.r2Key) {
+        return jsonResponse({ ok: false, code: "R2_STORAGE_UNAVAILABLE", error: "ARENA_R2 unavailable" }, 503);
+      }
+      const existsObj =
+        typeof r2Bucket.head === "function"
+          ? await r2Bucket.head(meta.r2Key)
+          : await r2Bucket.get(meta.r2Key);
+      if (!existsObj) {
+        return jsonResponse(
+          { ok: false, code: "PACKAGE_BLOB_MISSING", error: `Backing R2 object missing for ${submissionId}` },
+          409
+        );
+      }
+    } else if (backend === "kv-json") {
+      const rawEnv = store ? await store.get(`cipher:${blobId}:0`) : null;
+      if (!rawEnv) {
+        return jsonResponse(
+          { ok: false, code: "PACKAGE_BLOB_MISSING", error: `Backing KV ciphertext missing for ${submissionId}` },
+          409
+        );
+      }
+    } else {
+      const chunkPrefix = isConfidential ? "cipher_bin" : "pkg_bin";
+      const chunk0 = store ? await store.get(`${chunkPrefix}:${blobId}:0`, "arrayBuffer") : null;
+      if (!chunk0) {
+        return jsonResponse(
+          { ok: false, code: "PACKAGE_BLOB_MISSING", error: `Backing KV package chunk missing for ${submissionId}` },
+          409
+        );
+      }
+    }
+
+    const nextStatus = isConfidential ? "queued_confidential_batch" : "queued_standard_instant";
+    const requeuedAt = new Date(nowMs).toISOString();
+    const requeueCount = (Number(meta.requeueCount) || 0) + 1;
+    const reason =
+      typeof body?.reason === "string" && body.reason.trim()
+        ? body.reason.trim().slice(0, 160)
+        : undefined;
+    const {
+      evaluation: _omitEval,
+      runnerId: _omitRunner,
+      claimedBy: _omitClaimedBy,
+      claimedAt: _omitClaimedAt,
+      leaseExpiresAt: _omitLease,
+      leaseExpiresAtMs: _omitLeaseMs,
+      ...baseMeta
+    } = meta;
+    const nextMeta = {
+      ...baseMeta,
+      status: nextStatus,
+      attempts: 0,
+      requeuedAt,
+      requeueCount,
+      ...(reason ? { requeueReason: reason } : {}),
+    };
+    const metaPutOpts = BATTLE_BOARD_IDS.has(meta.board)
+      ? undefined
+      : { expirationTtl: RETENTION_TTL_SECONDS };
+    const queueKey = isConfidential ? JUDGE_QUEUE_CONFIDENTIAL_KEY : JUDGE_QUEUE_STANDARD_KEY;
+
+    if (primaryDb) {
+      await requeueSubmissionD1(primaryDb, submissionId, nextMeta, { nowMs });
+      await scheduleKvFallbackMirror(env, ctx, async (kv) => {
+        await removeSubmissionFromJudgeQueue(kv, submissionId, queueKey);
+        await kv.put(`meta:${submissionId}`, JSON.stringify(nextMeta), metaPutOpts);
+        if (isConfidential) {
+          await enqueueConfidentialJudgeJob(kv, nextMeta);
+        } else {
+          await enqueueStandardJudgeJob(kv, nextMeta);
+        }
+      });
+    } else if (store) {
+      await removeSubmissionFromJudgeQueue(store, submissionId, queueKey);
+      await store.put(`meta:${submissionId}`, JSON.stringify(nextMeta), metaPutOpts);
+      if (isConfidential) {
+        await enqueueConfidentialJudgeJob(store, nextMeta);
+      } else {
+        await enqueueStandardJudgeJob(store, nextMeta);
+      }
+      await scheduleD1ShadowSync(env, ctx, (db) => requeueSubmissionD1(db, submissionId, nextMeta, { nowMs }));
+    }
+
+    const shouldDispatch = !isConfidential && body?.dispatchJudge !== false;
+    if (shouldDispatch) {
+      triggerJudgeRepositoryDispatch(env, fetchImpl, ctx, {
+        submissionId,
+        board: meta.board,
+        trackId: meta.trackId || null,
+        team: meta.team,
+      });
+    }
+
+    return jsonResponse({
+      ok: true,
+      submissionId,
+      team: meta.team,
+      board: meta.board,
+      trackId: meta.trackId || null,
+      privacyMode: meta.privacyMode,
+      previousStatus: prevStatus,
+      status: nextStatus,
+      requeuedAt,
+      requeueCount,
+      dispatchedStandardJudge: shouldDispatch,
+    });
   }
 
   // 12. Standard Judge Runner — Out-of-band `.ksvx` (gzipped) + `.ksv` replay staging (`X-108` M2/M3)

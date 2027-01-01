@@ -31,6 +31,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ARENA_STEP_DT_MS } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import {
+  countGraphWarpnextElements,
   extractCanonicalTrackBinary,
   extractPhysicsOnlyKart,
   extractPhysicsTrackGraph,
@@ -38,6 +39,7 @@ import {
   extractPhysicsTrackProperties,
   extractPhysicsTrackStart,
   extractPhysicsTrackSurfaces,
+  extractPhysicsTrackWarpConfig,
   hashKartId,
   sha256File,
 } from "./canonical-hash.mjs";
@@ -57,11 +59,13 @@ import {
   applyOfficialKartCollisionBounds,
   collectTrackPhysicsComponents,
   evaluateKartBlacklist,
+  getTrackComponentsWarpEdgeCount,
   isExcludedCrossoverTrack,
   loadDefaultBlacklist,
   loadDefaultOfficialHashes,
   loadPackPhysicsTables,
   normalizeTrackMode,
+  resolvePackTrackWarpConfig,
   verifyByoaPack,
   verifyKartEntry,
   verifyTrackEntry,
@@ -460,6 +464,15 @@ export function initFromExtractedPack({
         const entry = tables.tracksManifest.tracks[trackId];
         try {
           const components = collectTrackPhysicsComponents(resolvedPack, trackId, entry, tables);
+          const warpEdgeCount = getTrackComponentsWarpEdgeCount(components);
+          const warpConfig = resolvePackTrackWarpConfig(trackId, tables);
+          if (warpEdgeCount > 0 && !warpConfig) {
+            errors.push(
+              `Track "${trackId}": missing warpConfig (warp-config.json) for ${warpEdgeCount} warpnext portal edge(s); ` +
+                `re-convert from unpacked client files with track.bml / track.xml present`
+            );
+            continue;
+          }
           const check = verifyTrackEntry(trackId, components, { hashManifest: manifest, mode: "official" });
 
           if (check.known && check.hashMatch) {
@@ -470,6 +483,7 @@ export function initFromExtractedPack({
               trackId,
               entry,
               components,
+              warpConfig,
               sha256: check.actualSha256,
               hashScope: check.actualScope,
               mode: normalizeTrackMode(entry.mode),
@@ -496,6 +510,7 @@ export function initFromExtractedPack({
                 trackId,
                 entry,
                 components,
+                warpConfig,
                 sha256: check.actualSha256,
                 hashScope: check.actualScope,
                 mode: normalizeTrackMode(entry.mode),
@@ -513,6 +528,7 @@ export function initFromExtractedPack({
                 trackId,
                 entry,
                 components,
+                warpConfig,
                 sha256: check.actualSha256,
                 hashScope: check.actualScope,
                 mode: normalizeTrackMode(entry.mode),
@@ -726,6 +742,7 @@ export function initFromExtractedPack({
     const outTrackSurfaces = { version: 4, tracks: {} };
     const outRailPolyline = { version: 8, tracks: {}, elementGraphs: {} };
     const outRailSurfaces = { version: 1, tracks: {} };
+    const outWarpConfig = { version: 2, tracks: {} };
     const arenaTracksIndex = {};
 
     const newTrackIdSet = new Set(mountedTracks.map((t) => t.trackId));
@@ -741,6 +758,10 @@ export function initFromExtractedPack({
       const prevSurfacesDoc = readJsonIfExists(path.join(resolvedOut, "track-surfaces.json"));
       const prevRailPolyDoc = readJsonIfExists(path.join(resolvedOut, "rail-polyline.json"));
       const prevRailSurfDoc = readJsonIfExists(path.join(resolvedOut, "rail-surfaces.json"));
+      const prevWarpTables = {
+        warpConfig: readJsonIfExists(path.join(resolvedOut, "warp-config.json")),
+        warpCameras: readJsonIfExists(path.join(resolvedOut, "warpnext-cameras.json")),
+      };
       const prevArenaTracks =
         existingArenaPack && existingArenaPack.tracks && typeof existingArenaPack.tracks === "object"
           ? existingArenaPack.tracks
@@ -770,6 +791,27 @@ export function initFromExtractedPack({
             if (!ktkzFull || !fs.existsSync(ktkzFull)) continue;
           }
 
+          const prevWarpCfg =
+            resolvePackTrackWarpConfig(prevTrackId, prevWarpTables) ||
+            resolvePackTrackWarpConfig(prevTrackId, tables);
+          const prevGraph = readJsonIfExists(path.join(resolvedOut, "tracks", `graph_${prevTrackId}.json`));
+          const prevRailGraph =
+            prevRailPolyDoc &&
+            prevRailPolyDoc.elementGraphs &&
+            prevRailPolyDoc.elementGraphs[prevTrackId]
+              ? prevRailPolyDoc.elementGraphs[prevTrackId]
+              : null;
+          const prevWarpEdges = Math.max(
+            countGraphWarpnextElements(prevGraph),
+            countGraphWarpnextElements(prevRailGraph)
+          );
+          if (prevWarpEdges > 0 && !prevWarpCfg) {
+            throw new Error(
+              `Existing cached portal track "${prevTrackId}" in ${resolvedOut} is missing warpConfig (warp-config.json); ` +
+                `re-run \`rekart-arena init --pack <dir> --replace\` (or include "${prevTrackId}" in --tracks) to upgrade stale portal metadata`
+            );
+          }
+
           outTracksManifest.tracks[prevTrackId] = prevEntry;
           if (prevStartDoc && prevStartDoc.tracks && prevStartDoc.tracks[prevTrackId]) {
             outTrackStart.tracks[prevTrackId] = prevStartDoc.tracks[prevTrackId];
@@ -792,6 +834,9 @@ export function initFromExtractedPack({
           }
           if (prevRailSurfDoc && prevRailSurfDoc.tracks && prevRailSurfDoc.tracks[prevTrackId]) {
             outRailSurfaces.tracks[prevTrackId] = prevRailSurfDoc.tracks[prevTrackId];
+          }
+          if (prevWarpCfg) {
+            outWarpConfig.tracks[prevTrackId] = prevWarpCfg;
           }
 
           const prevIndexEntry = prevArenaTracks[prevTrackId] || null;
@@ -837,7 +882,7 @@ export function initFromExtractedPack({
     }
 
     for (const item of mountedTracks) {
-      const { trackId, entry, components, sha256, hashScope, mode, matchStatus } = item;
+      const { trackId, entry, components, warpConfig, sha256, hashScope, mode, matchStatus } = item;
       let relKtkz = null;
       if (components.ktkz && components.ktkz.filePath) {
         relKtkz = `tracks/${trackId}.ktkz`;
@@ -884,6 +929,9 @@ export function initFromExtractedPack({
       if (components.railSurfaces) {
         outRailSurfaces.tracks[trackId] = components.railSurfaces;
       }
+      if (warpConfig) {
+        outWarpConfig.tracks[trackId] = extractPhysicsTrackWarpConfig(warpConfig);
+      }
 
       arenaTracksIndex[trackId] = {
         sha256,
@@ -908,6 +956,7 @@ export function initFromExtractedPack({
     outRailPolyline.tracks = sortObjectKeysAscii(outRailPolyline.tracks);
     outRailPolyline.elementGraphs = sortObjectKeysAscii(outRailPolyline.elementGraphs);
     outRailSurfaces.tracks = sortObjectKeysAscii(outRailSurfaces.tracks);
+    outWarpConfig.tracks = sortObjectKeysAscii(outWarpConfig.tracks);
     const sortedArenaTracksIndex = sortObjectKeysAscii(arenaTracksIndex);
     const allTrackIds = Object.keys(outTracksManifest.tracks);
     outTracksManifest.default = Object.prototype.hasOwnProperty.call(
@@ -998,6 +1047,7 @@ export function initFromExtractedPack({
       trackSurfaces: null,
       railPolyline: null,
       railSurfaces: null,
+      warpConfig: null,
       tracksDir: totalTracksCount > 0 ? "tracks" : null,
       kartsDir: totalKartsCount > 0 ? "karts" : null,
     };
@@ -1028,6 +1078,15 @@ export function initFromExtractedPack({
     if (Object.keys(outRailSurfaces.tracks).length > 0) {
       writeJson(path.join(resolvedOut, "rail-surfaces.json"), outRailSurfaces);
       emittedFiles.railSurfaces = "rail-surfaces.json";
+    }
+    if (Object.keys(outWarpConfig.tracks).length > 0) {
+      writeJson(path.join(resolvedOut, "warp-config.json"), outWarpConfig);
+      emittedFiles.warpConfig = "warp-config.json";
+    } else if (!shouldMerge) {
+      fs.rmSync(path.join(resolvedOut, "warp-config.json"), { force: true });
+    }
+    if (!shouldMerge) {
+      fs.rmSync(path.join(resolvedOut, "warpnext-cameras.json"), { force: true });
     }
 
     const kartsByIdHashPairs = Array.from(kartsByIdHashMap.entries()).sort(([a], [b]) =>

@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveOfficialKartRuntimeSpec } from "../byoa/official-hashes.mjs";
 import { loadByoaTrackRuntime } from "../byoa/track-runtime.mjs";
+import { inspectArenaTrackWiring } from "../../WebClient/public/engine/arena-engine-adapter.js";
 import { verifySubmission } from "../cli/rekart-arena-verify.mjs";
 import {
   ARENA_BATTLE_BOARD_KEYS,
@@ -80,6 +81,7 @@ export const HARD_JUDGE_INFRA_FAILURE_CODES = Object.freeze(
     "CONTAINER_EVAL_FAILED",
     "CONFIDENTIAL_CONTAINER_EVAL_FAILED",
     "TRACK_OR_KART_LOAD_FAILED",
+    "TRACK_WIRING_INVALID",
     "TIME_TRIAL_RUNTIME_ERROR",
     "EVALUATION_ERROR",
     "PACKAGE_SHA_MISMATCH",
@@ -399,6 +401,14 @@ export function loadTracksForBoard({ board, trackId = null, packDir = null, allo
         nativeCoordinates,
       });
       if (runtime) {
+        const wiring = inspectArenaTrackWiring(runtime);
+        if (!wiring.ok) {
+          const summary = wiring.issues.map((i) => `[${i.code}] ${i.message}`).join(" | ");
+          const err = new Error(`Judge track wiring invalid for "${tid}": ${summary}`);
+          err.code = "TRACK_WIRING_INVALID";
+          err.diagnostics = wiring;
+          throw err;
+        }
         loaded.push(runtime);
         continue;
       }
@@ -561,7 +571,7 @@ export async function evaluateLocalStandardJob({
       passed: false,
       finishTimeMs: null,
       tasTag: declaredTas ? "TAS" : "AI",
-      failureCode: "TRACK_OR_KART_LOAD_FAILED",
+      failureCode: err && err.code === "TRACK_WIRING_INVALID" ? "TRACK_WIRING_INVALID" : "TRACK_OR_KART_LOAD_FAILED",
       failureReason: String((err && err.message) || err).slice(0, 240),
       runnerId,
       trackResults: [],

@@ -1239,6 +1239,7 @@ export async function createSession() {
   const warpEngine = await arenaMod.createArenaEngine({
     engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
     engineSha256: wasmSha,
+    quietWiringWarnings: true,
     backendContext: {
       purpose: "product",
       wasmBytes,
@@ -1783,13 +1784,70 @@ export async function createSession() {
     railBlobBytes,
     worldCourseGraph: warpWorldGraph,
   });
-  assert.strictEqual(diagFairyMissingConfig.ok, true);
+  assert.strictEqual(diagFairyMissingConfig.ok, false, "missing warpConfig on fairy_R01 must report ok=false");
   assert.strictEqual(diagFairyMissingConfig.warpMode, "deferred");
   assert.strictEqual(diagFairyMissingConfig.hasWarpConfig, false);
   assert.strictEqual(
-    diagFairyMissingConfig.issues.some((i) => i.code === "FAIRY_TRACK_MISSING_WARP_CONFIG" && i.severity === "warn"),
+    diagFairyMissingConfig.issues.some((i) => i.code === "WARPNEXT_MISSING_WARP_CONFIG" && i.severity === "error"),
     true
   );
+
+  // Non-`fairy_*` portal tracks (e.g. `abyss_R01`, `mabi_R02`, `ice_R01`) MUST ALSO fail wiring when warpConfig is absent or empty
+  const diagAbyssMissingConfig = arenaMod.inspectArenaTrackWiring({
+    id: "abyss_R01",
+    railBlobBytes,
+    worldCourseGraph: warpWorldGraph,
+  });
+  assert.strictEqual(diagAbyssMissingConfig.ok, false, "abyss_R01 missing warpConfig must report ok=false");
+  assert.strictEqual(diagAbyssMissingConfig.hasWarpConfig, false);
+  assert.strictEqual(
+    diagAbyssMissingConfig.issues.some((i) => i.code === "WARPNEXT_MISSING_WARP_CONFIG" && i.severity === "error"),
+    true
+  );
+
+  const diagMalformedConfig = arenaMod.inspectArenaTrackWiring({
+    id: "abyss_R01",
+    railBlobBytes,
+    worldCourseGraph: warpWorldGraph,
+    warpConfig: {},
+  });
+  assert.strictEqual(diagMalformedConfig.ok, false, "warpConfig without string inType must fail wiring");
+
+  // Explicit deferred cutaway config (`inType: ""`, e.g. `ice_R01` / `world_R05` / `abyss_R03`) passes cleanly
+  const explicitDeferredWarpConfig = {
+    inType: "",
+    outType: "",
+    outTime: 0,
+    outFovAdjust: false,
+    outFovBase: 0,
+  };
+  const diagCutawayClean = arenaMod.inspectArenaTrackWiring({
+    id: "ice_R01",
+    railBlobBytes,
+    worldCourseGraph: warpWorldGraph,
+    warpConfig: explicitDeferredWarpConfig,
+  });
+  assert.strictEqual(diagCutawayClean.ok, true);
+  assert.strictEqual(diagCutawayClean.warpMode, "deferred");
+  assert.strictEqual(diagCutawayClean.hasWarpConfig, true);
+  assert.strictEqual(diagCutawayClean.issues.length, 0);
+
+  const diagAbyssClean = arenaMod.inspectArenaTrackWiring({
+    id: "abyss_R01",
+    railBlobBytes,
+    worldCourseGraph: warpWorldGraph,
+    warpConfig: {
+      inType: "fairy",
+      outType: "fairy",
+      outTime: 0,
+      outFovAdjust: false,
+      outFovBase: 1000,
+    },
+  });
+  assert.strictEqual(diagAbyssClean.ok, true);
+  assert.strictEqual(diagAbyssClean.warpMode, "fairy");
+  assert.strictEqual(diagAbyssClean.hasWarpConfig, true);
+  assert.strictEqual(diagAbyssClean.issues.length, 0);
 
   const diagFairyClean = arenaMod.inspectArenaTrackWiring({
     id: "fairy_R01",
@@ -1802,7 +1860,7 @@ export async function createSession() {
   assert.strictEqual(diagFairyClean.hasWarpConfig, true);
   assert.strictEqual(diagFairyClean.issues.length, 0);
 
-  // strictWiring: true fails closed with TRACK_WIRING_INVALID on incomplete portal wiring
+  // strictWiring: true fails closed with TRACK_WIRING_INVALID on incomplete portal wiring (including non-fairy_* tracks)
   await assert.rejects(
     async () => {
       const badEng = await arenaMod.createArenaEngine({
@@ -1822,7 +1880,7 @@ export async function createSession() {
             geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
           },
           track: {
-            id: "fairy_R01",
+            id: "abyss_R01",
             ktkzBytes: floor.ktkzBytes,
             sidecarBytes: floor.sidecarBytes,
             railBlobBytes,
@@ -1839,6 +1897,42 @@ export async function createSession() {
     },
     (err) => err && err.code === "TRACK_WIRING_INVALID" && err.diagnostics && err.diagnostics.issues.length > 0
   );
+
+  // strictWiring: true succeeds cleanly when explicit deferred cutaway warpConfig (`inType: ""`) is supplied
+  const cutawayStrictEng = await arenaMod.createArenaEngine({
+    engineId: arenaMod.ARENA_ENGINE_IDS.PRIMARY,
+    engineSha256: wasmSha,
+    strictWiring: true,
+    backendContext: {
+      purpose: "product",
+      wasmBytes,
+      sha256: (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"),
+      expected: { sha256: wasmSha },
+      kart: {
+        id: "demo_kart",
+        core: demoKart.core,
+        runtime: demoKart.runtime,
+        geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
+      },
+      track: {
+        id: "ice_R01",
+        ktkzBytes: floor.ktkzBytes,
+        sidecarBytes: floor.sidecarBytes,
+        railBlobBytes,
+        transform: { centerX: 100, centerY: 200, groundZ: 0, mirrorX: false },
+        worldCourseGraph: warpWorldGraph,
+        warpConfig: explicitDeferredWarpConfig,
+        startPose,
+      },
+      query: { f218: 1.0, f21C: 1.0, f220: 1.0 },
+      ground: { enabled: true },
+      race: { lapCount: 2 },
+    },
+  });
+  await cutawayStrictEng.init();
+  assert.strictEqual(cutawayStrictEng.getTrackWiringDiagnostics().ok, true);
+  assert.strictEqual(cutawayStrictEng.getTrackWiringDiagnostics().warpMode, "deferred");
+  cutawayStrictEng.dispose();
 
   // Non-strict mode allows initialization and exposes diagnostics via getTrackWiringDiagnostics()
   const nonStrictFairy = await arenaMod.createArenaEngine({
@@ -1858,7 +1952,7 @@ export async function createSession() {
         geometry: { halfWidth: 0.754264, halfLength: 1.095991 },
       },
       track: {
-        id: "fairy_R01",
+        id: "abyss_R01",
         ktkzBytes: floor.ktkzBytes,
         sidecarBytes: floor.sidecarBytes,
         railBlobBytes,
@@ -1873,9 +1967,10 @@ export async function createSession() {
   });
   await nonStrictFairy.init();
   const nonStrictDiag = nonStrictFairy.getTrackWiringDiagnostics();
+  assert.strictEqual(nonStrictDiag.ok, false);
   assert.strictEqual(nonStrictDiag.warpMode, "deferred");
   assert.strictEqual(
-    nonStrictDiag.issues.some((i) => i.code === "FAIRY_TRACK_MISSING_WARP_CONFIG"),
+    nonStrictDiag.issues.some((i) => i.code === "WARPNEXT_MISSING_WARP_CONFIG"),
     true
   );
   nonStrictFairy.dispose();

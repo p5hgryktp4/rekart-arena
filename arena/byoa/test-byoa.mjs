@@ -23,11 +23,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  EXPLICIT_DEFERRED_WARP_CONFIG,
   canonicalStringify,
   extractCanonicalTrackBinary,
   extractPhysicsOnlyKart,
   extractPhysicsTrackGraph,
   extractPhysicsTrackObs,
+  extractPhysicsTrackWarpConfig,
   hashKartId,
   hashKartPhysics,
   hashTrackPhysics,
@@ -44,6 +46,7 @@ import {
   wrapKtkz,
 } from "./convert-unpacked.mjs";
 import {
+  inspectTrackWarpConfigFromDir,
   loadCommonTrackMetadata,
   loadTrackWarpConfigFromDir,
   parseTrackWarpConfigFromBml,
@@ -1832,6 +1835,236 @@ function testTrackWarpConfigExtractionAndRuntimeLoading() {
     );
     const rtFromLegacyCameras = loadByoaTrackRuntime({ packDir: openOut, trackId: "fairy_R01" });
     assert.deepStrictEqual(rtFromLegacyCameras.warpConfig, expectedFairyWarp);
+
+    // 4. Tri-state directory inspection (`found` vs `authored-none` vs `missing-file` vs `parse-error`)
+    assert.strictEqual(inspectTrackWarpConfigFromDir(bmlDir).status, "found");
+    const noWarpDir = path.join(tmpRoot, "cutaway-track");
+    fs.mkdirSync(noWarpDir, { recursive: true });
+    fs.writeFileSync(path.join(noWarpDir, "track.xml"), "<track><info /></track>", "utf8");
+    assert.strictEqual(inspectTrackWarpConfigFromDir(noWarpDir).status, "authored-none");
+    assert.strictEqual(inspectTrackWarpConfigFromDir(noWarpDir).warpConfig, null);
+
+    const emptyTrackDir = path.join(tmpRoot, "missing-meta-track");
+    fs.mkdirSync(emptyTrackDir, { recursive: true });
+    assert.strictEqual(inspectTrackWarpConfigFromDir(emptyTrackDir).status, "missing-file");
+
+    const corruptBmlDir = path.join(tmpRoot, "corrupt-bml-track");
+    fs.mkdirSync(corruptBmlDir, { recursive: true });
+    fs.writeFileSync(path.join(corruptBmlDir, "track.bml"), Buffer.from([0xff, 0x00, 0x01]));
+    assert.strictEqual(inspectTrackWarpConfigFromDir(corruptBmlDir).status, "parse-error");
+
+    // 5. Non-.1s portal track conversion fails closed when warpConfig is absent
+    const brokenPortalIn = path.join(tmpRoot, "broken-portal-in");
+    const brokenPortalOut = path.join(tmpRoot, "broken-portal-out");
+    fs.mkdirSync(path.join(brokenPortalIn, "tracks"), { recursive: true });
+    fs.copyFileSync(
+      path.join(openIn, "tracks", "fairy_R01.json"),
+      path.join(brokenPortalIn, "tracks", "abyss_R01.json")
+    );
+    const portalGraph = {
+      graphVersion: 2,
+      startElementId: 0,
+      elements: [
+        {
+          id: 0,
+          name: "warpnext",
+          next: [1],
+          path: [
+            [0, 0, 0.25, 0, 1, 0, 0, 0, 1],
+            [0, 5, 0.25, 0, 1, 0, 0, 0, 1],
+          ],
+        },
+        {
+          id: 1,
+          name: "road",
+          next: [0],
+          path: [
+            [0, 50, 0.25, 0, 1, 0, 0, 0, 1],
+            [0, 60, 0.25, 0, 1, 0, 0, 0, 1],
+          ],
+        },
+      ],
+    };
+    fs.writeFileSync(
+      path.join(brokenPortalIn, "tracks", "graph_abyss_R01.json"),
+      JSON.stringify(portalGraph),
+      "utf8"
+    );
+    const brokenConv = convertUnpackedDirectory({ inDir: brokenPortalIn, outDir: brokenPortalOut });
+    assert.strictEqual(brokenConv.tracksConverted, 0, "portal track without warpConfig must not convert silently");
+    assert.strictEqual(brokenConv.skippedTracks.length, 1);
+    assert.match(brokenConv.skippedTracks[0].reason, /warpConfig is missing/);
+
+    // 6. Full pipeline (`convert` -> `init --pack` -> `--merge` -> `verifyByoaPack` -> `loadByoaTrackRuntime`)
+    //    for BOTH instant fairy portal (`abyss_R01`) AND explicit deferred cutaway (`ice_R01`),
+    //    plus `warpnext-cameras.json` extraction (Judge pack build path).
+    const abyssWarp = extractPhysicsTrackWarpConfig({
+      inType: "fairy",
+      outType: "fairy",
+      outTime: 0,
+      outFovAdjust: false,
+      outFovBase: 1000,
+    });
+    const cutawayWarp = { ...EXPLICIT_DEFERRED_WARP_CONFIG };
+    const fullPortalIn = path.join(tmpRoot, "full-portal-in");
+    const fullPortalConv = path.join(tmpRoot, "full-portal-conv");
+    const fullPortalCache = path.join(tmpRoot, "full-portal-cache");
+    fs.mkdirSync(path.join(fullPortalIn, "tracks"), { recursive: true });
+    for (const tid of ["abyss_R01", "ice_R01", "village_R01"]) {
+      fs.copyFileSync(
+        path.join(openIn, "tracks", "fairy_R01.json"),
+        path.join(fullPortalIn, "tracks", `${tid}.json`)
+      );
+    }
+    fs.writeFileSync(
+      path.join(fullPortalIn, "tracks", "graph_abyss_R01.json"),
+      JSON.stringify(portalGraph),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(fullPortalIn, "tracks", "graph_ice_R01.json"),
+      JSON.stringify(portalGraph),
+      "utf8"
+    );
+    const startEntry = {
+      status: "official",
+      mirrorX: false,
+      position: [0, 0, 0.25],
+      orientation: [1, 0, 0, 0],
+      right: [1, 0, 0],
+      up: [0, 0, 1],
+      forward: [0, 1, 0],
+      native: {
+        position: [0, 0, 0.25],
+        orientation: [1, 0, 0, 0],
+        right: [1, 0, 0],
+        up: [0, 0, 1],
+        forward: [0, 1, 0],
+      },
+    };
+    fs.writeFileSync(
+      path.join(fullPortalIn, "track-start.json"),
+      JSON.stringify({
+        version: 1,
+        tracks: { abyss_R01: startEntry, ice_R01: startEntry, village_R01: startEntry },
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(fullPortalIn, "warp-config.json"),
+      JSON.stringify({
+        version: 2,
+        tracks: {
+          abyss_R01: abyssWarp,
+          ice_R01: cutawayWarp,
+        },
+      }),
+      "utf8"
+    );
+    const fullConvRes = convertUnpackedDirectory({ inDir: fullPortalIn, outDir: fullPortalConv });
+    assert.strictEqual(fullConvRes.tracksConverted, 3);
+
+    // Step A: `init --pack` subset (`abyss_R01`, `ice_R01`) emits `warp-config.json` and records it in `arena-pack.json`
+    const initSub1 = initFromExtractedPack({
+      packDir: fullPortalConv,
+      outDir: fullPortalCache,
+      tracks: ["abyss_R01", "ice_R01"],
+      strict: false,
+    });
+    assert.strictEqual(initSub1.ok, true);
+    assert.strictEqual(fs.existsSync(path.join(fullPortalCache, "warp-config.json")), true);
+    const arenaPack1 = JSON.parse(fs.readFileSync(path.join(fullPortalCache, "arena-pack.json"), "utf8"));
+    assert.strictEqual(arenaPack1.files.warpConfig, "warp-config.json");
+    assert.deepStrictEqual(
+      loadByoaTrackRuntime({ packDir: fullPortalCache, trackId: "abyss_R01" }).warpConfig,
+      abyssWarp
+    );
+    assert.deepStrictEqual(
+      loadByoaTrackRuntime({ packDir: fullPortalCache, trackId: "ice_R01" }).warpConfig,
+      cutawayWarp
+    );
+
+    // Step B: Incremental `--merge` (`--tracks village_R01`) preserves existing `abyss_R01` & `ice_R01` warpConfig
+    const initMerge = initFromExtractedPack({
+      packDir: fullPortalConv,
+      outDir: fullPortalCache,
+      tracks: ["village_R01"],
+      strict: false,
+    });
+    assert.strictEqual(initMerge.ok, true);
+    assert.strictEqual(initMerge.merged, true);
+    assert.deepStrictEqual(
+      loadByoaTrackRuntime({ packDir: fullPortalCache, trackId: "abyss_R01" }).warpConfig,
+      abyssWarp
+    );
+    assert.deepStrictEqual(
+      loadByoaTrackRuntime({ packDir: fullPortalCache, trackId: "ice_R01" }).warpConfig,
+      cutawayWarp
+    );
+
+    // Step C: Deleting `warp-config.json` causes `verifyByoaPack` to fail closed (both strict and tolerant!)
+    fs.unlinkSync(path.join(fullPortalCache, "warp-config.json"));
+    const verifyMissingStrict = verifyByoaPack(fullPortalCache, { tolerant: false });
+    assert.strictEqual(verifyMissingStrict.ok, false);
+    assert.deepStrictEqual(verifyMissingStrict.missingWarpConfigs, ["abyss_R01", "ice_R01"]);
+    const verifyMissingTolerant = verifyByoaPack(fullPortalCache, { tolerant: true });
+    assert.strictEqual(
+      verifyMissingTolerant.ok,
+      false,
+      "verifyByoaPack must fail closed on missing warp-config.json even in tolerant mode"
+    );
+
+    // Step D: Merging a single non-portal track from an isolated source without `warp-config.json`
+    //         into a broken stale cache (missing `warp-config.json`) fails closed with an actionable upgrade error
+    const isolatedNonPortalConv = path.join(tmpRoot, "isolated-non-portal");
+    convertUnpackedDirectory({
+      inDir: fullPortalIn,
+      outDir: isolatedNonPortalConv,
+      tracksFilter: ["village_R01"],
+    });
+    fs.rmSync(path.join(isolatedNonPortalConv, "warp-config.json"), { force: true });
+    assert.throws(
+      () =>
+        initFromExtractedPack({
+          packDir: isolatedNonPortalConv,
+          outDir: fullPortalCache,
+          tracks: ["village_R01"],
+          strict: false,
+        }),
+      /missing warpConfig \(warp-config\.json\)/
+    );
+
+    // Step E: `init --pack` against a `warpnext-cameras.json`-only source (Judge pack generation path)
+    //         extracts pure `warp-config.json` and strips visual `warpnext-cameras.json`
+    const camsOnlySrc = path.join(tmpRoot, "cams-only-src");
+    const camsOnlyCache = path.join(tmpRoot, "cams-only-cache");
+    fs.cpSync(fullPortalConv, camsOnlySrc, { recursive: true });
+    fs.unlinkSync(path.join(camsOnlySrc, "warp-config.json"));
+    fs.writeFileSync(
+      path.join(camsOnlySrc, "warpnext-cameras.json"),
+      JSON.stringify({
+        version: 1,
+        tracks: { ice_R01: { position: [1, 2, 3], fov: 60 } },
+        warpConfig: { abyss_R01: abyssWarp, ice_R01: cutawayWarp },
+      }),
+      "utf8"
+    );
+    const initFromCams = initFromExtractedPack({
+      packDir: camsOnlySrc,
+      outDir: camsOnlyCache,
+      strict: false,
+    });
+    assert.strictEqual(initFromCams.ok, true);
+    assert.strictEqual(fs.existsSync(path.join(camsOnlyCache, "warp-config.json")), true);
+    assert.strictEqual(
+      fs.existsSync(path.join(camsOnlyCache, "warpnext-cameras.json")),
+      false,
+      "visual warpnext-cameras.json must be stripped after extracting warp-config.json"
+    );
+    assert.deepStrictEqual(
+      loadByoaTrackRuntime({ packDir: camsOnlyCache, trackId: "abyss_R01" }).warpConfig,
+      abyssWarp
+    );
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

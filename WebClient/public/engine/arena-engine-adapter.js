@@ -1280,10 +1280,11 @@ function countWarpnextElements(graph) {
 
 /**
  * Inspect track wiring completeness for `createArenaEngine` (`rekart_phys`).
- * Detects common misconfigurations that break portals (`warpnext`) or course actions:
+ * Detects misconfigurations that break portals (`warpnext`) or course actions:
  *   - `WARPNEXT_MISSING_RAIL_BLOB`: course graph has `warpnext` edges without `railBlobBytes`
+ *   - `WARPNEXT_MISSING_WARP_CONFIG`: course graph has `warpnext` edges without explicit `warpConfig`
+ *     (`inType: "fairy"` for instant portals or `inType: ""` for 3s deferred cutaway portals)
  *   - `RAIL_BLOB_MISSING_COURSE_GRAPH`: `railBlobBytes` loaded without `worldCourseGraph`/`courseGraph`
- *   - `FAIRY_TRACK_MISSING_WARP_CONFIG`: `fairy_*` portal track missing `warpConfig` (silently degrades to 3s deferred lock)
  */
 export function inspectArenaTrackWiring(trackObj) {
   const t = trackObj && typeof trackObj === "object" ? trackObj : null;
@@ -1292,10 +1293,14 @@ export function inspectArenaTrackWiring(trackObj) {
   const hasCourseGraph = Boolean(graph && Array.isArray(graph.elements) && graph.elements.length > 0);
   const hasRailBlob = Boolean(t && t.railBlobBytes && Number(t.railBlobBytes.byteLength) > 0);
   const warpEdgeCount = hasCourseGraph ? countWarpnextElements(graph) : 0;
-  const hasWarpConfig = Boolean(t && t.warpConfig && typeof t.warpConfig === "object");
-  const rawInType = hasWarpConfig && typeof t.warpConfig.inType === "string"
-    ? t.warpConfig.inType.trim().toLowerCase()
-    : "";
+  const hasWarpConfig = Boolean(
+    t &&
+      t.warpConfig &&
+      typeof t.warpConfig === "object" &&
+      !Array.isArray(t.warpConfig) &&
+      typeof t.warpConfig.inType === "string"
+  );
+  const rawInType = hasWarpConfig ? t.warpConfig.inType.trim().toLowerCase() : "";
   const warpMode = warpEdgeCount === 0 ? "none" : rawInType === "fairy" ? "fairy" : "deferred";
 
   const issues = [];
@@ -1318,14 +1323,15 @@ export function inspectArenaTrackWiring(trackObj) {
         `Host-side portal (warpnext) and fall-respawn actions are disabled.`,
     });
   }
-  if (warpEdgeCount > 0 && !hasWarpConfig && /^fairy_/i.test(trackId)) {
+  if (warpEdgeCount > 0 && !hasWarpConfig) {
     issues.push({
-      severity: "warn",
-      code: "FAIRY_TRACK_MISSING_WARP_CONFIG",
+      severity: "error",
+      code: "WARPNEXT_MISSING_WARP_CONFIG",
       message:
-        `Track "${trackId}" has ${warpEdgeCount} warpnext portal edge(s) but warpConfig is missing. ` +
-        `Portals will fall back to 3s deferred zero-velocity lock instead of instant fairy warp. ` +
-        `Re-run \`rekart-arena convert\` on unpacked client files to generate warp-config.json.`,
+        `Track "${trackId || "unknown"}" has ${warpEdgeCount} warpnext portal edge(s) in courseGraph, ` +
+        `but warpConfig is missing (warp-config.json). Refusing to guess between instant fairy warp ` +
+        `and 3s deferred cutaway lock; re-run \`rekart-arena init --pack <unpacked-dir>\` ` +
+        `(with track.bml / track.xml present) to generate warp-config.json.`,
     });
   }
 

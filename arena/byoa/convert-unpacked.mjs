@@ -37,12 +37,19 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
-import { canonicalStringify, extractCanonicalTrackBinary, sha256Hex } from "./canonical-hash.mjs";
+import {
+  canonicalStringify,
+  countGraphWarpnextElements,
+  extractCanonicalTrackBinary,
+  extractPhysicsTrackWarpConfig,
+  sha256Hex,
+} from "./canonical-hash.mjs";
 import { writeLocalConfig, writePackArtSourceHint } from "../cli/local-config.mjs";
 import { isExcludedCrossoverTrack } from "./official-hashes.mjs";
 import { convertAllUnpackedKarts } from "./converters/kart-converter.mjs";
 import {
   extractTrackSidecarsFrom1s,
+  inspectTrackWarpConfigFromDir,
   loadCommonTrackMetadata,
 } from "./converters/track-sidecars.mjs";
 import {
@@ -1344,7 +1351,7 @@ export function convertUnpackedDirectory({
   const trackSurfacesOut = { version: 4, tracks: {} };
   const railPolylineOut = { version: 8, tracks: {}, elementGraphs: {} };
   const railSurfacesOut = { version: 1, tracks: {} };
-  const warpConfigOut = { version: 1, tracks: {} };
+  const warpConfigOut = { version: 2, tracks: {} };
 
   const converted = [];
   const skippedTracks = [];
@@ -1457,7 +1464,7 @@ export function convertUnpackedDirectory({
 
       let hasGraph = false;
       let hasObs = false;
-      const fallbackWarpCfg =
+      const rawFallbackWarpCfg =
         (existingWarpConfigDoc &&
           existingWarpConfigDoc.tracks &&
           existingWarpConfigDoc.tracks[trackId]) ||
@@ -1465,8 +1472,23 @@ export function convertUnpackedDirectory({
           existingWarpCamerasDoc.warpConfig &&
           existingWarpCamerasDoc.warpConfig[trackId]) ||
         null;
+      const fallbackWarpCfg =
+        rawFallbackWarpCfg && typeof rawFallbackWarpCfg === "object"
+          ? extractPhysicsTrackWarpConfig(rawFallbackWarpCfg)
+          : null;
 
       if (sidecars) {
+        if (sidecars.warpEdgeCount > 0 && !sidecars.warpConfig && !fallbackWarpCfg) {
+          const detail =
+            sidecars.warpConfigStatus === "parse-error"
+              ? "corrupt or unreadable"
+              : "missing";
+          throw new Error(
+            `Track "${trackId}" has ${sidecars.warpEdgeCount} warpnext portal edge(s) in track.1s, ` +
+              `but track.bml / track.xml is ${detail} in ${path.dirname(src.filePath)} ` +
+              `(required to resolve <warp> portal physics mode)`
+          );
+        }
         if (sidecars.startPose) {
           trackStartOut.tracks[trackId] = sidecars.startPose;
         }
@@ -1483,7 +1505,9 @@ export function convertUnpackedDirectory({
           railSurfacesOut.tracks[trackId] = sidecars.railSurfaces;
         }
         if (sidecars.warpConfig || fallbackWarpCfg) {
-          warpConfigOut.tracks[trackId] = sidecars.warpConfig || fallbackWarpCfg;
+          warpConfigOut.tracks[trackId] = extractPhysicsTrackWarpConfig(
+            sidecars.warpConfig || fallbackWarpCfg
+          );
         }
         if (sidecars.graph) {
           fs.writeFileSync(
@@ -1502,6 +1526,24 @@ export function convertUnpackedDirectory({
         }
       } else {
         // Non-.1s input (open-json / ktrk / ktkz): preserve optional pre-existing sidecars
+        const srcGraphPath = path.join(resolvedIn, "tracks", `graph_${trackId}.json`);
+        const preGraph = readJsonIfExists(srcGraphPath);
+        const preRailGraph =
+          existingRailPolyDoc &&
+          existingRailPolyDoc.elementGraphs &&
+          existingRailPolyDoc.elementGraphs[trackId]
+            ? existingRailPolyDoc.elementGraphs[trackId]
+            : null;
+        const non1sWarpEdges = Math.max(
+          countGraphWarpnextElements(preGraph),
+          countGraphWarpnextElements(preRailGraph)
+        );
+        if (non1sWarpEdges > 0 && !fallbackWarpCfg) {
+          throw new Error(
+            `Track "${trackId}" has ${non1sWarpEdges} warpnext portal edge(s) in course graph, ` +
+              `but warpConfig is missing from warp-config.json / warpnext-cameras.json`
+          );
+        }
         if (existingStartDoc && existingStartDoc.tracks && existingStartDoc.tracks[trackId]) {
           trackStartOut.tracks[trackId] = existingStartDoc.tracks[trackId];
         }
@@ -1514,12 +1556,8 @@ export function convertUnpackedDirectory({
         if (existingRailPolyDoc && existingRailPolyDoc.tracks && existingRailPolyDoc.tracks[trackId]) {
           railPolylineOut.tracks[trackId] = existingRailPolyDoc.tracks[trackId];
         }
-        if (
-          existingRailPolyDoc &&
-          existingRailPolyDoc.elementGraphs &&
-          existingRailPolyDoc.elementGraphs[trackId]
-        ) {
-          railPolylineOut.elementGraphs[trackId] = existingRailPolyDoc.elementGraphs[trackId];
+        if (preRailGraph) {
+          railPolylineOut.elementGraphs[trackId] = preRailGraph;
         }
         if (existingRailSurfDoc && existingRailSurfDoc.tracks && existingRailSurfDoc.tracks[trackId]) {
           railSurfacesOut.tracks[trackId] = existingRailSurfDoc.tracks[trackId];
@@ -1528,7 +1566,7 @@ export function convertUnpackedDirectory({
           warpConfigOut.tracks[trackId] = fallbackWarpCfg;
         }
         hasGraph = copyIfExists(
-          path.join(resolvedIn, "tracks", `graph_${trackId}.json`),
+          srcGraphPath,
           path.join(outTracksDir, `graph_${trackId}.json`)
         );
         const obsJsonSrc = path.join(resolvedIn, "tracks", `obs_${trackId}.json`);

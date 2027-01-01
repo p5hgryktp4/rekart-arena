@@ -72,6 +72,8 @@ import { validateWasmSamplerModule } from "../cli/wasi-sampler-runtime.mjs";
 import {
   detectJudgeEvaluationAnomaly,
   emitJudgeAnomalyAlert,
+  loadKartSpecFromPack,
+  loadTracksForBoard,
   resolveBoardTrackIds,
   safeReadNoFollowJson,
 } from "./judge-runner-cli.mjs";
@@ -197,6 +199,7 @@ const HOST_INFRA_ERROR_CODES = new Set([
   "INVALID_DOCKER_IMAGE",
   "SNPGUEST_BINARY_MISSING",
   "SEV_SNP_DEVICE_UNAVAILABLE",
+  "TRACK_WIRING_INVALID",
   "ENOENT",
   "EACCES",
 ]);
@@ -348,57 +351,6 @@ function buildFrameMarkers(nonceHex) {
     start: `___REKART_CONF_RESULT_START_${clean}___`,
     end: `___REKART_CONF_RESULT_END_${clean}___`,
   };
-}
-
-function loadKartSpecFromPack({ packDir = null, kartId = "demo_kart" } = {}) {
-  const cleanId = String(kartId || "demo_kart").trim() || "demo_kart";
-  if (!VALID_ASSET_ID_RX.test(cleanId) || cleanId.includes("..")) {
-    throw new Error(`Invalid kartId "${cleanId}"`);
-  }
-  const defaults = loadDefaultRekartPhysAssets();
-  if (packDir) {
-    const resolvedPack = path.resolve(packDir);
-    for (const candidate of [cleanId, cleanId.toLowerCase()]) {
-      const p = resolveContainedFile(resolvedPack, `karts/${candidate}.json`);
-      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        return {
-          kartId: candidate,
-          spec: { id: candidate, ...resolveOfficialKartRuntimeSpec(candidate, readJsonFile(p)).kart },
-        };
-      }
-    }
-    if (cleanId !== "demo_kart") {
-      throw new Error(`Kart "${cleanId}" not found in physics pack: ${path.join(resolvedPack, "karts")}`);
-    }
-  }
-  return { kartId: "demo_kart", spec: defaults.demoKart };
-}
-
-function loadTracksForBoard({ board, trackId = null, packDir = null, allowSynthetic = false, nativeCoordinates = true } = {}) {
-  const trackIds = resolveBoardTrackIds(board, trackId);
-  if (trackIds.length === 0) {
-    throw new Error(`Empty track pool resolved for board "${board}"`);
-  }
-  const loaded = [];
-  for (const tid of trackIds) {
-    if (packDir) {
-      const runtime = loadByoaTrackRuntime({
-        packDir,
-        trackId: tid,
-        strictTrackLookup: !allowSynthetic,
-        nativeCoordinates,
-      });
-      if (runtime) {
-        loaded.push(runtime);
-        continue;
-      }
-    }
-    if (!allowSynthetic) {
-      throw new Error(`Missing official track "${tid}" in pack "${packDir || "(none)"}"`);
-    }
-    loaded.push(buildSyntheticArenaTrack({ trackId: tid }));
-  }
-  return loaded;
 }
 
 /**
@@ -2134,7 +2086,7 @@ export async function evaluateConfidentialPlaintextInMemory({
       passed: false,
       finishTimeMs: null,
       tasTag: declaredTas ? "TAS" : "AI",
-      failureCode: "TRACK_OR_KART_LOAD_FAILED",
+      failureCode: err && err.code === "TRACK_WIRING_INVALID" ? "TRACK_WIRING_INVALID" : "TRACK_OR_KART_LOAD_FAILED",
       failureReason: String((err && err.message) || err).slice(0, 240),
       runnerId,
       trackResults: [],

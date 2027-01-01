@@ -577,6 +577,55 @@ export async function upsertBlobAndSubmissionD1(db, meta, opts = {}) {
 }
 
 /**
+ * Atomically reset an existing non-deleted submission back to `queue_state = 'queued'`
+ * (`attempts = 0`, `passed = NULL`, `eval_json = NULL`) for post-infra-fix re-evaluation
+ * without deducting any daily team quota or disturbing existing leaderboard entries.
+ */
+export async function requeueSubmissionD1(db, submissionId, nextMeta, opts = {}) {
+  const nowMs = opts.nowMs || Date.now();
+  const blobId = String((nextMeta && nextMeta.blobId) || submissionId);
+  const nextStatus = String(
+    (nextMeta && nextMeta.status) ||
+      (nextMeta && nextMeta.privacyMode === PRIVACY_MODE_CONFIDENTIAL
+        ? "queued_confidential_batch"
+        : "queued_standard_instant")
+  );
+  const nextExpMs = Math.trunc(nowMs + RETENTION_TTL_SECONDS * 1000);
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE blobs
+         SET expires_at_ms = CASE
+           WHEN is_permanent = 1 THEN NULL
+           ELSE MAX(COALESCE(expires_at_ms, 0), ?1)
+         END
+         WHERE blob_id = ?2;`
+      )
+      .bind(nextExpMs, blobId),
+    db
+      .prepare(
+        `UPDATE submissions
+         SET status = ?1,
+             queue_state = 'queued',
+             claimed_by = NULL,
+             claimed_at_ms = NULL,
+             lease_expires_at_ms = 0,
+             attempts = 0,
+             passed = NULL,
+             finish_time_ms = NULL,
+             tas_tag = NULL,
+             decision_step_dt_ms = NULL,
+             evaluated_at = NULL,
+             evaluated_at_ms = NULL,
+             meta_json = ?2,
+             eval_json = NULL
+         WHERE submission_id = ?3 AND status != 'deleted';`
+      )
+      .bind(nextStatus, JSON.stringify(nextMeta), String(submissionId)),
+  ]);
+}
+
+/**
  * Single-statement atomic Judge Queue lease claim (zero double-claim, zero lost queue pushes,
  * zero 20-item head-of-line scan cap).
  */

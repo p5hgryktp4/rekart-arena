@@ -140,6 +140,7 @@ import {
   detectJudgeEvaluationAnomaly,
   emitJudgeAnomalyAlert,
   evaluateLocalStandardJob,
+  loadTracksForBoard,
   resolveBoardTrackIds,
   runJudgeWorkerCycle,
   safeReadNoFollowJson,
@@ -7351,6 +7352,158 @@ export function sample(frame, queries) {
     assert.strictEqual(alertRes.webhookSent, true);
     assert.ok(deliveredBody && deliveredBody.text.includes("[ReKart Judge][CRITICAL]"));
     assert.ok(deliveredBody.text.includes("sub_20261227_a1c5242312070c99"));
+
+    // Portal track missing `warp-config.json` (e.g. `abyss_R01`) MUST fail closed as
+    // `TRACK_WIRING_INVALID` (`HARD_JUDGE_INFRA_FAILURE`), NEVER silently degrading to
+    // 3s deferred portal lock and blaming the entrant with a false `DNF`!
+    const tmpWarpPack = fs.mkdtempSync(path.join(os.tmpdir(), "rekart-judge-warp-gate-"));
+    try {
+      const ktrkConv = await import("../byoa/convert-unpacked.mjs");
+      const built = ktrkConv.buildKtrkBinary([
+        {
+          name: "road_0",
+          texture: "asphalt",
+          flags: 1,
+          vertCount: 3,
+          verts: new Float32Array([0, 0, 0, 0, 0, 20, 0, 0, 1, 0, 0, 20, 0, 0, 1]),
+          indices: [0, 1, 2],
+        },
+      ]);
+      fs.mkdirSync(path.join(tmpWarpPack, "tracks"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpWarpPack, "tracks", "abyss_R01.ktkz"),
+        ktrkConv.wrapKtkz(built.rawKtrk)
+      );
+      fs.writeFileSync(
+        path.join(tmpWarpPack, "tracks", "graph_abyss_R01.json"),
+        JSON.stringify({
+          graphVersion: 2,
+          startElementId: 0,
+          elements: [
+            {
+              id: 0,
+              name: "warpnext",
+              next: [1],
+              path: [
+                [0, 0, 0.25, 0, 1, 0, 0, 0, 1],
+                [0, 5, 0.25, 0, 1, 0, 0, 0, 1],
+              ],
+            },
+            {
+              id: 1,
+              name: "road",
+              next: [0],
+              path: [
+                [0, 50, 0.25, 0, 1, 0, 0, 0, 1],
+                [0, 60, 0.25, 0, 1, 0, 0, 0, 1],
+              ],
+            },
+          ],
+        }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(tmpWarpPack, "tracks.json"),
+        JSON.stringify({
+          default: "abyss_R01",
+          mirrorX: false,
+          tracks: {
+            abyss_R01: {
+              mode: "speed",
+              ktkz: "tracks/abyss_R01.ktkz",
+              meshCount: 1,
+              vertexCount: 3,
+              triangleCount: 1,
+              collidableMeshCount: 1,
+              bounds: built.stats.bounds,
+              cMin: [0, 0, 0],
+              cMax: [20, 20, 0],
+              cGroundZ: 0,
+              mirrorX: false,
+              legacyCourse: false,
+            },
+          },
+        }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(tmpWarpPack, "track-start.json"),
+        JSON.stringify({
+          version: 1,
+          tracks: {
+            abyss_R01: {
+              status: "official",
+              mirrorX: false,
+              position: [0, 0, 0.25],
+              orientation: [1, 0, 0, 0],
+              right: [1, 0, 0],
+              up: [0, 0, 1],
+              forward: [0, 1, 0],
+              native: {
+                position: [0, 0, 0.25],
+                orientation: [1, 0, 0, 0],
+                right: [1, 0, 0],
+                up: [0, 0, 1],
+                forward: [0, 1, 0],
+              },
+            },
+          },
+        }),
+        "utf8"
+      );
+
+      assert.throws(
+        () =>
+          loadTracksForBoard({
+            board: "single_tt",
+            trackId: "abyss_R01",
+            packDir: tmpWarpPack,
+            allowSynthetic: false,
+          }),
+        (err) => err && err.code === "TRACK_WIRING_INVALID" && /WARPNEXT_MISSING_WARP_CONFIG/.test(err.message)
+      );
+
+      const wiringAnom = detectJudgeEvaluationAnomaly(
+        { submissionId: "sub_20270101_3a7dd4535a63f7f0", board: "single_tt", team: "TasTeam" },
+        {
+          passed: false,
+          failureCode: "TRACK_WIRING_INVALID",
+          failureReason: "Judge track wiring invalid for abyss_R01: [WARPNEXT_MISSING_WARP_CONFIG]",
+          trackResults: [],
+        }
+      );
+      assert.ok(wiringAnom && wiringAnom.anomalous === true);
+      assert.strictEqual(wiringAnom.severity, "critical");
+      assert.strictEqual(wiringAnom.code, "HARD_JUDGE_INFRA_FAILURE");
+
+      // Once `warp-config.json` is supplied, `loadTracksForBoard` succeeds cleanly
+      fs.writeFileSync(
+        path.join(tmpWarpPack, "warp-config.json"),
+        JSON.stringify({
+          version: 2,
+          tracks: {
+            abyss_R01: {
+              inType: "fairy",
+              outType: "fairy",
+              outTime: 0,
+              outFovAdjust: false,
+              outFovBase: 1000,
+            },
+          },
+        }),
+        "utf8"
+      );
+      const loadedAbyss = loadTracksForBoard({
+        board: "single_tt",
+        trackId: "abyss_R01",
+        packDir: tmpWarpPack,
+        allowSynthetic: false,
+      });
+      assert.strictEqual(loadedAbyss.length, 1);
+      assert.strictEqual(loadedAbyss[0].warpConfig.inType, "fairy");
+    } finally {
+      fs.rmSync(tmpWarpPack, { recursive: true, force: true });
+    }
   }
   console.log(
     "  [26/26] PASS Anti-false-kill double insurance (125ms host stall recovery + genuine slow SIGKILL), worker_threads concurrency=4 0-diff isolation & Judge Anomaly alerting"

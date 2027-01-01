@@ -23,6 +23,8 @@ import {
   CANONICAL_HASH_SCHEMA,
   KART_PHYSICS_SCHEMA,
   TRACK_PHYSICS_SCHEMA,
+  countGraphWarpnextElements,
+  extractPhysicsTrackWarpConfig,
   hashKartId,
   hashKartPhysics,
   hashTrackPhysicsDetailed,
@@ -464,9 +466,51 @@ export function loadPackPhysicsTables(packDir) {
     trackSurfaces: readJsonIfExists(path.join(packDir, "track-surfaces.json")),
     railPolyline: readJsonIfExists(path.join(packDir, "rail-polyline.json")),
     railSurfaces: readJsonIfExists(path.join(packDir, "rail-surfaces.json")),
+    warpConfig: readJsonIfExists(path.join(packDir, "warp-config.json")),
+    warpCameras: readJsonIfExists(path.join(packDir, "warpnext-cameras.json")),
     packManifest: readJsonIfExists(path.join(packDir, "pack.manifest.json")),
     arenaPack: readJsonIfExists(path.join(packDir, "arena-pack.json")),
   };
+}
+
+/**
+ * Resolve canonical per-track `<warp>` physics metadata from loaded pack tables
+ * (`warp-config.json.tracks[trackId]`, with read-only fallback to
+ * `warpnext-cameras.json.warpConfig[trackId]`).
+ * Returns `null` when absent.
+ */
+export function resolvePackTrackWarpConfig(trackId, tables) {
+  if (!trackId || !tables || typeof tables !== "object") return null;
+  const fromWarpDoc =
+    tables.warpConfig &&
+    tables.warpConfig.tracks &&
+    typeof tables.warpConfig.tracks === "object" &&
+    Object.prototype.hasOwnProperty.call(tables.warpConfig.tracks, trackId)
+      ? tables.warpConfig.tracks[trackId]
+      : null;
+  const fromCamsDoc =
+    fromWarpDoc === null &&
+    tables.warpCameras &&
+    tables.warpCameras.warpConfig &&
+    typeof tables.warpCameras.warpConfig === "object" &&
+    Object.prototype.hasOwnProperty.call(tables.warpCameras.warpConfig, trackId)
+      ? tables.warpCameras.warpConfig[trackId]
+      : null;
+  const raw = fromWarpDoc !== null ? fromWarpDoc : fromCamsDoc;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  return extractPhysicsTrackWarpConfig(raw);
+}
+
+/**
+ * Count `warpnext` portal edges present in a track's physics components
+ * (`graph_<id>.json` or `rail-polyline.json.elementGraphs[id]`).
+ */
+export function getTrackComponentsWarpEdgeCount(components) {
+  if (!components || typeof components !== "object") return 0;
+  return Math.max(
+    countGraphWarpnextElements(components.graph),
+    countGraphWarpnextElements(components.railGraph)
+  );
 }
 
 /**
@@ -1262,6 +1306,7 @@ export function verifyByoaPack(
     unknownKarts: [],
     bannedKarts: [],
     missingTracks: [],
+    missingWarpConfigs: [],
     missingKartsCount: 0,
     errors: [],
   };
@@ -1292,20 +1337,30 @@ export function verifyByoaPack(
         const res = verifyTrackEntry(trackId, components, { hashManifest: manifest, mode: resolvedMode });
         if (res.excludedCrossover) {
           report.excludedCrossoverTracks.push(trackId);
-        } else if (!res.known) {
-          report.unknownTracks.push(trackId);
-        } else if (!res.hashMatch) {
-          report.trackMismatches.push({
-            trackId,
-            expectedSha256: res.expectedSha256,
-            actualSha256: res.actualSha256,
-            expectedScope: res.expectedScope,
-            actualScope: res.actualScope,
-          });
         } else {
-          report.tracksVerified += 1;
-          if (res.matchedVariant === "accepted-legacy") {
-            report.tracksLegacyVerified += 1;
+          const warpEdgeCount = getTrackComponentsWarpEdgeCount(components);
+          if (warpEdgeCount > 0 && !resolvePackTrackWarpConfig(trackId, tables)) {
+            report.missingWarpConfigs.push(trackId);
+            report.errors.push(
+              `Track "${trackId}" has ${warpEdgeCount} warpnext portal edge(s) in course graph ` +
+                `but is missing warpConfig in warp-config.json`
+            );
+          }
+          if (!res.known) {
+            report.unknownTracks.push(trackId);
+          } else if (!res.hashMatch) {
+            report.trackMismatches.push({
+              trackId,
+              expectedSha256: res.expectedSha256,
+              actualSha256: res.actualSha256,
+              expectedScope: res.expectedScope,
+              actualScope: res.actualScope,
+            });
+          } else {
+            report.tracksVerified += 1;
+            if (res.matchedVariant === "accepted-legacy") {
+              report.tracksLegacyVerified += 1;
+            }
           }
         }
       } catch (err) {
