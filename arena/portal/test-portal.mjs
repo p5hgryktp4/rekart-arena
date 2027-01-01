@@ -4440,7 +4440,7 @@ async function run() {
     const expectedPendingRunning = { zh: "评测中", en: "Running", ko: "채점 중" };
     const expectedRenderingProg = { zh: "渲染中 (5/22)", en: "Rendering (5/22)", ko: "렌더링 중 (5/22)" };
     const expectedNativeTab = { zh: "原版实机回放", en: "Original Client", ko: "오리지널 클라이언트" };
-    const expectedWebTab = { zh: "Web 回放剧场", en: "Web Theater", ko: "웹 시어터" };
+    const expectedWebTab = { zh: "ReKart 客户端回放", en: "ReKart Client", ko: "ReKart 클라이언트" };
 
     for (const loc of ["zh", "en", "ko"]) {
       const html = renderViewHtml("replays", {

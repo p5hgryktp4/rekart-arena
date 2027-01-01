@@ -3997,7 +3997,7 @@ function renderReplayVideoModal(state, siteConfig, t) {
                           </div>
                         ` : showNativeDualSwitch ? `
                           <div class="segmented" id="replayVideoVariantSwitch" role="group" aria-label="${esc(g.ariaVideoVariants)}">
-                            <button type="button" class="seg-btn is-active" data-replay-video-variant="web_theater" data-replay-video-label="web_theater" data-replay-video-src="${esc(activeVideoHref)}"${activeHlsHref ? ` data-replay-hls-src="${esc(activeHlsHref)}"` : ""} aria-pressed="true">${esc(g.videoWebTheater || "Web Theater")}</button>
+                            <button type="button" class="seg-btn is-active" data-replay-video-variant="web_theater" data-replay-video-label="web_theater" data-replay-video-src="${esc(activeVideoHref)}"${activeHlsHref ? ` data-replay-hls-src="${esc(activeHlsHref)}"` : ""} aria-pressed="true">${esc(g.videoWebTheater || "ReKart Client")}</button>
                             <button type="button" class="seg-btn" data-replay-video-variant="native_client" data-replay-video-label="native_client" data-replay-video-src="${esc(activeNativeVideoHref)}" aria-pressed="false">${esc(g.videoNativeClient || "Original Client")}</button>
                           </div>
                         ` : ""}
@@ -6488,7 +6488,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
               key === "chase_far"
                 ? g.videoChampionChase
                 : key === "web_theater"
-                  ? (g.videoWebTheater || "Web Theater")
+                  ? (g.videoWebTheater || "ReKart Client")
                   : key === "native_client"
                     ? (g.videoNativeClient || "Original Client")
                     : g.videoSmart;
