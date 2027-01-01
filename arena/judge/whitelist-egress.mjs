@@ -111,7 +111,14 @@ const ALLOWED_KSVX_CAR_KEYS = new Set([
   "avgSpeedKmh",
   "meta",
   "frames",
+  "frameEvents",
   "debugPrimitives",
+]);
+
+const ALLOWED_KSVX_ACTION_EVENT_KEYS = new Set([
+  "action",
+  "down",
+  "timeMs",
 ]);
 
 const ALLOWED_KSVX_CAR_META_KEYS = new Set([
@@ -125,6 +132,7 @@ const ALLOWED_KSVX_META_KEYS = new Set([
   "draftSteps",
   "boardKey",
   "tasTag",
+  "dualBoostAuto",
 ]);
 
 export const FORBIDDEN_EGRESS_KEY_PATTERNS = Object.freeze([
@@ -261,6 +269,32 @@ export function inspectEgressCandidate(rawResult) {
           }
           if (car && Array.isArray(car.debugPrimitives) && car.debugPrimitives.length > 0) {
             strippedKeys.push(`ksvxDoc.cars[${i}].debugPrimitives`);
+          }
+          if (car && car.frameEvents !== undefined) {
+            if (!Array.isArray(car.frameEvents)) {
+              strippedKeys.push(`ksvxDoc.cars[${i}].frameEvents`);
+            } else {
+              for (let sIdx = 0; sIdx < car.frameEvents.length; sIdx += 1) {
+                const stepEvs = car.frameEvents[sIdx];
+                if (!Array.isArray(stepEvs)) {
+                  strippedKeys.push(`ksvxDoc.cars[${i}].frameEvents[${sIdx}]`);
+                  break;
+                }
+                for (let eIdx = 0; eIdx < stepEvs.length; eIdx += 1) {
+                  const ev = stepEvs[eIdx];
+                  if (!ev || typeof ev !== "object" || Array.isArray(ev)) {
+                    strippedKeys.push(`ksvxDoc.cars[${i}].frameEvents[${sIdx}][${eIdx}]`);
+                    break;
+                  }
+                  collectExtraKeys(
+                    ev,
+                    ALLOWED_KSVX_ACTION_EVENT_KEYS,
+                    `ksvxDoc.cars[${i}].frameEvents[${sIdx}][${eIdx}]`,
+                    strippedKeys
+                  );
+                }
+              }
+            }
           }
         }
       }
@@ -489,6 +523,9 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
     if (rawKsvx.meta.tasTag === "AI" || rawKsvx.meta.tasTag === "TAS") {
       cleanMeta.tasTag = rawKsvx.meta.tasTag;
     }
+    if (typeof rawKsvx.meta.dualBoostAuto === "boolean") {
+      cleanMeta.dualBoostAuto = rawKsvx.meta.dualBoostAuto;
+    }
   }
 
   const cleanCars = doc.cars.map((car, idx) => {
@@ -545,6 +582,20 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
     }
     if (Object.keys(cleanCarMeta).length > 0) {
       cleanCar.meta = cleanCarMeta;
+    }
+    if (Array.isArray(car.frameEvents)) {
+      cleanCar.frameEvents = car.frameEvents.map((stepEvs) =>
+        stepEvs.map((ev) => {
+          const outEv = {
+            action: Number(ev.action),
+            down: Boolean(ev.down),
+          };
+          if (ev.timeMs !== undefined && ev.timeMs !== null) {
+            outEv.timeMs = Number(ev.timeMs) >>> 0;
+          }
+          return outEv;
+        })
+      );
     }
     return cleanCar;
   });

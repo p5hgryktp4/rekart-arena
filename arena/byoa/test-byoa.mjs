@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import zlib from "node:zlib";
 
 import {
   EXPLICIT_DEFERRED_WARP_CONFIG,
@@ -1374,6 +1375,48 @@ function testDecompressedHashingAndZeroKeyConverter() {
   const h1 = hashTrackPhysics({ ktkz: ktkzL1, obs: kobsA });
   const h2 = hashTrackPhysics({ ktkz: ktkzL9, obs: kobsB });
   assert.strictEqual(h1, h2, "Decompressed track physics hash must be invariant to zlib level and JSON key order");
+
+  // 1b. KOBS v1 (JSON) vs KOBS v2 (`KOBS\x02` binary TypedArray container) canonical hash invariance
+  {
+    const f32Positions = new Float32Array([1.5, -2.25, 0.75]);
+    const v1Doc = {
+      trackId: "t0_v2",
+      version: 1,
+      geometries: [{ positions: Array.from(f32Positions), indices: [0, 1, 2], uvs: [0, 0, 1, 1, 0, 1] }],
+      obstacles: [],
+    };
+    const kobsV1 = wrapKobs(v1Doc, 6);
+    const v2JsonBuf = Buffer.from(
+      JSON.stringify({
+        trackId: "t0_v2",
+        version: 1,
+        geometries: [{ positions: { $b: 0 }, indices: { $b: 1 } }],
+        obstacles: [],
+      }),
+      "utf8"
+    );
+    const paddedJsonLen = (4 + v2JsonBuf.length + 3) & ~3;
+    const dirEnd = paddedJsonLen + 4 + 2 * 5;
+    const dataOff = (dirEnd + 7) & ~7;
+    const rawArr0 = Buffer.from(f32Positions.buffer);
+    const rawArr1 = Buffer.from(new Uint32Array([0, 1, 2]).buffer);
+    const v2Payload = Buffer.alloc(dataOff + rawArr0.length + rawArr1.length);
+    v2Payload.writeUInt32LE(v2JsonBuf.length, 0);
+    v2JsonBuf.copy(v2Payload, 4);
+    v2Payload.writeUInt32LE(2, paddedJsonLen);
+    v2Payload[paddedJsonLen + 4] = 0; // Float32Array
+    v2Payload.writeUInt32LE(3, paddedJsonLen + 5);
+    v2Payload[paddedJsonLen + 9] = 2; // Uint32Array
+    v2Payload.writeUInt32LE(3, paddedJsonLen + 10);
+    rawArr0.copy(v2Payload, dataOff);
+    rawArr1.copy(v2Payload, dataOff + rawArr0.length);
+    const kobsV2 = Buffer.concat([Buffer.from("KOBS\x02", "binary"), zlib.deflateSync(v2Payload)]);
+    assert.strictEqual(
+      hashTrackPhysics({ ktkz: ktkzL1, obs: kobsV1 }),
+      hashTrackPhysics({ ktkz: ktkzL9, obs: kobsV2 }),
+      "KOBS v1 JSON and KOBS v2 binary containers must produce identical canonical physics SHA-256"
+    );
+  }
 
   // 1-byte geometry mutation inside raw KTRK must change the hash
   const tamperedRaw = Buffer.from(built.rawKtrk);

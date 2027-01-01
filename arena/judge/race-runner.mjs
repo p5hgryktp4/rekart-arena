@@ -94,6 +94,8 @@ import {
 import {
   KSVX_FRAME_FIELDS,
   KSVX_SCHEMA,
+  KSVX_SCHEMA_V1_1,
+  hasNonTrivialKsvxFrameEvents,
   validateKsvxDoc,
 } from "../../WebClient/public/play/ksvx-codec.js";
 import { unzipSync } from "../../WebClient/public/vendor/fflate.js";
@@ -630,8 +632,10 @@ export function buildKsvxDocFromCarStates({
   carStates = [],
   standings = null,
   stepDtMs = ARENA_STEP_DT_MS,
+  timingMode = "fixed",
   boardKey = "",
   tasTag = null,
+  dualBoostAuto = null,
   standingStart = undefined,
   collisionEvents = 0,
   draftSteps = 0,
@@ -687,6 +691,17 @@ export function buildKsvxDocFromCarStates({
     const srcMasks = hasCoast
       ? (Array.isArray(c.masks) ? c.masks.concat(c.coastMasks || []) : [])
       : c.masks;
+    const expectedStepCount = Math.max(0, srcFrames.length - 1);
+    const srcFrameEvents =
+      Array.isArray(c.frameEvents)
+        ? (hasCoast && Array.isArray(c.coastFrameEvents)
+            ? c.frameEvents.concat(c.coastFrameEvents)
+            : c.frameEvents)
+        : null;
+    const validFrameEvents =
+      Array.isArray(srcFrameEvents) && srcFrameEvents.length === expectedStepCount
+        ? srcFrameEvents
+        : null;
     const prePackedVisualStates =
       Array.isArray(c.webVisualStates) && c.webVisualStates.length === c.frames.length &&
       (!hasCoast || (Array.isArray(c.coastWebVisualStates) && c.coastWebVisualStates.length === c.coastFrames.length))
@@ -809,17 +824,20 @@ export function buildKsvxDocFromCarStates({
       avgSpeedKmh: tuples.length > 0 ? roundNum(speedSum / tuples.length, 2) : 0,
       ...(Object.keys(carMeta).length > 0 ? { meta: carMeta } : {}),
       frames: tuples,
+      ...(validFrameEvents ? { frameEvents: validFrameEvents } : {}),
       debugPrimitives: [],
     };
   });
 
   const cleanStepDtMs = Number.isFinite(Number(stepDtMs)) && Number(stepDtMs) > 0 ? Number(stepDtMs) : ARENA_STEP_DT_MS;
+  const isVariableTiming = timingMode === "variable";
+  const anyCarHasFrameEvents = cars.some((c) => Array.isArray(c.frameEvents));
   const resolvedStandingStart =
     standingStart !== undefined
       ? Boolean(standingStart)
       : engineId === ARENA_ENGINE_IDS.PRIMARY && Boolean(track && track.fromByoaPack);
   const rawDoc = {
-    schema: KSVX_SCHEMA,
+    schema: anyCarHasFrameEvents ? KSVX_SCHEMA_V1_1 : KSVX_SCHEMA,
     replayId: sanitizeKsvxSlug(`${runId}-${trackId}`, "arena-replay"),
     mode: mode === "battle" ? "battle" : "tt",
     source: "recorded",
@@ -828,9 +846,9 @@ export function buildKsvxDocFromCarStates({
     engineSha256: String(engineSha256 || "").trim().toLowerCase(),
     trackId,
     laps,
-    timingMode: "fixed",
-    stepDtMs: cleanStepDtMs,
-    sampleRateHz: roundNum(1000 / cleanStepDtMs, 4),
+    timingMode: isVariableTiming ? "variable" : "fixed",
+    stepDtMs: isVariableTiming ? null : cleanStepDtMs,
+    sampleRateHz: isVariableTiming ? null : roundNum(1000 / cleanStepDtMs, 4),
     durationMs: Math.max(1, Math.round(durationMs)),
     coordinateSpace,
     coordinateFrame,
@@ -843,6 +861,7 @@ export function buildKsvxDocFromCarStates({
       draftSteps: Math.max(0, Math.trunc(Number(draftSteps) || 0)),
       ...(boardKey ? { boardKey: String(boardKey).slice(0, 64) } : {}),
       ...(tasTag === "AI" || tasTag === "TAS" ? { tasTag } : {}),
+      ...(typeof dualBoostAuto === "boolean" ? { dualBoostAuto } : {}),
     },
   };
 
@@ -2827,6 +2846,8 @@ export async function runTasReplayTrack({
         ? [packCarVisualStateWord(attemptRawSnapshot, initialNormalized, false)]
         : null;
       const attemptMasks = recordFrames ? [0] : null;
+      const attemptFrameEvents = exportKsvx ? [] : null;
+      let sawExplicitActionEvents = false;
       const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
       let sv = 0;
       let lastPos = initialNormalized.position.slice();
@@ -2856,9 +2877,17 @@ export async function runTasReplayTrack({
             abortReason = "TAS_ACTION_EVENTS_EXCEEDED";
             break;
           }
+          sawExplicitActionEvents = true;
+          const recordedStepEvents = attemptFrameEvents ? new Array(st.actionEvents.length) : null;
           for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
             const ev = st.actionEvents[eIdx];
             const d = Boolean(ev.down);
+            if (recordedStepEvents) {
+              recordedStepEvents[eIdx] =
+                ev.timeMs !== undefined && ev.timeMs !== null
+                  ? { action: ev.action, down: d, timeMs: Number(ev.timeMs) >>> 0 }
+                  : { action: ev.action, down: d };
+            }
             switch (ev.action) {
               case 0: ks.left = d; sv = d ? 1 : (ks.right ? -1 : 0); break;
               case 1: ks.right = d; sv = d ? -1 : (ks.left ? 1 : 0); break;
@@ -2870,12 +2899,43 @@ export async function runTasReplayTrack({
               default: break;
             }
           }
+          if (attemptFrameEvents) {
+            attemptFrameEvents.push(recordedStepEvents);
+          }
           const stepSteer = hasMirrorX ? -sv : sv;
           nextFrame = engine.step(dt, mask, {
             actionEvents: st.actionEvents,
             steer: stepSteer,
           });
         } else {
+          if (attemptFrameEvents) {
+            const synthEdges = [];
+            const want = {
+              0: Boolean(mask & ARENA_CONTROL_BITS.LEFT),
+              1: Boolean(mask & ARENA_CONTROL_BITS.RIGHT),
+              2: Boolean(mask & ARENA_CONTROL_BITS.UP),
+              3: Boolean(mask & ARENA_CONTROL_BITS.DOWN),
+              4: Boolean(mask & ARENA_CONTROL_BITS.SHIFT),
+              5: Boolean(mask & ARENA_CONTROL_BITS.CTRL),
+              8: Boolean(mask & ARENA_CONTROL_BITS.EXCEED_X),
+            };
+            const cur = { 0: ks.left, 1: ks.right, 2: ks.up, 3: ks.down, 4: ks.shift, 5: ks.ctrl, 8: ks.exceed };
+            for (const aid of [4, 0, 1, 2, 3, 5, 8]) {
+              if (cur[aid] && !want[aid]) synthEdges.push({ action: aid, down: false });
+            }
+            for (const aid of [0, 1, 2, 3, 4, 5, 8]) {
+              if (!cur[aid] && want[aid]) synthEdges.push({ action: aid, down: true });
+            }
+            ks.left = want[0];
+            ks.right = want[1];
+            ks.up = want[2];
+            ks.down = want[3];
+            ks.shift = want[4];
+            ks.ctrl = want[5];
+            ks.exceed = want[8];
+            sv = ks.left === ks.right ? 0 : (ks.left ? 1 : -1);
+            attemptFrameEvents.push(synthEdges);
+          }
           nextFrame = engine.step(dt, mask);
         }
         simMs += dt;
@@ -2913,10 +2973,22 @@ export async function runTasReplayTrack({
         }
       }
 
+      const endHeldActions = [];
+      if (ks.shift) endHeldActions.push(4);
+      if (ks.left) endHeldActions.push(0);
+      if (ks.right) endHeldActions.push(1);
+      if (ks.up) endHeldActions.push(2);
+      if (ks.down) endHeldActions.push(3);
+      if (ks.ctrl) endHeldActions.push(5);
+      if (ks.exceed) endHeldActions.push(8);
+
       return {
         frames: attemptFrames,
         webVisualStates: attemptVisualStates,
         masks: attemptMasks,
+        frameEvents: attemptFrameEvents,
+        sawExplicitActionEvents,
+        endHeldActions,
         distanceMeters: distM,
         simTimeMs: simMs,
         finished: fin,
@@ -2973,6 +3045,9 @@ export async function runTasReplayTrack({
       frames,
       webVisualStates,
       masks,
+      frameEvents,
+      sawExplicitActionEvents,
+      endHeldActions,
       distanceMeters,
       simTimeMs,
       finished,
@@ -3023,15 +3098,43 @@ export async function runTasReplayTrack({
 
     let ksvxDoc = null;
     if (exportKsvx && frames && frames.length >= 2) {
-      const tasCoast = finished && Number(finishTimeMs) > 0 && Number(postFinishCoastMs) > 0
+      const rawCoastMs = Math.max(0, Math.trunc(Number(postFinishCoastMs) || 0));
+      const alignedCoastMs =
+        timeline && timeline.timingMode === "variable"
+          ? rawCoastMs
+          : (initStepDtMs > 1 && rawCoastMs >= initStepDtMs
+              ? Math.floor(rawCoastMs / initStepDtMs) * initStepDtMs
+              : rawCoastMs);
+      const tasCoast = finished && Number(finishTimeMs) > 0 && alignedCoastMs > 0
         ? recordPostFinishCoastSteps({
             engine,
             startSimTimeMs: finishTimeMs,
             stepDtMs: initStepDtMs,
-            coastDurationMs: postFinishCoastMs,
+            coastDurationMs: alignedCoastMs,
             includeMpFields: false,
           })
         : { coastFrames: [], coastWebVisualStates: [], coastMasks: [] };
+      const keepFrameEvents = Boolean(
+        sawExplicitActionEvents &&
+        Array.isArray(frameEvents) &&
+        Array.isArray(masks) &&
+        frameEvents.length === masks.length - 1 &&
+        hasNonTrivialKsvxFrameEvents(frameEvents, masks.slice(1))
+      );
+      let coastFrameEvents = null;
+      if (keepFrameEvents && tasCoast.coastFrames.length > 0) {
+        const releaseAtCoastStart = (endHeldActions || []).map((aid) => ({
+          action: aid,
+          down: false,
+        }));
+        coastFrameEvents = Array.from({ length: tasCoast.coastFrames.length }, (_, cIdx) =>
+          cIdx === 0 ? releaseAtCoastStart : []
+        );
+      }
+      const effectiveDualBoostAuto =
+        typeof dualBoostAuto === "boolean"
+          ? dualBoostAuto
+          : (typeof racer.dualBoostAuto === "boolean" ? racer.dualBoostAuto : null);
       ksvxDoc = buildKsvxDocFromCarStates({
         runId,
         mode: "tt",
@@ -3053,14 +3156,18 @@ export async function runTasReplayTrack({
             frames,
             webVisualStates,
             masks,
+            ...(keepFrameEvents ? { frameEvents } : {}),
             coastFrames: tasCoast.coastFrames,
             coastWebVisualStates: tasCoast.coastWebVisualStates,
             coastMasks: tasCoast.coastMasks,
+            ...(coastFrameEvents ? { coastFrameEvents } : {}),
           },
         ],
         stepDtMs: initStepDtMs,
+        timingMode: timeline && timeline.timingMode === "variable" ? "variable" : "fixed",
         boardKey,
         tasTag: "TAS",
+        dualBoostAuto: effectiveDualBoostAuto,
         standingStart: effectiveTasStandingStart,
       });
     }

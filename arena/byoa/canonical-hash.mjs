@@ -21,6 +21,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import zlib from "node:zlib";
 
+import { parseObsz } from "../../WebClient/public/engine/rekart-phys-obstacles.js";
+
 export const CANONICAL_HASH_SCHEMA = "rekart-arena-canonical-hash/v1";
 export const KART_PHYSICS_SCHEMA = "rekart-arena-kart-physics/v1";
 export const TRACK_PHYSICS_SCHEMA = "rekart-arena-track-physics/v2";
@@ -581,18 +583,17 @@ export function extractCanonicalTrackBinary(name, rawData) {
   }
   if (
     name === "obs" &&
-    buf.byteLength >= 4 &&
+    buf.byteLength >= 5 &&
     buf[0] === 0x4b &&
     buf[1] === 0x4f &&
     buf[2] === 0x42 &&
     buf[3] === 0x53
   ) {
     try {
-      const inflated = zlib.inflateSync(buf.subarray(4));
-      const parsed = JSON.parse(inflated.toString("utf8"));
+      const parsed = parseObsz(buf);
       return Buffer.from(canonicalStringify(extractPhysicsTrackObs(parsed)), "utf8");
     } catch {
-      // Corrupted or non-JSON payload: domain-separate so it can never match valid canonical KOBS
+      // Corrupted or non-KOBS payload: domain-separate so it can never match valid canonical KOBS
     }
     return Buffer.concat([Buffer.from("KOBS_RAW_FALLBACK:", "ascii"), buf]);
   }

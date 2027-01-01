@@ -28,6 +28,7 @@ import {
   buildTrackSidecar,
   trackSceneTransform,
 } from "../../WebClient/public/engine/rekart-phys-track.js";
+import { parseObsz } from "../../WebClient/public/engine/rekart-phys-obstacles.js";
 import {
   nativeStartPoseFromTrackStart,
   startPoseFromTrackStart,
@@ -454,17 +455,7 @@ function readObszJsonIfExists(obsPath) {
   if (!st || !st.isFile()) return null;
   try {
     const buf = fs.readFileSync(obsPath);
-    if (
-      buf.byteLength < 5 ||
-      buf[0] !== 0x4b ||
-      buf[1] !== 0x4f ||
-      buf[2] !== 0x42 ||
-      buf[3] !== 0x53
-    ) {
-      return null;
-    }
-    const inflated = zlib.inflateSync(buf.subarray(4));
-    return JSON.parse(inflated.toString("utf8"));
+    return parseObsz(buf);
   } catch {
     return null;
   }

@@ -435,6 +435,16 @@ export async function rolloutEngineFromKsvx({
     Number.isInteger(kart.speedSlotCapacity) && kart.speedSlotCapacity >= 1
       ? kart.speedSlotCapacity
       : 2;
+  const explicitDualBoostAuto =
+    referenceCar.meta && typeof referenceCar.meta.dualBoostAuto === "boolean"
+      ? referenceCar.meta.dualBoostAuto
+      : (referenceDoc.meta && typeof referenceDoc.meta.dualBoostAuto === "boolean"
+          ? referenceDoc.meta.dualBoostAuto
+          : null);
+  const effectiveKartRuntime =
+    typeof explicitDualBoostAuto === "boolean"
+      ? { ...(kart.runtime || {}), dualBoosterSetAutoOption: explicitDualBoostAuto }
+      : kart.runtime;
 
   let engineSha256 = "";
   let resolvedEngineId = engineId;
@@ -462,7 +472,7 @@ export async function rolloutEngineFromKsvx({
           ...(Number.isInteger(kart.itemId) ? { itemId: kart.itemId } : {}),
           speedSlotCapacity: slotCapacity,
           core: kart.core,
-          runtime: kart.runtime,
+          runtime: effectiveKartRuntime,
           geometry: kart.geometry || { halfWidth: 0.754264, halfLength: 1.095991 },
         },
         track: {
@@ -582,6 +592,9 @@ export async function rolloutEngineFromKsvx({
 
     // `rekart_phys` steps in integer ms; accumulate sub-ms remainders so arbitrary
     // frequencies (e.g. 60 Hz = 16.6667 ms or variable-dt logs) stay time-locked without drift.
+    const hasMirrorX = Boolean(track.transform && track.transform.mirrorX);
+    const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
+    let sv = 0;
     let subMsRemainder = 0;
     const tStart = performance.now();
     for (let i = 0; i < timeline.steps.length; i += 1) {
@@ -597,9 +610,37 @@ export async function rolloutEngineFromKsvx({
         if (intDt >= 1) {
           const stepMask = st.mask7Bit;
           const hasStepEvents = Array.isArray(st.actionEvents);
-          nextFrame = hasStepEvents
-            ? engine.step(intDt, stepMask, { actionEvents: st.actionEvents })
-            : engine.step(intDt, stepMask);
+          if (hasStepEvents) {
+            for (let eIdx = 0; eIdx < st.actionEvents.length; eIdx += 1) {
+              const ev = st.actionEvents[eIdx];
+              const d = Boolean(ev.down);
+              switch (ev.action) {
+                case 0: ks.left = d; sv = d ? 1 : (ks.right ? -1 : 0); break;
+                case 1: ks.right = d; sv = d ? -1 : (ks.left ? 1 : 0); break;
+                case 2: ks.up = d; break;
+                case 3: ks.down = d; break;
+                case 4: ks.shift = d; break;
+                case 5: ks.ctrl = d; break;
+                case 8: ks.exceed = d; break;
+                default: break;
+              }
+            }
+            const stepSteer = hasMirrorX ? -sv : sv;
+            nextFrame = engine.step(intDt, stepMask, {
+              actionEvents: st.actionEvents,
+              steer: stepSteer,
+            });
+          } else {
+            ks.left = Boolean(stepMask & KSVX_CONTROL_BITS.LEFT);
+            ks.right = Boolean(stepMask & KSVX_CONTROL_BITS.RIGHT);
+            ks.up = Boolean(stepMask & KSVX_CONTROL_BITS.UP);
+            ks.down = Boolean(stepMask & KSVX_CONTROL_BITS.DOWN);
+            ks.shift = Boolean(stepMask & KSVX_CONTROL_BITS.SHIFT);
+            ks.ctrl = Boolean(stepMask & KSVX_CONTROL_BITS.CTRL);
+            ks.exceed = Boolean(stepMask & KSVX_CONTROL_BITS.EXCEED_X);
+            sv = ks.left === ks.right ? 0 : (ks.left ? 1 : -1);
+            nextFrame = engine.step(intDt, stepMask);
+          }
         }
       } else {
         nextFrame = engine.step(st.dtMs, st.mask7Bit);

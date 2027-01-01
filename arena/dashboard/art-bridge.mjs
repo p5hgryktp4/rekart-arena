@@ -22,7 +22,8 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 import { trackSceneTransform } from "../../WebClient/public/engine/rekart-phys-track.js";
-import { extractCanonicalTrackBinary } from "../byoa/canonical-hash.mjs";
+import { parseObsz } from "../../WebClient/public/engine/rekart-phys-obstacles.js";
+import { canonicalizeValue, extractCanonicalTrackBinary } from "../byoa/canonical-hash.mjs";
 import {
   IDENT_MAT4,
   SceneGraphReader,
@@ -1138,9 +1139,8 @@ export function readTrackSidecarsForReplay(optsOrTrackId, maybePackDir = null, m
   if (obsPath && safeStat(obsPath)?.isFile()) {
     try {
       const buf = fs.readFileSync(obsPath);
-      if (buf.byteLength > 4) {
-        const inflated = zlib.inflateSync(buf.subarray(4));
-        obs = JSON.parse(inflated.toString("utf8"));
+      if (buf.byteLength >= 5) {
+        obs = canonicalizeValue(parseObsz(buf));
       }
     } catch {
       obs = null;

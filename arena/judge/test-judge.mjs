@@ -30,6 +30,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 import {
   ARENA_ENGINE_IDS,
@@ -7661,7 +7662,259 @@ export function sample(frame, queries) {
     }
   }
   console.log(
-    "  [27/27] PASS Lossless IEEE-754 .ksvx quaternion export (0-ULP KXB1 round-trip) & TAS slope pre-GO T* auto-probing (3000/7000/5432ms)"
+    "  [27/28] PASS Lossless IEEE-754 .ksvx quaternion export (0-ULP KXB1 round-trip) & TAS slope pre-GO T* auto-probing (3000/7000/5432ms)"
+  );
+
+  // -------------------------------------------------------------------------
+  // [28/28] Judge TAS public .ksvx preserves ksvx/v1.1 non-trivial `frameEvents`
+  //         (intra-step pulses, L+R steer overlap, coast key-release, & anti-exfil)
+  // -------------------------------------------------------------------------
+  {
+    const { validateTasReplayBytes } = await import("../cli/submission-spec.mjs");
+    const { rolloutEngineFromKsvx } = await import("../verify-physics/compare-ksvx.mjs");
+    const tasFinishTrack = buildSyntheticArenaTrack({
+      trackId: "verify_tas_frame_events_lab",
+      minX: 0,
+      maxX: 1200,
+      minY: 0,
+      maxY: 1200,
+      targetDistanceMeters: 80,
+    });
+
+    // Build a 240-step (3.84s @ 16ms) TAS timeline that crosses the 160m finish line
+    // (triggering post-finish coast frames while keys are still held!) AND embeds:
+    //   - overlapping LEFT + RIGHT hold where latest key-down determines steer (+1 vs -1)
+    //   - intra-frame UP release+press pulse ([2:false, 2:true]) with unchanged end-of-frame mask
+    //   - intra-frame SHIFT+LEFT drift tap & CTRL tap
+    const nonTrivialSteps = [];
+    let heldMask = 0;
+    const setBit = (bit, on) => {
+      if (on) heldMask |= bit;
+      else heldMask &= ~bit;
+    };
+    for (let i = 0; i < 240; i += 1) {
+      const actionEvents = [];
+      if (i === 0) {
+        actionEvents.push({ action: 2, down: true }); // UP down
+        setBit(1, true);
+      } else if (i === 20) {
+        // Press RIGHT then LEFT in the same frame -> both held (mask has 4|8=12), LEFT wins!
+        // Stripping frameEvents loses key-down order on overlapping L+R hold and diverges >50m.
+        actionEvents.push({ action: 1, down: true }, { action: 0, down: true });
+        setBit(8, true);
+        setBit(4, true);
+      } else if (i === 40) {
+        // Add SHIFT drift tap while L+R overlap stays held
+        actionEvents.push({ action: 4, down: true });
+        setBit(16, true);
+      } else if (i === 52) {
+        // Release SHIFT, RIGHT, & LEFT, keep UP, plus intra-frame UP release+press pulse
+        actionEvents.push(
+          { action: 4, down: false },
+          { action: 1, down: false },
+          { action: 0, down: false },
+          { action: 2, down: false },
+          { action: 2, down: true }
+        );
+        setBit(16, false);
+        setBit(8, false);
+        setBit(4, false);
+      }
+      nonTrivialSteps.push({
+        dtMs: 16,
+        mask7Bit: heldMask,
+        actionEvents,
+      });
+    }
+
+    const tasRes = await runTasReplayTrack({
+      runId: "tas_fe_roundtrip",
+      track: tasFinishTrack,
+      racer: { racerId: "tas_fe_bot", teamId: "tas_fe_team", kartId: "demo_kart", dualBoostAuto: false },
+      timeline: { stepDtMs: 16, timingMode: "fixed", steps: nonTrivialSteps },
+      dualBoostAuto: false,
+      exportKsv: true,
+      exportKsvx: true,
+    });
+    assert.strictEqual(tasRes.finished, true, "tas_frame_events_lab TAS run must finish");
+    assert.ok(tasRes.ksvxDoc, "exportKsvx:true must produce sanitized ksvxDoc");
+    assert.strictEqual(tasRes.ksvxDoc.schema, "ksvx/v1.1", "non-trivial TAS frameEvents must emit ksvx/v1.1");
+    assert.strictEqual(tasRes.ksvxDoc.meta.dualBoostAuto, false, "explicit dualBoostAuto=false must persist in ksvxDoc.meta");
+    const exportedCar = tasRes.ksvxDoc.cars[0];
+    assert.ok(Array.isArray(exportedCar.frameEvents), "exported car must carry frameEvents");
+    assert.strictEqual(
+      exportedCar.frameEvents.length,
+      exportedCar.frames.length - 1,
+      "exported car.frameEvents must cover race steps + post-finish coast steps"
+    );
+    assert.ok(
+      exportedCar.frames.length - 1 > tasRes.stepsExecuted,
+      "test must exercise post-finish coast steps appended after finish line"
+    );
+    // First post-finish coast step must explicitly release held UP (action 2)
+    assert.deepStrictEqual(
+      exportedCar.frameEvents[tasRes.stepsExecuted],
+      [{ action: 2, down: false }],
+      "first post-finish coast frameEvents entry must release held keys"
+    );
+
+    // Must pass strict TEE egress whitelist + container artifact framing round-trip
+    const fullEgress = whitelistEgress(
+      {
+        runId: "tas_fe_roundtrip",
+        engineId: "rekart_phys",
+        engineSha256: tasRes.engineSha256,
+        leaderboardId: "rekart_phys:single_tt",
+        finishTimesMs: { verify_tas_frame_events_lab: tasRes.finishTimeMs },
+        standings: [
+          {
+            rank: 1,
+            racerId: "tas_fe_bot",
+            teamId: "tas_fe_team",
+            slotIndex: 0,
+            finishTimeMs: tasRes.finishTimeMs,
+            dnf: false,
+            lapsCompleted: 1,
+            distanceMeters: tasRes.distanceMeters,
+          },
+        ],
+        ratingDeltas: [],
+        ksvBytes: tasRes.ksvBytes,
+        ksvxDoc: tasRes.ksvxDoc,
+        tasClassification: { isTas: true, tag: "TAS", confidence: "declared", reasons: ["DECLARED_TAS"] },
+      },
+      { strictReject: true }
+    );
+    assert.strictEqual(fullEgress.ksvxDoc.schema, "ksvx/v1.1");
+
+    const packedArtifacts = packJudgeTrackReplays([
+      {
+        trackId: "verify_tas_frame_events_lab",
+        finishTimeMs: tasRes.finishTimeMs,
+        ksvxDoc: fullEgress.ksvxDoc,
+        ksvBytes: fullEgress.ksvBytes,
+      },
+    ]);
+    const feNonce = "f1e2d3c4b5a697880123456789abcdef";
+    const parsedArtifacts = parseReplayArtifactFrame(
+      formatReplayArtifactFrame(packedArtifacts, feNonce),
+      feNonce,
+      { expectedTrackIds: new Set(["verify_tas_frame_events_lab"]) }
+    );
+    const publicKsvxBytes = zlib.gunzipSync(Buffer.from(parsedArtifacts[0].ksvxGzipBase64, "base64"));
+    const publicValidated = validateTasReplayBytes(new Uint8Array(publicKsvxBytes), {
+      relPath: "verify_tas_frame_events_lab.ksvx",
+      expectedTrackId: "verify_tas_frame_events_lab",
+    });
+    assert.strictEqual(publicValidated.ok, true);
+    assert.strictEqual(publicValidated.dualBoostAuto, false);
+    assert.strictEqual(publicValidated.timingSummary.hasActionEvents, true);
+    assert.strictEqual(
+      publicValidated.timingSummary.timingMode,
+      "fixed",
+      "16ms TAS with post-finish coast must preserve fixed 16ms grid without trailing 8ms remainder"
+    );
+    assert.strictEqual(publicValidated.timingSummary.stepDtMs, 16);
+    assert.ok(
+      Math.abs(exportedCar.frames[tasRes.stepsExecuted][3]) < 1.0,
+      "car must stay grounded on z=0 plane throughout race"
+    );
+
+    // Re-running the Judge-published public .ksvx (only up to race finish, plus full compare-ksvx rollout
+    // across race + coast frames) must match 0-ULP / 0 ms!
+    const raceOnlySteps = publicValidated.timeline.steps.slice(0, tasRes.stepsExecuted);
+    const replayedJudge = await runTasReplayTrack({
+      runId: "tas_fe_roundtrip",
+      track: tasFinishTrack,
+      racer: {
+        racerId: "tas_fe_bot",
+        teamId: "tas_fe_team",
+        kartId: "demo_kart",
+        dualBoostAuto: publicValidated.dualBoostAuto,
+      },
+      timeline: { ...publicValidated.timeline, steps: raceOnlySteps },
+      dualBoostAuto: publicValidated.dualBoostAuto,
+      exportKsv: false,
+      exportKsvx: true,
+    });
+    assert.strictEqual(replayedJudge.finished, true);
+    assert.strictEqual(replayedJudge.finishTimeMs, tasRes.finishTimeMs);
+    assert.deepStrictEqual(
+      replayedJudge.ksvxDoc.cars[0].frames,
+      exportedCar.frames,
+      "Public Judge .ksvx must reproduce 0-ULP identical race + coast trajectory when replayed"
+    );
+
+    const cmpRollout = await rolloutEngineFromKsvx({
+      engineId: "rekart_phys",
+      referenceDoc: fullEgress.ksvxDoc,
+      referenceCar: fullEgress.ksvxDoc.cars[0],
+    });
+    for (let fIdx = 0; fIdx < exportedCar.frames.length; fIdx += 1) {
+      const rf = exportedCar.frames[fIdx];
+      const cf = cmpRollout.car.frames[fIdx];
+      const dp = Math.hypot(rf[1] - cf[1], rf[2] - cf[2], rf[3] - cf[3]);
+      assert.ok(dp <= 2e-5, `compare-ksvx rollout frame[${fIdx}] (coast included) pos delta ${dp} > 2e-5m`);
+    }
+
+    // Control check: stripping frameEvents from the same doc MUST diverge on L+R overlap!
+    const strippedDoc = {
+      ...fullEgress.ksvxDoc,
+      schema: "ksvx/v1.0",
+      cars: [{ ...exportedCar, frameEvents: undefined }],
+    };
+    delete strippedDoc.cars[0].frameEvents;
+    const strippedRollout = await rolloutEngineFromKsvx({
+      engineId: "rekart_phys",
+      referenceDoc: strippedDoc,
+      referenceCar: strippedDoc.cars[0],
+    });
+    const fEnd = tasRes.stepsExecuted;
+    const strippedErr = Math.hypot(
+      exportedCar.frames[fEnd][1] - strippedRollout.car.frames[fEnd][1],
+      exportedCar.frames[fEnd][2] - strippedRollout.car.frames[fEnd][2]
+    );
+    assert.ok(
+      strippedErr > 0.5,
+      `Control check failed: stripping frameEvents should diverge by >0.5m (got ${strippedErr.toFixed(4)}m)`
+    );
+
+    // Anti-exfiltration: smuggled keys inside frameEvents[i][j] must be blocked in strictReject mode
+    const smuggledDoc = {
+      ...fullEgress.ksvxDoc,
+      cars: [
+        {
+          ...exportedCar,
+          frameEvents: exportedCar.frameEvents.map((evs, idx) =>
+            idx === 0 ? [{ action: 2, down: true, secretTensor: "leak" }] : evs
+          ),
+        },
+      ],
+    };
+    assert.throws(
+      () => whitelistEgress({ ...fullEgress, ksvxDoc: smuggledDoc }, { strictReject: true }),
+      /blocked non-whitelisted egress keys/
+    );
+    const cleanedSmuggled = sanitizeKsvxEgressDoc(smuggledDoc);
+    assert.deepStrictEqual(cleanedSmuggled.cars[0].frameEvents[0], [{ action: 2, down: true }]);
+
+    // Selective persistence: trivial mask-only TAS continues to emit ksvx/v1.0 without frameEvents
+    const trivialRes = await runTasReplayTrack({
+      runId: "tas_trivial_v10",
+      track: tasFinishTrack,
+      racer: { racerId: "tas_triv", teamId: "tas_triv", kartId: "demo_kart" },
+      timeline: {
+        stepDtMs: 16,
+        steps: Array.from({ length: 40 }, () => ({ dtMs: 16, mask7Bit: 1 })),
+      },
+      exportKsv: false,
+      exportKsvx: true,
+    });
+    assert.strictEqual(trivialRes.ksvxDoc.schema, "ksvx/v1.0");
+    assert.strictEqual(trivialRes.ksvxDoc.cars[0].frameEvents, undefined);
+  }
+  console.log(
+    "  [28/28] PASS Judge TAS public .ksvx ksvx/v1.1 frameEvents & dualBoostAuto round-trip (race + coast 0-ULP, strict anti-exfiltration)"
   );
 }
 
