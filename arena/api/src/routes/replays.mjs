@@ -1950,8 +1950,31 @@ export async function handleReplayRoutes(reqCtx) {
     const cleanSummary =
       body.summary && typeof body.summary === "object" && !Array.isArray(body.summary)
         ? {
+            ...(body.summary.mode === "ksvx_live_ta" || body.summary.mode === "ksv_replay"
+              ? { mode: body.summary.mode }
+              : {}),
             ...(Number.isFinite(Number(body.summary.durationMs))
               ? { durationMs: Math.round(Number(body.summary.durationMs)) }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.clientFinishTimeMs))
+              ? { clientFinishTimeMs: Math.round(Number(body.summary.clientFinishTimeMs)) }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.expectedClientFinishTimeMs))
+              ? { expectedClientFinishTimeMs: Math.round(Number(body.summary.expectedClientFinishTimeMs)) }
+              : {}),
+            ...(body.summary.finishDeltaMs !== null &&
+            body.summary.finishDeltaMs !== undefined &&
+            Number.isFinite(Number(body.summary.finishDeltaMs))
+              ? { finishDeltaMs: Math.round(Number(body.summary.finishDeltaMs)) }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.serverFinishTimeMs)) && Number(body.summary.serverFinishTimeMs) > 0
+              ? { serverFinishTimeMs: Math.round(Number(body.summary.serverFinishTimeMs)) }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.maxCheckpointDistM)) && Number(body.summary.maxCheckpointDistM) >= 0
+              ? { maxCheckpointDistM: Math.round(Number(body.summary.maxCheckpointDistM) * 100000) / 100000 }
+              : {}),
+            ...(Number.isFinite(Number(body.summary.preGoSettleMs)) && Number(body.summary.preGoSettleMs) > 0
+              ? { preGoSettleMs: Math.round(Number(body.summary.preGoSettleMs)) }
               : {}),
             ...(Number.isFinite(Number(body.summary.racerCount))
               ? { racerCount: Math.trunc(Number(body.summary.racerCount)) }
@@ -1962,6 +1985,7 @@ export async function handleReplayRoutes(reqCtx) {
             ...(Number.isFinite(Number(body.summary.writtenFrames))
               ? { writtenFrames: Math.trunc(Number(body.summary.writtenFrames)) }
               : {}),
+            ...(typeof body.summary.hasAudio === "boolean" ? { hasAudio: body.summary.hasAudio } : {}),
           }
         : null;
     const errText = body.passed ? null : String(body.reason || body.error || "Native playback check failed").slice(0, 300);

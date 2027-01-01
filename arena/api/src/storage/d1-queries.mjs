@@ -1258,9 +1258,10 @@ export async function listNativeVerificationCandidatesD1(
   const [rplRes, singleLbRes] = await db.batch([
     db.prepare(
       `SELECT replay_id, submission_id, board, track_id, team, kart_id, tas_tag,
-              finish_time_ms, duration_ms, status, enqueued_at_ms, meta_json
+              finish_time_ms, duration_ms, status, enqueued_at_ms,
+              (ksv_asset_json IS NOT NULL) AS has_ksv, meta_json
        FROM replays
-       WHERE ksv_asset_json IS NOT NULL
+       WHERE ksvx_asset_json IS NOT NULL
          AND board NOT LIKE 'battle_%'
          AND COALESCE(json_extract(meta_json, '$.nativeVerified'), 0) != 1
          AND json_extract(meta_json, '$.nativeVerifyError') IS NULL
@@ -1314,7 +1315,8 @@ export async function listNativeVerificationCandidatesD1(
       tasTag: normalizeTas(r.tas_tag),
       finishTimeMs: Number.isFinite(Number(r.finish_time_ms)) ? Number(r.finish_time_ms) : null,
       durationMs: Number.isFinite(Number(r.duration_ms)) ? Number(r.duration_ms) : null,
-      ksvUrl: `/v1/replays/${encodeURIComponent(rid)}/ksv`,
+      ksvxUrl: `/v1/replays/${encodeURIComponent(rid)}/ksvx`,
+      ...(Number(r.has_ksv) ? { ksvUrl: `/v1/replays/${encodeURIComponent(rid)}/ksv` } : {}),
       shouldRecordVideo: false,
       videoPolicyReason: isDirectSinglePb
         ? "single_tt_pb"

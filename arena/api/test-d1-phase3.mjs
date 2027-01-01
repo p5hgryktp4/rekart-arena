@@ -1719,6 +1719,7 @@ export async function runD1Phase3Tests({ silent = false } = {}) {
       assert.ok(abyssCand, "Unverified abyss_R01 replay must appear in native-candidates");
       assert.equal(abyssCand.shouldRecordVideo, true);
       assert.equal(abyssCand.videoPolicyReason, "single_tt_pb");
+      assert.equal(abyssCand.ksvxUrl, "/v1/replays/rpl_20270101_3a7dd4535a63f7f0_abyss_R01/ksvx");
 
       const fakeMp4 = Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex");
       const fakeMp4Sha = crypto.createHash("sha256").update(fakeMp4).digest("hex");

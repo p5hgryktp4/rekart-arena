@@ -1093,7 +1093,12 @@ export async function finalizeJudgeSubmissionResult({
     effectivePhase === "phase1_live" &&
     TIME_TRIAL_BOARD_IDS.has(meta.board) &&
     Array.isArray(body.replayArtifacts) &&
-    body.replayArtifacts.some((a) => a && a.ksvSha256 !== null && Number(a.ksvBytes || 0) > 0) &&
+    body.replayArtifacts.some(
+      (a) =>
+        a &&
+        ((a.ksvxSha256 !== null && a.ksvxSha256 !== undefined && Number(a.ksvxBytes || 0) > 0) ||
+          (a.ksvSha256 !== null && a.ksvSha256 !== undefined && Number(a.ksvBytes || 0) > 0))
+    ) &&
     Boolean(
       (meta.board === "single_tt" && leaderboardUpdate && leaderboardUpdate.updated) ||
         syncedHighlights.length > 0
