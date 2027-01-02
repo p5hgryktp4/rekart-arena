@@ -1683,7 +1683,9 @@ export async function queryPublicReplaysD1(
   } = {}
 ) {
   const cleanSubId = String(submissionId || "").trim();
-  const clauses = [cleanSubId ? "status IN ('ready', 'staged', 'replay_only')" : "status = 'ready'"];
+  const clauses = [
+    cleanSubId ? "status IN ('ready', 'staged', 'replay_only', 'render_failed')" : "status = 'ready'",
+  ];
   const binds = [];
   if (cleanSubId) {
     binds.push(cleanSubId);

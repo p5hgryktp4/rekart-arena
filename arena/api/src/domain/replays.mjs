@@ -324,27 +324,31 @@ export async function loadReplayIndex(store) {
 
 export function buildPublicReplayView(rec, env) {
   if (!rec || typeof rec !== "object") return null;
-  const videoUrl =
-    rec.externalVideoUrl ||
-    (rec.videoAsset
-      ? resolvePublicReplayAssetUrl(env, rec.replayId, "video", rec.videoAsset.r2Key, rec.videoAsset.storageBackend)
-      : null);
-  const posterUrl =
-    rec.externalPosterUrl ||
-    (rec.posterAsset
-      ? resolvePublicReplayAssetUrl(env, rec.replayId, "poster", rec.posterAsset.r2Key, rec.posterAsset.storageBackend)
-      : null);
-  const posterWebpUrl =
-    rec.externalPosterWebpUrl ||
-    (rec.posterWebpAsset
-      ? resolvePublicReplayAssetUrl(
-          env,
-          rec.replayId,
-          "poster.webp",
-          rec.posterWebpAsset.r2Key,
-          rec.posterWebpAsset.storageBackend,
-        )
-      : null);
+  const isWebMediaPublished = !rec.status || rec.status === "ready";
+  const videoUrl = isWebMediaPublished
+    ? rec.externalVideoUrl ||
+      (rec.videoAsset
+        ? resolvePublicReplayAssetUrl(env, rec.replayId, "video", rec.videoAsset.r2Key, rec.videoAsset.storageBackend)
+        : null)
+    : null;
+  const posterUrl = isWebMediaPublished
+    ? rec.externalPosterUrl ||
+      (rec.posterAsset
+        ? resolvePublicReplayAssetUrl(env, rec.replayId, "poster", rec.posterAsset.r2Key, rec.posterAsset.storageBackend)
+        : null)
+    : null;
+  const posterWebpUrl = isWebMediaPublished
+    ? rec.externalPosterWebpUrl ||
+      (rec.posterWebpAsset
+        ? resolvePublicReplayAssetUrl(
+            env,
+            rec.replayId,
+            "poster.webp",
+            rec.posterWebpAsset.r2Key,
+            rec.posterWebpAsset.storageBackend,
+          )
+        : null)
+    : null;
   const ksvxUrl =
     rec.externalKsvxUrl ||
     (rec.ksvxAsset
@@ -355,17 +359,18 @@ export function buildPublicReplayView(rec, env) {
     (rec.ksvAsset
       ? resolvePublicReplayAssetUrl(env, rec.replayId, "ksv", rec.ksvAsset.r2Key, rec.ksvAsset.storageBackend)
       : null);
-  const videoChaseUrl =
-    rec.externalVideoChaseUrl ||
-    (rec.videoChaseAsset
-      ? resolvePublicReplayAssetUrl(
-          env,
-          rec.replayId,
-          "video_chase",
-          rec.videoChaseAsset.r2Key,
-          rec.videoChaseAsset.storageBackend,
-        )
-      : null);
+  const videoChaseUrl = isWebMediaPublished
+    ? rec.externalVideoChaseUrl ||
+      (rec.videoChaseAsset
+        ? resolvePublicReplayAssetUrl(
+            env,
+            rec.replayId,
+            "video_chase",
+            rec.videoChaseAsset.r2Key,
+            rec.videoChaseAsset.storageBackend,
+          )
+        : null)
+    : null;
   const videoNativeUrl =
     rec.externalVideoNativeUrl ||
     (rec.videoNativeAsset
@@ -377,32 +382,34 @@ export function buildPublicReplayView(rec, env) {
           rec.videoNativeAsset.storageBackend,
         )
       : null);
-  const hlsUrl =
-    rec.externalHlsUrl ||
-    (rec.hlsAsset && rec.hlsAsset.bundleId
-      ? resolvePublicReplayHlsAssetUrl(
-          env,
-          rec.replayId,
-          "primary",
-          rec.hlsAsset.bundleId,
-          "master.m3u8",
-          rec.hlsAsset.r2Key,
-          rec.hlsAsset.storageBackend,
-        )
-      : null);
-  const hlsChaseUrl =
-    rec.externalHlsChaseUrl ||
-    (rec.hlsChaseAsset && rec.hlsChaseAsset.bundleId
-      ? resolvePublicReplayHlsAssetUrl(
-          env,
-          rec.replayId,
-          "chase",
-          rec.hlsChaseAsset.bundleId,
-          "master.m3u8",
-          rec.hlsChaseAsset.r2Key,
-          rec.hlsChaseAsset.storageBackend,
-        )
-      : null);
+  const hlsUrl = isWebMediaPublished
+    ? rec.externalHlsUrl ||
+      (rec.hlsAsset && rec.hlsAsset.bundleId
+        ? resolvePublicReplayHlsAssetUrl(
+            env,
+            rec.replayId,
+            "primary",
+            rec.hlsAsset.bundleId,
+            "master.m3u8",
+            rec.hlsAsset.r2Key,
+            rec.hlsAsset.storageBackend,
+          )
+        : null)
+    : null;
+  const hlsChaseUrl = isWebMediaPublished
+    ? rec.externalHlsChaseUrl ||
+      (rec.hlsChaseAsset && rec.hlsChaseAsset.bundleId
+        ? resolvePublicReplayHlsAssetUrl(
+            env,
+            rec.replayId,
+            "chase",
+            rec.hlsChaseAsset.bundleId,
+            "master.m3u8",
+            rec.hlsChaseAsset.r2Key,
+            rec.hlsChaseAsset.storageBackend,
+          )
+        : null)
+    : null;
 
   return {
     replayId: rec.replayId,
@@ -461,7 +468,9 @@ export function buildPublicReplayView(rec, env) {
       ? { status: "rendering" }
       : rec.status === "replay_only"
         ? { status: "replay_only" }
-        : {}),
+        : rec.status === "render_failed"
+          ? { status: "render_failed" }
+          : {}),
     recordedAt: rec.recordedAt || rec.updatedAt || null,
   };
 }

@@ -1762,7 +1762,8 @@ export async function handleReplayRoutes(reqCtx) {
           rmeta &&
           rmeta.submissionId === submissionIdQ &&
           (rmeta.status === "ready" ||
-            ((rmeta.status === "staged" || rmeta.status === "replay_only") && rmeta.ksvxAsset))
+            ((rmeta.status === "staged" || rmeta.status === "replay_only" || rmeta.status === "render_failed") &&
+              (rmeta.ksvxAsset || rmeta.ksvAsset || rmeta.videoNativeAsset)))
         ) {
           byReplayId.set(rid, rmeta);
         }
@@ -2070,7 +2071,8 @@ export async function handleReplayRoutes(reqCtx) {
     const assetReadable =
       rmeta &&
       (rmeta.status === "ready" ||
-        (isEarlyReadableKind && (rmeta.status === "staged" || rmeta.status === "replay_only")));
+        (isEarlyReadableKind &&
+          (rmeta.status === "staged" || rmeta.status === "replay_only" || rmeta.status === "render_failed")));
     if (!assetReadable) {
       return jsonResponse({ ok: false, code: "REPLAY_NOT_FOUND", error: "Published replay not found" }, 404);
     }
@@ -2218,6 +2220,17 @@ export async function handleReplayRoutes(reqCtx) {
         replay: {
           ...buildPublicReplayView(rmeta, env),
           status: "replay_only",
+        },
+      });
+    }
+    if (rmeta && rmeta.status === "render_failed" && (rmeta.ksvxAsset || rmeta.ksvAsset || rmeta.videoNativeAsset)) {
+      return jsonResponse({
+        ok: true,
+        schema: REPLAYS_SCHEMA,
+        status: "render_failed",
+        replay: {
+          ...buildPublicReplayView(rmeta, env),
+          status: "render_failed",
         },
       });
     }

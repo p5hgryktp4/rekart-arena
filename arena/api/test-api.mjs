@@ -9599,6 +9599,103 @@ async function main() {
           assert.equal(Buffer.compare(Buffer.from(await run3KsvxAfter.arrayBuffer()), run3.ksvxGz), 0);
           const wallAfterPrune3 = await (await pbApi("/v1/replays?limit=50")).json();
           assert.equal(wallAfterPrune3.total, 0);
+
+          // 5) X-132 — `render_failed` replay (with partial unpublished web video/poster + valid .ksvx/.ksv + native client video)
+          //    remains excluded from default gallery `/v1/replays`, but is readable via `/v1/replays/:id`,
+          //    `/v1/replays?submissionId=...`, and `/v1/replays/:id/(ksvx|ksv|video_native)` while hiding unpublished web media!
+          const subFail = "sub_20270101_73affb6fe862eacb";
+          const failRun = await stageAndScoreTt(subFail, 75_000, "olympos_tas", "OLYMPOS");
+          const claimFail = await (
+            await pbApi("/v1/replays/queue/claim", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ workerId: "planb-worker" }),
+            })
+          ).json();
+          assert.equal(claimFail.job?.replayId, failRun.replayId, `[${mode}] new PB must be claimable before failing`);
+
+          // Simulate interrupted web render (uploaded web MP4 + poster before HLS/smoothness failure) + native client MP4 upload
+          const partialWebMp4 = Buffer.from("PARTIAL_UNPUBLISHED_WEB_MP4");
+          const partialPoster = Buffer.from("PARTIAL_UNPUBLISHED_POSTER");
+          const nativeMp4 = Buffer.from("NATIVE_CLIENT_LIVE_TA_MP4_BYTES");
+          for (const [kind, buf, mime] of [
+            ["video", partialWebMp4, "video/mp4"],
+            ["poster", partialPoster, "image/jpeg"],
+            ["video_native", nativeMp4, "video/mp4"],
+          ]) {
+            const upM = await pbApi(`/v1/replays/${failRun.replayId}/media/${kind}`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${pbPubSec}`,
+                "Content-Type": mime,
+                "X-Content-Sha256": crypto.createHash("sha256").update(buf).digest("hex"),
+              },
+              body: buf,
+            });
+            assert.equal(upM.status, 200, `[${mode}] media/${kind} upload failed`);
+          }
+          const nvRes = await pbApi(`/v1/replays/${failRun.replayId}/native-verify`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              passed: true,
+              summary: { mode: "ksvx_live_ta", clientFinishTimeMs: 75_000, finishDeltaMs: 0, maxCheckpointDistM: 0.00001 },
+            }),
+          });
+          assert.equal(nvRes.status, 200);
+
+          const markFailRes = await pbApi(`/v1/replays/queue/${failRun.replayId}/fail`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ workerId: "planb-worker", reason: "Smoothness gate failed (duplicate frames 4.2%)" }),
+          });
+          assert.equal(markFailRes.status, 200);
+          assert.equal((await markFailRes.json()).status, "render_failed");
+
+          // Default video wall MUST still exclude render_failed
+          const wallWithFail = await (await pbApi("/v1/replays?limit=50")).json();
+          assert.equal(wallWithFail.total, 0, `[${mode}] default /v1/replays wall must exclude render_failed`);
+
+          // GET /v1/replays/:id MUST succeed with status=render_failed, preserving team/native video while hiding unpublished web media
+          const failDetailRes = await pbApi(`/v1/replays/${failRun.replayId}`);
+          assert.equal(failDetailRes.status, 200, `[${mode}] GET /v1/replays/:id must allow render_failed`);
+          const failDetailDoc = await failDetailRes.json();
+          assert.equal(failDetailDoc.ok, true);
+          assert.equal(failDetailDoc.status, "render_failed");
+          assert.equal(failDetailDoc.replay.status, "render_failed");
+          assert.equal(String(failDetailDoc.replay.team || "").toLowerCase(), "planbteam");
+          assert.equal(failDetailDoc.replay.nativeVerified, true);
+          assert.equal(failDetailDoc.replay.videoUrl, null, `[${mode}] unpublished web videoUrl must stay null on render_failed`);
+          assert.equal(failDetailDoc.replay.posterUrl, null, `[${mode}] unpublished posterUrl must stay null on render_failed`);
+          assert.equal(failDetailDoc.replay.hlsUrl, null, `[${mode}] unpublished hlsUrl must stay null on render_failed`);
+          assert.ok(failDetailDoc.replay.videoNativeUrl && failDetailDoc.replay.videoNativeUrl.includes("video_native"));
+          assert.ok(failDetailDoc.replay.ksvxUrl && failDetailDoc.replay.ksvxUrl.endsWith("/ksvx"));
+          assert.ok(failDetailDoc.replay.ksvUrl && failDetailDoc.replay.ksvUrl.endsWith("/ksv"));
+
+          // GET /v1/replays?submissionId=... MUST include render_failed tracks
+          const failSubListDoc = await (await pbApi(`/v1/replays?submissionId=${subFail}&limit=50`)).json();
+          assert.equal(failSubListDoc.total, 1, `[${mode}] submissionId replay query must include render_failed`);
+          assert.equal(failSubListDoc.items[0].replayId, failRun.replayId);
+          assert.equal(failSubListDoc.items[0].status, "render_failed");
+          assert.equal(failSubListDoc.items[0].videoUrl, null);
+          assert.ok(failSubListDoc.items[0].videoNativeUrl);
+
+          // Early-readable binary routes (.ksvx, .ksv, video_native incl. Range 206 & HEAD) MUST succeed on render_failed
+          const failKsvxRes = await pbApi(`/v1/replays/${failRun.replayId}/ksvx`);
+          assert.equal(failKsvxRes.status, 200);
+          assert.equal(Buffer.compare(Buffer.from(await failKsvxRes.arrayBuffer()), failRun.ksvxGz), 0);
+          const failKsvHead = await pbApi(`/v1/replays/${failRun.replayId}/ksv`, { method: "HEAD" });
+          assert.equal(failKsvHead.status, 200);
+          assert.equal(Number(failKsvHead.headers.get("Content-Length")), failRun.ksvRaw.byteLength);
+          const failNativeRange = await pbApi(`/v1/replays/${failRun.replayId}/video_native`, {
+            headers: { Range: "bytes=0-5" },
+          });
+          assert.equal(failNativeRange.status, 206, `[${mode}] video_native Range GET must return 206 on render_failed`);
+          assert.equal(Buffer.from(await failNativeRange.arrayBuffer()).toString("utf8"), "NATIVE");
+
+          // Unpublished web media (/video, /poster) MUST still return 404 while status === render_failed
+          assert.equal((await pbApi(`/v1/replays/${failRun.replayId}/video`)).status, 404);
+          assert.equal((await pbApi(`/v1/replays/${failRun.replayId}/poster`)).status, 404);
         } finally {
           if (pbDb) await pbDb.close();
         }
