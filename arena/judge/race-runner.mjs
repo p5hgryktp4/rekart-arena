@@ -2401,7 +2401,13 @@ export async function runBattleMatch({
             c.disqualified = true;
             c.violation =
               err instanceof SandboxViolationError
-                ? { code: err.code, message: err.message }
+                ? {
+                    code: err.code,
+                    message: err.message,
+                    ...(err.details && typeof err.details === "object"
+                      ? { details: { ...err.details } }
+                      : {}),
+                  }
                 : { code: "SANDBOX_ERROR", message: String((err && err.message) || "unknown error") };
             continue;
           }
@@ -2647,6 +2653,10 @@ export async function runBattleMatch({
           c.coastMasks = coast.coastMasks;
         }
       }
+      const singleTtDualBoostAuto =
+        carStates.length === 1 && racers.length === 1
+          ? resolveRacerDualBoostAuto(racers[0])
+          : null;
       ksvxDoc = buildKsvxDocFromCarStates({
         runId,
         mode: carStates.length > 1 ? "battle" : "tt",
@@ -2657,6 +2667,9 @@ export async function runBattleMatch({
         standings,
         stepDtMs,
         boardKey,
+        ...(typeof singleTtDualBoostAuto === "boolean"
+          ? { dualBoostAuto: singleTtDualBoostAuto }
+          : {}),
         standingStart: effectiveStandingStart,
         collisionEvents,
         draftSteps,
@@ -3799,6 +3812,23 @@ export async function runTimeTrialEvent({
       // specifically with `STEP_TIMEOUT`. Normal finishes and non-timeout failures never retry.
       let retriesUsed = 0;
       const initialReason = bestDiag && bestDiag.violation ? bestDiag.violation.code : null;
+      const firstTimeoutViolDetails =
+        initialReason === "STEP_TIMEOUT" &&
+        bestDiag &&
+        bestDiag.violation &&
+        bestDiag.violation.details &&
+        typeof bestDiag.violation.details === "object"
+          ? { ...bestDiag.violation.details }
+          : null;
+      const firstTimeoutWorkerMaxMs =
+        initialReason === "STEP_TIMEOUT" &&
+        bestDiag &&
+        bestDiag.stats &&
+        Number.isFinite(Number(bestDiag.stats.workerMaxStepMs))
+          ? Number(bestDiag.stats.workerMaxStepMs)
+          : null;
+      let aggHostStallRecovered = Number(bestDiag && bestDiag.stats && bestDiag.stats.hostStallRecovered) || 0;
+      let aggMaxHostOverrunMs = Number(bestDiag && bestDiag.stats && bestDiag.stats.maxHostOverrunMs) || 0;
       if (
         bestFinishMs === null &&
         initialReason === "STEP_TIMEOUT" &&
@@ -3830,6 +3860,13 @@ export async function runTimeTrialEvent({
           }
           const retryRow = retryMatch && retryMatch.egress && retryMatch.egress.standings[0];
           const retryDiag = retryMatch && retryMatch.diagnostics && retryMatch.diagnostics.sandboxes[0];
+          if (retryDiag && retryDiag.stats) {
+            aggHostStallRecovered += Number(retryDiag.stats.hostStallRecovered) || 0;
+            const retryOverrun = Number(retryDiag.stats.maxHostOverrunMs) || 0;
+            if (retryOverrun > aggMaxHostOverrunMs) {
+              aggMaxHostOverrunMs = retryOverrun;
+            }
+          }
           const retryFinished = Boolean(retryRow && !retryRow.dnf && Number.isFinite(retryRow.finishTimeMs));
           attemptResultsMs.push(retryFinished ? retryRow.finishTimeMs : null);
           if (retryFinished) {
@@ -3853,7 +3890,16 @@ export async function runTimeTrialEvent({
 
       const totalAttemptsExecuted = cleanAttempts + retriesUsed;
       const diagStats = (bestDiag && bestDiag.stats) || null;
-      const violDetails = (bestDiag && bestDiag.violation && bestDiag.violation.details) || null;
+      const activeViolDetails =
+        (bestDiag && bestDiag.violation && bestDiag.violation.details) ||
+        (bestFinishMs === null ? firstTimeoutViolDetails : null);
+      const recoveredFromStepTimeout = Boolean(
+        bestFinishMs !== null && retriesUsed > 0 && initialReason === "STEP_TIMEOUT"
+      );
+      const recoveredWorkerMs =
+        firstTimeoutViolDetails && Number.isFinite(Number(firstTimeoutViolDetails.workerMs))
+          ? Number(firstTimeoutViolDetails.workerMs)
+          : firstTimeoutWorkerMaxMs;
       const telemetry = diagStats
         ? {
             stepsCompleted: Number(diagStats.stepsCompleted) || 0,
@@ -3865,26 +3911,46 @@ export async function runTimeTrialEvent({
             ...(Number.isFinite(Number(diagStats.workerMaxStepMs))
               ? { workerMaxStepMs: Number(diagStats.workerMaxStepMs) }
               : {}),
-            ...(Number(diagStats.hostStallRecovered) > 0
-              ? { hostStallRecovered: Number(diagStats.hostStallRecovered) }
+            ...(aggHostStallRecovered > 0
+              ? { hostStallRecovered: aggHostStallRecovered }
               : {}),
-            ...(Number(diagStats.maxHostOverrunMs) > 0
-              ? { maxHostOverrunMs: Number(diagStats.maxHostOverrunMs) }
+            ...(aggMaxHostOverrunMs > 0
+              ? { maxHostOverrunMs: aggMaxHostOverrunMs }
               : {}),
-            ...(violDetails && Number.isInteger(violDetails.stepIndex)
-              ? { timeoutStepIndex: violDetails.stepIndex }
+            ...(activeViolDetails && Number.isInteger(activeViolDetails.stepIndex)
+              ? { timeoutStepIndex: activeViolDetails.stepIndex }
               : {}),
-            ...(violDetails && Number.isFinite(Number(violDetails.timeoutMs))
-              ? { timeoutLimitMs: Number(violDetails.timeoutMs) }
+            ...(activeViolDetails && Number.isFinite(Number(activeViolDetails.timeoutMs))
+              ? { timeoutLimitMs: Number(activeViolDetails.timeoutMs) }
               : {}),
-            ...(violDetails && Number.isFinite(Number(violDetails.hostElapsedMs))
-              ? { timeoutHostElapsedMs: Number(violDetails.hostElapsedMs) }
+            ...(activeViolDetails && Number.isFinite(Number(activeViolDetails.hostElapsedMs))
+              ? { timeoutHostElapsedMs: Number(activeViolDetails.hostElapsedMs) }
               : {}),
-            ...(violDetails && Number.isFinite(Number(violDetails.hostOverrunMs))
-              ? { timeoutHostOverrunMs: Number(violDetails.hostOverrunMs) }
+            ...(activeViolDetails && Number.isFinite(Number(activeViolDetails.hostOverrunMs))
+              ? { timeoutHostOverrunMs: Number(activeViolDetails.hostOverrunMs) }
               : {}),
-            ...(violDetails && Number.isFinite(Number(violDetails.workerMs))
-              ? { timeoutWorkerMs: Number(violDetails.workerMs) }
+            ...(activeViolDetails && Number.isFinite(Number(activeViolDetails.workerMs))
+              ? { timeoutWorkerMs: Number(activeViolDetails.workerMs) }
+              : {}),
+            ...(recoveredFromStepTimeout
+              ? {
+                  stepTimeoutRetriesRecovered: retriesUsed,
+                  ...(firstTimeoutViolDetails && Number.isInteger(firstTimeoutViolDetails.stepIndex)
+                    ? { recoveredTimeoutStepIndex: firstTimeoutViolDetails.stepIndex }
+                    : {}),
+                  ...(firstTimeoutViolDetails && Number.isFinite(Number(firstTimeoutViolDetails.timeoutMs))
+                    ? { recoveredTimeoutLimitMs: Number(firstTimeoutViolDetails.timeoutMs) }
+                    : {}),
+                  ...(firstTimeoutViolDetails && Number.isFinite(Number(firstTimeoutViolDetails.hostElapsedMs))
+                    ? { recoveredTimeoutHostElapsedMs: Number(firstTimeoutViolDetails.hostElapsedMs) }
+                    : {}),
+                  ...(firstTimeoutViolDetails && Number.isFinite(Number(firstTimeoutViolDetails.hostOverrunMs))
+                    ? { recoveredTimeoutHostOverrunMs: Number(firstTimeoutViolDetails.hostOverrunMs) }
+                    : {}),
+                  ...(recoveredWorkerMs !== null && Number.isFinite(Number(recoveredWorkerMs))
+                    ? { recoveredTimeoutWorkerMs: Number(recoveredWorkerMs) }
+                    : {}),
+                }
               : {}),
           }
         : null;

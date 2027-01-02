@@ -7914,7 +7914,211 @@ export function sample(frame, queries) {
     assert.strictEqual(trivialRes.ksvxDoc.cars[0].frameEvents, undefined);
   }
   console.log(
-    "  [28/28] PASS Judge TAS public .ksvx ksvx/v1.1 frameEvents & dualBoostAuto round-trip (race + coast 0-ULP, strict anti-exfiltration)"
+    "  [28/29] PASS Judge TAS public .ksvx ksvx/v1.1 frameEvents & dualBoostAuto round-trip (race + coast 0-ULP, strict anti-exfiltration)"
+  );
+
+  // -------------------------------------------------------------------------
+  // [29/29] X-134: STEP_TIMEOUT diagnostic details preservation across retry &
+  //         accurate STEP_TIMEOUT_RECOVERED vs HOST_STALL_RECOVERED classification
+  // -------------------------------------------------------------------------
+  {
+    const x134Track = buildSyntheticArenaTrack({
+      trackId: "verify_x134_retry_diag",
+      minX: 0,
+      maxX: 600,
+      minY: 0,
+      maxY: 600,
+      targetDistanceMeters: 30,
+    });
+
+    // 1. Real `runBattleMatch` (`executeMatch`) hitting STEP_TIMEOUT MUST preserve `violation.details` (`stepIndex`, `timeoutMs`, `hostElapsedMs`, `hostOverrunMs`)
+    const slowBotFile = path.join(os.tmpdir(), `rekart_x134_slow_${process.pid}.mjs`);
+    fs.writeFileSync(
+      slowBotFile,
+      [
+        "export async function createBot() {",
+        "  let n = 0;",
+        "  return {",
+        "    step() {",
+        "      n += 1;",
+        "      if (n === 3) {",
+        "        const end = Date.now() + 90;",
+        "        while (Date.now() < end) {}",
+        "      }",
+        "      return 1;",
+        "    }",
+        "  };",
+        "}",
+      ].join("\n"),
+      "utf8"
+    );
+    try {
+      const slowMatch = await runBattleMatch({
+        runId: "x134_real_timeout_details",
+        track: x134Track,
+        racers: [
+          {
+            racerId: "slow_car",
+            teamId: "slow_team",
+            botSpec: { kind: "module", modulePath: slowBotFile },
+          },
+        ],
+        maxSteps: 10,
+        stepTimeoutMs: 25,
+        firstStepTimeoutMs: 25,
+        exportKsv: false,
+      });
+      const sbxDiag = slowMatch.diagnostics.sandboxes[0];
+      assert.strictEqual(sbxDiag.disqualified, true);
+      assert.ok(sbxDiag.violation && sbxDiag.violation.code === "STEP_TIMEOUT");
+      assert.ok(
+        sbxDiag.violation.details && Number.isInteger(sbxDiag.violation.details.stepIndex),
+        "executeMatch must preserve SandboxViolationError.details on c.violation"
+      );
+      assert.strictEqual(sbxDiag.violation.details.stepIndex, 2);
+      assert.strictEqual(sbxDiag.violation.details.timeoutMs, 25);
+      assert.ok(Number(sbxDiag.violation.details.hostElapsedMs) >= 25);
+    } finally {
+      fs.rmSync(slowBotFile, { force: true });
+    }
+
+    // 2. `runTimeTrialEvent` where attempt 1 hits STEP_TIMEOUT (`hostStallRecovered=0`) and retry attempt 2 finishes (`hostStallRecovered=0`):
+    //    MUST preserve attempt 1's timeout diagnostics (`recoveredTimeout*`, `stepTimeoutRetriesRecovered=1`)
+    //    and `detectJudgeEvaluationAnomaly` MUST emit `STEP_TIMEOUT_RECOVERED` (never `HOST_STALL_RECOVERED` with `hostStallRecovered=0`)!
+    let mockCallIdx = 0;
+    const retryEvt = await runTimeTrialEvent({
+      runId: "x134_retry_preserve",
+      boardKey: "single_tt",
+      tracks: [x134Track],
+      racer: { racerId: "retry_bot", teamId: "retry_team", botSpec: { kind: "builtin", policy: "straight" } },
+      attemptsPerTrack: 1,
+      stepTimeoutRetryLimit: 1,
+      exportKsv: false,
+      exportKsvx: false,
+      runMatchImpl: async () => {
+        mockCallIdx += 1;
+        if (mockCallIdx === 1) {
+          return {
+            egress: {
+              engineSha256: "a".repeat(64),
+              standings: [{ racerId: "retry_bot", teamId: "retry_team", dnf: true, finishTimeMs: null, distanceMeters: 42.5 }],
+              ksvBytes: null,
+              ksvxDoc: null,
+            },
+            diagnostics: {
+              sandboxes: [
+                {
+                  disqualified: true,
+                  violation: {
+                    code: "STEP_TIMEOUT",
+                    message: "Worker exceeded single-frame timeout (60ms) at step 144",
+                    details: {
+                      stepIndex: 144,
+                      timeoutMs: 60,
+                      hostElapsedMs: 92.4,
+                      hostOverrunMs: 32.4,
+                      workerMs: 1.25,
+                    },
+                  },
+                  stats: {
+                    stepsCompleted: 144,
+                    p99StepMs: 1.1,
+                    maxStepMs: 1.8,
+                    workerP99StepMs: 0.9,
+                    workerMaxStepMs: 1.25,
+                    hostStallRecovered: 0,
+                    maxHostOverrunMs: 32.4,
+                  },
+                },
+              ],
+            },
+          };
+        }
+        return {
+          egress: {
+            engineSha256: "a".repeat(64),
+            standings: [{ racerId: "retry_bot", teamId: "retry_team", dnf: false, finishTimeMs: 74200, distanceMeters: 1200 }],
+            ksvBytes: null,
+            ksvxDoc: null,
+          },
+          diagnostics: {
+            sandboxes: [
+              {
+                disqualified: false,
+                violation: null,
+                stats: {
+                  stepsCompleted: 4637,
+                  p99StepMs: 1.0,
+                  maxStepMs: 2.1,
+                  workerP99StepMs: 0.8,
+                  workerMaxStepMs: 1.4,
+                  hostStallRecovered: 0,
+                  maxHostOverrunMs: 0,
+                },
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    assert.strictEqual(retryEvt.schedule.passed, true);
+    const tr0 = retryEvt.schedule.trackResults[0].rawResult;
+    assert.strictEqual(tr0.finished, true);
+    assert.strictEqual(tr0.attempts, 2);
+    assert.strictEqual(tr0.telemetry.hostStallRecovered, undefined, "0 in-process stalls must not populate hostStallRecovered");
+    assert.strictEqual(tr0.telemetry.maxHostOverrunMs, 32.4, "maxHostOverrunMs from attempt 1 must be preserved across retry");
+    assert.strictEqual(tr0.telemetry.stepTimeoutRetriesRecovered, 1);
+    assert.strictEqual(tr0.telemetry.recoveredTimeoutStepIndex, 144);
+    assert.strictEqual(tr0.telemetry.recoveredTimeoutLimitMs, 60);
+    assert.strictEqual(tr0.telemetry.recoveredTimeoutHostElapsedMs, 92.4);
+    assert.strictEqual(tr0.telemetry.recoveredTimeoutHostOverrunMs, 32.4);
+    assert.strictEqual(tr0.telemetry.recoveredTimeoutWorkerMs, 1.25);
+
+    const retryAnom = detectJudgeEvaluationAnomaly(
+      { submissionId: "sub_20270102_x134retry", board: "single_tt", team: "RetryTeam" },
+      {
+        passed: true,
+        trackResults: [
+          {
+            trackId: "verify_x134_retry_diag",
+            finished: true,
+            finishTimeMs: tr0.finishTimeMs,
+            attempts: tr0.attempts,
+            telemetry: tr0.telemetry,
+          },
+        ],
+      }
+    );
+    assert.ok(retryAnom && retryAnom.anomalous === false);
+    assert.strictEqual(retryAnom.severity, "warning");
+    assert.strictEqual(retryAnom.code, "STEP_TIMEOUT_RECOVERED");
+    assert.ok(!retryAnom.summary.includes("hostStallRecovered=0"), `Must never emit contradictory hostStallRecovered=0: ${retryAnom.summary}`);
+    assert.ok(retryAnom.summary.includes("step=144"));
+    assert.ok(retryAnom.summary.includes("hostOverrunMs=32.4"));
+    assert.ok(retryAnom.summary.includes("workerMs=1.25"));
+
+    // 3. Genuine in-process `hostStallRecovered > 0` continues to classify as `HOST_STALL_RECOVERED`
+    const inProcAnom = detectJudgeEvaluationAnomaly(
+      { submissionId: "sub_20270102_x134stall", board: "single_tt", team: "StallTeam" },
+      {
+        passed: true,
+        trackResults: [
+          {
+            trackId: "village_R01",
+            finished: true,
+            finishTimeMs: 71000,
+            attempts: 1,
+            telemetry: { stepsCompleted: 4400, hostStallRecovered: 3, maxHostOverrunMs: 18.5 },
+          },
+        ],
+      }
+    );
+    assert.ok(inProcAnom && inProcAnom.code === "HOST_STALL_RECOVERED");
+    assert.ok(inProcAnom.summary.includes("hostStallRecovered=3"));
+  }
+  console.log(
+    "  [29/29] PASS X-134 STEP_TIMEOUT violation.details preservation across track retry & STEP_TIMEOUT_RECOVERED vs HOST_STALL_RECOVERED classification"
   );
 }
 

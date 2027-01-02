@@ -9696,6 +9696,187 @@ async function main() {
           // Unpublished web media (/video, /poster) MUST still return 404 while status === render_failed
           assert.equal((await pbApi(`/v1/replays/${failRun.replayId}/video`)).status, 404);
           assert.equal((await pbApi(`/v1/replays/${failRun.replayId}/poster`)).status, 404);
+
+          // 6) X-134 — Ops alert batch aggregation (multi-track render failure coalescing + native-verify batch alert + inline sub-2s Discord 429 retry)
+          const dmPayloads = [];
+          let injectOneShort429 = true;
+          const dmMockFetch = async (input, init = {}) => {
+            const u = typeof input === "string" ? input : input.url;
+            if (u.endsWith("/users/@me/channels")) {
+              return new Response(JSON.stringify({ id: "123456789012345678" }), {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            if (u.includes("/channels/123456789012345678/messages")) {
+              if (injectOneShort429) {
+                injectOneShort429 = false;
+                return new Response(JSON.stringify({ message: "You are being rate limited.", retry_after: 0.02 }), {
+                  status: 429,
+                  headers: { "Content-Type": "application/json", "Retry-After": "0.02" },
+                });
+              }
+              dmPayloads.push(JSON.parse(String(init.body || "{}")));
+              return new Response(JSON.stringify({ id: String(900000000000000000n + BigInt(dmPayloads.length)) }), {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            throw new Error(`Unexpected external fetch in X-134 test: ${u}`);
+          };
+          const pbDmEnv = {
+            ...pbEnv,
+            DISCORD_OPS_BOT_TOKEN: "x134_mock_discord_bot_token_0123456789",
+            DISCORD_OPS_USER_ID: "987654321098765432",
+          };
+          const pbDmApi = (p, init = {}) =>
+            handleArenaApiRequest(new Request(`https://api.arena.rekart.racing${p}`, init), pbDmEnv, null, dmMockFetch);
+
+          // Stage & score a 3-track multi-track `popular_tt` submission
+          const subBatch = "sub_20270102_x134batch000001";
+          const batchMeta = {
+            submissionId: subBatch,
+            status: "running",
+            privacyMode: "standard",
+            payloadKind: "standard_zip",
+            board: "popular_tt",
+            team: "batchteam",
+            teamDisplay: "BatchTeam",
+            kartId: "whiteknightxun",
+            engineId: "rekart_phys",
+            runnerId: "planb-runner",
+            phase: "phase0_prep",
+            receivedAt: "2027-01-02T00:00:00.000Z",
+          };
+          if (pbDb) {
+            const { upsertBlobAndSubmissionD1 } = await import("./src/storage/d1-repository.mjs");
+            await upsertBlobAndSubmissionD1(pbDb, batchMeta, { nowMs: Date.now() });
+          } else {
+            await pbKv.put(`meta:${subBatch}`, JSON.stringify(batchMeta));
+          }
+          const batchTracks = ["abyss_R01", "beach_R04", "factory_R01"];
+          const batchArtifacts = [];
+          for (const tid of batchTracks) {
+            const kRaw = Buffer.from(JSON.stringify({ schema: "ksvx", trackId: tid }));
+            const kGz = zlib.gzipSync(kRaw);
+            const sRaw = Buffer.from(`KSV_${tid}`);
+            const uRes = await pbDmApi(`/v1/judge/submissions/${subBatch}/replays`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbJudgeSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                trackId: tid,
+                ksvxGzipBase64: kGz.toString("base64"),
+                ksvxGzipSha256: crypto.createHash("sha256").update(kGz).digest("hex"),
+                ksvxSha256: crypto.createHash("sha256").update(kRaw).digest("hex"),
+                ksvxBytes: kRaw.byteLength,
+                ksvBase64: sRaw.toString("base64"),
+                ksvSha256: crypto.createHash("sha256").update(sRaw).digest("hex"),
+                finishTimeMs: 80_000,
+                durationMs: 80_000,
+                laps: 2,
+                stepDtMs: 16,
+                frameCount: 100,
+              }),
+            });
+            assert.equal(uRes.status, 200);
+            const uDoc = await uRes.json();
+            batchArtifacts.push({
+              replayId: uDoc.replayId,
+              trackId: tid,
+              finishTimeMs: 80_000,
+              ksvxSha256: uDoc.ksvxSha256,
+              ksvSha256: uDoc.ksvSha256,
+              ksvBytes: sRaw.byteLength,
+            });
+          }
+          const bScoreRes = await pbDmApi(`/v1/judge/submissions/${subBatch}/result`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbJudgeSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              runnerId: "planb-runner",
+              passed: true,
+              finishTimeMs: 240_000,
+              tasTag: "AI",
+              replayArtifacts: batchArtifacts,
+            }),
+          });
+          assert.equal(bScoreRes.status, 200);
+          const bScoreDoc = await bScoreRes.json();
+          assert.equal(bScoreDoc.queuedReplays?.length, 3, `[${mode}] 3 multi-track PBs must enqueue`);
+
+          // 6a) Fail track 1 -> sends 1 early-warning DM (surviving the injected 20ms Discord 429 inline retry!)
+          const f1Res = await pbDmApi(`/v1/replays/queue/${batchArtifacts[0].replayId}/fail`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ workerId: "planb-worker", reason: "Smoothness drop track 1" }),
+          });
+          assert.equal(f1Res.status, 200);
+          assert.equal(dmPayloads.length, 1, `[${mode}] 1st failure must emit 1 early-warning DM after inline 429 retry`);
+          assert.ok(dmPayloads[0].embeds[0].title.includes("REPLAY_RENDER_FAILED"));
+          assert.ok(
+            dmPayloads[0].embeds[0].fields.some((f) => f.name === "批次聚合提示" && f.value.includes("2")),
+            `[${mode}] 1st failure DM must note 2 remaining tracks in queue`
+          );
+
+          // 6b) Fail track 2 while track 3 is still queued -> 0 intermediate DMs!
+          const f2Res = await pbDmApi(`/v1/replays/queue/${batchArtifacts[1].replayId}/fail`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ workerId: "planb-worker", reason: "Smoothness drop track 2" }),
+          });
+          assert.equal(f2Res.status, 200);
+          assert.equal(dmPayloads.length, 1, `[${mode}] intermediate multi-track failure must be coalesced without sending a 2nd DM`);
+
+          // 6c) Fail track 3 (draining subBatch queue) -> sends 1 consolidated batch summary DM!
+          const f3Res = await pbDmApi(`/v1/replays/queue/${batchArtifacts[2].replayId}/fail`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ workerId: "planb-worker", reason: "Smoothness drop track 3" }),
+          });
+          assert.equal(f3Res.status, 200);
+          assert.equal(dmPayloads.length, 2, `[${mode}] draining multi-track queue must emit 1 final batch summary DM`);
+          assert.ok(dmPayloads[1].embeds[0].title.includes("REPLAY_RENDER_BATCH_FAILED"));
+          assert.ok(dmPayloads[1].embeds[0].title.includes("3/3"));
+
+          // 6d) Batch native-client verification with `suppressAlert: true` + 1 final `/v1/replays/native-verify-batch-alert`
+          for (const art of batchArtifacts) {
+            const nvFailRes = await pbDmApi(`/v1/replays/${art.replayId}/native-verify`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                passed: false,
+                suppressAlert: true,
+                reason: "Live trajectory diverged in native TimeAttackStage",
+                summary: { mode: "ksvx_live_ta", maxCheckpointDistM: 214.5, preGoSettleMs: 3000 },
+              }),
+            });
+            assert.equal(nvFailRes.status, 200);
+            const nvFailDoc = await nvFailRes.json();
+            assert.equal(nvFailDoc.alertSuppressed, true);
+            assert.equal(nvFailDoc.nativeVerified, false);
+          }
+          assert.equal(dmPayloads.length, 2, `[${mode}] suppressAlert:true must fire 0 per-item DMs across 3 failures`);
+
+          const batchAlertRes = await pbDmApi("/v1/replays/native-verify-batch-alert", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${pbPubSec}`, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              batchId: `gha_batch_${mode}_001`,
+              totalChecked: 20,
+              failures: batchArtifacts.map((art) => ({
+                replayId: art.replayId,
+                trackId: art.trackId,
+                board: "popular_tt",
+                team: "BatchTeam",
+                reason: "Live trajectory diverged in native TimeAttackStage",
+                summary: { mode: "ksvx_live_ta", maxCheckpointDistM: 214.5 },
+              })),
+            }),
+          });
+          assert.equal(batchAlertRes.status, 200);
+          assert.equal(dmPayloads.length, 3, `[${mode}] native-verify-batch-alert must emit 1 consolidated batch DM`);
+          assert.ok(dmPayloads[2].embeds[0].title.includes("NATIVE_CLIENT_VERIFY_BATCH_FAILED"));
+          assert.ok(dmPayloads[2].embeds[0].title.includes("3/20"));
         } finally {
           if (pbDb) await pbDb.close();
         }

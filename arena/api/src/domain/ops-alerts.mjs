@@ -191,10 +191,15 @@ export async function sendDiscordOpsDirectMessage({
         usedCachedChannel = false;
         continue;
       }
+      const parsedRetryMs = msgRes.status === 429 ? parseDiscordRetryAfterMs(msgRes, doc) : 60_000;
+      if (msgRes.status === 429 && tryIdx === 0 && parsedRetryMs > 0 && parsedRetryMs <= 2_000) {
+        await new Promise((resolve) => setTimeout(resolve, parsedRetryMs + 50));
+        continue;
+      }
       return {
         ok: false,
         status: msgRes.status,
-        retryAfterMs: msgRes.status === 429 ? parseDiscordRetryAfterMs(msgRes, doc) : 60_000,
+        retryAfterMs: parsedRetryMs,
         permanent: msgRes.status === 400 || msgRes.status === 401 || msgRes.status === 403,
         error: `Discord DM send HTTP ${msgRes.status}: ${raw.slice(0, 200)}`,
       };
@@ -329,7 +334,15 @@ export function buildSubmissionEvalOpsAlert({ submissionId, meta, evaluation, en
   };
 }
 
-export function buildReplayRenderFailureOpsAlert({ replayId, rmeta, reason, env = null, nowMs = Date.now() }) {
+export function buildReplayRenderFailureOpsAlert({
+  replayId,
+  rmeta,
+  reason,
+  pendingSiblingCount = 0,
+  dedupKeyOverride = null,
+  env = null,
+  nowMs = Date.now(),
+}) {
   if (!replayId) return null;
   const apiBase = String((env && env.API_PUBLIC_BASE_URL) || "https://api.arena.rekart.racing")
     .trim()
@@ -337,27 +350,88 @@ export function buildReplayRenderFailureOpsAlert({ replayId, rmeta, reason, env 
   const board = (rmeta && rmeta.board) || "unknown";
   const trackId = (rmeta && rmeta.trackId) || "—";
   const team = (rmeta && rmeta.team) || "—";
+  const subId = (rmeta && rmeta.submissionId) || null;
+  const pendingCount = Math.max(0, Math.trunc(Number(pendingSiblingCount) || 0));
+  const fields = [
+    {
+      name: "回放 / 战队",
+      value: truncateField(
+        `\`${replayId}\`${subId ? ` (\`${subId}\`)` : ""}\n战队: \`${team}\` · 赛项: \`${board}\` · 赛道: \`${trackId}\``
+      ),
+      inline: false,
+    },
+    {
+      name: "错误详情",
+      value: truncateField(reason || "Render worker reported permanent failure"),
+      inline: false,
+    },
+    {
+      name: "原始录像直链",
+      value: `[.ksvx](${apiBase}/v1/replays/${encodeURIComponent(replayId)}/ksvx) · [.ksv](${apiBase}/v1/replays/${encodeURIComponent(replayId)}/ksv)`,
+      inline: false,
+    },
+  ];
+  if (pendingCount > 0 && subId) {
+    fields.push({
+      name: "批次聚合提示",
+      value: `同提交其余 \`${pendingCount}\` 张赛道仍在渲染队列中，中间失败将自动静默合并，待队列收尾后推送批次汇总。`,
+      inline: false,
+    });
+  }
   return {
-    dedupKey: `render_fail:${replayId}`,
+    dedupKey: dedupKeyOverride ? String(dedupKeyOverride) : `render_fail:${replayId}`,
     severity: "critical",
     code: "REPLAY_RENDER_FAILED",
     embed: {
       title: "🔴 回放视频渲染失败 · REPLAY_RENDER_FAILED",
       color: 0xff2612,
+      fields,
+      timestamp: new Date(nowMs).toISOString(),
+      footer: { text: "ReKart Arena Ops Monitor" },
+    },
+  };
+}
+
+export function buildReplayRenderBatchFailureOpsAlert({
+  submissionId,
+  board = "unknown",
+  team = "—",
+  failedItems = [],
+  totalTrackCount = 0,
+  env = null,
+  nowMs = Date.now(),
+}) {
+  if (!submissionId || !Array.isArray(failedItems) || failedItems.length === 0) return null;
+  const apiBase = String((env && env.API_PUBLIC_BASE_URL) || "https://api.arena.rekart.racing")
+    .trim()
+    .replace(/\/+$/, "");
+  const totalCount = Math.max(failedItems.length, Math.trunc(Number(totalTrackCount) || 0));
+  const lines = failedItems.slice(0, 10).map((it) => {
+    const rid = String((it && it.replayId) || "");
+    const tid = String((it && it.trackId) || "?");
+    const err = String((it && it.reason) || "Render failed").slice(0, 90);
+    const link = rid ? ` · [.ksvx](${apiBase}/v1/replays/${encodeURIComponent(rid)}/ksvx)` : "";
+    return `• \`${tid}\`: ${err}${link}`;
+  });
+  if (failedItems.length > 10) {
+    lines.push(`… 另有 ${failedItems.length - 10} 张赛道渲染失败`);
+  }
+  return {
+    dedupKey: `render_fail_batch:${submissionId}:${failedItems.length}`,
+    severity: "critical",
+    code: "REPLAY_RENDER_BATCH_FAILED",
+    embed: {
+      title: `🔴 多图回放渲染批次失败汇总 (${failedItems.length}/${totalCount}) · REPLAY_RENDER_BATCH_FAILED`,
+      color: 0xff2612,
       fields: [
         {
-          name: "回放 / 战队",
-          value: truncateField(`\`${replayId}\`\n战队: \`${team}\` · 赛项: \`${board}\` · 赛道: \`${trackId}\``),
+          name: "提交 / 战队",
+          value: truncateField(`\`${submissionId}\`\n战队: \`${team}\` · 赛项: \`${board}\` · 失败赛道: \`${failedItems.length}/${totalCount}\``),
           inline: false,
         },
         {
-          name: "错误详情",
-          value: truncateField(reason || "Render worker reported permanent failure"),
-          inline: false,
-        },
-        {
-          name: "原始录像直链",
-          value: `[.ksvx](${apiBase}/v1/replays/${encodeURIComponent(replayId)}/ksvx) · [.ksv](${apiBase}/v1/replays/${encodeURIComponent(replayId)}/ksv)`,
+          name: "失败赛道清单",
+          value: truncateField(lines.join("\n")),
           inline: false,
         },
       ],
@@ -367,7 +441,15 @@ export function buildReplayRenderFailureOpsAlert({ replayId, rmeta, reason, env 
   };
 }
 
-export function buildNativeVerifyFailureOpsAlert({ replayId, rmeta, reason, summary = null, env = null, nowMs = Date.now() }) {
+export function buildNativeVerifyFailureOpsAlert({
+  replayId,
+  rmeta,
+  reason,
+  summary = null,
+  dedupKeyOverride = null,
+  env = null,
+  nowMs = Date.now(),
+}) {
   if (!replayId) return null;
   const apiBase = String((env && env.API_PUBLIC_BASE_URL) || "https://api.arena.rekart.racing")
     .trim()
@@ -380,7 +462,7 @@ export function buildNativeVerifyFailureOpsAlert({ replayId, rmeta, reason, summ
     detailLines.push(`\`\`\`json\n${JSON.stringify(summary).slice(0, 500)}\n\`\`\``);
   }
   return {
-    dedupKey: `native_verify_fail:${replayId}`,
+    dedupKey: dedupKeyOverride ? String(dedupKeyOverride) : `native_verify_fail:${replayId}`,
     severity: "critical",
     code: "NATIVE_CLIENT_VERIFY_FAILED",
     embed: {
@@ -400,6 +482,61 @@ export function buildNativeVerifyFailureOpsAlert({ replayId, rmeta, reason, summ
         {
           name: "录像文件",
           value: `[.ksv](${apiBase}/v1/replays/${encodeURIComponent(replayId)}/ksv) · [.ksvx](${apiBase}/v1/replays/${encodeURIComponent(replayId)}/ksvx)`,
+          inline: false,
+        },
+      ],
+      timestamp: new Date(nowMs).toISOString(),
+      footer: { text: "ReKart Arena Ops Monitor" },
+    },
+  };
+}
+
+export function buildNativeVerifyBatchFailureOpsAlert({
+  batchId,
+  totalChecked = 0,
+  failedItems = [],
+  env = null,
+  nowMs = Date.now(),
+}) {
+  if (!batchId || !Array.isArray(failedItems) || failedItems.length === 0) return null;
+  const apiBase = String((env && env.API_PUBLIC_BASE_URL) || "https://api.arena.rekart.racing")
+    .trim()
+    .replace(/\/+$/, "");
+  const checkedCount = Math.max(failedItems.length, Math.trunc(Number(totalChecked) || 0));
+  const teams = [...new Set(failedItems.map((it) => String((it && it.team) || "").trim()).filter(Boolean))];
+  const boards = [...new Set(failedItems.map((it) => String((it && it.board) || "").trim()).filter(Boolean))];
+  const lines = failedItems.slice(0, 10).map((it) => {
+    const rid = String((it && it.replayId) || "");
+    const tid = String((it && it.trackId) || "?");
+    const tm = String((it && it.team) || "—");
+    const maxD =
+      it && it.summary && Number.isFinite(Number(it.summary.maxCheckpointDistM))
+        ? `maxDist=${Number(it.summary.maxCheckpointDistM)}m`
+        : String((it && it.reason) || "failed").slice(0, 64);
+    const link = rid ? ` · [.ksvx](${apiBase}/v1/replays/${encodeURIComponent(rid)}/ksvx)` : "";
+    return `• \`${tid}\` (\`${tm}\`): ${maxD}${link}`;
+  });
+  if (failedItems.length > 10) {
+    lines.push(`… 另有 ${failedItems.length - 10} 条回放校验未通过`);
+  }
+  return {
+    dedupKey: `native_verify_batch:${String(batchId).slice(0, 100)}`,
+    severity: "critical",
+    code: "NATIVE_CLIENT_VERIFY_BATCH_FAILED",
+    embed: {
+      title: `🔴 原版实机回放批次校验汇总 (${failedItems.length}/${checkedCount} 未通过) · NATIVE_CLIENT_VERIFY_BATCH_FAILED`,
+      color: 0xff2612,
+      fields: [
+        {
+          name: "批次概况",
+          value: truncateField(
+            `批次: \`${batchId}\`\n未通过: \`${failedItems.length}/${checkedCount}\` · 战队: \`${teams.join(", ") || "—"}\` · 赛项: \`${boards.join(", ") || "—"}\``
+          ),
+          inline: false,
+        },
+        {
+          name: "未通过明细",
+          value: truncateField(lines.join("\n")),
           inline: false,
         },
       ],

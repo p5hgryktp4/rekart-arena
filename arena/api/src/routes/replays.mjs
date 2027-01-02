@@ -53,7 +53,9 @@ import {
   saveReplayRenderQueue,
 } from "../domain/replays.mjs";
 import {
+  buildNativeVerifyBatchFailureOpsAlert,
   buildNativeVerifyFailureOpsAlert,
+  buildReplayRenderBatchFailureOpsAlert,
   buildReplayRenderFailureOpsAlert,
   enqueueOpsAlert,
 } from "../domain/ops-alerts.mjs";
@@ -668,13 +670,59 @@ export async function handleReplayRoutes(reqCtx) {
     const failedAt = new Date(nowMs).toISOString();
     if (primaryDb) {
       const failedMeta = await markReplayRenderFailedD1(primaryDb, replayId, failReason, nowMs);
-      const renderAlert = buildReplayRenderFailureOpsAlert({
-        replayId,
-        rmeta: failedMeta,
-        reason: failReason,
-        env,
-        nowMs,
-      });
+      let renderAlert = null;
+      if (failedMeta && failedMeta.submissionId && failedMeta.board && failedMeta.board !== "single_tt") {
+        const sibRes = await primaryDb
+          .prepare(
+            `SELECT replay_id, track_id, status, render_queue_state, render_error
+             FROM replays
+             WHERE submission_id = ?1
+             ORDER BY track_id ASC;`
+          )
+          .bind(String(failedMeta.submissionId))
+          .all();
+        const siblings = (sibRes && sibRes.results) || [];
+        const failedSibs = siblings.filter(
+          (r) => r && (r.status === "render_failed" || r.render_queue_state === "failed")
+        );
+        const inFlightSibs = siblings.filter(
+          (r) => r && (r.render_queue_state === "queued" || r.render_queue_state === "rendering")
+        );
+        if (failedSibs.length <= 1) {
+          renderAlert = buildReplayRenderFailureOpsAlert({
+            replayId,
+            rmeta: failedMeta,
+            reason: failReason,
+            pendingSiblingCount: inFlightSibs.length,
+            dedupKeyOverride:
+              inFlightSibs.length > 0 ? `render_fail_first:${failedMeta.submissionId}` : `render_fail:${replayId}`,
+            env,
+            nowMs,
+          });
+        } else if (inFlightSibs.length === 0) {
+          renderAlert = buildReplayRenderBatchFailureOpsAlert({
+            submissionId: String(failedMeta.submissionId),
+            board: failedMeta.board,
+            team: failedMeta.team,
+            totalTrackCount: siblings.length,
+            failedItems: failedSibs.map((r) => ({
+              replayId: String(r.replay_id),
+              trackId: String(r.track_id || "?"),
+              reason: String(r.render_error || failReason),
+            })),
+            env,
+            nowMs,
+          });
+        }
+      } else {
+        renderAlert = buildReplayRenderFailureOpsAlert({
+          replayId,
+          rmeta: failedMeta,
+          reason: failReason,
+          env,
+          nowMs,
+        });
+      }
       if (renderAlert) {
         await enqueueOpsAlert({ env, ctx, db: primaryDb, fetchImpl: reqCtx.fetchImpl || fetch, nowMs, alert: renderAlert });
       }
@@ -704,15 +752,12 @@ export async function handleReplayRoutes(reqCtx) {
         upsertReplayMetaD1(db, rmeta, { renderQueueState: "failed", nowMs })
       );
     }
-    const renderAlert = buildReplayRenderFailureOpsAlert({
-      replayId,
-      rmeta,
-      reason: failReason,
-      env,
-      nowMs,
-    });
-    if (renderAlert) {
-      await enqueueOpsAlert({ env, ctx, db: null, fetchImpl: reqCtx.fetchImpl || fetch, nowMs, alert: renderAlert });
+    let renderAlert = null;
+    if (rmeta && rmeta.submissionId && rmeta.board && rmeta.board !== "single_tt") {
+      const drainedForFail = await drainPendingReplayBatchesIntoQueue(store, await loadReplayRenderQueue(store));
+      if (drainedForFail.drained) {
+        await saveReplayRenderQueue(store, drainedForFail.queue);
+      }
     }
     await recordReplayRenderFailure(store, {
       replayId,
@@ -723,6 +768,63 @@ export async function handleReplayRoutes(reqCtx) {
       failedAt,
     });
     await removeReplayFromRenderQueue(store, replayId);
+    if (rmeta && rmeta.submissionId && rmeta.board && rmeta.board !== "single_tt") {
+      const subMeta = await kvReadJson(store, `meta:${rmeta.submissionId}`);
+      const subReplayIds = Array.isArray(subMeta?.evaluation?.replayIds)
+        ? subMeta.evaluation.replayIds
+        : [replayId];
+      const remQueue = await loadReplayRenderQueue(store);
+      const inFlightSet = new Set(remQueue.map((q) => q && q.replayId).filter(Boolean));
+      const failedSibs = [];
+      let inFlightCount = 0;
+      for (const rid of subReplayIds) {
+        if (inFlightSet.has(rid)) {
+          inFlightCount += 1;
+          continue;
+        }
+        const m = rid === replayId ? rmeta : await kvReadJson(store, `replay_meta:${rid}`);
+        if (m && m.status === "render_failed") {
+          failedSibs.push({
+            replayId: rid,
+            trackId: String(m.trackId || "?"),
+            reason: String(m.renderError || failReason),
+          });
+        }
+      }
+      if (failedSibs.length <= 1) {
+        renderAlert = buildReplayRenderFailureOpsAlert({
+          replayId,
+          rmeta,
+          reason: failReason,
+          pendingSiblingCount: inFlightCount,
+          dedupKeyOverride:
+            inFlightCount > 0 ? `render_fail_first:${rmeta.submissionId}` : `render_fail:${replayId}`,
+          env,
+          nowMs,
+        });
+      } else if (inFlightCount === 0) {
+        renderAlert = buildReplayRenderBatchFailureOpsAlert({
+          submissionId: String(rmeta.submissionId),
+          board: rmeta.board,
+          team: rmeta.team,
+          totalTrackCount: subReplayIds.length,
+          failedItems: failedSibs,
+          env,
+          nowMs,
+        });
+      }
+    } else {
+      renderAlert = buildReplayRenderFailureOpsAlert({
+        replayId,
+        rmeta,
+        reason: failReason,
+        env,
+        nowMs,
+      });
+    }
+    if (renderAlert) {
+      await enqueueOpsAlert({ env, ctx, db: null, fetchImpl: reqCtx.fetchImpl || fetch, nowMs, alert: renderAlert });
+    }
     return jsonResponse({ ok: true, replayId, status: "render_failed" });
   }
 
@@ -2020,12 +2122,18 @@ export async function handleReplayRoutes(reqCtx) {
       );
     }
 
-    if (!body.passed) {
+    const suppressAlert = body.suppressAlert === true;
+    if (!body.passed && !suppressAlert) {
+      const multiTrackSubWindowKey =
+        rmeta && rmeta.submissionId && rmeta.board && rmeta.board !== "single_tt"
+          ? `native_verify_sub:${rmeta.submissionId}:${Math.floor(nowMs / 1_800_000)}`
+          : null;
       const alert = buildNativeVerifyFailureOpsAlert({
         replayId,
         rmeta,
         reason: errText,
         summary: cleanSummary,
+        dedupKeyOverride: multiTrackSubWindowKey,
         env,
         nowMs,
       });
@@ -2049,7 +2157,85 @@ export async function handleReplayRoutes(reqCtx) {
       replayId,
       nativeVerified: body.passed,
       nativeVerifiedAt: verifiedAt,
+      alertSuppressed: Boolean(!body.passed && suppressAlert),
       replay: buildPublicReplayView(latest, env),
+    });
+  }
+
+  // 14a-4. Replay Publisher / Ops — Emit one aggregated Discord DM for a batch native-client verification run
+  if (req.method === "POST" && pathname === "/v1/replays/native-verify-batch-alert") {
+    const pAuth = authenticateReplayPublisherRequest(req, env);
+    const aAuth = pAuth.ok ? pAuth : authenticateAdminOrJudgeRequest(req, env);
+    if (!aAuth.ok) {
+      return jsonResponse({ ok: false, code: pAuth.code, error: pAuth.error }, pAuth.status);
+    }
+    const bounded = await readBoundedTextBody(req, 128 * 1024);
+    if (!bounded.ok) {
+      return jsonResponse({ ok: false, code: "BODY_TOO_LARGE", error: "Body exceeds 128 KiB" }, 413);
+    }
+    let body = {};
+    try {
+      body = JSON.parse(bounded.text || "{}");
+    } catch {
+      return jsonResponse({ ok: false, code: "INVALID_JSON", error: "Invalid JSON" }, 400);
+    }
+    const batchId = String(body.batchId || "").trim().slice(0, 100);
+    const rawFailures = Array.isArray(body.failures) ? body.failures : [];
+    if (!batchId || rawFailures.length === 0) {
+      return jsonResponse(
+        { ok: false, code: "INVALID_BATCH_ALERT", error: "Non-empty batchId and failures[] are required" },
+        400
+      );
+    }
+    const failedItems = [];
+    for (const item of rawFailures.slice(0, 100)) {
+      if (!item || typeof item !== "object") continue;
+      const rid = sanitizeReplayId(String(item.replayId || ""));
+      let rmeta = null;
+      if (rid && (!item.trackId || !item.team || !item.board)) {
+        rmeta = primaryDb
+          ? await loadReplayMetaD1(primaryDb, rid)
+          : store
+            ? await kvReadJson(store, `replay_meta:${rid}`)
+            : null;
+      }
+      failedItems.push({
+        replayId: rid || String(item.replayId || "").slice(0, 120),
+        trackId: String(item.trackId || (rmeta && rmeta.trackId) || "?").slice(0, 64),
+        board: String(item.board || (rmeta && rmeta.board) || "unknown").slice(0, 40),
+        team: String(item.team || (rmeta && rmeta.team) || "—").slice(0, 64),
+        reason: String(item.reason || (rmeta && rmeta.nativeVerifyError) || "Native playback check failed").slice(0, 240),
+        summary:
+          item.summary && typeof item.summary === "object"
+            ? item.summary
+            : (rmeta && rmeta.nativeVerifySummary) || null,
+      });
+    }
+    if (failedItems.length === 0) {
+      return jsonResponse({ ok: false, code: "INVALID_BATCH_ALERT", error: "No valid failure items" }, 400);
+    }
+    const batchAlert = buildNativeVerifyBatchFailureOpsAlert({
+      batchId,
+      totalChecked: Number(body.totalChecked) || failedItems.length,
+      failedItems,
+      env,
+      nowMs,
+    });
+    const alertRes = batchAlert
+      ? await enqueueOpsAlert({
+          env,
+          ctx,
+          db: primaryDb,
+          fetchImpl: reqCtx.fetchImpl || fetch,
+          nowMs,
+          alert: batchAlert,
+        })
+      : { queued: false, sent: false };
+    return jsonResponse({
+      ok: true,
+      batchId,
+      failureCount: failedItems.length,
+      alert: alertRes,
     });
   }
 

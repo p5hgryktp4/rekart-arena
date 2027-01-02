@@ -185,16 +185,34 @@ export function detectJudgeEvaluationAnomaly(job, evalResult) {
   }
 
   if (evalResult.passed) {
-    const recoveredTracks = trackResults.filter(
+    const inProcessStallTracks = trackResults.filter(
+      (tr) => tr && tr.telemetry && Number(tr.telemetry.hostStallRecovered) > 0
+    );
+    const stepTimeoutRetryTracks = trackResults.filter(
       (tr) =>
         tr &&
-        ((tr.telemetry && Number(tr.telemetry.hostStallRecovered) > 0) || Number(tr.attempts) > 1)
+        ((tr.telemetry && Number(tr.telemetry.stepTimeoutRetriesRecovered) > 0) ||
+          Number(tr.attempts) > 1)
     );
-    if (recoveredTracks.length > 0) {
-      const totalRecovered = recoveredTracks.reduce(
-        (acc, tr) => acc + (Number(tr.telemetry && tr.telemetry.hostStallRecovered) || 0),
-        0
-      );
+    const totalInProcessStalls = inProcessStallTracks.reduce(
+      (acc, tr) => acc + (Number(tr.telemetry && tr.telemetry.hostStallRecovered) || 0),
+      0
+    );
+    const formatRetryTrackDiag = (tr) => {
+      const t = (tr && tr.telemetry) || {};
+      const parts = [];
+      if (t.recoveredTimeoutStepIndex !== undefined) parts.push(`step=${t.recoveredTimeoutStepIndex}`);
+      if (t.recoveredTimeoutHostElapsedMs !== undefined) parts.push(`hostElapsedMs=${t.recoveredTimeoutHostElapsedMs}`);
+      if (t.recoveredTimeoutHostOverrunMs !== undefined) parts.push(`hostOverrunMs=${t.recoveredTimeoutHostOverrunMs}`);
+      if (t.recoveredTimeoutWorkerMs !== undefined) parts.push(`workerMs=${t.recoveredTimeoutWorkerMs}`);
+      return parts.length > 0 ? `${tr.trackId}(${parts.join(", ")})` : String(tr.trackId || "?");
+    };
+
+    if (totalInProcessStalls > 0) {
+      const retrySuffix =
+        stepTimeoutRetryTracks.length > 0
+          ? `, stepTimeoutRetries=${stepTimeoutRetryTracks.map(formatRetryTrackDiag).join("; ")}`
+          : "";
       return {
         anomalous: false,
         severity: "warning",
@@ -202,7 +220,30 @@ export function detectJudgeEvaluationAnomaly(job, evalResult) {
         submissionId: subId,
         board,
         team,
-        summary: `Recovered transient host stall on ${subId} (${team}, ${board}): tracks=${recoveredTracks.map((t) => t.trackId).join(",")}, hostStallRecovered=${totalRecovered}`,
+        summary:
+          `Recovered transient host stall on ${subId} (${team}, ${board}): ` +
+          `tracks=${inProcessStallTracks.map((t) => t.trackId).join(",")}, hostStallRecovered=${totalInProcessStalls}${retrySuffix}`,
+      };
+    }
+
+    if (stepTimeoutRetryTracks.length > 0) {
+      const totalRetries = stepTimeoutRetryTracks.reduce(
+        (acc, tr) =>
+          acc +
+          (Number(tr.telemetry && tr.telemetry.stepTimeoutRetriesRecovered) ||
+            Math.max(1, (Number(tr.attempts) || 2) - 1)),
+        0
+      );
+      return {
+        anomalous: false,
+        severity: "warning",
+        code: "STEP_TIMEOUT_RECOVERED",
+        submissionId: subId,
+        board,
+        team,
+        summary:
+          `Recovered first-attempt STEP_TIMEOUT via track retry on ${subId} (${team}, ${board}): ` +
+          `tracks=${stepTimeoutRetryTracks.map(formatRetryTrackDiag).join("; ")}, retries=${totalRetries}`,
       };
     }
   }
