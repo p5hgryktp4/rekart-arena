@@ -2108,6 +2108,196 @@ function testTrackWarpConfigExtractionAndRuntimeLoading() {
       loadByoaTrackRuntime({ packDir: camsOnlyCache, trackId: "abyss_R01" }).warpConfig,
       abyssWarp
     );
+
+    // 7. `.1s` portal tracks without `track.{bml,xml}`:
+    //    - 7a. `"warpnextcamera_cam"` camera record present (official cutaway tracks like `ice_R01`)
+    //          -> emits `EXPLICIT_DEFERRED_WARP_CONFIG` and converts cleanly.
+    //    - 7b. No `"warpnextcamera_cam"` record and no `track.{bml,xml}` (unpacked fairy track missing `track.bml`)
+    //          -> fails closed in `skippedTracks`.
+    //    - 7c. `"warpnextcamera_cam"` present alongside corrupt `track.bml` (`parse-error`)
+    //          -> fails closed in `skippedTracks`.
+    const buildSyntheticPortal1s = ({ includeWarpnextCam }) => {
+      const chunks = [];
+      const u8 = (v) => {
+        const b = Buffer.alloc(1);
+        b.writeUInt8(v, 0);
+        chunks.push(b);
+      };
+      const u16 = (v) => {
+        const b = Buffer.alloc(2);
+        b.writeUInt16LE(v, 0);
+        chunks.push(b);
+      };
+      const u32 = (v) => {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(v, 0);
+        chunks.push(b);
+      };
+      const f32Arr = (vals) => {
+        const b = Buffer.alloc(vals.length * 4);
+        for (let i = 0; i < vals.length; i += 1) b.writeFloatLE(vals[i], i * 4);
+        chunks.push(b);
+      };
+      const wstr = (s) => {
+        const strBuf = Buffer.from(s, "utf16le");
+        u32(s.length);
+        chunks.push(strBuf);
+      };
+      const propNode = (key, val, attrs, children) => {
+        wstr(key);
+        wstr(val);
+        const entries = Object.entries(attrs || {});
+        u32(entries.length);
+        for (const [k, v] of entries) {
+          wstr(k);
+          wstr(v);
+        }
+        const kids = children || [];
+        u32(kids.length);
+        for (const kid of kids) propNode(kid.key, kid.val || "", kid.attrs, kid.children);
+      };
+
+      // (1) Root REC_TRILIST scene mesh node at offset 0
+      u16(0x47aa);
+      u16(0x0382);
+      u16(0);
+      u16(1);
+      wstr("road0");
+      u32(0); // childCnt
+      f32Arr([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1]); // RTS (60B)
+      chunks.push(Buffer.alloc(61)); // mesh flags/padding
+      chunks.push(Buffer.alloc(9)); // _readElementProps (all 0)
+      f32Arr([0]); // alphaBias
+      u16(0x27aa);
+      u16(1); // SHARED_DEF sid=1
+      u16(3); // vc=3
+      u8(1); // hasPos
+      f32Arr([-10, -10, 0, 20, -10, 0, 0, 80, 5]);
+      chunks.push(Buffer.alloc(4)); // hasNrm=0, hasCol=0, hasUv=0, hasUv2=0
+      u8(0); // gmode=0
+      u16(3); // ic=3
+      u16(0);
+      u16(1);
+      u16(2);
+
+      // (2) REC_ROAD_GEO "RoadObj00" with 1 "warpnext" element + 1 "road" element
+      u16(0x47aa);
+      u16(0x249);
+      u16(0);
+      u16(2);
+      wstr("RoadObj00");
+      u16(0); // format
+      u32(2); // 2 children
+      const emitGeoChild = (meshName, pathName, y0, y1) => {
+        wstr(meshName);
+        u32(4); // 4 vertices
+        f32Arr([-2, y0, 0, 2, y0, 0, -2, y0, 2, 2, y0, 2]);
+        u32(2); // 2 triangles
+        u16(0);
+        u16(1);
+        u16(2);
+        u16(1);
+        u16(3);
+        u16(2);
+        wstr(pathName);
+        u32(0); // auxIndexCount
+        u32(2); // pathCount
+        f32Arr([
+          0, y0, 0.25, 0, 1, 0, 0, 0, 1,
+          0, y1, 0.25, 0, 1, 0, 0, 0, 1,
+        ]);
+      };
+      emitGeoChild("gate0", "warpnext", 0, 5);
+      emitGeoChild("gate1", "road", 50, 60);
+
+      // (3) Optional REC_CAMERA "warpnextcamera_cam"
+      if (includeWarpnextCam) {
+        u16(0x47aa);
+        u16(0x300);
+        u16(0);
+        u16(3);
+        wstr("warpnextcamera_cam");
+        chunks.push(Buffer.alloc(16));
+      }
+
+      // (4) REC_COURSE_META "track" (at end of buffer so recordEnd === buf.length)
+      u16(0x47aa);
+      u16(0x44c);
+      u16(0);
+      u16(4);
+      wstr("track");
+      u8(1);
+      u16(0x27aa);
+      u16(2);
+      propNode("property", "", {}, [
+        {
+          key: "course",
+          children: [{ key: "road", attrs: { name: "RoadObj00" } }],
+        },
+      ]);
+      return Buffer.concat(chunks);
+    };
+
+    // 7a. Cutaway `.1s` without `track.{bml,xml}` (`includeWarpnextCam: true`)
+    const cutaway1sIn = path.join(tmpRoot, "cutaway-1s-in");
+    const cutaway1sOut = path.join(tmpRoot, "cutaway-1s-out");
+    const cutaway1sCache = path.join(tmpRoot, "cutaway-1s-cache");
+    fs.mkdirSync(path.join(cutaway1sIn, "track", "ice_R01"), { recursive: true });
+    fs.writeFileSync(
+      path.join(cutaway1sIn, "track", "ice_R01", "track.1s"),
+      buildSyntheticPortal1s({ includeWarpnextCam: true })
+    );
+    const cutaway1sConv = convertUnpackedDirectory({ inDir: cutaway1sIn, outDir: cutaway1sOut });
+    assert.strictEqual(cutaway1sConv.ok, true);
+    assert.strictEqual(cutaway1sConv.tracksConverted, 1);
+    assert.strictEqual(cutaway1sConv.skippedTracks.length, 0);
+    assert.strictEqual(cutaway1sConv.tracks[0].hasWarpConfig, true);
+    const cutaway1sInit = initFromExtractedPack({
+      packDir: cutaway1sOut,
+      outDir: cutaway1sCache,
+      strict: false,
+    });
+    assert.strictEqual(cutaway1sInit.ok, true);
+    assert.deepStrictEqual(
+      loadByoaTrackRuntime({ packDir: cutaway1sCache, trackId: "ice_R01" }).warpConfig,
+      cutawayWarp
+    );
+
+    // 7b. Fairy `.1s` missing `track.{bml,xml}` (`includeWarpnextCam: false`) fails closed
+    const missingFairy1sIn = path.join(tmpRoot, "missing-fairy-1s-in");
+    const missingFairy1sOut = path.join(tmpRoot, "missing-fairy-1s-out");
+    fs.mkdirSync(path.join(missingFairy1sIn, "track", "abyss_R01"), { recursive: true });
+    fs.writeFileSync(
+      path.join(missingFairy1sIn, "track", "abyss_R01", "track.1s"),
+      buildSyntheticPortal1s({ includeWarpnextCam: false })
+    );
+    const missingFairy1sConv = convertUnpackedDirectory({
+      inDir: missingFairy1sIn,
+      outDir: missingFairy1sOut,
+    });
+    assert.strictEqual(missingFairy1sConv.tracksConverted, 0);
+    assert.strictEqual(missingFairy1sConv.skippedTracks.length, 1);
+    assert.match(missingFairy1sConv.skippedTracks[0].reason, /no warpnextcamera_cam/);
+
+    // 7c. Cutaway `.1s` with corrupt `track.bml` (`parse-error`) fails closed
+    const corruptCutaway1sIn = path.join(tmpRoot, "corrupt-cutaway-1s-in");
+    const corruptCutaway1sOut = path.join(tmpRoot, "corrupt-cutaway-1s-out");
+    fs.mkdirSync(path.join(corruptCutaway1sIn, "track", "ice_R01"), { recursive: true });
+    fs.writeFileSync(
+      path.join(corruptCutaway1sIn, "track", "ice_R01", "track.1s"),
+      buildSyntheticPortal1s({ includeWarpnextCam: true })
+    );
+    fs.writeFileSync(
+      path.join(corruptCutaway1sIn, "track", "ice_R01", "track.bml"),
+      Buffer.from([0xff, 0x00, 0x01])
+    );
+    const corruptCutaway1sConv = convertUnpackedDirectory({
+      inDir: corruptCutaway1sIn,
+      outDir: corruptCutaway1sOut,
+    });
+    assert.strictEqual(corruptCutaway1sConv.tracksConverted, 0);
+    assert.strictEqual(corruptCutaway1sConv.skippedTracks.length, 1);
+    assert.match(corruptCutaway1sConv.skippedTracks[0].reason, /corrupt or unreadable/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

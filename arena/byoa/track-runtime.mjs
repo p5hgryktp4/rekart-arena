@@ -78,39 +78,61 @@ function resolveContainedFile(baseDir, relPath) {
   return full;
 }
 
-function quatWxyzFromBodyAxes(right, forward, up) {
-  const m00 = right[0], m01 = -forward[0], m02 = up[0];
-  const m10 = right[1], m11 = -forward[1], m12 = up[1];
-  const m20 = right[2], m21 = -forward[2], m22 = up[2];
-  const tr = m00 + m11 + m22;
-  let qw, qx, qy, qz;
-  if (tr > 0) {
-    const s = Math.sqrt(tr + 1) * 2;
-    qw = 0.25 * s;
-    qx = (m21 - m12) / s;
-    qy = (m02 - m20) / s;
-    qz = (m10 - m01) / s;
-  } else if (m00 > m11 && m00 > m22) {
-    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
-    qw = (m21 - m12) / s;
-    qx = 0.25 * s;
-    qy = (m01 + m10) / s;
-    qz = (m02 + m20) / s;
-  } else if (m11 > m22) {
-    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
-    qw = (m02 - m20) / s;
-    qx = (m01 + m10) / s;
-    qy = 0.25 * s;
-    qz = (m12 + m21) / s;
+function f32CleanZero(v) {
+  const x = Math.fround(v);
+  return Object.is(x, -0) ? 0 : x;
+}
+
+function f32Cross3(a, b) {
+  const f32 = Math.fround;
+  return [
+    f32(f32(a[1] * b[2]) - f32(a[2] * b[1])),
+    f32(f32(a[2] * b[0]) - f32(a[0] * b[2])),
+    f32(f32(a[0] * b[1]) - f32(a[1] * b[0])),
+  ];
+}
+
+function f32Normalize3(v) {
+  const f32 = Math.fround;
+  const lenSq = f32(f32(f32(v[0] * v[0]) + f32(v[1] * v[1])) + f32(v[2] * v[2]));
+  const len = f32(Math.sqrt(lenSq));
+  if (!(len > 0)) return [0, 0, 0];
+  return [f32(v[0] / len), f32(v[1] / len), f32(v[2] / len)];
+}
+
+function quatWxyzFromBasisF32(m) {
+  const f32 = Math.fround;
+  const trace = f32(f32(m[0][0] + m[1][1]) + m[2][2]);
+  let w;
+  let x;
+  let y;
+  let z;
+  if (trace > 0) {
+    const s = f32(Math.sqrt(f32(trace + 1.0)) * 2.0);
+    w = f32(0.25 * s);
+    x = f32(f32(m[2][1] - m[1][2]) / s);
+    y = f32(f32(m[0][2] - m[2][0]) / s);
+    z = f32(f32(m[1][0] - m[0][1]) / s);
+  } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+    const s = f32(Math.sqrt(f32(f32(f32(1.0 + m[0][0]) - m[1][1]) - m[2][2])) * 2.0);
+    w = f32(f32(m[2][1] - m[1][2]) / s);
+    x = f32(0.25 * s);
+    y = f32(f32(m[0][1] + m[1][0]) / s);
+    z = f32(f32(m[0][2] + m[2][0]) / s);
+  } else if (m[1][1] > m[2][2]) {
+    const s = f32(Math.sqrt(f32(f32(f32(1.0 + m[1][1]) - m[0][0]) - m[2][2])) * 2.0);
+    w = f32(f32(m[0][2] - m[2][0]) / s);
+    x = f32(f32(m[0][1] + m[1][0]) / s);
+    y = f32(0.25 * s);
+    z = f32(f32(m[1][2] + m[2][1]) / s);
   } else {
-    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
-    qw = (m10 - m01) / s;
-    qx = (m02 + m20) / s;
-    qy = (m12 + m21) / s;
-    qz = 0.25 * s;
+    const s = f32(Math.sqrt(f32(f32(f32(1.0 + m[2][2]) - m[0][0]) - m[1][1])) * 2.0);
+    w = f32(f32(m[1][0] - m[0][1]) / s);
+    x = f32(f32(m[0][2] + m[2][0]) / s);
+    y = f32(f32(m[1][2] + m[2][1]) / s);
+    z = f32(0.25 * s);
   }
-  const len = Math.hypot(qw, qx, qy, qz) || 1;
-  return [Math.fround(qw / len), Math.fround(qx / len), Math.fround(qy / len), Math.fround(qz / len)];
+  return [f32CleanZero(w), f32CleanZero(x), f32CleanZero(y), f32CleanZero(z)];
 }
 
 /**
@@ -144,6 +166,7 @@ export function resolveNativeStartRecord(startRec, rawEntry, courseGraph = null)
     legacyTransform.groundZ + Number(startRec.position[2]),
   ];
   let nativePos = null;
+  let nativeDir = null;
   const startEl =
     courseGraph &&
     Array.isArray(courseGraph.elements) &&
@@ -153,42 +176,47 @@ export function resolveNativeStartRecord(startRec, rawEntry, courseGraph = null)
   const p0 = startEl && Array.isArray(startEl.path) ? startEl.path[0] : null;
   if (Array.isArray(p0) && p0.length >= 6) {
     const f32 = Math.fround;
-    const gPos = [
-      f32(Number(p0[0]) - f32(0.05 * Number(p0[3]))),
-      f32(Number(p0[1]) - f32(0.05 * Number(p0[4]))),
-      f32(Number(p0[2]) - f32(0.05 * Number(p0[5]))),
+    const pathDir = [f32(Number(p0[3])), f32(Number(p0[4])), f32(Number(p0[5]))];
+    const recDir = [
+      f32(mirrorX ? -Number(startRec.forward[0]) : Number(startRec.forward[0])),
+      f32(Number(startRec.forward[1])),
+      f32(Number(startRec.forward[2])),
     ];
+    const backScale = f32(0.05);
+    const gPos = [
+      f32(f32(Number(p0[0])) + f32(f32(-recDir[0]) * backScale)),
+      f32(f32(Number(p0[1])) + f32(f32(-recDir[1]) * backScale)),
+      f32(f32(Number(p0[2])) + f32(f32(-recDir[2]) * backScale)),
+    ];
+    const dirErr = Math.hypot(recDir[0] - pathDir[0], recDir[1] - pathDir[1], recDir[2] - pathDir[2]);
     const dist = Math.hypot(gPos[0] - invPos[0], gPos[1] - invPos[1], gPos[2] - invPos[2]);
-    if (Number.isFinite(dist) && dist < 0.01) {
-      nativePos = gPos;
+    if (Number.isFinite(dist) && dist < 0.01 && Number.isFinite(dirErr) && dirErr < 1e-4) {
+      nativePos = [f32CleanZero(gPos[0]), f32CleanZero(gPos[1]), f32CleanZero(gPos[2])];
+      nativeDir = recDir;
     }
   }
   // Fail closed when exact 0-ULP course-graph reconstruction is unavailable:
   // never silently feed an approximate/drifted pose into native-coordinate TAS physics.
-  if (!nativePos) return null;
-  const fwd = [
-    mirrorX ? -Number(startRec.forward[0]) : Number(startRec.forward[0]),
-    Number(startRec.forward[1]),
-    Number(startRec.forward[2]),
+  if (!nativePos || !nativeDir) return null;
+  const nativeBackward = [
+    Math.fround(-nativeDir[0]),
+    Math.fround(-nativeDir[1]),
+    Math.fround(-nativeDir[2]),
   ];
-  const up = [
-    mirrorX ? -Number(startRec.up[0]) : Number(startRec.up[0]),
-    Number(startRec.up[1]),
-    Number(startRec.up[2]),
-  ];
-  const right = [
-    Math.fround(up[1] * fwd[2] - up[2] * fwd[1]),
-    Math.fround(up[2] * fwd[0] - up[0] * fwd[2]),
-    Math.fround(up[0] * fwd[1] - up[1] * fwd[0]),
-  ];
-  const orientation = quatWxyzFromBodyAxes(right, fwd, up);
+  const nativeRight = f32Normalize3(f32Cross3(nativeBackward, [0.0, 0.0, 1.0]));
+  const nativeUp = f32Normalize3(f32Cross3(nativeRight, nativeBackward));
+  const orientation = quatWxyzFromBasisF32([
+    [nativeRight[0], nativeBackward[0], nativeUp[0]],
+    [nativeRight[1], nativeBackward[1], nativeUp[1]],
+    [nativeRight[2], nativeBackward[2], nativeUp[2]],
+  ]);
   return {
     ...startRec,
     native: {
       position: nativePos,
-      forward: fwd,
-      right,
-      up,
+      forward: [f32CleanZero(nativeDir[0]), f32CleanZero(nativeDir[1]), f32CleanZero(nativeDir[2])],
+      right: [f32CleanZero(nativeRight[0]), f32CleanZero(nativeRight[1]), f32CleanZero(nativeRight[2])],
+      up: [f32CleanZero(nativeUp[0]), f32CleanZero(nativeUp[1]), f32CleanZero(nativeUp[2])],
       orientation,
       groundZ: nativePos[2],
     },

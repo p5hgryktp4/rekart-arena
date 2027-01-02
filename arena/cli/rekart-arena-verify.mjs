@@ -40,7 +40,9 @@ import {
   ARENA_DEFAULT_PRE_GO_SETTLE_MS,
   ARENA_ENGINE_IDS,
   ARENA_PHYSICS_STEP_DT_MS,
+  ARENA_STANDING_GO_OBSTACLE_CLOCK_MS,
   ARENA_STEP_DT_MS,
+  ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
   arenaDurationMsToSteps,
   buildReadOnlyVehicleSpec,
   computeArenaDecisionStride,
@@ -1559,8 +1561,21 @@ export async function verifySubmission(targetPath, opts = {}) {
       engineHandle = engine;
 
       const hasMirrorX = Boolean(engineBundle.transform && engineBundle.transform.mirrorX);
-      let resolvedPreGoSettleMs = ARENA_DEFAULT_PRE_GO_SETTLE_MS;
+      const explicitPreGoSettleMs = Number.isInteger(norm.preGoSettleMs)
+        ? norm.preGoSettleMs
+        : (Number.isInteger(primaryTas.preGoSettleMs) ? primaryTas.preGoSettleMs : null);
+      const explicitSceneClockAtGoMs = Number.isInteger(norm.sceneClockAtGoMs)
+        ? norm.sceneClockAtGoMs
+        : (Number.isInteger(primaryTas.sceneClockAtGoMs) ? primaryTas.sceneClockAtGoMs : null);
+      let resolvedPreGoSettleMs =
+        explicitPreGoSettleMs !== null ? explicitPreGoSettleMs : ARENA_DEFAULT_PRE_GO_SETTLE_MS;
+      let resolvedSceneClockAtGoMs =
+        explicitSceneClockAtGoMs !== null
+          ? explicitSceneClockAtGoMs
+          : (explicitPreGoSettleMs !== null ? explicitPreGoSettleMs : ARENA_STANDING_GO_OBSTACLE_CLOCK_MS);
+      let verifyProbeRes = null;
       if (
+        explicitPreGoSettleMs === null &&
         norm.engineId === ARENA_ENGINE_IDS.PRIMARY &&
         trackFromPack &&
         Array.isArray(primaryTas.refGoQuatWxyz) &&
@@ -1570,22 +1585,27 @@ export async function verifySubmission(targetPath, opts = {}) {
           primaryTas.refGoQuatWxyz,
           Boolean(primaryTas.refGoQuatMirrored) !== hasMirrorX
         );
-        const probeRes = probeStandingGoSettleMs({
+        verifyProbeRes = probeStandingGoSettleMs({
           engine,
           startPose,
           seedStartLine: true,
           refGoQuatWxyz: alignedRefQuat,
         });
-        resolvedPreGoSettleMs = probeRes.preGoSettleMs;
+        resolvedPreGoSettleMs = verifyProbeRes.preGoSettleMs;
       }
 
-      const executeTasPass = (passLimitSteps) => {
+      const executeTasPass = (
+        passLimitSteps,
+        settleMs = resolvedPreGoSettleMs,
+        sceneClockMs = resolvedSceneClockAtGoMs
+      ) => {
         const resetOpts = resolveArenaCarResetOptions({
           engineId: norm.engineId,
           startPose,
           fromByoaPack: trackFromPack,
           standingStart: true,
-          preGoSettleMs: resolvedPreGoSettleMs,
+          preGoSettleMs: settleMs,
+          sceneClockAtGoMs: sceneClockMs,
         });
         let frame = engine.reset(resetOpts);
         const ks = { left: false, right: false, up: false, down: false, shift: false, ctrl: false, exceed: false };
@@ -1650,7 +1670,65 @@ export async function verifySubmission(targetPath, opts = {}) {
         };
       };
 
-      const run1 = executeTasPass(maxRunSteps);
+      let run1 = executeTasPass(maxRunSteps);
+      const obsRt = engine && engine.obstacleRuntime ? engine.obstacleRuntime : null;
+      const hasDynamicScene = Boolean(
+        obsRt &&
+          ((Number(obsRt.movableTriangleCount) || 0) > 0 ||
+            (Number(obsRt.collidableTriangleCount) || 0) > 0 ||
+            (Number(obsRt.eventTriangleCount) || 0) > 0)
+      );
+      if (
+        !run1.finished &&
+        maxRunSteps === allSteps.length &&
+        norm.engineId === ARENA_ENGINE_IDS.PRIMARY &&
+        trackFromPack
+      ) {
+        if (
+          explicitPreGoSettleMs === null &&
+          (!verifyProbeRes || (!verifyProbeRes.matched && verifyProbeRes.tier !== "tier0-flat"))
+        ) {
+          const retry7000 = executeTasPass(
+            maxRunSteps,
+            ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
+            resolvedSceneClockAtGoMs
+          );
+          if (retry7000.finished) {
+            run1 = retry7000;
+            resolvedPreGoSettleMs = ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
+          }
+        }
+        if (!run1.finished && hasDynamicScene && explicitSceneClockAtGoMs === null) {
+          const candSettleMs =
+            explicitPreGoSettleMs !== null
+              ? explicitPreGoSettleMs
+              : (verifyProbeRes &&
+                verifyProbeRes.matched &&
+                verifyProbeRes.tier !== "tier0-exact" &&
+                verifyProbeRes.tier !== "tier0-flat"
+                  ? verifyProbeRes.preGoSettleMs
+                  : ARENA_TA_IDEAL_PRE_GO_SETTLE_MS);
+          const candSceneClockMs =
+            explicitPreGoSettleMs !== null
+              ? ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+              : (verifyProbeRes &&
+                verifyProbeRes.matched &&
+                verifyProbeRes.preGoSettleMs !== ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+                  ? verifyProbeRes.preGoSettleMs
+                  : ARENA_TA_IDEAL_PRE_GO_SETTLE_MS);
+          if (
+            candSettleMs !== resolvedPreGoSettleMs ||
+            candSceneClockMs !== resolvedSceneClockAtGoMs
+          ) {
+            const retryScene = executeTasPass(maxRunSteps, candSettleMs, candSceneClockMs);
+            if (retryScene.finished) {
+              run1 = retryScene;
+              resolvedPreGoSettleMs = candSettleMs;
+              resolvedSceneClockAtGoMs = candSceneClockMs;
+            }
+          }
+        }
+      }
       const detSteps = Math.min(maxRunSteps, 256);
       const run2 = executeTasPass(detSteps);
       const run1DetCheck = detSteps === maxRunSteps ? run1 : executeTasPass(detSteps);

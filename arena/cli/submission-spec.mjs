@@ -11,7 +11,9 @@ import {
   ARENA_CONTROL_BITS,
   ARENA_DEFAULT_DECISION_STEP_DT_MS,
   ARENA_MAX_MODEL_STEP_DT_MS,
+  ARENA_MAX_PRE_GO_SETTLE_MS,
   ARENA_MIN_MODEL_STEP_DT_MS,
+  ARENA_MIN_PRE_GO_SETTLE_MS,
   ARENA_PHYSICS_STEP_DT_MS,
   ARENA_STEP_DT_MS,
   ARENA_SUPPORTED_ENGINE_IDS,
@@ -96,6 +98,10 @@ export const ARENA_LIMITS = Object.freeze({
   TAS_MAX_EVENTS_PER_STEP: 16, // Anti-DoS cap on ordered intra-step actionEvents
   TAS_MAX_EVAL_WALL_MS: 30_000, // 30 s wall-time cap per track
   TAS_MAX_TRACKS: 64, // Max per-track .ksvx entries in one multi-track TAS bundle
+  TAS_MIN_PRE_GO_SETTLE_MS: ARENA_MIN_PRE_GO_SETTLE_MS,
+  TAS_MAX_PRE_GO_SETTLE_MS: ARENA_MAX_PRE_GO_SETTLE_MS,
+  TAS_MIN_SCENE_CLOCK_AT_GO_MS: 0,
+  TAS_MAX_SCENE_CLOCK_AT_GO_MS: ARENA_MAX_PRE_GO_SETTLE_MS,
 });
 
 export const ALLOWED_SAMPLER_FORMATS = Object.freeze(["mjs", "wasi", "wasm"]);
@@ -757,6 +763,42 @@ export function validateManifest(manifest, opts = {}) {
       });
     }
 
+    let tasPreGoSettleMs = null;
+    if (manifest.preGoSettleMs !== undefined && manifest.preGoSettleMs !== null) {
+      const rawSettle = manifest.preGoSettleMs;
+      if (
+        typeof rawSettle !== "number" ||
+        !Number.isInteger(rawSettle) ||
+        rawSettle < ARENA_LIMITS.TAS_MIN_PRE_GO_SETTLE_MS ||
+        rawSettle > ARENA_LIMITS.TAS_MAX_PRE_GO_SETTLE_MS
+      ) {
+        errors.push({
+          code: "MANIFEST_INVALID_PRE_GO_SETTLE_MS",
+          message: `manifest.preGoSettleMs must be an integer in [${ARENA_LIMITS.TAS_MIN_PRE_GO_SETTLE_MS}, ${ARENA_LIMITS.TAS_MAX_PRE_GO_SETTLE_MS}], got ${String(rawSettle)}`,
+        });
+      } else {
+        tasPreGoSettleMs = rawSettle;
+      }
+    }
+
+    let tasSceneClockAtGoMs = null;
+    if (manifest.sceneClockAtGoMs !== undefined && manifest.sceneClockAtGoMs !== null) {
+      const rawScene = manifest.sceneClockAtGoMs;
+      if (
+        typeof rawScene !== "number" ||
+        !Number.isInteger(rawScene) ||
+        rawScene < ARENA_LIMITS.TAS_MIN_SCENE_CLOCK_AT_GO_MS ||
+        rawScene > ARENA_LIMITS.TAS_MAX_SCENE_CLOCK_AT_GO_MS
+      ) {
+        errors.push({
+          code: "MANIFEST_INVALID_SCENE_CLOCK_MS",
+          message: `manifest.sceneClockAtGoMs must be an integer in [${ARENA_LIMITS.TAS_MIN_SCENE_CLOCK_AT_GO_MS}, ${ARENA_LIMITS.TAS_MAX_SCENE_CLOCK_AT_GO_MS}], got ${String(rawScene)}`,
+        });
+      } else {
+        tasSceneClockAtGoMs = rawScene;
+      }
+    }
+
     let tasReplayPath = null;
     let tasTrackId = null;
     if (manifest.replay !== undefined && manifest.replay !== null) {
@@ -887,6 +929,8 @@ export function validateManifest(manifest, opts = {}) {
         coordinateFrame: null,
         stepDtMs: tasStepDtMs,
         timingMode,
+        preGoSettleMs: tasPreGoSettleMs,
+        sceneClockAtGoMs: tasSceneClockAtGoMs,
         tasReplayPath,
         tasTrackId,
         tasTracks,
@@ -1323,6 +1367,8 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
       trackId: null,
       kartId: null,
       dualBoostAuto: null,
+      preGoSettleMs: null,
+      sceneClockAtGoMs: null,
       coordinateFrame: null,
       refGoQuatWxyz: null,
       refGoQuatMirrored: false,
@@ -1343,6 +1389,8 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
       trackId: null,
       kartId: null,
       dualBoostAuto: null,
+      preGoSettleMs: null,
+      sceneClockAtGoMs: null,
       coordinateFrame: null,
       refGoQuatWxyz: null,
       refGoQuatMirrored: false,
@@ -1368,6 +1416,8 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
       trackId: doc.trackId || null,
       kartId: (car && car.kartId) || null,
       dualBoostAuto: null,
+      preGoSettleMs: null,
+      sceneClockAtGoMs: null,
       coordinateFrame: doc.coordinateFrame || null,
       refGoQuatWxyz: null,
       refGoQuatMirrored: false,
@@ -1488,6 +1538,42 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
   const dualBoostAuto =
     doc.meta && typeof doc.meta.dualBoostAuto === "boolean" ? doc.meta.dualBoostAuto : null;
 
+  let preGoSettleMs = null;
+  if (doc.meta && doc.meta.preGoSettleMs !== undefined && doc.meta.preGoSettleMs !== null) {
+    const rawSettle = doc.meta.preGoSettleMs;
+    if (
+      typeof rawSettle !== "number" ||
+      !Number.isInteger(rawSettle) ||
+      rawSettle < ARENA_LIMITS.TAS_MIN_PRE_GO_SETTLE_MS ||
+      rawSettle > ARENA_LIMITS.TAS_MAX_PRE_GO_SETTLE_MS
+    ) {
+      errors.push({
+        code: "TAS_INVALID_PRE_GO_SETTLE_MS",
+        message: `${relPath}: meta.preGoSettleMs must be an integer in [${ARENA_LIMITS.TAS_MIN_PRE_GO_SETTLE_MS}, ${ARENA_LIMITS.TAS_MAX_PRE_GO_SETTLE_MS}], got ${String(rawSettle)}`,
+      });
+    } else {
+      preGoSettleMs = rawSettle;
+    }
+  }
+
+  let sceneClockAtGoMs = null;
+  if (doc.meta && doc.meta.sceneClockAtGoMs !== undefined && doc.meta.sceneClockAtGoMs !== null) {
+    const rawScene = doc.meta.sceneClockAtGoMs;
+    if (
+      typeof rawScene !== "number" ||
+      !Number.isInteger(rawScene) ||
+      rawScene < ARENA_LIMITS.TAS_MIN_SCENE_CLOCK_AT_GO_MS ||
+      rawScene > ARENA_LIMITS.TAS_MAX_SCENE_CLOCK_AT_GO_MS
+    ) {
+      errors.push({
+        code: "TAS_INVALID_SCENE_CLOCK_MS",
+        message: `${relPath}: meta.sceneClockAtGoMs must be an integer in [${ARENA_LIMITS.TAS_MIN_SCENE_CLOCK_AT_GO_MS}, ${ARENA_LIMITS.TAS_MAX_SCENE_CLOCK_AT_GO_MS}], got ${String(rawScene)}`,
+      });
+    } else {
+      sceneClockAtGoMs = rawScene;
+    }
+  }
+
   let refGoQuatWxyz = null;
   const f0 = Array.isArray(car.frames[0]) ? car.frames[0] : null;
   if (f0 && f0.length >= 8) {
@@ -1514,12 +1600,16 @@ export function validateTasReplayBytes(rawBytes, opts = {}) {
     trackId: doc.trackId || null,
     kartId: car.kartId || null,
     dualBoostAuto,
+    preGoSettleMs,
+    sceneClockAtGoMs,
     coordinateFrame: doc.coordinateFrame || null,
     refGoQuatWxyz,
     refGoQuatMirrored,
     timeline: {
       ...timingSummary,
       ...(refGoQuatWxyz ? { refGoQuatWxyz, refGoQuatMirrored } : {}),
+      ...(preGoSettleMs !== null ? { preGoSettleMs } : {}),
+      ...(sceneClockAtGoMs !== null ? { sceneClockAtGoMs } : {}),
       steps: sanitizedSteps,
     },
     timingSummary,

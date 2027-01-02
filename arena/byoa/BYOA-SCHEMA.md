@@ -183,7 +183,7 @@ Each entry in `meshes` carries mesh `index`, `name`, `surface` / `surfaceCode` (
 
 `{ "version": 2, "tracks": { "<trackId>": { "inType": "fairy" | "", "outType": "fairy" | "", "outTime": number, "outFovAdjust": boolean, "outFovBase": number } } }`
 
-- Extracted from per-track `track.bml` / `track.xml` (`<warp .../>`) during `rekart-arena convert` and preserved/merged by `rekart-arena init --pack` (including `--merge` subset updates and `warpnext-cameras.json` asset packs).
+- Extracted from per-track `track.bml` / `track.xml` (`<warp .../>`) during `rekart-arena convert` and preserved/merged by `rekart-arena init --pack` (including `--merge` subset updates and `warpnext-cameras.json` asset packs). When a `warpnext` track ships without `track.bml` / `track.xml` in the client archive (such as `ice_R01` or `desert_R06`) and its `track.1s` defines a `"warpnextcamera_cam"` cutaway camera object, `convert` automatically emits the explicit deferred cutaway entry (`inType: ""`, `outType: ""`, `outTime: 0`, `outFovAdjust: false`, `outFovBase: 0`); if neither `track.{bml,xml}` nor `"warpnextcamera_cam"` is present, `convert` still fails closed.
 - **Zero `null` ambiguity**: Every track whose course graph (`tracks/graph_<id>.json`) contains `warpnext` portal edges MUST have an explicit entry in `warp-config.json.tracks`:
   - `inType: "fairy"`: instant `0 ms` speed-preserving portal teleport (`zeroVel = false`, `flag14C = true`).
   - `inType: ""`: explicit 3-second deferred cutaway portal lock (`zeroVel = true` at `3000 ms`, `flag14C = false` through `4000 ms`).
@@ -386,7 +386,7 @@ node arena/cli/rekart-arena.mjs init --pack ./my-byoa-pack --out ./.rekart-arena
 
 #### Unpacked Files Needed for Physics vs Optional Local 3D Replay Art
 
-- **Physics-only training cache (`convert` → `init --pack`)**: requires `track/<id>/track.1s` (or `track_/<id>/track.1s`), per-track `track/<id>/track.{bml,xml}` on tracks containing `warpnext` portals (for `<warp>` physics mode resolution into `warp-config.json`), optional `track/track@zz.{xml,bml}`, and `kart_/<id>/param*.{xml,kml,bml,eml}` + `model.1s`. All textures and visual files are excluded from the verified physics cache.
+- **Physics-only training cache (`convert` → `init --pack`)**: requires `track/<id>/track.1s` (or `track_/<id>/track.1s`), per-track `track/<id>/track.{bml,xml}` on `<warp>` portal tracks (camera-cutaway `warpnext` tracks without `track.{bml,xml}` fall back automatically via `"warpnextcamera_cam"` in `track.1s`), optional `track/common/track@zz.{xml,bml}`, and `kart_/<id>/param*.{xml,kml,bml,eml}` + `model.1s`. All textures and visual files are excluded from the verified physics cache.
 - **Optional Local 3D Replay Studio (`rekart-arena dashboard --art-dir ./my-unpacked-dir`)**: to render official visuals locally (instead of falling back per layer to white-box geometry), keep the unpacked visual directories intact alongside `track.1s` — specifically `track/<id>/{track.1s, skydome.1s, *.dds|png|tga}`, `theme/<theme>/texture/`, `theme/common/texture/`, and `kart_/<id>/{model.1s, 0.png, 1.png, 2.png?, shadow.png?}`. See [`arena/dashboard/README.md`](../dashboard/README.md) for the full partial-fallback matrix, `/api/art/*` query parameters (`track`, `kart`, `slot`, `name`), and WebGL Z-up / UV orientation rules.
 
 ### Contract Guarantees

@@ -1,11 +1,20 @@
 {
   "schema": "rekart-engine-releases/v1",
   "current": {
-    "releasedAt": "2027-01-01",
-    "wasmSha256": "217c0dd0df9f131d126aadf4ec96d1c9a2a3cee4e5f4edfecb1b5c28ceafcb39",
-    "bytes": 298664
+    "releasedAt": "2027-01-02",
+    "wasmSha256": "5bac0c3a0fe4f81f4e3e06e1620b145396e82b6f0d1e9af1790ee0128bb532e4",
+    "bytes": 298696
   },
   "history": [
+    {
+      "version": "2027.1.2",
+      "date": "2027-01-02",
+      "summary": {
+        "zh": "对齐赛车构造与起跑重置时的四轮悬挂自由长度初始值（0.5 m），消除斜坡起点在倒计时锁车沉降阶段的微小阻尼冲量偏差（如月光之城 秘密通道、冰河 滑雪场）；中途掉落复位保持悬空归零状态不变；同时支持无独立传送配置文件的镜头切换型传送赛道本地转换。",
+        "en": "Aligned four-wheel suspension rest-length initialization (0.5 m) on vehicle construction and start reset, eliminating subtle rebound-damping settling divergence during locked pre-start countdowns on sloped start grids (such as Moonhill Secret Tunnel and Ice Ski Resort) while preserving zeroed airborne suspension on mid-race respawns; also added BYOA conversion support for camera-cutaway portal tracks shipped without standalone warp metadata files.",
+        "ko": "차량 생성 및 출발 리셋 시 4륜 서스펜션 기본 길이 초기화(0.5 m)를 공식 동작에 맞춰 경사면 출발선(문힐 시티 숨겨진 지하터널, 아이스 신나는 하프파이프 등)의 카운트다운 정지 안착 구간에서 발생하던 미세 감쇠 임펄스 오차를 해소했습니다(주행 중 리스폰 시 공중 초기화 동작은 기존과 동일). 또한 별도 워프 설정 파일이 없는 카메라 전환형 포털 트랙의 로컬 변환을 지원합니다."
+      }
+    },
     {
       "version": "2027.1.1",
       "date": "2027-01-01",

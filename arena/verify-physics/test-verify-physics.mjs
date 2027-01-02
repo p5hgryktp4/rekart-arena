@@ -1045,6 +1045,102 @@ async function testCompareKsvxNoCtrlStripAndGroundSnap() {
   assert.strictEqual(d.positionMaxDeltaM, 0, `positionMaxDeltaM must be 0, got ${d.positionMaxDeltaM}`);
 }
 
+async function testSlopedStartSuspensionRestSeedParity() {
+  const localAssetsDir = path.join(REPO_ROOT, "WebClient", "public", "assets");
+  if (
+    !fs.existsSync(path.join(localAssetsDir, "tracks", "moonhill_R02.ktkz")) ||
+    !fs.existsSync(path.join(localAssetsDir, "tracks", "ice_R01.ktkz"))
+  ) {
+    return;
+  }
+
+  // 1. moonhill_R02 + zenithxun: rear wheels snap 1 ULP below 0.5f (0x3effff80),
+  //    activating the rebound damper on the 1st 2 ms pre-GO substep and reaching
+  //    the non-zero roll/pitch manifold at 7000 ms + 14 ms GO.
+  const moonBundle = await createLiveArenaTestEngine({
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    kartId: "zenithxun",
+    packDir: localAssetsDir,
+    trackId: "moonhill_R02",
+    stepDtMs: 16,
+  });
+  try {
+    moonBundle.engine.reset({
+      startPose: moonBundle.startPose,
+      seedStartLine: true,
+    });
+    const sub1 = moonBundle.engine.step(2, 0);
+    assert.ok(
+      Math.abs(sub1.velocity[2] - -4.5302735e-5) <= 1e-9,
+      `moonhill_R02 1st 2ms vz expected -4.5302735e-5, got ${sub1.velocity[2]}`
+    );
+    assert.ok(
+      Math.abs(sub1.angularVelocity[0] - -5.269043e-5) <= 1e-9,
+      `moonhill_R02 1st 2ms ang.x expected -5.269043e-5, got ${sub1.angularVelocity[0]}`
+    );
+
+    const settled = moonBundle.engine.reset(
+      resolveArenaCarResetOptions({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        startPose: moonBundle.startPose,
+        fromByoaPack: moonBundle.trackFromPack,
+        standingStart: true,
+        preGoSettleMs: 7014,
+      })
+    );
+    const settledUp = orientationWxyzToBasis(settled.orientation).up;
+    assert.ok(
+      Math.abs(settledUp[0] - 7.389948e-6) <= 1e-9,
+      `moonhill_R02 7014ms up.x expected +7.389948e-6, got ${settledUp[0]}`
+    );
+    assert.ok(
+      Math.abs(settled.angularVelocity[1] - -6.570943e-5) <= 1e-8,
+      `moonhill_R02 7014ms ang.y expected -6.570943e-5, got ${settled.angularVelocity[1]}`
+    );
+  } finally {
+    moonBundle.engine.dispose();
+  }
+
+  // 2. ice_R01 + zenithxun: 6998 ms pre-GO settle + 1st 16 ms start-boost tick
+  //    matches client frame 0 pos.z, vel.x, and up.x to 0 ULP.
+  const iceBundle = await createLiveArenaTestEngine({
+    engineId: ARENA_ENGINE_IDS.PRIMARY,
+    kartId: "zenithxun",
+    packDir: localAssetsDir,
+    trackId: "ice_R01",
+    stepDtMs: 16,
+  });
+  try {
+    iceBundle.engine.reset(
+      resolveArenaCarResetOptions({
+        engineId: ARENA_ENGINE_IDS.PRIMARY,
+        startPose: iceBundle.startPose,
+        fromByoaPack: iceBundle.trackFromPack,
+        standingStart: true,
+        preGoSettleMs: 6998,
+      })
+    );
+    const frame0 = iceBundle.engine.step(16, 1); // UP (start boost)
+    assert.strictEqual(
+      Math.fround(frame0.position[2]),
+      Math.fround(530.3748779296875),
+      `ice_R01 frame 0 pos.z expected 0-ULP 530.3748779296875, got ${frame0.position[2]}`
+    );
+    assert.strictEqual(
+      Math.fround(frame0.velocity[0]),
+      Math.fround(-0.9704484343528748),
+      `ice_R01 frame 0 vel.x expected 0-ULP -0.9704484343528748, got ${frame0.velocity[0]}`
+    );
+    const frame0Up = orientationWxyzToBasis(frame0.orientation).up;
+    assert.ok(
+      Math.abs(frame0Up[0] - 0.00016613489424344152) <= 1e-8,
+      `ice_R01 frame 0 up.x expected 0.000166135, got ${frame0Up[0]}`
+    );
+  } finally {
+    iceBundle.engine.dispose();
+  }
+}
+
 async function main() {
   await testOfflineDemoVectorsExactZeroDelta();
   await testFlipExpectedValueTriggersMismatch();
@@ -1053,6 +1149,7 @@ async function main() {
   await testKsvxCodecAndComparisonPipeline();
   await testGoldenVerifiedKsvxSuiteAndWiring();
   await testCompareKsvxNoCtrlStripAndGroundSnap();
+  await testSlopedStartSuspensionRestSeedParity();
   await testKsvxBehavioralCloningStarterLoop();
   testDesensitizationSelfCheck();
 

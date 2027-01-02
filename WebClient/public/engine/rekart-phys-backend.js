@@ -5677,6 +5677,20 @@ export class rekart_physBackend {
     }
     try {
       this._writeStepIo(stateOverride);
+      /* Mid-race checkpoint respawn mirrors native SetPose (which does not
+       * re-run the wheel subobject 0.5f rest-length ctor); zero A54/A64 to
+       * match rekart_phys_step_warp_pose_core(..., zero_vel != 0). */
+      if (typeof this._ex.rekart_phys_step_seed_suspension === "function") {
+        const seedRc = toU32(
+          this._ex.rekart_phys_step_seed_suspension(0, 0, 0, 0, 0, 0, 0, 0),
+        );
+        if (seedRc !== 0) {
+          fail(
+            "step-seed-suspension",
+            `rekart_phys_step_seed_suspension status ${seedRc}`,
+          );
+        }
+      }
     } catch (error) {
       /* A loader/trap failure is a genuine runtime problem: the app may
        * restart rekart_phys or, if the reset also fails, fall back legacy. Do not

@@ -133,6 +133,8 @@ const ALLOWED_KSVX_META_KEYS = new Set([
   "boardKey",
   "tasTag",
   "dualBoostAuto",
+  "preGoSettleMs",
+  "sceneClockAtGoMs",
 ]);
 
 export const FORBIDDEN_EGRESS_KEY_PATTERNS = Object.freeze([
@@ -525,6 +527,22 @@ export function sanitizeKsvxEgressDoc(rawKsvx) {
     }
     if (typeof rawKsvx.meta.dualBoostAuto === "boolean") {
       cleanMeta.dualBoostAuto = rawKsvx.meta.dualBoostAuto;
+    }
+    if (
+      typeof rawKsvx.meta.preGoSettleMs === "number" &&
+      Number.isInteger(rawKsvx.meta.preGoSettleMs) &&
+      rawKsvx.meta.preGoSettleMs >= 2000 &&
+      rawKsvx.meta.preGoSettleMs <= 10_000
+    ) {
+      cleanMeta.preGoSettleMs = rawKsvx.meta.preGoSettleMs;
+    }
+    if (
+      typeof rawKsvx.meta.sceneClockAtGoMs === "number" &&
+      Number.isInteger(rawKsvx.meta.sceneClockAtGoMs) &&
+      rawKsvx.meta.sceneClockAtGoMs >= 0 &&
+      rawKsvx.meta.sceneClockAtGoMs <= 10_000
+    ) {
+      cleanMeta.sceneClockAtGoMs = rawKsvx.meta.sceneClockAtGoMs;
     }
   }
 

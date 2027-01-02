@@ -2221,16 +2221,48 @@ export async function createSession() {
     const s5432 = sampleSettle(5432);
     const s5433 = sampleSettle(5433);
 
-    // Obstacle clock at GO must remain strictly identical (3000 ms) regardless of preGoSettleMs!
+    // Obstacle clock at GO must remain strictly identical (3000 ms) regardless of preGoSettleMs when sceneClockAtGoMs is omitted!
     assert.deepStrictEqual(
       s7000.obsSnap,
       s3000.obsSnap,
-      "dynamic obstacle transform at GO must stay locked to 3000 ms phase when preGoSettleMs = 7000"
+      "dynamic obstacle transform at GO must stay locked to 3000 ms phase when preGoSettleMs = 7000 and sceneClockAtGoMs is omitted"
     );
     assert.deepStrictEqual(
       s5432.obsSnap,
       s3000.obsSnap,
-      "dynamic obstacle transform at GO must stay locked to 3000 ms phase when preGoSettleMs = 5432"
+      "dynamic obstacle transform at GO must stay locked to 3000 ms phase when preGoSettleMs = 5432 and sceneClockAtGoMs is omitted"
+    );
+
+    // Explicit sceneClockAtGoMs validation + phase shift check
+    assert.throws(
+      () => slopeEng.reset({ immediateRelease: true, sceneClockAtGoMs: 7000 }),
+      /sceneClockAtGoMs/
+    );
+    assert.throws(
+      () => slopeEng.reset({ standingGoTemplate: true, sceneClockAtGoMs: -1 }),
+      /sceneClockAtGoMs/
+    );
+    assert.throws(
+      () => slopeEng.reset({ standingGoTemplate: true, sceneClockAtGoMs: 10001 }),
+      /sceneClockAtGoMs/
+    );
+    assert.throws(
+      () => slopeEng.reset({ standingGoTemplate: true, sceneClockAtGoMs: 3000.5 }),
+      /sceneClockAtGoMs/
+    );
+    slopeEng.reset({
+      startPose: slopedPose,
+      standingGoTemplate: true,
+      seedStartLine: true,
+      preGoSettleMs: 7000,
+      sceneClockAtGoMs: 4500,
+    });
+    const obsAt4500 = slopeEng.getDynamicWorld({ includeObstacleTriangles: true });
+    assert.strictEqual(obsAt4500.timeMs, 4500, "explicit sceneClockAtGoMs must seed obstacle clock at GO");
+    assert.notDeepStrictEqual(
+      obsAt4500,
+      s3000.obsSnap,
+      "animated obstacle snapshot at sceneClockAtGoMs=4500 must advance from 3000 ms phase"
     );
 
     // Both PublicFrameState float64 orientation, antipodal -q, and raw WASM float32 orientation must yield strict === 0

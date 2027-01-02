@@ -29,6 +29,7 @@ import {
   ARENA_ENGINE_IDS,
   ARENA_PHYSICS_STEP_DT_MS,
   ARENA_PUBLIC_FRAME_SCHEMA,
+  ARENA_STANDING_GO_OBSTACLE_CLOCK_MS,
   ARENA_STEP_DT_MS,
   ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
   arenaDurationMsToSteps,
@@ -637,6 +638,8 @@ export function buildKsvxDocFromCarStates({
   tasTag = null,
   dualBoostAuto = null,
   standingStart = undefined,
+  preGoSettleMs = null,
+  sceneClockAtGoMs = null,
   collisionEvents = 0,
   draftSteps = 0,
 } = {}) {
@@ -862,6 +865,12 @@ export function buildKsvxDocFromCarStates({
       ...(boardKey ? { boardKey: String(boardKey).slice(0, 64) } : {}),
       ...(tasTag === "AI" || tasTag === "TAS" ? { tasTag } : {}),
       ...(typeof dualBoostAuto === "boolean" ? { dualBoostAuto } : {}),
+      ...(Number.isInteger(preGoSettleMs) && preGoSettleMs !== ARENA_DEFAULT_PRE_GO_SETTLE_MS
+        ? { preGoSettleMs }
+        : {}),
+      ...(Number.isInteger(sceneClockAtGoMs) && sceneClockAtGoMs !== ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+        ? { sceneClockAtGoMs }
+        : {}),
     },
   };
 
@@ -1061,6 +1070,7 @@ async function createConfiguredCarEngine({
   dualBoostAuto = null,
   standingStart = true,
   preGoSettleMs = undefined,
+  sceneClockAtGoMs = undefined,
   refGoQuatWxyz = null,
   stepDtMs = ARENA_STEP_DT_MS,
   kartsimPath = null,
@@ -1231,7 +1241,24 @@ async function createConfiguredCarEngine({
       seedStartLine: true,
       refGoQuatWxyz,
     });
-    initialFrame = settleProbe.initialFrame;
+    if (
+      sceneClockAtGoMs !== undefined &&
+      sceneClockAtGoMs !== null &&
+      sceneClockAtGoMs !== ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+    ) {
+      initialFrame = engine.reset(
+        resolveArenaCarResetOptions({
+          engineId: ARENA_ENGINE_IDS.PRIMARY,
+          startPose: activeStartPose,
+          fromByoaPack: true,
+          standingStart: true,
+          preGoSettleMs: settleProbe.preGoSettleMs,
+          sceneClockAtGoMs,
+        })
+      );
+    } else {
+      initialFrame = settleProbe.initialFrame;
+    }
   } else {
     const resetOpts = resolveArenaCarResetOptions({
       engineId: ARENA_ENGINE_IDS.PRIMARY,
@@ -1239,6 +1266,7 @@ async function createConfiguredCarEngine({
       fromByoaPack: Boolean(track.fromByoaPack),
       standingStart,
       preGoSettleMs,
+      sceneClockAtGoMs,
     });
     initialFrame = engine.reset(resetOpts);
   }
@@ -2763,6 +2791,55 @@ export async function runBattleMatch({
  * (`dtMs >= 1` integer ms fixed or variable + ordered intra-step `actionEvents`)
  * on a single official Time Trial track without spawning any ONNX/sampler sandbox.
  */
+function obsNodeHasPhysicsGeometry(node) {
+  if (!node || typeof node !== "object") return false;
+  if (
+    (node.collidable === true || (typeof node.eventName === "string" && node.eventName.length > 0)) &&
+    Number.isInteger(node.geoId) &&
+    node.geoId >= 0
+  ) {
+    return true;
+  }
+  if (Array.isArray(node.children)) {
+    for (let i = 0; i < node.children.length; i += 1) {
+      if (obsNodeHasPhysicsGeometry(node.children[i])) return true;
+    }
+  }
+  return false;
+}
+
+export function trackHasDynamicScenePhysics(track, engine = null) {
+  if (track && typeof track === "object") {
+    if (Array.isArray(track.movableTrackMeshes) && track.movableTrackMeshes.length > 0) {
+      return true;
+    }
+  }
+  const obsList =
+    track && track.obsData && Array.isArray(track.obsData.obstacles)
+      ? track.obsData.obstacles
+      : null;
+  if (engine && engine.obstacleRuntime) {
+    const rt = engine.obstacleRuntime;
+    if ((Number(rt.movableTriangleCount) || 0) > 0) return true;
+    if (
+      ((Number(rt.collidableTriangleCount) || 0) > 0 || (Number(rt.eventTriangleCount) || 0) > 0) &&
+      obsList &&
+      obsList.some((o) => Boolean(o && o.animated))
+    ) {
+      return true;
+    }
+  }
+  if (!obsList) return false;
+  return obsList.some(
+    (o) =>
+      Boolean(
+        o &&
+          o.animated &&
+          (Number(o.collidableTriangles) > 0 || o.ob || obsNodeHasPhysicsGeometry(o.root))
+      )
+  );
+}
+
 export async function runTasReplayTrack({
   engineId = ARENA_ENGINE_IDS.PRIMARY,
   track,
@@ -2770,6 +2847,7 @@ export async function runTasReplayTrack({
   timeline,
   dualBoostAuto = null,
   preGoSettleMs = undefined,
+  sceneClockAtGoMs = undefined,
   refGoQuatWxyz = undefined,
   refGoQuatMirrored = undefined,
   kart = null,
@@ -2822,6 +2900,26 @@ export async function runTasReplayTrack({
       ? mirrorOrientationQuat(rawRefQuat, isRefMirrored !== hasMirrorX)
       : null;
 
+  const hasDynamicSceneForInit = trackHasDynamicScenePhysics(track);
+  const explicitPreGoSettleMs =
+    preGoSettleMs !== undefined && preGoSettleMs !== null
+      ? preGoSettleMs
+      : (racer && Number.isInteger(racer.preGoSettleMs)
+          ? racer.preGoSettleMs
+          : (timeline && Number.isInteger(timeline.preGoSettleMs) ? timeline.preGoSettleMs : undefined));
+  const explicitSceneClockAtGoMs =
+    sceneClockAtGoMs !== undefined && sceneClockAtGoMs !== null
+      ? sceneClockAtGoMs
+      : (racer && Number.isInteger(racer.sceneClockAtGoMs)
+          ? racer.sceneClockAtGoMs
+          : (timeline && Number.isInteger(timeline.sceneClockAtGoMs) ? timeline.sceneClockAtGoMs : undefined));
+  const initialSceneClockAtGoMs =
+    explicitSceneClockAtGoMs !== undefined
+      ? explicitSceneClockAtGoMs
+      : (hasDynamicSceneForInit && explicitPreGoSettleMs !== undefined
+          ? explicitPreGoSettleMs
+          : undefined);
+
   const {
     engine,
     initialFrame,
@@ -2839,7 +2937,8 @@ export async function runTasReplayTrack({
     kartId: racer.kartId || (racer.kart && racer.kart.id) || (kart && kart.id) || null,
     dualBoostAuto: typeof dualBoostAuto === "boolean" ? dualBoostAuto : (typeof racer.dualBoostAuto === "boolean" ? racer.dualBoostAuto : null),
     standingStart: true,
-    preGoSettleMs,
+    preGoSettleMs: explicitPreGoSettleMs,
+    sceneClockAtGoMs: initialSceneClockAtGoMs,
     refGoQuatWxyz: alignedRefQuat,
     stepDtMs: initStepDtMs,
     kartsimPath,
@@ -3013,31 +3112,29 @@ export async function runTasReplayTrack({
     };
 
     let resolvedPreGoSettleMs =
-      preGoSettleMs !== undefined && preGoSettleMs !== null
-        ? preGoSettleMs
+      explicitPreGoSettleMs !== undefined
+        ? explicitPreGoSettleMs
         : (settleProbe ? settleProbe.preGoSettleMs : ARENA_DEFAULT_PRE_GO_SETTLE_MS);
-    let settleProbeTier = settleProbe ? settleProbe.tier : (preGoSettleMs !== undefined ? "explicit" : "default");
+    let resolvedSceneClockAtGoMs =
+      initialSceneClockAtGoMs !== undefined
+        ? initialSceneClockAtGoMs
+        : ARENA_STANDING_GO_OBSTACLE_CLOCK_MS;
+    let settleProbeTier = settleProbe
+      ? settleProbe.tier
+      : (explicitPreGoSettleMs !== undefined ? "explicit" : "default");
+    const hasDynamicScene = trackHasDynamicScenePhysics(track, engine);
 
     let activeAttempt = runRolloutAttempt(initialFrame, rawSnapshot);
 
-    // Fallback for hand-crafted pure-input `.ksvx` tapes whose `frames[0]` omitted a real settled
-    // quaternion (e.g. identity placeholder `[1, 0, 0, 0]`): if the default 3000 ms run DNFs on a
-    // non-flat grid, retry once at the 7000 ms single-player Time Attack benchmark.
-    if (
-      !activeAttempt.finished &&
-      !activeAttempt.reason &&
-      effectiveTasStandingStart &&
-      (preGoSettleMs === undefined || preGoSettleMs === null) &&
-      (!settleProbe || (!settleProbe.matched && settleProbe.tier !== "tier0-flat")) &&
-      performance.now() - t0 <= maxEvalWallMs * 0.5
-    ) {
+    const tryFallbackResetAndRollout = (candSettleMs, candSceneClockMs, candTier) => {
       const retryFrame0 = engine.reset(
         resolveArenaCarResetOptions({
           engineId,
           startPose: resolvedStartPose,
           fromByoaPack: true,
           standingStart: true,
-          preGoSettleMs: ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
+          preGoSettleMs: candSettleMs,
+          sceneClockAtGoMs: candSceneClockMs,
         })
       );
       const retrySnap0 =
@@ -3047,10 +3144,73 @@ export async function runTasReplayTrack({
       const retryAttempt = runRolloutAttempt(retryFrame0, retrySnap0);
       if (retryAttempt.finished || retryAttempt.distanceMeters > activeAttempt.distanceMeters) {
         activeAttempt = retryAttempt;
-        resolvedPreGoSettleMs = ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
-        settleProbeTier = "dnf-fallback-7000";
-      } else if (exportKsvx && activeAttempt.finished) {
-        // Unreachable since !activeAttempt.finished, keeping engine state consistent when needed.
+        resolvedPreGoSettleMs = candSettleMs;
+        resolvedSceneClockAtGoMs = candSceneClockMs;
+        settleProbeTier = candTier;
+      }
+    };
+
+    // 1. Sloped pure-input fallback (`frames[0]` omitted settled quaternion): retry 7000 ms kart settle.
+    if (
+      !activeAttempt.finished &&
+      !activeAttempt.reason &&
+      effectiveTasStandingStart &&
+      explicitPreGoSettleMs === undefined &&
+      (!settleProbe || (!settleProbe.matched && settleProbe.tier !== "tier0-flat")) &&
+      performance.now() - t0 <= maxEvalWallMs * 0.5
+    ) {
+      tryFallbackResetAndRollout(
+        ARENA_TA_IDEAL_PRE_GO_SETTLE_MS,
+        resolvedSceneClockAtGoMs,
+        "dnf-fallback-7000"
+      );
+    }
+
+    // 2. Dynamic-obstacle / movable-surface scene clock fallback (including flat-start tracks such as
+    //    periodic gate tracks where kart settle at 3000 ms is identical to 7000 ms, or sloped runs
+    //    whose probed pre-GO countdown also advanced the scene animation clock).
+    if (
+      !activeAttempt.finished &&
+      !activeAttempt.reason &&
+      effectiveTasStandingStart &&
+      hasDynamicScene &&
+      explicitSceneClockAtGoMs === undefined &&
+      performance.now() - t0 <= maxEvalWallMs * 0.75
+    ) {
+      if (explicitPreGoSettleMs !== undefined) {
+        // Explicit `preGoSettleMs` defaulted `sceneClockAtGoMs` to `explicitPreGoSettleMs`;
+        // if that DNF'd on a 3000 ms-locked tape, allow one fallback to the 3000 ms scene clock.
+        if (resolvedSceneClockAtGoMs !== ARENA_STANDING_GO_OBSTACLE_CLOCK_MS) {
+          tryFallbackResetAndRollout(
+            explicitPreGoSettleMs,
+            ARENA_STANDING_GO_OBSTACLE_CLOCK_MS,
+            "dnf-fallback-3000-scene"
+          );
+        }
+      } else {
+        const candSettleMs =
+          settleProbe &&
+          settleProbe.matched &&
+          settleProbe.tier !== "tier0-exact" &&
+          settleProbe.tier !== "tier0-flat"
+            ? settleProbe.preGoSettleMs
+            : ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
+        const candSceneClockMs =
+          settleProbe &&
+          settleProbe.matched &&
+          settleProbe.preGoSettleMs !== ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+            ? settleProbe.preGoSettleMs
+            : ARENA_TA_IDEAL_PRE_GO_SETTLE_MS;
+        if (
+          candSettleMs !== resolvedPreGoSettleMs ||
+          candSceneClockMs !== resolvedSceneClockAtGoMs
+        ) {
+          tryFallbackResetAndRollout(
+            candSettleMs,
+            candSceneClockMs,
+            "dnf-fallback-7000-scene"
+          );
+        }
       }
     }
 
@@ -3182,6 +3342,7 @@ export async function runTasReplayTrack({
         tasTag: "TAS",
         dualBoostAuto: effectiveDualBoostAuto,
         standingStart: effectiveTasStandingStart,
+        sceneClockAtGoMs: effectiveTasStandingStart ? resolvedSceneClockAtGoMs : null,
       });
     }
 
@@ -3196,6 +3357,7 @@ export async function runTasReplayTrack({
       evalWallMs: Number((performance.now() - t0).toFixed(2)),
       engineSha256,
       resolvedPreGoSettleMs,
+      resolvedSceneClockAtGoMs,
       settleProbeTier,
       ksvBytes,
       ksvxDoc,
@@ -3479,11 +3641,25 @@ export async function runTimeTrialEvent({
             typeof racer.dualBoostAuto === "boolean"
               ? racer.dualBoostAuto
               : (tasManifest && typeof tasManifest.dualBoostAuto === "boolean" ? tasManifest.dualBoostAuto : null);
+          let trackPreGoSettleMs =
+            Number.isInteger(racer.preGoSettleMs)
+              ? racer.preGoSettleMs
+              : (tasManifest && Number.isInteger(tasManifest.preGoSettleMs) ? tasManifest.preGoSettleMs : null);
+          let trackSceneClockAtGoMs =
+            Number.isInteger(racer.sceneClockAtGoMs)
+              ? racer.sceneClockAtGoMs
+              : (tasManifest && Number.isInteger(tasManifest.sceneClockAtGoMs) ? tasManifest.sceneClockAtGoMs : null);
 
           if (botSpec.kind === "tas-replay") {
             if (botSpec.timeline) {
               trackTimeline = botSpec.timeline;
               trackTimingSummary = botSpec.timingSummary || null;
+              if (trackPreGoSettleMs === null && Number.isInteger(botSpec.preGoSettleMs)) {
+                trackPreGoSettleMs = botSpec.preGoSettleMs;
+              }
+              if (trackSceneClockAtGoMs === null && Number.isInteger(botSpec.sceneClockAtGoMs)) {
+                trackSceneClockAtGoMs = botSpec.sceneClockAtGoMs;
+              }
             } else if (botSpec.ksvxBytes) {
               const check = validateTasReplayBytes(
                 botSpec.ksvxBytes instanceof Uint8Array ? botSpec.ksvxBytes : new Uint8Array(botSpec.ksvxBytes),
@@ -3504,6 +3680,12 @@ export async function runTimeTrialEvent({
               trackTimingSummary = check.timingSummary;
               if (trackDualBoostAuto === null && typeof check.dualBoostAuto === "boolean") {
                 trackDualBoostAuto = check.dualBoostAuto;
+              }
+              if (trackPreGoSettleMs === null && Number.isInteger(check.preGoSettleMs)) {
+                trackPreGoSettleMs = check.preGoSettleMs;
+              }
+              if (trackSceneClockAtGoMs === null && Number.isInteger(check.sceneClockAtGoMs)) {
+                trackSceneClockAtGoMs = check.sceneClockAtGoMs;
               }
             }
           } else {
@@ -3537,6 +3719,12 @@ export async function runTimeTrialEvent({
             if (trackDualBoostAuto === null && typeof check.dualBoostAuto === "boolean") {
               trackDualBoostAuto = check.dualBoostAuto;
             }
+            if (trackPreGoSettleMs === null && Number.isInteger(check.preGoSettleMs)) {
+              trackPreGoSettleMs = check.preGoSettleMs;
+            }
+            if (trackSceneClockAtGoMs === null && Number.isInteger(check.sceneClockAtGoMs)) {
+              trackSceneClockAtGoMs = check.sceneClockAtGoMs;
+            }
           }
 
           const tasRacerWithAppearance = {
@@ -3554,6 +3742,8 @@ export async function runTimeTrialEvent({
             racer: tasRacerWithAppearance,
             timeline: trackTimeline,
             dualBoostAuto: trackDualBoostAuto,
+            ...(trackPreGoSettleMs !== null ? { preGoSettleMs: trackPreGoSettleMs } : {}),
+            ...(trackSceneClockAtGoMs !== null ? { sceneClockAtGoMs: trackSceneClockAtGoMs } : {}),
             kart,
             kartsimPath,
             kartsimModule,

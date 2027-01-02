@@ -32,6 +32,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   ARENA_ENGINE_IDS,
+  ARENA_MAX_PRE_GO_SETTLE_MS,
+  ARENA_MIN_PRE_GO_SETTLE_MS,
+  ARENA_STANDING_GO_OBSTACLE_CLOCK_MS,
   ARENA_STEP_DT_MS,
   createArenaEngine,
   probeStandingGoSettleMs,
@@ -403,12 +406,15 @@ export async function rolloutEngineFromKsvx({
   referenceDoc,
   referenceCar,
   byoaPackDir = null,
+  trackOverride = null,
   onStep = null,
 }) {
   const defaultAssets = loadDefaultRekartPhysRuntimeAssets();
   const isNativeRef =
     referenceDoc.coordinateFrame === "native" || referenceDoc.coordinateSpace === "native";
-  const track = loadTrackForCompare(referenceDoc.trackId, byoaPackDir, isNativeRef, referenceDoc.meta);
+  const track =
+    trackOverride ||
+    loadTrackForCompare(referenceDoc.trackId, byoaPackDir, isNativeRef, referenceDoc.meta);
   const kartRes = loadKartSpecForCompare(referenceCar.kartId, byoaPackDir, defaultAssets, referenceDoc.meta);
   const kart = kartRes.spec;
   const resolvedKartId = kartRes.kartId;
@@ -551,10 +557,25 @@ export async function rolloutEngineFromKsvx({
       engineId === ARENA_ENGINE_IDS.PRIMARY &&
       standingStart &&
       Boolean(byoaPackDir && isOfficialTrackId(referenceDoc.trackId));
+    const docMeta = referenceDoc && referenceDoc.meta && typeof referenceDoc.meta === "object"
+      ? referenceDoc.meta
+      : {};
+    const explicitPreGoSettleMs =
+      Number.isInteger(docMeta.preGoSettleMs) &&
+      docMeta.preGoSettleMs >= ARENA_MIN_PRE_GO_SETTLE_MS &&
+      docMeta.preGoSettleMs <= ARENA_MAX_PRE_GO_SETTLE_MS
+        ? docMeta.preGoSettleMs
+        : null;
+    const explicitSceneClockAtGoMs =
+      Number.isInteger(docMeta.sceneClockAtGoMs) &&
+      docMeta.sceneClockAtGoMs >= 0 &&
+      docMeta.sceneClockAtGoMs <= ARENA_MAX_PRE_GO_SETTLE_MS
+        ? docMeta.sceneClockAtGoMs
+        : (explicitPreGoSettleMs !== null ? explicitPreGoSettleMs : null);
     let frame0;
     let resolvedPreGoSettleMs = null;
     let settleProbeTier = null;
-    if (useStandingSettleProbe) {
+    if (useStandingSettleProbe && explicitPreGoSettleMs === null) {
       const refFrame0Quat =
         Array.isArray(referenceCar.frames[0]) && referenceCar.frames[0].length >= 8
           ? [
@@ -570,15 +591,35 @@ export async function rolloutEngineFromKsvx({
         seedStartLine: true,
         refGoQuatWxyz: refFrame0Quat,
       });
-      frame0 = settleProbe.initialFrame;
       resolvedPreGoSettleMs = settleProbe.preGoSettleMs;
       settleProbeTier = settleProbe.tier;
+      if (
+        explicitSceneClockAtGoMs !== null &&
+        explicitSceneClockAtGoMs !== ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+      ) {
+        frame0 = engine.reset(
+          resolveArenaCarResetOptions({
+            engineId,
+            startPose,
+            fromByoaPack: true,
+            standingStart: true,
+            preGoSettleMs: resolvedPreGoSettleMs,
+            sceneClockAtGoMs: explicitSceneClockAtGoMs,
+          })
+        );
+      } else {
+        frame0 = settleProbe.initialFrame;
+      }
     } else {
+      resolvedPreGoSettleMs = explicitPreGoSettleMs;
+      settleProbeTier = explicitPreGoSettleMs !== null ? "explicit" : null;
       const resetOpts = resolveArenaCarResetOptions({
         engineId,
         startPose,
         fromByoaPack: true,
         standingStart,
+        ...(explicitPreGoSettleMs !== null ? { preGoSettleMs: explicitPreGoSettleMs } : {}),
+        ...(explicitSceneClockAtGoMs !== null ? { sceneClockAtGoMs: explicitSceneClockAtGoMs } : {}),
       });
       frame0 = engine.reset(resetOpts);
     }

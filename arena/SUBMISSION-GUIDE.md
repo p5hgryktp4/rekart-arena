@@ -174,6 +174,8 @@ my_submission/
 | `obsBytes` | 闭环模型必选：单步所有观测输入张量按**原生 dtype** 合计的字节数（`1 .. 262144`，即 `<= 256 KB`） |
 | `hiddenStateBytes` | 闭环模型必选：循环隐状态总字节数（`0 .. 65536`，即 `<= 64 KB`） |
 | `replay` / `tracks` | 原生 TAS（`submissionKind: "tas"`）必选其一：`replay` 为单图 `.ksvx` 相对路径（或 `{ path, trackId? }`），`tracks` 为多图 `{ [trackId]: "replays/<id>.ksvx" }` 映射（上限 64 条） |
+| `preGoSettleMs` | 可选整数毫秒 `2000..10000`（仅原生 TAS `manifest.json` 或 `.ksvx` `meta.preGoSettleMs`）；显式指定发车前锁车静止沉降时长（如 `3000` / `6998` / `7000`）。缺省由评测机按首帧姿态自动探测，并在坡面或含动态碰撞机关的赛道 `3000 ms` 未完赛时自动回退重试 `7000 ms` |
+| `sceneClockAtGoMs` | 可选整数毫秒 `0..10000`（仅原生 TAS `manifest.json` 或 `.ksvx` `meta.sceneClockAtGoMs`）；显式指定 `GO!` 时刻赛道动态机关/移动路面的场景时钟相位（默认 `3000`；在含动态机关赛道上显式声明 `preGoSettleMs` 时默认跟随该档位） |
 | `declaredTas` | 可选布尔值；闭环模型设为 `true` 时直接标记为 `TAS`；原生 TAS 强制为 `true` |
 
 ### 2.1 原生不限频率 TAS 键序提交（仅计时赛）
@@ -191,7 +193,7 @@ node arena/cli/rekart-arena.mjs prepare \
 
 - **自由频率与子帧边沿**：支持任意正整数毫秒 `dtMs ∈ [1, 500]`（含 `8 ms / 125 Hz`、`1 ms / 1000 Hz` 及逐 tick 变步长 `variable`），并原生支持 `ksvx/v1.1` 帧内有序 `actionEvents`（如单 tick 断位双喷 `[2:F, 2:T]`、同帧氮气触发）。
 - **防滥用安全护栏**：单图总模拟时长 `<= 384,000 ms`、总步数 `<= 384,000`、单 tick `actionEvents <= 16`、单图墙钟超时 `<= 30 s`、整包 `<= 64 MB`。
-- **零信任重算**：评测机仅提取 `.ksvx` 中的输入序列（`dtMs` / `mask` / `actionEvents`）与合法游戏内选项（`dualBoostAuto`），完全忽略文件中的位姿/成绩，在官方 `rekart_phys.wasm` + 官方赛道与车辆参数上从头重算计时。
+- **零信任重算**：评测机仅提取 `.ksvx` 中的输入序列（`dtMs` / `mask` / `actionEvents`）与合法赛前/游戏内选项（`dualBoostAuto`、可选 `preGoSettleMs` / `sceneClockAtGoMs`），完全忽略文件中的位姿/成绩，在官方 `rekart_phys.wasm` + 官方赛道与车辆参数上从头重算计时；对含周期性动态碰撞机关的平地起步赛道（如 `china_R02`），若未显式声明倒计时档位且 `3000 ms` 相位未完赛，评测机会自动回退重试 `7000 ms` 联机倒计时相位。
 - **榜单隔离**：仅允许提交至计时赛榜单（`single_tt` / `weekly_tt` / `classic_tt` / `hard_tt` / `popular_tt` / `all_tt`），严禁进入 8 车对抗赛（`battle_*`，报错 `TAS_BATTLE_FORBIDDEN`）；在计时赛榜单上独立记为 `TAS`（并展示实际频率），不覆盖同队的 `AI` 成绩。
 
 ---

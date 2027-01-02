@@ -7918,7 +7918,7 @@ export function sample(frame, queries) {
   );
 
   // -------------------------------------------------------------------------
-  // [29/29] X-134: STEP_TIMEOUT diagnostic details preservation across retry &
+  // [29/30] X-134: STEP_TIMEOUT diagnostic details preservation across retry &
   //         accurate STEP_TIMEOUT_RECOVERED vs HOST_STALL_RECOVERED classification
   // -------------------------------------------------------------------------
   {
@@ -8118,7 +8118,247 @@ export function sample(frame, queries) {
     assert.ok(inProcAnom.summary.includes("hostStallRecovered=3"));
   }
   console.log(
-    "  [29/29] PASS X-134 STEP_TIMEOUT violation.details preservation across track retry & STEP_TIMEOUT_RECOVERED vs HOST_STALL_RECOVERED classification"
+    "  [29/30] PASS X-134 STEP_TIMEOUT violation.details preservation across track retry & STEP_TIMEOUT_RECOVERED vs HOST_STALL_RECOVERED classification"
+  );
+
+  // -------------------------------------------------------------------------
+  // [30/30] Flat-start periodic dynamic-door TAS 7000 ms scene-clock fallback
+  //         + explicit manifest / .ksvx meta preGoSettleMs & sceneClockAtGoMs
+  // -------------------------------------------------------------------------
+  {
+    const { validateManifest, validateTasReplayBytes } = await import("../cli/submission-spec.mjs");
+    const { rolloutEngineFromKsvx } = await import("../verify-physics/compare-ksvx.mjs");
+
+    // 1. Validate fail-closed & accepted bounds for preGoSettleMs / sceneClockAtGoMs in manifest & .ksvx
+    const baseTasManifest = {
+      schema: "rekart-arena-submission/v2",
+      submissionKind: "tas",
+      team: "periodic_gate_lab",
+      engineId: "rekart_phys",
+      kartId: "demo_kart",
+      replay: "gate.ksvx",
+    };
+    const mOk = validateManifest({
+      ...baseTasManifest,
+      preGoSettleMs: 6998,
+      sceneClockAtGoMs: 7000,
+    });
+    assert.strictEqual(mOk.ok, true, `expected valid TAS manifest, got ${JSON.stringify(mOk.errors)}`);
+    assert.strictEqual(mOk.normalized.preGoSettleMs, 6998);
+    assert.strictEqual(mOk.normalized.sceneClockAtGoMs, 7000);
+    assert.strictEqual(
+      validateManifest({ ...baseTasManifest, preGoSettleMs: 1999 }).errors[0]?.code,
+      "MANIFEST_INVALID_PRE_GO_SETTLE_MS"
+    );
+    assert.strictEqual(
+      validateManifest({ ...baseTasManifest, sceneClockAtGoMs: 10001 }).errors[0]?.code,
+      "MANIFEST_INVALID_SCENE_CLOCK_MS"
+    );
+
+    // 2. Construct a flat-start (`up = [0, 0, 1]`, `fromByoaPack: true`) track with a periodic
+    //    vertical collidable gate across the drive path (`y in [103.5, 104.5]`, kart starts at `[0, 120, 0]`
+    //    driving along `-Y`, target distance `32 m`):
+    //    - Period = 10000 ms (`cycleType: 0`):
+    //      * `t in [0, 5500]`: gate stays closed at `z_offset = 0`, blocking `sceneClockAtGoMs = 3000`.
+    //      * `t in [6000, 9800]`: gate lifts open (`z_offset = +25`), clearing `sceneClockAtGoMs = 7000` / `6998`.
+    const baseFlatTrack = buildSyntheticArenaTrack({
+      trackId: "verify_flat_periodic_gate",
+      minX: 0,
+      maxX: 1000,
+      minY: 0,
+      maxY: 1000,
+      targetDistanceMeters: 32,
+    });
+    const periodicDoorObs = {
+      version: 1,
+      staticMeshIndices: [],
+      geometries: [
+        {
+          positions: [
+            -20, 104.5, -2,
+            20, 104.5, -2,
+            20, 104.5, 6,
+            -20, 104.5, 6,
+            -20, 103.5, -2,
+            20, 103.5, -2,
+            20, 103.5, 6,
+            -20, 103.5, 6,
+          ],
+          indices: [
+            0, 1, 2, 0, 2, 3,
+            2, 1, 0, 3, 2, 0,
+            4, 6, 5, 4, 7, 6,
+            5, 6, 4, 6, 7, 4,
+          ],
+        },
+      ],
+      obstacles: [
+        {
+          name: "mo_door_test",
+          animated: true,
+          root: {
+            kind: "mesh",
+            name: "mo_door_mesh",
+            geoId: 0,
+            collidable: true,
+            visible: true,
+            transform: { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], s: [1, 1, 1] },
+            anim: {
+              startMs: 0,
+              endMs: 10000,
+              cycleType: 0,
+              trans: {
+                kind: 1,
+                startMs: 0,
+                endMs: 10000,
+                keys: [
+                  0, 0, 0, 0,
+                  5500, 0, 0, 0,
+                  6000, 0, 0, 25,
+                  9800, 0, 0, 25,
+                  10000, 0, 0, 0,
+                ],
+              },
+            },
+          },
+        },
+      ],
+    };
+    const flatPeriodicDoorTrack = {
+      ...baseFlatTrack,
+      fromByoaPack: true,
+      obsData: periodicDoorObs,
+      transform: null,
+      startPose: {
+        ...baseFlatTrack.startPose,
+        position: [0, 120, 0],
+      },
+    };
+
+    const doorSteps = Array.from({ length: 260 }, () => ({ dtMs: 8, mask7Bit: 1 }));
+
+    const dnfAt3000 = await runTasReplayTrack({
+      runId: "flat_door_3000",
+      track: flatPeriodicDoorTrack,
+      racer: { racerId: "door_bot", teamId: "door_team", kartId: "demo_kart" },
+      timeline: { stepDtMs: 8, timingMode: "fixed", refGoQuatWxyz: [1, 0, 0, 0], steps: doorSteps },
+      sceneClockAtGoMs: 3000,
+      exportKsv: false,
+      exportKsvx: false,
+    });
+    assert.strictEqual(dnfAt3000.finished, false, "3000 ms scene clock must hit the closed periodic door and DNF");
+    assert.ok(dnfAt3000.distanceMeters < 25, `expected blocked distance < 25 m, got ${dnfAt3000.distanceMeters}`);
+
+    const autoFallbackRes = await runTasReplayTrack({
+      runId: "flat_door_auto_7000",
+      track: flatPeriodicDoorTrack,
+      racer: { racerId: "door_bot", teamId: "door_team", kartId: "demo_kart" },
+      timeline: { stepDtMs: 8, timingMode: "fixed", refGoQuatWxyz: [1, 0, 0, 0], steps: doorSteps },
+      exportKsv: false,
+      exportKsvx: true,
+    });
+    assert.strictEqual(autoFallbackRes.finished, true, "flat-start dynamic-obstacle TAS must recover via 7000 ms scene-clock fallback");
+    assert.strictEqual(autoFallbackRes.resolvedPreGoSettleMs, 7000);
+    assert.strictEqual(autoFallbackRes.resolvedSceneClockAtGoMs, 7000);
+    assert.strictEqual(autoFallbackRes.settleProbeTier, "dnf-fallback-7000-scene");
+    assert.ok(autoFallbackRes.ksvxDoc && autoFallbackRes.ksvxDoc.meta);
+    assert.strictEqual(autoFallbackRes.ksvxDoc.meta.sceneClockAtGoMs, 7000);
+
+    const doorEgress = whitelistEgress(
+      {
+        runId: "flat_door_auto_7000",
+        engineId: "rekart_phys",
+        engineSha256: autoFallbackRes.engineSha256,
+        leaderboardId: "rekart_phys:single_tt",
+        finishTimesMs: { verify_flat_periodic_gate: autoFallbackRes.finishTimeMs },
+        standings: [
+          {
+            rank: 1,
+            racerId: "door_bot",
+            teamId: "door_team",
+            slotIndex: 0,
+            finishTimeMs: autoFallbackRes.finishTimeMs,
+            dnf: false,
+            lapsCompleted: 1,
+            distanceMeters: autoFallbackRes.distanceMeters,
+          },
+        ],
+        ksvxDoc: autoFallbackRes.ksvxDoc,
+      },
+      { strictReject: true }
+    );
+    assert.strictEqual(doorEgress.ksvxDoc.meta.sceneClockAtGoMs, 7000);
+
+    const { encodeKsvxBinary } = await import("../../WebClient/public/play/ksvx-bin.js");
+    const doorKsvxBytes = encodeKsvxBinary(doorEgress.ksvxDoc);
+    const doorChecked = validateTasReplayBytes(doorKsvxBytes, { relPath: "door.ksvx" });
+    assert.strictEqual(doorChecked.ok, true);
+    assert.strictEqual(doorChecked.sceneClockAtGoMs, 7000);
+
+    const doorRollout = await rolloutEngineFromKsvx({
+      engineId: "rekart_phys",
+      referenceDoc: doorEgress.ksvxDoc,
+      referenceCar: doorEgress.ksvxDoc.cars[0],
+      trackOverride: flatPeriodicDoorTrack,
+    });
+    assert.strictEqual(doorRollout.car.frames.length, doorEgress.ksvxDoc.cars[0].frames.length);
+    let maxDoorPosDelta = 0;
+    for (let fIdx = 0; fIdx < doorRollout.car.frames.length; fIdx += 1) {
+      const a = doorEgress.ksvxDoc.cars[0].frames[fIdx];
+      const b = doorRollout.car.frames[fIdx];
+      const dp = Math.hypot(a[1] - b[1], a[2] - b[2], a[3] - b[3]);
+      if (dp > maxDoorPosDelta) maxDoorPosDelta = dp;
+    }
+    assert.ok(maxDoorPosDelta <= 2e-5, `compare-ksvx rollout must honor meta.sceneClockAtGoMs=7000 (maxDelta=${maxDoorPosDelta})`);
+
+    const explicit6998Event = await runTimeTrialEvent({
+      runId: "flat_door_explicit_6998",
+      tracks: [flatPeriodicDoorTrack],
+      racer: {
+        racerId: "door_bot_6998",
+        teamId: "door_team_6998",
+        kartId: "demo_kart",
+        preGoSettleMs: 6998,
+        botSpec: {
+          kind: "tas-replay",
+          ksvxBytes: encodeKsvxBinary({
+            ...doorEgress.ksvxDoc,
+            cars: [
+              {
+                ...doorEgress.ksvxDoc.cars[0],
+                frames: doorEgress.ksvxDoc.cars[0].frames.slice(0, autoFallbackRes.stepsExecuted + 1),
+              },
+            ],
+            meta: { standingStart: true, tasTag: "TAS" },
+          }),
+        },
+      },
+      exportKsv: false,
+      exportKsvx: true,
+    });
+    assert.strictEqual(explicit6998Event.egress.standings[0].dnf, false);
+    assert.strictEqual(explicit6998Event.egress.standings[0].finishTimeMs, autoFallbackRes.finishTimeMs);
+    assert.strictEqual(explicit6998Event.egress.ksvxDoc.meta.sceneClockAtGoMs, 6998);
+
+    const badMetaBytes = encodeKsvxBinary({
+      ...doorEgress.ksvxDoc,
+      meta: { ...doorEgress.ksvxDoc.meta, sceneClockAtGoMs: 99999 },
+    });
+    assert.strictEqual(
+      validateTasReplayBytes(badMetaBytes, { relPath: "bad.ksvx" }).errors[0]?.code,
+      "TAS_INVALID_SCENE_CLOCK_MS"
+    );
+    const badSettleBytes = encodeKsvxBinary({
+      ...doorEgress.ksvxDoc,
+      meta: { ...doorEgress.ksvxDoc.meta, sceneClockAtGoMs: 7000, preGoSettleMs: 1500 },
+    });
+    assert.strictEqual(
+      validateTasReplayBytes(badSettleBytes, { relPath: "bad_settle.ksvx" }).errors[0]?.code,
+      "TAS_INVALID_PRE_GO_SETTLE_MS"
+    );
+  }
+  console.log(
+    "  [30/30] PASS Flat-start periodic dynamic-obstacle 7000 ms scene-clock fallback & explicit preGoSettleMs/sceneClockAtGoMs round-trip"
   );
 }
 

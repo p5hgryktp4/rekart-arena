@@ -84,6 +84,7 @@ const COURSE_KEY_UTF16 = Buffer.from("course", "utf16le");
 const COURSE_REVERSE_KEY_UTF16 = Buffer.from("courseReverse", "utf16le");
 const CHECKPOINT_KEY_UTF16 = Buffer.from("checkPoint", "utf16le");
 const RAIL_KEY_UTF16 = Buffer.from(RAIL_NAME, "utf16le");
+const WARPNEXT_CAMERA_NAME = "warpnextcamera_cam";
 const TAG_DEF_BYTES = Buffer.from([0xaa, 0x47]);
 const DYNAMIC_OBJ_SIG = Buffer.from([0xaa, 0x47, 0xe0, 0x05]);
 
@@ -4276,18 +4277,24 @@ export function extractTrackSidecarsFrom1s({
     graph = null;
   }
 
-  // 8. Per-track `<warp>` config from adjacent `track.bml` / `track.xml`.
-  //    When `graph` contains `warpnext` portal edges and `track.{bml,xml}` parsed
-  //    cleanly without a `<warp>` node, emit an explicit `{ inType: "", ... }`
-  //    deferred cutaway record so `null` strictly denotes missing/unextracted config.
+  // 8. Per-track `<warp>` config from adjacent `track.bml` / `track.xml`, or
+  //    explicit deferred cutaway fallback when `track.{bml,xml}` is natively
+  //    absent (`missing-file`) and `track.1s` defines a `REC_CAMERA`
+  //    `"warpnextcamera_cam"` record (camera-cutaway portal tracks ship without
+  //    `track.{bml,xml}`, whereas `<warp>` fairy portal tracks never carry
+  //    `"warpnextcamera_cam"`).
   const warpEdgeCount = countGraphWarpnextElements(graph);
+  const hasWarpnextCamera =
+    findObjectRecord(records, REC_CAMERA, WARPNEXT_CAMERA_NAME) !== null;
   const warpInspect = trackDir
     ? inspectTrackWarpConfigFromDir(trackDir)
     : { status: "missing-file", warpConfig: null, sourceFile: null };
   const warpConfig =
     warpInspect.status === "found"
       ? warpInspect.warpConfig
-      : warpEdgeCount > 0 && warpInspect.status === "authored-none"
+      : warpEdgeCount > 0 &&
+          (warpInspect.status === "authored-none" ||
+            (warpInspect.status === "missing-file" && hasWarpnextCamera))
         ? { ...EXPLICIT_DEFERRED_WARP_CONFIG }
         : null;
 
@@ -4303,5 +4310,6 @@ export function extractTrackSidecarsFrom1s({
     warpConfig,
     warpConfigStatus: warpInspect.status,
     warpEdgeCount,
+    hasWarpnextCamera,
   };
 }

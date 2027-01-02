@@ -295,6 +295,7 @@ export function resolveArenaCarResetOptions({
   fromByoaPack = false,
   standingStart = true,
   preGoSettleMs = undefined,
+  sceneClockAtGoMs = undefined,
 } = {}) {
   if (engineId !== ARENA_ENGINE_IDS.PRIMARY) {
     return startPose;
@@ -305,7 +306,17 @@ export function resolveArenaCarResetOptions({
       preGoSettleMs !== undefined && preGoSettleMs !== null
         ? { preGoSettleMs }
         : {};
-    return { ...posePart, standingGoTemplate: true, seedStartLine: true, ...settlePart };
+    const sceneClockPart =
+      sceneClockAtGoMs !== undefined && sceneClockAtGoMs !== null
+        ? { sceneClockAtGoMs }
+        : {};
+    return {
+      ...posePart,
+      standingGoTemplate: true,
+      seedStartLine: true,
+      ...settlePart,
+      ...sceneClockPart,
+    };
   }
   return { ...posePart, immediateRelease: true };
 }
@@ -1746,9 +1757,32 @@ export async function createArenaEngine(options = {}) {
           "immediateRelease" in resetArg ||
           "standingGoTemplate" in resetArg ||
           "preGoSettleMs" in resetArg ||
+          "sceneClockAtGoMs" in resetArg ||
           "skipStartSnap" in resetArg ||
           "seedStartLine" in resetArg;
         resetOpts = isOptionsBag ? resetArg : { startPose: resetArg };
+      }
+      let explicitSceneClockMs = null;
+      if (
+        resetOpts &&
+        resetOpts.sceneClockAtGoMs !== undefined &&
+        resetOpts.sceneClockAtGoMs !== null
+      ) {
+        if (resetOpts.standingGoTemplate !== true) {
+          throw new Error("reset(options): sceneClockAtGoMs requires standingGoTemplate: true");
+        }
+        const rawSceneMs = resetOpts.sceneClockAtGoMs;
+        if (
+          typeof rawSceneMs !== "number" ||
+          !Number.isInteger(rawSceneMs) ||
+          rawSceneMs < 0 ||
+          rawSceneMs > ARENA_MAX_PRE_GO_SETTLE_MS
+        ) {
+          throw new Error(
+            `reset(options): sceneClockAtGoMs must be an integer in [0, ${ARENA_MAX_PRE_GO_SETTLE_MS}]`,
+          );
+        }
+        explicitSceneClockMs = rawSceneMs;
       }
       startLineSeeded = Boolean(
         resetOpts && resetOpts.standingGoTemplate === true && resetOpts.seedStartLine === true
@@ -1756,7 +1790,7 @@ export async function createArenaEngine(options = {}) {
       hostStep.reset();
       const initialObstacleMs =
         resetOpts && resetOpts.standingGoTemplate === true
-          ? ARENA_STANDING_GO_OBSTACLE_CLOCK_MS
+          ? (explicitSceneClockMs !== null ? explicitSceneClockMs : ARENA_STANDING_GO_OBSTACLE_CLOCK_MS)
           : 0;
       if (obstacleRuntime) {
         obstacleClock.reset(initialObstacleMs);

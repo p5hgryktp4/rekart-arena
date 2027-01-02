@@ -1482,7 +1482,7 @@ export function convertUnpackedDirectory({
           const detail =
             sidecars.warpConfigStatus === "parse-error"
               ? "corrupt or unreadable"
-              : "missing";
+              : "missing (and track.1s has no warpnextcamera_cam camera record)";
           throw new Error(
             `Track "${trackId}" has ${sidecars.warpEdgeCount} warpnext portal edge(s) in track.1s, ` +
               `but track.bml / track.xml is ${detail} in ${path.dirname(src.filePath)} ` +
