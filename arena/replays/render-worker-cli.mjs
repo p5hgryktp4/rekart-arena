@@ -26,6 +26,7 @@
  *     --kart whiteknightxun --endpoint https://api.arena.rekart.racing
  */
 
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -143,6 +144,173 @@ export const DEFAULT_RENDER_HEIGHT = 1080;
 export const DEFAULT_RENDER_FPS = 60;
 export const DEFAULT_RENDER_BITRATE_MBPS = 10;
 export const DEFAULT_RENDER_POST_HOLD_SEC = 3.0;
+export const DEFAULT_SMOOTHNESS_RENDER_RETRIES = 2;
+export const DEFAULT_HTTP_RETRY_ATTEMPTS = 3;
+export const DEFAULT_STALE_RENDER_TMP_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+export function isRetryableSmoothnessGateError(err) {
+  const msg = String((err && err.message) || err || "");
+  return /video smoothness gate failed/i.test(msg);
+}
+
+export function isRetryableHttpStatus(status) {
+  const code = Number(status) || 0;
+  return code >= 500 || code === 408 || code === 429;
+}
+
+/**
+ * Execute an HTTP JSON request with bounded retries for:
+ *   - network / socket exceptions (`TypeError: fetch failed`, reset mid-flight)
+ *   - transient HTTP statuses (`408`, `429`, `>= 500`)
+ *   - truncated / empty HTTP 2xx bodies (`res.ok && (!body || typeof body !== "object")`,
+ *     e.g. gateway connection reset after `HTTP 200` headers arrive)
+ *
+ * Non-retryable `4xx` responses or explicit `{ ok: false }` JSON errors on `4xx` fail immediately.
+ */
+export async function fetchJsonWithRetry(
+  fetchImpl,
+  url,
+  init,
+  {
+    label = "HTTP request",
+    maxAttempts = DEFAULT_HTTP_RETRY_ATTEMPTS,
+    retryDelayMs = 350,
+    requireOkField = true,
+  } = {},
+) {
+  const attempts = Math.max(1, Math.min(6, Math.trunc(Number(maxAttempts) || DEFAULT_HTTP_RETRY_ATTEMPTS)));
+  const baseDelay = Math.max(0, Math.trunc(Number(retryDelayMs) ?? 350));
+  let lastErr = null;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const res = await fetchImpl(url, init);
+      const body = await res.json().catch(() => null);
+      const hasValidBody = Boolean(body && typeof body === "object" && (!requireOkField || body.ok));
+      if (res.ok && hasValidBody) {
+        return { res, body };
+      }
+      // HTTP 2xx with null/non-object body indicates mid-stream body truncation; treat as transient!
+      const truncatedOkBody = res.ok && (!body || typeof body !== "object");
+      const retryable = isRetryableHttpStatus(res.status) || truncatedOkBody;
+      lastErr = new Error(`${label} (HTTP ${res.status}): ${JSON.stringify(body)}`);
+      lastErr.status = res.status;
+      if (!retryable) {
+        lastErr.nonRetryable = true;
+        throw lastErr;
+      }
+      if (attempt >= attempts) throw lastErr;
+    } catch (err) {
+      lastErr = err;
+      if (err && err.nonRetryable) throw err;
+      if (attempt >= attempts) throw err;
+    }
+    if (baseDelay > 0) {
+      await sleep(baseDelay * attempt);
+    }
+  }
+  throw lastErr;
+}
+
+const STALE_RENDER_TMP_PREFIXES = [
+  "rekart-render-job-",
+  "rekart-client-rec-",
+  "rk-client-cap-",
+  "rk-client-rec-work-",
+  "rekart-concat-",
+  "rekart-pub-local-",
+];
+
+export const ACTIVE_RENDER_MARKER_FILENAME = ".rekart-render-worker-active.json";
+
+function writeActiveRenderJobMarkers(roots, payload) {
+  const paths = [];
+  const text = `${JSON.stringify(payload)}\n`;
+  for (const r of new Set(roots.filter(Boolean))) {
+    try {
+      const p = path.join(r, ACTIVE_RENDER_MARKER_FILENAME);
+      const tmp = `${p}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, text, "utf8");
+      fs.renameSync(tmp, p);
+      paths.push(p);
+    } catch {
+      // non-fatal
+    }
+  }
+  return paths;
+}
+
+function removeActiveRenderJobMarkers(paths) {
+  for (const p of paths || []) {
+    try {
+      fs.rmSync(p, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Detect concurrent heavy Arena compute jobs (`judge-runner-cli.mjs`, `battle-runner-cli.mjs`,
+ * `release-arena.mjs`) on the same shared host so real-time 60fps browser capture waits for
+ * multi-core judge/release bursts to settle instead of dropping frames or starving judge workers.
+ */
+export function hasConcurrentLocalComputeBurst() {
+  if (process.platform !== "darwin" && process.platform !== "linux") return false;
+  try {
+    const out = execFileSync(
+      "pgrep",
+      ["-f", "arena/judge/(judge-runner-cli|battle-runner-cli)\\.mjs|WebClient/scripts/release-arena\\.mjs"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    ).trim();
+    return Boolean(out);
+  } catch {
+    return false;
+  }
+}
+
+async function waitForLocalComputeQuiet({ maxWaitMs = 5 * 60_000, pollMs = 4_000, replayId = "" } = {}) {
+  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 0);
+  let logged = false;
+  while (Date.now() < deadline && hasConcurrentLocalComputeBurst()) {
+    if (!logged) {
+      console.log(
+        `[render-worker] deferring real-time capture of ${replayId || "job"} while local judge/release burst is active...`,
+      );
+      logged = true;
+    }
+    await sleep(pollMs);
+  }
+}
+
+export function pruneStaleRenderTempDirs(
+  tempRoot,
+  { maxAgeMs = DEFAULT_STALE_RENDER_TMP_MAX_AGE_MS, nowMs = Date.now() } = {},
+) {
+  if (!tempRoot || !fs.existsSync(tempRoot)) return 0;
+  let removed = 0;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(tempRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const ent of entries) {
+    if (!ent || !ent.isDirectory()) continue;
+    if (!STALE_RENDER_TMP_PREFIXES.some((p) => ent.name.startsWith(p))) continue;
+    const fullPath = path.join(tempRoot, ent.name);
+    try {
+      const st = fs.statSync(fullPath);
+      if (nowMs - Number(st.mtimeMs || 0) >= maxAgeMs) {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+        removed += 1;
+      }
+    } catch {
+      // ignore concurrent cleanup
+    }
+  }
+  return removed;
+}
 
 function normalizePostHoldSec(raw) {
   if (raw === undefined || raw === null || raw === "") return DEFAULT_RENDER_POST_HOLD_SEC;
@@ -179,6 +347,8 @@ export async function uploadMediaBinary({
   fetchImpl = globalThis.fetch,
   multipartThresholdBytes = DEFAULT_REPLAY_MULTIPART_THRESHOLD_BYTES,
   partSize = DEFAULT_REPLAY_MULTIPART_PART_BYTES,
+  maxAttempts = DEFAULT_HTTP_RETRY_ATTEMPTS,
+  retryDelayMs = 350,
 }) {
   const stat = fs.statSync(filePath);
   const totalBytes = stat.size;
@@ -186,23 +356,29 @@ export async function uploadMediaBinary({
   const isVideoUpload = /\/media\/(video|video_chase)$/.test(String(uploadPath || ""));
 
   if (isVideoUpload && totalBytes > multipartThresholdBytes) {
-    const initRes = await fetchImpl(`${baseUrl}${uploadPath}/multipart/init`, {
-      method: "POST",
-      headers: {
-        ...authHeaders,
-        "Content-Type": "application/json",
+    const { body: initBody } = await fetchJsonWithRetry(
+      fetchImpl,
+      `${baseUrl}${uploadPath}/multipart/init`,
+      {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          totalBytes,
+          sha256: sha,
+          partSize,
+        }),
       },
-      body: JSON.stringify({
-        totalBytes,
-        sha256: sha,
-        partSize,
-      }),
-    });
-    const initBody = await initRes.json().catch(() => null);
-    if (!initRes.ok || !initBody || !initBody.ok || !initBody.uploadId) {
-      throw new Error(
-        `Multipart init failed (${uploadPath}/multipart/init, HTTP ${initRes.status}): ${JSON.stringify(initBody)}`
-      );
+      {
+        label: `Multipart init failed (${uploadPath}/multipart/init)`,
+        maxAttempts,
+        retryDelayMs,
+      },
+    );
+    if (!initBody.uploadId) {
+      throw new Error(`Multipart init missing uploadId (${uploadPath}/multipart/init): ${JSON.stringify(initBody)}`);
     }
     const uploadId = String(initBody.uploadId);
     const resolvedPartSize = Number(initBody.partSize) || partSize;
@@ -223,7 +399,8 @@ export async function uploadMediaBinary({
         }
         const slice = filled === len ? buf : buf.subarray(0, filled);
         const partSha = sha256Hex(slice);
-        const partRes = await fetchImpl(
+        const { body: partBody } = await fetchJsonWithRetry(
+          fetchImpl,
           `${baseUrl}${uploadPath}/multipart/${encUploadId}/part/${partNumber}`,
           {
             method: "PUT",
@@ -234,18 +411,21 @@ export async function uploadMediaBinary({
             },
             body: slice,
           },
+          {
+            label: `Multipart part ${partNumber} upload failed`,
+            maxAttempts,
+            retryDelayMs,
+          },
         );
-        const partBody = await partRes.json().catch(() => null);
-        if (!partRes.ok || !partBody || !partBody.ok || !partBody.etag) {
-          throw new Error(
-            `Multipart part ${partNumber} upload failed (HTTP ${partRes.status}): ${JSON.stringify(partBody)}`
-          );
+        if (!partBody.etag) {
+          throw new Error(`Multipart part ${partNumber} upload missing etag: ${JSON.stringify(partBody)}`);
         }
         parts.push({ partNumber, etag: partBody.etag });
         offset += filled;
         partNumber += 1;
       }
-      const completeRes = await fetchImpl(
+      const { body: completeBody } = await fetchJsonWithRetry(
+        fetchImpl,
         `${baseUrl}${uploadPath}/multipart/${encUploadId}/complete`,
         {
           method: "POST",
@@ -255,13 +435,12 @@ export async function uploadMediaBinary({
           },
           body: JSON.stringify({ parts }),
         },
+        {
+          label: "Multipart complete failed",
+          maxAttempts,
+          retryDelayMs,
+        },
       );
-      const completeBody = await completeRes.json().catch(() => null);
-      if (!completeRes.ok || !completeBody || !completeBody.ok) {
-        throw new Error(
-          `Multipart complete failed (HTTP ${completeRes.status}): ${JSON.stringify(completeBody)}`
-        );
-      }
       return { ...completeBody, sha256: sha, bytes: totalBytes, multipartParts: parts.length };
     } catch (err) {
       await fetchImpl(`${baseUrl}${uploadPath}/multipart/${encUploadId}/abort`, {
@@ -275,19 +454,24 @@ export async function uploadMediaBinary({
   }
 
   const bytes = fs.readFileSync(filePath);
-  const res = await fetchImpl(`${baseUrl}${uploadPath}`, {
-    method: "POST",
-    headers: {
-      ...authHeaders,
-      "Content-Type": contentType,
-      "X-Content-Sha256": sha,
+  const { body } = await fetchJsonWithRetry(
+    fetchImpl,
+    `${baseUrl}${uploadPath}`,
+    {
+      method: "POST",
+      headers: {
+        ...authHeaders,
+        "Content-Type": contentType,
+        "X-Content-Sha256": sha,
+      },
+      body: bytes,
     },
-    body: bytes,
-  });
-  const body = await res.json().catch(() => null);
-  if (!res.ok || !body || !body.ok) {
-    throw new Error(`Media upload failed (${uploadPath}, HTTP ${res.status}): ${JSON.stringify(body)}`);
-  }
+    {
+      label: `Media upload failed (${uploadPath})`,
+      maxAttempts,
+      retryDelayMs,
+    },
+  );
   return { ...body, sha256: sha, bytes: bytes.byteLength };
 }
 
@@ -304,6 +488,8 @@ export async function uploadHlsBundle({
   hlsBundle,
   fetchImpl = globalThis.fetch,
   concurrency = DEFAULT_HLS_UPLOAD_CONCURRENCY,
+  maxAttempts = DEFAULT_HTTP_RETRY_ATTEMPTS,
+  retryDelayMs = 300,
 }) {
   if (!hlsBundle || !hlsBundle.bundleId || !Array.isArray(hlsBundle.files) || hlsBundle.files.length === 0) {
     throw new Error("uploadHlsBundle: valid packaged HLS bundle is required");
@@ -323,41 +509,27 @@ export async function uploadHlsBundle({
     const bytes = fs.readFileSync(fileRec.absPath);
     const sha = fileRec.sha256 || sha256Hex(bytes);
     const url = `${baseUrl}${cleanBasePath}/${fileRec.relPath}`;
-    let lastErr = null;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      try {
-        const res = await fetchImpl(url, {
-          method: "POST",
-          headers: {
-            ...authHeaders,
-            "Content-Type": fileRec.contentType || "application/octet-stream",
-            "X-Content-Sha256": sha,
-            "X-Hls-Bundle-Id": hlsBundle.bundleId,
-            ...extraHeaders,
-          },
-          body: bytes,
-        });
-        const body = await res.json().catch(() => null);
-        if (res.ok && body && body.ok) {
-          return body;
-        }
-        const retryable = res.status >= 500 || res.status === 429;
-        lastErr = new Error(
-          `HLS upload failed (${cleanBasePath}/${fileRec.relPath}, HTTP ${res.status}): ${JSON.stringify(body)}`,
-        );
-        if (!retryable) {
-          lastErr.nonRetryable = true;
-          throw lastErr;
-        }
-        if (attempt >= 2) throw lastErr;
-      } catch (err) {
-        lastErr = err;
-        if (err && err.nonRetryable) throw err;
-        if (attempt >= 2) throw err;
-      }
-      await sleep(250 * attempt);
-    }
-    throw lastErr;
+    const { body } = await fetchJsonWithRetry(
+      fetchImpl,
+      url,
+      {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "Content-Type": fileRec.contentType || "application/octet-stream",
+          "X-Content-Sha256": sha,
+          "X-Hls-Bundle-Id": hlsBundle.bundleId,
+          ...extraHeaders,
+        },
+        body: bytes,
+      },
+      {
+        label: `HLS upload failed (${cleanBasePath}/${fileRec.relPath})`,
+        maxAttempts,
+        retryDelayMs,
+      },
+    );
+    return body;
   };
 
   const workers = Math.max(1, Math.min(12, Math.trunc(Number(concurrency) || DEFAULT_HLS_UPLOAD_CONCURRENCY)));
@@ -582,6 +754,10 @@ export async function runReplayRenderWorkerCycle({
   boards = null,
   leaseMs = 20 * 60 * 1000,
   maxJobs = 10,
+  maxSmoothnessRetries = DEFAULT_SMOOTHNESS_RENDER_RETRIES,
+  smoothnessRetryDelayMs = 1500,
+  httpRetryAttempts = DEFAULT_HTTP_RETRY_ATTEMPTS,
+  httpRetryDelayMs = 350,
   webClientUrl = "",
   browserPath = "",
   headless = true,
@@ -595,6 +771,8 @@ export async function runReplayRenderWorkerCycle({
   if (!secret || String(secret).trim().length < 16) {
     throw new Error("render-worker: --secret / REPLAY_PUBLISHER_SECRET (>= 16 chars) is required");
   }
+  const cleanSmoothnessRetries = Math.max(0, Math.min(4, Math.trunc(Number(maxSmoothnessRetries) ?? DEFAULT_SMOOTHNESS_RENDER_RETRIES)));
+  const cleanSmoothnessDelayMs = Math.max(0, Math.trunc(Number(smoothnessRetryDelayMs) ?? 1500));
   const usingDefaultRenderer = typeof renderImpl !== "function";
   const activeRenderImpl = usingDefaultRenderer ? await resolveDefaultRenderImpl() : renderImpl;
   const activeBattlePackager =
@@ -620,23 +798,33 @@ export async function runReplayRenderWorkerCycle({
     Authorization: `Bearer ${String(secret).trim()}`,
     Accept: "application/json",
   };
+  const tempRoot = resolveRenderTempRoot(tmpDir);
+  pruneStaleRenderTempDirs(tempRoot);
+  if (tempRoot !== os.tmpdir()) {
+    pruneStaleRenderTempDirs(os.tmpdir());
+  }
   const processed = [];
 
   for (let i = 0; i < maxJobs; i += 1) {
-    const claimRes = await fetchImpl(`${base}/v1/replays/queue/claim`, {
-      method: "POST",
-      headers: { ...authHeaders, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        workerId,
-        leaseMs,
-        ...(Array.isArray(boards) && boards.length > 0 ? { boards } : {}),
-      }),
-    });
-    if (!claimRes.ok) {
-      const errText = await claimRes.text().catch(() => "");
-      throw new Error(`Replay queue claim failed (HTTP ${claimRes.status}): ${errText.slice(0, 200)}`);
-    }
-    const claimDoc = await claimRes.json();
+    const { body: claimDoc } = await fetchJsonWithRetry(
+      fetchImpl,
+      `${base}/v1/replays/queue/claim`,
+      {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workerId,
+          leaseMs,
+          ...(Array.isArray(boards) && boards.length > 0 ? { boards } : {}),
+        }),
+      },
+      {
+        label: "Replay queue claim failed",
+        maxAttempts: httpRetryAttempts,
+        retryDelayMs: httpRetryDelayMs,
+        requireOkField: false,
+      },
+    );
     if (!claimDoc || !claimDoc.job) {
       break;
     }
@@ -649,32 +837,58 @@ export async function runReplayRenderWorkerCycle({
       bitrateMbps,
       default1080pMbps: DEFAULT_RENDER_BITRATE_MBPS,
     });
-    const tempRoot = resolveRenderTempRoot(tmpDir);
     const workDir = fs.mkdtempSync(path.join(tempRoot, "rekart-render-job-"));
+    const activeMarkers = writeActiveRenderJobMarkers([os.tmpdir(), tempRoot], {
+      pid: process.pid,
+      replayId: safeReplayId,
+      startedAtMs: Date.now(),
+    });
     try {
-      const srcRes = await fetchImpl(`${base}${job.sourceUrl}`, {
-        method: "GET",
-        headers: authHeaders,
-      });
-      if (srcRes.status >= 500 || srcRes.status === 429) {
-        throw new Error(`Transient source download HTTP ${srcRes.status} for ${job.replayId}`);
-      }
-      if (!srcRes.ok) {
-        if (job.failUrl) {
-          await fetchImpl(`${base}${job.failUrl}`, {
-            method: "POST",
-            headers: { ...authHeaders, "Content-Type": "application/json" },
-            body: JSON.stringify({ reason: `Source download HTTP ${srcRes.status}` }),
+      let srcRes = null;
+      let srcBytes = null;
+      let expectedGzSha = "";
+      for (let dlAttempt = 1; dlAttempt <= Math.max(1, httpRetryAttempts); dlAttempt += 1) {
+        try {
+          srcRes = await fetchImpl(`${base}${job.sourceUrl}`, {
+            method: "GET",
+            headers: authHeaders,
           });
+          if (isRetryableHttpStatus(srcRes.status)) {
+            throw new Error(`Transient source download HTTP ${srcRes.status} for ${job.replayId}`);
+          }
+          if (!srcRes.ok) break;
+          srcBytes = Buffer.from(await srcRes.arrayBuffer());
+          expectedGzSha = String(srcRes.headers.get("X-Ksvx-Gzip-Sha256") || "").trim().toLowerCase();
+          if (expectedGzSha && sha256Hex(srcBytes) !== expectedGzSha) {
+            throw new Error(`Source .ksvx.gz SHA-256 mismatch for ${job.replayId}`);
+          }
+          break;
+        } catch (dlErr) {
+          if (dlAttempt >= Math.max(1, httpRetryAttempts)) throw dlErr;
+          if (httpRetryDelayMs > 0) await sleep(httpRetryDelayMs * dlAttempt);
         }
-        processed.push({ replayId: job.replayId, status: "render_failed", error: `HTTP ${srcRes.status}` });
-        continue;
       }
-
-      const srcBytes = Buffer.from(await srcRes.arrayBuffer());
-      const expectedGzSha = String(srcRes.headers.get("X-Ksvx-Gzip-Sha256") || "").trim().toLowerCase();
-      if (expectedGzSha && sha256Hex(srcBytes) !== expectedGzSha) {
-        throw new Error(`Source .ksvx.gz SHA-256 mismatch for ${job.replayId}`);
+      if (!srcRes || !srcRes.ok) {
+        const status = srcRes ? srcRes.status : 0;
+        if (job.failUrl) {
+          await fetchJsonWithRetry(
+            fetchImpl,
+            `${base}${job.failUrl}`,
+            {
+              method: "POST",
+              headers: { ...authHeaders, "Content-Type": "application/json" },
+              body: JSON.stringify({ reason: `Source download HTTP ${status}` }),
+            },
+            {
+              label: `Fail callback (${job.replayId})`,
+              maxAttempts: httpRetryAttempts,
+              retryDelayMs: httpRetryDelayMs,
+              requireOkField: false,
+            },
+          ).catch(() => null);
+        }
+        processed.push({ replayId: job.replayId, status: "render_failed", error: `HTTP ${status}` });
+        continue;
       }
       const isGz = srcBytes.length >= 2 && srcBytes[0] === 0x1f && srcBytes[1] === 0x8b;
       const ksvxPath = path.join(workDir, isGz ? "source.ksvx.gz" : "source.ksvx");
@@ -760,7 +974,34 @@ export async function runReplayRenderWorkerCycle({
             headless,
             json: true,
           };
-          const result = await activeRenderImpl(opts);
+          let result = null;
+          const totalVariantAttempts = 1 + cleanSmoothnessRetries;
+          for (let rAttempt = 1; rAttempt <= totalVariantAttempts; rAttempt += 1) {
+            try {
+              if (usingDefaultRenderer) {
+                await waitForLocalComputeQuiet({ replayId: safeReplayId });
+              }
+              if (rAttempt > 1) {
+                for (const staleOut of [opts.out, outPosterJpg, outPosterWebp]) {
+                  if (staleOut) fs.rmSync(staleOut, { force: true });
+                }
+                if (cleanSmoothnessDelayMs > 0) {
+                  await sleep(cleanSmoothnessDelayMs);
+                }
+              }
+              result = await activeRenderImpl(opts);
+              break;
+            } catch (variantErr) {
+              if (rAttempt < totalVariantAttempts && isRetryableSmoothnessGateError(variantErr)) {
+                const dropMsg = String(variantErr?.message || variantErr).slice(0, 220);
+                console.warn(
+                  `[render-worker] transient smoothness failure on ${job.replayId} (${variant.role}, attempt ${rAttempt}/${totalVariantAttempts}): ${dropMsg}; retrying locally...`,
+                );
+                continue;
+              }
+              throw variantErr;
+            }
+          }
           if (isChase) chaseRenderResult = result;
           else renderResult = result;
         }
@@ -829,11 +1070,21 @@ export async function runReplayRenderWorkerCycle({
       } catch (renderErr) {
         const msg = String(renderErr?.message || renderErr).slice(0, 280);
         if (job.failUrl) {
-          await fetchImpl(`${base}${job.failUrl}`, {
-            method: "POST",
-            headers: { ...authHeaders, "Content-Type": "application/json" },
-            body: JSON.stringify({ reason: msg }),
-          });
+          await fetchJsonWithRetry(
+            fetchImpl,
+            `${base}${job.failUrl}`,
+            {
+              method: "POST",
+              headers: { ...authHeaders, "Content-Type": "application/json" },
+              body: JSON.stringify({ reason: msg }),
+            },
+            {
+              label: `Fail callback (${job.replayId})`,
+              maxAttempts: httpRetryAttempts,
+              retryDelayMs: httpRetryDelayMs,
+              requireOkField: false,
+            },
+          ).catch(() => null);
         }
         processed.push({ replayId: job.replayId, status: "render_failed", error: msg });
         continue;
@@ -846,6 +1097,8 @@ export async function runReplayRenderWorkerCycle({
         filePath: outMp4Path,
         contentType: "video/mp4",
         fetchImpl,
+        maxAttempts: httpRetryAttempts,
+        retryDelayMs: httpRetryDelayMs,
       });
 
       let chaseVideoUp = null;
@@ -866,6 +1119,8 @@ export async function runReplayRenderWorkerCycle({
           filePath: outChaseMp4Path,
           contentType: "video/mp4",
           fetchImpl,
+          maxAttempts: httpRetryAttempts,
+          retryDelayMs: httpRetryDelayMs,
         });
       }
 
@@ -878,6 +1133,8 @@ export async function runReplayRenderWorkerCycle({
           filePath: outPosterJpg,
           contentType: "image/jpeg",
           fetchImpl,
+          maxAttempts: httpRetryAttempts,
+          retryDelayMs: httpRetryDelayMs,
         });
       }
 
@@ -889,6 +1146,8 @@ export async function runReplayRenderWorkerCycle({
           filePath: outPosterWebp,
           contentType: "image/webp",
           fetchImpl,
+          maxAttempts: httpRetryAttempts,
+          retryDelayMs: httpRetryDelayMs,
         });
       }
 
@@ -910,6 +1169,8 @@ export async function runReplayRenderWorkerCycle({
           authHeaders,
           hlsBundle: hlsPrimaryBundle,
           fetchImpl,
+          maxAttempts: httpRetryAttempts,
+          retryDelayMs: httpRetryDelayMs,
         });
         if (isBattleReplay && fs.existsSync(outChaseMp4Path)) {
           const hlsChaseBundle = await activeHlsPackager({
@@ -925,58 +1186,65 @@ export async function runReplayRenderWorkerCycle({
             authHeaders,
             hlsBundle: hlsChaseBundle,
             fetchImpl,
+            maxAttempts: httpRetryAttempts,
+            retryDelayMs: httpRetryDelayMs,
           });
         }
       }
 
-      const publishRes = await fetchImpl(`${base}/v1/replays/publish`, {
-        method: "POST",
-        headers: { ...authHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          replayId: job.replayId,
-          submissionId: job.submissionId || null,
-          board: job.board,
-          trackId: job.trackId,
-          team: job.team,
-          kartId: normalizeReplayKartId((renderResult?.loadInfo?.kartId) || job.kartId) || job.kartId,
-          engineId: job.engineId || "rekart_phys",
-          engineSha256: job.engineSha256 || "",
-          finishTimeMs: job.finishTimeMs,
-          durationMs: job.durationMs,
-          laps: job.laps || 1,
-          stepDtMs: job.stepDtMs || 16,
-          tasTag: job.tasTag || "AI",
-          overlayStyle: overlay,
-          width,
-          height,
-          fps,
-          videoBytes: videoUp.bytes,
-          videoSha256: videoUp.sha256,
-          ...(hlsPrimaryUp
-            ? {
-                hlsBytes: hlsPrimaryUp.totalBytes,
-                hlsVariants: hlsPrimaryUp.variants,
-              }
-            : {}),
-          cameraMode:
-            (replayAnalysis.renderModes[0] && replayAnalysis.renderModes[0].cameraMode) ||
-            "chase_near",
-          ...(isBattleReplay
-            ? {
-                chaseCameraMode: (chaseVariant && chaseVariant.cameraMode) || "chase_near",
-                champion: replayAnalysis.champion,
-                videoChaseBytes: chaseVideoUp.bytes,
-                videoChaseSha256: chaseVideoUp.sha256,
-                ...(hlsChaseUp ? { hlsChaseBytes: hlsChaseUp.totalBytes } : {}),
-              }
-            : {}),
-          recordedAt: new Date().toISOString(),
-        }),
-      });
-      const pubBody = await publishRes.json().catch(() => null);
-      if (!publishRes.ok || !pubBody || !pubBody.ok) {
-        throw new Error(`Replay publish failed for ${job.replayId} (HTTP ${publishRes.status}): ${JSON.stringify(pubBody)}`);
-      }
+      const { body: pubBody } = await fetchJsonWithRetry(
+        fetchImpl,
+        `${base}/v1/replays/publish`,
+        {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            replayId: job.replayId,
+            submissionId: job.submissionId || null,
+            board: job.board,
+            trackId: job.trackId,
+            team: job.team,
+            kartId: normalizeReplayKartId((renderResult?.loadInfo?.kartId) || job.kartId) || job.kartId,
+            engineId: job.engineId || "rekart_phys",
+            engineSha256: job.engineSha256 || "",
+            finishTimeMs: job.finishTimeMs,
+            durationMs: job.durationMs,
+            laps: job.laps || 1,
+            stepDtMs: job.stepDtMs || 16,
+            tasTag: job.tasTag || "AI",
+            overlayStyle: overlay,
+            width,
+            height,
+            fps,
+            videoBytes: videoUp.bytes,
+            videoSha256: videoUp.sha256,
+            ...(hlsPrimaryUp
+              ? {
+                  hlsBytes: hlsPrimaryUp.totalBytes,
+                  hlsVariants: hlsPrimaryUp.variants,
+                }
+              : {}),
+            cameraMode:
+              (replayAnalysis.renderModes[0] && replayAnalysis.renderModes[0].cameraMode) ||
+              "chase_near",
+            ...(isBattleReplay
+              ? {
+                  chaseCameraMode: (chaseVariant && chaseVariant.cameraMode) || "chase_near",
+                  champion: replayAnalysis.champion,
+                  videoChaseBytes: chaseVideoUp.bytes,
+                  videoChaseSha256: chaseVideoUp.sha256,
+                  ...(hlsChaseUp ? { hlsChaseBytes: hlsChaseUp.totalBytes } : {}),
+                }
+              : {}),
+            recordedAt: new Date().toISOString(),
+          }),
+        },
+        {
+          label: `Replay publish failed for ${job.replayId}`,
+          maxAttempts: httpRetryAttempts,
+          retryDelayMs: httpRetryDelayMs,
+        },
+      );
 
       processed.push({
         replayId: job.replayId,
@@ -999,6 +1267,7 @@ export async function runReplayRenderWorkerCycle({
         replay: pubBody.replay,
       });
     } finally {
+      removeActiveRenderJobMarkers(activeMarkers);
       try {
         fs.rmSync(workDir, { recursive: true, force: true });
       } catch {
@@ -1512,6 +1781,7 @@ function parseCliArgs(argv) {
     paint: null,
     boards: null,
     maxJobs: 10,
+    maxSmoothnessRetries: DEFAULT_SMOOTHNESS_RENDER_RETRIES,
     limit: 20,
     pollMs: 60_000,
     webClientUrl: "",
@@ -1581,6 +1851,9 @@ function parseCliArgs(argv) {
     else if (a === "--engine" && argv[i + 1]) args.engineId = argv[++i];
     else if (a === "--tag" && argv[i + 1]) args.tasTag = argv[++i];
     else if (a === "--max-jobs" && argv[i + 1]) args.maxJobs = Math.max(1, Math.trunc(Number(argv[++i])));
+    else if (a === "--smoothness-retries" && argv[i + 1] !== undefined) {
+      args.maxSmoothnessRetries = Math.max(0, Math.min(4, Math.trunc(Number(argv[++i]))));
+    }
     else if (a === "--limit" && argv[i + 1]) args.limit = Math.max(1, Math.min(50, Math.trunc(Number(argv[++i]))));
     else if (a === "--poll-ms" && argv[i + 1]) args.pollMs = Math.max(2000, Math.trunc(Number(argv[++i])));
     else if (a === "--webclient-url" && argv[i + 1]) args.webClientUrl = argv[++i];
